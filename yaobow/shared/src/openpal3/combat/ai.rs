@@ -77,6 +77,9 @@ pub fn choose_noncasting_physical_with_rest(
     if (901..=929).contains(&actor.normal_attack) && !(922..=925).contains(&actor.normal_attack) {
         return Err(AiError::UnsupportedOnHitEffect);
     }
+    if actor.unsupported_weapon_on_hit {
+        return Err(AiError::UnsupportedOnHitEffect);
+    }
     for actor in actors.iter().flatten() {
         if actor.unsupported_equipment {
             return Err(AiError::UnsupportedEquipment);

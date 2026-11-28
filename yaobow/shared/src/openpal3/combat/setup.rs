@@ -2,6 +2,7 @@ use super::{
     CombatRng,
     ai::EnemyAiProfile,
     battle::{BattleState, PhysicalActor},
+    loot::StealPool,
     timeline::{ACTOR_SLOTS, Opening},
 };
 use crate::openpal3::{
@@ -81,6 +82,11 @@ impl BattleSetup {
             );
             actor.normal_attack = definition.normal_attack;
             actor.qi_gain = definition.qi_gain;
+            actor.steal_pool = StealPool {
+                money: i32::from(definition.stealable_money),
+                item_id: definition.stealable_item,
+                item_count: i32::from(definition.stealable_item_count),
+            };
             actor.reduced_pattern = matches!(actor.normal_attack, 916..=923 | 926..=928);
             actor.element_table = definition.attack_elements.map(|value| {
                 let value = value as u32;
@@ -144,16 +150,26 @@ impl BattleSetup {
                     actor.vitals.qi_discount_percent += f32::from(item.combat_percentages[0]);
                     actor.vitals.mp_discount_percent += f32::from(item.combat_percentages[1]);
                     actor.critical_bonus_percent += f32::from(item.combat_percentages[2]);
+                    if item.use_kind == 23 {
+                        actor.steal_chance_percent += 5;
+                    }
                 }
                 // These data must not be silently stripped to obtain a playable
                 // physical-only roster: procs, regeneration and special sets
                 // still require their native consumers and status lifecycle.
-                actor.unsupported_equipment |= item.conditions.iter().any(|&value| value != 0)
-                    || (20..=24).contains(&item.use_kind)
-                    || (slot != 5
-                        && (item.amounts[..3].iter().any(|&value| value != 0)
-                            || item.combat_percentages[3] != 0))
-                    || matches!(item.id, 80015 | 84018 | 83012 | 8153 | 8154 | 8110);
+                if slot == 5 {
+                    actor.unsupported_weapon_on_hit |= item
+                        .weapon_condition_flags
+                        .iter()
+                        .zip(&item.conditions)
+                        .any(|(&flag, &amount)| flag && amount > 0);
+                } else {
+                    actor.unsupported_equipment |= item.conditions.iter().any(|&value| value != 0)
+                        || matches!(item.use_kind, 20..=22 | 24)
+                        || item.amounts[..3].iter().any(|&value| value != 0)
+                        || item.combat_percentages[3] != 0
+                        || matches!(item.id, 80015 | 84018 | 83012 | 8153 | 8154 | 8110)
+                }
             }
             actors[role] = Some(actor);
             formation_slots[role] = party.formation_slot(role as i32);
@@ -284,6 +300,8 @@ mod tests {
             reduced: bool,
             elements: [u32; 5],
             percentages: [f32; 3],
+            steal_chance: i32,
+            pool: [i32; 3],
             formation: u8,
             ready: i32,
         }
@@ -409,6 +427,15 @@ mod tests {
                     expected.percentages,
                     "percentages {index}:{slot}"
                 );
+                assert_eq!(actual.steal_chance_percent, expected.steal_chance);
+                assert_eq!(
+                    [
+                        actual.steal_pool.money,
+                        actual.steal_pool.item_id as i32,
+                        actual.steal_pool.item_count
+                    ],
+                    expected.pool
+                );
                 assert_eq!(setup.formation_slots[slot], Some(expected.formation));
                 assert_eq!(
                     setup.battle.timeline().meter(slot).unwrap().ready,
@@ -428,6 +455,48 @@ mod tests {
             shuffle_enemy_slots(&mut enemies, &mut rng);
             assert_eq!(enemies, case.result);
             assert_eq!((rng.state(), rng.draws()), (case.next_seed, case.draws));
+        }
+        use super::super::{
+            battle::AttackError,
+            commands::{BattleCommands, CommandError},
+        };
+        for role in 0..5 {
+            let mut party = PartyState::default();
+            party.set_in_team(0, false);
+            party.set_in_team(role, true);
+            let setup = BattleSetup::new(
+                &party,
+                &StatsState::default(),
+                &data,
+                [Some(7301), None, None, None, None, None],
+                Opening::PartyReady,
+                CombatRng::new(6),
+                123,
+            )
+            .unwrap();
+            assert_eq!(
+                setup
+                    .battle
+                    .actor(role as usize)
+                    .unwrap()
+                    .steal_chance_percent,
+                0
+            );
+            let mut commands = BattleCommands::new(setup.battle);
+            match role {
+                1 => assert_eq!(
+                    commands.queue_attack(1, 5),
+                    Err(CommandError::UnsupportedMultiHit)
+                ),
+                3 => {
+                    assert_eq!(
+                        commands.queue_attack(3, 5),
+                        Err(CommandError::Attack(AttackError::UnsupportedOnHitEffect))
+                    );
+                    assert!(commands.queue_defend(3).is_ok());
+                }
+                _ => assert!(commands.queue_attack(role as usize, 5).is_ok()),
+            }
         }
         eprintln!(
             "Compared {} native scalar battle setups and {} permutations",

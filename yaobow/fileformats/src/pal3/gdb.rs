@@ -24,6 +24,9 @@ pub struct RoleDefinition {
     /// Native conditions 1..23 installed at battle entry.
     pub initial_conditions: [bool; 23],
     pub status_immune: bool,
+    pub stealable_money: i16,
+    pub stealable_item: u32,
+    pub stealable_item_count: i16,
     pub qi_gain: i32,
     pub money: i16,
 }
@@ -72,6 +75,9 @@ pub fn read_roles(bytes: &[u8]) -> io::Result<Vec<RoleDefinition>> {
                 spell_levels: record[0x308..0x30c].try_into().unwrap(),
                 initial_conditions: std::array::from_fn(|i| record[0x2ac + i] != 0),
                 status_immune: record[0x2c5] != 0,
+                stealable_money: i16::from_le_bytes(record[0x34a..0x34c].try_into().unwrap()),
+                stealable_item: integer(0x34c) as u32,
+                stealable_item_count: i16::from_le_bytes(record[0x350..0x352].try_into().unwrap()),
                 qi_gain: integer(0x30c),
                 // Native settlement 0x4fb3f0 sign-extends this field.
                 money: i16::from_le_bytes(record[0x352..0x354].try_into().unwrap()),
@@ -186,6 +192,8 @@ pub struct ItemDefinition {
     pub hit_divisor: i32,
     /// Qi discount, MP discount, critical bonus, native fourth percentage.
     pub combat_percentages: [i16; 4],
+    /// Native weapon conditions 1..23; positive amounts are on-hit percentages.
+    pub weapon_condition_flags: [bool; 23],
 }
 
 /// Read common metadata and stat effects from the compiled database's item block.
@@ -236,6 +244,7 @@ pub fn read_items(bytes: &[u8]) -> io::Result<Vec<ItemDefinition>> {
                 combat_percentages: std::array::from_fn(|i| {
                     i16::from_le_bytes(record[0x300 + i * 2..0x302 + i * 2].try_into().unwrap())
                 }),
+                weapon_condition_flags: std::array::from_fn(|i| record[0x29c + i] != 0),
             })
         })
         .collect()
@@ -277,6 +286,8 @@ mod tests {
         record[0x2c5] = 1;
         record[0x30c..0x310].copy_from_slice(&8i32.to_le_bytes());
         record[0x350..0x352].copy_from_slice(&123i16.to_le_bytes());
+        record[0x34a..0x34c].copy_from_slice(&(-12i16).to_le_bytes());
+        record[0x34c..0x350].copy_from_slice(&6119u32.to_le_bytes());
         record[0x352..0x354].copy_from_slice(&(-30i16).to_le_bytes());
         let roles = read_roles(&bytes).unwrap();
         let role = &roles[0];
@@ -304,6 +315,14 @@ mod tests {
             std::array::from_fn(|i| matches!(i, 5 | 22))
         );
         assert!(role.status_immune);
+        assert_eq!(
+            (
+                role.stealable_money,
+                role.stealable_item,
+                role.stealable_item_count
+            ),
+            (-12, 6119, 123)
+        );
     }
 
     #[test]
@@ -418,6 +437,7 @@ mod tests {
         bytes[0xa0 + 0x275] = 2;
         bytes[0xa0 + 0x276] = 3;
         bytes[0xa0 + 0x2c0..0xa0 + 0x2c2].copy_from_slice(&2i16.to_le_bytes());
+        bytes[0xa0 + 0x29e] = 1;
         bytes[0xa0 + 0x2f8..0xa0 + 0x2fa].copy_from_slice(&(-1i16).to_le_bytes());
         bytes[0xa0 + 0x2fc..0xa0 + 0x300].copy_from_slice(&3i32.to_le_bytes());
         for (i, percentage) in [-10i16, 20, -30, 40].iter().enumerate() {
@@ -445,6 +465,10 @@ mod tests {
         assert_eq!(items[0].elements, [false, false, true, false, false]);
         assert_eq!(items[0].hit_divisor, 3);
         assert_eq!(items[0].combat_percentages, [-10, 20, -30, 40]);
+        assert_eq!(
+            items[0].weapon_condition_flags,
+            std::array::from_fn(|i| i == 2)
+        );
         assert_eq!(items[1].id, 456);
         assert_eq!(items[1].amounts, [0; 12]);
     }

@@ -18,6 +18,11 @@ pub enum CommandError {
     UnknownAction,
     NotStarted,
     HitAlreadyConsumed,
+    GuardAlreadyActivated,
+    PresentationAlreadyCompleted,
+    WrongCommand,
+    NotActive,
+    QueueFull,
     IdExhausted,
 }
 
@@ -32,31 +37,52 @@ pub enum CommandEvent {
         id: ActionId,
         reason: AttackError,
     },
+    DefendStarted {
+        id: ActionId,
+        source: usize,
+    },
+    DefendEnded {
+        id: ActionId,
+        source: usize,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandKind {
+    Attack,
+    Defend,
 }
 
 #[derive(Clone, Copy)]
-struct PendingAttack {
+struct PendingCommand {
     id: ActionId,
     source: usize,
     target: usize,
     started: bool,
     hit_consumed: bool,
+    kind: CommandKind,
+    captured_turn: i32,
+    presentation_done: bool,
 }
 
-/// Ordinary single-hit command flow, with presentation-driven hit/completion
-/// signals. Native melee has no spell-preparation delay to approximate.
+/// Ordinary single-hit and defend command flow, driven by presentation signals.
+/// Native melee has no spell-preparation delay to approximate.
 pub struct BattleCommands {
     battle: BattleState,
-    queue: [Option<PendingAttack>; ACTOR_SLOTS],
+    queue: [Option<PendingCommand>; 1024],
     next_id: u64,
+    active: bool,
+    processed_turns: [i32; ACTOR_SLOTS],
 }
 
 impl BattleCommands {
     pub fn new(battle: BattleState) -> Self {
         Self {
             battle,
-            queue: [None; ACTOR_SLOTS],
+            queue: [None; 1024],
             next_id: 0,
+            active: true,
+            processed_turns: [0; ACTOR_SLOTS],
         }
     }
 
@@ -72,21 +98,28 @@ impl BattleCommands {
         self.battle.timeline_mut().set_paused(paused);
     }
 
+    /// Native battle mode 2; distinct from pausing or stopping the meter clock.
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
     pub fn ready_actors(&self) -> impl Iterator<Item = usize> + '_ {
         (0..ACTOR_SLOTS).filter(|&source| {
-            self.battle.actor(source).is_some_and(|actor| {
-                actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
-            }) && self.battle.timeline().meter(source).is_some_and(|meter| {
-                meter.ready >= READY_THRESHOLD && !meter.preparing && !meter.held()
-            }) && !self
-                .queue
-                .iter()
-                .flatten()
-                .any(|command| command.source == source)
+            self.active
+                && self.battle.actor(source).is_some_and(|actor| {
+                    actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+                })
+                && self.battle.timeline().meter(source).is_some_and(|meter| {
+                    meter.ready >= READY_THRESHOLD && !meter.preparing && !meter.held()
+                })
+                && !self.source_busy(source)
         })
     }
 
     pub fn queue_attack(&mut self, source: usize, target: usize) -> Result<ActionId, CommandError> {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
         self.battle
             .validate_physical(source, target)
             .map_err(CommandError::Attack)?;
@@ -96,33 +129,28 @@ impl BattleCommands {
         if source < 5 && self.battle.actor(source).unwrap().hit_divisor > 1 {
             return Err(CommandError::UnsupportedMultiHit);
         }
-        if self
-            .queue
-            .iter()
-            .flatten()
-            .any(|command| command.source == source)
-        {
+        if self.source_busy(source) {
             return Err(CommandError::Busy);
         }
         let meter = self.battle.timeline().meter(source).unwrap();
         if meter.ready < READY_THRESHOLD || meter.preparing || meter.held() {
             return Err(CommandError::NotReady);
         }
-        let next = self
-            .next_id
-            .checked_add(1)
-            .ok_or(CommandError::IdExhausted)?;
-        let slot = self.queue.iter().position(Option::is_none).unwrap();
-        self.next_id = next;
-        let id = ActionId(next);
-        self.queue[slot] = Some(PendingAttack {
-            id,
-            source,
-            target,
-            started: false,
-            hit_consumed: false,
-        });
-        Ok(id)
+        self.insert_command(source, target, CommandKind::Attack)
+    }
+
+    pub fn queue_defend(&mut self, source: usize) -> Result<ActionId, CommandError> {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
+        self.validate_defend(source).map_err(CommandError::Attack)?;
+        if self.source_busy(source) {
+            return Err(CommandError::Busy);
+        }
+        if !self.ready_actors().any(|slot| slot == source) {
+            return Err(CommandError::NotReady);
+        }
+        self.insert_command(source, source, CommandKind::Defend)
     }
 
     pub fn queue_enemy_physical(
@@ -130,18 +158,21 @@ impl BattleCommands {
         source: usize,
         profile: &EnemyAiProfile,
     ) -> Result<Option<ActionId>, CommandError> {
-        if self
-            .queue
-            .iter()
-            .flatten()
-            .any(|command| command.source == source)
-        {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
+        if self.source_busy(source) {
             return Err(CommandError::Busy);
         }
         if !self.ready_actors().any(|slot| slot == source) {
             return Err(CommandError::NotReady);
         }
-        if self.queue.iter().flatten().any(|command| command.started) {
+        if self
+            .queue
+            .iter()
+            .flatten()
+            .any(|command| command.started && !command.presentation_done)
+        {
             return Err(CommandError::Ai(AiError::UnsupportedPresentation));
         }
         self.queue_enemy_physical_with_rest(source, profile, [true; ACTOR_SLOTS])
@@ -154,12 +185,10 @@ impl BattleCommands {
         profile: &EnemyAiProfile,
         at_rest: [bool; ACTOR_SLOTS],
     ) -> Result<Option<ActionId>, CommandError> {
-        if self
-            .queue
-            .iter()
-            .flatten()
-            .any(|command| command.source == source)
-        {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
+        if self.source_busy(source) {
             return Err(CommandError::Busy);
         }
         if !self.ready_actors().any(|slot| slot == source) {
@@ -177,21 +206,38 @@ impl BattleCommands {
     /// Native command handlers run before the meter update (0x513060).
     /// Starting melee holds the actor and clears both meters (0x513fd0).
     pub fn advance_to(&mut self, now: f32) -> Result<Vec<CommandEvent>, CommandError> {
+        self.advance_to_with_turns(now, self.processed_turns)
+    }
+
+    /// Host snapshots of native actor+0x590, NOT meter readiness-crossing counts.
+    /// Full status/turn processing and its idle/UI/round-limit gates are separate.
+    pub fn advance_to_with_turns(
+        &mut self,
+        now: f32,
+        processed_turns: [i32; ACTOR_SLOTS],
+    ) -> Result<Vec<CommandEvent>, CommandError> {
         if !now.is_finite() || now < self.battle.timeline().time() {
             return Err(CommandError::InvalidClock);
         }
+        self.processed_turns = processed_turns;
         let mut events = vec![];
-        for slot in 0..ACTOR_SLOTS {
+        for slot in 0..self.queue.len() {
             let Some(mut command) = self.queue[slot] else {
                 continue;
             };
             if command.started {
+                if command.kind == CommandKind::Defend {
+                    self.expire_defend(slot, command, &mut events);
+                }
                 continue;
             }
-            if let Err(reason) = self
-                .battle
-                .validate_physical(command.source, command.target)
-            {
+            let validation = match command.kind {
+                CommandKind::Attack => self
+                    .battle
+                    .validate_physical(command.source, command.target),
+                CommandKind::Defend => self.validate_defend(command.source),
+            };
+            if let Err(reason) = validation {
                 self.queue[slot] = None;
                 events.push(CommandEvent::Cancelled {
                     id: command.id,
@@ -199,15 +245,27 @@ impl BattleCommands {
                 });
                 continue;
             }
-            self.battle.timeline_mut().hold_actor(command.source, true);
+            self.battle
+                .timeline_mut()
+                .hold_actor(command.source, command.kind == CommandKind::Attack);
             self.battle.timeline_mut().reset_progress(command.source);
             command.started = true;
+            command.captured_turn = self.processed_turns[command.source];
             self.queue[slot] = Some(command);
-            events.push(CommandEvent::Started {
-                id: command.id,
-                source: command.source,
-                target: command.target,
-            });
+            match command.kind {
+                CommandKind::Attack => events.push(CommandEvent::Started {
+                    id: command.id,
+                    source: command.source,
+                    target: command.target,
+                }),
+                CommandKind::Defend => {
+                    events.push(CommandEvent::DefendStarted {
+                        id: command.id,
+                        source: command.source,
+                    });
+                    self.expire_defend(slot, command, &mut events);
+                }
+            }
         }
         let enabled = std::array::from_fn(|slot| {
             self.battle
@@ -221,8 +279,19 @@ impl BattleCommands {
     /// The animation host calls this on the game thread at the native hit marker.
     /// IDs prevent late/duplicate callbacks from damaging a subsequent action.
     pub fn hit(&mut self, id: ActionId) -> Result<AttackReport, CommandError> {
+        self.hit_with_theft_notice(id, || true)
+    }
+
+    pub fn hit_with_theft_notice(
+        &mut self,
+        id: ActionId,
+        allocate_notice: impl FnMut() -> bool,
+    ) -> Result<AttackReport, CommandError> {
         let slot = self.find(id)?;
         let mut command = self.queue[slot].unwrap();
+        if command.kind != CommandKind::Attack {
+            return Err(CommandError::WrongCommand);
+        }
         if !command.started {
             return Err(CommandError::NotStarted);
         }
@@ -232,17 +301,26 @@ impl BattleCommands {
         command.hit_consumed = true;
         self.queue[slot] = Some(command);
         self.battle
-            .resolve_physical(command.source, command.target)
+            .resolve_physical_with_theft_notice(command.source, command.target, allocate_notice)
             .map_err(CommandError::Attack)
     }
 
     /// Native group completion releases the actor without resetting meters again.
     /// A completed/aborted animation need not have produced a hit.
+    /// Defend completion ends presentation only; its guard command remains active.
     pub fn complete(&mut self, id: ActionId) -> Result<(), CommandError> {
         let slot = self.find(id)?;
-        let command = self.queue[slot].unwrap();
+        let mut command = self.queue[slot].unwrap();
         if !command.started {
             return Err(CommandError::NotStarted);
+        }
+        if command.kind == CommandKind::Defend {
+            if command.presentation_done {
+                return Err(CommandError::PresentationAlreadyCompleted);
+            }
+            command.presentation_done = true;
+            self.queue[slot] = Some(command);
+            return Ok(());
         }
         self.battle.timeline_mut().hold_actor(command.source, false);
         self.queue[slot] = None;
@@ -252,11 +330,102 @@ impl BattleCommands {
     pub fn cancel(&mut self, id: ActionId) -> Result<(), CommandError> {
         let slot = self.find(id)?;
         let command = self.queue[slot].unwrap();
-        if command.started {
+        if command.kind == CommandKind::Defend && command.started {
+            self.battle.set_defending(command.source, false);
+        } else if command.kind == CommandKind::Attack && command.started {
             self.battle.timeline_mut().hold_actor(command.source, false);
         }
         self.queue[slot] = None;
         Ok(())
+    }
+
+    /// Called at the native defend animation's activation signal (0x50ee64).
+    pub fn activate_defend(&mut self, id: ActionId) -> Result<(), CommandError> {
+        let slot = self.find(id)?;
+        let mut command = self.queue[slot].unwrap();
+        if command.kind != CommandKind::Defend {
+            return Err(CommandError::WrongCommand);
+        }
+        if !command.started {
+            return Err(CommandError::NotStarted);
+        }
+        if command.presentation_done {
+            return Err(CommandError::PresentationAlreadyCompleted);
+        }
+        if command.hit_consumed {
+            return Err(CommandError::GuardAlreadyActivated);
+        }
+        command.hit_consumed = true;
+        self.queue[slot] = Some(command);
+        self.battle.set_defending(command.source, true);
+        Ok(())
+    }
+
+    fn expire_defend(
+        &mut self,
+        slot: usize,
+        command: PendingCommand,
+        events: &mut Vec<CommandEvent>,
+    ) {
+        if !self.active
+            || self.battle.timeline().meter(command.source).unwrap().ready >= READY_THRESHOLD
+            || self.processed_turns[command.source] > command.captured_turn
+        {
+            self.battle.set_defending(command.source, false);
+            self.queue[slot] = None;
+            events.push(CommandEvent::DefendEnded {
+                id: command.id,
+                source: command.source,
+            });
+        }
+    }
+
+    fn validate_defend(&self, source: usize) -> Result<(), AttackError> {
+        let actor = self.battle.actor(source).ok_or(AttackError::InvalidActor)?;
+        if !actor.vitals.enabled || actor.vitals.removed || actor.vitals.current.hp <= 0 {
+            return Err(AttackError::InvalidActor);
+        }
+        if actor.unsupported_equipment {
+            return Err(AttackError::UnsupportedEquipment);
+        }
+        Ok(())
+    }
+
+    fn source_busy(&self, source: usize) -> bool {
+        self.queue
+            .iter()
+            .flatten()
+            .any(|command| command.source == source && !command.presentation_done)
+    }
+
+    fn insert_command(
+        &mut self,
+        source: usize,
+        target: usize,
+        kind: CommandKind,
+    ) -> Result<ActionId, CommandError> {
+        let slot = self
+            .queue
+            .iter()
+            .position(Option::is_none)
+            .ok_or(CommandError::QueueFull)?;
+        let next = self
+            .next_id
+            .checked_add(1)
+            .ok_or(CommandError::IdExhausted)?;
+        self.next_id = next;
+        let id = ActionId(next);
+        self.queue[slot] = Some(PendingCommand {
+            id,
+            source,
+            target,
+            kind,
+            started: false,
+            hit_consumed: false,
+            captured_turn: 0,
+            presentation_done: false,
+        });
+        Ok(id)
     }
 
     fn find(&self, id: ActionId) -> Result<usize, CommandError> {
@@ -509,6 +678,307 @@ mod tests {
     }
 
     #[test]
+    fn defend_activates_at_its_marker_and_completion_retains_guard_until_readiness() {
+        let mut baseline = battle();
+        let expected_damage = baseline.resolve_physical(5, 0).unwrap().hp_change;
+        let mut commands = BattleCommands::new(battle());
+        commands.set_running(true);
+        commands.set_paused(true);
+        let guard = commands.queue_defend(0).unwrap();
+        assert_eq!(
+            commands.activate_defend(guard),
+            Err(CommandError::NotStarted)
+        );
+        assert_eq!(commands.hit(guard), Err(CommandError::WrongCommand));
+        assert_eq!(
+            commands.advance_to(0.0).unwrap(),
+            [CommandEvent::DefendStarted {
+                id: guard,
+                source: 0
+            }]
+        );
+        assert!(!commands.battle().timeline().meter(0).unwrap().held());
+        assert_eq!(commands.battle().timeline().meter(0).unwrap().ready, 0);
+        assert!(!commands.battle().actor(0).unwrap().vitals.defending);
+        let rng = *commands.battle().rng();
+        commands.activate_defend(guard).unwrap();
+        assert_eq!(
+            commands.activate_defend(guard),
+            Err(CommandError::GuardAlreadyActivated)
+        );
+        assert_eq!(*commands.battle().rng(), rng);
+        commands
+            .battle
+            .timeline_mut()
+            .set_progress(5, READY_THRESHOLD, 0, false);
+        let enemy = commands.queue_attack(5, 0).unwrap();
+        commands.advance_to(1.0).unwrap();
+        assert_eq!(
+            commands.activate_defend(enemy),
+            Err(CommandError::WrongCommand)
+        );
+        assert_eq!(commands.hit(enemy).unwrap().hp_change, expected_damage / 2);
+        commands.complete(guard).unwrap();
+        assert!(commands.battle().actor(0).unwrap().vitals.defending);
+        assert_eq!(
+            commands.complete(guard),
+            Err(CommandError::PresentationAlreadyCompleted)
+        );
+        commands
+            .battle
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+        let attack = commands.queue_attack(0, 5).unwrap();
+        assert_eq!(
+            commands.advance_to(1.0).unwrap(),
+            [
+                CommandEvent::DefendEnded {
+                    id: guard,
+                    source: 0
+                },
+                CommandEvent::Started {
+                    id: attack,
+                    source: 0,
+                    target: 5
+                },
+            ]
+        );
+        assert!(!commands.battle().actor(0).unwrap().vitals.defending);
+        assert_eq!(
+            commands.activate_defend(guard),
+            Err(CommandError::UnknownAction)
+        );
+        assert_eq!(commands.complete(guard), Err(CommandError::UnknownAction));
+        assert!(commands.battle().timeline().meter(0).unwrap().held());
+        commands.complete(attack).unwrap();
+        commands.complete(enemy).unwrap();
+    }
+
+    #[test]
+    fn defend_expiry_uses_processed_turn_snapshots_and_active_mode_not_clock_pause() {
+        let mut commands = BattleCommands::new(battle());
+        commands.set_paused(true);
+        let guard = commands.queue_defend(0).unwrap();
+        let mut turns = [0; ACTOR_SLOTS];
+        turns[0] = 3;
+        commands.advance_to_with_turns(0.0, turns).unwrap();
+        commands.activate_defend(guard).unwrap();
+        turns[0] = 4;
+        assert_eq!(
+            commands.advance_to_with_turns(f32::NAN, turns),
+            Err(CommandError::InvalidClock)
+        );
+        assert_eq!(commands.processed_turns[0], 3);
+        assert!(commands.battle().actor(0).unwrap().vitals.defending);
+        assert_eq!(
+            commands.advance_to_with_turns(0.0, turns).unwrap(),
+            [CommandEvent::DefendEnded {
+                id: guard,
+                source: 0
+            }]
+        );
+        assert_eq!(commands.battle().timeline().meter(0).unwrap().ready, 0);
+        commands
+            .battle
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+        let guard = commands.queue_defend(0).unwrap();
+        commands.advance_to(0.0).unwrap();
+        commands.activate_defend(guard).unwrap();
+        commands.set_active(false);
+        assert_eq!(commands.queue_defend(5), Err(CommandError::NotActive));
+        assert_eq!(commands.queue_attack(0, 5), Err(CommandError::NotActive));
+        let profile = EnemyAiProfile {
+            role_id: 701,
+            spells: [0; 4],
+            uses_items: false,
+        };
+        assert_eq!(
+            commands.queue_enemy_physical(5, &profile),
+            Err(CommandError::NotActive)
+        );
+        assert_eq!(
+            commands.queue_enemy_physical_with_rest(5, &profile, [true; ACTOR_SLOTS]),
+            Err(CommandError::NotActive)
+        );
+        assert_eq!(commands.ready_actors().next(), None);
+        assert!(commands.battle().actor(0).unwrap().vitals.defending);
+        assert_eq!(
+            commands.advance_to(0.0).unwrap(),
+            [CommandEvent::DefendEnded {
+                id: guard,
+                source: 0
+            }]
+        );
+        assert!(!commands.battle().actor(0).unwrap().vitals.defending);
+    }
+
+    #[test]
+    fn full_command_queue_rejects_without_consuming_an_id_or_readiness() {
+        let mut commands = BattleCommands::new(battle());
+        commands.queue.fill(Some(PendingCommand {
+            id: ActionId(42),
+            source: 4,
+            target: 5,
+            kind: CommandKind::Attack,
+            started: false,
+            hit_consumed: false,
+            captured_turn: 0,
+            presentation_done: false,
+        }));
+        let rng = *commands.battle().rng();
+        assert_eq!(commands.queue_attack(0, 5), Err(CommandError::QueueFull));
+        assert_eq!(commands.queue_defend(0), Err(CommandError::QueueFull));
+        assert_eq!(commands.next_id, 0);
+        assert_eq!(*commands.battle().rng(), rng);
+        assert_eq!(
+            commands.battle().timeline().meter(0).unwrap().ready,
+            READY_THRESHOLD
+        );
+    }
+
+    #[test]
+    fn theft_hit_publishes_inventory_once_and_does_not_repeat_pool_depletion() {
+        use super::super::loot::StealPool;
+        let mut party = battle().actor(0).unwrap().clone();
+        party.steal_chance_percent = 100;
+        let mut enemy = battle().actor(5).unwrap().clone();
+        enemy.steal_pool = StealPool {
+            money: 37,
+            item_id: 6119,
+            item_count: 11,
+        };
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(party);
+        actors[5] = Some(enemy);
+        let mut commands =
+            BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 6, 200));
+        let id = commands.queue_attack(0, 5).unwrap();
+        commands.advance_to(0.0).unwrap();
+        let mut allocations = 0;
+        let theft = commands
+            .hit_with_theft_notice(id, || {
+                allocations += 1;
+                true
+            })
+            .unwrap()
+            .theft
+            .unwrap();
+        let pool = commands.battle().actor(5).unwrap().steal_pool;
+        assert_eq!(allocations, 1);
+        assert_eq!(theft.money, 37 - pool.money);
+        assert_eq!(theft.item, Some((6119, 11 - pool.item_count)));
+        assert_eq!(commands.battle().money(), 200 + theft.money);
+        let rng = *commands.battle().rng();
+        assert_eq!(
+            commands.hit_with_theft_notice(id, || panic!("duplicate hit")),
+            Err(CommandError::HitAlreadyConsumed)
+        );
+        assert_eq!(commands.battle().actor(5).unwrap().steal_pool, pool);
+        assert_eq!(*commands.battle().rng(), rng);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_DEFEND_ORACLE"]
+    fn original_defend_start_activation_and_expiry_match() {
+        use serde::Deserialize;
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct Snapshot {
+            ready: i32,
+            action: i32,
+            held: bool,
+            preparing: bool,
+            defending: bool,
+            active: bool,
+            captured_turn: i32,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            source: usize,
+            held: bool,
+            ready: i32,
+            turn: i32,
+            marker: bool,
+            mode: i32,
+            later_ready: i32,
+            later_turn: i32,
+            initial: Snapshot,
+            activation: Snapshot,
+            #[serde(rename = "final")]
+            final_state: Snapshot,
+            callbacks: Vec<u32>,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_DEFEND_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty());
+        for (index, case) in oracle.cases.iter().enumerate() {
+            let actor = battle().actor(0).unwrap().clone();
+            let mut actors = std::array::from_fn(|_| None);
+            actors[case.source] = Some(actor);
+            let mut state = BattleState::new(actors, Opening::Normal, 6, 0);
+            state
+                .timeline_mut()
+                .set_progress(case.source, case.ready, 500, true);
+            state.timeline_mut().hold_actor(case.source, case.held);
+            let mut commands = BattleCommands::new(state);
+            let id = commands
+                .insert_command(case.source, case.source, CommandKind::Defend)
+                .unwrap();
+            let snapshot = |commands: &BattleCommands| {
+                let meter = commands.battle().timeline().meter(case.source).unwrap();
+                let command = commands
+                    .queue
+                    .iter()
+                    .flatten()
+                    .find(|command| command.id == id);
+                Snapshot {
+                    ready: meter.ready,
+                    action: meter.action,
+                    held: meter.held(),
+                    preparing: meter.preparing,
+                    defending: commands
+                        .battle()
+                        .actor(case.source)
+                        .unwrap()
+                        .vitals
+                        .defending,
+                    active: command.is_some(),
+                    captured_turn: command.map_or(0, |command| command.captured_turn),
+                }
+            };
+            let rng = *commands.battle().rng();
+            let mut turns = [0; ACTOR_SLOTS];
+            turns[case.source] = case.turn;
+            commands.advance_to_with_turns(0.0, turns).unwrap();
+            assert_eq!(snapshot(&commands), case.initial, "start {index}");
+            if case.marker {
+                commands.activate_defend(id).unwrap();
+            }
+            assert_eq!(snapshot(&commands), case.activation, "activation {index}");
+            commands
+                .battle
+                .timeline_mut()
+                .set_progress(case.source, case.later_ready, 0, false);
+            turns[case.source] = case.later_turn;
+            commands.set_active(case.mode == 2);
+            commands.advance_to_with_turns(0.0, turns).unwrap();
+            assert_eq!(snapshot(&commands), case.final_state, "expiry {index}");
+            assert_eq!(*commands.battle().rng(), rng);
+            assert_eq!(case.callbacks, [0x4fe550, 0x5014e0, 0x4fe600]);
+        }
+        eprintln!(
+            "Compared {} native defend lifecycle traces",
+            oracle.cases.len()
+        );
+    }
+
+    #[test]
     #[ignore = "requires PAL3_COMMAND_ORACLE"]
     fn original_melee_start_and_completion_match_meter_transitions() {
         use serde::Deserialize;
@@ -561,12 +1031,15 @@ mod tests {
             battle.timeline_mut().hold_actor(source, case.input.held);
             let mut commands = BattleCommands::new(battle);
             let id = ActionId(1);
-            commands.queue[0] = Some(PendingAttack {
+            commands.queue[0] = Some(PendingCommand {
                 id,
                 source,
                 target,
                 started: false,
                 hit_consumed: false,
+                kind: CommandKind::Attack,
+                captured_turn: 0,
+                presentation_done: false,
             });
             commands.advance_to(0.0).unwrap();
             if case.input.done {

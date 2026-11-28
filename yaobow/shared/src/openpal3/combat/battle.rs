@@ -5,6 +5,7 @@ use super::{
     ai::{
         AiError, EnemyAiProfile, choose_noncasting_physical, choose_noncasting_physical_with_rest,
     },
+    loot::{StealPool, TheftReport},
     native_integer, physical_base_delta,
     resources::CombatVitals,
     timeline::{ACTOR_SLOTS, InitiativeTimeline, Opening, READY_THRESHOLD},
@@ -26,6 +27,9 @@ pub struct PhysicalActor {
     pub counter: bool,
     pub critical_bonus_percent: f32,
     pub unsupported_equipment: bool,
+    pub unsupported_weapon_on_hit: bool,
+    pub steal_chance_percent: i32,
+    pub steal_pool: StealPool,
     /// Native packed formation/element flags, not the GDB stat affinities.
     pub element_table: [u32; 5],
 }
@@ -54,6 +58,9 @@ impl PhysicalActor {
             counter: false,
             critical_bonus_percent: 0.0,
             unsupported_equipment: false,
+            unsupported_weapon_on_hit: false,
+            steal_chance_percent: 0,
+            steal_pool: StealPool::default(),
             element_table: [0; 5],
         }
     }
@@ -84,6 +91,7 @@ pub struct AttackReport {
     pub recipient: Option<usize>,
     pub hp_change: i32,
     pub qi_change: i32,
+    pub theft: Option<TheftReport>,
 }
 
 /// Headless ordinary physical combat state. Command scheduling, enemy decisions,
@@ -138,6 +146,12 @@ impl BattleState {
         self.money
     }
 
+    pub(super) fn set_defending(&mut self, slot: usize, defending: bool) {
+        if let Some(actor) = self.actors.get_mut(slot).and_then(Option::as_mut) {
+            actor.vitals.defending = defending;
+        }
+    }
+
     pub fn choose_enemy_physical(
         &mut self,
         source: usize,
@@ -162,6 +176,17 @@ impl BattleState {
         source: usize,
         target: usize,
     ) -> Result<AttackReport, AttackError> {
+        self.resolve_physical_with_theft_notice(source, target, || true)
+    }
+
+    /// The host may supply actual theft-notice allocation. The headless default
+    /// assumes presentation capacity; allocation failure changes native awards.
+    pub fn resolve_physical_with_theft_notice(
+        &mut self,
+        source: usize,
+        target: usize,
+        allocate_notice: impl FnMut() -> bool,
+    ) -> Result<AttackReport, AttackError> {
         self.validate_physical(source, target)?;
         let attacker = self.actor(source).ok_or(AttackError::InvalidActor)?.clone();
         let defender = self
@@ -182,6 +207,7 @@ impl BattleState {
             recipient: None,
             hp_change: 0,
             qi_change: 0,
+            theft: None,
         };
         if !defender.vitals.enabled || defender.physical_barrier {
             return Ok(report);
@@ -278,6 +304,15 @@ impl BattleState {
                     .wrapping_add(5);
                 self.roll_percent(chance);
             }
+            if self.roll_percent(attacker.steal_chance_percent) {
+                let theft = self.actors[target]
+                    .as_mut()
+                    .unwrap()
+                    .steal_pool
+                    .take(&mut self.rng, allocate_notice);
+                self.money = self.money.wrapping_add(theft.money);
+                report.theft = Some(theft);
+            }
         }
         Ok(report)
     }
@@ -300,6 +335,9 @@ impl BattleState {
         }
         if attacker.unsupported_equipment || defender.unsupported_equipment {
             return Err(AttackError::UnsupportedEquipment);
+        }
+        if attacker.unsupported_weapon_on_hit {
+            return Err(AttackError::UnsupportedOnHitEffect);
         }
         if source >= 5
             && (901..=929).contains(&attacker.normal_attack)
@@ -477,8 +515,35 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_weapon_proc_blocks_its_owner_attack_not_incoming_damage() {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut party = actor();
+        party.unsupported_weapon_on_hit = true;
+        actors[0] = Some(party);
+        actors[5] = Some(actor());
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 6, 200);
+        let before = *battle.rng();
+        assert_eq!(
+            battle.resolve_physical(0, 5),
+            Err(AttackError::UnsupportedOnHitEffect)
+        );
+        assert_eq!(*battle.rng(), before);
+        assert!(battle.resolve_physical(5, 0).unwrap().hp_change < 0);
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ATTACK_ORACLE"]
     fn full_original_physical_actions_match_resources_meter_effects_and_rng() {
+        compare_native_attacks("PAL3_ATTACK_ORACLE", "cases");
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_THEFT_ORACLE"]
+    fn full_original_theft_attacks_match_pools_publications_and_rng() {
+        compare_native_attacks("PAL3_THEFT_ORACLE", "attacks");
+    }
+
+    fn compare_native_attacks(environment: &str, collection: &str) {
         use serde::Deserialize;
         #[derive(Deserialize)]
         struct ActorInput {
@@ -506,6 +571,8 @@ mod tests {
             elements: [u32; 5],
             enabled: bool,
             preparing: bool,
+            #[serde(default)]
+            weapon_on_hit_unsupported: bool,
         }
         #[derive(Deserialize)]
         struct Input {
@@ -514,6 +581,10 @@ mod tests {
             actors: [Option<ActorInput>; ACTOR_SLOTS],
             seed: u32,
             money: i32,
+            #[serde(default)]
+            chance: i32,
+            #[serde(default)]
+            pool: [i32; 3],
         }
         #[derive(Deserialize)]
         struct ActorResult {
@@ -535,23 +606,25 @@ mod tests {
             reflected: bool,
             missed: bool,
             blocked: bool,
+            #[serde(default)]
+            pool: [i32; 3],
+            #[serde(default)]
+            grants: Vec<(u32, i32)>,
+            #[serde(default)]
+            theft_called: bool,
         }
         #[derive(Deserialize)]
         struct Case {
             input: Input,
             result: ResultState,
         }
-        #[derive(Deserialize)]
-        struct Oracle {
-            cases: Vec<Case>,
-        }
-        let oracle: Oracle = serde_json::from_slice(
-            &std::fs::read(std::env::var("PAL3_ATTACK_ORACLE").unwrap()).unwrap(),
-        )
-        .unwrap();
-        assert!(!oracle.cases.is_empty());
-        for (index, case) in oracle.cases.iter().enumerate() {
-            let actors = std::array::from_fn(|slot| {
+        let oracle: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(std::env::var(environment).unwrap()).unwrap())
+                .unwrap();
+        let cases: Vec<Case> = serde_json::from_value(oracle[collection].clone()).unwrap();
+        assert!(!cases.is_empty());
+        for (index, case) in cases.iter().enumerate() {
+            let mut actors = std::array::from_fn(|slot| {
                 case.input.actors[slot].as_ref().map(|a| {
                     let mut result = actor();
                     result.level = a.level;
@@ -577,9 +650,20 @@ mod tests {
                     result.critical_bonus_percent = a.critical_bonus;
                     result.element_table = a.elements;
                     result.vitals.enabled = a.enabled;
+                    result.unsupported_weapon_on_hit = a.weapon_on_hit_unsupported;
                     result
                 })
             });
+            actors[case.input.source]
+                .as_mut()
+                .unwrap()
+                .steal_chance_percent = case.input.chance;
+            let [money, item_id, item_count] = case.input.pool;
+            actors[case.input.target].as_mut().unwrap().steal_pool = StealPool {
+                money,
+                item_id: item_id as u32,
+                item_count,
+            };
             let mut battle =
                 BattleState::new(actors, Opening::Normal, case.input.seed, case.input.money);
             // The native action fixtures start after meter/weapon initialization.
@@ -619,6 +703,26 @@ mod tests {
                 (case.result.money, case.result.seed, case.result.draws),
                 "RNG/money case {index}"
             );
+            let pool = battle.actor(case.input.target).unwrap().steal_pool;
+            assert_eq!(
+                [pool.money, pool.item_id as i32, pool.item_count],
+                case.result.pool,
+                "loot pool {index}"
+            );
+            assert_eq!(
+                report.theft.is_some(),
+                case.result.theft_called,
+                "theft call {index}"
+            );
+            assert_eq!(
+                report
+                    .theft
+                    .and_then(|theft| theft.item)
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+                case.result.grants,
+                "theft publication {index}"
+            );
             for (slot, expected) in case.result.actors.iter().enumerate() {
                 if let Some(expected) = expected {
                     let actual = battle.actor(slot).unwrap();
@@ -645,9 +749,6 @@ mod tests {
                 }
             }
         }
-        eprintln!(
-            "Compared {} full native physical actions",
-            oracle.cases.len()
-        );
+        eprintln!("Compared {} full native physical actions", cases.len());
     }
 }
