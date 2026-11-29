@@ -4,6 +4,7 @@ pub mod commands;
 pub mod loot;
 pub mod resources;
 pub mod setup;
+pub mod sword;
 pub mod timeline;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

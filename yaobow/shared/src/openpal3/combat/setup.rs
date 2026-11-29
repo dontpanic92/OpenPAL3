@@ -3,6 +3,7 @@ use super::{
     ai::EnemyAiProfile,
     battle::{BattleState, PhysicalActor},
     loot::StealPool,
+    sword::MagicSwordCharge,
     timeline::{ACTOR_SLOTS, Opening},
 };
 use crate::openpal3::{
@@ -132,6 +133,10 @@ impl BattleSetup {
             actor.hit_divisor = weapon.hit_divisor.max(1);
             actor.weapon_subtype = weapon.subtype;
             actor.magic_sword = role == 0 && weapon.id == 6603;
+            if actor.magic_sword {
+                let (spell_id, gain) = stats.magic_sword_charge_config();
+                actor.magic_sword_charge = Some(MagicSwordCharge::new(spell_id, gain));
+            }
             for (slot, id) in character.equipment().iter().enumerate() {
                 let item = if slot == 5 {
                     Some(weapon)
@@ -302,6 +307,7 @@ mod tests {
             reduced: bool,
             weapon_subtype: u8,
             magic_sword: bool,
+            sword_state: Option<[i32; 3]>,
             elements: [u32; 5],
             percentages: [f32; 3],
             steal_chance: i32,
@@ -437,6 +443,14 @@ mod tests {
                     (expected.weapon_subtype, expected.magic_sword)
                 );
                 assert_eq!(
+                    actual.magic_sword_charge.map(|state| [
+                        state.spell_id as i32,
+                        state.gain_per_marker,
+                        state.charge.to_bits() as i32,
+                    ]),
+                    expected.sword_state
+                );
+                assert_eq!(
                     [
                         actual.steal_pool.money,
                         actual.steal_pool.item_id as i32,
@@ -517,6 +531,18 @@ mod tests {
                     );
                     assert!(commands.queue_defend(3).is_ok());
                 }
+                0 => assert!(
+                    commands
+                        .queue_attack_with_markers(
+                            0,
+                            5,
+                            AttackMarkers {
+                                primary: 10,
+                                secondary: 20,
+                            }
+                        )
+                        .is_ok()
+                ),
                 _ => assert!(commands.queue_attack(role as usize, 5).is_ok()),
             }
         }

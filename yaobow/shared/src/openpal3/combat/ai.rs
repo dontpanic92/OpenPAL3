@@ -1,3 +1,4 @@
+use crate::openpal3::loaders::stats::StatsData;
 use fileformats::pal3::gdb::RoleDefinition;
 
 use super::{CombatRng, battle::PhysicalActor, timeline::ACTOR_SLOTS};
@@ -30,6 +31,21 @@ pub enum AiError {
     UnsupportedOnHitEffect,
     UnsupportedPresentation,
     UnsupportedEquipment,
+    UnknownSpell,
+    UnsupportedSpellKind,
+    UnsupportedSpellPrerequisite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnemyAction {
+    Physical {
+        target: usize,
+    },
+    /// None targets all opponents. Selection does not spend resources or cast.
+    Spell {
+        spell_id: u32,
+        target: Option<usize>,
+    },
 }
 
 /// Native 0x4d7120 selects healthy/wounded/critical non-casting decision trees.
@@ -55,6 +71,35 @@ pub fn choose_noncasting_physical_with_rest(
     rng: &mut CombatRng,
     at_rest: [bool; ACTOR_SLOTS],
 ) -> Result<Option<usize>, AiError> {
+    choose_action(actors, source, profile, rng, at_rest, None).map(|choice| {
+        choice.map(|action| match action {
+            EnemyAction::Physical { target } => target,
+            EnemyAction::Spell { .. } => unreachable!("non-casting profile"),
+        })
+    })
+}
+
+/// Native offensive-only decision trees. Known buff/heal/special spells reject
+/// the whole profile, never silently disappear to force physical fallback.
+pub fn choose_offensive_action(
+    actors: &[Option<PhysicalActor>; ACTOR_SLOTS],
+    source: usize,
+    profile: &EnemyAiProfile,
+    rng: &mut CombatRng,
+    at_rest: [bool; ACTOR_SLOTS],
+    data: &StatsData,
+) -> Result<Option<EnemyAction>, AiError> {
+    choose_action(actors, source, profile, rng, at_rest, Some(data))
+}
+
+fn choose_action(
+    actors: &[Option<PhysicalActor>; ACTOR_SLOTS],
+    source: usize,
+    profile: &EnemyAiProfile,
+    rng: &mut CombatRng,
+    at_rest: [bool; ACTOR_SLOTS],
+    data: Option<&StatsData>,
+) -> Result<Option<EnemyAction>, AiError> {
     let actor = actors
         .get(source)
         .and_then(Option::as_ref)
@@ -68,7 +113,7 @@ pub fn choose_noncasting_physical_with_rest(
     if profile.role_id == 739 {
         return Err(AiError::UnsupportedBoss);
     }
-    if profile.spells.iter().any(|&id| id != 0) {
+    if data.is_none() && profile.spells.iter().any(|&id| id != 0) {
         return Err(AiError::UnsupportedCasting);
     }
     if profile.uses_items {
@@ -102,6 +147,17 @@ pub fn choose_noncasting_physical_with_rest(
             return Err(AiError::UnsupportedStatusOrFormation);
         }
     }
+    if let Some(data) = data {
+        for &id in profile.spells.iter().filter(|&&id| id != 0) {
+            let spell = data.magic(id).ok_or(AiError::UnknownSpell)?;
+            if spell.kind != 2 || !matches!(spell.target_mode, 3 | 4) || id == 7711 {
+                return Err(AiError::UnsupportedSpellKind);
+            }
+            if spell.prerequisite != -1 {
+                return Err(AiError::UnsupportedSpellPrerequisite);
+            }
+        }
+    }
     let source_hp = actor.vitals.current.hp;
     let source_max = actor.vitals.maximum.hp;
     let healthy = source_hp >= source_max / 2;
@@ -114,6 +170,24 @@ pub fn choose_noncasting_physical_with_rest(
         .filter(|actor| actor.vitals.current.hp < actor.vitals.maximum.hp / 2)
         .count()
         >= 2;
+    let living_party: Vec<_> = actors[..5]
+        .iter()
+        .flatten()
+        .filter(|actor| actor.vitals.enabled)
+        .collect();
+    let average_hp = if living_party.is_empty() {
+        0
+    } else {
+        living_party
+            .iter()
+            .fold(0i32, |sum, actor| sum.wrapping_add(actor.vitals.current.hp))
+            / living_party.len() as i32
+    };
+    let select = |area: bool, hp: i32| {
+        data.and_then(|data| {
+            select_offensive_spell(profile, data, actor.vitals.current.mp, area, hp)
+        })
+    };
     // The original samples each slot in order, including absent slots, rather
     // than choosing uniformly among living party members.
     let mut start = ACTOR_SLOTS;
@@ -133,19 +207,42 @@ pub fn choose_noncasting_physical_with_rest(
         }
         // The critical tree tries an ordinary hit before any spell attempt.
         if critical && slot < 5 && at_rest[slot] {
-            return Ok(Some(slot));
+            return Ok(Some(EnemyAction::Physical { target: slot }));
         }
         if party_needs_area_action {
-            // The area spell/item attempt cannot succeed in this profile, but
-            // still advances RNG once in every enabled candidate's traversal.
-            rng.next_u15();
+            // The cached area attempt draws even if no eligible spell exists.
+            let roll = rng.next_u15() % 1024;
+            if roll < if healthy { 379 } else { 256 } && average_hp != 0 {
+                if let Some(spell_id) = select(true, average_hp) {
+                    return Ok(Some(EnemyAction::Spell {
+                        spell_id,
+                        target: None,
+                    }));
+                }
+            }
         }
         if slot < 5 {
-            // Healthy and wounded trees try a 15%/10% spell action before
-            // falling back to physical. Unavailable casting still draws.
-            rng.next_u15();
+            // A 15%/10% casting attempt prefers area, then single-target,
+            // before physical fallback. Unavailable casting still draws.
+            let roll = rng.next_u15() % 1024;
+            if roll < if healthy { 154 } else { 102 } {
+                if average_hp != 0 {
+                    if let Some(spell_id) = select(true, average_hp) {
+                        return Ok(Some(EnemyAction::Spell {
+                            spell_id,
+                            target: None,
+                        }));
+                    }
+                }
+                if let Some(spell_id) = select(false, actor.vitals.current.hp) {
+                    return Ok(Some(EnemyAction::Spell {
+                        spell_id,
+                        target: Some(slot),
+                    }));
+                }
+            }
             if at_rest[slot] {
-                return Ok(Some(slot));
+                return Ok(Some(EnemyAction::Physical { target: slot }));
             }
         }
         // Only the healthy tree has these nested enemy-side 30% attempts.
@@ -154,6 +251,34 @@ pub fn choose_noncasting_physical_with_rest(
         }
     }
     Ok(None)
+}
+
+/// Native 0x4f5070: nearest signed base effect to requested HP, first tie wins.
+/// Affordability compares raw MP cost, even when spending discounts exist.
+fn select_offensive_spell(
+    profile: &EnemyAiProfile,
+    data: &StatsData,
+    mp: i32,
+    area: bool,
+    hp: i32,
+) -> Option<u32> {
+    let mut best = None;
+    let mut distance = i32::MAX;
+    for &id in profile.spells.iter().filter(|&&id| id != 0) {
+        let spell = data.magic(id).unwrap();
+        if spell.target_mode != if area { 4 } else { 3 } || spell.mp_cost > mp {
+            continue;
+        }
+        let delta = i32::from(spell.base_effect)
+            .wrapping_abs()
+            .wrapping_sub(hp.wrapping_abs())
+            .wrapping_abs();
+        if delta < distance {
+            distance = delta;
+            best = Some(id);
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -387,6 +512,147 @@ mod tests {
         }
         eprintln!(
             "Compared {} native non-casting AI decisions",
+            oracle.cases.len()
+        );
+    }
+
+    #[test]
+    fn unsupported_known_spell_categories_do_not_advance_rng() {
+        use fileformats::pal3::gdb::MagicDefinition;
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&[MagicDefinition {
+            id: 206,
+            kind: 1,
+            target_mode: 1,
+            prerequisite: -1,
+            ..Default::default()
+        }]);
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        actors[5] = Some(actor());
+        let mut profile = profile();
+        profile.spells[0] = 206;
+        let mut rng = CombatRng::new(6);
+        let before = rng;
+        assert_eq!(
+            choose_offensive_action(&actors, 5, &profile, &mut rng, [true; ACTOR_SLOTS], &data),
+            Err(AiError::UnsupportedSpellKind)
+        );
+        assert_eq!(rng, before);
+    }
+
+    #[test]
+    fn offensive_selection_uses_first_nearest_effect_and_raw_mana_cost() {
+        use fileformats::pal3::gdb::MagicDefinition;
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&[
+            MagicDefinition {
+                id: 207,
+                kind: 2,
+                target_mode: 3,
+                mp_cost: 20,
+                base_effect: -40,
+                prerequisite: -1,
+                ..Default::default()
+            },
+            MagicDefinition {
+                id: 215,
+                kind: 2,
+                target_mode: 3,
+                mp_cost: 20,
+                base_effect: -60,
+                prerequisite: -1,
+                ..Default::default()
+            },
+        ]);
+        let mut profile = profile();
+        profile.spells = [207, 215, 0, 0];
+        assert_eq!(
+            select_offensive_spell(&profile, &data, 20, false, 50),
+            Some(207)
+        );
+        assert_eq!(select_offensive_spell(&profile, &data, 19, false, 50), None);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_OFFENSIVE_AI_ORACLE and original assets"]
+    fn native_offensive_ai_matches_spell_targets_and_rng() {
+        use common::store_ext::StoreExt2;
+        use serde::Deserialize;
+        #[derive(Deserialize)]
+        struct Actor {
+            hp: i32,
+            max_hp: i32,
+            enabled: bool,
+            at_rest: bool,
+        }
+        #[derive(Deserialize)]
+        struct ResultState {
+            proposal: Option<[i32; 4]>,
+            returned: u8,
+            seed: u32,
+            draws: u32,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            role_id: u32,
+            mp: i32,
+            actors: [Option<Actor>; ACTOR_SLOTS],
+            source: usize,
+            seed: u32,
+            result: ResultState,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+        }
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let data = StatsData::load(
+            &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+                .unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap(),
+        )
+        .unwrap();
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_OFFENSIVE_AI_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty());
+        for (index, case) in oracle.cases.iter().enumerate() {
+            let mut actors = std::array::from_fn(|slot| {
+                case.actors[slot].as_ref().map(|input| {
+                    let mut result = actor();
+                    result.vitals.current.hp = input.hp;
+                    result.vitals.maximum.hp = input.max_hp;
+                    result.vitals.enabled = input.enabled;
+                    result
+                })
+            });
+            actors[case.source].as_mut().unwrap().vitals.current.mp = case.mp;
+            let rest =
+                std::array::from_fn(|slot| case.actors[slot].as_ref().is_none_or(|a| a.at_rest));
+            let profile = EnemyAiProfile::from_role(data.combat_role(case.role_id).unwrap());
+            let mut rng = CombatRng::new(case.seed);
+            let choice =
+                choose_offensive_action(&actors, case.source, &profile, &mut rng, rest, &data)
+                    .unwrap();
+            let proposal = choice.map(|action| match action {
+                EnemyAction::Physical { target } => [0x103, 0, case.source as i32, target as i32],
+                EnemyAction::Spell { spell_id, target } => [
+                    0x105,
+                    spell_id as i32,
+                    case.source as i32,
+                    target.map_or(-1, |t| t as i32),
+                ],
+            });
+            assert_eq!(proposal, case.result.proposal, "native caster {index}");
+            assert_eq!(
+                (choice.is_some() as u8, rng.state(), rng.draws()),
+                (case.result.returned, case.result.seed, case.result.draws),
+                "native caster RNG {index}"
+            );
+        }
+        eprintln!(
+            "Compared {} native offensive-caster decisions",
             oracle.cases.len()
         );
     }

@@ -3,11 +3,13 @@ use crate::openpal3::states::stats::{Attributes, Resources};
 use super::{
     CombatRng,
     ai::{
-        AiError, EnemyAiProfile, choose_noncasting_physical, choose_noncasting_physical_with_rest,
+        AiError, EnemyAction, EnemyAiProfile, choose_noncasting_physical,
+        choose_noncasting_physical_with_rest, choose_offensive_action,
     },
     loot::{StealPool, TheftReport},
     native_integer, physical_base_delta,
     resources::CombatVitals,
+    sword::MagicSwordCharge,
     timeline::{ACTOR_SLOTS, InitiativeTimeline, Opening, READY_THRESHOLD},
 };
 
@@ -21,6 +23,7 @@ pub struct PhysicalActor {
     pub hit_divisor: i32,
     pub weapon_subtype: u8,
     pub magic_sword: bool,
+    pub magic_sword_charge: Option<MagicSwordCharge>,
     pub reduced_pattern: bool,
     pub double_damage: bool,
     pub reflect: bool,
@@ -54,6 +57,7 @@ impl PhysicalActor {
             hit_divisor: 1,
             weapon_subtype: 0,
             magic_sword: false,
+            magic_sword_charge: None,
             reduced_pattern: false,
             double_damage: false,
             reflect: false,
@@ -156,6 +160,18 @@ impl BattleState {
         }
     }
 
+    pub(super) fn advance_magic_sword_charge(&mut self, source: usize) {
+        if source == 0 {
+            if let Some(actor) = self.actors[source].as_mut() {
+                if actor.magic_sword {
+                    if let Some(charge) = actor.magic_sword_charge.as_mut() {
+                        charge.advance_marker();
+                    }
+                }
+            }
+        }
+    }
+
     pub fn choose_enemy_physical(
         &mut self,
         source: usize,
@@ -171,6 +187,16 @@ impl BattleState {
         at_rest: [bool; ACTOR_SLOTS],
     ) -> Result<Option<usize>, AiError> {
         choose_noncasting_physical_with_rest(&self.actors, source, profile, &mut self.rng, at_rest)
+    }
+
+    pub fn choose_enemy_offensive_action(
+        &mut self,
+        source: usize,
+        profile: &EnemyAiProfile,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<Option<EnemyAction>, AiError> {
+        choose_offensive_action(&self.actors, source, profile, &mut self.rng, at_rest, data)
     }
 
     /// Resolves effects after preparation, not player-command submission.

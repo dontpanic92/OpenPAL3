@@ -197,9 +197,12 @@ impl CharacterStats {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 struct MagicSwordStats {
     attack_bonus: i32,
     element: i32,
+    spell_id: u32,
+    charge_per_marker: i32,
 }
 
 impl Default for MagicSwordStats {
@@ -208,6 +211,8 @@ impl Default for MagicSwordStats {
         Self {
             attack_bonus: 35,
             element: 3,
+            spell_id: 2224,
+            charge_per_marker: 10,
         }
     }
 }
@@ -228,6 +233,13 @@ impl Default for StatsState {
 }
 
 impl StatsState {
+    pub fn magic_sword_charge_config(&self) -> (u32, i32) {
+        (
+            self.magic_sword.spell_id,
+            self.magic_sword.charge_per_marker,
+        )
+    }
+
     pub fn hazard_damage(
         &mut self,
         party: &PartyState,

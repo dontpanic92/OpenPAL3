@@ -160,7 +160,7 @@ impl BattleCommands {
             return Err(CommandError::UnsupportedMultiHit);
         }
         if markers.is_some() {
-            if actor.magic_sword {
+            if actor.magic_sword && actor.magic_sword_charge.is_none() {
                 return Err(CommandError::UnsupportedMagicSword);
             }
             // Seven is the maximum divisor in the shipped weapon catalog.
@@ -386,6 +386,7 @@ impl BattleCommands {
         }
         command.consumed_markers |= matched;
         self.queue[slot] = Some(command);
+        self.battle.advance_magic_sword_charge(command.source);
         let actor = self.battle.actor(command.source).unwrap();
         let count = if command.source >= 5 && frame != markers.primary {
             0
@@ -696,6 +697,53 @@ mod tests {
         );
         assert_eq!(commands.next_id, 0);
         assert_eq!(*commands.battle().rng(), rng);
+    }
+
+    #[test]
+    fn magic_sword_charge_advances_on_matching_markers_even_when_attack_misses() {
+        use super::super::sword::MagicSwordCharge;
+        let mut attacker = battle().actor(0).unwrap().clone();
+        attacker.attributes.attack = 0;
+        attacker.magic_sword = true;
+        attacker.magic_sword_charge = Some(MagicSwordCharge::new(2224, 10));
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(attacker);
+        actors[5] = Some(battle().actor(5).unwrap().clone());
+        let mut commands =
+            BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 6, 200));
+        let id = commands
+            .queue_attack_with_markers(
+                0,
+                5,
+                AttackMarkers {
+                    primary: 10,
+                    secondary: 20,
+                },
+            )
+            .unwrap();
+        commands.advance_to(0.0).unwrap();
+        assert_eq!(
+            commands.hit_frame(id, 10).unwrap()[0].outcome,
+            AttackOutcome::Miss
+        );
+        let charge = |commands: &BattleCommands| {
+            commands
+                .battle()
+                .actor(0)
+                .unwrap()
+                .magic_sword_charge
+                .unwrap()
+                .charge
+        };
+        assert_eq!(charge(&commands), 10.0);
+        assert!(commands.hit_frame(id, 15).unwrap().is_empty());
+        assert_eq!(
+            commands.hit_frame(id, 10),
+            Err(CommandError::HitAlreadyConsumed)
+        );
+        assert_eq!(charge(&commands), 10.0);
+        commands.hit_frame(id, 20).unwrap();
+        assert_eq!(charge(&commands), 20.0);
     }
 
     #[test]
