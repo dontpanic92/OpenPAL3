@@ -2220,3 +2220,43 @@ midway through the next interval, repeat, pause and a fresh nonstored reload.
 Stepping waits for completed frames rather than assuming a fixed wall-clock
 FPS. The M10 original timer callback and M06 rejection also pass again.
 Owned game and slots96/97 are removed; user saves are unchanged.
+
+### Stored rotation mechanisms
+
+Both M08/1 doors now execute their complete manual `(16,1)` programs.
+`door01` rotates from its flipped authored pose to yaw **280.07852 degrees**;
+`door02` rotates from zero to **277.96964 degrees**, taking the negative
+short arc rather than a nearly complete positive turn. Each rotation lasts
+**3 seconds** and consumes its single research count. `ctrl01`'s original
+`func7001` starts both through nonwaiting `giGOMTouch`; its other candle and
+camera operations retain their existing behavior and limitations.
+
+Native task1 dispatcher `0x0059f72e` reads target X/Y/Z; configuration
+`0x00597b20` stores them at `+0x58` and duration at `+0x44`.
+Startup `0x00597470` captures the owner's current Euler rotation from
+`+0xa0`, clears elapsed time and computes the yaw difference using the
+180/360-degree wrap rules. Update `0x00597740` interpolates **only yaw**:
+the output retains captured pitch/roll, regardless of target X/Z.
+It clamps elapsed time and completes at **elapsed >= duration**.
+Rotation updates preserve current position and scale, rather than moving
+back to the task16 position or overwriting later scripted placement.
+
+The implementation reuses the existing two-task clocks, task16 startup,
+single-use guards, stored pose/cursor path and task-owned audio.
+Stored rotation also retains its captured Euler angles; missing or nonfinite
+captures are rejected without mutating the destination entity.
+The original `door02` sound `WC001`, with sound_time=-1, begins at rotation
+startup, survives until group cleanup and resumes under a new owner on reload.
+Pause holds motion; reset cancels the pending program and its capture.
+Rotating FLOATs, rotation rollback and mixed/parallel programs remain gated.
+Floating motion census remains **71**: these doors are non-floating mechanisms.
+
+All **45** focused original-asset motion/platform/scene regressions pass,
+along with affected all-target checks, formatting and the release build.
+The rotation regression verifies both originals, captured pitch/roll even
+after scripted edits, unchanged placement/scale, every-tick JSON restore,
+invalid-capture rejection, pause, cancellation and audio ownership.
+Final-release live validation executes original `ctrl01`/`func7001`, checks
+both saved matrix trajectories, midpoint and completed reloads, pause,
+single-use nonretrigger, resumed sound ownership and PNG frame readback.
+Owned game and slots96/97 are removed; user saves are unchanged.

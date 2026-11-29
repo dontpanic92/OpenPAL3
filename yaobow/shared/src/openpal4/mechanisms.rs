@@ -108,6 +108,8 @@ enum RollbackCursor {
 struct LinearProgress {
     tasks: Option<[MotionTaskClock; 2]>,
     start: Option<Vec3>,
+    #[serde(default)]
+    rotation: Option<Vec3>,
     pose: Mat44,
 }
 
@@ -306,6 +308,13 @@ struct LinearProgram {
     group: Option<MotionTaskGroup<2>>,
     start: Option<Vec3>,
     automatic_pending: bool,
+    yaw: Option<LinearYaw>,
+}
+
+struct LinearYaw {
+    target: f32,
+    reference: Vec3,
+    start: Option<Vec3>,
 }
 
 pub(crate) struct ObjectMotion {
@@ -391,7 +400,10 @@ impl ObjectMotion {
         };
         let movement_type = movement.get_property(Task::TYPE)?.value_i32()?;
         let combined = movement_type == 10;
-        if !matches!(movement_type, 0 | 10) || (combined && (!floating || rollback_task.is_none()))
+        let rotating = movement_type == 1;
+        if !matches!(movement_type, 0 | 1 | 10)
+            || (combined && (!floating || rollback_task.is_none()))
+            || (rotating && (floating || rollback_task.is_some()))
         {
             return None;
         }
@@ -406,6 +418,17 @@ impl ObjectMotion {
                 Task::MOVMENT_EFFECT_NAME,
                 Task::MOVMENT_SOUND_NAME,
                 Task::MOVMENT_SOUND_TIME,
+            )
+        } else if rotating {
+            (
+                [
+                    Task::ROTATE_TARGET_X,
+                    Task::ROTATE_TARGET_Y,
+                    Task::ROTATE_TARGET_Z,
+                ],
+                Task::ROTATE_EFFECT_NAME,
+                Task::ROTATE_SOUND_NAME,
+                Task::ROTATE_SOUND_TIME,
             )
         } else {
             (
@@ -524,7 +547,7 @@ impl ObjectMotion {
         } else {
             None
         };
-        let linear = if floating && rollback_task.is_none() {
+        let mut linear = if (floating || rotating) && rollback_task.is_none() {
             Some(LinearProgram {
                 waits: [
                     scalar(start, Task::WAIT_TIME)?,
@@ -533,6 +556,19 @@ impl ObjectMotion {
                 group: None,
                 start: None,
                 automatic_pending: automatic != 0 && entry.active != 0,
+                yaw: if rotating {
+                    scalar(movement, Task::ROTATE_TARGET_X)?;
+                    scalar(movement, Task::ROTATE_TARGET_Z)?;
+                    Some(LinearYaw {
+                        target: scalar(movement, Task::ROTATE_TARGET_Y)
+                            .filter(|yaw| (0. ..=360.).contains(yaw))?
+                            .to_radians(),
+                        reference: Vec3::new(0., 0., 0.),
+                        start: None,
+                    })
+                } else {
+                    None
+                },
             })
         } else {
             None
@@ -559,6 +595,13 @@ impl ObjectMotion {
                 rotation.z.to_radians(),
             );
         }
+        if let Some(yaw) = linear.as_mut().and_then(|linear| linear.yaw.as_mut()) {
+            yaw.reference = Vec3::new(
+                rotation.x.to_radians(),
+                rotation.y.to_radians(),
+                rotation.z.to_radians(),
+            );
+        }
         let scale = entry
             .get_property(Fixed::SCALE)
             .and_then(GobProperty::value_f32)
@@ -575,11 +618,15 @@ impl ObjectMotion {
             .set_position(&position);
         Some(RefCell::new(Self {
             initial_transform: *transform.matrix(),
-            target: Vec3::new(
-                scalar(movement, target_properties[0])?,
-                scalar(movement, target_properties[1])?,
-                scalar(movement, target_properties[2])?,
-            ),
+            target: if rotating {
+                position
+            } else {
+                Vec3::new(
+                    scalar(movement, target_properties[0])?,
+                    scalar(movement, target_properties[1])?,
+                    scalar(movement, target_properties[2])?,
+                )
+            },
             duration,
             stored: integer(Fixed::STORE, 0) != 0,
             sound: (!sound.is_empty()).then(|| sound.to_owned()),
@@ -625,6 +672,9 @@ impl ObjectMotion {
             linear.automatic_pending = false;
             linear.group = Some(MotionTaskGroup::new(linear.waits, 1));
             linear.start = None;
+            if let Some(yaw) = linear.yaw.as_mut() {
+                yaw.start = None;
+            }
         } else {
             self.apply_pose(entity);
         }
@@ -690,17 +740,48 @@ impl ObjectMotion {
             match event {
                 MotionTaskEvent::Started(0) => self.apply_authored_pose(entity),
                 MotionTaskEvent::Started(1) => {
-                    self.linear.as_mut().unwrap().start =
-                        Some(entity.transform().borrow().position());
+                    let transform = entity.transform();
+                    let transform = transform.borrow();
+                    let linear = self.linear.as_mut().unwrap();
+                    linear.start = Some(transform.position());
+                    if let Some(yaw) = linear.yaw.as_mut() {
+                        yaw.start = Some(captured_rotation(transform.matrix(), &yaw.reference));
+                    }
                 }
                 MotionTaskEvent::Moved(elapsed) => {
                     self.progress.elapsed = Some(elapsed);
-                    let start = self.linear.as_ref().unwrap().start.unwrap();
-                    entity.transform().borrow_mut().set_position(&Vec3::lerp(
-                        &start,
-                        &self.target,
-                        elapsed / self.duration,
-                    ));
+                    let linear = self.linear.as_ref().unwrap();
+                    if let Some(yaw) = linear.yaw.as_ref() {
+                        let start = yaw.start.unwrap();
+                        let rotation = Vec3::new(
+                            start.x,
+                            start.y
+                                + shortest_yaw_delta(start.y, yaw.target)
+                                    * (elapsed / self.duration),
+                            start.z,
+                        );
+                        let transform = entity.transform();
+                        let mut transform = transform.borrow_mut();
+                        let scale = |column: usize| {
+                            (0..3)
+                                .map(|row| transform.matrix()[row][column].powi(2))
+                                .sum::<f32>()
+                                .sqrt()
+                        };
+                        let mut pose = Transform::new();
+                        pose.rotate_axis_angle_local(&Vec3::BACK, rotation.z)
+                            .rotate_axis_angle_local(&Vec3::UP, rotation.y)
+                            .rotate_axis_angle_local(&Vec3::EAST, rotation.x)
+                            .scale_local(&Vec3::new(scale(0), scale(1), scale(2)))
+                            .set_position(&transform.position());
+                        transform.set_matrix(*pose.matrix());
+                    } else {
+                        entity.transform().borrow_mut().set_position(&Vec3::lerp(
+                            &linear.start.unwrap(),
+                            &self.target,
+                            elapsed / self.duration,
+                        ));
+                    }
                 }
                 _ => {}
             }
@@ -885,6 +966,7 @@ impl ObjectMotion {
         progress.linear = self.linear.as_ref().map(|linear| LinearProgress {
             tasks: linear.group.as_ref().map(|group| group.tasks),
             start: linear.start,
+            rotation: linear.yaw.as_ref().and_then(|yaw| yaw.start),
             pose: *entity.transform().borrow().matrix(),
         });
         progress.rollback = self.rollback.as_ref().map(|rollback| RollbackProgress {
@@ -1005,6 +1087,11 @@ impl ObjectMotion {
                 || saved
                     .start
                     .is_some_and(|p| ![p.x, p.y, p.z].iter().all(|v| v.is_finite()))
+                || saved
+                    .rotation
+                    .is_some_and(|p| ![p.x, p.y, p.z].iter().all(|v| v.is_finite()))
+                || (linear.yaw.is_some() && saved.start.is_some() != saved.rotation.is_some())
+                || (linear.yaw.is_none() && saved.rotation.is_some())
                 || saved.tasks.is_some_and(|tasks| {
                     tasks.iter().any(|task| {
                         ![task.clock, task.elapsed, task.finished_at]
@@ -1024,6 +1111,9 @@ impl ObjectMotion {
                 movement: 1,
             });
             linear.start = saved.start;
+            if let Some(yaw) = linear.yaw.as_mut() {
+                yaw.start = saved.rotation;
+            }
             linear.automatic_pending = false;
             entity.transform().borrow_mut().set_matrix(saved.pose);
             self.progress = progress;
@@ -1062,6 +1152,9 @@ impl ObjectMotion {
         if let Some(linear) = self.linear.as_mut() {
             linear.group = None;
             linear.start = None;
+            if let Some(yaw) = linear.yaw.as_mut() {
+                yaw.start = None;
+            }
             linear.automatic_pending = false;
         }
         self.stop_sound();
@@ -2072,6 +2165,170 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
 mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_rotation_doors_capture_yaw_preserve_placement_and_restore_every_tick() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M08/1/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        for name in ["door01", "door02"] {
+            let index = gob
+                .entries
+                .iter()
+                .position(|entry| entry.name.to_string().unwrap() == name)
+                .unwrap();
+            let entry = &gob.entries[index];
+            let fresh = || {
+                ObjectMotion::from_entry(entry, gob.header.object_types[index])
+                    .unwrap()
+                    .into_inner()
+            };
+            let mut motion = fresh();
+            assert!(motion.stored);
+            assert_eq!(motion.duration, 3.);
+            assert_eq!(motion.progress.remaining, 1);
+            let entity = CoreEntity::create(name.into(), true);
+            entity
+                .transform()
+                .borrow_mut()
+                .set_matrix(motion.initial_transform);
+            entity
+                .transform()
+                .borrow_mut()
+                .scale_local(&Vec3::new(2., 3., 4.));
+            let scales = |matrix: &Mat44| {
+                (0..3)
+                    .map(|column| {
+                        (0..3)
+                            .map(|row| matrix[row][column].powi(2))
+                            .sum::<f32>()
+                            .sqrt()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let expected_scales = scales(entity.transform().borrow().matrix());
+            assert!(motion.start(&entity));
+            assert!(!motion.start(&entity));
+            motion.advance(&entity, 0.25);
+            motion.advance(&entity, 0.25);
+            let authored = motion
+                .linear
+                .as_ref()
+                .unwrap()
+                .yaw
+                .as_ref()
+                .unwrap()
+                .reference;
+            let mut scripted = Transform::new();
+            scripted
+                .rotate_axis_angle_local(&Vec3::BACK, authored.z + 0.2)
+                .rotate_axis_angle_local(&Vec3::UP, authored.y)
+                .rotate_axis_angle_local(&Vec3::EAST, authored.x - 0.1)
+                .scale_local(&Vec3::new(2., 3., 4.))
+                .set_position(&Vec3::new(10., 20., 30.));
+            entity
+                .transform()
+                .borrow_mut()
+                .set_matrix(*scripted.matrix());
+            motion.advance(&entity, 0.25);
+            assert!(motion.sound_ready());
+            let capture = motion.linear.as_ref().unwrap().yaw.as_ref().unwrap();
+            let rotation = capture.start.unwrap();
+            let target = capture.target;
+            let reference = capture.reference;
+            assert!(shortest_yaw_delta(rotation.y, target) < 0.);
+            let events = attach_test_sound(&mut motion);
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(11., 22., 33.));
+            let before_pause = motion.snapshot(&entity);
+            entity.set_enabled(false);
+            motion.advance(&entity, 1.);
+            assert_eq!(motion.progress.elapsed, before_pause.elapsed);
+            assert_eq!(events.lock().unwrap().last(), Some(&"pause"));
+            entity.set_enabled(true);
+            let mut ticks = 0;
+            while motion.running() {
+                let saved = motion.snapshot(&entity);
+                let encoded = serde_json::to_string(&saved).unwrap();
+                let saved: MotionProgress = serde_json::from_str(&encoded).unwrap();
+                if saved.elapsed.is_some_and(|elapsed| elapsed > 0.) {
+                    for missing in [false, true] {
+                        let mut invalid = saved.clone();
+                        invalid.linear.as_mut().unwrap().rotation = if missing {
+                            None
+                        } else {
+                            Some(Vec3::new(f32::NAN, 0., 0.))
+                        };
+                        let untouched = CoreEntity::create("invalid".into(), true);
+                        let matrix = *untouched.transform().borrow().matrix();
+                        assert!(!fresh().restore(&untouched, invalid));
+                        assert_eq!(
+                            untouched.transform().borrow().matrix().floats(),
+                            matrix.floats()
+                        );
+                    }
+                }
+                let mut restored = fresh();
+                let reloaded = CoreEntity::create("restored".into(), true);
+                assert!(restored.restore(&reloaded, saved));
+                assert!(!restored.start(&reloaded));
+                motion.advance(&entity, 0.25);
+                restored.advance(&reloaded, 0.25);
+                assert_eq!(
+                    entity.transform().borrow().matrix().floats(),
+                    reloaded.transform().borrow().matrix().floats()
+                );
+                assert_eq!(motion.running(), restored.running());
+                let pose = entity.transform();
+                let pose = pose.borrow();
+                let position = pose.position();
+                assert_eq!([position.x, position.y, position.z], [11., 22., 33.]);
+                for (actual, expected) in scales(pose.matrix()).iter().zip(&expected_scales) {
+                    assert!((actual - expected).abs() < 0.0001);
+                }
+                let actual = captured_rotation(pose.matrix(), &reference);
+                let elapsed = motion.progress.elapsed.unwrap();
+                let expected = rotation.y + shortest_yaw_delta(rotation.y, target) * elapsed / 3.;
+                assert!(shortest_yaw_delta(actual.y, expected).abs() < 0.00001);
+                assert!(shortest_yaw_delta(actual.x, rotation.x).abs() < 0.00001);
+                assert!(shortest_yaw_delta(actual.z, rotation.z).abs() < 0.00001);
+                ticks += 1;
+                assert!(ticks < 30);
+            }
+            assert_eq!(motion.progress.elapsed, Some(3.));
+            assert!(!motion.start(&entity), "single-use doors must not recharge");
+            assert_eq!(events.lock().unwrap().last(), Some(&"stop"));
+            let endpoint = motion.snapshot(&entity);
+            let reloaded = CoreEntity::create("completed".into(), true);
+            let mut completed = fresh();
+            assert!(completed.restore(&reloaded, endpoint));
+            assert!(!completed.running());
+            assert!(!completed.start(&reloaded));
+            motion.cancel();
+            assert!(
+                motion
+                    .linear
+                    .as_ref()
+                    .unwrap()
+                    .yaw
+                    .as_ref()
+                    .unwrap()
+                    .start
+                    .is_none()
+            );
+            let pose = *entity.transform().borrow().matrix();
+            motion.advance(&entity, 100.);
+            assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_timed_activation_preserves_pose_and_rejects_incomplete_targets() {
         use super::super::{comdef::IPal4ObjectComponent, scene::Pal4Scene};
         use crate::scripting::angelscript::ScriptModule;
@@ -3035,6 +3292,7 @@ mod tests {
             group: None,
             start: None,
             automatic_pending: false,
+            yaw: None,
         });
         assert!(motion.start(&entity));
         assert!(!motion.start(&entity));
@@ -3085,6 +3343,7 @@ mod tests {
             group: None,
             start: None,
             automatic_pending: false,
+            yaw: None,
         });
         motion
     }
