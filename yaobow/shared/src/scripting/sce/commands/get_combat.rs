@@ -16,10 +16,17 @@ impl SceCommand for SceCommandGetCombat {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
+        // Preserve the legacy unarmed path until CombatBoss is connected to
+        // the live host; tracked battles use their verified native result.
+        let result = state
+            .global_state()
+            .story_battle()
+            .script_result()
+            .unwrap_or(true);
         state
             .context_mut()
             .current_proc_context_mut()
-            .set_local(self.var, 1);
+            .set_local(self.var, i32::from(result));
         true
     }
 }

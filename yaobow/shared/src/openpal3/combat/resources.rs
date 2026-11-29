@@ -33,7 +33,16 @@ impl CombatVitals {
     /// Native 0x4f2c70 with ordinary lethal cleanup at 0x5136d0.
     /// Healing returns its nominal amount; read HP before/after for actual gain.
     /// Special boss removal/linked-slot policies belong to the battle dispatcher.
-    pub fn change_hp(&mut self, mut delta: i32, money: &mut i32) -> i32 {
+    pub fn change_hp(&mut self, delta: i32, money: &mut i32) -> i32 {
+        self.change_hp_under_policy(delta, money, false)
+    }
+
+    pub(super) fn change_hp_under_policy(
+        &mut self,
+        mut delta: i32,
+        money: &mut i32,
+        restore_hp: bool,
+    ) -> i32 {
         if !self.enabled {
             self.current.hp = 0;
             return 0;
@@ -54,6 +63,9 @@ impl CombatVitals {
         }
         let before = self.current.hp;
         self.current.hp = clamp_resource(before.wrapping_add(delta), self.maximum.hp);
+        if restore_hp {
+            self.current.hp = self.maximum.hp;
+        }
         if self.current.hp <= 0 {
             self.current.hp = 0;
             self.defending = false;

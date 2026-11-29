@@ -1,0 +1,386 @@
+use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
+
+use fileformats::pal3::effect::{EffectCatalog, EffectKind, EffectObject, EffectTrack};
+use radiance::audio::{AudioMemorySource, Codec};
+
+use crate::openpal3::states::global_state::GlobalState;
+
+use super::{
+    effect_playback::{CallbackPlayback, PlaybackError},
+    native_integer,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioCue {
+    pub name: String,
+}
+
+impl AudioCue {
+    /// Native audio cues are non-positional, single plays. Their sources live
+    /// in the world sound pool until completion, not until the effect track ends.
+    pub fn play(&self, state: &mut GlobalState) -> io::Result<()> {
+        state.play_combat_sound(&self.name)
+    }
+}
+
+#[derive(Default)]
+pub struct CombatAudioBank {
+    sources: HashMap<String, Rc<RefCell<Box<dyn AudioMemorySource>>>>,
+}
+
+impl CombatAudioBank {
+    /// Native 0x53dfb0 caches by cue name; gbSound2DNode::Play reuses its sample
+    /// handle. Repeating a cue restarts it instead of adding an overlapping voice.
+    pub fn play(
+        &mut self,
+        name: &str,
+        load: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+        create: impl FnOnce() -> Box<dyn AudioMemorySource>,
+    ) -> io::Result<Rc<RefCell<Box<dyn AudioMemorySource>>>> {
+        if let Some(source) = self.sources.get(name) {
+            source.borrow_mut().restart();
+            return Ok(source.clone());
+        }
+        let data = load(name)?;
+        let mut source = create();
+        source.set_data(data, Codec::Wav);
+        source.set_relative(true);
+        source.play(false);
+        let source = Rc::new(RefCell::new(source));
+        self.sources.insert(name.to_owned(), source.clone());
+        Ok(source)
+    }
+}
+
+pub struct AudioPlayback {
+    prefix: String,
+    scheduler: CallbackPlayback,
+}
+
+impl AudioPlayback {
+    pub fn new(prefix: String, now: f32) -> Result<Self, PlaybackError> {
+        if prefix.contains('\0') {
+            return Err(PlaybackError::InvalidParameters);
+        }
+        Ok(Self {
+            prefix,
+            scheduler: CallbackPlayback::new([0.0; 3], 0, now)?,
+        })
+    }
+
+    pub fn from_object(
+        catalog: &EffectCatalog,
+        object: &EffectObject,
+        now: f32,
+    ) -> Result<Self, PlaybackError> {
+        let template = catalog
+            .template(object.template_id)
+            .ok_or(PlaybackError::UnknownTemplate)?;
+        if template.kind != EffectKind::Audio {
+            return Err(PlaybackError::UnsupportedKind);
+        }
+        let prefix = template
+            .audio_prefix
+            .as_ref()
+            .ok_or(PlaybackError::InvalidParameters)?;
+        let mut playback = Self::new(prefix.clone(), now)?;
+        for track in &object.tracks {
+            playback.queue(track)?;
+        }
+        Ok(playback)
+    }
+
+    pub fn queue(&mut self, track: &EffectTrack) -> Result<usize, PlaybackError> {
+        self.scheduler.queue(track)
+    }
+
+    pub fn abort(&mut self) {
+        self.scheduler.abort();
+    }
+
+    pub fn finished(&self) -> bool {
+        self.scheduler.finished()
+    }
+
+    /// Native 0x4c1b00 applies per-channel offsets relative to actual track
+    /// activation. Missed/failed playback calls are consumed rather than retried.
+    pub fn advance_to(&mut self, now: f32) -> Result<Vec<AudioCue>, PlaybackError> {
+        let prefix = &self.prefix;
+        let mut cues = Vec::new();
+        self.scheduler.advance_with(now, |track, now| {
+            for (channel, (id, delay)) in
+                [(0, 1), (2, 3), (8, 10), (11, 12)].into_iter().enumerate()
+            {
+                let value = f32::from_bits(track.track.words[id]);
+                let delay = f32::from_bits(track.track.words[delay]);
+                if !track.consumed[channel]
+                    && value != 0.0
+                    && f64::from(now) - f64::from(track.starts[2]) >= f64::from(delay)
+                {
+                    track.consumed[channel] = true;
+                    cues.push(AudioCue {
+                        name: format!("{prefix}{:03}", native_integer(value)),
+                    });
+                }
+            }
+        })?;
+        Ok(cues)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use radiance::audio::{AudioSource, AudioSourceState};
+    use std::sync::{Arc, Mutex};
+
+    struct RecordedSource(Arc<Mutex<Vec<&'static str>>>);
+
+    impl AudioSource for RecordedSource {
+        fn update(&mut self) {}
+        fn play(&mut self, looping: bool) {
+            assert!(!looping);
+            self.0.lock().unwrap().push("play");
+        }
+        fn restart(&mut self) {
+            self.0.lock().unwrap().push("restart");
+        }
+        fn pause(&mut self) {}
+        fn resume(&mut self) {}
+        fn stop(&mut self) {}
+        fn state(&self) -> AudioSourceState {
+            AudioSourceState::Playing
+        }
+        fn set_relative(&mut self, relative: bool) {
+            assert!(relative);
+            self.0.lock().unwrap().push("relative");
+        }
+    }
+
+    impl AudioMemorySource for RecordedSource {
+        fn set_data(&mut self, _data: Vec<u8>, codec: Codec) {
+            assert!(codec == Codec::Wav);
+            self.0.lock().unwrap().push("data");
+        }
+    }
+
+    #[test]
+    fn repeated_combat_cue_restarts_cached_voice_without_reloading_or_overlapping() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut bank = CombatAudioBank::default();
+        let first = bank
+            .play(
+                "wd168",
+                |_| Ok(vec![]),
+                || Box::new(RecordedSource(calls.clone())),
+            )
+            .unwrap();
+        let second = bank
+            .play(
+                "wd168",
+                |_| panic!("cached sound must not reload"),
+                || panic!("cached sound must not allocate another voice"),
+            )
+            .unwrap();
+        assert!(Rc::ptr_eq(&first, &second));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["data", "relative", "play", "restart"]
+        );
+        let other = bank
+            .play(
+                "wd177",
+                |_| Ok(vec![]),
+                || Box::new(RecordedSource(calls.clone())),
+            )
+            .unwrap();
+        assert!(!Rc::ptr_eq(&first, &other));
+    }
+
+    #[test]
+    fn missing_sound_does_not_allocate_or_cache_a_voice() {
+        let mut bank = CombatAudioBank::default();
+        let result = bank.play(
+            "wd168",
+            |_| Err(io::Error::from(io::ErrorKind::NotFound)),
+            || panic!("failed sound load must not allocate"),
+        );
+        assert!(result.is_err());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        bank.play(
+            "wd168",
+            |_| Ok(vec![]),
+            || Box::new(RecordedSource(calls.clone())),
+        )
+        .unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["data", "relative", "play"]);
+    }
+
+    fn track(duration: f32) -> EffectTrack {
+        let mut words = [0; 31];
+        words[0] = 146.0f32.to_bits();
+        words[2] = 168.0f32.to_bits();
+        words[3] = 1.2f32.to_bits();
+        words[19] = duration.to_bits();
+        words[22] = 1;
+        EffectTrack { words }
+    }
+
+    #[test]
+    fn audio_offsets_follow_track_activation_and_each_cue_is_consumed_once() {
+        let mut audio = AudioPlayback::new("wd".into(), 0.0).unwrap();
+        audio.queue(&track(5.0)).unwrap();
+        assert!(audio.advance_to(0.125).unwrap().is_empty());
+        assert_eq!(
+            audio.advance_to(0.25).unwrap(),
+            vec![AudioCue {
+                name: "wd146".into()
+            }]
+        );
+        assert!(audio.advance_to(1.0).unwrap().is_empty());
+        assert_eq!(
+            audio.advance_to(2.0).unwrap(),
+            vec![AudioCue {
+                name: "wd168".into()
+            }]
+        );
+        assert!(audio.advance_to(2.0).unwrap().is_empty());
+        assert!(audio.advance_to(3.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn expired_tracks_do_not_emit_late_cues_or_retry_failed_playback() {
+        let mut audio = AudioPlayback::new("wd".into(), 0.0).unwrap();
+        audio.queue(&track(0.5)).unwrap();
+        audio.advance_to(0.125).unwrap();
+        let failed_cue = audio.advance_to(0.25).unwrap();
+        assert_eq!(failed_cue.len(), 1);
+        // Leaving this request unplayed must not cause a later retry.
+        assert!(audio.advance_to(1.0).unwrap().is_empty());
+        assert!(audio.advance_to(3.0).unwrap().is_empty());
+        assert!(audio.finished());
+    }
+
+    #[test]
+    fn invalid_clock_and_parameters_leave_audio_admission_unchanged() {
+        let mut audio = AudioPlayback::new("wd".into(), 0.0).unwrap();
+        let mut invalid = track(1.0);
+        invalid.words[0] = f32::NAN.to_bits();
+        assert_eq!(audio.queue(&invalid), Err(PlaybackError::InvalidParameters));
+        assert_eq!(audio.queue(&track(1.0)).unwrap(), 0);
+        audio.advance_to(0.125).unwrap();
+        assert_eq!(audio.advance_to(0.0), Err(PlaybackError::InvalidClock));
+        assert_eq!(audio.advance_to(0.25).unwrap().len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_AUDIO_PLAYBACK_ORACLE"]
+    fn original_audio_track_delays_filenames_abort_and_consumption_match() {
+        let path = std::env::var("PAL3_AUDIO_PLAYBACK_ORACLE").expect("PAL3_AUDIO_PLAYBACK_ORACLE");
+        let fixtures: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for case in fixtures["cases"].as_array().unwrap() {
+            let mut audio = AudioPlayback::new(
+                case["prefix"].as_str().unwrap().into(),
+                case["admission_time"].as_f64().unwrap() as f32,
+            )
+            .unwrap();
+            for (index, input) in case["tracks"].as_array().unwrap().iter().enumerate() {
+                let track = EffectTrack {
+                    words: std::array::from_fn(|word| input[word].as_u64().unwrap() as u32),
+                };
+                let result = audio.queue(&track);
+                if case["slots"][index] == -1 {
+                    assert_eq!(result, Err(PlaybackError::QueueFull));
+                } else {
+                    assert_eq!(
+                        result.unwrap(),
+                        case["slots"][index].as_u64().unwrap() as usize
+                    );
+                }
+            }
+            for (tick, (time, expected)) in case["times"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(case["snapshots"].as_array().unwrap())
+                .enumerate()
+            {
+                if case["abort_at"].as_i64().unwrap() == tick as i64 {
+                    audio.abort();
+                }
+                let cues = audio.advance_to(time.as_f64().unwrap() as f32).unwrap();
+                let expected_cues = expected["events"].as_array().unwrap();
+                assert_eq!(cues.len(), expected_cues.len(), "tick {tick}: {case}");
+                for (cue, expected) in cues.iter().zip(expected_cues) {
+                    assert_eq!(
+                        cue.name,
+                        expected["name"].as_str().unwrap(),
+                        "tick {tick}: {case}"
+                    );
+                }
+                assert_eq!(
+                    audio.finished(),
+                    expected["ended"].as_bool().unwrap(),
+                    "tick {tick}: {case}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original assets and OpenAL (use ALSOFT_DRIVERS=null for silent validation)"]
+    fn original_poison_audio_tracks_play_through_real_wav_backend() {
+        use common::store_ext::StoreExt2;
+        use radiance::audio::{AudioEngine, AudioSourceState, OpenAlAudioEngine};
+        let vfs = packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH"),
+            None,
+        );
+        let bytes = vfs
+            .read_to_end("/basedata/basedata/cbdata/flexeff.data")
+            .unwrap();
+        let catalog = EffectCatalog::read(&bytes).unwrap();
+        let fixtures: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                std::env::var("PAL3_AUDIO_PLAYBACK_ORACLE").expect("PAL3_AUDIO_PLAYBACK_ORACLE"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        for expected in fixtures["prefixes"].as_array().unwrap() {
+            let template = catalog
+                .template(expected["template_id"].as_u64().unwrap() as u32)
+                .unwrap();
+            assert_eq!(
+                template.audio_prefix.as_deref(),
+                expected["prefix"].as_str()
+            );
+        }
+        let engine = OpenAlAudioEngine::new();
+        engine.set_master_volume(0.0);
+        let mut bank = CombatAudioBank::default();
+        for (effect, expected_names) in
+            [(338, vec!["wd146"]), (379, vec!["wd168", "wd177", "wd168"])]
+        {
+            let object = &catalog.effect(effect).unwrap().objects[1];
+            let mut audio = AudioPlayback::from_object(&catalog, object, 0.0).unwrap();
+            let mut names = Vec::new();
+            for time in [0.125, 0.25, 2.0] {
+                for cue in audio.advance_to(time).unwrap() {
+                    let source = bank
+                        .play(
+                            &cue.name,
+                            |name| vfs.read_to_end(format!("/snd/{name}.wav")),
+                            || engine.create_source(),
+                        )
+                        .unwrap();
+                    assert_eq!(source.borrow().state(), AudioSourceState::Playing);
+                    source.borrow_mut().stop();
+                    names.push(cue.name);
+                }
+            }
+            assert_eq!(names, expected_names);
+        }
+    }
+}

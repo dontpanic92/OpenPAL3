@@ -117,6 +117,7 @@ pub struct BattleState {
     timeline: InitiativeTimeline,
     rng: CombatRng,
     money: i32,
+    must_fail: bool,
 }
 
 impl BattleState {
@@ -142,6 +143,7 @@ impl BattleState {
             timeline,
             rng,
             money,
+            must_fail: false,
         }
     }
 
@@ -160,6 +162,25 @@ impl BattleState {
     }
     pub fn money(&self) -> i32 {
         self.money
+    }
+
+    pub fn set_must_fail(&mut self, must_fail: bool) {
+        self.must_fail = must_fail;
+    }
+
+    /// Called only after the host completes the actor's death presentation.
+    pub fn finish_death_presentation(&mut self, slot: usize) -> Result<bool, AttackError> {
+        let actor = self
+            .actors
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .ok_or(AttackError::InvalidActor)?;
+        if actor.vitals.current.hp > 0 {
+            return Err(AttackError::InvalidActor);
+        }
+        let enabled = actor.vitals.enabled;
+        actor.vitals.enabled = false;
+        Ok(enabled)
     }
 
     pub(super) fn set_defending(&mut self, slot: usize, defending: bool) {
@@ -664,7 +685,9 @@ impl BattleState {
         let actor = self.actors[slot].as_mut().unwrap();
         let before = actor.vitals.current.hp;
         let enabled = actor.vitals.enabled;
-        actor.vitals.change_hp(delta, &mut self.money);
+        actor
+            .vitals
+            .change_hp_under_policy(delta, &mut self.money, self.must_fail && slot == 10);
         let after = actor.vitals.current.hp;
         if enabled && before > 0 && after == 0 {
             actor.poison.clear_on_death();
@@ -742,6 +765,27 @@ mod tests {
         assert_eq!(*battle.rng(), rng);
         assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 10000);
         assert_eq!(battle.money(), 200);
+    }
+
+    #[test]
+    fn must_fail_restores_only_the_final_enemy_slot_before_lethal_cleanup() {
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        for slot in [9, 10] {
+            let mut enemy = actor();
+            enemy.vitals.current.hp = 1;
+            enemy.vitals.defending = slot == 10;
+            actors[slot] = Some(enemy);
+        }
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+        battle.set_must_fail(true);
+        battle.set_poison(10, 0, true).unwrap();
+        assert_eq!(battle.resolve_physical(0, 10).unwrap().hp_change, 9999);
+        assert_eq!(battle.actor(10).unwrap().vitals.current.hp, 10000);
+        assert!(battle.actor(10).unwrap().vitals.defending);
+        assert!(battle.actor(10).unwrap().poison.active[0]);
+        assert_eq!(battle.resolve_physical(0, 9).unwrap().hp_change, -1);
+        assert_eq!(battle.actor(9).unwrap().vitals.current.hp, 0);
     }
 
     #[test]

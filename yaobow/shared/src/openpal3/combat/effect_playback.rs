@@ -26,13 +26,13 @@ enum Phase {
     Finished = 4,
 }
 
-struct CallbackTrack {
+pub(super) struct CallbackTrack {
     active: bool,
     aborted: bool,
     phases: [Phase; 3],
-    starts: [f32; 3],
-    consumed: bool,
-    track: EffectTrack,
+    pub(super) starts: [f32; 3],
+    pub(super) consumed: [bool; 4],
+    pub(super) track: EffectTrack,
 }
 
 /// Native callback-object playback (0x4c2d00/0x4c29a0), not a visual renderer.
@@ -108,7 +108,7 @@ impl CallbackPlayback {
             aborted: false,
             phases: [Phase::Playing, Phase::Waiting, Phase::Waiting],
             starts: [self.time, 0.0, 0.0],
-            consumed: false,
+            consumed: [false; 4],
             track: track.clone(),
         });
         Ok(slot)
@@ -135,14 +135,28 @@ impl CallbackPlayback {
     /// The host must preserve frame cadence. Combining ticks changes native
     /// preparation/wait boundaries even when the same final time is reached.
     pub fn advance_to(&mut self, now: f32) -> Result<Vec<NestedEffectRequest>, PlaybackError> {
+        let origin = self.origin;
+        let group_id = self.group_id;
+        let mut events = Vec::new();
+        self.advance_with(now, |track, _| {
+            emit_nested(track, origin, group_id, &mut events)
+        })?;
+        Ok(events)
+    }
+
+    /// Audio and nested-effect objects use the same original 0x4c29a0 scheduler.
+    pub(super) fn advance_with(
+        &mut self,
+        now: f32,
+        mut run: impl FnMut(&mut CallbackTrack, f32),
+    ) -> Result<(), PlaybackError> {
         if !now.is_finite() || now < self.time {
             return Err(PlaybackError::InvalidClock);
         }
         let delta = now - self.time;
         self.time = now;
-        let mut events = Vec::new();
         if delta <= 0.0 {
-            return Ok(events);
+            return Ok(());
         }
         for track in self
             .tracks
@@ -177,46 +191,33 @@ impl CallbackPlayback {
                         }
                         track.phases[index] = Phase::Playing;
                         track.starts[index] = now;
-                        run_callback(
-                            track,
-                            index,
-                            now,
-                            duration,
-                            self.origin,
-                            self.group_id,
-                            &mut events,
-                        );
+                        if index == 2 {
+                            run(track, now);
+                        }
+                        finish_phase(track, index, now, duration);
                     }
                     Phase::Playing => {
-                        run_callback(
-                            track,
-                            index,
-                            now,
-                            duration,
-                            self.origin,
-                            self.group_id,
-                            &mut events,
-                        );
+                        if index == 2 {
+                            run(track, now);
+                        }
+                        finish_phase(track, index, now, duration);
                     }
                 }
             }
         }
         self.finished = self.tracks.iter().flatten().all(|track| !track.active);
-        Ok(events)
+        Ok(())
     }
 }
 
-fn run_callback(
+fn emit_nested(
     track: &mut CallbackTrack,
-    index: usize,
-    now: f32,
-    duration: f32,
     origin: [f32; 3],
     group_id: u32,
     events: &mut Vec<NestedEffectRequest>,
 ) {
-    if index == 2 && !track.consumed {
-        track.consumed = true;
+    if !track.consumed[0] {
+        track.consumed = [true; 4];
         // Native 0x4c2f30 visits these four child channels in this order.
         for (id, position) in [
             (0, [1, 2, 3]),
@@ -238,6 +239,9 @@ fn run_callback(
             }
         }
     }
+}
+
+fn finish_phase(track: &mut CallbackTrack, index: usize, now: f32, duration: f32) {
     let duration = if index == 2 { duration } else { 0.0 };
     if track.aborted || f64::from(now) - f64::from(track.starts[index]) >= f64::from(duration) {
         track.phases[index] = Phase::Finished;

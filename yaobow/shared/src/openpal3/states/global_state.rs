@@ -8,6 +8,8 @@ use std::{
 use crate::openpal3::{
     asset_manager::AssetManager,
     audio_mix::{AudioChannel, Pal3AudioMix, mixed_source},
+    combat::audio_playback::CombatAudioBank,
+    combat::lifecycle::{BattleId, BattleReturn, LifecycleError, StoryBattleLifecycle},
 };
 
 use super::persistent_state::PersistentState;
@@ -29,6 +31,8 @@ pub struct GlobalState {
     asset_mgr: Rc<AssetManager>,
     bgm_source: Box<dyn AudioMemorySource>,
     sound_sources: Vec<Rc<RefCell<Box<dyn AudioMemorySource>>>>,
+    combat_audio: CombatAudioBank,
+    story_battle: StoryBattleLifecycle,
     default_scene_bgm: HashMap<String, String>,
     video_player: Box<VideoPlayer>,
     audio_mix: Arc<Pal3AudioMix>,
@@ -68,6 +72,8 @@ impl GlobalState {
             asset_mgr,
             bgm_source,
             sound_sources,
+            combat_audio: CombatAudioBank::default(),
+            story_battle: StoryBattleLifecycle::default(),
             default_scene_bgm,
             video_player,
             audio_mix,
@@ -77,6 +83,30 @@ impl GlobalState {
 
     pub fn adv_input_enabled(&self) -> bool {
         self.adv_input_enabled
+    }
+
+    pub fn story_battle(&self) -> &StoryBattleLifecycle {
+        &self.story_battle
+    }
+    pub fn story_battle_mut(&mut self) -> &mut StoryBattleLifecycle {
+        &mut self.story_battle
+    }
+
+    pub fn request_story_battle(&mut self, enemies: [i32; 6]) -> Result<BattleId, LifecycleError> {
+        let id = self.story_battle.request(enemies, self.adv_input_enabled)?;
+        self.adv_input_enabled = false;
+        Ok(id)
+    }
+
+    pub fn take_battle_return(
+        &mut self,
+        id: BattleId,
+    ) -> Result<Option<BattleReturn>, LifecycleError> {
+        let action = self.story_battle.take_return(id)?;
+        if let Some(BattleReturn::ContinueStory { restore_input }) = action {
+            self.adv_input_enabled = restore_input;
+        }
+        Ok(action)
     }
 
     pub fn set_adv_input_enabled(&mut self, adv_input_enabled: bool) {
@@ -183,6 +213,25 @@ impl GlobalState {
             self.audio_mix.clone(),
             AudioChannel::Sound,
         )
+    }
+
+    pub fn play_combat_sound(&mut self, name: &str) -> std::io::Result<()> {
+        let assets = &self.asset_mgr;
+        let engine = &self.audio_engine;
+        let mix = &self.audio_mix;
+        let source = self.combat_audio.play(
+            name,
+            |name| assets.load_snd_data(name),
+            || mixed_source(engine.create_source(), mix.clone(), AudioChannel::Sound),
+        )?;
+        if !self
+            .sound_sources
+            .iter()
+            .any(|playing| Rc::ptr_eq(playing, &source))
+        {
+            self.add_sound_source(source);
+        }
+        Ok(())
     }
 
     pub fn remove_sound_source(&mut self, source: Rc<RefCell<Box<dyn AudioMemorySource>>>) {

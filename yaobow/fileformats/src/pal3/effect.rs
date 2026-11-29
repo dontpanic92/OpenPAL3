@@ -57,6 +57,7 @@ pub struct EffectTemplate {
     pub id: u32,
     pub kind: EffectKind,
     pub name: String,
+    pub audio_prefix: Option<String>,
     /// Object-specific serialized properties. Never follow stored native pointers.
     pub properties: [u32; 28],
 }
@@ -119,10 +120,22 @@ impl EffectCatalog {
                 .iter()
                 .position(|&value| value == 0)
                 .unwrap_or(name.len());
+            let kind = EffectKind::from_native(integer(record, 0));
+            let audio_prefix = if kind == EffectKind::Audio {
+                let prefix = &record[40..168];
+                let end = prefix
+                    .iter()
+                    .position(|&value| value == 0)
+                    .unwrap_or(prefix.len());
+                Some(crate::utils::to_gbk_string(&prefix[..end]).map_err(|_| invalid())?)
+            } else {
+                None
+            };
             templates.push(EffectTemplate {
                 id: integer(record, 36),
-                kind: EffectKind::from_native(integer(record, 0)),
+                kind,
                 name: crate::utils::to_gbk_string(&name[..end]).map_err(|_| invalid())?,
+                audio_prefix,
                 properties: std::array::from_fn(|index| integer(record, 168 + index * 4)),
             });
         }

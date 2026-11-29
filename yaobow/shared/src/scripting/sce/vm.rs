@@ -36,7 +36,8 @@ pub struct SceVm {
 
 impl SceVm {
     pub fn is_busy(&self) -> bool {
-        !self.state.global_state().adv_input_enabled()
+        self.state.global_state().story_battle().suspended()
+            || !self.state.global_state().adv_input_enabled()
             || self.state.context().is_running()
             || !self.active_commands.is_empty()
     }
@@ -81,6 +82,9 @@ impl SceVm {
 
     pub fn update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
         self.state.global_state_mut().update(delta_sec);
+        if self.state.global_state().story_battle().suspended() {
+            return None;
+        }
         self.draw_curtain();
 
         let ui = self.ui.ui();

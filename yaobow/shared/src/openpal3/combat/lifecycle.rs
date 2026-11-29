@@ -1,0 +1,672 @@
+use super::{
+    battle::BattleState,
+    resources::{CombatSide, DefeatCheck, side_defeated},
+    timeline::ACTOR_SLOTS,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BattleSettings {
+    pub max_rounds: i32,
+    pub must_fail: bool,
+    pub game_over_enabled: bool,
+}
+
+impl Default for BattleSettings {
+    fn default() -> Self {
+        Self {
+            max_rounds: i32::MAX,
+            must_fail: false,
+            game_over_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BattleOutcome {
+    Victory = 2,
+    Defeat = 3,
+    /// Native result 4; its admission policy remains separate.
+    Other = 4,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalPhase {
+    Fighting = 2,
+    Victory = 5,
+    Other = 6,
+    Defeat = 7,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TerminalSignals {
+    pub rounds: i32,
+    pub blocking_hit_group: bool,
+    pub victory_group_active: bool,
+    pub active_presentations: i32,
+}
+
+pub struct BattleTerminal {
+    settings: BattleSettings,
+    phase: TerminalPhase,
+    outcome: Option<BattleOutcome>,
+}
+
+impl BattleTerminal {
+    pub fn new(settings: BattleSettings) -> Self {
+        Self {
+            settings,
+            phase: TerminalPhase::Fighting,
+            outcome: None,
+        }
+    }
+
+    pub fn phase(&self) -> TerminalPhase {
+        self.phase
+    }
+    pub fn outcome(&self) -> Option<BattleOutcome> {
+        self.outcome
+    }
+
+    /// Native 0x4f7910 tests completed actor removal, not just zero HP.
+    /// The host installs the selected ending presentation before calling finish.
+    pub fn select(
+        &mut self,
+        battle: &BattleState,
+        signals: TerminalSignals,
+    ) -> Option<TerminalPhase> {
+        if self.phase != TerminalPhase::Fighting || signals.blocking_hit_group {
+            return None;
+        }
+        let actors: [_; ACTOR_SLOTS] =
+            std::array::from_fn(|slot| battle.actor(slot).map(|a| a.vitals.clone()));
+        if side_defeated(&actors, CombatSide::Party, DefeatCheck::Enabled) {
+            self.phase = TerminalPhase::Defeat;
+        } else if side_defeated(&actors, CombatSide::Enemies, DefeatCheck::Enabled)
+            || (signals.rounds >= self.settings.max_rounds && !self.settings.must_fail)
+        {
+            self.phase = TerminalPhase::Victory;
+        } else {
+            return None;
+        }
+        Some(self.phase)
+    }
+
+    /// Native 0x4f7f2e publishes only after the actual ending-group predicate.
+    /// No guessed timeout or animation duration can complete a battle here.
+    pub fn finish(&mut self, signals: TerminalSignals) -> Option<BattleOutcome> {
+        if self.outcome.is_some() {
+            return None;
+        }
+        let outcome = match self.phase {
+            TerminalPhase::Victory if !signals.victory_group_active => BattleOutcome::Victory,
+            TerminalPhase::Defeat if signals.active_presentations <= 0 => BattleOutcome::Defeat,
+            TerminalPhase::Other if signals.active_presentations <= 0 => BattleOutcome::Other,
+            _ => return None,
+        };
+        self.outcome = Some(outcome);
+        Some(outcome)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BattleId(u64);
+
+#[derive(Debug, Clone, Copy)]
+pub struct StoryBattleRequest {
+    pub id: BattleId,
+    pub enemies: [Option<u32>; 6],
+    pub settings: BattleSettings,
+    pub restore_input: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleError {
+    Busy,
+    InvalidEnemy,
+    UnknownBattle,
+    WrongPhase,
+    IdExhausted,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SettlementError<E> {
+    Lifecycle(LifecycleError),
+    Commit(E),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BattleReturn {
+    ContinueStory { restore_input: bool },
+    GameOver,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoryPhase {
+    Idle,
+    Requested,
+    Active,
+    AwaitingSettlement(BattleOutcome),
+    Ready { action: BattleReturn, taken: bool },
+}
+
+/// Battle-local SCE bridge. Neither requests nor suspended execution enter saves.
+/// CombatBoss dispatch is armed by the live host only after settlement is wired.
+pub struct StoryBattleLifecycle {
+    settings: BattleSettings,
+    request: Option<StoryBattleRequest>,
+    phase: StoryPhase,
+    next_id: u64,
+    last_result: bool,
+}
+
+impl Default for StoryBattleLifecycle {
+    fn default() -> Self {
+        Self {
+            settings: BattleSettings::default(),
+            request: None,
+            phase: StoryPhase::Idle,
+            next_id: 0,
+            last_result: false,
+        }
+    }
+}
+
+impl StoryBattleLifecycle {
+    pub fn settings(&self) -> BattleSettings {
+        self.settings
+    }
+
+    pub fn current(&self) -> Option<&StoryBattleRequest> {
+        self.request.as_ref()
+    }
+    pub fn last_result(&self) -> bool {
+        self.last_result
+    }
+    pub fn script_result(&self) -> Option<bool> {
+        (self.next_id != 0).then_some(self.last_result)
+    }
+    pub fn suspended(&self) -> bool {
+        self.phase != StoryPhase::Idle
+    }
+
+    pub fn configure(&mut self, settings: BattleSettings) -> Result<(), LifecycleError> {
+        if self.suspended() {
+            return Err(LifecycleError::Busy);
+        }
+        self.settings = settings;
+        Ok(())
+    }
+
+    pub fn request(
+        &mut self,
+        enemies: [i32; 6],
+        restore_input: bool,
+    ) -> Result<BattleId, LifecycleError> {
+        if self.suspended() {
+            return Err(LifecycleError::Busy);
+        }
+        if enemies.iter().any(|&id| id < 0) {
+            return Err(LifecycleError::InvalidEnemy);
+        }
+        let next = self
+            .next_id
+            .checked_add(1)
+            .ok_or(LifecycleError::IdExhausted)?;
+        let id = BattleId(next);
+        self.next_id = next;
+        self.request = Some(StoryBattleRequest {
+            id,
+            enemies: enemies.map(|id| (id != 0).then_some(id as u32)),
+            settings: self.settings,
+            restore_input,
+        });
+        self.phase = StoryPhase::Requested;
+        Ok(id)
+    }
+
+    pub fn begin(&mut self, id: BattleId) -> Result<(), LifecycleError> {
+        self.check(id)?;
+        if self.phase != StoryPhase::Requested {
+            return Err(LifecycleError::WrongPhase);
+        }
+        self.phase = StoryPhase::Active;
+        Ok(())
+    }
+
+    pub fn finish_presentation(
+        &mut self,
+        id: BattleId,
+        outcome: BattleOutcome,
+    ) -> Result<(), LifecycleError> {
+        self.check(id)?;
+        if self.phase != StoryPhase::Active {
+            return Err(LifecycleError::WrongPhase);
+        }
+        self.last_result = outcome == BattleOutcome::Victory;
+        self.phase = StoryPhase::AwaitingSettlement(outcome);
+        Ok(())
+    }
+
+    /// commit must apply an atomic, prevalidated settlement plan. An error
+    /// leaves SCE suspended; successful duplicate callbacks never invoke it again.
+    pub fn settle<E>(
+        &mut self,
+        id: BattleId,
+        commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<BattleReturn, SettlementError<E>> {
+        self.check(id).map_err(SettlementError::Lifecycle)?;
+        let StoryPhase::AwaitingSettlement(outcome) = self.phase else {
+            return Err(SettlementError::Lifecycle(LifecycleError::WrongPhase));
+        };
+        commit().map_err(SettlementError::Commit)?;
+        let request = self.request.unwrap();
+        let action = if outcome != BattleOutcome::Victory && request.settings.game_over_enabled {
+            BattleReturn::GameOver
+        } else {
+            BattleReturn::ContinueStory {
+                restore_input: request.restore_input,
+            }
+        };
+        self.settings = BattleSettings::default();
+        self.phase = StoryPhase::Ready {
+            action,
+            taken: false,
+        };
+        Ok(action)
+    }
+
+    pub fn take_return(&mut self, id: BattleId) -> Result<Option<BattleReturn>, LifecycleError> {
+        self.check(id)?;
+        let StoryPhase::Ready { action, taken } = self.phase else {
+            return Err(LifecycleError::WrongPhase);
+        };
+        if taken {
+            return Ok(None);
+        }
+        if matches!(action, BattleReturn::ContinueStory { .. }) {
+            self.phase = StoryPhase::Idle;
+            self.request = None;
+        } else {
+            self.phase = StoryPhase::Ready {
+                action,
+                taken: true,
+            };
+        }
+        Ok(Some(action))
+    }
+
+    fn check(&self, id: BattleId) -> Result<(), LifecycleError> {
+        if self.request.is_some_and(|request| request.id == id) {
+            Ok(())
+        } else {
+            Err(LifecycleError::UnknownBattle)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openpal3::{
+        combat::{
+            battle::{AttackError, PhysicalActor},
+            resources::CombatVitals,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+
+    fn actor(state: &str) -> Option<PhysicalActor> {
+        if state == "absent" {
+            return None;
+        }
+        let mut actor = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                speed: 3,
+                ..Default::default()
+            },
+            Resources {
+                hp: if matches!(state, "disabled" | "zero") {
+                    0
+                } else {
+                    100
+                },
+                qi: 0,
+                mp: 0,
+            },
+        );
+        actor.vitals.enabled = state != "disabled";
+        actor.vitals.removed = state == "removed";
+        Some(actor)
+    }
+
+    fn battle(party: &str, enemy: &str) -> BattleState {
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = actor(party);
+        actors[5] = actor(enemy);
+        BattleState::new(actors, Opening::PartyReady, 1, 0)
+    }
+
+    fn signals() -> TerminalSignals {
+        TerminalSignals {
+            rounds: 0,
+            blocking_hit_group: false,
+            victory_group_active: true,
+            active_presentations: 1,
+        }
+    }
+
+    #[test]
+    fn terminal_waits_for_death_and_actual_ending_group_before_publishing_once() {
+        let mut state = battle("alive", "zero");
+        let mut terminal = BattleTerminal::new(BattleSettings::default());
+        assert_eq!(terminal.select(&state, signals()), None);
+        assert_eq!(
+            state.finish_death_presentation(0),
+            Err(AttackError::InvalidActor)
+        );
+        assert!(state.finish_death_presentation(5).unwrap());
+        assert!(!state.finish_death_presentation(5).unwrap());
+        assert_eq!(
+            terminal.select(&state, signals()),
+            Some(TerminalPhase::Victory)
+        );
+        assert_eq!(terminal.finish(signals()), None);
+        let ready = TerminalSignals {
+            victory_group_active: false,
+            ..signals()
+        };
+        assert_eq!(terminal.finish(ready), Some(BattleOutcome::Victory));
+        assert_eq!(terminal.finish(ready), None);
+    }
+
+    #[test]
+    fn story_stays_suspended_until_atomic_settlement_then_restores_prior_input_and_modifiers() {
+        let mut lifecycle = StoryBattleLifecycle::default();
+        assert_eq!(lifecycle.script_result(), None);
+        lifecycle
+            .configure(BattleSettings {
+                max_rounds: 5,
+                must_fail: true,
+                game_over_enabled: false,
+            })
+            .unwrap();
+        let id = lifecycle.request([0, 0, 0, 706, 706, 0], false).unwrap();
+        assert!(lifecycle.suspended());
+        assert_eq!(lifecycle.take_return(id), Err(LifecycleError::WrongPhase));
+        lifecycle.begin(id).unwrap();
+        lifecycle
+            .finish_presentation(id, BattleOutcome::Victory)
+            .unwrap();
+        assert!(lifecycle.last_result());
+        assert_eq!(
+            lifecycle.settle(id, || Err("failed")),
+            Err(SettlementError::Commit("failed"))
+        );
+        assert!(lifecycle.suspended());
+        let mut commits = 0;
+        let action = lifecycle
+            .settle(id, || {
+                commits += 1;
+                Ok::<_, &str>(())
+            })
+            .unwrap();
+        assert_eq!(
+            action,
+            BattleReturn::ContinueStory {
+                restore_input: false
+            }
+        );
+        assert_eq!(
+            lifecycle.settle(id, || {
+                commits += 1;
+                Ok::<_, &str>(())
+            }),
+            Err(SettlementError::Lifecycle(LifecycleError::WrongPhase))
+        );
+        assert_eq!(commits, 1);
+        assert_eq!(lifecycle.take_return(id).unwrap(), Some(action));
+        assert!(!lifecycle.suspended());
+        assert!(lifecycle.last_result());
+        let next = lifecycle.request([0, 0, 0, 706, 706, 0], true).unwrap();
+        assert_ne!(id, next);
+        assert_eq!(
+            lifecycle.current().unwrap().settings,
+            BattleSettings::default()
+        );
+        assert_eq!(
+            lifecycle.finish_presentation(id, BattleOutcome::Defeat),
+            Err(LifecycleError::UnknownBattle)
+        );
+    }
+
+    #[test]
+    fn game_over_delivery_never_resumes_the_old_script_or_accepts_another_battle() {
+        let mut lifecycle = StoryBattleLifecycle::default();
+        let id = lifecycle.request([0, 0, 0, 706, 706, 0], true).unwrap();
+        lifecycle.begin(id).unwrap();
+        lifecycle
+            .finish_presentation(id, BattleOutcome::Defeat)
+            .unwrap();
+        assert_eq!(lifecycle.script_result(), Some(false));
+        assert_eq!(
+            lifecycle.settle(id, || Ok::<_, ()>(())),
+            Ok(BattleReturn::GameOver)
+        );
+        assert_eq!(
+            lifecycle.take_return(id).unwrap(),
+            Some(BattleReturn::GameOver)
+        );
+        assert_eq!(lifecycle.take_return(id).unwrap(), None);
+        assert!(lifecycle.suspended());
+        assert_eq!(lifecycle.request([0; 6], true), Err(LifecycleError::Busy));
+    }
+
+    #[test]
+    fn invalid_roster_does_not_consume_an_id_or_clamp_signed_round_settings() {
+        let mut lifecycle = StoryBattleLifecycle::default();
+        lifecycle
+            .configure(BattleSettings {
+                max_rounds: -1,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            lifecycle.request([-1, 0, 0, 0, 0, 0], true),
+            Err(LifecycleError::InvalidEnemy)
+        );
+        assert_eq!(
+            lifecycle.request([0, 0, 0, 706, 706, 0], true).unwrap(),
+            BattleId(1)
+        );
+        assert_eq!(lifecycle.current().unwrap().settings.max_rounds, -1);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_STORY_BATTLE_ORACLE"]
+    fn original_terminal_and_must_fail_hp_policies_match() {
+        let fixtures = fixtures();
+        for case in fixtures["terminals"].as_array().unwrap() {
+            let state = battle(
+                case["party"].as_str().unwrap(),
+                case["enemy"].as_str().unwrap(),
+            );
+            let settings = BattleSettings {
+                max_rounds: case["limit"].as_i64().unwrap() as i32,
+                must_fail: case["must_fail"].as_bool().unwrap(),
+                ..Default::default()
+            };
+            let mut terminal = BattleTerminal::new(settings);
+            terminal.phase = match case["mode"].as_i64().unwrap() {
+                2 => TerminalPhase::Fighting,
+                5 => TerminalPhase::Victory,
+                6 => TerminalPhase::Other,
+                7 => TerminalPhase::Defeat,
+                _ => unreachable!(),
+            };
+            let signals = TerminalSignals {
+                rounds: case["rounds"].as_i64().unwrap() as i32,
+                blocking_hit_group: case["hit"].as_bool().unwrap(),
+                victory_group_active: case["victory"].as_bool().unwrap(),
+                active_presentations: case["presentations"].as_i64().unwrap() as i32,
+            };
+            terminal.select(&state, signals);
+            terminal.finish(signals);
+            let expected = &case["result"];
+            assert_eq!(
+                terminal.phase() as u64,
+                expected["mode"].as_u64().unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                terminal.outcome().map_or(1, |outcome| outcome as u64),
+                expected["result"].as_u64().unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                terminal.outcome().is_some(),
+                expected["finished"].as_bool().unwrap(),
+                "{case}"
+            );
+        }
+        for case in fixtures["hp"].as_array().unwrap() {
+            let mut vitals = CombatVitals::new(
+                Resources {
+                    hp: 100,
+                    qi: 100,
+                    mp: 100,
+                },
+                Resources {
+                    hp: 35,
+                    qi: 0,
+                    mp: 100,
+                },
+            );
+            let flag = case["flag"].as_str().unwrap();
+            vitals.enabled = flag != "disabled";
+            vitals.removed = flag == "removed";
+            vitals.invulnerable = flag == "invulnerable";
+            vitals.defending = flag == "defending";
+            vitals.money_shield = flag == "shield";
+            let mut money = 20;
+            let returned = vitals.change_hp_under_policy(
+                case["delta"].as_i64().unwrap() as i32,
+                &mut money,
+                case["must_fail"].as_bool().unwrap() && case["slot"] == 10,
+            );
+            assert_eq!(
+                i64::from(returned),
+                case["returned"].as_i64().unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                i64::from(vitals.current.hp),
+                case["hp"].as_i64().unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                vitals.defending,
+                case["defending"].as_bool().unwrap(),
+                "{case}"
+            );
+            assert_eq!(i64::from(money), case["money"].as_i64().unwrap(), "{case}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_STORY_BATTLE_ORACLE"]
+    fn original_sce_battle_request_result_and_return_resets_match() {
+        let fixtures = fixtures();
+        for case in fixtures["scripts"].as_array().unwrap() {
+            let mut lifecycle = StoryBattleLifecycle::default();
+            lifecycle.last_result = case["last"].as_bool().unwrap();
+            lifecycle
+                .configure(BattleSettings {
+                    max_rounds: case["limit"].as_i64().unwrap() as i32,
+                    must_fail: case["must_fail"].as_bool().unwrap(),
+                    game_over_enabled: !case["no_game_over"].as_bool().unwrap(),
+                })
+                .unwrap();
+            lifecycle
+                .request(
+                    std::array::from_fn(|i| case["enemies"][i].as_i64().unwrap() as i32),
+                    true,
+                )
+                .unwrap();
+            let request = lifecycle.current().unwrap();
+            assert!(lifecycle.suspended());
+            assert_eq!(case["wait_kind"], 6);
+            assert_eq!(
+                i32::from(lifecycle.script_result().unwrap()),
+                case["read_result"].as_i64().unwrap() as i32
+            );
+            assert_eq!(
+                request.settings.max_rounds,
+                case["native_limit"].as_i64().unwrap() as i32
+            );
+            assert_eq!(
+                request.settings.must_fail,
+                case["native_fail"].as_bool().unwrap()
+            );
+            assert_eq!(
+                i32::from(request.settings.game_over_enabled),
+                case["native_game_over"].as_i64().unwrap() as i32
+            );
+            for index in 0..6 {
+                assert_eq!(
+                    i64::from(request.enemies[index].unwrap_or(0)),
+                    case["copied"][index].as_i64().unwrap()
+                );
+            }
+        }
+        for case in fixtures["returns"].as_array().unwrap() {
+            let mut lifecycle = StoryBattleLifecycle::default();
+            lifecycle
+                .configure(BattleSettings {
+                    max_rounds: case["limit"].as_i64().unwrap() as i32,
+                    must_fail: case["must_fail"].as_bool().unwrap(),
+                    game_over_enabled: case["game_over_enabled"].as_bool().unwrap(),
+                })
+                .unwrap();
+            let id = lifecycle.request([0, 0, 0, 706, 706, 0], true).unwrap();
+            lifecycle.begin(id).unwrap();
+            let outcome = match case["result"].as_i64().unwrap() {
+                2 => BattleOutcome::Victory,
+                3 => BattleOutcome::Defeat,
+                4 => BattleOutcome::Other,
+                _ => unreachable!(),
+            };
+            lifecycle.finish_presentation(id, outcome).unwrap();
+            let action = lifecycle.settle(id, || Ok::<_, ()>(())).unwrap();
+            assert_eq!(lifecycle.last_result(), case["last"].as_bool().unwrap());
+            assert_eq!(
+                action == BattleReturn::GameOver,
+                case["game_over"].as_bool().unwrap()
+            );
+            assert_eq!(
+                lifecycle.settings.max_rounds,
+                case["reset_limit"].as_i64().unwrap() as i32
+            );
+            assert_eq!(
+                lifecycle.settings.must_fail,
+                case["reset_fail"].as_bool().unwrap()
+            );
+            assert_eq!(
+                i32::from(lifecycle.settings.game_over_enabled),
+                case["reset_game_over"].as_i64().unwrap() as i32
+            );
+        }
+    }
+
+    fn fixtures() -> serde_json::Value {
+        serde_json::from_slice(
+            &std::fs::read(
+                std::env::var("PAL3_STORY_BATTLE_ORACLE").expect("PAL3_STORY_BATTLE_ORACLE"),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+}
