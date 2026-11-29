@@ -2,8 +2,9 @@ use super::{
     ai::{AiError, EnemyAction, EnemyAiProfile},
     battle::{AttackError, AttackReport, BattleState},
     casting::{
-        SpellAnimationSignals, SpellPresentation, SpellPresentationSignals, SpellPresentationStep,
-        SpellTiming, begin_preparation, enemy_spell_rank,
+        SpellAnimationSignals, SpellPresentation, SpellPresentationPlan, SpellPresentationSignals,
+        SpellPresentationStep, SpellTiming, begin_preparation, enemy_cast_animation,
+        enemy_spell_rank,
     },
     magic::{SpellError, SpellReport, SpellTargets},
     poison::PoisonTick,
@@ -39,6 +40,7 @@ pub enum CommandError {
     QueueFull,
     IdExhausted,
     InvalidSpellTiming,
+    UnknownEffectLink,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -582,6 +584,38 @@ impl BattleCommands {
         Ok(())
     }
 
+    pub fn start_authored_spell_presentation(
+        &mut self,
+        id: ActionId,
+        links: &fileformats::pal3::effect_link::EffectLinks,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<SpellPresentationPlan, CommandError> {
+        let slot = self.find(id)?;
+        let spell = self.queue[slot]
+            .unwrap()
+            .spell
+            .ok_or(CommandError::WrongCommand)?;
+        let link = links
+            .get(spell.spell_id)
+            .ok_or(CommandError::UnknownEffectLink)?;
+        let animation = enemy_cast_animation(data, spell.profile.role_id, spell.spell_id)
+            .map_err(CommandError::Spell)?;
+        self.start_spell_presentation(
+            id,
+            SpellTiming {
+                first_visual: link.stages[0].start_time,
+                second_visual: link.stages[1].start_time,
+                effect: link.effect_time,
+            },
+        )?;
+        Ok(SpellPresentationPlan {
+            animation,
+            stages: link
+                .stages
+                .map(|stage| (stage.effect_id != -1).then_some(stage)),
+        })
+    }
+
     /// Forward the current group's callback with its real idle/validity signals.
     /// Damage and costs occur at the effect timestamp, never on completion.
     pub fn advance_spell_presentation(
@@ -1047,6 +1081,223 @@ mod tests {
             group_valid: true,
             actor_idle: true,
             aborted: false,
+        }
+    }
+
+    #[test]
+    fn authored_presentation_rejects_missing_or_invalid_timing_before_holding_caster() {
+        use fileformats::pal3::effect_link::EffectLinks;
+        let (mut commands, profile, data) = caster();
+        let id = commands
+            .queue_enemy_spell(5, &profile, 215, SpellTargets::Single(0), &data)
+            .unwrap();
+        commands.advance_to(0.0).unwrap();
+        let mut bytes = vec![0; 384 * 60];
+        let empty = EffectLinks::read(&bytes).unwrap();
+        assert_eq!(
+            commands.start_authored_spell_presentation(id, &empty, &data),
+            Err(CommandError::UnknownEffectLink)
+        );
+        bytes[..4].copy_from_slice(&215u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&379i32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&f32::NAN.to_le_bytes());
+        bytes[32..36].copy_from_slice(&(-1i32).to_le_bytes());
+        let invalid = EffectLinks::read(&bytes).unwrap();
+        assert_eq!(
+            commands.start_authored_spell_presentation(id, &invalid, &data),
+            Err(CommandError::InvalidSpellTiming)
+        );
+        assert!(!commands.battle().timeline().meter(5).unwrap().held());
+        assert_eq!(
+            commands.battle().timeline().meter(5).unwrap().action,
+            READY_THRESHOLD
+        );
+        bytes[28..32].copy_from_slice(&2.0f32.to_le_bytes());
+        let links = EffectLinks::read(&bytes).unwrap();
+        let plan = commands
+            .start_authored_spell_presentation(id, &links, &data)
+            .unwrap();
+        assert_eq!(plan.animation, "x1");
+        assert_eq!(plan.stages[0].unwrap().effect_id, 379);
+        assert!(plan.stages[1].is_none());
+        assert!(commands.battle().timeline().meter(5).unwrap().held());
+    }
+
+    #[test]
+    #[ignore = "requires original assets and PAL3_EFFECT_LINK_ORACLE"]
+    fn original_authored_effect_links_and_casting_assets_match() {
+        use crate::openpal3::loaders::stats::StatsData;
+        use common::store_ext::StoreExt2;
+        use fileformats::pal3::effect_link::EffectLinks;
+        let vfs = packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH"),
+            None,
+        );
+        let bytes = vfs
+            .read_to_end("/basedata/basedata/cbdata/efflinker.dat")
+            .unwrap();
+        let links = EffectLinks::read(&bytes).unwrap();
+        let database = vfs
+            .read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+            .unwrap();
+        let combat = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap();
+        let data = StatsData::load(&database, &combat).unwrap();
+        let fixtures: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                std::env::var("PAL3_EFFECT_LINK_ORACLE").expect("PAL3_EFFECT_LINK_ORACLE"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            links.iter().count(),
+            fixtures["records"].as_array().unwrap().len()
+        );
+        for expected in fixtures["records"].as_array().unwrap() {
+            let link = links
+                .get(expected["action_id"].as_u64().unwrap() as u32)
+                .unwrap();
+            assert_eq!(
+                link.effect_time.to_bits(),
+                (expected["effect"].as_f64().unwrap() as f32).to_bits()
+            );
+            for (index, stage) in link.stages.iter().enumerate() {
+                let expected = &expected["stages"][index];
+                assert_eq!(
+                    stage.effect_id,
+                    expected["effect_id"].as_i64().unwrap() as i32
+                );
+                assert_eq!(
+                    stage.start_time.to_bits(),
+                    (expected["start"].as_f64().unwrap() as f32).to_bits()
+                );
+                for axis in 0..3 {
+                    assert_eq!(
+                        stage.position[axis].to_bits(),
+                        (expected["position"][axis].as_f64().unwrap() as f32).to_bits()
+                    );
+                }
+                for flag in 0..4 {
+                    assert_eq!(
+                        u64::from(stage.position_flags[flag]),
+                        expected["flags"][flag].as_u64().unwrap()
+                    );
+                }
+            }
+        }
+        for case in fixtures["callbacks"].as_array().unwrap() {
+            let id = case["spell_id"].as_u64().unwrap() as u32;
+            let link = links.get(id).unwrap();
+            let mut presentation = SpellPresentation::new(SpellTiming {
+                first_visual: link.stages[0].start_time,
+                second_visual: link.stages[1].start_time,
+                effect: link.effect_time,
+            });
+            let step = presentation
+                .advance(
+                    case["elapsed"].as_f64().unwrap() as f32,
+                    SpellPresentationSignals {
+                        group_valid: case["group_valid"].as_bool().unwrap(),
+                        actor_idle: case["idle"].as_bool().unwrap(),
+                        actor_enabled: true,
+                        affordable: true,
+                        aborted: false,
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                u64::from(step.apply_effect),
+                case["dispatches"].as_u64().unwrap(),
+                "{case}"
+            );
+            assert_eq!(step.ended, case["ended"].as_bool().unwrap(), "{case}");
+            let shown: Vec<_> = [step.first_visual, step.second_visual]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, shown)| shown.then_some(index as u64 + 1))
+                .collect();
+            let expected: Vec<_> = case["visuals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap())
+                .collect();
+            assert_eq!(shown, expected, "{case}");
+            if let Some(parameter) = case["parameter"].as_f64() {
+                let expected = fixtures["motions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|motion| {
+                        motion["slot"] == 5 && motion["parameter"].as_f64() == Some(parameter)
+                    })
+                    .unwrap();
+                assert_eq!(
+                    enemy_cast_animation(&data, 706, id).unwrap(),
+                    expected["name"].as_str().unwrap(),
+                    "{case}"
+                );
+            }
+        }
+        let profile = EnemyAiProfile::from_role(data.combat_role(706).unwrap());
+        for spell_id in [207, 215] {
+            let (mut commands, _, _) = caster();
+            let id = commands
+                .queue_enemy_spell(5, &profile, spell_id, SpellTargets::Single(0), &data)
+                .unwrap();
+            commands.advance_to(0.0).unwrap();
+            commands.advance_to(4.0).unwrap();
+            commands.advance_to(4.0).unwrap();
+            let plan = commands
+                .start_authored_spell_presentation(id, &links, &data)
+                .unwrap();
+            let motion = vfs
+                .read_to_end(format!(
+                    "/basedata/basedata/ROLE/B06/{}.mv3",
+                    plan.animation
+                ))
+                .unwrap();
+            let model = fileformats::mv3::read_mv3(&mut std::io::Cursor::new(motion)).unwrap();
+            assert!(model.duration > 0);
+            assert!(
+                model
+                    .models
+                    .iter()
+                    .any(|model| model.frame_count > 0 && model.vertex_per_frame > 0)
+            );
+            let first = commands
+                .advance_spell_presentation(id, 0.0, spell_signals(), [true; ACTOR_SLOTS], &data)
+                .unwrap();
+            assert!(first.presentation.start_animation && first.presentation.first_visual);
+            assert!(first.effect.is_none());
+            assert!(
+                commands
+                    .advance_spell_presentation(
+                        id,
+                        1.99,
+                        spell_signals(),
+                        [true; ACTOR_SLOTS],
+                        &data
+                    )
+                    .unwrap()
+                    .effect
+                    .is_none()
+            );
+            let effect = commands
+                .advance_spell_presentation(id, 2.0, spell_signals(), [true; ACTOR_SLOTS], &data)
+                .unwrap();
+            assert_eq!(effect.effect.unwrap().mp_change, -20);
+            assert!(
+                commands
+                    .battle()
+                    .actor(0)
+                    .unwrap()
+                    .poison
+                    .active
+                    .contains(&true)
+            );
         }
     }
 

@@ -3,6 +3,7 @@ use super::{
     timeline::{InitiativeTimeline, READY_THRESHOLD},
 };
 use crate::openpal3::loaders::stats::StatsData;
+use fileformats::pal3::effect_link::EffectStage;
 
 pub(super) fn enemy_spell_rank(
     data: &StatsData,
@@ -40,6 +41,29 @@ pub(super) fn begin_preparation(
             .min(255) as u8;
         timeline.begin_action(source, rate);
     }
+}
+
+pub(super) fn enemy_cast_animation(
+    data: &StatsData,
+    role_id: u32,
+    spell_id: u32,
+) -> Result<&'static str, SpellError> {
+    let role = data.combat_role(role_id).ok_or(SpellError::UnknownRole)?;
+    // 0x500220 passes 1/2 for the second/third authored spell; all others
+    // pass zero. 0x50ef60 maps those values to native x2/x3/x1 actions.
+    Ok(if role.spells[1] == spell_id {
+        "x2"
+    } else if role.spells[2] == spell_id {
+        "x3"
+    } else {
+        "x1"
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpellPresentationPlan {
+    pub animation: &'static str,
+    pub stages: [Option<EffectStage>; 2],
 }
 
 /// Explicit native effect-cache timestamps (+0x18, +0x34, +0x1c).

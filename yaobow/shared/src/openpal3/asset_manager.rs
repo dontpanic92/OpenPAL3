@@ -1,6 +1,7 @@
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use encoding::{DecoderTrap, types::Encoding};
+use fileformats::pal3::effect_link::EffectLinks;
 use fileformats::pal3::scene_names::SceneNames;
 use ini::Ini;
 use mini_fs::MiniFs;
@@ -42,6 +43,7 @@ pub struct AssetManager {
     vfs: Rc<MiniFs>,
     stats_data: OnceCell<Rc<StatsData>>,
     scene_names: OnceCell<Rc<SceneNames>>,
+    combat_effect_links: OnceCell<Rc<EffectLinks>>,
 }
 
 impl AssetManager {
@@ -70,6 +72,7 @@ impl AssetManager {
             vfs,
             stats_data: OnceCell::new(),
             scene_names: OnceCell::new(),
+            combat_effect_links: OnceCell::new(),
         }
     }
 
@@ -122,6 +125,19 @@ impl AssetManager {
 
     pub fn vfs_rc(&self) -> Rc<MiniFs> {
         self.vfs.clone()
+    }
+
+    pub fn combat_effect_links(&self) -> Rc<EffectLinks> {
+        assert!(self.game == GameType::PAL3);
+        self.combat_effect_links
+            .get_or_init(|| {
+                let bytes = self
+                    .vfs
+                    .read_to_end(self.basedata_path.join("cbdata/efflinker.dat"))
+                    .expect("Cannot read PAL3 combat effect links");
+                Rc::new(EffectLinks::read(&bytes).expect("Invalid PAL3 combat effect links"))
+            })
+            .clone()
     }
 
     pub fn component_factory(&self) -> Rc<dyn ComponentFactory> {
