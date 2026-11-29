@@ -21,10 +21,76 @@ use radiance::{
 use std::rc::Rc;
 
 #[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_standard_travel_uses_real_looping_clips_and_invalidates_replayed_roles() {
+    use super::RoleController;
+    use crate::openpal3::combat::movement::ActorTravel;
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for (slot, model, idle, enemy) in [(0, "101", "c01", None), (5, "B06", "z1", Some(706))] {
+        let entity =
+            super::create_mv3_entity(assets.clone(), model, idle, "travel-actor".into(), true)
+                .unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        entity.load();
+        let target = Vec3::new(100., 0., 100.);
+        let mut travel = ActorTravel::new(entity.clone(), slot, enemy, target).unwrap();
+        assert!(!travel.advance(0., true).unwrap().finished);
+        assert_eq!(
+            role.active_animation_name(),
+            if slot == 0 { "z03" } else { "z3" }
+        );
+        assert_eq!(role.repeat_mode(), super::RoleAnimationRepeatMode::Loop);
+        let mut finished = false;
+        for _ in 0..60 {
+            entity.update(1. / 60.);
+            if travel.advance(1. / 60., true).unwrap().finished {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished);
+        let position = entity.transform().borrow().position();
+        assert_eq!((position.x, position.y, position.z), (100., 0., 100.));
+        let mut returning =
+            ActorTravel::new(entity.clone(), slot, enemy, Vec3::new(0., 0., 0.)).unwrap();
+        assert!(returning.restore_rest_pose(0.).is_err());
+        returning.advance(0., true).unwrap();
+        for _ in 0..60 {
+            entity.update(1. / 60.);
+            if returning.advance(1. / 60., true).unwrap().finished {
+                break;
+            }
+        }
+        let position = entity.transform().borrow().position();
+        assert_eq!((position.x, position.y, position.z), (0., 0., 0.));
+        let mut rest = returning.restore_rest_pose(0.).unwrap();
+        assert_eq!(
+            role.active_animation_name(),
+            if slot == 0 { "z04" } else { "z1" }
+        );
+        assert!(!rest.poll().unwrap().finished);
+        let mut departing = ActorTravel::new(entity.clone(), slot, enemy, target).unwrap();
+        departing.advance(0., true).unwrap();
+        role.replay_anim();
+        assert!(departing.advance(0.1, true).is_err());
+        entity.unload();
+    }
+}
+
+#[test]
 #[ignore = "requires original game assets and PAL3_ARENA_ORACLE"]
 fn shipped_battle_arena_loads_real_ground_and_owned_actor_formation_without_world_mutation() {
     use crate::openpal3::combat::arena::{ArenaConfig, BattleArena};
-    use radiance::{comdef::ISceneExt, scene::Camera};
+    use radiance::comdef::ISceneExt;
     let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");
     let assets = Rc::new(AssetManager::new(
         Rc::new(UnusedFactory),
@@ -68,8 +134,8 @@ fn shipped_battle_arena_loads_real_ground_and_owned_actor_formation_without_worl
         .transform()
         .borrow_mut()
         .set_position(&Vec3::new(20., 30., 40.));
-    let mut arena =
-        BattleArena::load(&assets, &config, selection, &formation, Camera::new()).unwrap();
+    let (mut arena, mut entry) =
+        BattleArena::load_ordinary_entry(&assets, &config, selection, &formation, 4. / 3.).unwrap();
     assert!(!arena.scene.is_active());
     for (slot, model, idle) in [(0, "101", "c01"), (5, "B06", "z1")] {
         let actor = super::create_mv3_entity(
@@ -87,6 +153,19 @@ fn shipped_battle_arena_loads_real_ground_and_owned_actor_formation_without_worl
         arena.add_actor(slot, actor).unwrap();
     }
     arena.scene.load();
+    assert!(
+        !entry
+            .update_camera(&mut arena.scene.camera_mut(), 0.)
+            .unwrap()
+    );
+    let before = arena.scene.camera().transform().position();
+    assert!(
+        entry
+            .update_camera(&mut arena.scene.camera_mut(), 0.8)
+            .unwrap()
+    );
+    let after = arena.scene.camera().transform().position();
+    assert!((after.z - before.z).abs() > 100.);
     assert_eq!(arena.scene.root_entities().len(), 3);
     let ground = &arena.scene.root_entities()[0];
     assert!(

@@ -13,6 +13,7 @@
 //!
 //! See `generated/pal3_scn.md` for the reverse-engineering write-up.
 
+pub mod camera;
 pub mod cvd;
 pub mod effect;
 pub mod effect_link;

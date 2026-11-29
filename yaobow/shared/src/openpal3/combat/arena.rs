@@ -13,6 +13,7 @@ use crate::openpal3::{
     asset_manager::AssetManager, loaders::pol::try_create_entity_from_pol_model,
 };
 
+use super::camera::EntryCamera;
 use super::timeline::ACTOR_SLOTS;
 
 pub struct ArenaConfig {
@@ -126,6 +127,21 @@ pub struct BattleArena {
 }
 
 impl BattleArena {
+    pub fn load_ordinary_entry(
+        assets: &AssetManager,
+        config: &ArenaConfig,
+        selection: ArenaSelection,
+        formation: &[Option<u8>; ACTOR_SLOTS],
+        aspect: f32,
+    ) -> Result<(Self, EntryCamera)> {
+        let entry = EntryCamera::load(assets)?;
+        let camera = entry.initial_camera(aspect)?;
+        Ok((
+            Self::load(assets, config, selection, formation, camera)?,
+            entry,
+        ))
+    }
+
     /// The host supplies its camera; selecting the native entry camera is a
     /// separate lifecycle decision, not a guessed default of this loader.
     pub fn load(

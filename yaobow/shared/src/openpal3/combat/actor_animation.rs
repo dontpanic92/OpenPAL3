@@ -35,6 +35,21 @@ impl ActorAnimation {
         controller: ComRc<IRoleController>,
         name: &str,
     ) -> Result<Self, ActorAnimationError> {
+        Self::start_with_mode(controller, name, RoleAnimationRepeatMode::Repeat(1))
+    }
+
+    pub fn start_loop(
+        controller: ComRc<IRoleController>,
+        name: &str,
+    ) -> Result<Self, ActorAnimationError> {
+        Self::start_with_mode(controller, name, RoleAnimationRepeatMode::Loop)
+    }
+
+    fn start_with_mode(
+        controller: ComRc<IRoleController>,
+        name: &str,
+        mode: RoleAnimationRepeatMode,
+    ) -> Result<Self, ActorAnimationError> {
         let role = controller.inner::<RoleController>();
         if !role.is_active() {
             return Err(ActorAnimationError::Inactive);
@@ -44,7 +59,7 @@ impl ActorAnimation {
         if role.auto_play_idle() {
             return Err(ActorAnimationError::AutomaticIdle);
         }
-        if !role.try_play_anim(name, RoleAnimationRepeatMode::Repeat(1)) {
+        if !role.try_play_anim(name, mode) {
             return Err(ActorAnimationError::MissingAnimation);
         }
         let mesh = role.active_animation();
