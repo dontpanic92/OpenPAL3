@@ -1787,13 +1787,7 @@ fn player_garb1(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState 
 fn get_visible_object(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, obj_file_str: i32);
     let name = get_str(vm, obj_file_str as usize).unwrap_or_default();
-    let visible = vm
-        .vm_context
-        .scene
-        .borrow()
-        .get_object(&name)
-        .map(|e| e.visible())
-        .unwrap_or(false);
+    let visible = vm.vm_context.scene.borrow().object_active(&name);
     vm.set_ret_value(if visible { 1 } else { 0 });
     log::debug!("giGetVisibleObject '{}' -> {}", name, visible);
     Pal4FunctionState::Completed

@@ -1115,6 +1115,7 @@ impl Pal4VmContext {
                 && rewards.progress.next_task.is_none()
                 && rewards.plan.disappear
             {
+                component.active.set(false);
                 entity.set_visible(false);
                 entity.set_enabled(false);
             } else {
@@ -1241,6 +1242,7 @@ impl Pal4VmContext {
         }
         let finished = rewards.progress.next_task.is_none();
         if finished && rewards.progress.remaining == 0 && rewards.plan.disappear {
+            component.active.set(false);
             entity.set_visible(false);
             entity.set_enabled(false);
         }

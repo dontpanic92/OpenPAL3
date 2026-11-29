@@ -1261,15 +1261,72 @@ pub(crate) struct ObjectSwitch {
     phase: SwitchPhase,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum TimerAction {
+    Script(String),
+    Activate(String),
+}
+
+pub(crate) fn flag_activation_target(entity: &ComRc<IEntity>) -> bool {
+    fn rendered(entity: &ComRc<IEntity>) -> bool {
+        use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
+        entity
+            .get_rendering_component()
+            .is_some_and(|rendering| !rendering.render_objects().is_empty())
+            || entity
+                .get_component(IStaticMeshComponent::uuid())
+                .is_some_and(|mesh| {
+                    mesh.inner::<StaticMeshComponent>()
+                        .get_geometries()
+                        .iter()
+                        .any(|geometry| !geometry.indices.is_empty())
+                })
+            || entity.children().iter().any(rendered)
+    }
+    let Some(component) = object_component(entity) else {
+        return false;
+    };
+    let component = component.inner::<Pal4ObjectComponent>();
+    let entry = component.entry();
+    let hidden_dummy = !entity.visible()
+        && entry.flags[0] == 0
+        && entry
+            .file_name
+            .to_string()
+            .is_ok_and(|name| name == "JDumy")
+        && entry
+            .folder
+            .to_string()
+            .is_ok_and(|folder| folder.eq_ignore_ascii_case("gamedata\\PALObject\\JDumy\\"));
+    let integer = |name, default| {
+        entry
+            .get_property(name)
+            .and_then(GobProperty::value_i32)
+            .unwrap_or(default)
+    };
+    component.object_type() == GobObjectType::GENERIC
+        && entry.parameters.is_empty()
+        && entry
+            .research_function
+            .to_string()
+            .is_ok_and(|name| name.is_empty())
+        && integer(Fixed::STORE, 0) == 0
+        && integer(Fixed::AUTO_DISAPPEAR, 0) == 0
+        && integer(Fixed::RESEARCH_NUM, -1) == -1
+        && integer(Fixed::MARKER, 0) == 0
+        && integer(Fixed::VALIDFOR, -1) == -1
+        && (!rendered(entity) || hidden_dummy)
+}
+
 pub(crate) struct ObjectTimer {
-    script: String,
+    action: TimerAction,
     duration: f32,
     waits: [f32; 2],
     clocks: Option<[MotionTaskClock; 2]>,
     automatic_pending: bool,
     settling: bool,
     pub(crate) render_ready: bool,
-    pub(crate) script_ready: bool,
+    pub(crate) action_ready: bool,
 }
 
 impl ObjectTimer {
@@ -1317,11 +1374,32 @@ impl ObjectTimer {
                 }
             }
         }
-        let [timer, script] = tasks.as_slice() else {
+        let [timer, next] = tasks.as_slice() else {
             return None;
         };
+        let kind = next.get_property(Task::TYPE)?.value_i32()?;
+        let action = match kind {
+            2 if next.get_property(Task::SCRIPT_WAIT)?.value_i32()? == 0 => TimerAction::Script(
+                next.get_property(Task::SCRIPT_FUNC)?
+                    .value_string()?
+                    .to_owned(),
+            ),
+            15 if next.get_property(Task::ACTIVE_OBJECT_CTRL)?.value_i32()? == 1 => {
+                TimerAction::Activate(
+                    next.get_property(Task::ACTIVE_OBJECT_NAME)?
+                        .value_string()?
+                        .to_owned(),
+                )
+            }
+            _ => return None,
+        };
+        if match &action {
+            TimerAction::Script(name) | TimerAction::Activate(name) => name.is_empty(),
+        } {
+            return None;
+        }
         let mut waits = [0.; 2];
-        for (index, (task, kind)) in [(timer, 19), (script, 2)].into_iter().enumerate() {
+        for (index, (task, kind)) in [(timer, 19), (next, kind)].into_iter().enumerate() {
             if task.get_property(Task::TYPE)?.value_i32()? != kind
                 || task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
                 || task.get_property(Task::EXPT_TIME)?.value_f32()? != 0.
@@ -1337,35 +1415,41 @@ impl ObjectTimer {
         if !duration.is_finite()
             || duration < 0.
             || timer.get_property(Task::TIME_WAIT_MAXVAL)?.value_f32()? != duration
-            || script.get_property(Task::SCRIPT_WAIT)?.value_i32()? != 0
         {
             return None;
         }
-        let script = script.get_property(Task::SCRIPT_FUNC)?.value_string()?;
-        if script.is_empty() {
-            return None;
-        }
         Some(RefCell::new(Self {
-            script: script.to_owned(),
+            action,
             duration,
             waits,
             clocks: None,
             automatic_pending: true,
             settling: false,
             render_ready: integer(Fixed::CLIP, 0) == 0,
-            script_ready: false,
+            action_ready: false,
         }))
     }
 
-    pub(crate) fn script_available(
+    pub(crate) fn action_available(
         &self,
         module: &crate::scripting::angelscript::ScriptModule,
+        scene: &ComRc<radiance::comdef::IScene>,
     ) -> bool {
         use crate::scripting::angelscript::{AsInst, disasm};
+        let script = match &self.action {
+            TimerAction::Activate(name) => {
+                return scene
+                    .find_entities_by_tag(TAG_OBJECT)
+                    .iter()
+                    .find(|entity| entity.name() == *name)
+                    .is_some_and(flag_activation_target);
+            }
+            TimerAction::Script(name) => name,
+        };
         let Some(function) = module
             .functions
             .iter()
-            .find(|function| function.name == self.script)
+            .find(|function| function.name == *script)
         else {
             return false;
         };
@@ -1404,7 +1488,7 @@ impl ObjectTimer {
     }
 
     fn start(&mut self) -> bool {
-        if !self.render_ready || !self.script_ready || self.clocks.is_some() || self.settling {
+        if !self.render_ready || !self.action_ready || self.clocks.is_some() || self.settling {
             return false;
         }
         self.automatic_pending = false;
@@ -1412,8 +1496,8 @@ impl ObjectTimer {
         true
     }
 
-    fn advance(&mut self, delta: f32) -> Option<String> {
-        if !delta.is_finite() || delta <= 0. || !self.render_ready || !self.script_ready {
+    fn advance(&mut self, delta: f32) -> Option<TimerAction> {
+        if !delta.is_finite() || delta <= 0. || !self.render_ready || !self.action_ready {
             return None;
         }
         if self.automatic_pending || self.settling {
@@ -1447,7 +1531,12 @@ impl ObjectTimer {
                 Some(MotionTaskEvent::Started(_))
             )
         {
-            return Some(self.script.clone());
+            if matches!(self.action, TimerAction::Activate(_)) {
+                // Task15 completes in startup, unlike a nonwaiting script update.
+                clocks[1].phase = TaskPhase::Finished;
+                clocks[1].finished_at = clocks[1].clock;
+            }
+            return Some(self.action.clone());
         }
         None
     }
@@ -1456,6 +1545,11 @@ impl ObjectTimer {
         self.clocks = None;
         self.settling = false;
         self.automatic_pending = false;
+    }
+
+    pub(crate) fn set_active(&mut self, active: bool) {
+        self.cancel();
+        self.automatic_pending = active;
     }
 }
 
@@ -1930,7 +2024,7 @@ impl Pal4VmContext {
 }
 
 impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
-    pub(crate) fn tick_timer_scripts(&mut self, delta_sec: f32) {
+    pub(crate) fn tick_timer_tasks(&mut self, delta_sec: f32) {
         let (entities, module) = {
             let scene = self.vm_context().scene.borrow();
             (
@@ -1949,13 +2043,26 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
             let Some(timer) = component.inner::<Pal4ObjectComponent>().timer.as_ref() else {
                 continue;
             };
-            let script = {
+            let action = {
                 let mut timer = timer.borrow_mut();
                 timer.advance(delta_sec)
             };
-            if let Some(script) = script {
-                self.start_task_script(module.clone(), &script);
-                log::debug!("PAL4 timer script: {} -> {}", entity.name(), script);
+            match action {
+                Some(TimerAction::Script(script)) => {
+                    self.start_task_script(module.clone(), &script);
+                    log::debug!("PAL4 timer script: {} -> {}", entity.name(), script);
+                }
+                Some(TimerAction::Activate(target)) => {
+                    if self
+                        .vm_context()
+                        .scene
+                        .borrow()
+                        .activate_object_flag(&target, true)
+                    {
+                        log::debug!("PAL4 timer activation: {} -> {}", entity.name(), target);
+                    }
+                }
+                None => {}
             }
         }
     }
@@ -1963,6 +2070,180 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_timed_activation_preserves_pose_and_rejects_incomplete_targets() {
+        use super::super::{comdef::IPal4ObjectComponent, scene::Pal4Scene};
+        use crate::scripting::angelscript::ScriptModule;
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use radiance::{comdef::IComponent, rendering::RenderingComponent};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M03/3/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let find = |name: &str| {
+            gob.entries
+                .iter()
+                .position(|entry| entry.name.to_string().unwrap() == name)
+                .unwrap()
+        };
+        let source = find("calMst");
+        let flag = find("flag");
+        let mut timer =
+            ObjectTimer::from_entry(&gob.entries[source], gob.header.object_types[source])
+                .unwrap()
+                .into_inner();
+        let module =
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M03.csb").unwrap())
+                .unwrap();
+        let mut scene = Pal4Scene::new_empty();
+        assert!(!timer.action_available(&module, &scene.scene));
+        timer.render_ready = true;
+        assert!(!timer.start());
+        assert!(timer.advance(1000.).is_none());
+        let entity = CoreEntity::create("flag".into(), false);
+        let component = Pal4ObjectComponent::create(
+            gob.entries[flag].clone(),
+            gob.header.object_types[flag],
+            Mat44::new_identity(),
+        );
+        entity.add_component(
+            IPal4ObjectComponent::uuid(),
+            component.query_interface::<IComponent>().unwrap(),
+        );
+        entity.add_tag(TAG_OBJECT);
+        entity
+            .transform()
+            .borrow_mut()
+            .scale_local(&Vec3::new(2., 3., 4.))
+            .rotate_axis_angle_local(&Vec3::UP, 0.7)
+            .set_position(&Vec3::new(5., 6., 7.));
+        let pose = *entity.transform().borrow().matrix();
+        scene.scene.add_entity(entity.clone());
+        assert!(
+            scene.object_active("flag"),
+            "activation is independent of hidden rendering"
+        );
+        assert!(!scene.object_active("missing"));
+        assert!(timer.action_available(&module, &scene.scene));
+        let motion = ScriptObjectMotion::new(&entity, 1., Vec3::new(10., 20., 30.)).unwrap();
+        let completed = motion.completed.clone();
+        *component
+            .inner::<Pal4ObjectComponent>()
+            .script_motion
+            .borrow_mut() = Some(motion);
+        assert!(scene.activate_object_flag("flag", false));
+        assert!(
+            completed.get(),
+            "unregistration cancels pending interpolation"
+        );
+        assert!(!scene.object_active("flag"));
+        timer.action_ready = true;
+        timer.duration = 0.5;
+        let mut starts = Vec::new();
+        for tick in 0..22 {
+            if let Some(action) = timer.advance(0.25) {
+                assert_eq!(action, TimerAction::Activate("flag".into()));
+                assert_eq!(timer.clocks.unwrap()[1].phase, TaskPhase::Finished);
+                assert!(scene.activate_object_flag("flag", true));
+                assert!(scene.object_active("flag"));
+                assert!(entity.enabled());
+                assert!(
+                    !entity.visible(),
+                    "activation must not overwrite render visibility"
+                );
+                let current = *entity.transform().borrow().matrix();
+                for row in 0..4 {
+                    for column in 0..4 {
+                        assert_eq!(current[row][column], pose[row][column]);
+                    }
+                }
+                starts.push(tick);
+                assert!(scene.activate_object_flag("flag", false));
+            }
+        }
+        assert_eq!(
+            starts,
+            [5, 12, 19],
+            "task15 completes in startup before group/repeat settlement"
+        );
+        entity.set_rendering_component(Some(Rc::new(RenderingComponent::new())));
+        assert!(timer.action_available(&module, &scene.scene));
+        assert!(
+            scene.activate_object_flag("flag", true),
+            "loading an empty placeholder renderer must not invalidate the target"
+        );
+        assert!(scene.object_active("flag"));
+        entity.set_rendering_component(None);
+        let unsupported = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M17/5/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let index = unsupported
+            .entries
+            .iter()
+            .position(|entry| entry.name.to_string().unwrap() == "blueBall01")
+            .unwrap();
+        let hazard = CoreEntity::create("hazard".into(), false);
+        hazard.add_component(
+            IPal4ObjectComponent::uuid(),
+            Pal4ObjectComponent::create(
+                unsupported.entries[index].clone(),
+                unsupported.header.object_types[index],
+                Mat44::new_identity(),
+            )
+            .query_interface::<IComponent>()
+            .unwrap(),
+        );
+        assert!(
+            !flag_activation_target(&hazard),
+            "obstacle targets are not empty flags"
+        );
+        timer.cancel();
+        assert!(timer.advance(1000.).is_none());
+        timer.set_active(true);
+        for _ in 0..3 {
+            assert!(timer.advance(0.25).is_none());
+        }
+        timer.set_active(true);
+        for _ in 0..5 {
+            assert!(timer.advance(0.25).is_none());
+        }
+        assert_eq!(
+            timer.advance(0.25),
+            Some(TimerAction::Activate("flag".into())),
+            "reactivation resets elapsed time even when already active"
+        );
+        timer.set_active(false);
+        assert!(timer.advance(1000.).is_none());
+        let source_entity = CoreEntity::create("calMst".into(), true);
+        let source_component = Pal4ObjectComponent::create(
+            gob.entries[source].clone(),
+            gob.header.object_types[source],
+            Mat44::new_identity(),
+        );
+        source_entity.add_tag(TAG_OBJECT);
+        source_entity.add_component(
+            IPal4ObjectComponent::uuid(),
+            source_component.query_interface::<IComponent>().unwrap(),
+        );
+        scene.scene.add_entity(source_entity);
+        let source_timer = source_component
+            .inner::<Pal4ObjectComponent>()
+            .timer
+            .as_ref()
+            .unwrap();
+        source_timer.borrow_mut().action_ready = true;
+        source_timer.borrow_mut().render_ready = true;
+        assert!(source_timer.borrow_mut().start());
+        assert!(scene.reset_object("calMst"));
+        assert!(source_timer.borrow_mut().advance(1000.).is_none());
+    }
+
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
@@ -1975,7 +2256,7 @@ mod tests {
             ("M10", "1", "calCtrl", true),
             ("M13", "1", "calculagraphMst", false),
             ("M11", "1", "auto_weather", false),
-            ("M03", "3", "calMst", false),
+            ("M03", "3", "calMst", true),
         ] {
             let gob = GobFile::read(&mut std::io::Cursor::new(
                 vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/GameObjs.gob"))
@@ -1997,13 +2278,14 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-            timer.script_ready = timer.script_available(&module);
+            let target_scene = super::super::scene::Pal4Scene::new_empty();
+            timer.action_ready = timer.action_available(&module, &target_scene.scene);
             assert_eq!(
-                timer.script_ready,
+                timer.action_ready,
                 scene == "M10",
-                "unfinished camera callbacks remain gated"
+                "unfinished callbacks or missing targets remain gated"
             );
-            if scene == "M06" {
+            if !timer.action_ready {
                 timer.render_ready = true;
                 assert!(!timer.start());
                 assert!(timer.advance(1000.).is_none());
@@ -2011,7 +2293,7 @@ mod tests {
             }
             let mut missing = module.clone();
             missing.functions.clear();
-            assert!(!timer.script_available(&missing));
+            assert!(!timer.action_available(&missing, &target_scene.scene));
             assert!(timer.advance(1000.).is_none(), "render gate");
             timer.render_ready = true;
             timer.duration = 0.5;
@@ -2061,7 +2343,7 @@ mod tests {
                     .unwrap()
                     .borrow_mut();
                 timer.render_ready = true;
-                timer.script_ready = true;
+                timer.action_ready = true;
                 timer.start();
             }
             use super::super::{comdef::IPal4ObjectComponent, scene::Pal4Scene};

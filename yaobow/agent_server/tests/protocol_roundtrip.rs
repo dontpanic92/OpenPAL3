@@ -209,6 +209,7 @@ fn every_response_roundtrips() {
                 kind: "get_item".into(),
                 position: [10.0, 0.0, 5.0],
                 visible: true,
+                active: false,
                 research_function: "q01_01_examine_chest".into(),
             }],
         }),

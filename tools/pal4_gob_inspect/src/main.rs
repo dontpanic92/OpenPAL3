@@ -42,6 +42,11 @@ struct Cli {
     /// Emit machine and floating-object metadata as JSON for native behavior research.
     #[arg(long)]
     mechanisms: bool,
+
+    /// Inspect every object in one GOB file by VFS path, including
+    /// non-machine targets omitted from the mechanism census.
+    #[arg(long)]
+    gob: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -52,6 +57,16 @@ fn main() -> Result<()> {
         .with_context(|| format!("resolve root: {}", cli.root.display()))?;
     eprintln!("Mounting PAL4 vfs from {}", root.display());
     let vfs = init_virtual_fs(&root, None);
+
+    if let Some(path) = cli.gob {
+        let bytes = vfs
+            .read_to_end(&path)
+            .with_context(|| format!("read {path}"))?;
+        let gob = GobFile::read(&mut std::io::Cursor::new(bytes))
+            .with_context(|| format!("parse {path}"))?;
+        println!("{}", serde_json::to_string_pretty(&gob)?);
+        return Ok(());
+    }
 
     let mut blocks: Vec<(String, String)> = Vec::new();
     let scenedata = std::path::Path::new("/gamedata/scenedata");

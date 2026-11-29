@@ -45,6 +45,7 @@ pub struct Pal4ObjectComponent {
     /// sidestep the multiplicative load-time transform chain and gimbal
     /// lock — see the historical note in `Pal4Scene`.
     initial_transform: Mat44,
+    pub(crate) active: std::cell::Cell<bool>,
     pub(crate) rewards: Option<std::cell::RefCell<super::rewards::ObjectRewards>>,
     pub(crate) continuous_rotation: Option<f32>,
     pub(crate) motion: Option<std::cell::RefCell<super::mechanisms::ObjectMotion>>,
@@ -76,6 +77,7 @@ impl Pal4ObjectComponent {
             motion.borrow().initial_transform
         });
         ComRc::from_object(Self {
+            active: std::cell::Cell::new(entry.active != 0),
             entry,
             object_type,
             initial_transform,

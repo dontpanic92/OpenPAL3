@@ -2146,7 +2146,7 @@ and object reset/visibility operations; nested script calls stay gated.
 
 M06/1A `playerRot` fits the timer structure but its original `func7002` needs
 unfinished camera/player choreography, so it does not run. Stored M13 timers,
-randomized/stored M11 weather, M03's `(19,15)` activation program and obstacle
+randomized/stored M11 weather and obstacle
 timers still require separate complete implementations. Motion census remains
 **71**; the M10 timer is a controller, not another traversable platform.
 
@@ -2170,4 +2170,53 @@ build and formatting pass. Final-release live validation confirms the exact
 targets, repeat, pause, fresh nonstored save/reload interval and the M06 camera
 gate. The original loop also probes absent numbered objects; those existing
 unknown-object warnings remain harmless no-ops, not empty-string corruption.
+Owned game and slots96/97 are removed; user saves are unchanged.
+
+### Timed activation flags
+
+M03/3 `calMst` now executes its complete nonstored repeating `(19,15)`
+program: a deterministic 90-second timer followed by activation of the
+generic `flag` sentinel. Activation is independent of rendering visibility.
+The flag starts natively active even though the loader keeps its dummy model
+hidden; task15 preserves that hidden state and its current position, rotation
+and scale. It cancels pending script interpolation without resetting the pose.
+
+Native task15 startup `0x00592d60` resolves the target name and control.
+For nonzero control it unregisters the target (`0x0051c4f0`), invokes its
+activation setter, then registers it (`0x0051c430`). Zero control only
+unregisters. The task marks itself finished **during startup**, unlike the
+nonwaiting script task's first-update completion. Fixed-object setter
+`0x00599a70` writes activation at `+0x184` and stops interpolation slots
+`+0x1cc`/`+0x1d4` when disabled; it does not reset the transform.
+Machine setter `0x005a1990` additionally resets both task groups and may
+automatically start them again; FLOAT setter `0x0059ceb0` delegates to it.
+
+Native `giGetVisibleObject` handler `0x005d5fd0` returns activation
+`+0x184`, not rendered visibility. `giSetObjectVisible` handler
+`0x005d3790` unregisters and, when enabled, activates and registers.
+The script getter now reads mutable object activation, also exposed as
+`active` beside `visible` in `/v1/scene/objects`. Script activation updates
+that state; disappearing rewards and stored fixed-platform restoration keep
+it consistent. For supported timer controllers, script activation cancels
+the current group and rearms a fresh interval even when already active.
+
+The task15 target gate admits only unrestricted, nonstored generic flags
+with no research callback, extra parameters, disappearance or marker.
+Targets must have no rendered geometry, or be the specifically hidden,
+scripted-clear `gamedata\PALObject\JDumy\JDumy` sentinel. Dummy models can
+contain indexed geometry, and render components are populated lazily:
+preload eligibility checks indexed static geometry as well as existing
+render objects, rather than treating an absent renderer as proof of an
+empty model. Ordinary rendered targets, machine/FLOAT activation, control0,
+stored/conditional programs and mixed camera/effect/hazard tasks stay gated.
+Neither this controller nor the existing combat syscall fallback implements
+actual combat gameplay.
+
+All **121** focused PAL4/VM regressions and **4** agent protocol roundtrips
+pass, along with affected all-target checks, formatting and the release build.
+Final-release live checks confirm strict 90-second equality, original
+`func8001` reading and consuming the active hidden flag, callback rearming
+midway through the next interval, repeat, pause and a fresh nonstored reload.
+Stepping waits for completed frames rather than assuming a fixed wall-clock
+FPS. The M10 original timer callback and M06 rejection also pass again.
 Owned game and slots96/97 are removed; user saves are unchanged.

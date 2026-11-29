@@ -572,6 +572,13 @@ impl Pal4VmContext {
     pub fn enable_object(&mut self, object: &str, enable: bool) {
         let object = self.scene.borrow().get_object(object);
         if let Some(object) = object {
+            if let Some(component) = super::scene::object_component(&object) {
+                let component = component.inner::<super::object_component::Pal4ObjectComponent>();
+                component.active.set(enable);
+                if let Some(timer) = component.timer.as_ref() {
+                    timer.borrow_mut().set_active(enable);
+                }
+            }
             object.set_visible(enable);
             object.set_enabled(enable);
             self.persist_fixed_platform(&object);

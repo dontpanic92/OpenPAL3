@@ -947,7 +947,7 @@ impl IDirectorImpl for OpenPAL4Director {
         radiance::perf::time("pal4.vm.execute_total_ns", || {
             let mut vm = self.vm.borrow_mut();
             vm.tick_platform_scripts(motion_dt);
-            vm.tick_timer_scripts(motion_dt);
+            vm.tick_timer_tasks(motion_dt);
             vm.execute(effective_dt);
             vm.execute_task_scripts(effective_dt);
         });
@@ -1432,6 +1432,7 @@ impl OpenPAL4Director {
                     kind,
                     position: [p.x, p.y, p.z],
                     visible: entity.visible(),
+                    active: component.active.get(),
                     research_function,
                 })
             })

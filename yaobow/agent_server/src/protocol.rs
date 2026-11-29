@@ -701,6 +701,8 @@ pub struct ObjectEntry {
     pub position: [f32; 3],
     /// `true` while the entity is currently visible.
     pub visible: bool,
+    /// Native activation, independent of rendering visibility.
+    pub active: bool,
     /// Script function called on "Examine", or empty string if the
     /// entry has no interaction handler.
     pub research_function: String,

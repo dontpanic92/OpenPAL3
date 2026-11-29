@@ -146,7 +146,7 @@ impl FixedPlatformProgress {
         let transform = entity.transform();
         let transform = transform.borrow();
         let saved = Self {
-            visible: entity.visible(),
+            visible: component.inner::<Pal4ObjectComponent>().active.get(),
             position: transform.position(),
             rotation: super::mechanisms::captured_rotation(transform.matrix(), &reference),
         };
@@ -179,6 +179,10 @@ impl FixedPlatformProgress {
             .transform()
             .borrow_mut()
             .set_matrix(*transform.matrix());
+        component
+            .inner::<Pal4ObjectComponent>()
+            .active
+            .set(self.visible);
         entity.set_visible(self.visible);
         entity.set_enabled(self.visible);
         true
@@ -796,6 +800,7 @@ mod tests {
                     stored_count += 1;
                     let current = *entity.transform().borrow().matrix();
                     for visible in [false, true] {
+                        component.inner::<Pal4ObjectComponent>().active.set(visible);
                         entity.set_visible(visible);
                         entity.set_enabled(visible);
                         entity

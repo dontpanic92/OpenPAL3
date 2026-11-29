@@ -1035,7 +1035,13 @@ impl Pal4SceneLoader {
                     if let Some(timer) = component.timer.as_ref() {
                         let mut timer = timer.borrow_mut();
                         timer.render_ready = ready;
-                        timer.script_ready = timer.script_available(&module.borrow());
+                        timer.action_ready = timer.action_available(&module.borrow(), &scene);
+                        log::debug!(
+                            "PAL4 timer eligibility: {} render={} action={}",
+                            e.name(),
+                            timer.render_ready,
+                            timer.action_ready
+                        );
                     }
                 }
                 if super::platforms::supported_platform(
@@ -1352,6 +1358,27 @@ impl Pal4Scene {
     /// the parsed `GobFile` is no longer retained after load.
     pub fn object_entities(&self) -> Vec<ComRc<IEntity>> {
         self.scene.find_entities_by_tag(TAG_OBJECT)
+    }
+
+    pub(crate) fn object_active(&self, name: &str) -> bool {
+        self.get_object(name)
+            .and_then(|entity| object_component(&entity))
+            .is_some_and(|component| component.inner::<Pal4ObjectComponent>().active.get())
+    }
+
+    pub(crate) fn activate_object_flag(&self, name: &str, active: bool) -> bool {
+        let Some(entity) = self.get_object(name) else {
+            return false;
+        };
+        if !super::mechanisms::flag_activation_target(&entity) {
+            return false;
+        }
+        let component = object_component(&entity).unwrap();
+        let component = component.inner::<Pal4ObjectComponent>();
+        component.script_motion.borrow_mut().take();
+        component.active.set(active);
+        entity.set_enabled(active);
+        true
     }
 
     /// Set an object's local position to `(x, y, z)`. The interactable
