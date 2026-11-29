@@ -11,12 +11,18 @@ use super::{
     native_integer, physical_base_delta,
     poison::{PoisonState, PoisonTick},
     resources::CombatVitals,
+    settlement::DeathCredit,
     sword::MagicSwordCharge,
     timeline::{ACTOR_SLOTS, InitiativeTimeline, Opening, READY_THRESHOLD},
 };
 
 #[derive(Debug, Clone)]
 pub struct PhysicalActor {
+    pub role_id: Option<u32>,
+    pub death_credit: Option<DeathCredit>,
+    pub experience_bonus_percent: f32,
+    pub money_bonus_percent: f32,
+    pub extra_drop: u32,
     pub level: i32,
     pub attributes: Attributes,
     pub vitals: CombatVitals,
@@ -47,6 +53,11 @@ pub struct PhysicalActor {
 impl PhysicalActor {
     pub fn new(level: i32, attributes: Attributes, current: Resources) -> Self {
         Self {
+            role_id: None,
+            death_credit: None,
+            experience_bonus_percent: 0.0,
+            money_bonus_percent: 0.0,
+            extra_drop: 0,
             level,
             attributes,
             vitals: CombatVitals::new(
@@ -370,7 +381,11 @@ impl BattleState {
         {
             self.timeline.cancel_action(target);
         }
-        report.hp_change = self.apply_hp(recipient, delta);
+        report.hp_change = self.apply_hp(
+            recipient,
+            delta,
+            if reflected { target } else { source } as i32,
+        );
         if !reflected {
             if target < 5 {
                 let actor = self.actors[target].as_mut().unwrap();
@@ -555,7 +570,7 @@ impl BattleState {
             }
             let hp_change = if spell.resource_amounts[0] != 0 {
                 let delta = enemy_spell_delta(level, spell.resource_amounts[0], &mut self.rng);
-                self.apply_hp(target, delta)
+                self.apply_hp(target, delta, source as i32)
             } else {
                 0
             };
@@ -636,7 +651,7 @@ impl BattleState {
                 0
             };
             let hp_change = if effect_requested {
-                self.apply_hp(slot, delta)
+                self.apply_hp(slot, delta, -1)
             } else {
                 0
             };
@@ -681,15 +696,18 @@ impl BattleState {
                 < native_integer((f64::from(chance) * f64::from(10.24f32)) as f32)
     }
 
-    fn apply_hp(&mut self, slot: usize, delta: i32) -> i32 {
+    fn apply_hp(&mut self, slot: usize, delta: i32, source: i32) -> i32 {
         let actor = self.actors[slot].as_mut().unwrap();
         let before = actor.vitals.current.hp;
-        let enabled = actor.vitals.enabled;
-        actor
+        let mutation = actor
             .vitals
-            .change_hp_under_policy(delta, &mut self.money, self.must_fail && slot == 10);
+            .mutate_hp(delta, &mut self.money, self.must_fail && slot == 10);
         let after = actor.vitals.current.hp;
-        if enabled && before > 0 && after == 0 {
+        if mutation.applied && after == 0 {
+            actor.death_credit = Some(DeathCredit {
+                source,
+                time: self.timeline.time(),
+            });
             actor.poison.clear_on_death();
             actor.double_damage = false;
             actor.reflect = false;
@@ -786,6 +804,57 @@ mod tests {
         assert!(battle.actor(10).unwrap().poison.active[0]);
         assert_eq!(battle.resolve_physical(0, 9).unwrap().hp_change, -1);
         assert_eq!(battle.actor(9).unwrap().vitals.current.hp, 0);
+    }
+
+    #[test]
+    fn death_credit_tracks_reflection_and_completed_hp_mutations_not_disabled_clears() {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut party = actor();
+        party.reflect = true;
+        actors[0] = Some(party);
+        let mut enemy = actor();
+        enemy.vitals.current.hp = 1;
+        actors[5] = Some(enemy);
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+        battle.timeline_mut().advance_to(1.0, [true; ACTOR_SLOTS]);
+        assert!(battle.resolve_physical(5, 0).unwrap().reflected);
+        assert_eq!(
+            battle.actor(5).unwrap().death_credit,
+            Some(DeathCredit {
+                source: 0,
+                time: 1.0
+            })
+        );
+        battle.set_poison(5, 0, true).unwrap();
+        battle.timeline_mut().advance_to(2.0, [true; ACTOR_SLOTS]);
+        battle.apply_hp(5, 0, -1);
+        assert_eq!(
+            battle.actor(5).unwrap().death_credit,
+            Some(DeathCredit {
+                source: -1,
+                time: 2.0
+            })
+        );
+        assert!(
+            !battle
+                .actor(5)
+                .unwrap()
+                .poison
+                .active
+                .iter()
+                .any(|&value| value)
+        );
+        battle.finish_death_presentation(5).unwrap();
+        battle.set_poison(5, 0, true).unwrap();
+        battle.apply_hp(5, 0, 0);
+        assert_eq!(
+            battle.actor(5).unwrap().death_credit,
+            Some(DeathCredit {
+                source: -1,
+                time: 2.0
+            })
+        );
+        assert!(battle.actor(5).unwrap().poison.active[0]);
     }
 
     #[test]

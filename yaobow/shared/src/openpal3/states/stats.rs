@@ -510,6 +510,33 @@ impl StatsState {
         true
     }
 
+    pub(crate) fn apply_battle_progress(
+        &mut self,
+        role: usize,
+        experience: i32,
+        level: i32,
+    ) -> Option<[i32; 5]> {
+        let character = self.characters.get_mut(role)?;
+        if level < character.level {
+            return None;
+        }
+        let old = growth(role, character.level);
+        let new = growth(role, level);
+        let delta = std::array::from_fn(|i| new[i].wrapping_sub(old[i]));
+        let mut base = character.base.values();
+        for i in 0..5 {
+            base[i] = base[i].wrapping_add(delta[i]);
+        }
+        character.base = Attributes::from_values(base);
+        character.level = level;
+        character.experience = experience;
+        Some(delta)
+    }
+
+    pub(crate) fn set_battle_resources(&mut self, role: usize, resources: Resources) {
+        self.characters[role].current = resources;
+    }
+
     pub fn advance_level(&mut self, role_id: i32, data: &StatsData) -> bool {
         let role = role_id as usize;
         let Some(character) = self.characters.get_mut(role) else {

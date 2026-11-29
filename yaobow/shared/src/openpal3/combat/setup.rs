@@ -82,6 +82,7 @@ impl BattleSetup {
                 Resources { hp, qi, mp },
             );
             actor.normal_attack = definition.normal_attack;
+            actor.role_id = Some(id);
             actor.qi_gain = definition.qi_gain;
             actor.poison_immune =
                 definition.status_immune || definition.model.starts_with(['B', 'b']);

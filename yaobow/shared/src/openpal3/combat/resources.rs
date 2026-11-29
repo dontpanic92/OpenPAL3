@@ -15,6 +15,11 @@ pub struct CombatVitals {
     pub mp_discount_percent: f32,
 }
 
+pub(super) struct HpMutation {
+    pub nominal: i32,
+    pub applied: bool,
+}
+
 impl CombatVitals {
     pub fn new(maximum: Resources, current: Resources) -> Self {
         Self {
@@ -39,16 +44,31 @@ impl CombatVitals {
 
     pub(super) fn change_hp_under_policy(
         &mut self,
-        mut delta: i32,
+        delta: i32,
         money: &mut i32,
         restore_hp: bool,
     ) -> i32 {
+        self.mutate_hp(delta, money, restore_hp).nominal
+    }
+
+    pub(super) fn mutate_hp(
+        &mut self,
+        mut delta: i32,
+        money: &mut i32,
+        restore_hp: bool,
+    ) -> HpMutation {
         if !self.enabled {
             self.current.hp = 0;
-            return 0;
+            return HpMutation {
+                nominal: 0,
+                applied: false,
+            };
         }
         if self.removed || self.invulnerable {
-            return 0;
+            return HpMutation {
+                nominal: 0,
+                applied: false,
+            };
         }
         if delta < -1 && self.defending {
             delta /= 2;
@@ -56,7 +76,10 @@ impl CombatVitals {
         if delta < 0 && self.money_shield {
             if *money >= delta.wrapping_neg() {
                 *money = money.wrapping_add(delta).max(0);
-                return 0;
+                return HpMutation {
+                    nominal: 0,
+                    applied: false,
+                };
             }
             delta = delta.wrapping_add(*money);
             *money = 0;
@@ -70,13 +93,17 @@ impl CombatVitals {
             self.current.hp = 0;
             self.defending = false;
         }
-        if delta > 0 {
+        let nominal = if delta > 0 {
             delta
         } else {
             before
                 .wrapping_sub(self.current.hp)
                 .wrapping_abs()
                 .wrapping_neg()
+        };
+        HpMutation {
+            nominal,
+            applied: true,
         }
     }
 

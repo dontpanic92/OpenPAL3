@@ -8,8 +8,12 @@ use std::{
 use crate::openpal3::{
     asset_manager::AssetManager,
     audio_mix::{AudioChannel, Pal3AudioMix, mixed_source},
-    combat::audio_playback::CombatAudioBank,
-    combat::lifecycle::{BattleId, BattleReturn, LifecycleError, StoryBattleLifecycle},
+    combat::{
+        audio_playback::CombatAudioBank,
+        battle::BattleState,
+        lifecycle::{self, BattleId, BattleReturn, LifecycleError, StoryBattleLifecycle},
+        settlement::{BattleSettlement, SettlementFailure},
+    },
 };
 
 use super::persistent_state::PersistentState;
@@ -107,6 +111,30 @@ impl GlobalState {
             self.adv_input_enabled = restore_input;
         }
         Ok(action)
+    }
+
+    pub fn settle_story_battle(
+        &mut self,
+        id: BattleId,
+        battle: &BattleState,
+        reward_group_available: bool,
+    ) -> Result<BattleReturn, lifecycle::SettlementError<SettlementFailure>> {
+        let outcome = self
+            .story_battle
+            .settlement_outcome(id)
+            .map_err(lifecycle::SettlementError::Lifecycle)?;
+        let data = self.asset_mgr.stats_data();
+        let plan = BattleSettlement::prepare(
+            battle,
+            &self.persistent_state.borrow(),
+            &data,
+            outcome,
+            reward_group_available,
+        )
+        .map_err(lifecycle::SettlementError::Commit)?;
+        let persistent = self.persistent_state.clone();
+        self.story_battle
+            .settle(id, || plan.commit(&mut persistent.borrow_mut()).map(|_| ()))
     }
 
     pub fn set_adv_input_enabled(&mut self, adv_input_enabled: bool) {

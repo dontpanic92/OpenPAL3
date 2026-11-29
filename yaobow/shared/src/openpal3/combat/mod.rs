@@ -9,6 +9,7 @@ pub mod loot;
 pub mod magic;
 pub mod poison;
 pub mod resources;
+pub mod settlement;
 pub mod setup;
 pub mod sword;
 pub mod timeline;

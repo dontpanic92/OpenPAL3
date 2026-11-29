@@ -167,6 +167,19 @@ pub(crate) fn test_data_with_combat(
 }
 
 #[cfg(test)]
+pub(crate) fn test_data_with_combat_items(
+    roles: &[RoleDefinition],
+    magic: &[MagicDefinition],
+    items: &[ItemDefinition],
+) -> StatsData {
+    let mut data = test_data_with_combat(roles, magic);
+    for item in items {
+        data.items.insert(item.id, item.clone());
+    }
+    data
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -13,13 +13,13 @@ const SCRIPT_LEVEL_SKILLS: [&[(u32, i32)]; 5] = [
     &[(4501, 8), (4502, 24), (4503, 38), (4504, 50), (4505, 64)],
 ];
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpellProgress {
     pub level: u8,
     pub uses: u8,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MagicState {
     learned: [BTreeMap<u32, SpellProgress>; 5],
 }

@@ -247,6 +247,14 @@ impl StoryBattleLifecycle {
         Ok(())
     }
 
+    pub fn settlement_outcome(&self, id: BattleId) -> Result<BattleOutcome, LifecycleError> {
+        self.check(id)?;
+        match self.phase {
+            StoryPhase::AwaitingSettlement(outcome) => Ok(outcome),
+            _ => Err(LifecycleError::WrongPhase),
+        }
+    }
+
     /// commit must apply an atomic, prevalidated settlement plan. An error
     /// leaves SCE suspended; successful duplicate callbacks never invoke it again.
     pub fn settle<E>(

@@ -1,0 +1,658 @@
+use crate::openpal3::{
+    loaders::stats::StatsData,
+    states::{
+        inventory::InventoryState,
+        magic::MagicState,
+        persistent_state::PersistentState,
+        stats::{Resources, StatsState},
+    },
+};
+
+use super::{battle::BattleState, lifecycle::BattleOutcome, native_integer};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeathCredit {
+    pub source: i32,
+    pub time: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettlementFailure {
+    UnsupportedOutcome,
+    UnsupportedActor,
+    UnknownRole,
+    UnknownItem,
+    InvalidParameters,
+    RosterChanged,
+    StaleWorld,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BattleFields {
+    pub stats: StatsState,
+    pub magic: MagicState,
+    pub inventory: InventoryState,
+    pub money: i32,
+    pub favor: [i32; 5],
+    pub members: [bool; 5],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettlementReport {
+    pub pending_experience: [i32; 5],
+    pub applied_experience: [i32; 5],
+    pub levels: [i32; 5],
+    pub money_gained: i32,
+    pub items: Vec<(u32, i32)>,
+    pub learned_spells: Vec<(i32, u32)>,
+}
+
+pub struct BattleSettlement {
+    before: BattleFields,
+    after: BattleFields,
+    report: SettlementReport,
+}
+
+impl BattleSettlement {
+    /// Authored victory/defeat settlement. Escape admission/settlement is separate.
+    /// Native reward-group allocation gates EXP application and loot, but not
+    /// victory resource copyback. This method never changes the world or RNG.
+    pub fn prepare(
+        battle: &BattleState,
+        state: &PersistentState,
+        data: &StatsData,
+        outcome: BattleOutcome,
+        reward_group_available: bool,
+    ) -> Result<Self, SettlementFailure> {
+        if outcome == BattleOutcome::Other {
+            return Err(SettlementFailure::UnsupportedOutcome);
+        }
+        let before = state.battle_fields();
+        for role in 0..5 {
+            if before.members[role] != battle.actor(role).is_some() {
+                return Err(SettlementFailure::RosterChanged);
+            }
+            if let Some(actor) = battle.actor(role) {
+                if actor.level != before.stats.character(role as i32).unwrap().level()
+                    || actor.unsupported_equipment
+                {
+                    return Err(SettlementFailure::UnsupportedActor);
+                }
+                if !actor.experience_bonus_percent.is_finite()
+                    || !actor.money_bonus_percent.is_finite()
+                {
+                    return Err(SettlementFailure::InvalidParameters);
+                }
+            }
+        }
+        let mut staged = state.clone();
+        // Native 0x4ed8c0 repairs missing weapons for all saved characters.
+        for role in 0..5 {
+            if staged.stats().character(role).unwrap().equipment()[5].is_none() {
+                data.item(6603).ok_or(SettlementFailure::UnknownItem)?;
+                staged.stats_mut().set_equipment(role, 5, Some(6603), data);
+            }
+        }
+        let mut report = SettlementReport {
+            pending_experience: [0; 5],
+            applied_experience: [0; 5],
+            levels: std::array::from_fn(|role| {
+                before.stats.character(role as i32).unwrap().level()
+            }),
+            money_gained: 0,
+            items: Vec::new(),
+            learned_spells: Vec::new(),
+        };
+        if outcome == BattleOutcome::Defeat {
+            // Native defeat copies exploration flags, not battle HP/Qi/MP/EXP
+            // or its currency. Already-used/granted inventory is in state.
+            return Ok(Self {
+                before,
+                after: staged.battle_fields(),
+                report,
+            });
+        }
+        let mut definitions = [None; 6];
+        let mut total_exp = 0i32;
+        let mut base_money = 0i32;
+        let mut latest = None;
+        for index in 0..6 {
+            let Some(actor) = battle.actor(index + 5) else {
+                continue;
+            };
+            if actor.unsupported_equipment {
+                return Err(SettlementFailure::UnsupportedActor);
+            }
+            let definition = data
+                .combat_role(actor.role_id.ok_or(SettlementFailure::UnknownRole)?)
+                .ok_or(SettlementFailure::UnknownRole)?;
+            definitions[index] = Some(definition);
+            if !actor.vitals.enabled {
+                total_exp = total_exp.wrapping_add(definition.experience);
+                base_money = base_money.wrapping_add(i32::from(definition.money));
+                if let Some(credit) = actor.death_credit {
+                    if !credit.time.is_finite() {
+                        return Err(SettlementFailure::InvalidParameters);
+                    }
+                    if credit.time > latest.map_or(0.0, |c: DeathCredit| c.time) {
+                        latest = Some(credit);
+                    }
+                }
+            }
+        }
+        // 0x4fa930 uses the first latest-death tie and its same-time killer
+        // cohort; it does not add an unconditional last-hit bonus.
+        if let Some(credit) = latest {
+            let mut cohort = 0i32;
+            for (index, definition) in definitions.iter().enumerate() {
+                let Some(definition) = definition else {
+                    continue;
+                };
+                let actor = battle.actor(index + 5).unwrap();
+                if actor
+                    .death_credit
+                    .is_some_and(|other| other.time >= credit.time && other.source == credit.source)
+                {
+                    cohort = cohort.wrapping_add(definition.experience);
+                }
+            }
+            if let Some(pending) = usize::try_from(credit.source)
+                .ok()
+                .and_then(|role| report.pending_experience.get_mut(role))
+            {
+                *pending = cohort.wrapping_mul(3) / 10;
+            }
+        }
+        let divisor = (0..5)
+            .filter(|&role| {
+                battle
+                    .actor(role)
+                    .is_some_and(|actor| actor.vitals.enabled && !actor.vitals.removed)
+            })
+            .count() as i32;
+        let share = if divisor > 0 {
+            total_exp / divisor
+        } else {
+            total_exp
+        };
+        for role in 0..5 {
+            let Some(actor) = battle.actor(role) else {
+                continue;
+            };
+            if actor.vitals.current.hp > 0 {
+                let pending = report.pending_experience[role].wrapping_add(share);
+                report.pending_experience[role] = native_integer(
+                    (f64::from(pending)
+                        * (100.0 + f64::from(actor.experience_bonus_percent))
+                        * f64::from(0.01f32)) as f32,
+                );
+            }
+        }
+        let mut current: [Option<Resources>; 5] =
+            std::array::from_fn(|role| battle.actor(role).map(|actor| actor.vitals.current));
+        if reward_group_available {
+            for role in 0..5 {
+                let Some(actor) = battle.actor(role) else {
+                    continue;
+                };
+                if !actor.vitals.enabled {
+                    continue;
+                }
+                let experience = before
+                    .stats
+                    .character(role as i32)
+                    .unwrap()
+                    .experience()
+                    .wrapping_add(report.pending_experience[role]);
+                let level = data.level_for_experience(experience).max(actor.level);
+                let delta = staged
+                    .stats_mut()
+                    .apply_battle_progress(role, experience, level)
+                    .ok_or(SettlementFailure::InvalidParameters)?;
+                report.applied_experience[role] = report.pending_experience[role];
+                report.levels[role] = level;
+                let learned = if level > actor.level {
+                    // Native ordinary battle level-up refills all three pools.
+                    current[role] = Some(Resources {
+                        hp: actor.vitals.maximum.hp.wrapping_add(delta[0]),
+                        qi: actor.vitals.maximum.qi.wrapping_add(delta[1]),
+                        mp: actor.vitals.maximum.mp.wrapping_add(delta[2]),
+                    });
+                    staged
+                        .magic_mut()
+                        .learn_after_level_up(role as i32, level, data)
+                } else {
+                    staged
+                        .magic_mut()
+                        .refresh_spell_learning(role as i32, level, data)
+                };
+                report
+                    .learned_spells
+                    .extend(learned.into_iter().map(|id| (role as i32, id)));
+            }
+            if base_money > 0 {
+                let bonus: f64 = (0..5)
+                    .filter_map(|role| battle.actor(role))
+                    .map(|actor| f64::from(actor.money_bonus_percent))
+                    .sum();
+                let money = base_money.wrapping_add(native_truncate(
+                    f64::from(base_money) * bonus * f64::from(0.01f32),
+                ));
+                if money > 0 {
+                    report.money_gained = money;
+                }
+            }
+            for (index, definition) in definitions.iter().enumerate() {
+                let Some(definition) = definition else {
+                    continue;
+                };
+                let actor = battle.actor(index + 5).unwrap();
+                if actor.vitals.enabled {
+                    continue;
+                }
+                if definition.reward_item != 0 && definition.reward_item_count > 0 {
+                    report.items.push((
+                        definition.reward_item,
+                        i32::from(definition.reward_item_count),
+                    ));
+                }
+                if actor.extra_drop != 0 {
+                    report.items.push((actor.extra_drop, 1));
+                }
+            }
+            for &(id, count) in &report.items {
+                if !staged.add_item(id as i32, count, data) {
+                    return Err(SettlementFailure::UnknownItem);
+                }
+            }
+        }
+        for role in 0..5 {
+            let Some(mut resources) = current[role] else {
+                continue;
+            };
+            if resources.hp <= 0 {
+                resources.hp = 1;
+                if battle.actor(0).is_some() && role != 4 {
+                    staged.set_battle_favor(role, before.favor[role].wrapping_sub(2).clamp(0, 999));
+                }
+            }
+            // Native 0x4ed680 recomputes equipment maxima but retains the
+            // copied current values, even after loot changes equipment.
+            staged.stats_mut().set_battle_resources(role, resources);
+        }
+        staged.set_battle_money(battle.money().wrapping_add(report.money_gained));
+        Ok(Self {
+            before,
+            after: staged.battle_fields(),
+            report,
+        })
+    }
+
+    pub fn report(&self) -> &SettlementReport {
+        &self.report
+    }
+
+    pub fn commit(
+        self,
+        state: &mut PersistentState,
+    ) -> Result<SettlementReport, SettlementFailure> {
+        state.commit_battle_fields(&self.before, self.after)?;
+        Ok(self.report)
+    }
+}
+
+fn native_truncate(value: f64) -> i32 {
+    if (-9223372036854775808.0..9223372036854775808.0).contains(&value) {
+        value as i64 as i32
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openpal3::{
+        combat::{
+            battle::PhysicalActor,
+            lifecycle::{BattleReturn, StoryBattleLifecycle},
+            timeline::Opening,
+        },
+        loaders::stats::test_data_with_combat_items,
+        states::stats::Attributes,
+    };
+    use fileformats::pal3::gdb::{ItemDefinition, RoleDefinition};
+
+    fn fixture() -> (PersistentState, BattleState, StatsData) {
+        let data = test_data_with_combat_items(
+            &[RoleDefinition {
+                id: 706,
+                experience: 100,
+                money: 10,
+                reward_item: 42,
+                reward_item_count: 2,
+                ..Default::default()
+            }],
+            &[],
+            &[ItemDefinition {
+                id: 6603,
+                category: 11,
+                ..Default::default()
+            }],
+        );
+        let mut state = PersistentState::new("OpenPAL3".into());
+        state.add_money(200);
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            1,
+            state.stats().attributes(0, &data).unwrap(),
+            Resources {
+                hp: 10,
+                qi: 3,
+                mp: 5,
+            },
+        ));
+        let mut enemy = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 0,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        enemy.role_id = Some(706);
+        enemy.vitals.enabled = false;
+        enemy.death_credit = Some(DeathCredit {
+            source: 0,
+            time: 1.0,
+        });
+        actors[5] = Some(enemy);
+        (
+            state,
+            BattleState::new(actors, Opening::PartyReady, 1, 123),
+            data,
+        )
+    }
+
+    #[test]
+    fn prepared_settlement_is_atomic_and_rejects_stale_world_without_partial_rewards() {
+        let (mut state, battle, data) = fixture();
+        let before = state.battle_fields();
+        let plan = BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Victory, true)
+            .unwrap();
+        assert_eq!(state.battle_fields(), before);
+        assert_eq!(plan.report().pending_experience[0], 130);
+        state.add_money(1);
+        let changed = state.battle_fields();
+        assert_eq!(plan.commit(&mut state), Err(SettlementFailure::StaleWorld));
+        assert_eq!(state.battle_fields(), changed);
+    }
+
+    #[test]
+    fn story_commit_awards_and_refills_once_without_replacing_unrelated_world_state() {
+        let (mut state, battle, data) = fixture();
+        let mut lifecycle = StoryBattleLifecycle::default();
+        let id = lifecycle.request([706, 0, 0, 0, 0, 0], false).unwrap();
+        lifecycle.begin(id).unwrap();
+        lifecycle
+            .finish_presentation(id, BattleOutcome::Victory)
+            .unwrap();
+        let first = BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Victory, true)
+            .unwrap();
+        let duplicate =
+            BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Victory, true)
+                .unwrap();
+        state.advance_play_time(5.0);
+        let action = lifecycle
+            .settle(id, || first.commit(&mut state).map(|_| ()))
+            .unwrap();
+        assert_eq!(
+            action,
+            BattleReturn::ContinueStory {
+                restore_input: false
+            }
+        );
+        assert_eq!(state.stats().character(0).unwrap().experience(), 130);
+        assert_eq!(state.stats().character(0).unwrap().current().hp, 96);
+        assert_eq!(state.money(), 133);
+        assert_eq!(state.inventory().quantity(42), 2);
+        assert_eq!(state.play_seconds(), 5);
+        let restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(restored.battle_fields(), state.battle_fields());
+        assert!(
+            lifecycle
+                .settle(id, || duplicate.commit(&mut state).map(|_| ()))
+                .is_err()
+        );
+        assert_eq!(state.stats().character(0).unwrap().experience(), 130);
+        assert_eq!(state.inventory().quantity(42), 2);
+    }
+
+    #[test]
+    fn missing_reward_data_never_mutates_stats_or_inventory() {
+        let (state, battle, _) = fixture();
+        let data = test_data_with_combat_items(
+            &[RoleDefinition {
+                id: 706,
+                experience: 100,
+                money: 10,
+                reward_item: 987654,
+                reward_item_count: 1,
+                ..Default::default()
+            }],
+            &[],
+            &[ItemDefinition {
+                id: 6603,
+                category: 11,
+                ..Default::default()
+            }],
+        );
+        let before = state.battle_fields();
+        assert!(matches!(
+            BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Victory, true),
+            Err(SettlementFailure::UnknownItem)
+        ));
+        assert_eq!(state.battle_fields(), before);
+    }
+
+    #[test]
+    #[ignore = "requires original assets and PAL3_SETTLEMENT_ORACLE"]
+    fn original_resource_experience_level_money_and_drop_settlement_match() {
+        use common::store_ext::StoreExt2;
+        let vfs = packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH"),
+            None,
+        );
+        let database = vfs
+            .read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+            .unwrap();
+        let combat = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap();
+        let data = StatsData::load(&database, &combat).unwrap();
+        let fixtures: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                std::env::var("PAL3_SETTLEMENT_ORACLE").expect("PAL3_SETTLEMENT_ORACLE"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        for (case_index, case) in fixtures["cases"].as_array().unwrap().iter().enumerate() {
+            let mut value = serde_json::to_value(PersistentState::new("OpenPAL3".into())).unwrap();
+            value["money"] = case["money"].clone();
+            value["favor"] = case["favor"].clone();
+            for role in 0..5 {
+                let before = &case["before"][role];
+                value["party"]["members"][role] =
+                    serde_json::json!(case["members"].as_u64().unwrap() & (1 << role) != 0);
+                let character = &mut value["stats"]["characters"][role];
+                character["level"] = before["level"].clone();
+                character["experience"] = before["experience"].clone();
+                character["base"] = serde_json::to_value(attributes(&before["base"])).unwrap();
+                character["current"] = serde_json::to_value(resources(&before["current"])).unwrap();
+                character["equipment"][5] = before["weapon"].clone();
+            }
+            let mut state: PersistentState = serde_json::from_value(value).unwrap();
+            let mut actors = std::array::from_fn(|_| None);
+            for role in 0..5 {
+                let input = &case["party"][role];
+                if input.is_null() {
+                    continue;
+                }
+                let mut actor = PhysicalActor::new(
+                    state.stats().character(role as i32).unwrap().level(),
+                    state.stats().attributes(role as i32, &data).unwrap(),
+                    resources(&input["current"]),
+                );
+                actor.vitals.maximum = resources(&input["maximum"]);
+                actor.vitals.enabled = input["enabled"].as_bool().unwrap();
+                actor.vitals.removed = input["removed"].as_bool().unwrap();
+                actor.experience_bonus_percent = input["exp_bonus"].as_f64().unwrap() as f32;
+                actor.money_bonus_percent = input["money_bonus"].as_f64().unwrap() as f32;
+                actors[role] = Some(actor);
+            }
+            for (index, input) in case["enemies"].as_array().unwrap().iter().enumerate() {
+                let id = input["role_id"].as_u64().unwrap() as u32;
+                let definition = data.combat_role(id).unwrap();
+                let mut actor = PhysicalActor::new(
+                    definition.level,
+                    Attributes {
+                        hp: 100,
+                        ..Default::default()
+                    },
+                    Resources {
+                        hp: input["hp"].as_i64().unwrap() as i32,
+                        qi: 0,
+                        mp: 0,
+                    },
+                );
+                actor.role_id = Some(id);
+                actor.vitals.enabled = input["enabled"].as_bool().unwrap();
+                actor.extra_drop = input["extra_drop"].as_u64().unwrap_or(0) as u32;
+                if !actor.vitals.enabled {
+                    actor.death_credit = Some(DeathCredit {
+                        source: input["killer"].as_i64().unwrap() as i32,
+                        time: input["death_time"].as_f64().unwrap() as f32,
+                    });
+                }
+                actors[index + 5] = Some(actor);
+            }
+            let battle = BattleState::new(
+                actors,
+                Opening::PartyReady,
+                1,
+                case["battle_money"].as_i64().unwrap() as i32,
+            );
+            let outcome = if case["outcome"] == 2 {
+                BattleOutcome::Victory
+            } else {
+                BattleOutcome::Defeat
+            };
+            let plan = BattleSettlement::prepare(
+                &battle,
+                &state,
+                &data,
+                outcome,
+                case["reward_group"].as_bool().unwrap(),
+            )
+            .unwrap();
+            for role in 0..5 {
+                assert_eq!(
+                    i64::from(plan.report().pending_experience[role]),
+                    case["pending"][role].as_i64().unwrap(),
+                    "case {case_index}"
+                );
+            }
+            let grants: Vec<(u32, i32)> = case["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|grant| {
+                    (
+                        grant[0].as_u64().unwrap() as u32,
+                        grant[1].as_i64().unwrap() as i32,
+                    )
+                })
+                .collect();
+            assert_eq!(plan.report().items, grants, "case {case_index}");
+            plan.commit(&mut state).unwrap();
+            for role in 0..5 {
+                let actual = state.stats().character(role as i32).unwrap();
+                let expected = &case["after"][role];
+                assert_eq!(
+                    i64::from(actual.level()),
+                    expected["level"].as_i64().unwrap(),
+                    "case {case_index} role {role}"
+                );
+                assert_eq!(
+                    i64::from(actual.experience()),
+                    expected["experience"].as_i64().unwrap(),
+                    "case {case_index} role {role}"
+                );
+                assert_eq!(
+                    actual.base(),
+                    attributes(&expected["base"]),
+                    "case {case_index} role {role}"
+                );
+                assert_eq!(
+                    actual.current(),
+                    resources(&expected["current"]),
+                    "case {case_index} role {role}"
+                );
+                let learned: Vec<u32> = data
+                    .magics()
+                    .filter(|definition| {
+                        state.magic().progress(role as i32, definition.id).is_some()
+                    })
+                    .map(|definition| definition.id)
+                    .collect();
+                let expected_learned: Vec<u32> = expected["learned"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| id.as_u64().unwrap() as u32)
+                    .collect();
+                assert_eq!(learned, expected_learned, "case {case_index} role {role}");
+            }
+            assert_eq!(
+                i64::from(state.money()),
+                case["after_money"].as_i64().unwrap(),
+                "case {case_index}"
+            );
+            let snapshot = state.battle_fields();
+            for role in 0..5 {
+                assert_eq!(
+                    i64::from(snapshot.favor[role]),
+                    case["after_favor"][role].as_i64().unwrap(),
+                    "case {case_index}"
+                );
+            }
+        }
+    }
+
+    fn resources(value: &serde_json::Value) -> Resources {
+        Resources {
+            hp: value[0].as_i64().unwrap() as i32,
+            qi: value[1].as_i64().unwrap() as i32,
+            mp: value[2].as_i64().unwrap() as i32,
+        }
+    }
+
+    fn attributes(value: &serde_json::Value) -> Attributes {
+        Attributes {
+            hp: value[0].as_i64().unwrap() as i32,
+            qi: value[1].as_i64().unwrap() as i32,
+            mp: value[2].as_i64().unwrap() as i32,
+            attack: value[3].as_i64().unwrap() as i32,
+            defense: value[4].as_i64().unwrap() as i32,
+            speed: value[5].as_i64().unwrap() as i32,
+            luck: value[6].as_i64().unwrap() as i32,
+            elements: std::array::from_fn(|i| value[7 + i].as_i64().unwrap() as i32),
+        }
+    }
+}

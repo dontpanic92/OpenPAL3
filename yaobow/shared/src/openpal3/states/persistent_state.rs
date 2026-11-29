@@ -11,10 +11,11 @@ use super::inventory::{InventoryState, linked_items};
 use super::magic::MagicState;
 use super::party::PartyState;
 use super::stats::{Resource, StatsState};
+use crate::openpal3::combat::settlement::{BattleFields, SettlementFailure};
 
 pub const PAL3_APP_NAME: &str = "OpenPAL3";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PersistentState {
     app_name: String,
     global_vars: HashMap<i16, i32>,
@@ -216,6 +217,40 @@ impl PersistentState {
 
     pub fn inventory(&self) -> &InventoryState {
         &self.inventory
+    }
+
+    pub(crate) fn battle_fields(&self) -> BattleFields {
+        BattleFields {
+            stats: self.stats.clone(),
+            magic: self.magic.clone(),
+            inventory: self.inventory.clone(),
+            money: self.money,
+            favor: self.favor,
+            members: std::array::from_fn(|role| self.party.contains(role as i32)),
+        }
+    }
+
+    pub(crate) fn commit_battle_fields(
+        &mut self,
+        expected: &BattleFields,
+        next: BattleFields,
+    ) -> Result<(), SettlementFailure> {
+        if self.battle_fields() != *expected {
+            return Err(SettlementFailure::StaleWorld);
+        }
+        self.stats = next.stats;
+        self.magic = next.magic;
+        self.inventory = next.inventory;
+        self.money = next.money;
+        self.favor = next.favor;
+        Ok(())
+    }
+
+    pub(crate) fn set_battle_money(&mut self, money: i32) {
+        self.money = money;
+    }
+    pub(crate) fn set_battle_favor(&mut self, role: usize, favor: i32) {
+        self.favor[role] = favor;
     }
 
     pub(crate) fn consume_world_item(&mut self, id: u32) -> bool {

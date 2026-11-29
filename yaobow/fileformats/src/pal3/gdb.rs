@@ -30,6 +30,8 @@ pub struct RoleDefinition {
     pub stealable_item_count: i16,
     pub qi_gain: i32,
     pub money: i16,
+    pub reward_item: u32,
+    pub reward_item_count: i16,
 }
 
 /// Native 0x478fd0 indexes 852-byte records; 0x4ed47d initializes enemy stats.
@@ -83,6 +85,8 @@ pub fn read_roles(bytes: &[u8]) -> io::Result<Vec<RoleDefinition>> {
                 qi_gain: integer(0x30c),
                 // Native settlement 0x4fb3f0 sign-extends this field.
                 money: i16::from_le_bytes(record[0x352..0x354].try_into().unwrap()),
+                reward_item: integer(0x338) as u32,
+                reward_item_count: i16::from_le_bytes(record[0x33c..0x33e].try_into().unwrap()),
             })
         })
         .collect()
