@@ -3,7 +3,7 @@ use fileformats::pal3::gdb::RoleDefinition;
 
 use super::{CombatRng, battle::PhysicalActor, timeline::ACTOR_SLOTS};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct EnemyAiProfile {
     pub role_id: u32,
     pub spells: [u32; 4],

@@ -28,6 +28,7 @@ pub struct PhysicalActor {
     pub magic_sword_charge: Option<MagicSwordCharge>,
     pub poison: PoisonState,
     pub poison_immune: bool,
+    pub unsupported_turn_effects: bool,
     pub reduced_pattern: bool,
     pub double_damage: bool,
     pub reflect: bool,
@@ -64,6 +65,7 @@ impl PhysicalActor {
             magic_sword_charge: None,
             poison: PoisonState::default(),
             poison_immune: false,
+            unsupported_turn_effects: false,
             reduced_pattern: false,
             double_damage: false,
             reflect: false,
@@ -410,11 +412,25 @@ impl BattleState {
         at_rest: [bool; ACTOR_SLOTS],
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<SpellReport, SpellError> {
+        self.validate_enemy_spell(source, profile, spell_id, targets, data, true)?;
+        self.resolve_enemy_spell_packet(source, profile, spell_id, targets, at_rest, data)
+    }
+
+    pub(super) fn validate_enemy_spell(
+        &self,
+        source: usize,
+        profile: &EnemyAiProfile,
+        spell_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        admission: bool,
+    ) -> Result<Vec<usize>, SpellError> {
         let caster = self.actor(source).ok_or(SpellError::InvalidActor)?;
         if source < 5
-            || !caster.vitals.enabled
-            || caster.vitals.removed
-            || caster.vitals.current.hp <= 0
+            || (admission
+                && (!caster.vitals.enabled
+                    || caster.vitals.removed
+                    || caster.vitals.current.hp <= 0))
         {
             return Err(SpellError::InvalidActor);
         }
@@ -446,7 +462,7 @@ impl BattleState {
         if spell.prerequisite != -1 {
             return Err(SpellError::UnsupportedPrerequisite);
         }
-        if caster.vitals.current.mp < spell.mp_cost {
+        if admission && caster.vitals.current.mp < spell.mp_cost {
             return Err(SpellError::InsufficientMp);
         }
         if caster.unsupported_equipment {
@@ -470,7 +486,24 @@ impl BattleState {
                 return Err(SpellError::UnsupportedEquipment);
             }
         }
-        let level = caster.level;
+        Ok(selected)
+    }
+
+    /// Once the presentation callback has admitted a packet, costs are not
+    /// rechecked at its later effect timestamp (native 0x500220).
+    pub(super) fn resolve_enemy_spell_packet(
+        &mut self,
+        source: usize,
+        profile: &EnemyAiProfile,
+        spell_id: u32,
+        targets: SpellTargets,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<SpellReport, SpellError> {
+        let selected =
+            self.validate_enemy_spell(source, profile, spell_id, targets, data, false)?;
+        let spell = data.magic(spell_id).unwrap();
+        let level = self.actor(source).unwrap().level;
         let mut report = SpellReport {
             targets: vec![],
             qi_change: 0,

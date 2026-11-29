@@ -1,0 +1,341 @@
+use super::{
+    magic::SpellError,
+    timeline::{InitiativeTimeline, READY_THRESHOLD},
+};
+use crate::openpal3::loaders::stats::StatsData;
+
+pub(super) fn enemy_spell_rank(
+    data: &StatsData,
+    role_id: u32,
+    spell_id: u32,
+) -> Result<u8, SpellError> {
+    let role = data.combat_role(role_id).ok_or(SpellError::UnknownRole)?;
+    if let Some(index) = role.spells[..3].iter().position(|&id| id == spell_id) {
+        // Unlike party proficiency, enemy bytes are already one-based.
+        return Ok(role.spell_levels[index].max(1));
+    }
+    if role.spells[3] == spell_id {
+        return Ok(4);
+    }
+    Ok(1)
+}
+
+pub(super) fn begin_preparation(
+    timeline: &mut InitiativeTimeline,
+    source: usize,
+    speed: i32,
+    rank: u8,
+) {
+    timeline.hold_actor(source, false);
+    if rank > 3 {
+        timeline.set_progress(source, 0, READY_THRESHOLD, true);
+    } else {
+        // 0x514870 recomputes the full speed rate; it does not multiply the
+        // wrapped readiness byte. Existing action progress is preserved.
+        let rate = speed
+            .wrapping_add(4)
+            .wrapping_mul(5)
+            .wrapping_mul(i32::from(rank.max(1)))
+            .wrapping_mul(2)
+            .min(255) as u8;
+        timeline.begin_action(source, rate);
+    }
+}
+
+/// Explicit native effect-cache timestamps (+0x18, +0x34, +0x1c).
+/// These are independent of actor animation duration and attack frame markers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpellTiming {
+    pub first_visual: f32,
+    pub second_visual: f32,
+    pub effect: f32,
+}
+
+impl SpellTiming {
+    pub(super) fn valid(self) -> bool {
+        [self.first_visual, self.second_visual, self.effect]
+            .into_iter()
+            .all(|time| time.is_finite() && time >= 0.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SpellPresentationSignals {
+    pub group_valid: bool,
+    pub actor_idle: bool,
+    pub actor_enabled: bool,
+    pub affordable: bool,
+    pub aborted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpellAnimationSignals {
+    pub group_valid: bool,
+    pub actor_idle: bool,
+    pub aborted: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SpellPresentationStep {
+    pub start_animation: bool,
+    pub first_visual: bool,
+    pub second_visual: bool,
+    pub apply_effect: bool,
+    pub ended: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SpellPresentation {
+    timing: SpellTiming,
+    started: bool,
+    consumed: [bool; 3],
+    ended: bool,
+    elapsed: f32,
+}
+
+impl SpellPresentation {
+    pub fn new(timing: SpellTiming) -> Self {
+        Self {
+            timing,
+            started: false,
+            consumed: [false; 3],
+            ended: false,
+            elapsed: 0.0,
+        }
+    }
+
+    /// Native 0x500220. Visuals run in fixed phase order, then the effect;
+    /// the callback ends only after the effect and idle, or invalidation/abort.
+    pub fn advance(
+        &mut self,
+        elapsed: f32,
+        signals: SpellPresentationSignals,
+    ) -> Option<SpellPresentationStep> {
+        if !elapsed.is_finite() || elapsed < self.elapsed || self.ended {
+            return None;
+        }
+        self.elapsed = elapsed;
+        let mut step = SpellPresentationStep::default();
+        if !signals.group_valid {
+            self.ended = true;
+        } else {
+            if !self.started {
+                if !signals.affordable || !signals.actor_enabled {
+                    self.started = true;
+                    self.ended = true;
+                    return Some(SpellPresentationStep {
+                        ended: true,
+                        ..step
+                    });
+                }
+                if !signals.actor_idle {
+                    return Some(step);
+                }
+                self.started = true;
+                step.start_animation = true;
+            }
+            for (index, time) in [
+                self.timing.first_visual,
+                self.timing.second_visual,
+                self.timing.effect,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if !self.consumed[index] && elapsed >= time {
+                    self.consumed[index] = true;
+                    match index {
+                        0 => step.first_visual = true,
+                        1 => step.second_visual = true,
+                        _ => step.apply_effect = signals.actor_enabled,
+                    }
+                }
+            }
+            self.ended = (signals.actor_idle && self.consumed[2]) || signals.aborted;
+        }
+        step.ended = self.ended;
+        Some(step)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openpal3::combat::{CombatRng, timeline::Opening};
+
+    #[test]
+    fn effects_are_once_only_and_independent_of_actor_animation_completion() {
+        let mut presentation = SpellPresentation::new(SpellTiming {
+            first_visual: 0.25,
+            second_visual: 0.75,
+            effect: 1.0,
+        });
+        let mut signals = SpellPresentationSignals {
+            group_valid: true,
+            actor_idle: true,
+            actor_enabled: true,
+            affordable: true,
+            aborted: false,
+        };
+        assert!(presentation.advance(0.0, signals).unwrap().start_animation);
+        // Idle animation alone must not end the spell before its effect time.
+        assert!(!presentation.advance(0.5, signals).unwrap().ended);
+        signals.actor_idle = false;
+        signals.affordable = false;
+        let step = presentation.advance(1.0, signals).unwrap();
+        assert!(step.second_visual && step.apply_effect && !step.ended);
+        assert!(!presentation.advance(1.0, signals).unwrap().apply_effect);
+        signals.actor_idle = true;
+        assert!(presentation.advance(1.5, signals).unwrap().ended);
+        assert!(presentation.advance(2.0, signals).is_none());
+    }
+
+    #[test]
+    fn invalidation_cannot_dispatch_late_effects_and_waiting_does_not_restart_clock() {
+        let timing = SpellTiming {
+            first_visual: 0.0,
+            second_visual: 0.0,
+            effect: 1.0,
+        };
+        let mut presentation = SpellPresentation::new(timing);
+        let mut signals = SpellPresentationSignals {
+            group_valid: true,
+            actor_idle: false,
+            actor_enabled: true,
+            affordable: true,
+            aborted: false,
+        };
+        assert_eq!(
+            presentation.advance(0.5, signals).unwrap(),
+            SpellPresentationStep::default()
+        );
+        signals.actor_idle = true;
+        let step = presentation.advance(1.0, signals).unwrap();
+        assert!(step.start_animation && step.apply_effect && step.ended);
+        let mut presentation = SpellPresentation::new(timing);
+        signals.group_valid = false;
+        assert_eq!(
+            presentation.advance(2.0, signals).unwrap(),
+            SpellPresentationStep {
+                ended: true,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original instruction fixtures via PAL3_CASTING_TURN_ORACLE"]
+    fn original_casting_preparation_and_effect_callbacks_match() {
+        let path = std::env::var("PAL3_CASTING_TURN_ORACLE").expect("PAL3_CASTING_TURN_ORACLE");
+        let fixtures: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for case in fixtures["ranks"].as_array().unwrap() {
+            let mut role = fileformats::pal3::gdb::RoleDefinition {
+                id: case["role_id"].as_u64().unwrap() as u32,
+                ..Default::default()
+            };
+            for index in 0..4 {
+                role.spells[index] = case["spells"][index].as_u64().unwrap() as u32;
+                role.spell_levels[index] = case["levels"][index].as_u64().unwrap() as u8;
+            }
+            let id = role.id;
+            let data = crate::openpal3::loaders::stats::test_data_with_combat(&[role], &[]);
+            assert_eq!(
+                u64::from(
+                    enemy_spell_rank(&data, id, case["spell_id"].as_u64().unwrap() as u32).unwrap()
+                ),
+                case["rank"].as_u64().unwrap(),
+                "{case}"
+            );
+        }
+        for case in fixtures["preparations"].as_array().unwrap() {
+            let speed = case["speed"].as_i64().unwrap() as i32;
+            let rank = case["rank"].as_u64().unwrap() as u8;
+            let mut speeds = [None; 11];
+            speeds[5] = Some(speed);
+            let mut timeline =
+                InitiativeTimeline::new(speeds, Opening::EnemiesReady, &mut CombatRng::new(1));
+            timeline.set_progress(
+                5,
+                READY_THRESHOLD,
+                case["action"].as_i64().unwrap() as i32,
+                false,
+            );
+            timeline.hold_actor(5, true);
+            begin_preparation(&mut timeline, 5, speed, rank);
+            let meter = timeline.meter(5).unwrap();
+            let expected = &case["started"];
+            assert_eq!(
+                meter.ready,
+                expected["ready"].as_i64().unwrap() as i32,
+                "{case}"
+            );
+            assert_eq!(
+                meter.action,
+                expected["action"].as_i64().unwrap() as i32,
+                "{case}"
+            );
+            // The fixture deliberately starts with action-rate35.
+            if rank <= 3 {
+                assert_eq!(
+                    u64::from(meter.action_rate),
+                    expected["rate"].as_u64().unwrap(),
+                    "{case}"
+                );
+            }
+            assert_eq!(
+                meter.preparing,
+                expected["preparing"].as_bool().unwrap(),
+                "{case}"
+            );
+            assert_eq!(meter.held(), expected["held"].as_bool().unwrap(), "{case}");
+        }
+        for case in fixtures["effects"].as_array().unwrap() {
+            let mut presentation = SpellPresentation::new(SpellTiming {
+                first_visual: 0.25,
+                second_visual: 0.75,
+                effect: 1.0,
+            });
+            let signals = SpellPresentationSignals {
+                group_valid: case["valid_group"].as_bool().unwrap(),
+                actor_idle: case["idle"].as_bool().unwrap(),
+                actor_enabled: case["enabled"].as_bool().unwrap(),
+                affordable: case["affordable"].as_bool().unwrap(),
+                aborted: case["aborted"].as_bool().unwrap(),
+            };
+            let step = presentation
+                .advance(case["elapsed"].as_f64().unwrap() as f32, signals)
+                .unwrap();
+            assert_eq!(
+                u64::from(step.apply_effect),
+                case["dispatches"].as_u64().unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                presentation.started,
+                case["started"].as_bool().unwrap(),
+                "{case}"
+            );
+            assert_eq!(step.ended, case["ended"].as_bool().unwrap(), "{case}");
+            let visuals: Vec<_> = [step.first_visual, step.second_visual]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, shown)| shown.then_some(index as u64 + 1))
+                .collect();
+            let expected: Vec<_> = case["visuals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap())
+                .collect();
+            assert_eq!(visuals, expected, "{case}");
+            for (index, &consumed) in presentation.consumed.iter().enumerate() {
+                assert_eq!(
+                    u64::from(consumed),
+                    case["consumed"][index].as_u64().unwrap(),
+                    "{case}"
+                );
+            }
+        }
+    }
+}

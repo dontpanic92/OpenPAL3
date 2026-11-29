@@ -11,6 +11,7 @@ pub enum SpellError {
     InvalidActor,
     InvalidTarget,
     UnknownSpell,
+    UnknownRole,
     NotOwned,
     InsufficientMp,
     UnsupportedKind,

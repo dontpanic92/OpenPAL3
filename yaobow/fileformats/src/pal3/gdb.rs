@@ -24,6 +24,7 @@ pub struct RoleDefinition {
     /// Native conditions 1..23 installed at battle entry.
     pub initial_conditions: [bool; 23],
     pub status_immune: bool,
+    pub turn_escape_chance: f32,
     pub stealable_money: i16,
     pub stealable_item: u32,
     pub stealable_item_count: i16,
@@ -75,6 +76,7 @@ pub fn read_roles(bytes: &[u8]) -> io::Result<Vec<RoleDefinition>> {
                 spell_levels: record[0x308..0x30c].try_into().unwrap(),
                 initial_conditions: std::array::from_fn(|i| record[0x2ac + i] != 0),
                 status_immune: record[0x2c5] != 0,
+                turn_escape_chance: f32::from_le_bytes(record[0x2d4..0x2d8].try_into().unwrap()),
                 stealable_money: i16::from_le_bytes(record[0x34a..0x34c].try_into().unwrap()),
                 stealable_item: integer(0x34c) as u32,
                 stealable_item_count: i16::from_le_bytes(record[0x350..0x352].try_into().unwrap()),
