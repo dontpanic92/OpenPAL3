@@ -97,6 +97,11 @@ pub struct MagicDefinition {
     pub mp_cost: i32,
     pub prerequisite: i32,
     pub prerequisite_value: i32,
+    pub resource_amounts: [i16; 12],
+    pub resource_modes: [u8; 12],
+    /// Native set/clear condition requests 1..25.
+    pub conditions: [i16; 25],
+    pub allow_moving_target: bool,
     /// Water/fire/wind/thunder/earth, encoded as five native 32-bit flags.
     pub elements: [bool; 5],
     pub name: String,
@@ -155,6 +160,15 @@ pub fn read_magic(bytes: &[u8]) -> io::Result<Vec<MagicDefinition>> {
                 mp_cost: i32::from_le_bytes(record[0x2b4..0x2b8].try_into().unwrap()),
                 prerequisite: i32::from_le_bytes(record[0x2b8..0x2bc].try_into().unwrap()),
                 prerequisite_value: i32::from_le_bytes(record[0x2c0..0x2c4].try_into().unwrap()),
+                resource_amounts: std::array::from_fn(|i| {
+                    i16::from_le_bytes(record[0x250 + i * 2..0x252 + i * 2].try_into().unwrap())
+                }),
+                resource_modes: record[0x243..0x24f].try_into().unwrap(),
+                conditions: std::array::from_fn(|i| {
+                    i16::from_le_bytes(record[0x26a + i * 2..0x26c + i * 2].try_into().unwrap())
+                }),
+                allow_moving_target: i16::from_le_bytes(record[0x29a..0x29c].try_into().unwrap())
+                    == 2,
                 elements: std::array::from_fn(|i| {
                     u32::from_le_bytes(record[8 + i * 4..12 + i * 4].try_into().unwrap()) == 1
                 }),
@@ -376,6 +390,8 @@ mod tests {
         record[0x2b4..0x2b8].copy_from_slice(&20i32.to_le_bytes());
         record[0x2b8..0x2bc].copy_from_slice(&(-1i32).to_le_bytes());
         record[0x2c0..0x2c4].copy_from_slice(&7i32.to_le_bytes());
+        record[0x26a..0x26c].copy_from_slice(&1i16.to_le_bytes());
+        record[0x29a..0x29c].copy_from_slice(&2i16.to_le_bytes());
         record[0x2c6..0x2cb].copy_from_slice(&[15, 30, 45, 4, 2]);
         record[0x2cc..0x2d0].copy_from_slice(&302u32.to_le_bytes());
         record[0x2d4..0x2d8].copy_from_slice(&326u32.to_le_bytes());
@@ -399,6 +415,10 @@ mod tests {
             ),
             (3, -40, 0, 20, -1, 7)
         );
+        assert_eq!(spells[0].resource_amounts[0], -40);
+        assert_eq!(spells[0].resource_modes, [0; 12]);
+        assert_eq!((spells[0].conditions[0], spells[0].conditions[24]), (1, 2));
+        assert!(spells[0].allow_moving_target);
         assert_eq!(spells[0].name, "\u{6d4b}\u{8bd5}");
         assert_eq!(spells[0].description, "$desc");
         assert_eq!(spells[0].elements, [false, false, true, false, false]);

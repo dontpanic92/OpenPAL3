@@ -2,6 +2,8 @@ pub mod ai;
 pub mod battle;
 pub mod commands;
 pub mod loot;
+pub mod magic;
+pub mod poison;
 pub mod resources;
 pub mod setup;
 pub mod sword;

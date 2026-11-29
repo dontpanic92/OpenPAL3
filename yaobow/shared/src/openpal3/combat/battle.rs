@@ -7,7 +7,9 @@ use super::{
         choose_noncasting_physical_with_rest, choose_offensive_action,
     },
     loot::{StealPool, TheftReport},
+    magic::{SpellError, SpellReport, SpellTargetReport, SpellTargets, enemy_spell_delta},
     native_integer, physical_base_delta,
+    poison::{PoisonState, PoisonTick},
     resources::CombatVitals,
     sword::MagicSwordCharge,
     timeline::{ACTOR_SLOTS, InitiativeTimeline, Opening, READY_THRESHOLD},
@@ -24,6 +26,8 @@ pub struct PhysicalActor {
     pub weapon_subtype: u8,
     pub magic_sword: bool,
     pub magic_sword_charge: Option<MagicSwordCharge>,
+    pub poison: PoisonState,
+    pub poison_immune: bool,
     pub reduced_pattern: bool,
     pub double_damage: bool,
     pub reflect: bool,
@@ -58,6 +62,8 @@ impl PhysicalActor {
             weapon_subtype: 0,
             magic_sword: false,
             magic_sword_charge: None,
+            poison: PoisonState::default(),
+            poison_immune: false,
             reduced_pattern: false,
             double_damage: false,
             reflect: false,
@@ -392,6 +398,208 @@ impl BattleState {
         self.validate_effect_pair(source, target)
     }
 
+    /// HP/poison enemy spell effect stage (native 0x4f1420), not command preparation.
+    /// Explicit target masks remain stable through death and movement. Costs are
+    /// paid once after all targets, including when every single-target hit misses.
+    pub fn resolve_enemy_spell(
+        &mut self,
+        source: usize,
+        profile: &EnemyAiProfile,
+        spell_id: u32,
+        targets: SpellTargets,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<SpellReport, SpellError> {
+        let caster = self.actor(source).ok_or(SpellError::InvalidActor)?;
+        if source < 5
+            || !caster.vitals.enabled
+            || caster.vitals.removed
+            || caster.vitals.current.hp <= 0
+        {
+            return Err(SpellError::InvalidActor);
+        }
+        if matches!(profile.role_id, 738 | 739) {
+            return Err(SpellError::UnsupportedBoss);
+        }
+        if !profile.spells.contains(&spell_id) {
+            return Err(SpellError::NotOwned);
+        }
+        let spell = data.magic(spell_id).ok_or(SpellError::UnknownSpell)?;
+        if spell.kind != 2 || !matches!(spell.target_mode, 3 | 4) {
+            return Err(SpellError::UnsupportedKind);
+        }
+        if spell.conditions[5..].iter().any(|&value| value != 0)
+            || spell.conditions[..5]
+                .iter()
+                .any(|&value| !matches!(value, 0..=2))
+        {
+            return Err(SpellError::UnsupportedConditions);
+        }
+        if spell.resource_amounts[0] > 0
+            || (spell.resource_amounts[0] == 0
+                && !spell.conditions[..5].iter().any(|&value| value != 0))
+            || spell.resource_modes[0] != 0
+            || spell.resource_amounts[1..].iter().any(|&value| value != 0)
+        {
+            return Err(SpellError::UnsupportedResources);
+        }
+        if spell.prerequisite != -1 {
+            return Err(SpellError::UnsupportedPrerequisite);
+        }
+        if caster.vitals.current.mp < spell.mp_cost {
+            return Err(SpellError::InsufficientMp);
+        }
+        if caster.unsupported_equipment {
+            return Err(SpellError::UnsupportedEquipment);
+        }
+        let selected: Vec<_> = match (spell.target_mode, targets) {
+            (3, SpellTargets::Single(target)) => vec![target],
+            (4, SpellTargets::Group(mask)) => mask
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, selected)| selected.then_some(slot))
+                .collect(),
+            _ => return Err(SpellError::InvalidTarget),
+        };
+        for &target in &selected {
+            let actor = self.actor(target).ok_or(SpellError::InvalidTarget)?;
+            if target >= 5 {
+                return Err(SpellError::InvalidTarget);
+            }
+            if actor.unsupported_equipment {
+                return Err(SpellError::UnsupportedEquipment);
+            }
+        }
+        let level = caster.level;
+        let mut report = SpellReport {
+            targets: vec![],
+            qi_change: 0,
+            mp_change: 0,
+        };
+        for target in selected {
+            let missed = spell.target_mode == 3 && !spell.allow_moving_target && !at_rest[target];
+            if missed {
+                report.targets.push(SpellTargetReport {
+                    target,
+                    missed: true,
+                    hp_change: 0,
+                    poison_changed: false,
+                });
+                continue;
+            }
+            let actor = self.actors[target].as_mut().unwrap();
+            let mut poison_changed = false;
+            for (index, &request) in spell.conditions[..5].iter().enumerate() {
+                if request != 0 {
+                    poison_changed |= actor.poison.set(
+                        index,
+                        request == 1,
+                        actor.vitals.invulnerable,
+                        actor.poison_immune,
+                    );
+                }
+            }
+            let hp_change = if spell.resource_amounts[0] != 0 {
+                let delta = enemy_spell_delta(level, spell.resource_amounts[0], &mut self.rng);
+                self.apply_hp(target, delta)
+            } else {
+                0
+            };
+            if hp_change < 0
+                && self
+                    .timeline
+                    .meter(target)
+                    .is_some_and(|meter| meter.preparing && meter.action < READY_THRESHOLD)
+            {
+                // Spell interruption clears readiness, unlike physical cancellation
+                // which restores the native half-ready meter.
+                self.timeline.set_progress(target, 0, 0, true);
+            }
+            report.targets.push(SpellTargetReport {
+                target,
+                missed: false,
+                hp_change,
+                poison_changed,
+            });
+        }
+        let caster = self.actors[source].as_mut().unwrap();
+        let before = caster.vitals.current;
+        caster.vitals.change_qi(spell.qi_cost.wrapping_neg());
+        caster.vitals.change_mp(spell.mp_cost.wrapping_neg());
+        report.qi_change = caster.vitals.current.qi.wrapping_sub(before.qi);
+        report.mp_change = caster.vitals.current.mp.wrapping_sub(before.mp);
+        Ok(report)
+    }
+
+    pub fn set_poison(
+        &mut self,
+        slot: usize,
+        index: usize,
+        enabled: bool,
+    ) -> Result<bool, SpellError> {
+        if index >= 5 {
+            return Err(SpellError::UnsupportedConditions);
+        }
+        let actor = self
+            .actors
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .ok_or(SpellError::InvalidActor)?;
+        Ok(actor.poison.set(
+            index,
+            enabled,
+            actor.vitals.invulnerable,
+            actor.poison_immune,
+        ))
+    }
+
+    /// Native poison phase 0x4f48c0, once per accepted actor-turn boundary.
+    /// The host must honor native idle/UI/round-limit gates; elapsed time and
+    /// readiness alone must not synthesize extra poison ticks.
+    pub fn process_poison_turn(&mut self, slot: usize) -> Result<Vec<PoisonTick>, SpellError> {
+        self.actor(slot).ok_or(SpellError::InvalidActor)?;
+        let mut ticks = vec![];
+        for index in 0..5 {
+            let actor = self.actors[slot].as_mut().unwrap();
+            if !actor.poison.active[index] {
+                continue;
+            }
+            if actor.poison.delay[index] > 0 {
+                actor.poison.delay[index] -= 1;
+                ticks.push(PoisonTick {
+                    index,
+                    requested_hp_change: 0,
+                    hp_change: 0,
+                });
+                continue;
+            }
+            let effect_requested = actor.poison.remaining[index] > 0;
+            let delta = if effect_requested {
+                actor
+                    .poison
+                    .damage(index, actor.vitals.current.hp, actor.vitals.maximum.hp)
+            } else {
+                0
+            };
+            let hp_change = if effect_requested {
+                self.apply_hp(slot, delta)
+            } else {
+                0
+            };
+            let actor = self.actors[slot].as_mut().unwrap();
+            if index == 4 && effect_requested {
+                actor.poison.earth_damage = (f64::from(actor.poison.earth_damage) * 1.5) as f32;
+            }
+            actor.poison.finish_turn(index, actor.vitals.invulnerable);
+            ticks.push(PoisonTick {
+                index,
+                requested_hp_change: delta,
+                hp_change,
+            });
+        }
+        Ok(ticks)
+    }
+
     fn validate_effect_pair(&self, source: usize, target: usize) -> Result<(), AttackError> {
         let attacker = self.actor(source).ok_or(AttackError::InvalidActor)?;
         let defender = self.actor(target).ok_or(AttackError::InvalidTarget)?;
@@ -422,9 +630,11 @@ impl BattleState {
     fn apply_hp(&mut self, slot: usize, delta: i32) -> i32 {
         let actor = self.actors[slot].as_mut().unwrap();
         let before = actor.vitals.current.hp;
+        let enabled = actor.vitals.enabled;
         actor.vitals.change_hp(delta, &mut self.money);
         let after = actor.vitals.current.hp;
-        if before > 0 && after == 0 {
+        if enabled && before > 0 && after == 0 {
+            actor.poison.clear_on_death();
             actor.double_damage = false;
             actor.reflect = false;
             actor.physical_barrier = false;

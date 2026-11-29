@@ -143,6 +143,7 @@ fn choose_action(
             || actor.cannot_evade
             || actor.double_damage
             || actor.element_table.iter().any(|&value| value != 0)
+            || (data.is_none() && actor.poison.active.contains(&true))
         {
             return Err(AiError::UnsupportedStatusOrFormation);
         }
@@ -599,6 +600,8 @@ mod tests {
             source: usize,
             seed: u32,
             result: ResultState,
+            #[serde(default)]
+            poisons: Vec<(usize, usize)>,
         }
         #[derive(Deserialize)]
         struct Oracle {
@@ -628,6 +631,13 @@ mod tests {
                 })
             });
             actors[case.source].as_mut().unwrap().vitals.current.mp = case.mp;
+            for &(slot, poison) in &case.poisons {
+                actors[slot]
+                    .as_mut()
+                    .unwrap()
+                    .poison
+                    .set(poison - 1, true, false, false);
+            }
             let rest =
                 std::array::from_fn(|slot| case.actors[slot].as_ref().is_none_or(|a| a.at_rest));
             let profile = EnemyAiProfile::from_role(data.combat_role(case.role_id).unwrap());

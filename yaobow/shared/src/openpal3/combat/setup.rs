@@ -83,6 +83,8 @@ impl BattleSetup {
             );
             actor.normal_attack = definition.normal_attack;
             actor.qi_gain = definition.qi_gain;
+            actor.poison_immune =
+                definition.status_immune || definition.model.starts_with(['B', 'b']);
             actor.steal_pool = StealPool {
                 money: i32::from(definition.stealable_money),
                 item_id: definition.stealable_item,
