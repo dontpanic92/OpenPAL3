@@ -188,6 +188,93 @@ mod tests {
     use crate::openpal3::combat::{CombatRng, timeline::Opening};
 
     #[test]
+    #[ignore = "requires original assets and PAL3_VISUAL_CATALOG_ORACLE"]
+    fn original_visual_catalog_templates_and_track_instantiation_match() {
+        use common::store_ext::StoreExt2;
+        use fileformats::pal3::effect::{EffectCatalog, EffectKind};
+        let vfs = packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH"),
+            None,
+        );
+        let bytes = vfs
+            .read_to_end("/basedata/basedata/cbdata/flexeff.data")
+            .unwrap();
+        let catalog = EffectCatalog::read(&bytes).unwrap();
+        let fixtures: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                std::env::var("PAL3_VISUAL_CATALOG_ORACLE").expect("PAL3_VISUAL_CATALOG_ORACLE"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            catalog.templates().count(),
+            fixtures["templates"].as_array().unwrap().len()
+        );
+        for expected in fixtures["templates"].as_array().unwrap() {
+            if expected["index"] != expected["native_index"] {
+                continue;
+            }
+            let template = catalog
+                .template(expected["template_id"].as_u64().unwrap() as u32)
+                .unwrap();
+            assert_eq!(template.name, expected["name"].as_str().unwrap());
+            assert_eq!(
+                format!("{:?}", template.kind),
+                expected["kind_name"].as_str().unwrap()
+            );
+            for (index, &word) in template.properties.iter().enumerate() {
+                assert_eq!(
+                    u64::from(word),
+                    expected["properties"][index].as_u64().unwrap()
+                );
+            }
+        }
+        for expected in fixtures["effects"].as_array().unwrap() {
+            let id = expected["effect_id"].as_i64().unwrap() as i32;
+            let effect = catalog.effect(id).unwrap();
+            let objects = expected["objects"].as_array().unwrap();
+            assert_eq!(effect.objects.len(), objects.len(), "effect {id}");
+            for (object, expected) in effect.objects.iter().zip(objects) {
+                assert_eq!(
+                    u64::from(object.template_id),
+                    expected["template_id"].as_u64().unwrap()
+                );
+                let tracks = expected["tracks"].as_array().unwrap();
+                assert_eq!(object.tracks.len(), tracks.len(), "effect {id}");
+                for (track, expected) in object.tracks.iter().zip(tracks) {
+                    for (index, &word) in track.words.iter().enumerate() {
+                        assert_eq!(
+                            u64::from(word),
+                            expected[index].as_u64().unwrap(),
+                            "effect {id}"
+                        );
+                    }
+                }
+            }
+        }
+        // Poison effects retain their callback graph and audio object; neither
+        // is replaced by a single guessed texture or silently dropped.
+        for (id, child) in [(338, 175), (379, 177)] {
+            let effect = catalog.effect(id).unwrap();
+            let callback = &effect.objects[0];
+            assert_eq!(
+                catalog.template(callback.template_id).unwrap().kind,
+                EffectKind::Callback
+            );
+            assert_eq!(f32::from_bits(callback.tracks[0].words[0]) as i32, child);
+            assert!(!catalog.effect(child).unwrap().objects.is_empty());
+            assert_eq!(
+                catalog
+                    .template(effect.objects[1].template_id)
+                    .unwrap()
+                    .kind,
+                EffectKind::Audio
+            );
+        }
+    }
+
+    #[test]
     fn effects_are_once_only_and_independent_of_actor_animation_completion() {
         let mut presentation = SpellPresentation::new(SpellTiming {
             first_visual: 0.25,

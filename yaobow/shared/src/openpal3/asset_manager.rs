@@ -1,6 +1,7 @@
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use encoding::{DecoderTrap, types::Encoding};
+use fileformats::pal3::effect::EffectCatalog;
 use fileformats::pal3::effect_link::EffectLinks;
 use fileformats::pal3::scene_names::SceneNames;
 use ini::Ini;
@@ -44,6 +45,7 @@ pub struct AssetManager {
     stats_data: OnceCell<Rc<StatsData>>,
     scene_names: OnceCell<Rc<SceneNames>>,
     combat_effect_links: OnceCell<Rc<EffectLinks>>,
+    combat_effect_catalog: OnceCell<Rc<EffectCatalog>>,
 }
 
 impl AssetManager {
@@ -73,6 +75,7 @@ impl AssetManager {
             stats_data: OnceCell::new(),
             scene_names: OnceCell::new(),
             combat_effect_links: OnceCell::new(),
+            combat_effect_catalog: OnceCell::new(),
         }
     }
 
@@ -136,6 +139,19 @@ impl AssetManager {
                     .read_to_end(self.basedata_path.join("cbdata/efflinker.dat"))
                     .expect("Cannot read PAL3 combat effect links");
                 Rc::new(EffectLinks::read(&bytes).expect("Invalid PAL3 combat effect links"))
+            })
+            .clone()
+    }
+
+    pub fn combat_effect_catalog(&self) -> Rc<EffectCatalog> {
+        assert!(self.game == GameType::PAL3);
+        self.combat_effect_catalog
+            .get_or_init(|| {
+                let bytes = self
+                    .vfs
+                    .read_to_end(self.basedata_path.join("cbdata/flexeff.data"))
+                    .expect("Cannot read PAL3 combat effect catalog");
+                Rc::new(EffectCatalog::read(&bytes).expect("Invalid PAL3 combat effect catalog"))
             })
             .clone()
     }
