@@ -192,6 +192,20 @@ impl BattleCommands {
         &self.battle
     }
 
+    pub(super) fn melee_presentation_slots(
+        &self,
+        id: ActionId,
+    ) -> Result<(usize, usize), CommandError> {
+        let command = self.queue[self.find(id)?].unwrap();
+        if command.kind != CommandKind::Attack || command.markers != Some(AttackMarkers::NATIVE) {
+            return Err(CommandError::WrongCommand);
+        }
+        if !command.started {
+            return Err(CommandError::NotStarted);
+        }
+        Ok((command.source, command.target))
+    }
+
     pub fn set_running(&mut self, running: bool) {
         self.battle.timeline_mut().set_running(running);
     }

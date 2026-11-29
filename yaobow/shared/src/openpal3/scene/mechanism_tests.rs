@@ -22,6 +22,329 @@ use std::rc::Rc;
 
 #[test]
 #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_melee_presentation_applies_hits_only_in_attack_and_releases_after_restoration() {
+    use super::RoleController;
+    use crate::openpal3::{
+        combat::{
+            battle::{BattleState, PhysicalActor},
+            commands::{AttackMarkers, BattleCommands, CommandError},
+            melee_presentation::MeleePresentation,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for source in [0, 5] {
+        let actor = || {
+            let mut actor = PhysicalActor::new(
+                20,
+                Attributes {
+                    hp: 10000,
+                    attack: 350,
+                    defense: 30,
+                    speed: 3,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: 10000,
+                    qi: 0,
+                    mp: 0,
+                },
+            );
+            actor.normal_attack = 924;
+            actor
+        };
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        let mut enemy = actor();
+        enemy.role_id = Some(706);
+        actors[5] = Some(enemy);
+        let opening = if source == 0 {
+            Opening::PartyReady
+        } else {
+            Opening::EnemiesReady
+        };
+        let mut commands = BattleCommands::new(BattleState::new(actors, opening, 1, 0));
+        let target = if source == 0 { 5 } else { 0 };
+        let id = commands
+            .queue_attack_with_markers(source, target, AttackMarkers::NATIVE)
+            .unwrap();
+        commands.advance_to(0.).unwrap();
+        let (model, rest_clip, attack_clip) = if source == 0 {
+            ("101", "z04", "z01")
+        } else {
+            ("B06", "z1", "g")
+        };
+        let entity =
+            super::create_mv3_entity(assets.clone(), model, rest_clip, "melee-actor".into(), true)
+                .unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        entity.load();
+        let original_rendering = entity.get_rendering_component().unwrap();
+        let original_playback = role.playback_id();
+        let mut presentation = MeleePresentation::start(
+            &mut commands,
+            id,
+            entity.clone(),
+            Vec3::new(100., 0., 100.),
+            Vec3::new(0., 0., 0.),
+            0.,
+        )
+        .unwrap();
+        assert_eq!(role.playback_id(), original_playback);
+        assert!(Rc::ptr_eq(
+            &original_rendering,
+            &entity.get_rendering_component().unwrap()
+        ));
+        let mut hits = 0;
+        let mut travel_starts = 0;
+        let mut finished = false;
+        for _ in 0..1000 {
+            let before = commands.battle().actor(target).unwrap().vitals.current.hp;
+            let report = presentation
+                .advance(&mut commands, 1. / 60., true, || true)
+                .unwrap();
+            assert!(!report.cancelled && report.failure.is_none());
+            if !report.hits.is_empty() {
+                assert_eq!(role.active_animation_name(), attack_clip);
+                hits += report.hits.len();
+                assert!(commands.battle().actor(target).unwrap().vitals.current.hp < before);
+            } else {
+                assert_eq!(
+                    commands.battle().actor(target).unwrap().vitals.current.hp,
+                    before
+                );
+            }
+            if report.travel.is_some_and(|step| step.start_animation) {
+                travel_starts += 1;
+            }
+            if report.finished {
+                finished = true;
+                break;
+            }
+            assert!(commands.battle().timeline().meter(source).unwrap().held());
+            entity.update(1. / 60.);
+        }
+        assert!(finished);
+        assert!(hits > 0);
+        assert_eq!(travel_starts, 2);
+        assert_eq!(role.active_animation_name(), rest_clip);
+        let position = entity.transform().borrow().position();
+        assert_eq!((position.x, position.y, position.z), (0., 0., 0.));
+        assert!(!commands.battle().timeline().meter(source).unwrap().held());
+        assert_eq!(commands.complete(id), Err(CommandError::UnknownAction));
+        let repeated = presentation
+            .advance(&mut commands, 1., true, || true)
+            .unwrap();
+        assert!(repeated.finished && repeated.hits.is_empty());
+        entity.unload();
+    }
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_melee_replayed_source_cancels_its_command_without_late_damage() {
+    use super::RoleController;
+    use crate::openpal3::{
+        combat::{
+            battle::{BattleState, PhysicalActor},
+            commands::{AttackMarkers, BattleCommands},
+            melee_presentation::MeleePresentation,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let actor = || {
+        let mut actor = PhysicalActor::new(
+            20,
+            Attributes {
+                hp: 10000,
+                attack: 350,
+                speed: 3,
+                ..Default::default()
+            },
+            Resources {
+                hp: 10000,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        actor.normal_attack = 924;
+        actor
+    };
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    actors[5] = Some(actor());
+    let mut commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+    let entity =
+        super::create_mv3_entity(assets, "101", "z04", "cancelled-melee".into(), true).unwrap();
+    let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+    let role = controller.inner::<RoleController>();
+    role.set_active(true);
+    role.set_auto_play_idle(false);
+    entity.load();
+    let id = commands
+        .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
+        .unwrap();
+    commands.advance_to(0.).unwrap();
+    let mut presentation = MeleePresentation::start(
+        &mut commands,
+        id,
+        entity.clone(),
+        Vec3::new(100., 0., 100.),
+        Vec3::new(0., 0., 0.),
+        0.,
+    )
+    .unwrap();
+    presentation
+        .advance(&mut commands, 0., true, || true)
+        .unwrap();
+    role.replay_anim();
+    let report = presentation
+        .advance(&mut commands, 1., true, || true)
+        .unwrap();
+    assert!(report.finished && report.cancelled);
+    assert!(report.hits.is_empty());
+    assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
+    assert!(!commands.battle().timeline().meter(0).unwrap().held());
+    let position = entity.transform().borrow().position();
+    assert_eq!((position.x, position.y, position.z), (0., 0., 0.));
+
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(commands.battle().actor(0).unwrap().clone());
+    actors[5] = Some(commands.battle().actor(5).unwrap().clone());
+    let mut commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+    role.play_anim("z04", super::RoleAnimationRepeatMode::Loop);
+    let id = commands
+        .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
+        .unwrap();
+    commands.advance_to(0.).unwrap();
+    let mut presentation = MeleePresentation::start(
+        &mut commands,
+        id,
+        entity.clone(),
+        Vec3::new(100., 0., 100.),
+        Vec3::new(0., 0., 0.),
+        0.,
+    )
+    .unwrap();
+    assert!(
+        presentation
+            .advance(&mut commands, 1., true, || true)
+            .unwrap()
+            .travel
+            .unwrap()
+            .finished
+    );
+    presentation
+        .advance(&mut commands, 0., true, || true)
+        .unwrap();
+    entity.update(1.);
+    entity.update(1.);
+    // The clip has queued its real work event, but the owning group was
+    // invalidated before dispatch. No late resource effect may escape it.
+    let report = presentation
+        .advance(&mut commands, 0., false, || true)
+        .unwrap();
+    assert!(report.cancelled && report.hits.is_empty());
+    assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
+    assert!(!commands.battle().timeline().meter(0).unwrap().held());
+    entity.unload();
+}
+
+#[test]
+fn melee_preflight_failure_releases_only_its_owned_started_command() {
+    use super::RoleController;
+    use crate::openpal3::{
+        combat::{
+            battle::{BattleState, PhysicalActor},
+            commands::{AttackMarkers, BattleCommands},
+            melee_presentation::MeleePresentation,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    let factory: Rc<dyn ComponentFactory> = Rc::new(UnusedFactory);
+    let assets = Rc::new(AssetManager::new(
+        factory.clone(),
+        Rc::new(mini_fs::MiniFs::new(true)),
+    ));
+    let entity = CoreEntity::create("missing-melee-clips".into(), true);
+    let mesh = AnimatedMeshComponent::new(entity.clone(), factory.clone());
+    mesh.set_morph_targets(vec![MorphTarget::new(vec![], 0., factory)], 0.);
+    let controller = RoleController::new_from_idle_animation(
+        entity.clone(),
+        assets,
+        "fake",
+        "z04",
+        crosscom::ComRc::<IAnimatedMeshComponent>::from_object(mesh),
+    );
+    controller.set_active(true);
+    controller.set_auto_play_idle(false);
+    entity.add_component(
+        crate::openpal3::comdef::IRoleController::uuid(),
+        crosscom::ComRc::from_object(controller),
+    );
+    let actor = || {
+        let mut actor = PhysicalActor::new(
+            20,
+            Attributes {
+                hp: 10000,
+                attack: 350,
+                speed: 3,
+                ..Default::default()
+            },
+            Resources {
+                hp: 10000,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        actor.normal_attack = 924;
+        actor
+    };
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    actors[5] = Some(actor());
+    let mut commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+    let id = commands
+        .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
+        .unwrap();
+    commands.advance_to(0.).unwrap();
+    assert!(commands.battle().timeline().meter(0).unwrap().held());
+    assert!(
+        MeleePresentation::start(
+            &mut commands,
+            id,
+            entity,
+            Vec3::new(100., 0., 0.),
+            Vec3::new(0., 0., 0.),
+            0.,
+        )
+        .is_err()
+    );
+    assert!(!commands.battle().timeline().meter(0).unwrap().held());
+    assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
 fn shipped_standard_travel_uses_real_looping_clips_and_invalidates_replayed_roles() {
     use super::RoleController;
     use crate::openpal3::combat::movement::ActorTravel;

@@ -218,6 +218,26 @@ impl RoleController {
         self.try_play_anim(anim_name, repeat_mode);
     }
 
+    pub fn prepare_anim(&self, anim_name: &str) -> bool {
+        let name = anim_name.to_lowercase();
+        if name.is_empty() {
+            return false;
+        }
+        if self.animations.contains_key(&name) {
+            return true;
+        }
+        let rendering = self.entity.get_rendering_component();
+        let animation = self
+            .asset_mgr
+            .load_role_anim(self.entity.clone(), &self.model_name, &name);
+        self.entity.set_rendering_component(rendering);
+        let Some(animation) = animation else {
+            return false;
+        };
+        self.animations.insert(name, animation);
+        true
+    }
+
     pub fn try_play_anim(&self, anim_name: &str, repeat_mode: RoleAnimationRepeatMode) -> bool {
         let anim_name = anim_name.to_lowercase();
         if !anim_name.is_empty() {

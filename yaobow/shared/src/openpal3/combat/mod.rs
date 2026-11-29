@@ -10,6 +10,7 @@ pub mod effect_playback;
 pub mod lifecycle;
 pub mod loot;
 pub mod magic;
+pub mod melee_presentation;
 pub mod movement;
 pub mod poison;
 pub mod resources;
