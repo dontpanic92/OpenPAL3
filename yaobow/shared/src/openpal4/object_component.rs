@@ -50,6 +50,7 @@ pub struct Pal4ObjectComponent {
     pub(crate) motion: Option<std::cell::RefCell<super::mechanisms::ObjectMotion>>,
     pub(crate) switch: Option<std::cell::RefCell<super::mechanisms::ObjectSwitch>>,
     pub(crate) links: Option<std::cell::RefCell<super::mechanisms::ObjectLinks>>,
+    pub(crate) timer: Option<std::cell::RefCell<super::mechanisms::ObjectTimer>>,
     pub(crate) script_motion: std::cell::RefCell<Option<super::mechanisms::ScriptObjectMotion>>,
     pub(crate) platform: std::cell::Cell<bool>,
     pub(crate) platform_script: Option<std::cell::RefCell<super::platforms::ScriptPlatform>>,
@@ -68,6 +69,7 @@ impl Pal4ObjectComponent {
         let motion = super::mechanisms::ObjectMotion::from_entry(&entry, object_type);
         let switch = super::mechanisms::ObjectSwitch::from_entry(&entry, object_type);
         let links = super::mechanisms::ObjectLinks::from_entry(&entry, object_type);
+        let timer = super::mechanisms::ObjectTimer::from_entry(&entry, object_type);
         let platform_script = super::platforms::ScriptPlatform::from_entry(&entry, object_type)
             .map(std::cell::RefCell::new);
         let initial_transform = motion.as_ref().map_or(initial_transform, |motion| {
@@ -82,6 +84,7 @@ impl Pal4ObjectComponent {
             motion,
             switch,
             links,
+            timer,
             script_motion: std::cell::RefCell::new(None),
             platform: std::cell::Cell::new(false),
             platform_script,

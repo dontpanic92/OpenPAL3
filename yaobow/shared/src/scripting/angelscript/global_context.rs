@@ -182,13 +182,9 @@ fn string_factory<TAppContext>(
 /// dungeon's numbered floor covers — so these have to work or the
 /// script dies on the first assignment.
 ///
-/// Calling convention (observed from PAL4 bytecode): the callee pops
-/// only the *value* operand; the `this` pointer stays on the stack
-/// below it, doubling as the returned `string&` reference that the
-/// caller later consumes (typically with `FREE`). An object operand is
-/// pushed either as its heap index or as the address of the stack slot
-/// holding that index, so both are resolved through
-/// [`ScriptVm::resolve_object_index`].
+/// PAL4 pushes the value first, then `this`. Both operands are consumed;
+/// the returned reference lives in the object register. `FREE` separately
+/// receives the address of the temporary's local slot.
 fn string_assign<TAppContext>(
     _: &str,
     vm: &mut ScriptVm<TAppContext>,
@@ -207,29 +203,17 @@ fn string_binary_op<TAppContext>(
     vm: &mut ScriptVm<TAppContext>,
     apply: impl FnOnce(&mut String, String),
 ) -> GlobalFunctionState<TAppContext> {
-    let src_word: u32 = vm.stack_pop();
-    let Some(dst_word) = vm.stack_peek::<u32>() else {
-        log::warn!("string operator: missing `this` pointer");
-        return GlobalFunctionState::Completed;
-    };
+    as_params!(vm, dst_word: u32, src_word: u32);
 
     let Some(dst_index) = vm.resolve_object_index(dst_word) else {
         log::warn!("string operator: unresolvable destination {:#x}", dst_word);
         return GlobalFunctionState::Completed;
     };
 
-    // The source operand reaches us one of two ways. PAL4's bytecode
-    // loads it onto the stack when it is a plain variable, but for the
-    // very common `s = "literal"` it leaves the temporary produced by
-    // the `string@` factory in the object register and the stack slot
-    // ends up naming the destination again. Prefer the stack operand
-    // when it denotes a *different* object; otherwise take the object
-    // register.
-    let stack_src = vm
+    let Some(src) = vm
         .resolve_object_index(src_word)
-        .filter(|i| *i != dst_index);
-    let src_index = stack_src.or_else(|| vm.get_object(vm.robj).map(|_| vm.robj));
-    let Some(src) = src_index.and_then(|i| vm.get_object(i).cloned()) else {
+        .and_then(|i| vm.get_object(i).cloned())
+    else {
         log::warn!("string operator: unresolvable source {:#x}", src_word);
         return GlobalFunctionState::Completed;
     };
@@ -248,11 +232,7 @@ fn string_assign_int<TAppContext>(
     _: &str,
     vm: &mut ScriptVm<TAppContext>,
 ) -> GlobalFunctionState<TAppContext> {
-    let value: i32 = vm.stack_pop();
-    let Some(dst_word) = vm.stack_peek::<u32>() else {
-        log::warn!("string.AssignIntToString: missing `this` pointer");
-        return GlobalFunctionState::Completed;
-    };
+    as_params!(vm, dst_word: u32, value: i32);
 
     let Some(dst_index) = vm.resolve_object_index(dst_word) else {
         log::warn!(
@@ -274,11 +254,7 @@ fn string_add_assign_int<TAppContext>(
     _: &str,
     vm: &mut ScriptVm<TAppContext>,
 ) -> GlobalFunctionState<TAppContext> {
-    let value: i32 = vm.stack_pop();
-    let Some(dst_word) = vm.stack_peek::<u32>() else {
-        log::warn!("string.AddAssignIntToString: missing `this` pointer");
-        return GlobalFunctionState::Completed;
-    };
+    as_params!(vm, dst_word: u32, value: i32);
 
     let Some(dst_index) = vm.resolve_object_index(dst_word) else {
         log::warn!(

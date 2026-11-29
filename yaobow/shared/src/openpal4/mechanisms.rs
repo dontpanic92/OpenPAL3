@@ -1261,6 +1261,204 @@ pub(crate) struct ObjectSwitch {
     phase: SwitchPhase,
 }
 
+pub(crate) struct ObjectTimer {
+    script: String,
+    duration: f32,
+    waits: [f32; 2],
+    clocks: Option<[MotionTaskClock; 2]>,
+    automatic_pending: bool,
+    settling: bool,
+    pub(crate) render_ready: bool,
+    pub(crate) script_ready: bool,
+}
+
+impl ObjectTimer {
+    pub(crate) fn from_entry(entry: &GobEntry, kind: u32) -> Option<RefCell<Self>> {
+        let integer = |name, default| {
+            entry
+                .get_property(name)
+                .or_else(|| entry.get_parameter(name))
+                .and_then(GobProperty::value_i32)
+                .unwrap_or(default)
+        };
+        if kind != GobObjectType::MACHINE
+            || entry.active == 0
+            || !entry.research_function.to_string().ok()?.is_empty()
+            || integer(Machine::AUTO_TOUCH, 0) != 1
+            || integer(Machine::REPEAT, 0) != 1
+            || integer(Fixed::STORE, 0) != 0
+            || integer(Fixed::RESEARCH_NUM, -1) != -1
+            || integer(Fixed::AUTO_DISAPPEAR, 0) != 0
+            || integer(Fixed::HIDE, 0) != 0
+            || integer(Fixed::MARKER, 0) != 0
+            || integer(Fixed::VALIDFOR, -1) != -1
+            || !matches!(integer(Fixed::CLIP, 0), 0 | 1)
+            || entry.parameters.iter().any(|property| {
+                property.name().starts_with("PAL4_GAMEOBJECT_float")
+                    || property.name() == "PAL4_GameObject-obstacle"
+            })
+        {
+            return None;
+        }
+        let mut tasks = Vec::new();
+        for property in &entry.parameters {
+            if let GobProperty::GobPropertyObjectArray(array) = property {
+                if property.name() == Machine::CONDITION {
+                    if array.0.iter().any(|condition| {
+                        condition
+                            .get_property(Machine::PROPID)
+                            .and_then(GobProperty::value_i32)
+                            .is_some_and(|id| id >= 0)
+                    }) {
+                        return None;
+                    }
+                } else if property.name().starts_with(Machine::TASK_LIST_PREFIX) {
+                    tasks.extend(&array.0);
+                }
+            }
+        }
+        let [timer, script] = tasks.as_slice() else {
+            return None;
+        };
+        let mut waits = [0.; 2];
+        for (index, (task, kind)) in [(timer, 19), (script, 2)].into_iter().enumerate() {
+            if task.get_property(Task::TYPE)?.value_i32()? != kind
+                || task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
+                || task.get_property(Task::EXPT_TIME)?.value_f32()? != 0.
+            {
+                return None;
+            }
+            waits[index] = task.get_property(Task::WAIT_TIME)?.value_f32()?;
+            if !waits[index].is_finite() || waits[index] < 0. {
+                return None;
+            }
+        }
+        let duration = timer.get_property(Task::TIME_WAIT_MINVAL)?.value_f32()?;
+        if !duration.is_finite()
+            || duration < 0.
+            || timer.get_property(Task::TIME_WAIT_MAXVAL)?.value_f32()? != duration
+            || script.get_property(Task::SCRIPT_WAIT)?.value_i32()? != 0
+        {
+            return None;
+        }
+        let script = script.get_property(Task::SCRIPT_FUNC)?.value_string()?;
+        if script.is_empty() {
+            return None;
+        }
+        Some(RefCell::new(Self {
+            script: script.to_owned(),
+            duration,
+            waits,
+            clocks: None,
+            automatic_pending: true,
+            settling: false,
+            render_ready: integer(Fixed::CLIP, 0) == 0,
+            script_ready: false,
+        }))
+    }
+
+    pub(crate) fn script_available(
+        &self,
+        module: &crate::scripting::angelscript::ScriptModule,
+    ) -> bool {
+        use crate::scripting::angelscript::{AsInst, disasm};
+        let Some(function) = module
+            .functions
+            .iter()
+            .find(|function| function.name == self.script)
+        else {
+            return false;
+        };
+        let global = super::scripting::create_context();
+        disasm(function)
+            .iter()
+            .all(|instruction| match instruction.inst {
+                AsInst::CallSys { function_index } => {
+                    let Some(index) = function_index
+                        .checked_neg()
+                        .and_then(|index| index.checked_sub(1))
+                    else {
+                        return false;
+                    };
+                    global
+                        .functions()
+                        .get(index as usize)
+                        .is_some_and(|function| {
+                            matches!(
+                                function.name.as_str(),
+                                "string@"
+                                    | "string.operator="
+                                    | "string.operator+="
+                                    | "string.AddAssignIntToString"
+                                    | "giIMMBegin"
+                                    | "giIMMEnd"
+                                    | "giGetVisibleObject"
+                                    | "giGOBReset"
+                                    | "giSetObjectVisible"
+                            )
+                        })
+                }
+                AsInst::Call { .. } | AsInst::CallBnd { .. } => false,
+                _ => true,
+            })
+    }
+
+    fn start(&mut self) -> bool {
+        if !self.render_ready || !self.script_ready || self.clocks.is_some() || self.settling {
+            return false;
+        }
+        self.automatic_pending = false;
+        self.clocks = Some([MotionTaskClock::new(); 2]);
+        true
+    }
+
+    fn advance(&mut self, delta: f32) -> Option<String> {
+        if !delta.is_finite() || delta <= 0. || !self.render_ready || !self.script_ready {
+            return None;
+        }
+        if self.automatic_pending || self.settling {
+            self.settling = false;
+            self.start();
+            return None;
+        }
+        let clocks = self.clocks.as_mut()?;
+        if clocks
+            .iter()
+            .all(|clock| clock.phase == TaskPhase::Finished)
+        {
+            self.clocks = None;
+            self.settling = true;
+            return None;
+        }
+        if clocks[0].phase == TaskPhase::Running {
+            clocks[0].clock += delta;
+            clocks[0].elapsed += delta;
+            // Native task19 finishes only after elapsed > sampled duration.
+            if clocks[0].elapsed > self.duration {
+                clocks[0].phase = TaskPhase::Finished;
+                clocks[0].finished_at = clocks[0].clock;
+            }
+        } else if clocks[0].phase == TaskPhase::Waiting {
+            clocks[0].advance(0, None, delta, self.waits[0], Some(self.duration));
+        }
+        if clocks[1].phase != TaskPhase::Finished
+            && matches!(
+                clocks[1].advance(1, Some(clocks[0]), delta, self.waits[1], None),
+                Some(MotionTaskEvent::Started(_))
+            )
+        {
+            return Some(self.script.clone());
+        }
+        None
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.clocks = None;
+        self.settling = false;
+        self.automatic_pending = false;
+    }
+}
+
 impl ObjectSwitch {
     pub(crate) fn from_entry(entry: &GobEntry, kind: u32) -> Option<RefCell<Self>> {
         let integer = |name, default| {
@@ -1572,6 +1770,10 @@ impl Pal4VmContext {
                 && links.targets_supported(&self.scene.borrow().scene)
                 && links.start();
         }
+        if let Some(timer) = component.timer.as_ref() {
+            let mut timer = timer.borrow_mut();
+            return entity.enabled() && timer.start();
+        }
         if component.object_type() == GobObjectType::FLOAT && !component.platform.get() {
             return false;
         }
@@ -1727,8 +1929,161 @@ impl Pal4VmContext {
     }
 }
 
+impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
+    pub(crate) fn tick_timer_scripts(&mut self, delta_sec: f32) {
+        let (entities, module) = {
+            let scene = self.vm_context().scene.borrow();
+            (
+                scene.scene.find_entities_by_tag(TAG_OBJECT),
+                scene.module.clone(),
+            )
+        };
+        let Some(module) = module else { return };
+        for entity in entities {
+            if !entity.enabled() {
+                continue;
+            }
+            let Some(component) = object_component(&entity) else {
+                continue;
+            };
+            let Some(timer) = component.inner::<Pal4ObjectComponent>().timer.as_ref() else {
+                continue;
+            };
+            let script = {
+                let mut timer = timer.borrow_mut();
+                timer.advance(delta_sec)
+            };
+            if let Some(script) = script {
+                self.start_task_script(module.clone(), &script);
+                log::debug!("PAL4 timer script: {} -> {}", entity.name(), script);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
+        use crate::scripting::angelscript::ScriptModule;
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        for (scene, block, name, supported) in [
+            ("M06", "1A", "playerRot", true),
+            ("M10", "1", "calCtrl", true),
+            ("M13", "1", "calculagraphMst", false),
+            ("M11", "1", "auto_weather", false),
+            ("M03", "3", "calMst", false),
+        ] {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let index = gob
+                .entries
+                .iter()
+                .position(|entry| entry.name.to_string().unwrap() == name)
+                .unwrap();
+            let entry = &gob.entries[index];
+            let parsed = ObjectTimer::from_entry(entry, gob.header.object_types[index]);
+            assert_eq!(parsed.is_some(), supported);
+            let Some(parsed) = parsed else { continue };
+            let mut timer = parsed.into_inner();
+            let module = ScriptModule::read_from_buffer(
+                &vfs.read_to_end(&format!("/gamedata/script/{scene}.csb"))
+                    .unwrap(),
+            )
+            .unwrap();
+            timer.script_ready = timer.script_available(&module);
+            assert_eq!(
+                timer.script_ready,
+                scene == "M10",
+                "unfinished camera callbacks remain gated"
+            );
+            if scene == "M06" {
+                timer.render_ready = true;
+                assert!(!timer.start());
+                assert!(timer.advance(1000.).is_none());
+                continue;
+            }
+            let mut missing = module.clone();
+            missing.functions.clear();
+            assert!(!timer.script_available(&missing));
+            assert!(timer.advance(1000.).is_none(), "render gate");
+            timer.render_ready = true;
+            timer.duration = 0.5;
+            let mut starts = Vec::new();
+            for tick in 0..28 {
+                if timer.advance(0.25).is_some() {
+                    starts.push(tick);
+                }
+                let before = serde_json::to_value(timer.clocks).unwrap();
+                assert!(timer.advance(0.).is_none());
+                assert!(timer.advance(f32::NAN).is_none());
+                assert_eq!(before, serde_json::to_value(timer.clocks).unwrap());
+                if tick == 3 {
+                    assert_eq!(timer.clocks.unwrap()[0].elapsed, 0.5);
+                    assert_eq!(timer.clocks.unwrap()[0].phase, TaskPhase::Running);
+                    assert!(!timer.start());
+                }
+            }
+            assert_eq!(
+                starts,
+                [5, 13, 21],
+                "strict > duration and separate group/machine settlement"
+            );
+            timer.cancel();
+            assert!(timer.advance(1000.).is_none());
+            assert!(timer.start());
+            let mut invalid = entry.clone();
+            for property in &mut invalid.properties {
+                if let GobProperty::GobPropertyI32(property) = property {
+                    if property.name == Fixed::STORE {
+                        property.value = 1;
+                    }
+                }
+            }
+            assert!(ObjectTimer::from_entry(&invalid, gob.header.object_types[index]).is_none());
+            let entity = CoreEntity::create(name.into(), true);
+            let component = Pal4ObjectComponent::create(
+                entry.clone(),
+                gob.header.object_types[index],
+                Mat44::new_identity(),
+            );
+            {
+                let mut timer = component
+                    .inner::<Pal4ObjectComponent>()
+                    .timer
+                    .as_ref()
+                    .unwrap()
+                    .borrow_mut();
+                timer.render_ready = true;
+                timer.script_ready = true;
+                timer.start();
+            }
+            use super::super::{comdef::IPal4ObjectComponent, scene::Pal4Scene};
+            use radiance::comdef::IComponent;
+            entity.add_component(
+                IPal4ObjectComponent::uuid(),
+                component.query_interface::<IComponent>().unwrap(),
+            );
+            entity.add_tag(TAG_OBJECT);
+            let mut scene = Pal4Scene::new_empty();
+            scene.scene.add_entity(entity);
+            assert!(scene.reset_object(name));
+            let timer = component
+                .inner::<Pal4ObjectComponent>()
+                .timer
+                .as_ref()
+                .unwrap()
+                .borrow();
+            assert!(timer.clocks.is_none() && !timer.automatic_pending && !timer.settling);
+        }
+    }
+
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets() {

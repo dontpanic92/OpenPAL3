@@ -1016,15 +1016,27 @@ impl Pal4SceneLoader {
                     continue;
                 };
                 let component = component.inner::<Pal4ObjectComponent>();
-                if let Some(links) = component.links.as_ref() {
+                if component.links.is_some() || component.timer.is_some() {
                     fn rendered(entity: &ComRc<IEntity>) -> bool {
                         entity.get_rendering_component().is_some()
                             || entity.children().iter().any(rendered)
                     }
-                    let mut links = links.borrow_mut();
-                    links.render_ready = links.render_ready
+                    let ready = component
+                        .entry()
+                        .get_property(GobFixedProperty::CLIP)
+                        .and_then(GobProperty::value_i32)
+                        .unwrap_or(0)
+                        == 0
                         || !rendered(&e)
                         || super::platforms::enable_camera_clip(&e);
+                    if let Some(links) = component.links.as_ref() {
+                        links.borrow_mut().render_ready = ready;
+                    }
+                    if let Some(timer) = component.timer.as_ref() {
+                        let mut timer = timer.borrow_mut();
+                        timer.render_ready = ready;
+                        timer.script_ready = timer.script_available(&module.borrow());
+                    }
                 }
                 if super::platforms::supported_platform(
                     component.entry(),
@@ -1440,6 +1452,9 @@ impl Pal4Scene {
             }
             if let Some(links) = component.inner::<Pal4ObjectComponent>().links.as_ref() {
                 links.borrow_mut().cancel();
+            }
+            if let Some(timer) = component.inner::<Pal4ObjectComponent>().timer.as_ref() {
+                timer.borrow_mut().cancel();
             }
         }
         true

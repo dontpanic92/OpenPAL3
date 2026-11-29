@@ -2118,3 +2118,56 @@ rotation. Affected checks, release build and formatting pass. Final-release
 live validation verifies the original M17/4 startup order, pause before
 dispatch, no repetition/disappearance and exactly one startup replay after
 save/reload. Owned game and slots96/97 are removed; user saves are unchanged.
+
+### Deterministic automatic timer-script controller
+
+M10/1 `calCtrl` now executes its complete nonstored, repeating `(19,2)`
+program: a deterministic 90-second task19 timer followed by the original
+nonwaiting `func7005`. Startup, task start/update, predecessor-relative waits,
+group recognition and repeat settlement remain separate native ticks.
+Simulation pause holds the timer; reset cancels pending work, and a nonstored
+scene reload starts a fresh interval rather than resuming saved elapsed time.
+
+Native task19 dispatcher `0x005a0902` samples its duration at construction
+using `0x00667630` and the authored minimum/maximum values. Configuration
+`0x005988e0` stores duration at `+0x40` and elapsed time at `+0x44`.
+Startup is `0x005985f0`; update `0x00598600` adds delta and completes only
+when **elapsed > duration**, not at equality. Group update `0x005ec0b0`
+recognizes completion separately; machine update `0x0059f000` repeats only
+after its task groups settle.
+
+Eligibility is intentionally narrow: active automatic MACHINE objects,
+unlimited research count, nonstored repeating two-task programs, equal finite
+nonnegative timer bounds, zero expected time, wait mode1, and a nonwaiting
+script. Independent callbacks, inventory conditions, disappearance and
+unsupported rendering prevent partial enablement. Scene finalization also
+checks the complete callback against the implemented string/immediate-mode
+and object reset/visibility operations; nested script calls stay gated.
+
+M06/1A `playerRot` fits the timer structure but its original `func7002` needs
+unfinished camera/player choreography, so it does not run. Stored M13 timers,
+randomized/stored M11 weather, M03's `(19,15)` activation program and obstacle
+timers still require separate complete implementations. Motion census remains
+**71**; the M10 timer is a controller, not another traversable platform.
+
+Executing the original M10 callback exposed two string/stack prerequisites.
+Its member-call bytecode pushes the value first and `this` last; the callee
+must consume **both** words, with the returned reference in the object
+register. The following `FREE` receives a separately pushed temporary-slot
+address, not a leftover argument. `ALLOC` likewise consumes its destination
+address. The VM now follows these conventions without guessing a source from
+the object register, including self-assignment and integer concatenation.
+`giIMMBegin` also suppresses instruction-level syscall/suspend yields until
+`giIMMEnd`, while real blocking continuations still wait. Fresh story and
+independent contexts start in normal, non-immediate mode.
+
+All **65** focused VM/platform/mechanism/scene regressions pass, including
+execution of the original `func7005`: all 120 names `wine000` through
+`wine119`, alternating visible/hidden branches, reset/reveal order, bounded
+completion and no operand-stack drift. Affected all-target checks, release
+build and formatting pass. Final-release live validation confirms the exact
+90-second equality boundary, complete original callback with valid numbered
+targets, repeat, pause, fresh nonstored save/reload interval and the M06 camera
+gate. The original loop also probes absent numbered objects; those existing
+unknown-object warnings remain harmless no-ops, not empty-string corruption.
+Owned game and slots96/97 are removed; user saves are unchanged.

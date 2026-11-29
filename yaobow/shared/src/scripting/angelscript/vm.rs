@@ -161,7 +161,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
 
             faulted: std::cell::Cell::new(false),
 
-            imm: true,
+            imm: false,
 
             trace_sink: None,
             trace_seq: std::cell::Cell::new(0),
@@ -235,7 +235,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
                 r2: 0,
                 faulted: false,
                 yield_func: vec![],
-                imm: true,
+                imm: false,
             },
         });
         true
@@ -735,10 +735,9 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
                 96 => command!(cmpi: u32, rhs: u32),
                 97 => {
                     command!(callsys, function_index: i32);
-                    /*if self.yield_func.is_some() {
+                    if !self.imm || !self.yield_func.is_empty() {
                         return;
-                    }*/
-                    return;
+                    }
                 }
                 98 => command!(callbnd, function_index: u32),
                 99 => command!(rdga4, index: i32),
@@ -751,13 +750,14 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
                 106 => command!(muli: i32, rhs: i32),
                 107 => command!(muli: f32, rhs: f32),
                 108 => {
-                    // Suspend
-                    if self.trace_enabled() {
-                        let fn_name = self.current_fn_name();
-                        let pc = self.context.as_ref().map(|c| c.pc).unwrap_or(0);
-                        self.trace(TraceEventKind::Suspend { fn_name, pc });
+                    if !self.imm {
+                        if self.trace_enabled() {
+                            let fn_name = self.current_fn_name();
+                            let pc = self.context.as_ref().map(|c| c.pc).unwrap_or(0);
+                            self.trace(TraceEventKind::Suspend { fn_name, pc });
+                        }
+                        return;
                     }
-                    return;
                 }
                 109 => command!(alloc, this: i32, index: i32),
                 110 => command!(free, obj_type: u32),
@@ -1084,6 +1084,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
             );
             return;
         };
+        self.sp += 4;
 
         let index = self.push_object(String::new());
         if !self.set_stack_word_at(dest, index as u32) {
@@ -1965,6 +1966,188 @@ mod tests {
         let module = ScriptModule::test_module(vec![function]);
         let g = Rc::new(RefCell::new(ScriptGlobalContext::<()>::new()));
         ScriptVm::new(g, Rc::new(RefCell::new(module)), 0, ())
+    }
+
+    #[test]
+    fn string_members_consume_both_operands_and_preserve_self_assignment() {
+        let mut vm = build_vm(assemble(&[&op(108)]));
+        vm.push(1);
+        let sp = vm.sp;
+        vm.psf(1);
+        vm.alloc(0, -14);
+        assert_eq!(vm.sp, sp);
+        let destination = vm.stack_word_at((vm.fp - 4) as u32).unwrap();
+        let source = vm.push_object("wine".into()) as u32;
+        let suffix = vm.push_object("00".into()) as u32;
+        let mut member = |name: &str, value: u32| {
+            let index =
+                vm.g.borrow()
+                    .functions()
+                    .iter()
+                    .position(|function| function.name == name)
+                    .unwrap();
+            vm.stack_push(value);
+            vm.stack_push(destination);
+            vm.callsys(-(index as i32) - 1);
+            assert_eq!(vm.sp, sp);
+            assert_eq!(vm.robj, destination as usize);
+            vm.get_object(destination as usize).unwrap().clone()
+        };
+        assert_eq!(member("string.operator=", source), "wine");
+        assert_eq!(member("string.operator+=", suffix), "wine00");
+        assert_eq!(member("string.AddAssignIntToString", 7), "wine007");
+        assert_eq!(member("string.operator=", destination), "wine007");
+        assert_eq!(member("string.operator+=", destination), "wine007wine007");
+        assert_eq!(member("string.AssignIntToString", -23i32 as u32), "-23");
+    }
+
+    #[test]
+    fn immediate_mode_skips_instruction_yields_but_preserves_blocking_continuations() {
+        use super::super::{ContinuationState, GlobalFunctionState, ScriptGlobalFunction};
+        let globals = Rc::new(RefCell::new(ScriptGlobalContext::<()>::new()));
+        let first = -(globals.borrow().functions().len() as i32) - 1;
+        for function in [
+            ScriptGlobalFunction::new(
+                "begin",
+                Box::new(|_, vm| {
+                    vm.imm = true;
+                    GlobalFunctionState::Completed
+                }),
+            ),
+            ScriptGlobalFunction::new(
+                "wait",
+                Box::new(|_, _| {
+                    let mut ticks = 0;
+                    GlobalFunctionState::Yield(Box::new(move |_, _| {
+                        ticks += 1;
+                        if ticks == 2 {
+                            ContinuationState::Completed
+                        } else {
+                            ContinuationState::Loop
+                        }
+                    }))
+                }),
+            ),
+            ScriptGlobalFunction::new(
+                "end",
+                Box::new(|_, vm| {
+                    vm.imm = false;
+                    GlobalFunctionState::Completed
+                }),
+            ),
+        ] {
+            globals.borrow_mut().register_function(function);
+        }
+        let function = ScriptFunction::test_function(
+            "main",
+            assemble(&[
+                &op(97),
+                &first.to_le_bytes(),
+                &op(108),
+                &op(97),
+                &(first - 1).to_le_bytes(),
+                &op(2),
+                &7u32.to_le_bytes(),
+                &op(100),
+                &(-1i32).to_le_bytes(),
+                &op(97),
+                &(first - 2).to_le_bytes(),
+                &op(108),
+                &op(13),
+                &0u16.to_le_bytes(),
+            ]),
+        );
+        let module = Rc::new(RefCell::new(ScriptModule::test_module(vec![function])));
+        let mut vm = ScriptVm::new(globals.clone(), module, 0, ());
+        vm.execute(0.1);
+        assert!(vm.imm);
+        assert_eq!(globals.borrow().get_global(0), 0);
+        vm.execute(0.1);
+        assert_eq!(globals.borrow().get_global(0), 0);
+        vm.execute(0.1);
+        assert_eq!(globals.borrow().get_global(0), 7);
+        assert!(!vm.imm);
+        vm.execute(0.1);
+        assert!(!vm.is_idle(), "normal Suspend must still yield");
+        vm.execute(0.1);
+        assert!(vm.is_idle());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m10_timer_callback_builds_numbered_objects_without_stack_drift() {
+        use super::super::{GlobalFunctionState, ScriptGlobalFunction};
+        use common::store_ext::StoreExt2;
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let module = Rc::new(RefCell::new(
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M10.csb").unwrap())
+                .unwrap(),
+        ));
+        let mut globals = ScriptGlobalContext::<Vec<(String, String)>>::new();
+        let builtin_count = globals.functions().len();
+        for function in crate::openpal4::scripting::create_context()
+            .functions()
+            .iter()
+            .skip(builtin_count)
+        {
+            globals.register_function(ScriptGlobalFunction::new(
+                &function.name,
+                Box::new(|name, vm| {
+                    match name {
+                        "giIMMBegin" => vm.imm = true,
+                        "giIMMEnd" => vm.imm = false,
+                        "giGetVisibleObject" | "giGOBReset" | "giSetObjectVisible" => {
+                            let object = vm.stack_pop::<u32>() as usize;
+                            let target = vm.get_object(object).unwrap().clone();
+                            let number = target
+                                .strip_prefix("wine")
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .expect("original callback must pass a numbered object name");
+                            assert_eq!(target, format!("wine{number:03}"));
+                            if name == "giGetVisibleObject" {
+                                vm.set_ret_value((number % 2) as u32);
+                            } else if name == "giSetObjectVisible" {
+                                assert_eq!(vm.stack_pop::<u32>(), 1);
+                            }
+                            vm.vm_context.push((name.into(), target));
+                        }
+                        _ => panic!("unexpected callback system function: {name}"),
+                    }
+                    GlobalFunctionState::Completed
+                }),
+            ));
+        }
+        let mut vm = ScriptVm::new_idle(Rc::new(RefCell::new(globals)), Vec::new());
+        assert!(vm.start_task_script(module, "func7005"));
+        for _ in 0..20 {
+            vm.execute_task_scripts(0.01);
+            for task in &vm.task_scripts {
+                assert!(
+                    task.state.sp >= ScriptVm::<()>::DEFAULT_STACK_SIZE - 64,
+                    "callback leaks operand words: sp={}",
+                    task.state.sp
+                );
+            }
+            if !vm.has_task_scripts() {
+                break;
+            }
+        }
+        assert!(
+            vm.is_idle(),
+            "original callback must finish its bounded loop"
+        );
+        let expected: Vec<_> = (0..120)
+            .flat_map(|number| {
+                let target = format!("wine{number:03}");
+                let mut calls = vec![("giGetVisibleObject".into(), target.clone())];
+                if number % 2 == 0 {
+                    calls.push(("giGOBReset".into(), target.clone()));
+                    calls.push(("giSetObjectVisible".into(), target));
+                }
+                calls
+            })
+            .collect();
+        assert_eq!(vm.vm_context, expected);
     }
 
     /// `Wrt1` must store into the *variable* addressed by the top
