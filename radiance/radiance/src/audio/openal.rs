@@ -203,6 +203,11 @@ impl<T: Send + Sync> AudioSource for OpenAlAudioSource<T> {
         self.play_internal();
     }
 
+    fn restart_with_looping(&mut self, looping: bool) {
+        self.looping = looping;
+        self.restart();
+    }
+
     fn stop(&mut self) {
         self.state = AudioSourceState::Stopped;
         self.streaming_source.stop();
@@ -328,6 +333,9 @@ impl AudioSource for EngineOwnedMemorySource {
     fn restart(&mut self) {
         self.inner.lock().unwrap().restart();
     }
+    fn restart_with_looping(&mut self, looping: bool) {
+        self.inner.lock().unwrap().restart_with_looping(looping);
+    }
     fn pause(&mut self) {
         self.inner.lock().unwrap().pause();
     }
@@ -380,6 +388,9 @@ impl AudioSource for EngineOwnedCustomDecoderSource {
     }
     fn restart(&mut self) {
         self.inner.lock().unwrap().restart();
+    }
+    fn restart_with_looping(&mut self, looping: bool) {
+        self.inner.lock().unwrap().restart_with_looping(looping);
     }
     fn pause(&mut self) {
         self.inner.lock().unwrap().pause();

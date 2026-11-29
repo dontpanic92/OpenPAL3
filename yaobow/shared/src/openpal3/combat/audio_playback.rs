@@ -25,7 +25,12 @@ impl AudioCue {
 
 #[derive(Default)]
 pub struct CombatAudioBank {
-    sources: HashMap<String, Rc<RefCell<Box<dyn AudioMemorySource>>>>,
+    sources: HashMap<String, CachedVoice>,
+}
+
+struct CachedVoice {
+    source: Rc<RefCell<Box<dyn AudioMemorySource>>>,
+    looping: bool,
 }
 
 impl CombatAudioBank {
@@ -37,18 +42,45 @@ impl CombatAudioBank {
         load: impl FnOnce(&str) -> io::Result<Vec<u8>>,
         create: impl FnOnce() -> Box<dyn AudioMemorySource>,
     ) -> io::Result<Rc<RefCell<Box<dyn AudioMemorySource>>>> {
-        if let Some(source) = self.sources.get(name) {
-            source.borrow_mut().restart();
-            return Ok(source.clone());
+        self.play_with_looping(name, false, load, create)
+    }
+
+    pub fn play_with_looping(
+        &mut self,
+        name: &str,
+        looping: bool,
+        load: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+        create: impl FnOnce() -> Box<dyn AudioMemorySource>,
+    ) -> io::Result<Rc<RefCell<Box<dyn AudioMemorySource>>>> {
+        if let Some(voice) = self.sources.get_mut(name) {
+            if voice.looping == looping {
+                voice.source.borrow_mut().restart();
+            } else {
+                voice.source.borrow_mut().restart_with_looping(looping);
+                voice.looping = looping;
+            }
+            return Ok(voice.source.clone());
         }
         let data = load(name)?;
         let mut source = create();
         source.set_data(data, Codec::Wav);
         source.set_relative(true);
-        source.play(false);
+        source.play(looping);
         let source = Rc::new(RefCell::new(source));
-        self.sources.insert(name.to_owned(), source.clone());
+        self.sources.insert(
+            name.to_owned(),
+            CachedVoice {
+                source: source.clone(),
+                looping,
+            },
+        );
         Ok(source)
+    }
+
+    pub fn stop(&mut self, name: &str) {
+        if let Some(voice) = self.sources.get(name) {
+            voice.source.borrow_mut().stop();
+        }
     }
 }
 
@@ -214,6 +246,137 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*calls.lock().unwrap(), ["data", "relative", "play"]);
+    }
+
+    struct LoopVoice {
+        calls: Arc<Mutex<Vec<String>>>,
+        state: AudioSourceState,
+        looping: bool,
+    }
+
+    impl AudioSource for LoopVoice {
+        fn update(&mut self) {}
+        fn play(&mut self, looping: bool) {
+            self.looping = looping;
+            self.state = AudioSourceState::Playing;
+            self.calls.lock().unwrap().push(format!("play:{looping}"));
+        }
+        fn restart(&mut self) {
+            self.state = AudioSourceState::Playing;
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("restart:{}", self.looping));
+        }
+        fn restart_with_looping(&mut self, looping: bool) {
+            self.looping = looping;
+            self.state = AudioSourceState::Playing;
+            self.calls.lock().unwrap().push(format!("rewind:{looping}"));
+        }
+        fn pause(&mut self) {
+            self.state = AudioSourceState::Paused;
+        }
+        fn resume(&mut self) {
+            self.state = AudioSourceState::Playing;
+        }
+        fn stop(&mut self) {
+            self.state = AudioSourceState::Stopped;
+            self.calls.lock().unwrap().push("stop".into());
+        }
+        fn state(&self) -> AudioSourceState {
+            self.state
+        }
+        fn set_relative(&mut self, relative: bool) {
+            assert!(relative);
+        }
+    }
+
+    impl AudioMemorySource for LoopVoice {
+        fn set_data(&mut self, _data: Vec<u8>, _codec: Codec) {}
+    }
+
+    #[test]
+    fn travel_loop_switches_rewind_one_cached_voice_and_stop_without_reloading() {
+        let calls = Arc::new(Mutex::new(vec![]));
+        let mut bank = CombatAudioBank::default();
+        let source = bank
+            .play_with_looping(
+                "we011",
+                true,
+                |_| Ok(vec![]),
+                || {
+                    Box::new(LoopVoice {
+                        calls: calls.clone(),
+                        state: AudioSourceState::Stopped,
+                        looping: false,
+                    })
+                },
+            )
+            .unwrap();
+        let same = bank
+            .play_with_looping(
+                "we011",
+                true,
+                |_| panic!("cached voice must not reload"),
+                || panic!("cached voice must not allocate"),
+            )
+            .unwrap();
+        assert!(Rc::ptr_eq(&source, &same));
+        bank.stop("we011");
+        assert_eq!(source.borrow().state(), AudioSourceState::Stopped);
+        let same = bank
+            .play_with_looping(
+                "we011",
+                false,
+                |_| panic!("loop switch must not reload"),
+                || panic!("loop switch must not allocate"),
+            )
+            .unwrap();
+        assert!(Rc::ptr_eq(&source, &same));
+        assert_eq!(source.borrow().state(), AudioSourceState::Playing);
+        bank.stop("missing");
+        bank.stop("we011");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["play:true", "restart:true", "stop", "rewind:false", "stop"]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH, OpenAL and silent ALSOFT_DRIVERS=null"]
+    fn original_travel_wavs_play_loop_restart_and_stop_on_real_silent_backend() {
+        use common::store_ext::StoreExt2;
+        use radiance::audio::{AudioEngine, OpenAlAudioEngine};
+        assert_eq!(std::env::var("ALSOFT_DRIVERS").unwrap(), "null");
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let engine = OpenAlAudioEngine::new();
+        engine.set_master_volume(0.);
+        let mut bank = CombatAudioBank::default();
+        for name in ["we011", "we011b"] {
+            let voice = bank
+                .play_with_looping(
+                    name,
+                    true,
+                    |name| vfs.read_to_end(format!("/snd/{name}.wav")),
+                    || engine.create_source(),
+                )
+                .unwrap();
+            assert_eq!(voice.borrow().state(), AudioSourceState::Playing);
+            bank.stop(name);
+            assert_eq!(voice.borrow().state(), AudioSourceState::Stopped);
+            let restarted = bank
+                .play_with_looping(
+                    name,
+                    false,
+                    |_| panic!("cached WAV must not reload"),
+                    || panic!("cached voice must not reallocate"),
+                )
+                .unwrap();
+            assert!(Rc::ptr_eq(&voice, &restarted));
+            assert_eq!(restarted.borrow().state(), AudioSourceState::Playing);
+            bank.stop(name);
+            assert_eq!(restarted.borrow().state(), AudioSourceState::Stopped);
+        }
     }
 
     fn track(duration: f32) -> EffectTrack {

@@ -132,6 +132,11 @@ impl AudioSource for MixedAudioSource {
         self.source.restart();
     }
 
+    fn restart_with_looping(&mut self, looping: bool) {
+        self.apply_gain();
+        self.source.restart_with_looping(looping);
+    }
+
     fn pause(&mut self) {
         self.source.pause();
     }

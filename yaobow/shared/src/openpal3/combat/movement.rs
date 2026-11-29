@@ -26,6 +26,23 @@ pub struct TravelStep {
     pub footstep_volume: Option<f32>,
 }
 
+impl TravelStep {
+    pub fn play_audio(
+        &self,
+        state: &mut crate::openpal3::states::global_state::GlobalState,
+    ) -> std::io::Result<()> {
+        if let Some(sound) = self.start_sound {
+            state.play_combat_sound_with_looping(sound.name, sound.looping)?;
+        }
+        if let Some(name) = self.stop_sound {
+            state.stop_combat_sound(name);
+        }
+        // footstep_volume belongs to the actor's separate walking/weapon
+        // voices; applying it to we011/we011b would mute the wrong sound.
+        Ok(())
+    }
+}
+
 fn length(vector: Vec3) -> f64 {
     (f64::from(vector.x).powi(2) + f64::from(vector.y).powi(2) + f64::from(vector.z).powi(2)).sqrt()
 }

@@ -53,6 +53,12 @@ pub trait AudioSource: Send + Sync {
 
     fn play(&mut self, looping: bool);
     fn restart(&mut self);
+    /// Rewind a cached voice while replacing its loop mode. Backends can
+    /// override this to avoid the fallback's intermediate playback.
+    fn restart_with_looping(&mut self, looping: bool) {
+        self.play(looping);
+        self.restart();
+    }
     fn pause(&mut self);
     fn resume(&mut self);
 

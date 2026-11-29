@@ -33,6 +33,21 @@ pub struct MeleeStep {
     pub failure: Option<String>,
 }
 
+impl MeleeStep {
+    pub fn play_motion_audio(
+        &self,
+        state: &mut crate::openpal3::states::global_state::GlobalState,
+    ) -> std::io::Result<()> {
+        if let Some(travel) = self.travel {
+            travel.play_audio(state)?;
+        }
+        if let Some(name) = self.stop_sound {
+            state.stop_combat_sound(name);
+        }
+        Ok(())
+    }
+}
+
 pub struct MeleePresentation {
     id: ActionId,
     source: usize,

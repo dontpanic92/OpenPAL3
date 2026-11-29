@@ -107,6 +107,9 @@ impl GlobalState {
         id: BattleId,
     ) -> Result<Option<BattleReturn>, LifecycleError> {
         let action = self.story_battle.take_return(id)?;
+        if action.is_some() {
+            self.stop_combat_travel_sounds();
+        }
         if let Some(BattleReturn::ContinueStory { restore_input }) = action {
             self.adv_input_enabled = restore_input;
         }
@@ -244,11 +247,20 @@ impl GlobalState {
     }
 
     pub fn play_combat_sound(&mut self, name: &str) -> std::io::Result<()> {
+        self.play_combat_sound_with_looping(name, false)
+    }
+
+    pub fn play_combat_sound_with_looping(
+        &mut self,
+        name: &str,
+        looping: bool,
+    ) -> std::io::Result<()> {
         let assets = &self.asset_mgr;
         let engine = &self.audio_engine;
         let mix = &self.audio_mix;
-        let source = self.combat_audio.play(
+        let source = self.combat_audio.play_with_looping(
             name,
+            looping,
             |name| assets.load_snd_data(name),
             || mixed_source(engine.create_source(), mix.clone(), AudioChannel::Sound),
         )?;
@@ -260,6 +272,16 @@ impl GlobalState {
             self.add_sound_source(source);
         }
         Ok(())
+    }
+
+    pub fn stop_combat_sound(&mut self, name: &str) {
+        self.combat_audio.stop(name);
+    }
+
+    pub fn stop_combat_travel_sounds(&mut self) {
+        for name in ["we011", "we011b"] {
+            self.stop_combat_sound(name);
+        }
     }
 
     pub fn remove_sound_source(&mut self, source: Rc<RefCell<Box<dyn AudioMemorySource>>>) {
