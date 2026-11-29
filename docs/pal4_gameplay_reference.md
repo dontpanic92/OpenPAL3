@@ -1500,9 +1500,10 @@ This enables M15/1 manual `(16,0)` programs `JPuzzleA05`, `JPuzzleB04`,
 A5/B4 retain stored motion phase/pose; C5 and trans04 remain nonstored.
 B4 uses the existing owned `WE136` loop with startup at task-0 activation and
 cleanup only after group settlement. All four keep rendering and actual mesh
-collision participation after completion. Metadata normalization is scoped to
-complete motion programs; the empty-surface and singleton-script gates are not
-broadened. M15/1 trans02/trans03 were deferred until their omitted task-16
+collision participation after completion. At this stage metadata normalization
+was scoped to complete motion programs; nonstored empty surfaces are now also
+supported as documented below, while singleton-script gates remain unchanged.
+M15/1 trans02/trans03 were deferred until their omitted task-16
 rotation fields could be verified against native parsing, as detailed below.
 
 Floating active setter `0x0059ceb0` first calls machine setter `0x005a1990`, which
@@ -1959,3 +1960,88 @@ query, and that an all-rejecting predicate returns no contact. All 36 focused
 PAL4 tests and four engine collision-world tests pass, along with affected
 all-target checks, release build, formatting and whitespace checks. No new
 live-game validation was run for this contact-query-only correction.
+
+### Nonstored fixed floating stepping stones
+
+Complete nonstored floating entries with no task-list property now retain their
+full authored pitch/yaw/roll and scale for collision and riding. The former
+upright-only, auto-disappearance and unlimited-research-count gates rejected
+24 valid M15 stepping stones. Floating initialization already clears
+auto-disappearance and overrides touch-type-1 research counts as established
+above; an empty task program has no motion or boarding callback to exhaust.
+
+The nonstored empty-surface census increases from 100 to 124, including all 29
+M15 surfaces (five already supported). Newly enabled M15/1 surfaces are B03,
+B07, C01/C02/C04/C06, E4/E6/E7 and trans08; M15/2 adds G5, I1/I2/I3/I5/I6/I7/I8/
+I10/I11/I12 and trans08/trans09/trans10. These include flipped and substantially
+tilted puzzle landings. This does not implement the puzzles that reveal them:
+normal entity visibility/enabled state still controls rider eligibility.
+
+This slice requires empty examine metadata, recognized floating flags,
+no task-list property, finite position/rotation, positive finite scale, store=0
+and clip=0. Stored empty surfaces were deferred until the persistence slice
+below. Singleton script programs retain their previous gates; unsupported
+controller and compound tasks do not become eligible.
+
+The focused original-asset regression loads all 29 actual M15 DFF meshes through
+the PAL4 object-loader configuration, applies their complete GOB transforms,
+and verifies mesh boarding, leader transport, unchanged orientation/scale,
+repeat contact and hide/disable/re-enable transitions. Initially it also
+verified the stored-surface gate; the expanded regression below replaces that
+assertion with stored pose/visibility restoration. Malformed poses cannot register.
+This is actual-mesh automated coverage, not a live puzzle-route playthrough.
+All 37 focused mechanism/platform tests pass (including original-asset tests),
+as do affected all-target checks, the release yaobow build, formatting and
+whitespace checks. The 70 supported motion programs and 127 singleton boarding
+programs are unchanged.
+
+### Stored fixed floating landings
+
+The floating save-descriptor builder `0x0059cf90` is gated by **object-store**,
+not an examine callback. Base reader `0x00599622` copies property-name pointer
+`0x008b86b4` (`PAL4-GameObject-object-store`) into object offset `0x1a4`.
+The builder returns no record if that field is zero. Otherwise its record
+contains name, activation at object+`0x184`, position from object+`0xac`,
+rotation from object+`0xa0`, and research count at object+`0x198`.
+Serialization `0x0059d210` names these fields `valVisible`, `valPosX/Y/Z`,
+`valRotX/Y/Z` and the research count.
+
+Restore `0x0059d0b0` accepts record type2 and the same store gate, then calls
+the activation setter followed by position and rotation setters and restores
+the research count. Floating activation `0x0059ceb0` delegates to machine
+activation `0x005a1990`, clears task groups and may auto-start; an empty program
+has no task cursor to resume. These descriptors do **not** save scale or an
+arbitrary scripting continuation. Empty touch-type-1 programs cannot consume
+their normalized unlimited count, so there is no independent count cursor.
+
+All 22 stored empty M15 surfaces are now enabled: block1 A02/A04, B01/B02 and
+D3/D4/D5/D6/D7/D8; block2 F3/F4/F7/F8/F9 and H2/H4/H5/H6/H7/H9/H10. With the
+previous nonstored slice, all 146 original empty floating entries are eligible,
+including all 51 M15 fixed landings. Complete task programs and singleton
+boarding scripts retain their existing gates; no controllers are enabled.
+
+Stored fixed surfaces now save visibility/activation, position and complete
+Euler rotation under the existing case-insensitive scene/gameplay-block/object
+namespace. Restoration rebuilds the saved rotation using authored scale and
+applies visibility/enabled state before rider contact. State is captured after
+script motion updates, when visibility/position/reset syscalls mutate it, and
+explicitly at save time; scene installation restores it before gameplay resumes.
+Nonstored entries never acquire these records. Nonfinite saved poses or records
+for unsupported/unregistered objects are rejected before mutation.
+
+The original-mesh regression now covers all 51 M15 fixed surfaces. Every stored
+entry additionally round-trips full JSON state in both hidden and visible
+states and verifies restored pose, collider contact, authored orientation/scale,
+and rejection of invalid/unregistered restores. This does not implement native
+task15 controller lifecycle or the jigsaw game.
+
+Validation: all 37 focused platform/mechanism tests, affected all-target checks,
+the release build, formatting and whitespace checks pass. A final-release live
+checker restores all 22 original fixed surfaces with mixed hidden/visible
+states, translated positions and changed yaw, saves them, and verifies both
+blocks' full rotation/position/activation after reload and subsequent ticks.
+The original H scene trigger (`func7008`) and supported H8 motion coexist with
+these restored landings and another reload under the existing puzzle-success
+fallback. This is not a jigsaw solve or a claim of fixed-landings visibility
+changes from that callback: it touches moving H platforms, not the fixed ones.
+Owned validation game and slots96/97 are removed; user slots1-5 remain unchanged.

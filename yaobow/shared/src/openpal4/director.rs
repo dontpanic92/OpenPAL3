@@ -589,6 +589,7 @@ impl OpenPAL4Director {
             .find_entities_by_tag(super::scene::TAG_OBJECT)
         {
             app.persist_object_motion(&entity);
+            app.persist_fixed_platform(&entity);
         }
         let position = Some(app.leader_pos());
         let direction = Some(app.leader_direction());

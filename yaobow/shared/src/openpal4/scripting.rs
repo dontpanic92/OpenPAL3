@@ -1967,6 +1967,10 @@ fn gob_set_position(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionSt
     {
         log::warn!("giGOBSetPosition: unknown object '{}'", name);
     }
+    let entity = vm.vm_context.scene.borrow().get_object(&name);
+    if let Some(entity) = entity {
+        vm.vm_context.persist_fixed_platform(&entity);
+    }
     Pal4FunctionState::Completed
 }
 
@@ -2155,6 +2159,7 @@ fn gob_reset(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     let entity = vm.vm_context.scene.borrow().get_object(&name);
     if let Some(entity) = entity {
         vm.vm_context.persist_object_motion(&entity);
+        vm.vm_context.persist_fixed_platform(&entity);
     }
     Pal4FunctionState::Completed
 }

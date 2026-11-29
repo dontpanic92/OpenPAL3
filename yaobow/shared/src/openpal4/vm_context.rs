@@ -573,6 +573,7 @@ impl Pal4VmContext {
         if let Some(object) = object {
             object.set_visible(enable);
             object.set_enabled(enable);
+            self.persist_fixed_platform(&object);
         }
     }
 
@@ -1239,6 +1240,7 @@ impl Pal4VmContext {
         }
         self.restore_object_rewards();
         self.restore_object_motions();
+        self.restore_fixed_platforms();
         self.script_music_active = false;
         self.bgm_baseline_track = None;
         self.pending_music_scene = Some(scene_name.to_string());

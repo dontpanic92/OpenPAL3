@@ -6,7 +6,7 @@ use fileformats::pal4::gob::{
 use radiance::{
     comdef::{IEntity, IEntityExt},
     components::collision::CollisionWorldComponent,
-    math::Vec3,
+    math::{Transform, Vec3},
     scene::ISceneExt,
 };
 
@@ -69,35 +69,146 @@ pub(crate) fn supported_platform(entry: &GobEntry, kind: u32, has_motion: bool) 
             supported_metadata(entry)
         }
         && (has_motion
-            || (entry
-                .get_property(Fixed::CLIP)
-                .or_else(|| entry.get_parameter(Fixed::CLIP))
+            || ScriptPlatform::from_entry(entry, kind).is_some()
+            || supported_fixed_platform(entry))
+}
+
+fn supported_fixed_platform(entry: &GobEntry) -> bool {
+    supported_metadata(entry)
+        && entry
+            .get_property(Fixed::CLIP)
+            .or_else(|| entry.get_parameter(Fixed::CLIP))
+            .and_then(GobProperty::value_i32)
+            .unwrap_or(0)
+            == 0
+        && !entry
+            .parameters
+            .iter()
+            .any(|property| property.name().starts_with(Machine::TASK_LIST_PREFIX))
+        && entry
+            .position
+            .iter()
+            .chain(&entry.rotation)
+            .all(|value| value.is_finite())
+        && entry.get_property(Fixed::SCALE).is_none_or(|property| {
+            property
+                .value_f32()
+                .is_some_and(|scale| scale.is_finite() && scale > 0.)
+        })
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FixedPlatformProgress {
+    visible: bool,
+    position: Vec3,
+    rotation: Vec3,
+}
+
+impl FixedPlatformProgress {
+    fn stored_component(
+        entity: &ComRc<IEntity>,
+    ) -> Option<ComRc<super::comdef::IPal4ObjectComponent>> {
+        let component = object_component(entity)?;
+        let object = component.inner::<Pal4ObjectComponent>();
+        let entry = object.entry();
+        (object.platform.get()
+            && object.object_type() == GobObjectType::FLOAT
+            && supported_fixed_platform(entry)
+            && entry
+                .get_property(Fixed::STORE)
+                .or_else(|| entry.get_parameter(Fixed::STORE))
                 .and_then(GobProperty::value_i32)
-                .unwrap_or(0)
-                == 0
-                && entry
-                    .get_property(Fixed::AUTO_DISAPPEAR)
-                    .or_else(|| entry.get_parameter(Fixed::AUTO_DISAPPEAR))
-                    .and_then(GobProperty::value_i32)
-                    .unwrap_or(0)
-                    == 0
-                && entry
-                    .get_property(Fixed::STORE)
-                    .or_else(|| entry.get_parameter(Fixed::STORE))
-                    .and_then(GobProperty::value_i32)
-                    .unwrap_or(0)
-                    == 0
-                && (ScriptPlatform::from_entry(entry, kind).is_some()
-                    || (entry.rotation[0] == 0.
-                        && entry.rotation[2] == 0.
-                        && !entry.parameters.iter().any(|property| {
-                            property.name().starts_with(Machine::TASK_LIST_PREFIX)
-                        })
-                        && entry
-                            .get_property(Fixed::RESEARCH_NUM)
-                            .and_then(GobProperty::value_i32)
-                            .unwrap_or(-1)
-                            == -1))))
+                == Some(1))
+        .then_some(component)
+    }
+
+    fn valid(&self) -> bool {
+        [
+            self.position.x,
+            self.position.y,
+            self.position.z,
+            self.rotation.x,
+            self.rotation.y,
+            self.rotation.z,
+        ]
+        .iter()
+        .all(|value| value.is_finite())
+    }
+
+    fn snapshot(entity: &ComRc<IEntity>) -> Option<Self> {
+        let component = Self::stored_component(entity)?;
+        let reference = Vec3::from(component.inner::<Pal4ObjectComponent>().entry().rotation);
+        let reference = Vec3::new(
+            reference.x.to_radians(),
+            reference.y.to_radians(),
+            reference.z.to_radians(),
+        );
+        let transform = entity.transform();
+        let transform = transform.borrow();
+        let saved = Self {
+            visible: entity.visible(),
+            position: transform.position(),
+            rotation: super::mechanisms::captured_rotation(transform.matrix(), &reference),
+        };
+        saved.valid().then_some(saved)
+    }
+
+    fn restore(&self, entity: &ComRc<IEntity>) -> bool {
+        let Some(component) = Self::stored_component(entity) else {
+            return false;
+        };
+        if !self.valid() {
+            return false;
+        }
+        let mut transform =
+            Transform::from_matrix(component.inner::<Pal4ObjectComponent>().initial_transform());
+        let scale: [f32; 3] = std::array::from_fn(|column| {
+            (0..3)
+                .map(|row| transform.matrix()[row][column].powi(2))
+                .sum::<f32>()
+                .sqrt()
+        });
+        transform
+            .clear_rotation()
+            .scale_local(&Vec3::new(scale[0], scale[1], scale[2]))
+            .rotate_axis_angle_local(&Vec3::BACK, self.rotation.z)
+            .rotate_axis_angle_local(&Vec3::UP, self.rotation.y)
+            .rotate_axis_angle_local(&Vec3::EAST, self.rotation.x)
+            .set_position(&self.position);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_matrix(*transform.matrix());
+        entity.set_visible(self.visible);
+        entity.set_enabled(self.visible);
+        true
+    }
+}
+
+impl Pal4VmContext {
+    pub(crate) fn persist_fixed_platform(&self, entity: &ComRc<IEntity>) {
+        if let Some(saved) = FixedPlatformProgress::snapshot(entity) {
+            let key = self.reward_key(entity);
+            self.session_handle()
+                .borrow_mut()
+                .state_mut()
+                .set_fixed_platform(key, saved);
+        }
+    }
+
+    pub(crate) fn restore_fixed_platforms(&self) {
+        for entity in self.scene.borrow().object_entities() {
+            let saved = self
+                .session_handle()
+                .borrow()
+                .state()
+                .fixed_platform(&self.reward_key(&entity))
+                .cloned();
+            if let Some(saved) = saved {
+                saved.restore(&entity);
+            }
+        }
+    }
 }
 
 pub(crate) fn examine_available(
@@ -407,7 +518,50 @@ impl Pal4Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use radiance::rendering::{
+        ComponentFactory, MaterialDef, RenderObjectHandle, RenderTarget, RenderingComponent,
+        Texture, TextureDef, VertexBuffer, VideoPlayer,
+    };
     use radiance::{math::Transform, scene::CoreEntity};
+    use std::rc::Rc;
+
+    struct UnrenderedFactory;
+    impl ComponentFactory for UnrenderedFactory {
+        fn create_texture(&self, _: &TextureDef) -> Box<dyn Texture> {
+            unreachable!()
+        }
+        fn create_imgui_texture(
+            &self,
+            _: &[u8],
+            _: u32,
+            _: u32,
+            _: u32,
+            _: Option<imgui::TextureId>,
+        ) -> (Box<dyn Texture>, imgui::TextureId) {
+            unreachable!()
+        }
+        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
+            unreachable!()
+        }
+        fn create_render_object(
+            &self,
+            _: VertexBuffer,
+            _: Vec<u32>,
+            _: &MaterialDef,
+            _: bool,
+        ) -> RenderObjectHandle {
+            unreachable!()
+        }
+        fn create_rendering_component(&self, _: Vec<RenderObjectHandle>) -> RenderingComponent {
+            unreachable!()
+        }
+        fn create_video_player(&self) -> Box<VideoPlayer> {
+            unreachable!()
+        }
+        fn create_render_target(&self, _: u32, _: u32) -> Box<dyn RenderTarget> {
+            unreachable!()
+        }
+    }
 
     #[test]
     fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation() {
@@ -495,51 +649,237 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
+        use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let mut config = DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver);
+        config.ignore_root_frame_translation = true;
+        let mut accepted = Vec::new();
+        let mut stored_count = 0;
+        for block in ["1", "2"] {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/M15/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            for (index, entry) in gob.entries.iter().enumerate() {
+                if gob.header.object_types[index] != GobObjectType::FLOAT
+                    || entry
+                        .parameters
+                        .iter()
+                        .any(|p| p.name().starts_with(Machine::TASK_LIST_PREFIX))
+                {
+                    continue;
+                }
+                let stored = entry
+                    .get_property(Fixed::STORE)
+                    .and_then(GobProperty::value_i32)
+                    .unwrap_or(0)
+                    != 0;
+                assert!(supported_platform(entry, GobObjectType::FLOAT, false));
+                let name = entry.name.to_string().unwrap();
+                accepted.push(format!("{block}/{name}"));
+                assert!(
+                    super::super::mechanisms::ObjectMotion::from_entry(entry, GobObjectType::FLOAT)
+                        .is_none()
+                );
+                assert!(ScriptPlatform::from_entry(entry, GobObjectType::FLOAT).is_none());
+                let path = format!(
+                    "/{}{}.dff",
+                    entry.folder.to_string().unwrap(),
+                    entry.file_name.to_string().unwrap()
+                )
+                .replace('\\', "/");
+                let entity =
+                    create_entity_from_dff_model(&factory, &vfs, path, name.clone(), true, &config)
+                        .unwrap();
+                let scale = entry
+                    .get_property(Fixed::SCALE)
+                    .and_then(GobProperty::value_f32)
+                    .unwrap_or(1.);
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .scale_local(&Vec3::new(scale, scale, scale))
+                    .rotate_axis_angle_local(&Vec3::BACK, entry.rotation[2].to_radians())
+                    .rotate_axis_angle_local(&Vec3::UP, entry.rotation[1].to_radians())
+                    .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
+                    .set_position(&Vec3::from(entry.position));
+                let initial = *entity.transform().borrow().matrix();
+                let component =
+                    Pal4ObjectComponent::create(entry.clone(), GobObjectType::FLOAT, initial);
+                component.inner::<Pal4ObjectComponent>().platform.set(true);
+                entity.add_component(
+                    crate::openpal4::comdef::IPal4ObjectComponent::uuid(),
+                    component
+                        .query_interface::<radiance::comdef::IComponent>()
+                        .unwrap(),
+                );
+                let scene = Pal4Scene::new_empty();
+                let world = scene.scene.collision_world();
+                let world = world.inner::<CollisionWorldComponent>();
+                assert!(world.attach_dynamic_collider(&entity), "{name} mesh");
+                let point = [-40., 0., 40.]
+                    .into_iter()
+                    .find_map(|x| {
+                        [-40., 0., 40.].into_iter().find_map(|z| {
+                            let origin = Vec3::new(
+                                entry.position[0] + x,
+                                entry.position[1] + 1000.,
+                                entry.position[2] + z,
+                            );
+                            world.dynamic_floor_hit(&origin).map(|(_, depth)| {
+                                Vec3::new(origin.x, origin.y - depth + 8., origin.z)
+                            })
+                        })
+                    })
+                    .unwrap_or_else(|| panic!("{name} has no contact near its pivot"));
+                scene.players[0]
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&point);
+                scene.prepare_platform_rider(0);
+                assert_eq!(
+                    scene
+                        .platform_rider
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .platform
+                        .ptr_value(),
+                    entity.ptr_value(),
+                    "{name} boarding"
+                );
+                entity.transform().borrow_mut().set_position(&Vec3::new(
+                    entry.position[0] + 10.,
+                    entry.position[1] + 2.,
+                    entry.position[2] + 3.,
+                ));
+                scene.carry_platform_rider();
+                let carried = scene.players[0].transform().borrow().position();
+                assert!(
+                    (carried.x - point.x - 10.).abs() < 0.001
+                        && (carried.y - point.y - 2.).abs() < 0.001
+                        && (carried.z - point.z - 3.).abs() < 0.001,
+                    "{name} transport"
+                );
+                for row in 0..3 {
+                    for col in 0..3 {
+                        assert_eq!(
+                            entity.transform().borrow().matrix()[row][col],
+                            initial[row][col]
+                        );
+                    }
+                }
+                scene.prepare_platform_rider(0);
+                assert!(
+                    scene.platform_rider.borrow().is_some(),
+                    "{name} repeat contact"
+                );
+                entity.set_visible(false);
+                scene.prepare_platform_rider(0);
+                assert!(scene.platform_rider.borrow().is_none(), "{name} hide");
+                entity.set_visible(true);
+                entity.set_enabled(false);
+                scene.prepare_platform_rider(0);
+                assert!(scene.platform_rider.borrow().is_none(), "{name} disable");
+                entity.set_enabled(true);
+                scene.prepare_platform_rider(0);
+                assert!(scene.platform_rider.borrow().is_some(), "{name} re-enable");
+                if stored {
+                    use super::super::states::persistent_state::{
+                        PAL4_APP_NAME, Pal4PersistentState,
+                    };
+                    stored_count += 1;
+                    let current = *entity.transform().borrow().matrix();
+                    for visible in [false, true] {
+                        entity.set_visible(visible);
+                        entity.set_enabled(visible);
+                        entity
+                            .transform()
+                            .borrow_mut()
+                            .scale_local(&Vec3::new(2., 2., 2.));
+                        let saved = FixedPlatformProgress::snapshot(&entity).unwrap();
+                        let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+                        let key = format!("m15\\{block}\\{name}").to_lowercase();
+                        state.set_fixed_platform(key.clone(), saved);
+                        let restored: Pal4PersistentState =
+                            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+                        entity
+                            .transform()
+                            .borrow_mut()
+                            .set_matrix(radiance::math::Mat44::new_identity());
+                        entity.set_visible(!visible);
+                        entity.set_enabled(!visible);
+                        assert!(restored.fixed_platform(&key).unwrap().restore(&entity));
+                        assert_eq!(entity.visible(), visible);
+                        assert_eq!(entity.enabled(), visible);
+                        for row in 0..4 {
+                            for col in 0..4 {
+                                assert!(
+                                    (entity.transform().borrow().matrix()[row][col]
+                                        - current[row][col])
+                                        .abs()
+                                        < 0.001,
+                                    "{name} restored pose"
+                                );
+                            }
+                        }
+                        scene.prepare_platform_rider(0);
+                        assert_eq!(
+                            scene.platform_rider.borrow().is_some(),
+                            visible,
+                            "{name} restored contact"
+                        );
+                    }
+                    let mut malformed = FixedPlatformProgress::snapshot(&entity).unwrap();
+                    malformed.rotation.x = f32::NAN;
+                    assert!(!malformed.restore(&entity));
+                    assert_eq!(entity.visible(), true);
+                    malformed = FixedPlatformProgress::snapshot(&entity).unwrap();
+                    malformed.position.y = f32::INFINITY;
+                    assert!(!malformed.restore(&entity));
+                    for row in 0..4 {
+                        for col in 0..4 {
+                            assert!(
+                                (entity.transform().borrow().matrix()[row][col]
+                                    - current[row][col])
+                                    .abs()
+                                    < 0.001,
+                                "{name} invalid restore mutated pose"
+                            );
+                        }
+                    }
+                    let saved = FixedPlatformProgress::snapshot(&entity).unwrap();
+                    component.inner::<Pal4ObjectComponent>().platform.set(false);
+                    assert!(FixedPlatformProgress::snapshot(&entity).is_none());
+                    assert!(!saved.restore(&entity));
+                } else {
+                    assert!(
+                        FixedPlatformProgress::snapshot(&entity).is_none(),
+                        "{name} nonstored snapshot"
+                    );
+                }
+                let mut malformed = entry.clone();
+                malformed.rotation[0] = f32::NAN;
+                assert!(!supported_platform(&malformed, GobObjectType::FLOAT, false));
+            }
+        }
+        assert_eq!(accepted.len(), 51, "{accepted:?}");
+        assert_eq!(stored_count, 22);
+        assert!(accepted.contains(&"1/JPuzzleC01".into()));
+        assert!(accepted.contains(&"2/JPuzzleI_3".into()));
+        assert!(accepted.contains(&"2/trans10".into()));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn floating_selection_is_independent_of_a_nearer_static_floor() {
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
-        use radiance::rendering::{
-            ComponentFactory, MaterialDef, RenderObjectHandle, RenderTarget, RenderingComponent,
-            Texture, TextureDef, VertexBuffer, VideoPlayer,
-        };
-        use std::rc::Rc;
-        struct UnrenderedFactory;
-        impl ComponentFactory for UnrenderedFactory {
-            fn create_texture(&self, _: &TextureDef) -> Box<dyn Texture> {
-                unreachable!()
-            }
-            fn create_imgui_texture(
-                &self,
-                _: &[u8],
-                _: u32,
-                _: u32,
-                _: u32,
-                _: Option<imgui::TextureId>,
-            ) -> (Box<dyn Texture>, imgui::TextureId) {
-                unreachable!()
-            }
-            fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
-                unreachable!()
-            }
-            fn create_render_object(
-                &self,
-                _: VertexBuffer,
-                _: Vec<u32>,
-                _: &MaterialDef,
-                _: bool,
-            ) -> RenderObjectHandle {
-                unreachable!()
-            }
-            fn create_rendering_component(&self, _: Vec<RenderObjectHandle>) -> RenderingComponent {
-                unreachable!()
-            }
-            fn create_video_player(&self) -> Box<VideoPlayer> {
-                unreachable!()
-            }
-            fn create_render_target(&self, _: u32, _: u32) -> Box<dyn RenderTarget> {
-                unreachable!()
-            }
-        }
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
         let gob = GobFile::read(&mut std::io::Cursor::new(
             vfs.read_to_end("/gamedata/scenedata/M15/1/GameObjs.gob")

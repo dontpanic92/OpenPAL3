@@ -137,6 +137,8 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     object_motions: HashMap<String, super::super::mechanisms::MotionProgress>,
     #[serde(default)]
+    fixed_platforms: HashMap<String, super::super::platforms::FixedPlatformProgress>,
+    #[serde(default)]
     recent_properties: Vec<i32>,
     #[serde(default)]
     recent_equipment: Vec<RecentEquipment>,
@@ -188,6 +190,7 @@ impl Pal4PersistentState {
             inventory: HashMap::new(),
             object_rewards: HashMap::new(),
             object_motions: HashMap::new(),
+            fixed_platforms: HashMap::new(),
             recent_properties: Vec::new(),
             recent_equipment: Vec::new(),
             next_equipment_instance: 0,
@@ -399,6 +402,21 @@ impl Pal4PersistentState {
         progress: super::super::mechanisms::MotionProgress,
     ) {
         self.object_motions.insert(key, progress);
+    }
+
+    pub(crate) fn fixed_platform(
+        &self,
+        key: &str,
+    ) -> Option<&super::super::platforms::FixedPlatformProgress> {
+        self.fixed_platforms.get(key)
+    }
+
+    pub(crate) fn set_fixed_platform(
+        &mut self,
+        key: String,
+        progress: super::super::platforms::FixedPlatformProgress,
+    ) {
+        self.fixed_platforms.insert(key, progress);
     }
 
     pub(crate) fn set_object_reward(

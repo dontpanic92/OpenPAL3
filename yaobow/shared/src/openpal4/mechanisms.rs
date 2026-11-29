@@ -1496,6 +1496,8 @@ impl Pal4VmContext {
                     *script_motion = None;
                 }
             }
+            drop(script_motion);
+            self.persist_fixed_platform(&entity);
         }
     }
 
