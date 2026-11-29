@@ -578,6 +578,11 @@ impl Pal4VmContext {
                 if let Some(timer) = component.timer.as_ref() {
                     timer.borrow_mut().set_active(enable);
                 }
+                if component.object_type() != fileformats::pal4::gob::GobObjectType::FLOAT {
+                    if let Some(motion) = component.motion.as_ref() {
+                        motion.borrow_mut().activate_repeating_sequence(enable);
+                    }
+                }
             }
             object.set_visible(enable);
             object.set_enabled(enable);

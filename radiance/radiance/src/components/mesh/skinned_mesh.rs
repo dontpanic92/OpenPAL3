@@ -1,5 +1,5 @@
 use std::{
-    cell::{RefCell, RefMut},
+    cell::{Cell, RefCell, RefMut},
     rc::Rc,
 };
 
@@ -30,6 +30,8 @@ pub struct SkinnedMeshComponent {
     bone_components: Vec<ComRc<IHAnimBoneComponent>>,
     v_bone_id: Vec<[usize; 4]>,
     v_weights: Vec<[f32; 4]>,
+    model_sphere_center: Cell<Option<[f32; 3]>>,
+    camera_clip_distance: Cell<Option<f32>>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -76,6 +78,46 @@ impl SkinnedMeshComponent {
             bone_components,
             v_bone_id,
             v_weights,
+            model_sphere_center: Cell::new(None),
+            camera_clip_distance: Cell::new(None),
+        }
+    }
+
+    pub fn set_model_sphere_center(&self, center: [f32; 3]) {
+        self.model_sphere_center.set(Some(center));
+    }
+
+    pub fn enable_bind_pose_camera_clip(&self, distance: f32) -> bool {
+        let Some(center) = self.model_sphere_center.get() else {
+            return false;
+        };
+        if self.armature.animation_state() != AnimationState::NoAnimation
+            || !self.component_factory.supports_camera_clip()
+            || !center.iter().all(|value| value.is_finite())
+            || !distance.is_finite()
+            || distance < 0.
+            || self.geometry.material.program() != crate::rendering::ShaderProgram::TexturedNoLight
+        {
+            return false;
+        }
+        self.camera_clip_distance.set(Some(distance));
+        if let Some(rendering) = self.entity.get_rendering_component() {
+            for object in rendering.render_objects() {
+                if !object.as_dyn().set_camera_clip(Some((center, distance))) {
+                    self.disable_camera_clip();
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn disable_camera_clip(&self) {
+        self.camera_clip_distance.set(None);
+        if let Some(rendering) = self.entity.get_rendering_component() {
+            for object in rendering.render_objects() {
+                object.as_dyn().set_camera_clip(None);
+            }
         }
     }
 
@@ -88,6 +130,10 @@ impl SkinnedMeshComponent {
             &self.geometry.material,
             true,
         );
+        if let Some(distance) = self.camera_clip_distance.get() {
+            ro.as_dyn()
+                .set_camera_clip(Some((self.model_sphere_center.get().unwrap(), distance)));
+        }
 
         objects.push(ro);
 
@@ -186,6 +232,11 @@ impl IComponentImpl for SkinnedMeshComponent {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, delta_sec: f32) {
+        if self.camera_clip_distance.get().is_some()
+            && self.armature.animation_state() != AnimationState::NoAnimation
+        {
+            self.disable_camera_clip();
+        }
         let rc = self.entity.get_rendering_component().unwrap();
         let objects = rc.render_objects();
 

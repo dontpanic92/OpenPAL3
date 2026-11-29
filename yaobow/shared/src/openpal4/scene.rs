@@ -1016,6 +1016,22 @@ impl Pal4SceneLoader {
                     continue;
                 };
                 let component = component.inner::<Pal4ObjectComponent>();
+                if component.object_type() != GobObjectType::FLOAT {
+                    if let Some(motion) = component.motion.as_ref() {
+                        if component
+                            .entry()
+                            .get_property(GobFixedProperty::CLIP)
+                            .or_else(|| component.entry().get_parameter(GobFixedProperty::CLIP))
+                            .and_then(GobProperty::value_i32)
+                            .unwrap_or(0)
+                            != 0
+                        {
+                            let ready = super::platforms::enable_motion_camera_clip(&e);
+                            motion.borrow_mut().render_ready = ready;
+                            log::debug!("PAL4 motion eligibility: {} render={}", e.name(), ready);
+                        }
+                    }
+                }
                 if component.links.is_some() || component.timer.is_some() {
                     fn rendered(entity: &ComRc<IEntity>) -> bool {
                         entity.get_rendering_component().is_some()

@@ -350,6 +350,48 @@ impl ScriptPlatform {
     }
 }
 
+pub(crate) fn enable_motion_camera_clip(entity: &ComRc<IEntity>) -> bool {
+    use radiance::{
+        comdef::{ISkinnedMeshComponent, IStaticMeshComponent},
+        components::mesh::skinned_mesh::SkinnedMeshComponent,
+    };
+    fn contains_skin(entity: &ComRc<IEntity>) -> bool {
+        entity
+            .get_component(ISkinnedMeshComponent::uuid())
+            .is_some()
+            || entity.children().iter().any(contains_skin)
+    }
+    if !contains_skin(entity) {
+        return enable_camera_clip(entity);
+    }
+    fn collect(entity: &ComRc<IEntity>, meshes: &mut Vec<ComRc<ISkinnedMeshComponent>>) -> bool {
+        if let Some(mesh) = entity.get_component(ISkinnedMeshComponent::uuid()) {
+            meshes.push(mesh.query_interface::<ISkinnedMeshComponent>().unwrap());
+        } else if entity.get_component(IStaticMeshComponent::uuid()).is_some()
+            || entity.get_rendering_component().is_some()
+        {
+            return false;
+        }
+        entity.children().iter().all(|child| collect(child, meshes))
+    }
+    let mut meshes = Vec::new();
+    if !collect(entity, &mut meshes) || meshes.is_empty() {
+        return false;
+    }
+    for mesh in &meshes {
+        if !mesh
+            .inner::<SkinnedMeshComponent>()
+            .enable_bind_pose_camera_clip(1200.)
+        {
+            for mesh in &meshes {
+                mesh.inner::<SkinnedMeshComponent>().disable_camera_clip();
+            }
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn enable_camera_clip(entity: &ComRc<IEntity>) -> bool {
     use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
     fn collect(entity: &ComRc<IEntity>, meshes: &mut Vec<ComRc<IStaticMeshComponent>>) -> bool {
@@ -529,8 +571,11 @@ mod tests {
     use radiance::{math::Transform, scene::CoreEntity};
     use std::rc::Rc;
 
-    struct UnrenderedFactory;
+    struct UnrenderedFactory(bool);
     impl ComponentFactory for UnrenderedFactory {
+        fn supports_camera_clip(&self) -> bool {
+            self.0
+        }
         fn create_texture(&self, _: &TextureDef) -> Box<dyn Texture> {
             unreachable!()
         }
@@ -653,12 +698,53 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_q04_clip_registers_bind_pose_skins_but_keeps_floating_and_mixed_meshes_gated() {
+        use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
+        use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let config = DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver);
+        for supported in [false, true] {
+            let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory(supported));
+            for block in ["Q04H", "Q04HY"] {
+                let path = format!("/gamedata/PALWorld/Q04/{block}/G.dff");
+                let entity = create_entity_from_dff_model(
+                    &factory,
+                    &vfs,
+                    &path,
+                    "MO001".into(),
+                    true,
+                    &config,
+                )
+                .unwrap();
+                assert!(!enable_camera_clip(&entity));
+                assert_eq!(enable_motion_camera_clip(&entity), supported);
+                let mixed = create_entity_from_dff_model(
+                    &factory,
+                    &vfs,
+                    &path,
+                    "mixed".into(),
+                    true,
+                    &config,
+                )
+                .unwrap();
+                let extra = CoreEntity::create("rigid child".into(), true);
+                let mesh = StaticMeshComponent::new(extra.clone(), Vec::new(), factory.clone());
+                mesh.set_model_sphere_center([0., 0., 0.]);
+                extra.add_component(IStaticMeshComponent::uuid(), ComRc::from_object(mesh));
+                mixed.attach(extra);
+                assert!(!enable_motion_camera_clip(&mixed));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
         use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
-        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory(false));
         let mut config = DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver);
         config.ignore_root_frame_translation = true;
         let mut accepted = Vec::new();
@@ -897,7 +983,7 @@ mod tests {
             .find(|e| e.name.to_string().unwrap() == "trans12")
             .unwrap();
         let scene = Pal4Scene::new_empty();
-        let platform = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        let platform = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
         let component = Pal4ObjectComponent::create(
             entry.clone(),
             GobObjectType::FLOAT,
@@ -915,14 +1001,14 @@ mod tests {
         assert!(world.attach_dynamic_collider(&platform));
         let origin = Vec3::new(0., 10000., 0.);
         let (_, depth) = world.dynamic_floor_hit(&origin).unwrap();
-        let static_floor = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        let static_floor = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
         static_floor
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(0., 4., 0.));
         world.attach_collider(&static_floor);
         assert!(world.cast_aa_ny(&origin).unwrap() < depth);
-        let upper = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        let upper = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
         upper
             .transform()
             .borrow_mut()

@@ -2260,3 +2260,51 @@ Final-release live validation executes original `ctrl01`/`func7001`, checks
 both saved matrix trajectories, midpoint and completed reloads, pause,
 single-use nonretrigger, resumed sound ownership and PNG frame readback.
 Owned game and slots96/97 are removed; user saves are unchanged.
+
+### Stored automatic two-leg mechanisms
+
+Q04/Q04H and Q04/Q04HY `MO001` now execute their complete automatic,
+repeating `(16,0,0)` programs. Both legs last **1.5 seconds**:
+Q04H moves from Y **-305.3508911** to **-306.8508911** and back;
+Q04HY moves from **-307.3507996** to **-309.3507996** and back.
+The second movement is an explicit forward task, not task6 rollback.
+These non-floating machines have unlimited research count, STORE1 and CLIP1,
+with no research callback, inventory conditions, sounds or effects.
+
+The bounded parser accepts the whole three-task, translation-only program
+with predecessor-relative wait mode1. It retains separate startup, task
+start/update/finish and repeat-settlement ticks. Task16 reapplies authored
+position and Euler rotation while retaining current scale; each leg captures
+its actual starting position. Stored state includes those captures, all task
+clocks, exact pose and pending automatic startup/repetition. No-rollback
+programs reject saved rollback phases/captures and malformed clocks without
+mutating the destination. Script activation cancels/rearms this repeating
+forward group without resetting its pose immediately; reset cancels it.
+
+The original `G.dff` models contain skinned geometry, so rigid-only clipping
+was insufficient. Non-floating motion now admits either the existing rigid
+clipping path or a pure **bind-pose skinned** subtree. Each material-split
+skin receives its original atomic sphere center and registers clipping
+before or after deferred render-object creation. Animated skins, mixed
+rigid/skinned subtrees and unsupported materials/backends remain gated;
+starting animation revokes bind-pose clipping. Motion cannot start, advance,
+restore or qualify as a linked target before its rendering gate succeeds.
+The FLOAT clipping/collision path is unchanged and does not use this new
+skin admission path.
+
+All **63** focused regressions pass: 50 PAL4 motion/platform/scene tests,
+10 DFF tests and 3 mesh/Vulkan tests, including the real Vulkan frame test.
+New checks cover both originals over repeated cycles, every-tick JSON
+restore, both explicit endpoints, scale/axes, corrupt saved captures/clocks,
+activation/reset and renderer gating. Original model tests verify complete
+bind-pose registration, missing backend rejection and mixed-subtree rejection;
+the mesh test verifies deferred registration and revocation on animation.
+Affected all-target checks, formatting and the release build pass.
+
+Final-release live validation passes for both original blocks: renderer
+admission, automatic trajectories, pause, pending-start/outbound/explicit-return/
+completed-group/repeat-settlement reloads, subsequent cycles, unchanged axes
+and PNG readback. Owned game and slots96/97 are removed; user saves are unchanged.
+M20 wait-mode2 programs, other automatic compounds and animated-skin clipping
+remain gated. Floating motion census remains **71**; these are non-floating
+mechanisms, not additional rideable surfaces.

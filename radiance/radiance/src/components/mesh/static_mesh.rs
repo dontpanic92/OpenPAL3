@@ -221,6 +221,45 @@ mod tests {
     }
 
     #[test]
+    fn bind_pose_skin_clipping_survives_loading_but_is_revoked_when_animation_starts() {
+        use super::super::skinned_mesh::{ArmatureComponent, SkinnedMeshComponent};
+        let entity = crate::scene::CoreEntity::create("bind pose clip".into(), true);
+        let armature: ComRc<crate::comdef::IArmatureComponent> = ComRc::from_object(
+            ArmatureComponent::new(entity.clone(), entity.clone(), Vec::new()),
+        );
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mesh = SkinnedMeshComponent::new(
+            entity,
+            Rc::new(ClipFactory {
+                calls: calls.clone(),
+            }),
+            Geometry {
+                vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
+                indices: vec![0],
+                material: MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+            },
+            armature.clone(),
+            vec![[0; 4]],
+            vec![[0.; 4]],
+        );
+        assert!(!mesh.enable_bind_pose_camera_clip(1200.));
+        mesh.set_model_sphere_center([10., 20., 30.]);
+        assert!(mesh.enable_bind_pose_camera_clip(1200.));
+        assert!(calls.borrow().is_empty());
+        mesh.on_loading();
+        assert_eq!(*calls.borrow(), [Some(([10., 20., 30.], 1200.))]);
+        mesh.on_updating(0.1);
+        assert_eq!(calls.borrow().len(), 1);
+        assert!(!mesh.enable_bind_pose_camera_clip(f32::NAN));
+        armature
+            .inner::<ArmatureComponent>()
+            .set_animation(Vec::new(), Vec::new());
+        assert!(!mesh.enable_bind_pose_camera_clip(1200.));
+        mesh.on_updating(0.1);
+        assert_eq!(calls.borrow().last(), Some(&None));
+    }
+
+    #[test]
     fn camera_clip_registration_survives_deferred_mesh_loading_and_can_be_disabled() {
         let entity = crate::scene::CoreEntity::create("deferred clip".into(), true);
         let calls = Rc::new(RefCell::new(Vec::new()));

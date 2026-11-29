@@ -319,6 +319,7 @@ struct LinearYaw {
 
 pub(crate) struct ObjectMotion {
     pub initial_transform: Mat44,
+    pub(crate) render_ready: bool,
     target: Vec3,
     duration: f32,
     stored: bool,
@@ -335,6 +336,13 @@ impl ObjectMotion {
         if let Some(sequential) = SequentialMotion::from_entry(entry, kind) {
             return Some(RefCell::new(Self {
                 initial_transform: sequential.initial_transform,
+                render_ready: kind == GobObjectType::FLOAT
+                    || entry
+                        .get_property(Fixed::CLIP)
+                        .or_else(|| entry.get_parameter(Fixed::CLIP))
+                        .and_then(GobProperty::value_i32)
+                        .unwrap_or(0)
+                        == 0,
                 target: Transform::from_matrix(sequential.initial_transform).position(),
                 duration: 1.,
                 stored: sequential.stored,
@@ -618,6 +626,7 @@ impl ObjectMotion {
             .set_position(&position);
         Some(RefCell::new(Self {
             initial_transform: *transform.matrix(),
+            render_ready: true,
             target: if rotating {
                 position
             } else {
@@ -649,7 +658,7 @@ impl ObjectMotion {
     }
 
     fn start(&mut self, entity: &ComRc<IEntity>) -> bool {
-        if self.progress.remaining == 0 || self.running() {
+        if !self.render_ready || self.progress.remaining == 0 || self.running() {
             return false;
         }
         if self.progress.remaining > 0 {
@@ -682,7 +691,7 @@ impl ObjectMotion {
     }
 
     fn advance(&mut self, entity: &ComRc<IEntity>, delta_sec: f32) {
-        if !delta_sec.is_finite() || delta_sec <= 0. {
+        if !self.render_ready || !delta_sec.is_finite() || delta_sec <= 0. {
             return;
         }
         if let Some(source) = self.sound_source.as_mut() {
@@ -986,6 +995,9 @@ impl ObjectMotion {
     }
 
     fn restore(&mut self, entity: &ComRc<IEntity>, mut progress: MotionProgress) -> bool {
+        if !self.render_ready {
+            return false;
+        }
         if let Some(sequential) = self.sequential.as_mut() {
             let Some(saved) = progress.sequential.take() else {
                 return false;
@@ -1160,7 +1172,21 @@ impl ObjectMotion {
         self.stop_sound();
     }
 
+    pub(crate) fn activate_repeating_sequence(&mut self, active: bool) {
+        if self
+            .sequential
+            .as_mut()
+            .is_some_and(|sequence| sequence.reactivate_repeating_forward(active))
+        {
+            self.progress.elapsed = None;
+            self.stop_sound();
+        }
+    }
+
     fn running(&self) -> bool {
+        if !self.render_ready {
+            return false;
+        }
         if let Some(sequential) = &self.sequential {
             return sequential.running();
         }
@@ -1330,7 +1356,10 @@ impl ObjectLinks {
                     object_component(entity).is_some_and(|component| {
                         let component = component.inner::<Pal4ObjectComponent>();
                         component.continuous_rotation.is_some()
-                            || (component.motion.is_some()
+                            || (component
+                                .motion
+                                .as_ref()
+                                .is_some_and(|motion| motion.borrow().render_ready)
                                 && (component.object_type() != GobObjectType::FLOAT
                                     || component.platform.get()))
                     })
@@ -2024,7 +2053,7 @@ impl Pal4VmContext {
             return;
         };
         let motion = motion.borrow();
-        if motion.stored {
+        if motion.stored && motion.render_ready {
             let key = self.reward_key(entity);
             self.session_handle()
                 .borrow_mut()
@@ -2079,6 +2108,9 @@ impl Pal4VmContext {
             let Some(motion) = component.motion.as_ref() else {
                 continue;
             };
+            if !motion.borrow().render_ready {
+                continue;
+            }
             {
                 let mut motion = motion.borrow_mut();
                 if entity.enabled()
@@ -2163,6 +2195,76 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn automatic_sequence_render_gate_blocks_start_restore_and_preserves_activation_pose() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/Q04/Q04H/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let index = gob
+            .entries
+            .iter()
+            .position(|entry| entry.name.to_string().unwrap() == "MO001")
+            .unwrap();
+        let mut motion =
+            ObjectMotion::from_entry(&gob.entries[index], gob.header.object_types[index])
+                .unwrap()
+                .into_inner();
+        let entity = CoreEntity::create("MO001".into(), true);
+        let pose = *entity.transform().borrow().matrix();
+        let saved = motion.snapshot(&entity);
+        assert!(!motion.render_ready);
+        assert!(!motion.start(&entity));
+        motion.advance(&entity, 100.);
+        assert!(!motion.running());
+        assert_eq!(motion.progress.remaining, -1);
+        assert!(!motion.restore(&entity, saved));
+        assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+        motion.render_ready = true;
+        for _ in 0..5 {
+            motion.advance(&entity, 0.1);
+        }
+        assert!(motion.running());
+        let midpoint = *entity.transform().borrow().matrix();
+        assert_ne!(midpoint.floats(), motion.initial_transform.floats());
+        motion.activate_repeating_sequence(false);
+        motion.advance(&entity, 100.);
+        assert!(!motion.running());
+        assert_eq!(
+            entity.transform().borrow().matrix().floats(),
+            midpoint.floats()
+        );
+        motion.activate_repeating_sequence(true);
+        assert_eq!(
+            entity.transform().borrow().matrix().floats(),
+            midpoint.floats()
+        );
+        motion.advance(&entity, 0.1);
+        assert_eq!(
+            entity.transform().borrow().matrix().floats(),
+            midpoint.floats()
+        );
+        motion.advance(&entity, 0.1);
+        for row in 0..4 {
+            for column in 0..4 {
+                assert!(
+                    (entity.transform().borrow().matrix()[row][column]
+                        - motion.initial_transform[row][column])
+                        .abs()
+                        < 0.00001
+                );
+            }
+        }
+        motion.cancel();
+        motion.advance(&entity, 100.);
+        assert!(!motion.running());
+    }
+
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_rotation_doors_capture_yaw_preserve_placement_and_restore_every_tick() {
@@ -3234,6 +3336,7 @@ mod tests {
             .set_position(&Vec3::new(30., 40., 50.));
         ObjectMotion {
             initial_transform: *transform.matrix(),
+            render_ready: true,
             target: Vec3::new(10., 20., -30.),
             duration: 2.,
             stored: true,

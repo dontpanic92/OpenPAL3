@@ -50,6 +50,150 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_automatic_forward_machines_repeat_both_legs_and_restore_each_tick() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        for block in ["Q04H", "Q04HY"] {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/Q04/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let entry = gob
+                .entries
+                .iter()
+                .find(|entry| entry.name.to_string().unwrap() == "MO001")
+                .unwrap();
+            let fresh = || SequentialMotion::from_entry(entry, GobObjectType::MACHINE).unwrap();
+            let mut original = fresh();
+            assert!(original.stored && original.repeat);
+            assert!(original.rollback_wait.is_none());
+            assert_eq!(original.legs.len(), 2);
+            let entity = CoreEntity::create("MO001".into(), true);
+            entity
+                .transform()
+                .borrow_mut()
+                .set_matrix(original.initial_transform);
+            entity
+                .transform()
+                .borrow_mut()
+                .scale_local(&Vec3::new(2., 3., 4.));
+            let axes = *entity.transform().borrow().matrix();
+            let mut reached = [0; 2];
+            let mut repeat_boundaries = 0;
+            for _ in 0..160 {
+                let saved: SequentialProgress = serde_json::from_str(
+                    &serde_json::to_string(&original.snapshot(&entity)).unwrap(),
+                )
+                .unwrap();
+                if saved.phase == Phase::Idle && saved.automatic_pending {
+                    repeat_boundaries += 1;
+                }
+                let mut restored = fresh();
+                let reloaded = CoreEntity::create("restored".into(), true);
+                assert!(restored.restore(&reloaded, saved.clone()));
+                original.advance(&entity, 0.1);
+                restored.advance(&reloaded, 0.1);
+                assert_eq!(
+                    entity.transform().borrow().matrix().floats(),
+                    reloaded.transform().borrow().matrix().floats()
+                );
+                assert_eq!(
+                    serde_json::to_value(original.snapshot(&entity)).unwrap(),
+                    serde_json::to_value(restored.snapshot(&reloaded)).unwrap()
+                );
+                assert_ne!(original.progress.phase, Phase::Returning);
+                for (index, count) in reached.iter_mut().enumerate() {
+                    if original
+                        .progress
+                        .clocks
+                        .get(index + 1)
+                        .is_some_and(|clock| clock.phase == TaskPhase::Finished)
+                        && saved
+                            .clocks
+                            .get(index + 1)
+                            .is_none_or(|clock| clock.phase != TaskPhase::Finished)
+                    {
+                        let position = entity.transform().borrow().position();
+                        let target = original.legs[index].target;
+                        assert_eq!(
+                            [position.x, position.y, position.z],
+                            [target.x, target.y, target.z]
+                        );
+                        *count += 1;
+                    }
+                }
+                for row in 0..3 {
+                    for column in 0..3 {
+                        assert!(
+                            (entity.transform().borrow().matrix()[row][column] - axes[row][column])
+                                .abs()
+                                < 0.00001
+                        );
+                    }
+                }
+            }
+            assert!(reached.iter().all(|count| *count >= 3));
+            assert!(repeat_boundaries >= 3);
+            for _ in 0..40 {
+                if original
+                    .progress
+                    .clocks
+                    .get(1)
+                    .is_some_and(|clock| clock.phase == TaskPhase::Running)
+                {
+                    break;
+                }
+                original.advance(&entity, 0.1);
+            }
+            let valid = original.snapshot(&entity);
+            assert!(valid.outbound[0].is_some());
+            for invalid in 0..3 {
+                let mut saved = valid.clone();
+                match invalid {
+                    0 => saved.outbound[0] = None,
+                    1 => saved.clocks[1].clock = f32::NAN,
+                    _ => saved.returning[0] = saved.outbound[0].clone(),
+                }
+                let untouched = CoreEntity::create("invalid".into(), true);
+                let pose = *untouched.transform().borrow().matrix();
+                assert!(!fresh().restore(&untouched, saved));
+                assert_eq!(
+                    untouched.transform().borrow().matrix().floats(),
+                    pose.floats()
+                );
+            }
+            assert!(original.reactivate_repeating_forward(false));
+            let pose = *entity.transform().borrow().matrix();
+            original.advance(&entity, 100.);
+            assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+            assert!(original.reactivate_repeating_forward(true));
+            original.advance(&entity, 0.1);
+            assert!(original.running());
+            original.cancel();
+            assert!(!original.running());
+            assert!(!original.progress.automatic_pending);
+            let mut unsupported = entry.clone();
+            for property in &mut unsupported.parameters {
+                if let GobProperty::GobPropertyObjectArray(array) = property {
+                    for object in &mut array.0 {
+                        for property in &mut object.properties {
+                            if let GobProperty::GobPropertyI32(value) = property {
+                                if value.name == Task::WAIT_MODE {
+                                    value.value = 2;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(SequentialMotion::from_entry(&unsupported, GobObjectType::MACHINE).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_sequential_platforms_reach_every_waypoint_reverse_and_restore_each_cursor() {
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
@@ -298,12 +442,41 @@ impl SequentialMotion {
                 .and_then(GobProperty::value_i32)
                 .unwrap_or(default)
         };
-        if kind != GobObjectType::FLOAT
-            || !super::platforms::supported_motion_metadata(entry)
-            || integer(Float::TOUCH_TYPE, 1) != 1
-            || !matches!(integer(Float::AUTO_TOUCH, 0), 0 | 1)
-            || !matches!(integer(Machine::REPEAT, 0), 0 | 1)
-        {
+        let floating = kind == GobObjectType::FLOAT;
+        let supported = if floating {
+            super::platforms::supported_motion_metadata(entry)
+                && integer(Float::TOUCH_TYPE, 1) == 1
+                && matches!(integer(Float::AUTO_TOUCH, 0), 0 | 1)
+                && matches!(integer(Machine::REPEAT, 0), 0 | 1)
+        } else {
+            kind == GobObjectType::MACHINE
+                && entry.active != 0
+                && entry
+                    .research_function
+                    .to_string()
+                    .is_ok_and(|name| name.is_empty())
+                && integer(Machine::AUTO_TOUCH, 0) == 1
+                && integer(Machine::REPEAT, 0) == 1
+                && integer(Fixed::RESEARCH_NUM, -1) == -1
+                && matches!(integer(Fixed::STORE, 0), 0 | 1)
+                && matches!(integer(Fixed::CLIP, 0), 0 | 1)
+                && integer(Fixed::AUTO_DISAPPEAR, 0) == 0
+                && integer(Fixed::HIDE, 0) == 0
+                && integer(Fixed::MARKER, 0) == 0
+                && integer(Fixed::VALIDFOR, -1) == -1
+                && !entry.parameters.iter().any(|property| {
+                    property.name().starts_with("PAL4_GAMEOBJECT_float")
+                        || property.name() == "PAL4_GameObject-obstacle"
+                        || matches!(property, GobProperty::GobPropertyObjectArray(array)
+                        if property.name() == Machine::CONDITION
+                            && array.0.iter().any(|condition| {
+                                condition.get_property(Machine::PROPID)
+                                    .and_then(GobProperty::value_i32)
+                                    .is_some_and(|id| id >= 0)
+                            }))
+                })
+        };
+        if !supported {
             return None;
         }
         let tasks: Vec<_> = entry
@@ -319,7 +492,7 @@ impl SequentialMotion {
             })
             .flatten()
             .collect();
-        if tasks.len() < 3 {
+        if tasks.len() < 3 || (!floating && tasks.len() != 3) {
             return None;
         }
         let scalar = |task: &GobObject, name| {
@@ -330,7 +503,11 @@ impl SequentialMotion {
         let ty = |task: &GobObject| task.get_property(Task::TYPE)?.value_i32();
         let start = tasks[0];
         let rollback = (ty(tasks[tasks.len() - 1]) == Some(6)).then_some(tasks[tasks.len() - 1]);
-        if rollback.is_some() {
+        if !floating {
+            if rollback.is_some() {
+                return None;
+            }
+        } else if rollback.is_some() {
             if tasks.len() < 4 || integer(Float::AUTO_TOUCH, 0) != 1 {
                 return None;
             }
@@ -354,7 +531,7 @@ impl SequentialMotion {
             return None;
         }
         let start_scalar = |name| match start.get_property(name) {
-            None => Some(0.),
+            None if floating => Some(0.),
             _ => scalar(start, name),
         };
         let reference = Vec3::new(
@@ -383,7 +560,7 @@ impl SequentialMotion {
         let mut legs = Vec::new();
         for task in &tasks[1..tasks.len() - usize::from(rollback.is_some())] {
             let combined = ty(task)? == 10;
-            if !matches!(ty(task), Some(0 | 10)) {
+            if !matches!(ty(task), Some(0 | 10)) || (!floating && combined) {
                 return None;
             }
             let (positions, effect, sound) = if combined {
@@ -447,7 +624,7 @@ impl SequentialMotion {
                 clocks: Vec::new(),
                 outbound: vec![None; legs.len()],
                 returning: vec![None; legs.len()],
-                automatic_pending: rollback.is_some(),
+                automatic_pending: rollback.is_some() || !floating,
                 pose: *initial.matrix(),
             },
             legs,
@@ -475,6 +652,15 @@ impl SequentialMotion {
         self.progress.outbound.fill(None);
         self.progress.returning.fill(None);
         self.progress.automatic_pending = false;
+    }
+
+    pub fn reactivate_repeating_forward(&mut self, active: bool) -> bool {
+        if self.rollback_wait.is_some() || !self.repeat {
+            return false;
+        }
+        self.cancel();
+        self.progress.automatic_pending = active;
+        true
     }
 
     fn leg_index(&self, index: usize) -> Option<usize> {
@@ -660,7 +846,9 @@ impl SequentialMotion {
                 && (saved.clocks.len() != n + 1 + usize::from(self.rollback_wait.is_some())
                     || saved.automatic_pending))
             || (self.rollback_wait.is_none()
-                && (saved.phase == Phase::Returning || saved.automatic_pending))
+                && (saved.phase == Phase::Returning
+                    || (saved.automatic_pending && !self.repeat)
+                    || saved.returning.iter().any(Option::is_some)))
         {
             return false;
         }

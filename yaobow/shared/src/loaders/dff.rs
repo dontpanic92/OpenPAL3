@@ -894,6 +894,7 @@ fn create_geometry(
         })
     });
 
+    let children_before = entity.children().len();
     create_geometry_internal(
         entity.clone(),
         component_factory,
@@ -922,6 +923,18 @@ fn create_geometry(
                 center.bounding_sphere_y,
                 center.bounding_sphere_z,
             ]);
+    }
+    for child in entity.children().into_iter().skip(children_before) {
+        if let Some(component) = child.get_component(ISkinnedMeshComponent::uuid()) {
+            let center = &geometry.morph_targets[0];
+            component
+                .inner::<SkinnedMeshComponent>()
+                .set_model_sphere_center([
+                    center.bounding_sphere_x,
+                    center.bounding_sphere_y,
+                    center.bounding_sphere_z,
+                ]);
+        }
     }
 }
 
