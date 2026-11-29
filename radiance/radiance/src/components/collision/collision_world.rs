@@ -96,9 +96,19 @@ impl CollisionWorldComponent {
     }
 
     pub fn dynamic_floor_hit(&self, origin: &Vec3) -> Option<(ComRc<IEntity>, f32)> {
+        self.dynamic_floor_hit_filtered(origin, |_| true)
+    }
+
+    /// Select the nearest eligible dynamic mesh without changing general floor queries.
+    pub fn dynamic_floor_hit_filtered(
+        &self,
+        origin: &Vec3,
+        eligible: impl Fn(&ComRc<IEntity>) -> bool,
+    ) -> Option<(ComRc<IEntity>, f32)> {
         self.dynamic_colliders
             .borrow()
             .iter()
+            .filter(|collider| eligible(&collider.entity))
             .filter_map(|collider| {
                 collider
                     .cast_ray(origin, &Vec3::new(0., -1., 0.))
@@ -378,6 +388,51 @@ mod tests {
         cube.set_enabled(true);
         assert!(script.cast_aa_ny(100., 20., 0.).is_some());
         assert!(!world.attach_dynamic_collider(&CoreEntity::create("empty".into(), true)));
+    }
+
+    #[test]
+    fn filtered_dynamic_contact_does_not_change_script_floor_visibility() {
+        let world = CollisionWorldComponent::create();
+        let world = world.inner::<CollisionWorldComponent>();
+        let script = world.floor_ray_caster();
+        let lower = crate::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        let upper = crate::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        upper
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 4., 0.));
+        assert!(world.attach_dynamic_collider(&lower));
+        assert!(world.attach_dynamic_collider(&upper));
+        upper.set_visible(false);
+        let origin = Vec3::new(0., 20., 0.);
+        assert_eq!(
+            world.dynamic_floor_hit(&origin).unwrap().0.ptr_value(),
+            upper.ptr_value()
+        );
+        assert_eq!(script.cast_aa_ny(0., 20., 0.), Some(13.));
+        assert_eq!(world.cast_aa_ny(&origin), Some(13.));
+        assert_eq!(
+            world
+                .dynamic_floor_hit_filtered(&origin, |e| e.visible())
+                .unwrap()
+                .0
+                .ptr_value(),
+            lower.ptr_value()
+        );
+        assert!(
+            world
+                .dynamic_floor_hit_filtered(&origin, |_| false)
+                .is_none()
+        );
+        upper.set_visible(true);
+        assert_eq!(
+            world
+                .dynamic_floor_hit_filtered(&origin, |e| e.visible())
+                .unwrap()
+                .0
+                .ptr_value(),
+            upper.ptr_value()
+        );
     }
 
     #[test]

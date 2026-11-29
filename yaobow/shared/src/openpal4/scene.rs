@@ -1020,20 +1020,22 @@ impl Pal4SceneLoader {
                     component.entry(),
                     component.object_type(),
                     component.motion.is_some(),
-                ) && component.platform_script.as_ref().is_none_or(|program| {
-                    module
-                        .borrow()
-                        .functions
-                        .iter()
-                        .any(|function| function.name == program.borrow().function_name())
-                }) && (component
-                    .entry()
-                    .get_property(GobFixedProperty::CLIP)
-                    .or_else(|| component.entry().get_parameter(GobFixedProperty::CLIP))
-                    .and_then(GobProperty::value_i32)
-                    .unwrap_or(0)
-                    == 0
-                    || super::platforms::enable_camera_clip(&e))
+                ) && super::platforms::examine_available(component.entry(), &module.borrow())
+                    && component.platform_script.as_ref().is_none_or(|program| {
+                        module
+                            .borrow()
+                            .functions
+                            .iter()
+                            .any(|function| function.name == program.borrow().function_name())
+                    })
+                    && (component
+                        .entry()
+                        .get_property(GobFixedProperty::CLIP)
+                        .or_else(|| component.entry().get_parameter(GobFixedProperty::CLIP))
+                        .and_then(GobProperty::value_i32)
+                        .unwrap_or(0)
+                        == 0
+                        || super::platforms::enable_camera_clip(&e))
                     && world.attach_dynamic_collider(&e)
                 {
                     component.platform.set(true);

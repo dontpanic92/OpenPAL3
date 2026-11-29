@@ -2716,7 +2716,6 @@ mod tests {
             assert_eq!(*events.lock().unwrap(), ["stop"]);
         }
         for (scene, block, name) in [
-            ("M15", "2", "trans19"),     // independent examine script remains unsupported
             ("M14", "3", "ctrl_flat01"), // unsupported controller compound
             ("M17", "4", "rotate1"),     // different task program
         ] {

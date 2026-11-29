@@ -1793,8 +1793,9 @@ is validated before mutation. Restoring a settled or cancelled program does not
 rearm automatic startup; nonstored scene reloads retain fresh initial-pose/delay
 behavior. Scripts, movement sounds/effects, parallel wait modes, controllers and
 larger unsupported programs remain gated as whole programs. In particular,
-M15/2 `trans19` is not accepted as a silent sequential return: its independent
-examine callback `func7007` still requires complete lifecycle support.
+At this stage M15/2 `trans19` remained gated by its independent examine callback
+`func7007`. The independent-examine integration below subsequently enables its
+complete movement program without turning examine into a boarding task.
 
 Native floating selection at `0x004290d0` queries visible floating atomics and
 their actual mesh geometry, choosing the highest valid floating contact. It
@@ -1885,3 +1886,76 @@ runtime/VM faults; the owned game, listener and temporary slots96/97 are cleaned
 up, and user saves1-5 match their pre-validation hashes. Independent examine
 integration (`trans19`), scripted/parallel compounds, controllers and navigation
 remain unfinished.
+
+### Moving platforms with independent examine callbacks
+
+M15/2 `trans19` now supports its complete `(16,0,10,6)` movement program,
+bringing the original supported motion census to **70**. Its authored
+`research_function=func7007` is distinct from the task list. Boarding its
+touch-type-1 mesh does not invoke that function or restart automatic movement.
+Examine continues through the existing story-script/proximity interaction path,
+while the movement group advances independently.
+
+The sequential parser accepts a well-formed independent examine name, but scene
+finalization enables dynamic collision and motion only when that function is
+present in the scene module. A missing callback leaves the whole floating
+program disabled rather than running just its movement. Empty/static and
+boarding-script platform eligibility is unchanged; task2 within a larger motion
+list, controllers, inventory conditions and parallel waits remain gated.
+
+The original `func7007` bytecode locks the player, launches jigsaw6, tests the
+result, hides `ctrlG_2`, plays the `viewG` camera sequence and touches
+`JPuzzleG_2`, `JPuzzleG_4`, `JPuzzleG_7` and `JPuzzleG_8`, then restores camera
+control and unlocks the player. It does not issue `giGOBReset` or
+`giGOBMovment` for `trans19`. This integration does **not** implement the
+jigsaw game: existing `giStartJigsawGame` is still a no-op and
+`giGetPuzzleGameResult` still reports success. The callback and linked-platform
+route are verified under that existing fallback, not as native puzzle parity.
+Smooth object blends and special-camera parity likewise remain separate work.
+
+Validation: 36 focused original-asset motion/platform tests pass, including all
+fourteen sequential programs' every-tick cursor/matrix restore and forward/
+reverse position/yaw waypoints. The new callback test verifies availability and
+missing-function rejection, and confirms that this is not a singleton boarding
+script. Affected all-target checks and release build pass.
+
+Final-release live `trans19` traverses both legs and both reverse waypoints with
+actual-mesh leader contact at `(40,8,-40)`, retaining upright height and shortest
+yaw orbit. Nonstored reload restores the original pose/startup state. Named and
+physical-F examine during outbound travel both execute the original `func7007`,
+hide the controller and move G7; `trans19` continues and settles at its original
+pose without restarting. Physical F is injected on a running simulation frame:
+paused render-only frames clear input press edges before a later time-step.
+The callback's four camera runs and five-second wait require more than fourteen
+seconds of simulation to settle; validation retains those waits.
+
+Runtime logs contain no runtime/VM faults. The owned validation game, listener
+and slots96/97 are cleaned up, and user saves1-5 remain unchanged. Floating
+controllers/task15 lifecycle, native navigation/floor refresh, scripted/parallel
+compounds, actual puzzle gameplay and wider traversal routes are still unfinished.
+
+### Overlapping floating-contact eligibility
+
+Rider selection now filters visible, registered floating candidates **before**
+choosing the highest mesh contact. Previously the unfiltered dynamic-floor
+query could choose a hidden or unregistered mesh above a valid platform; the
+later rejection then discarded ownership instead of selecting the valid lower
+surface. This could interrupt riding around overlapping visibility puzzles.
+
+The engine exposes a filtered dynamic-contact query while retaining the old
+unfiltered query and general/script floor casts. PAL4 supplies its own visibility
+and registration predicate; disabled colliders retain their existing exclusion.
+Static floor still does not veto floating contact. Showing a valid higher
+platform permits the existing ownership handoff; hiding or disabling it permits
+selection of the valid lower platform. Camera-distance fading does not alter
+entity visibility and therefore does not remove a candidate.
+
+Validation: the original-asset mesh regression now includes an unregistered
+upper dynamic mesh, hidden upper platform, visible higher-platform handoff,
+disable/re-enable and hide transitions, followed by lower-platform leader
+transport. An isolated engine overlap test verifies that hidden meshes remain
+in the unchanged unfiltered/general/script queries but not in the caller-filtered
+query, and that an all-rejecting predicate returns no contact. All 36 focused
+PAL4 tests and four engine collision-world tests pass, along with affected
+all-target checks, release build, formatting and whitespace checks. No new
+live-game validation was run for this contact-query-only correction.

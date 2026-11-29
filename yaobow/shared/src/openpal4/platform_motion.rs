@@ -68,6 +68,7 @@ mod tests {
             ("M15", "2", "trans14"),
             ("M15", "2", "trans16"),
             ("M15", "2", "trans20"),
+            ("M15", "2", "trans19"),
         ] {
             let gob = GobFile::read(&mut std::io::Cursor::new(
                 vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/GameObjs.gob"))
@@ -298,7 +299,7 @@ impl SequentialMotion {
                 .unwrap_or(default)
         };
         if kind != GobObjectType::FLOAT
-            || !super::platforms::supported_metadata(entry)
+            || !super::platforms::supported_motion_metadata(entry)
             || integer(Float::TOUCH_TYPE, 1) != 1
             || integer(Float::AUTO_TOUCH, 0) != 1
             || !matches!(integer(Machine::REPEAT, 0), 0 | 1)

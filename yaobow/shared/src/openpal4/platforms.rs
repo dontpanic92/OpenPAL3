@@ -20,6 +20,14 @@ use crate::scripting::angelscript::ScriptVm;
 const BOARD_HEIGHT: f32 = 15.;
 
 pub(crate) fn supported_metadata(entry: &GobEntry) -> bool {
+    entry
+        .research_function
+        .to_string()
+        .is_ok_and(|name| name.is_empty())
+        && supported_motion_metadata(entry)
+}
+
+pub(crate) fn supported_motion_metadata(entry: &GobEntry) -> bool {
     let integer = |name, default| {
         entry
             .get_property(name)
@@ -28,10 +36,7 @@ pub(crate) fn supported_metadata(entry: &GobEntry) -> bool {
             .unwrap_or(default)
     };
     entry.active != 0
-        && entry
-            .research_function
-            .to_string()
-            .is_ok_and(|name| name.is_empty())
+        && entry.research_function.to_string().is_ok()
         && matches!(integer(GobParameterBlock::FLOAT, -1), 1 | 2)
         && matches!(integer(Float::AUTO_TOUCH, 0), 0 | 1)
         && matches!(integer(Float::TOUCH_TYPE, 1), 0 | 1)
@@ -58,7 +63,11 @@ pub(crate) fn supported_metadata(entry: &GobEntry) -> bool {
 
 pub(crate) fn supported_platform(entry: &GobEntry, kind: u32, has_motion: bool) -> bool {
     kind == GobObjectType::FLOAT
-        && supported_metadata(entry)
+        && if has_motion {
+            supported_motion_metadata(entry)
+        } else {
+            supported_metadata(entry)
+        }
         && (has_motion
             || (entry
                 .get_property(Fixed::CLIP)
@@ -89,6 +98,19 @@ pub(crate) fn supported_platform(entry: &GobEntry, kind: u32, has_motion: bool) 
                             .and_then(GobProperty::value_i32)
                             .unwrap_or(-1)
                             == -1))))
+}
+
+pub(crate) fn examine_available(
+    entry: &GobEntry,
+    module: &crate::scripting::angelscript::ScriptModule,
+) -> bool {
+    entry.research_function.to_string().is_ok_and(|name| {
+        name.is_empty()
+            || module
+                .functions
+                .iter()
+                .any(|function| function.name == name)
+    })
 }
 
 enum ScriptPlatformPhase {
@@ -346,7 +368,12 @@ impl Pal4Scene {
             }
         };
         // Native selection queries floating atomics, independently of the static floor.
-        let Some((platform, depth)) = world.dynamic_floor_hit(&origin) else {
+        let Some((platform, depth)) = world.dynamic_floor_hit_filtered(&origin, |entity| {
+            entity.visible()
+                && object_component(entity).is_some_and(|component| {
+                    component.inner::<Pal4ObjectComponent>().platform.get()
+                })
+        }) else {
             retain_stationary();
             return;
         };
@@ -354,13 +381,6 @@ impl Pal4Scene {
             retain_stationary();
             return;
         }
-        if !platform.visible()
-            || !object_component(&platform)
-                .is_some_and(|component| component.inner::<Pal4ObjectComponent>().platform.get())
-        {
-            return;
-        }
-
         let position = platform.transform().borrow().position();
         let yaw = yaw(&platform);
         if previous_platform != Some((platform.ptr_value(), leader)) {
@@ -557,10 +577,96 @@ mod tests {
             .set_position(&Vec3::new(0., 4., 0.));
         world.attach_collider(&static_floor);
         assert!(world.cast_aa_ny(&origin).unwrap() < depth);
+        let upper = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        upper
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 4., 0.));
+        let upper_component = Pal4ObjectComponent::create(
+            entry.clone(),
+            GobObjectType::FLOAT,
+            *upper.transform().borrow().matrix(),
+        );
+        upper.add_component(
+            crate::openpal4::comdef::IPal4ObjectComponent::uuid(),
+            upper_component
+                .query_interface::<radiance::comdef::IComponent>()
+                .unwrap(),
+        );
+        assert!(world.attach_dynamic_collider(&upper));
         scene.players[0]
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(0., 10000. - depth + 8., 0.));
+        scene.prepare_platform_rider(0);
+        // A nearer dynamic mesh that is not a registered platform must not veto contact.
+        assert_eq!(
+            scene
+                .platform_rider
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .platform
+                .ptr_value(),
+            platform.ptr_value()
+        );
+        upper_component
+            .inner::<Pal4ObjectComponent>()
+            .platform
+            .set(true);
+        upper.set_visible(false);
+        assert_eq!(
+            world.dynamic_floor_hit(&origin).unwrap().0.ptr_value(),
+            upper.ptr_value()
+        );
+        scene.prepare_platform_rider(0);
+        assert_eq!(
+            scene
+                .platform_rider
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .platform
+                .ptr_value(),
+            platform.ptr_value()
+        );
+        upper.set_visible(true);
+        scene.prepare_platform_rider(0);
+        assert_eq!(
+            scene
+                .platform_rider
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .platform
+                .ptr_value(),
+            upper.ptr_value()
+        );
+        upper.set_enabled(false);
+        scene.prepare_platform_rider(0);
+        assert_eq!(
+            scene
+                .platform_rider
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .platform
+                .ptr_value(),
+            platform.ptr_value()
+        );
+        upper.set_enabled(true);
+        scene.prepare_platform_rider(0);
+        assert_eq!(
+            scene
+                .platform_rider
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .platform
+                .ptr_value(),
+            upper.ptr_value()
+        );
+        upper.set_visible(false);
         scene.prepare_platform_rider(0);
         assert_eq!(
             scene
@@ -722,6 +828,7 @@ mod tests {
                 "M15/2/trans16",
                 "M15/2/trans17",
                 "M15/2/trans18",
+                "M15/2/trans19",
                 "M15/2/trans20",
                 "M15/2/trans21",
                 "M15/2/trans34",
@@ -884,6 +991,53 @@ mod tests {
             .unwrap();
         assert!(ScriptPlatform::from_entry(entry, GobObjectType::FLOAT).is_none());
         assert!(!supported_platform(entry, GobObjectType::FLOAT, false));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_moving_examine_platform_requires_its_independent_scene_callback() {
+        use crate::scripting::angelscript::ScriptModule;
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M15/2/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let entry = gob
+            .entries
+            .iter()
+            .find(|entry| entry.name.to_string().unwrap() == "trans19")
+            .unwrap();
+        let mut module =
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M15.csb").unwrap())
+                .unwrap();
+        assert!(supported_platform(entry, GobObjectType::FLOAT, true));
+        assert!(!supported_platform(entry, GobObjectType::FLOAT, false));
+        assert!(ScriptPlatform::from_entry(entry, GobObjectType::FLOAT).is_none());
+        assert!(examine_available(entry, &module));
+        let native = super::super::scripting::create_context();
+        let function = module
+            .functions
+            .iter()
+            .find(|f| f.name == "func7007")
+            .unwrap();
+        let calls: Vec<_> = function
+            .inst2
+            .iter()
+            .filter(|i| i.inst == 97)
+            .map(|i| {
+                let operand = i32::from_le_bytes(i.params[..4].try_into().unwrap());
+                native.functions()[(-operand - 1) as usize].name.as_str()
+            })
+            .collect();
+        assert!(calls.contains(&"giGOMTouch"));
+        assert!(calls.contains(&"giStartJigsawGame"));
+        assert!(!calls.contains(&"giGOBReset"));
+        assert!(!calls.contains(&"giGOBMovment"));
+        module.functions.retain(|f| f.name != "func7007");
+        assert!(!examine_available(entry, &module));
     }
 
     #[test]
