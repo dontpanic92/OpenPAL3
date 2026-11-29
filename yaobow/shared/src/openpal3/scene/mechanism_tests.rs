@@ -21,6 +21,97 @@ use radiance::{
 use std::rc::Rc;
 
 #[test]
+#[ignore = "requires original game assets and PAL3_ARENA_ORACLE"]
+fn shipped_battle_arena_loads_real_ground_and_owned_actor_formation_without_world_mutation() {
+    use crate::openpal3::combat::arena::{ArenaConfig, BattleArena};
+    use radiance::{comdef::ISceneExt, scene::Camera};
+    let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+    ));
+    let config = ArenaConfig::load(&assets).unwrap();
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_ARENA_ORACLE").expect("PAL3_ARENA_ORACLE")).unwrap(),
+    )
+    .unwrap();
+    let all_formation = std::array::from_fn(|slot| {
+        Some(if slot < 5 {
+            slot as u8 + 1
+        } else {
+            slot as u8 - 4
+        })
+    });
+    let positions = config.rest_positions(&all_formation).unwrap();
+    for (slot, position) in positions.into_iter().enumerate() {
+        let group = if slot < 5 { "party" } else { "enemies" };
+        let entry = &native[group][if slot < 5 { slot } else { slot - 5 }];
+        let position = position.unwrap();
+        assert_eq!(
+            (position.x, position.y, position.z),
+            (
+                -entry[0].as_f64().unwrap() as f32,
+                entry[1].as_f64().unwrap() as f32,
+                -entry[2].as_f64().unwrap() as f32
+            ),
+        );
+    }
+    let selection = config.select("q01", "x", 0).unwrap();
+    assert_eq!(selection.name, "z22");
+    assert_eq!(selection.element, 2);
+    assert_eq!(config.select("m01", "1", 2).unwrap().name, "z01");
+    let mut formation = [None; 11];
+    formation[0] = Some(3);
+    formation[5] = Some(1);
+    let world = CoreEntity::create("world-player".into(), true);
+    world
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(20., 30., 40.));
+    let mut arena =
+        BattleArena::load(&assets, &config, selection, &formation, Camera::new()).unwrap();
+    assert!(!arena.scene.is_active());
+    for (slot, model, idle) in [(0, "101", "c01"), (5, "B06", "z1")] {
+        let actor = super::create_mv3_entity(
+            assets.clone(),
+            model,
+            idle,
+            format!("battle-actor-{slot}"),
+            true,
+        )
+        .unwrap();
+        super::RoleController::get_role_controller(actor.clone())
+            .unwrap()
+            .inner::<super::RoleController>()
+            .set_active(true);
+        arena.add_actor(slot, actor).unwrap();
+    }
+    arena.scene.load();
+    assert_eq!(arena.scene.root_entities().len(), 3);
+    let ground = &arena.scene.root_entities()[0];
+    assert!(
+        !ground
+            .get_rendering_component()
+            .unwrap()
+            .render_objects()
+            .is_empty()
+    );
+    for slot in [0, 5] {
+        let actor = arena.actor(slot).unwrap();
+        let position = actor.transform().borrow().position();
+        let rest = arena.rest_positions[slot].unwrap();
+        assert_eq!(
+            (position.x, position.y, position.z),
+            (rest.x, rest.y, rest.z)
+        );
+        assert!(arena.add_actor(slot, actor).is_err());
+    }
+    let position = world.transform().borrow().position();
+    assert_eq!((position.x, position.y, position.z), (20., 30., 40.));
+    arena.scene.unload();
+}
+
+#[test]
 fn deferred_scene_loading_installs_triggers_only_when_their_work_completes() {
     let mut item = node(12, 11, u16::MAX);
     item.sce_proc_id = 500;

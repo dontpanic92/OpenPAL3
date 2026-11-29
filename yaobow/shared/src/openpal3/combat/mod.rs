@@ -1,5 +1,6 @@
 pub mod actor_animation;
 pub mod ai;
+pub mod arena;
 pub mod audio_playback;
 pub mod battle;
 pub mod casting;
@@ -14,6 +15,7 @@ pub mod settlement;
 pub mod setup;
 pub mod sword;
 pub mod timeline;
+pub mod ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CombatRng {

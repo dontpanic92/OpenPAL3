@@ -23,8 +23,18 @@ pub fn create_entity_from_pol_model<P: AsRef<Path>>(
     name: String,
     visible: bool,
 ) -> ComRc<IEntity> {
+    try_create_entity_from_pol_model(component_factory, vfs, path, name, visible).unwrap()
+}
+
+pub(crate) fn try_create_entity_from_pol_model<P: AsRef<Path>>(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: P,
+    name: String,
+    visible: bool,
+) -> anyhow::Result<ComRc<IEntity>> {
     let entity = CoreEntity::create(name, visible);
-    let (geometries, bounds) = load_pol_model(vfs, path);
+    let (geometries, bounds) = load_pol_model(vfs, path)?;
     let mesh_component =
         StaticMeshComponent::new(entity.clone(), geometries, component_factory.clone());
     if let Some(bounds) = bounds {
@@ -34,7 +44,7 @@ pub fn create_entity_from_pol_model<P: AsRef<Path>>(
         IStaticMeshComponent::uuid(),
         crosscom::ComRc::from_object(mesh_component),
     );
-    entity
+    Ok(entity)
 }
 
 pub(crate) fn create_menu_preview(
@@ -88,9 +98,12 @@ pub(crate) fn create_menu_preview(
     Ok(entity)
 }
 
-fn load_pol_model<P: AsRef<Path>>(vfs: &MiniFs, path: P) -> (Vec<Geometry>, Option<(Vec3, Vec3)>) {
-    let mut reader = BufReader::new(vfs.open(&path).unwrap());
-    let pol = read_pol(&mut reader).unwrap();
+fn load_pol_model<P: AsRef<Path>>(
+    vfs: &MiniFs,
+    path: P,
+) -> anyhow::Result<(Vec<Geometry>, Option<(Vec3, Vec3)>)> {
+    let mut reader = BufReader::new(vfs.open(&path)?);
+    let pol = read_pol(&mut reader)?;
     // Original 0x10015ed9 loads these bounds; 0x429c5d caches GetTotalOBBox.
     let bounds = pol
         .meshes
@@ -128,7 +141,7 @@ fn load_pol_model<P: AsRef<Path>>(vfs: &MiniFs, path: P) -> (Vec<Geometry>, Opti
         }
     }
 
-    (geometries, bounds)
+    Ok((geometries, bounds))
 }
 
 fn load_material<P: AsRef<Path>>(material: &PolMaterialInfo, vfs: &MiniFs, path: P) -> MaterialDef {

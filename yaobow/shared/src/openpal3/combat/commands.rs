@@ -239,6 +239,19 @@ impl BattleCommands {
         target: usize,
         markers: Option<AttackMarkers>,
     ) -> Result<ActionId, CommandError> {
+        self.validate_attack_command(source, target, markers)?;
+        let id = self.insert_command(source, target, CommandKind::Attack)?;
+        let slot = self.find(id)?;
+        self.queue[slot].as_mut().unwrap().markers = markers;
+        Ok(id)
+    }
+
+    pub(super) fn validate_attack_command(
+        &self,
+        source: usize,
+        target: usize,
+        markers: Option<AttackMarkers>,
+    ) -> Result<(), CommandError> {
         if !self.active {
             return Err(CommandError::NotActive);
         }
@@ -268,10 +281,7 @@ impl BattleCommands {
         if meter.ready < READY_THRESHOLD || meter.preparing || meter.held() {
             return Err(CommandError::NotReady);
         }
-        let id = self.insert_command(source, target, CommandKind::Attack)?;
-        let slot = self.find(id)?;
-        self.queue[slot].as_mut().unwrap().markers = markers;
-        Ok(id)
+        Ok(())
     }
 
     pub fn queue_defend(&mut self, source: usize) -> Result<ActionId, CommandError> {
