@@ -8,12 +8,19 @@ use super::{
 pub struct ActionId(u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttackMarkers {
+    pub primary: i32,
+    pub secondary: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandError {
     Ai(AiError),
     Attack(AttackError),
     NotReady,
     Busy,
     UnsupportedMultiHit,
+    UnsupportedMagicSword,
     InvalidClock,
     UnknownAction,
     NotStarted,
@@ -63,9 +70,11 @@ struct PendingCommand {
     kind: CommandKind,
     captured_turn: i32,
     presentation_done: bool,
+    markers: Option<AttackMarkers>,
+    consumed_markers: u8,
 }
 
-/// Ordinary single-hit and defend command flow, driven by presentation signals.
+/// Ordinary physical and defend command flow, driven by presentation signals.
 /// Native melee has no spell-preparation delay to approximate.
 pub struct BattleCommands {
     battle: BattleState,
@@ -117,6 +126,26 @@ impl BattleCommands {
     }
 
     pub fn queue_attack(&mut self, source: usize, target: usize) -> Result<ActionId, CommandError> {
+        self.queue_attack_internal(source, target, None)
+    }
+
+    /// Markers are actual native actor+0x19f8/0x19fc frame values, not durations
+    /// or a guessed hit count. Magic-sword charging still needs its own lifecycle.
+    pub fn queue_attack_with_markers(
+        &mut self,
+        source: usize,
+        target: usize,
+        markers: AttackMarkers,
+    ) -> Result<ActionId, CommandError> {
+        self.queue_attack_internal(source, target, Some(markers))
+    }
+
+    fn queue_attack_internal(
+        &mut self,
+        source: usize,
+        target: usize,
+        markers: Option<AttackMarkers>,
+    ) -> Result<ActionId, CommandError> {
         if !self.active {
             return Err(CommandError::NotActive);
         }
@@ -126,8 +155,18 @@ impl BattleCommands {
         if !self.battle.actor(target).unwrap().vitals.enabled {
             return Err(CommandError::Attack(AttackError::InvalidTarget));
         }
-        if source < 5 && self.battle.actor(source).unwrap().hit_divisor > 1 {
+        let actor = self.battle.actor(source).unwrap();
+        if markers.is_none() && source < 5 && actor.hit_divisor > 1 {
             return Err(CommandError::UnsupportedMultiHit);
+        }
+        if markers.is_some() {
+            if actor.magic_sword {
+                return Err(CommandError::UnsupportedMagicSword);
+            }
+            // Seven is the maximum divisor in the shipped weapon catalog.
+            if source == 2 && actor.hit_divisor > 7 {
+                return Err(CommandError::UnsupportedMultiHit);
+            }
         }
         if self.source_busy(source) {
             return Err(CommandError::Busy);
@@ -136,7 +175,10 @@ impl BattleCommands {
         if meter.ready < READY_THRESHOLD || meter.preparing || meter.held() {
             return Err(CommandError::NotReady);
         }
-        self.insert_command(source, target, CommandKind::Attack)
+        let id = self.insert_command(source, target, CommandKind::Attack)?;
+        let slot = self.find(id)?;
+        self.queue[slot].as_mut().unwrap().markers = markers;
+        Ok(id)
     }
 
     pub fn queue_defend(&mut self, source: usize) -> Result<ActionId, CommandError> {
@@ -292,6 +334,9 @@ impl BattleCommands {
         if command.kind != CommandKind::Attack {
             return Err(CommandError::WrongCommand);
         }
+        if command.markers.is_some() {
+            return Err(CommandError::WrongCommand);
+        }
         if !command.started {
             return Err(CommandError::NotStarted);
         }
@@ -302,6 +347,62 @@ impl BattleCommands {
         self.queue[slot] = Some(command);
         self.battle
             .resolve_physical_with_theft_notice(command.source, command.target, allocate_notice)
+            .map_err(CommandError::Attack)
+    }
+
+    pub fn hit_frame(
+        &mut self,
+        id: ActionId,
+        frame: i32,
+    ) -> Result<Vec<AttackReport>, CommandError> {
+        self.hit_frame_with_theft_notice(id, frame, || true)
+    }
+
+    /// Forward frames only from the currently active native animation group;
+    /// its invalidation must cancel this action. A matching frame dispatches
+    /// its complete batch before delayed death/removal can run.
+    pub fn hit_frame_with_theft_notice(
+        &mut self,
+        id: ActionId,
+        frame: i32,
+        allocate_notice: impl FnMut() -> bool,
+    ) -> Result<Vec<AttackReport>, CommandError> {
+        let slot = self.find(id)?;
+        let mut command = self.queue[slot].unwrap();
+        if command.kind != CommandKind::Attack {
+            return Err(CommandError::WrongCommand);
+        }
+        let markers = command.markers.ok_or(CommandError::WrongCommand)?;
+        if !command.started {
+            return Err(CommandError::NotStarted);
+        }
+        let matched =
+            u8::from(frame == markers.primary) | (u8::from(frame == markers.secondary) << 1);
+        if matched == 0 {
+            return Ok(vec![]);
+        }
+        if command.consumed_markers & matched != 0 {
+            return Err(CommandError::HitAlreadyConsumed);
+        }
+        command.consumed_markers |= matched;
+        self.queue[slot] = Some(command);
+        let actor = self.battle.actor(command.source).unwrap();
+        let count = if command.source >= 5 && frame != markers.primary {
+            0
+        } else if command.source == 2 {
+            if frame == markers.primary && actor.weapon_subtype == 5 {
+                0
+            } else {
+                actor.hit_divisor.max(1) as usize
+            }
+        } else {
+            1
+        };
+        if count == 0 {
+            return Ok(vec![]);
+        }
+        self.battle
+            .resolve_physical_batch(command.source, command.target, count, allocate_notice)
             .map_err(CommandError::Attack)
     }
 
@@ -424,6 +525,8 @@ impl BattleCommands {
             hit_consumed: false,
             captured_turn: 0,
             presentation_done: false,
+            markers: None,
+            consumed_markers: 0,
         });
         Ok(id)
     }
@@ -475,6 +578,260 @@ mod tests {
         actors[0] = Some(actor());
         actors[5] = Some(actor());
         BattleState::new(actors, Opening::PartyReady, 1, 0)
+    }
+
+    #[test]
+    fn twin_markers_apply_independent_hits_and_reject_duplicates_until_completion() {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut attacker = battle().actor(0).unwrap().clone();
+        attacker.hit_divisor = 2;
+        attacker.weapon_subtype = 6;
+        actors[1] = Some(attacker);
+        actors[5] = Some(battle().actor(5).unwrap().clone());
+        let mut commands =
+            BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 6, 200));
+        assert_eq!(
+            commands.queue_attack(1, 5),
+            Err(CommandError::UnsupportedMultiHit)
+        );
+        let id = commands
+            .queue_attack_with_markers(
+                1,
+                5,
+                AttackMarkers {
+                    primary: 10,
+                    secondary: 20,
+                },
+            )
+            .unwrap();
+        assert_eq!(commands.hit_frame(id, 10), Err(CommandError::NotStarted));
+        commands.advance_to(0.0).unwrap();
+        assert_eq!(commands.hit(id), Err(CommandError::WrongCommand));
+        let before = *commands.battle().rng();
+        assert!(commands.hit_frame(id, 15).unwrap().is_empty());
+        assert_eq!(*commands.battle().rng(), before);
+        let first = commands.hit_frame(id, 10).unwrap();
+        let second = commands.hit_frame(id, 20).unwrap();
+        assert_eq!((first.len(), second.len()), (1, 1));
+        assert_eq!(
+            commands.battle().actor(5).unwrap().vitals.current.hp,
+            10000 + first[0].hp_change + second[0].hp_change
+        );
+        let rng = *commands.battle().rng();
+        assert_eq!(
+            commands.hit_frame(id, 10),
+            Err(CommandError::HitAlreadyConsumed)
+        );
+        assert_eq!(*commands.battle().rng(), rng);
+        assert!(commands.battle().timeline().meter(1).unwrap().held());
+        commands.complete(id).unwrap();
+        assert_eq!(commands.hit_frame(id, 20), Err(CommandError::UnknownAction));
+        assert!(!commands.battle().timeline().meter(1).unwrap().held());
+    }
+
+    #[test]
+    fn suppressed_primary_and_batched_secondary_preserve_hits_after_zero_hp() {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut attacker = battle().actor(0).unwrap().clone();
+        attacker.hit_divisor = 3;
+        attacker.weapon_subtype = 5;
+        let mut target = battle().actor(5).unwrap().clone();
+        target.vitals.current.hp = 1;
+        actors[2] = Some(attacker);
+        actors[5] = Some(target);
+        let mut commands =
+            BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 6, 200));
+        let id = commands
+            .queue_attack_with_markers(
+                2,
+                5,
+                AttackMarkers {
+                    primary: 10,
+                    secondary: 20,
+                },
+            )
+            .unwrap();
+        commands.advance_to(0.0).unwrap();
+        let before = *commands.battle().rng();
+        assert!(commands.hit_frame(id, 10).unwrap().is_empty());
+        assert_eq!(*commands.battle().rng(), before);
+        let hits = commands.hit_frame(id, 20).unwrap();
+        assert_eq!(hits.len(), 3);
+        assert_eq!(
+            hits.iter().map(|hit| hit.hp_change).collect::<Vec<_>>(),
+            [-1, 0, 0]
+        );
+        assert!(commands.battle().actor(5).unwrap().vitals.enabled);
+        assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 0);
+        assert_eq!(
+            commands.hit_frame(id, 20),
+            Err(CommandError::HitAlreadyConsumed)
+        );
+    }
+
+    #[test]
+    fn unsupported_sword_charge_and_unbounded_batches_reject_before_admission() {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut sword = battle().actor(0).unwrap().clone();
+        sword.magic_sword = true;
+        let mut oversized = battle().actor(0).unwrap().clone();
+        oversized.hit_divisor = 8;
+        actors[0] = Some(sword);
+        actors[2] = Some(oversized);
+        actors[5] = Some(battle().actor(5).unwrap().clone());
+        let mut commands =
+            BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 6, 200));
+        let markers = AttackMarkers {
+            primary: 10,
+            secondary: 20,
+        };
+        let rng = *commands.battle().rng();
+        assert_eq!(
+            commands.queue_attack_with_markers(0, 5, markers),
+            Err(CommandError::UnsupportedMagicSword)
+        );
+        assert_eq!(
+            commands.queue_attack_with_markers(2, 5, markers),
+            Err(CommandError::UnsupportedMultiHit)
+        );
+        assert_eq!(commands.next_id, 0);
+        assert_eq!(*commands.battle().rng(), rng);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_MULTIHIT_ORACLE"]
+    fn native_markers_match_routing_repeated_effects_and_rng() {
+        use super::super::loot::StealPool;
+        use serde::Deserialize;
+        #[derive(Deserialize)]
+        struct Step {
+            frame: i32,
+            dispatches: Vec<[i32; 4]>,
+            hp: [i32; 2],
+            enabled: [bool; 2],
+            money: i32,
+            pool: [i32; 3],
+            grants: Vec<(u32, i32)>,
+            seed: u32,
+            draws: u32,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            source: usize,
+            target: usize,
+            subtype: u8,
+            divisor: i32,
+            markers: [i32; 2],
+            variant: String,
+            steps: Vec<Step>,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            routing: Vec<Case>,
+            effects: Vec<Case>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_MULTIHIT_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.routing.is_empty() && !oracle.effects.is_empty());
+        for (effects, cases) in [(false, &oracle.routing), (true, &oracle.effects)] {
+            for (index, case) in cases.iter().enumerate() {
+                let mut attacker = battle().actor(0).unwrap().clone();
+                attacker.hit_divisor = case.divisor;
+                attacker.weapon_subtype = case.subtype;
+                let mut target = battle().actor(5).unwrap().clone();
+                match case.variant.as_str() {
+                    "lethal_target" => target.vitals.current.hp = 1,
+                    "lethal_reflect" => {
+                        attacker.vitals.current.hp = 1;
+                        target.reflect = true;
+                    }
+                    "shield" => target.vitals.money_shield = true,
+                    "theft" => {
+                        attacker.steal_chance_percent = 100;
+                        target.steal_pool = StealPool {
+                            money: 37,
+                            item_id: 6119,
+                            item_count: 11,
+                        };
+                    }
+                    _ => {}
+                }
+                let mut actors = std::array::from_fn(|_| None);
+                actors[case.source] = Some(attacker);
+                actors[case.target] = Some(target);
+                let opening = if case.source < 5 {
+                    Opening::PartyReady
+                } else {
+                    Opening::EnemiesReady
+                };
+                let mut commands = BattleCommands::new(BattleState::new(actors, opening, 6, 200));
+                commands
+                    .battle
+                    .timeline_mut()
+                    .set_progress(case.target, 1000, 0, false);
+                let id = commands
+                    .queue_attack_with_markers(
+                        case.source,
+                        case.target,
+                        AttackMarkers {
+                            primary: case.markers[0],
+                            secondary: case.markers[1],
+                        },
+                    )
+                    .unwrap();
+                commands.advance_to(0.0).unwrap();
+                for step in &case.steps {
+                    let reports = commands.hit_frame(id, step.frame).unwrap();
+                    assert_eq!(
+                        reports.len(),
+                        step.dispatches.len(),
+                        "routing {effects}:{index}"
+                    );
+                    for packet in &step.dispatches {
+                        assert_eq!(*packet, [0x103, 0, case.source as i32, case.target as i32]);
+                    }
+                    if effects {
+                        for (side, slot) in [case.source, case.target].into_iter().enumerate() {
+                            let actor = commands.battle().actor(slot).unwrap();
+                            assert_eq!(
+                                actor.vitals.current.hp, step.hp[side],
+                                "HP {index}:{}:{slot}",
+                                step.frame
+                            );
+                            assert_eq!(actor.vitals.enabled, step.enabled[side]);
+                        }
+                        let pool = commands.battle().actor(case.target).unwrap().steal_pool;
+                        assert_eq!(
+                            [pool.money, pool.item_id as i32, pool.item_count],
+                            step.pool,
+                            "pool {index}"
+                        );
+                        let grants: Vec<_> = reports
+                            .iter()
+                            .filter_map(|report| report.theft.and_then(|theft| theft.item))
+                            .collect();
+                        assert_eq!(grants, step.grants, "grants {index}");
+                        assert_eq!(
+                            (
+                                commands.battle().money(),
+                                commands.battle().rng().state(),
+                                commands.battle().rng().draws()
+                            ),
+                            (step.money, step.seed, step.draws),
+                            "RNG {index}:{}",
+                            step.frame
+                        );
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "Compared {} native marker routes and {} multi-hit effect traces",
+            oracle.routing.len(),
+            oracle.effects.len()
+        );
     }
 
     #[test]
@@ -825,6 +1182,8 @@ mod tests {
             hit_consumed: false,
             captured_turn: 0,
             presentation_done: false,
+            markers: None,
+            consumed_markers: 0,
         }));
         let rng = *commands.battle().rng();
         assert_eq!(commands.queue_attack(0, 5), Err(CommandError::QueueFull));
@@ -1040,6 +1399,8 @@ mod tests {
                 kind: CommandKind::Attack,
                 captured_turn: 0,
                 presentation_done: false,
+                markers: None,
+                consumed_markers: 0,
             });
             commands.advance_to(0.0).unwrap();
             if case.input.done {

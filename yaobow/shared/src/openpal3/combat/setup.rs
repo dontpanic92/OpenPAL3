@@ -130,6 +130,8 @@ impl BattleSetup {
             );
             actor.reduced_pattern = reduced;
             actor.hit_divisor = weapon.hit_divisor.max(1);
+            actor.weapon_subtype = weapon.subtype;
+            actor.magic_sword = role == 0 && weapon.id == 6603;
             for (slot, id) in character.equipment().iter().enumerate() {
                 let item = if slot == 5 {
                     Some(weapon)
@@ -298,6 +300,8 @@ mod tests {
             normal_attack: u32,
             qi_gain: i32,
             reduced: bool,
+            weapon_subtype: u8,
+            magic_sword: bool,
             elements: [u32; 5],
             percentages: [f32; 3],
             steal_chance: i32,
@@ -429,6 +433,10 @@ mod tests {
                 );
                 assert_eq!(actual.steal_chance_percent, expected.steal_chance);
                 assert_eq!(
+                    (actual.weapon_subtype, actual.magic_sword),
+                    (expected.weapon_subtype, expected.magic_sword)
+                );
+                assert_eq!(
                     [
                         actual.steal_pool.money,
                         actual.steal_pool.item_id as i32,
@@ -458,7 +466,7 @@ mod tests {
         }
         use super::super::{
             battle::AttackError,
-            commands::{BattleCommands, CommandError},
+            commands::{AttackMarkers, BattleCommands, CommandError},
         };
         for role in 0..5 {
             let mut party = PartyState::default();
@@ -484,10 +492,24 @@ mod tests {
             );
             let mut commands = BattleCommands::new(setup.battle);
             match role {
-                1 => assert_eq!(
-                    commands.queue_attack(1, 5),
-                    Err(CommandError::UnsupportedMultiHit)
-                ),
+                1 => {
+                    assert_eq!(
+                        commands.queue_attack(1, 5),
+                        Err(CommandError::UnsupportedMultiHit)
+                    );
+                    assert!(
+                        commands
+                            .queue_attack_with_markers(
+                                1,
+                                5,
+                                AttackMarkers {
+                                    primary: 10,
+                                    secondary: 20,
+                                }
+                            )
+                            .is_ok()
+                    );
+                }
                 3 => {
                     assert_eq!(
                         commands.queue_attack(3, 5),

@@ -19,6 +19,8 @@ pub struct PhysicalActor {
     pub normal_attack: u32,
     pub qi_gain: i32,
     pub hit_divisor: i32,
+    pub weapon_subtype: u8,
+    pub magic_sword: bool,
     pub reduced_pattern: bool,
     pub double_damage: bool,
     pub reflect: bool,
@@ -50,6 +52,8 @@ impl PhysicalActor {
             normal_attack: 0,
             qi_gain: 0,
             hit_divisor: 1,
+            weapon_subtype: 0,
+            magic_sword: false,
             reduced_pattern: false,
             double_damage: false,
             reflect: false,
@@ -185,9 +189,35 @@ impl BattleState {
         &mut self,
         source: usize,
         target: usize,
-        allocate_notice: impl FnMut() -> bool,
+        mut allocate_notice: impl FnMut() -> bool,
     ) -> Result<AttackReport, AttackError> {
         self.validate_physical(source, target)?;
+        self.resolve_physical_effect(source, target, &mut allocate_notice)
+    }
+
+    /// An already-started native marker can dispatch multiple effects without
+    /// yielding to death presentation. HP zero is not completed actor removal.
+    pub(super) fn resolve_physical_batch(
+        &mut self,
+        source: usize,
+        target: usize,
+        count: usize,
+        mut allocate_notice: impl FnMut() -> bool,
+    ) -> Result<Vec<AttackReport>, AttackError> {
+        self.validate_effect_pair(source, target)?;
+        let mut reports = Vec::with_capacity(count);
+        for _ in 0..count {
+            reports.push(self.resolve_physical_effect(source, target, &mut allocate_notice)?);
+        }
+        Ok(reports)
+    }
+
+    fn resolve_physical_effect(
+        &mut self,
+        source: usize,
+        target: usize,
+        allocate_notice: &mut impl FnMut() -> bool,
+    ) -> Result<AttackReport, AttackError> {
         let attacker = self.actor(source).ok_or(AttackError::InvalidActor)?.clone();
         let defender = self
             .actor(target)
@@ -331,6 +361,15 @@ impl BattleState {
             || defender.vitals.current.hp <= 0
             || defender.vitals.removed
         {
+            return Err(AttackError::InvalidTarget);
+        }
+        self.validate_effect_pair(source, target)
+    }
+
+    fn validate_effect_pair(&self, source: usize, target: usize) -> Result<(), AttackError> {
+        let attacker = self.actor(source).ok_or(AttackError::InvalidActor)?;
+        let defender = self.actor(target).ok_or(AttackError::InvalidTarget)?;
+        if (source < 5) == (target < 5) {
             return Err(AttackError::InvalidTarget);
         }
         if attacker.unsupported_equipment || defender.unsupported_equipment {
