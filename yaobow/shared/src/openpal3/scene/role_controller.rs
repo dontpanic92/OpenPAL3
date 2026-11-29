@@ -10,13 +10,14 @@ use radiance::comdef::{
     IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IComponentImpl, IEntity,
     IEntityExt,
 };
+use radiance::components::mesh::event::AnimationEvent;
 use radiance::components::mesh::{
     AnimatedMeshComponent, Geometry, MorphAnimationState, MorphTarget, TexCoord,
 };
 use radiance::math::Vec3;
 use radiance::rendering::{ComponentFactory, MaterialDef, Pal3ActorMaterialDef};
 use radiance::scene::CoreEntity;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
@@ -73,6 +74,7 @@ pub struct RoleController {
     asset_mgr: Rc<AssetManager>,
     animations: DashMap<String, ComRc<IAnimatedMeshComponent>>,
     active_anim_name: RefCell<String>,
+    playback_id: Cell<u64>,
     idle_anim_name: String,
     walking_anim_name: String,
     running_anim_name: String,
@@ -144,6 +146,7 @@ impl RoleController {
             asset_mgr: asset_mgr.clone(),
             animations,
             active_anim_name: RefCell::new(idle_anim_name.to_string()),
+            playback_id: Cell::new(0),
             idle_anim_name: idle_anim_name.to_string(),
             walking_anim_name,
             running_anim_name,
@@ -176,6 +179,18 @@ impl RoleController {
         self.animations
             .get(name.as_str())
             .and_then(|animation| animation.inner::<AnimatedMeshComponent>().model_bounds())
+    }
+
+    pub fn active_animation(&self) -> ComRc<IAnimatedMeshComponent> {
+        self.active_anim().value().clone()
+    }
+
+    pub fn active_animation_name(&self) -> String {
+        self.active_anim_name.borrow().clone()
+    }
+
+    pub fn playback_id(&self) -> u64 {
+        self.playback_id.get()
     }
 
     pub fn set_active(&self, active: bool) {
@@ -280,6 +295,7 @@ impl RoleController {
     }
 
     pub fn replay_anim(&self) {
+        self.playback_id.set(self.playback_id.get().wrapping_add(1));
         self.active_anim().value().play(true);
     }
 
@@ -309,6 +325,10 @@ impl RoleController {
 
     pub fn set_auto_play_idle(&self, auto_play_idle: bool) {
         *self.auto_play_idle.borrow_mut() = auto_play_idle;
+    }
+
+    pub fn auto_play_idle(&self) -> bool {
+        *self.auto_play_idle.borrow()
     }
 
     pub fn state(&self) -> RoleState {
@@ -514,10 +534,16 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
     }
 
     let mut hold_time = 0.;
+    let mut events = Vec::with_capacity(mv3file.action_desc.len());
     for anim in mv3file.action_desc {
-        if anim.name.as_str()?.starts_with("hold") {
+        let name = anim.name.as_str()?;
+        if name.starts_with("hold") {
             hold_time = anim.tick as f32 / 4580.;
         }
+        events.push(AnimationEvent::new(
+            name.to_owned(),
+            anim.tick as f32 / 4580.,
+        ));
     }
 
     let animated_mesh = AnimatedMeshComponent::new(entity, component_factory.clone());
@@ -537,8 +563,188 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
         animated_mesh.set_model_bounds((min, max));
     }
     animated_mesh.set_morph_targets(morph_targets, hold_time);
+    animated_mesh.set_animation_events(events);
 
     Ok(ComRc::from_object(animated_mesh))
+}
+
+#[cfg(test)]
+mod actor_animation_tests {
+    use super::*;
+    use crate::openpal3::combat::{
+        actor_animation::{ActorAnimation, ActorAnimationError},
+        battle::{BattleState, PhysicalActor},
+        commands::{AttackMarkers, BattleCommands},
+        timeline::Opening,
+    };
+    use crate::openpal3::states::stats::{Attributes, Resources};
+
+    fn fixture() -> (ComRc<IRoleController>, ComRc<IAnimatedMeshComponent>) {
+        let factory: Rc<dyn ComponentFactory> =
+            Rc::new(super::super::mechanism_tests::UnusedFactory);
+        let assets = Rc::new(AssetManager::new(
+            factory.clone(),
+            Rc::new(MiniFs::new(true)),
+        ));
+        let entity = CoreEntity::create("battle-test".into(), true);
+        let clip = AnimatedMeshComponent::new(entity.clone(), factory.clone());
+        clip.set_morph_targets(
+            vec![
+                MorphTarget::new(vec![], 0., factory.clone()),
+                MorphTarget::new(vec![], 1., factory),
+            ],
+            0.5,
+        );
+        clip.set_animation_events(vec![
+            AnimationEvent::new("work".into(), 0.25),
+            AnimationEvent::new("work1".into(), 0.5),
+        ]);
+        let mesh = ComRc::<IAnimatedMeshComponent>::from_object(clip);
+        let role =
+            RoleController::new_from_idle_animation(entity, assets, "test", "attack", mesh.clone());
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        (ComRc::from_object(role), mesh)
+    }
+
+    #[test]
+    fn battle_damage_waits_for_rendered_animation_events_not_the_advanced_clock() {
+        let (role, mesh) = fixture();
+        let mut animation = ActorAnimation::start(role, "attack").unwrap();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        let actor = || {
+            let mut actor = PhysicalActor::new(
+                20,
+                Attributes {
+                    hp: 10000,
+                    attack: 350,
+                    defense: 30,
+                    speed: 3,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: 10000,
+                    qi: 0,
+                    mp: 0,
+                },
+            );
+            actor.normal_attack = 924;
+            actor
+        };
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        actors[5] = Some(actor());
+        let mut commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+        let id = commands
+            .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
+            .unwrap();
+        commands.advance_to(0.).unwrap();
+        component.on_updating(0.5);
+        assert!(animation.poll().unwrap().events.is_empty());
+        assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
+        component.on_updating(0.5);
+        let step = animation.poll().unwrap();
+        assert!(!step.finished);
+        assert_eq!(step.events.len(), 2);
+        for event in step.events {
+            let marker = AttackMarkers::event_id(&event.name).unwrap();
+            assert_eq!(commands.hit_frame(id, marker).unwrap().len(), 1);
+        }
+        assert!(commands.battle().actor(5).unwrap().vitals.current.hp < 10000);
+        assert!(animation.poll().unwrap().events.is_empty());
+        component.on_updating(0.5);
+        assert!(!animation.poll().unwrap().finished);
+        component.on_updating(0.5);
+        let final_step = animation.poll().unwrap();
+        assert!(final_step.finished && final_step.events.is_empty());
+        assert!(commands.battle().timeline().meter(0).unwrap().held());
+    }
+
+    #[test]
+    fn replacing_playback_invalidates_queued_events_and_old_binding_cannot_disable_new_one() {
+        let (role, mesh) = fixture();
+        let mut old = ActorAnimation::start(role.clone(), "attack").unwrap();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        component.on_updating(0.5);
+        component.on_updating(0.5);
+        let mut current = ActorAnimation::start(role, "attack").unwrap();
+        assert!(matches!(old.poll(), Err(ActorAnimationError::Invalidated)));
+        drop(old);
+        assert!(current.poll().unwrap().events.is_empty());
+        component.on_updating(0.5);
+        component.on_updating(0.5);
+        assert_eq!(current.poll().unwrap().events.len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+    fn shipped_battle_clips_deliver_authored_markers_through_real_mesh_playback() {
+        let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(Path::new(&path), None)),
+        ));
+        for (model, clip, idle) in [
+            ("101", "z01", "c01"),
+            ("102", "z02", "c01"),
+            ("B06", "g", "z1"),
+            ("B06", "x1", "z1"),
+            ("B06", "x2", "z1"),
+        ] {
+            let file = read_mv3(&mut Cursor::new(
+                assets
+                    .vfs()
+                    .read_to_end(assets.mv3_path(model, clip))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let expected: Vec<_> = file
+                .action_desc
+                .iter()
+                .map(|event| {
+                    (
+                        event.name.as_str().unwrap().to_owned(),
+                        event.tick as f32 / 4580.,
+                    )
+                })
+                .collect();
+            let entity =
+                create_mv3_entity(assets.clone(), model, idle, "battle-actor".into(), true)
+                    .unwrap();
+            let role = RoleController::get_role_controller(entity.clone()).unwrap();
+            role.inner::<RoleController>().set_active(true);
+            role.inner::<RoleController>().set_auto_play_idle(false);
+            entity.load();
+            let mut animation = ActorAnimation::start(role, clip).unwrap();
+            let mut observed = vec![];
+            let mut finished = false;
+            for _ in 0..2000 {
+                entity.update(1. / 60.);
+                let step = animation.poll().unwrap();
+                observed.extend(
+                    step.events
+                        .into_iter()
+                        .map(|event| (event.name, event.tick)),
+                );
+                if step.finished {
+                    finished = true;
+                    break;
+                }
+            }
+            assert!(finished, "{model}/{clip}");
+            assert_eq!(observed, expected, "{model}/{clip}");
+            assert!(animation.poll().unwrap().events.is_empty());
+            if clip.starts_with('z') || clip == "g" {
+                assert!(
+                    observed
+                        .iter()
+                        .any(|event| AttackMarkers::event_id(&event.0).is_some()),
+                    "{model}/{clip}: {observed:?}"
+                );
+            }
+            entity.unload();
+        }
+    }
 }
 
 fn create_geometry_frames(

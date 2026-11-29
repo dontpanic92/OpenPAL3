@@ -11,7 +11,11 @@ use crate::{
     rendering::{ComponentFactory, VertexBuffer, VertexComponents},
 };
 
-use super::{Geometry, TexCoord, morph_target::MorphTarget};
+use super::{
+    Geometry, TexCoord,
+    event::{AnimationEvent, AnimationEventManager},
+    morph_target::MorphTarget,
+};
 
 type VertexSampler = dyn Fn(f32, bool, usize, &mut VertexBuffer);
 
@@ -19,6 +23,8 @@ pub struct AnimatedMeshComponent {
     entity: ComRc<IEntity>,
     component_factory: Rc<dyn ComponentFactory>,
     props: RefCell<AnimatedMeshComponentProps>,
+    animation_events: RefCell<AnimationEventManager>,
+    playback_id: std::cell::Cell<u64>,
 }
 
 #[derive(PartialEq, Copy, Clone)]
@@ -48,6 +54,8 @@ impl AnimatedMeshComponent {
         Self {
             entity,
             component_factory,
+            animation_events: RefCell::new(AnimationEventManager::new()),
+            playback_id: std::cell::Cell::new(0),
             props: RefCell::new(AnimatedMeshComponentProps {
                 morph_targets: vec![],
                 model_bounds: None,
@@ -79,6 +87,26 @@ impl AnimatedMeshComponent {
 
     pub fn model_bounds(&self) -> Option<(Vec3, Vec3)> {
         self.props().model_bounds
+    }
+
+    pub fn set_animation_events(&self, events: Vec<AnimationEvent>) {
+        let mut manager = self.animation_events.borrow_mut();
+        manager.set_events(events);
+        manager.restart();
+    }
+
+    pub fn set_capture_animation_events(&self, enabled: bool) {
+        self.animation_events
+            .borrow_mut()
+            .set_capture_events(enabled);
+    }
+
+    pub fn take_animation_events(&self) -> Vec<AnimationEvent> {
+        self.animation_events.borrow_mut().take_events()
+    }
+
+    pub fn playback_id(&self) -> u64 {
+        self.playback_id.get()
     }
 
     pub fn set_model_bounds(&self, bounds: (Vec3, Vec3)) {
@@ -148,6 +176,8 @@ impl AnimatedMeshComponent {
         self.props_mut().morph_animation_state = MorphAnimationState::Playing;
         self.props_mut().hold_time = hold_time;
         self.reset_morph_last_time();
+        self.animation_events.borrow_mut().restart();
+        self.playback_id.set(self.playback_id.get().wrapping_add(1));
 
         if self.props().morph_targets.is_empty() {
             return;
@@ -342,6 +372,7 @@ impl AnimatedMeshComponent {
     }
 
     fn render(&self, timestamp: f32) {
+        self.animation_events.borrow_mut().tick_to(timestamp);
         if self.entity.get_rendering_component().is_none() {
             return;
         }
@@ -383,6 +414,11 @@ impl IComponentImpl for AnimatedMeshComponent {
             if self.is_to_end() {
                 let length = self.morph_animation_length().unwrap();
                 if self.props().loop_playback {
+                    {
+                        let mut events = self.animation_events.borrow_mut();
+                        events.tick_to(length);
+                        events.reset();
+                    }
                     // Looping playback (idle/walk/run) wraps *continuously*
                     // instead of ending: carry the phase overshoot past the
                     // loop point and keep playing. This avoids the
@@ -428,6 +464,8 @@ impl IAnimatedMeshComponentImpl for AnimatedMeshComponent {
         if replay {
             self.reset_morph_last_time();
             self.reset_morph_hold();
+            self.animation_events.borrow_mut().restart();
+            self.playback_id.set(self.playback_id.get().wrapping_add(1));
         }
         self.props_mut().morph_animation_state = MorphAnimationState::Playing;
     }

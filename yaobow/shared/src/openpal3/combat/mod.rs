@@ -1,3 +1,4 @@
+pub mod actor_animation;
 pub mod ai;
 pub mod audio_playback;
 pub mod battle;

@@ -20,6 +20,22 @@ pub struct AttackMarkers {
     pub secondary: i32,
 }
 
+impl AttackMarkers {
+    // Original gbengine.dll 0x100277e0, stored by PAL3 0x509390/0x50939d.
+    pub const NATIVE: Self = Self {
+        primary: 0x776f726b,
+        secondary: 0x6f726bce,
+    };
+
+    pub fn event_id(name: &str) -> Option<i32> {
+        match name {
+            "work" => Some(Self::NATIVE.primary),
+            "work1" => Some(Self::NATIVE.secondary),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandError {
     Ai(AiError),
@@ -206,8 +222,8 @@ impl BattleCommands {
         self.queue_attack_internal(source, target, None)
     }
 
-    /// Markers are actual native actor+0x19f8/0x19fc frame values, not durations
-    /// or a guessed hit count. Magic-sword charging still needs its own lifecycle.
+    /// Markers are native actor+0x19f8/0x19fc action-event IDs, not frame
+    /// indices, durations or a guessed hit count.
     pub fn queue_attack_with_markers(
         &mut self,
         source: usize,
@@ -785,8 +801,8 @@ impl BattleCommands {
         self.hit_frame_with_theft_notice(id, frame, || true)
     }
 
-    /// Forward frames only from the currently active native animation group;
-    /// its invalidation must cancel this action. A matching frame dispatches
+    /// Forward event IDs only from the currently active native animation group;
+    /// its invalidation must cancel this action. A matching event dispatches
     /// its complete batch before delayed death/removal can run.
     pub fn hit_frame_with_theft_notice(
         &mut self,
