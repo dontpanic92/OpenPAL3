@@ -285,6 +285,10 @@ pub struct[openpal4.IPal4ActorController] Pal4PartyController(
             }
         }
 
+        if !self.game_ctx.camera_follow_enabled() {
+            return 0;
+        }
+
         // --- Camera rotation: Q/E keys + RightStickX + RMB-drag X.
         let mut rotation: float = self.camera_rotation;
         if self.input.key_down(KEY_Q) {

@@ -127,6 +127,8 @@ pub struct Pal4PersistentState {
     /// cinematic camera runs, so persisting the transform is exact.
     #[serde(default)]
     camera: Option<Transform>,
+    #[serde(default = "default_camera_follow_players")]
+    camera_follow_players: [bool; PLAYER_COUNT],
     #[serde(default)]
     players: HashMap<usize, PlayerState>,
     /// Inventory / owned equipment as item-id -> count.
@@ -160,6 +162,10 @@ fn default_menu_grants() -> [bool; 8] {
     [true; 8]
 }
 
+fn default_camera_follow_players() -> [bool; PLAYER_COUNT] {
+    [true; PLAYER_COUNT]
+}
+
 impl Pal4PersistentState {
     /// Ten native pages of ten slots. Debug hotkeys still address slots 1–4.
     pub const SLOT_COUNT: i32 = 100;
@@ -180,6 +186,7 @@ impl Pal4PersistentState {
             sub_block_name: String::new(),
             position: None,
             camera: None,
+            camera_follow_players: default_camera_follow_players(),
             direction: None,
             // A fresh playthrough starts control-locked so the new-game
             // opening cutscene runs before the player gets control. The
@@ -820,6 +827,20 @@ impl Pal4PersistentState {
         self.leader = leader;
     }
 
+    pub fn set_camera_auto_seek(&mut self, enabled: bool) {
+        self.camera_follow_players.fill(false);
+        if let Some(follow) = self.camera_follow_players.get_mut(self.leader) {
+            *follow = enabled;
+        }
+    }
+
+    pub fn camera_follows_player(&self, player: usize) -> bool {
+        self.camera_follow_players
+            .get(player)
+            .copied()
+            .unwrap_or(false)
+    }
+
     pub fn scene_name(&self) -> &str {
         &self.scene_name
     }
@@ -900,6 +921,36 @@ mod tests {
     use crate::openpal4::gameplay::{
         EquipmentDefinition, EquipmentType, LevelDefinition, RoleDefinition,
     };
+
+    #[test]
+    fn camera_auto_seek_selects_only_current_leader_and_preserves_control_across_save() {
+        let mut state = Pal4PersistentState::new("OpenPAL4".into());
+        state.set_player_locked(false);
+        state.set_camera_auto_seek(false);
+        assert!((0..PLAYER_COUNT).all(|player| !state.camera_follows_player(player)));
+        assert!(!state.player_locked());
+        state.set_leader(2);
+        state.set_camera_auto_seek(true);
+        assert!(
+            (0..PLAYER_COUNT).all(|player| state.camera_follows_player(player) == (player == 2))
+        );
+        state.set_leader(1);
+        assert!(!state.camera_follows_player(state.leader()));
+        state.set_player_locked(true);
+        state.set_camera_auto_seek(true);
+        assert!(
+            (0..PLAYER_COUNT).all(|player| state.camera_follows_player(player) == (player == 1))
+        );
+        let mut restored: Pal4PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(restored.player_locked());
+        assert!(
+            (0..PLAYER_COUNT).all(|player| restored.camera_follows_player(player) == (player == 1))
+        );
+        restored.set_camera_auto_seek(false);
+        assert!(restored.player_locked());
+        assert!((0..PLAYER_COUNT).all(|player| !restored.camera_follows_player(player)));
+    }
 
     fn catalog() -> GameplayCatalog {
         let mut catalog = GameplayCatalog::default();

@@ -1316,7 +1316,13 @@ fn monster_stop_pursuit(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
 }
 
 fn camera_set_mode(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_camera_mode:i32,_is_instant:i32);
+    as_params!(vm, camera_mode: i32, auto_seek: i32);
+    // Native mode changes replace the follow mask too; preset geometry is not implemented.
+    if (0..6).contains(&camera_mode) {
+        vm.vm_context
+            .persistent_state_mut()
+            .set_camera_auto_seek(auto_seek & 0xff != 0);
+    }
     Pal4FunctionState::Completed
 }
 
@@ -1468,7 +1474,10 @@ fn camera_seek_to_player(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
 }
 
 fn camera_auto_seek(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _auto_seek: i32);
+    as_params!(vm, auto_seek: i32);
+    vm.vm_context
+        .persistent_state_mut()
+        .set_camera_auto_seek(auto_seek & 0xff != 0);
     Pal4FunctionState::Completed
 }
 

@@ -150,6 +150,7 @@ pub struct Pal4VmContext {
     voice_source: Option<Box<dyn AudioMemorySource>>,
     camera_data: Option<CameraDataFile>,
     camera_run: Option<CameraRun>,
+    camera_pose: Option<(Vec3, Vec3)>,
 
     /// Plot fast-forward toggle, driven by the PAL4 debug overlay.
     /// `Cell` so the `&self` script continuations (giWait / giTalk /
@@ -279,6 +280,7 @@ impl Pal4VmContext {
             voice_source: None,
             camera_data: None,
             camera_run: None,
+            camera_pose: None,
             scene,
             dialog_box: DialogBox::new(ui),
             fast_forward: Cell::new(false),
@@ -745,6 +747,8 @@ impl Pal4VmContext {
     /// scene is loaded. The gameplay camera is static between cinematic
     /// camera runs, so this faithfully reinstates a saved view.
     pub fn set_camera_transform(&mut self, transform: &Transform) {
+        self.camera_run = None;
+        self.camera_pose = None;
         if let Some(scene) = self.scene_manager.scene() {
             scene
                 .camera_mut()
@@ -778,6 +782,8 @@ impl Pal4VmContext {
             HEIGHT + target.y,
             DISTANCE * (cr - sr) + target.z,
         );
+        self.camera_run = None;
+        self.camera_pose = Some((cam, target));
         if let Some(scene) = self.scene_manager.scene() {
             let mut camera = scene.camera_mut();
             let t = camera.transform_mut();
@@ -1247,6 +1253,9 @@ impl Pal4VmContext {
     /// alone so the upcoming re-evaluation can keep it seamless when it
     /// resolves to the same track.
     pub fn note_block_loaded(&mut self, scene_name: &str) {
+        self.camera_run = None;
+        self.camera_data = None;
+        self.camera_pose = None;
         self.player_blends.clear();
         if self.actdrop.color() == [1.; 3] {
             self.set_actdrop(InterpValue::new(0., 0., 0.));
@@ -1380,13 +1389,43 @@ impl Pal4VmContext {
 
         let look_at_arr = camera_data.get_look_at();
         let look_at = Vec3::new(look_at_arr[0], look_at_arr[1], look_at_arr[2]);
+        let raw_duration = camera_data.duration();
+        if let (Some(target), Some(transform)) =
+            (camera_data.orbit_target(), self.camera_transform())
+        {
+            let current_target = self
+                .camera_pose
+                .filter(|(eye, target)| {
+                    Vec3::sub(eye, &transform.position()).norm() <= Transform::EPS
+                        && camera_faces_target(&transform, *target)
+                })
+                .map(|(_, target)| target)
+                .or_else(|| {
+                    let leader = self.leader_pos();
+                    camera_faces_target(&transform, leader).then_some(leader)
+                });
+            if let Some(orbit) = current_target
+                .and_then(|look_at| CameraOrbit::new(transform.position(), look_at, target))
+            {
+                self.camera_run = Some(CameraRun {
+                    waypoints: Vec::new(),
+                    segment_lengths: Vec::new(),
+                    total_length: 0.,
+                    look_at,
+                    elapsed: 0.,
+                    duration: raw_duration,
+                    orbit: Some(orbit),
+                });
+                return true;
+            }
+        }
         let mut keyframes: Vec<Vec3> = camera_data
             .keyframes()
             .into_iter()
             .map(|k| Vec3::new(k[0], k[1], k[2]))
             .collect();
 
-        let snap_to = |ctx: &Pal4VmContext, pos: Vec3| {
+        let snap_to = |ctx: &mut Pal4VmContext, pos: Vec3| {
             if let Some(scene) = ctx.scene_manager.scene() {
                 scene
                     .camera_mut()
@@ -1394,14 +1433,19 @@ impl Pal4VmContext {
                     .set_position(&pos)
                     .look_at(&look_at);
             }
+            ctx.camera_pose = Some((pos, look_at));
         };
 
-        if keyframes.is_empty() {
+        if keyframes.is_empty()
+            || !raw_duration.is_finite()
+            || ![look_at.x, look_at.y, look_at.z]
+                .into_iter()
+                .chain(keyframes.iter().flat_map(|v| [v.x, v.y, v.z]))
+                .all(f32::is_finite)
+        {
             self.camera_run = None;
             return false;
         }
-
-        let raw_duration = camera_data.duration();
 
         if camera_data.is_instant() || raw_duration <= 0.0 {
             snap_to(self, *keyframes.last().unwrap());
@@ -1451,6 +1495,7 @@ impl Pal4VmContext {
                 .look_at(&look_at);
         }
 
+        self.camera_pose = Some((keyframes[0], look_at));
         self.camera_run = Some(CameraRun {
             waypoints: keyframes,
             segment_lengths,
@@ -1458,6 +1503,7 @@ impl Pal4VmContext {
             look_at,
             elapsed: 0.0,
             duration,
+            orbit: None,
         });
         true
     }
@@ -1470,37 +1516,8 @@ impl Pal4VmContext {
         let Some(run) = self.camera_run.as_mut() else {
             return;
         };
-
-        run.elapsed += delta_sec;
-        let last = *run.waypoints.last().unwrap();
-        let look_at = run.look_at;
-
-        let position = if run.elapsed >= run.duration || run.total_length <= 0.0 {
-            last
-        } else {
-            // Walk segments until we find the one containing the current arc length.
-            let target_len = (run.elapsed / run.duration) * run.total_length;
-            let mut acc = 0.0_f32;
-            let mut pos = last;
-            for (i, seg_len) in run.segment_lengths.iter().enumerate() {
-                if target_len <= acc + *seg_len || i == run.segment_lengths.len() - 1 {
-                    let local = if *seg_len > 0.0 {
-                        ((target_len - acc) / *seg_len).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let a = run.waypoints[i];
-                    let b = run.waypoints[i + 1];
-                    pos = Vec3::new(
-                        a.x + (b.x - a.x) * local,
-                        a.y + (b.y - a.y) * local,
-                        a.z + (b.z - a.z) * local,
-                    );
-                    break;
-                }
-                acc += *seg_len;
-            }
-            pos
+        let Some((position, look_at)) = run.advance(delta_sec) else {
+            return;
         };
 
         if let Some(scene) = self.scene_manager.scene() {
@@ -1510,6 +1527,7 @@ impl Pal4VmContext {
                 .set_position(&position)
                 .look_at(&look_at);
         }
+        self.camera_pose = Some((position, look_at));
 
         if run.elapsed >= run.duration {
             self.camera_run = None;
@@ -1598,6 +1616,129 @@ struct CameraRun {
     look_at: Vec3,
     elapsed: f32,
     duration: f32,
+    orbit: Option<CameraOrbit>,
+}
+
+impl CameraRun {
+    fn advance(&mut self, delta_sec: f32) -> Option<(Vec3, Vec3)> {
+        if !delta_sec.is_finite() || delta_sec <= 0. {
+            return None;
+        }
+        self.elapsed = (self.elapsed + delta_sec).min(self.duration);
+        if let Some(orbit) = &self.orbit {
+            return Some(orbit.pose((self.elapsed / self.duration).clamp(0., 1.)));
+        }
+        let last = *self.waypoints.last()?;
+        let position = if self.elapsed >= self.duration || self.total_length <= 0.0 {
+            last
+        } else {
+            let target_len = (self.elapsed / self.duration) * self.total_length;
+            let mut acc = 0.0_f32;
+            let mut pos = last;
+            for (i, seg_len) in self.segment_lengths.iter().enumerate() {
+                if target_len <= acc + *seg_len || i == self.segment_lengths.len() - 1 {
+                    let local = if *seg_len > 0.0 {
+                        ((target_len - acc) / *seg_len).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let a = self.waypoints[i];
+                    let b = self.waypoints[i + 1];
+                    pos = Vec3::new(
+                        a.x + (b.x - a.x) * local,
+                        a.y + (b.y - a.y) * local,
+                        a.z + (b.z - a.z) * local,
+                    );
+                    break;
+                }
+                acc += *seg_len;
+            }
+            pos
+        };
+        Some((position, self.look_at))
+    }
+}
+
+struct CameraOrbit {
+    start_look_at: Vec3,
+    target_look_at: Vec3,
+    start_yaw: f32,
+    yaw_delta: f32,
+    start_pitch: f32,
+    pitch_delta: f32,
+    start_distance: f32,
+    target_distance: f32,
+}
+
+impl CameraOrbit {
+    fn new(
+        eye: Vec3,
+        look_at: Vec3,
+        target: fileformats::pal4::cam::CameraOrbitTarget,
+    ) -> Option<Self> {
+        let vector = |v: [f32; 3]| Vec3::new(v[0], v[1], v[2]);
+        let angles = |offset: Vec3| {
+            let horizontal = offset.x.hypot(offset.z);
+            let distance = horizontal.hypot(offset.y);
+            if !distance.is_finite() || horizontal <= Transform::EPS {
+                return None;
+            }
+            Some((
+                (-offset.x).atan2(-offset.z).to_degrees(),
+                offset.y.atan2(horizontal).to_degrees(),
+                distance,
+            ))
+        };
+        let (start_yaw, start_pitch, start_distance) = angles(Vec3::sub(&eye, &look_at))?;
+        let (target_yaw, target_pitch, _) = angles(Vec3::sub(
+            &vector(target.cached_eye),
+            &vector(target.cached_look_at),
+        ))?;
+        Some(Self {
+            start_look_at: look_at,
+            target_look_at: vector(target.look_at),
+            start_yaw,
+            yaw_delta: wrap_deg(target_yaw - start_yaw),
+            start_pitch,
+            pitch_delta: wrap_deg(target_pitch - start_pitch),
+            start_distance,
+            target_distance: target.distance,
+        })
+    }
+
+    fn pose(&self, amount: f32) -> (Vec3, Vec3) {
+        let lerp = |a: f32, b: f32| a + (b - a) * amount;
+        let target = Vec3::new(
+            lerp(self.start_look_at.x, self.target_look_at.x),
+            lerp(self.start_look_at.y, self.target_look_at.y),
+            lerp(self.start_look_at.z, self.target_look_at.z),
+        );
+        let yaw = (self.start_yaw + self.yaw_delta * amount).to_radians();
+        let pitch = (self.start_pitch + self.pitch_delta * amount).to_radians();
+        let distance = lerp(self.start_distance, self.target_distance);
+        let eye = Vec3::new(
+            target.x - yaw.sin() * pitch.cos() * distance,
+            target.y + pitch.sin() * distance,
+            target.z - yaw.cos() * pitch.cos() * distance,
+        );
+        (eye, target)
+    }
+}
+
+fn camera_faces_target(transform: &Transform, target: Vec3) -> bool {
+    if Vec3::sub(&transform.position(), &target).norm() <= Transform::EPS {
+        return false;
+    }
+    let mut expected = Transform::new();
+    expected
+        .set_position(&transform.position())
+        .look_at(&target);
+    (0..3).all(|row| {
+        (0..3).all(|column| {
+            (transform.matrix()[row][column] - expected.matrix()[row][column]).abs()
+                <= Transform::EPS
+        })
+    })
 }
 
 /// Wrap an angular delta in degrees into the (-180, 180] range so we always
@@ -1628,6 +1769,151 @@ fn yaw_from_transform(entity: &ComRc<IEntity>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::normalize_track_name;
+
+    #[test]
+    fn camera_orbit_moves_target_and_distance_using_cached_direction() {
+        use super::{CameraOrbit, Vec3};
+        let orbit = CameraOrbit::new(
+            Vec3::new(0., 0., -10.),
+            Vec3::new(0., 0., 0.),
+            fileformats::pal4::cam::CameraOrbitTarget {
+                look_at: [-10., 4., 20.],
+                cached_eye: [-40., 30., 10.],
+                cached_look_at: [-40., 30., 30.],
+                distance: 30.,
+            },
+        )
+        .unwrap();
+        let (eye, target) = orbit.pose(0.5);
+        assert!(Vec3::sub(&eye, &Vec3::new(-5., 2., -10.)).norm() < 0.0001);
+        assert!(Vec3::sub(&target, &Vec3::new(-5., 2., 10.)).norm() < 0.0001);
+        let (eye, target) = orbit.pose(1.);
+        assert!(Vec3::sub(&eye, &Vec3::new(-10., 4., -10.)).norm() < 0.0001);
+        assert!(Vec3::sub(&target, &Vec3::new(-10., 4., 20.)).norm() < 0.0001);
+    }
+
+    #[test]
+    fn camera_orbit_changes_preserve_legacy_polyline_timing() {
+        use super::{CameraRun, Vec3};
+        let look_at = Vec3::new(5., 10., 15.);
+        let mut run = CameraRun {
+            waypoints: vec![
+                Vec3::new(0., 0., 0.),
+                Vec3::new(10., 0., 0.),
+                Vec3::new(10., 0., 30.),
+            ],
+            segment_lengths: vec![10., 30.],
+            total_length: 40.,
+            look_at,
+            elapsed: 0.,
+            duration: 4.,
+            orbit: None,
+        };
+        let (eye, target) = run.advance(2.).unwrap();
+        assert!(Vec3::sub(&eye, &Vec3::new(10., 0., 10.)).norm() < 0.0001);
+        assert!(Vec3::sub(&target, &look_at).norm() < 0.0001);
+        assert!(run.advance(0.).is_none());
+        assert_eq!(run.elapsed, 2.);
+        assert!(Vec3::sub(&run.advance(2.).unwrap().0, &Vec3::new(10., 0., 30.)).norm() < 0.0001);
+        assert_eq!(run.elapsed, run.duration);
+    }
+
+    #[test]
+    fn camera_orbit_crosses_yaw_seam_and_rejects_unknown_or_rolled_targets() {
+        use super::{CameraOrbit, Transform, Vec3, camera_faces_target};
+        let target = fileformats::pal4::cam::CameraOrbitTarget {
+            look_at: [0.; 3],
+            cached_eye: [0.174524, 0., 9.998477],
+            cached_look_at: [0.; 3],
+            distance: 10.,
+        };
+        let eye = Vec3::new(-0.174524, 0., 9.998477);
+        let look_at = Vec3::new(0., 0., 0.);
+        let orbit = CameraOrbit::new(eye, look_at, target).unwrap();
+        assert!((orbit.yaw_delta - 2.).abs() < 0.0001);
+        assert!(Vec3::sub(&orbit.pose(0.5).0, &Vec3::new(0., 0., 10.)).norm() < 0.0001);
+        assert!(CameraOrbit::new(look_at, look_at, target).is_none());
+        assert!(CameraOrbit::new(Vec3::new(0., 10., 0.), look_at, target).is_none());
+        let mut transform = Transform::new();
+        transform.set_position(&eye).look_at(&look_at);
+        assert!(camera_faces_target(&transform, look_at));
+        assert!(!camera_faces_target(&transform, Vec3::new(10., 0., 0.)));
+        transform.rotate_axis_angle_local(&Vec3::new(0., 0., 1.), 0.5);
+        assert!(!camera_faces_target(&transform, look_at));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m08_camera_orbits_follow_native_angles_and_cached_endpoints() {
+        use super::{CameraOrbit, Vec3};
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        for block in ["2", "3"] {
+            for (name, pitch, yaw, distance) in [
+                ("viewfloor", 50_f32, 89.5_f32, 398.8_f32),
+                ("restoreMode5", 7_f32, 225_f32, 293_f32),
+            ] {
+                let bytes = vfs
+                    .read_to_end(&format!("/gamedata/scenedata/M08/{block}/{name}.cam"))
+                    .unwrap();
+                let file = CameraDataFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+                let data = file.get_camera_data(name).unwrap();
+                let target = data.orbit_target().unwrap();
+                let start_target = Vec3::new(-600., 260., 360.);
+                let start_eye = Vec3::new(-300., 560., 660.);
+                let orbit = CameraOrbit::new(start_eye, start_target, target).unwrap();
+                assert!(Vec3::sub(&orbit.pose(0.).0, &start_eye).norm() < 0.001);
+                let (eye, look_at) = orbit.pose(1.);
+                assert!(
+                    Vec3::sub(
+                        &eye,
+                        &Vec3::new(
+                            target.cached_eye[0],
+                            target.cached_eye[1],
+                            target.cached_eye[2]
+                        ),
+                    )
+                    .norm()
+                        < 0.001
+                );
+                let (eye, look_at_mid) = orbit.pose(0.5);
+                let expected_target = Vec3::new(
+                    (start_target.x + look_at.x) / 2.,
+                    (start_target.y + look_at.y) / 2.,
+                    (start_target.z + look_at.z) / 2.,
+                );
+                assert!(Vec3::sub(&look_at_mid, &expected_target).norm() < 0.001);
+                let offset = Vec3::sub(&eye, &look_at_mid);
+                let measured_yaw = (-offset.x).atan2(-offset.z).to_degrees();
+                let measured_pitch = offset.y.atan2(offset.x.hypot(offset.z)).to_degrees();
+                let expected_yaw = 225. + super::wrap_deg(yaw - 225.) / 2.;
+                let expected_pitch = (35.26439 + pitch) / 2.;
+                assert!(super::wrap_deg(measured_yaw - expected_yaw).abs() < 0.001);
+                assert!((measured_pitch - expected_pitch).abs() < 0.001);
+                assert!((offset.norm() - (519.61523 + distance) / 2.).abs() < 0.001);
+                let mut run = super::CameraRun {
+                    waypoints: Vec::new(),
+                    segment_lengths: Vec::new(),
+                    total_length: 0.,
+                    look_at: start_target,
+                    elapsed: 0.,
+                    duration: data.duration(),
+                    orbit: Some(orbit),
+                };
+                assert!(run.advance(0.).is_none());
+                assert!(run.advance(f32::NAN).is_none());
+                assert_eq!(run.elapsed, 0.);
+                let halfway = run.advance(data.duration() / 2.).unwrap();
+                assert!(Vec3::sub(&halfway.0, &eye).norm() < 0.001);
+                assert!(run.elapsed < run.duration);
+                let endpoint = run.advance(data.duration() / 2.).unwrap();
+                assert_eq!(run.elapsed, run.duration);
+                assert!(Vec3::sub(&endpoint.1, &look_at).norm() < 0.001);
+                assert!(Vec3::sub(&run.advance(10.).unwrap().0, &endpoint.0).norm() < 0.001);
+            }
+        }
+    }
 
     #[test]
     fn player_blend_keeps_visibility_until_completion_and_cancel_does_not_apply_endpoint() {

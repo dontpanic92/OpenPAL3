@@ -2,7 +2,7 @@
 //!
 //! Replaces the fat `IPal4ActorControllerContext`. Carries only the
 //! truly PAL4-specific surface the scripted actor controller needs:
-//! the engine-driven party-leader index plus per-scene event-trigger
+//! the party-leader index, per-player camera following and per-scene event-trigger
 //! dispatch. Every other concern (input, raycast, camera, leader
 //! entity, animation) flows in through generic scriptable engine
 //! protos at controller-construction time, not through this object.
@@ -53,12 +53,22 @@ impl Pal4GameContext {
 }
 
 impl IPal4GameContextImpl for Pal4GameContext {
+    fn camera_follow_enabled(&self) -> bool {
+        self.session.borrow().upgrade().map_or(true, |session| {
+            session
+                .borrow()
+                .state()
+                .camera_follows_player(self.current_leader.get())
+        })
+    }
+
     fn menu_input_blocked(&self) -> bool {
         self.session
             .borrow()
             .upgrade()
             .is_some_and(|session| session.borrow().player_input_blocked())
     }
+
     fn current_leader(&self) -> std::os::raw::c_int {
         self.current_leader.get() as i32
     }
@@ -70,5 +80,32 @@ impl IPal4GameContextImpl for Pal4GameContext {
             .collision_world()
             .inner::<CollisionWorldComponent>()
             .evaluate_segment_triggers(&origin, &end);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openpal4::session::Pal4Session;
+    use radiance::scene::CoreScene;
+    use std::rc::Rc;
+
+    #[test]
+    fn camera_follow_reads_bound_session_for_the_selected_controller_player() {
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        let context = Pal4GameContext::create(CoreScene::create());
+        let host = context.inner::<Pal4GameContext>();
+        host.set_session(Rc::downgrade(&session));
+        session.borrow_mut().state_mut().set_camera_auto_seek(false);
+        assert!(!context.camera_follow_enabled());
+        assert!(!context.menu_input_blocked());
+        session.borrow_mut().state_mut().set_leader(2);
+        session.borrow_mut().state_mut().set_camera_auto_seek(true);
+        assert!(!context.camera_follow_enabled());
+        host.set_current_leader(2);
+        assert!(context.camera_follow_enabled());
+        host.set_current_leader(1);
+        assert!(!context.camera_follow_enabled());
+        assert!(!context.menu_input_blocked());
     }
 }

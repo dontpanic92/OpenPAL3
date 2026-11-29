@@ -2308,3 +2308,112 @@ and PNG readback. Owned game and slots96/97 are removed; user saves are unchange
 M20 wait-mode2 programs, other automatic compounds and animated-skin clipping
 remain gated. Floating motion census remains **71**; these are non-floating
 mechanisms, not additional rideable surfaces.
+
+### Native camera-orbit prerequisite
+
+The four standalone M08/2 and M08/3 `camera1`/`camera2` programs contain task11,
+using `viewfloor.cam` and `restoreMode5.cam`. Their camera files each contain
+one named record and a `SCLD_Extend` cached eye/look-at pair, not a waypoint
+animation. The correctly invoked original `M08.csb` string-table inspection
+does not contain either mechanism name or either camera filename.
+
+Native task11 startup (`0x005931d0`) builds camera-data tasks, temporarily
+changes the global input mode and disables camera distance optimization.
+Completion (`0x00593350`) restores those settings and performs the authored
+autoseek. These ownership and controller semantics are **not implemented by
+this prerequisite**; enabling task11 on an ordinary script camera run would
+not reproduce them.
+
+The inner camera-data task (`0x00591800`, update `0x005920d0`) confirms that
+the float at record+0x2c is distance, record+0x30 selects eye/look-at coordinate
+mode, and record+0x34 is duration. Noninstant startup derives angular deltas
+from the named cached vectors. Mode1 interpolates the captured look-at,
+yaw/pitch deltas and distance; it does not linearly move the eye while
+immediately snapping the look-at. Its orbit endpoint is:
+
+```text
+eye = look_at + (-sin(yaw)*cos(pitch)*distance,
+                 sin(pitch)*distance,
+                -cos(yaw)*cos(pitch)*distance)
+```
+
+The camera reader now exposes this bounded mode1/noninstant family with
+auxiliary integer fields `(-1,-1,0)`, positive finite distance/duration and
+finite named vectors. VM camera runs use the orbit interpolation only with
+a known, unrolled current target: either a still-matching previous camera
+pose or the leader when the transform actually faces that point. Pose caches
+are invalidated on block replacement and explicit camera restoration.
+Unsupported formats, poles, rolled views and unknown targets retain the
+existing legacy fallback; that fallback is not claimed as native parity.
+Zero/invalid simulation deltas cannot advance a camera run, and completion
+clamps at the authored duration. No extra input lock is introduced here.
+
+Five focused regressions pass: named-property decoding and malformed/unsupported
+admission, moving look-at and authored distance, shortest-arc yaw and target
+validation, legacy polyline timing, and all four original M08 records including
+midpoints, cached endpoints, pause and exact-duration completion. Affected
+all-target checks, formatting and the release build pass.
+
+Final-release live validation of original M15/2 `trans19` / `func7007`
+passes all four `viewG` camera trajectories against an independent orbit
+oracle, including intermediate eye/orientation, endpoints, script wait
+progression, pause, PNG readback and replacement during an active camera
+shot. The existing jigsaw fallback is used to reach that original callback;
+this is a camera check, not puzzle-gameplay parity. User-save hashes are
+unchanged and owned test slots are removed.
+
+Task11's proximity admission, retrigger/disappearance lifecycle, scoped input
+ownership and autoseek/preset integration remain pending. M14 task11-14
+compounds remain gated wholesale. No floating motion program or rideable
+surface is added by this slice.
+
+### Per-player camera following
+
+Native `giCameraAutoSeek` (`0x005d4040`) forwards the boolean's low byte to
+the party manager. Its setter (`0x00441260`) clears all four player flags
+at `player+0xb0c` (player stride `0xb14`), then assigns the current leader's
+flag. Switching leaders does not transfer that flag. This is separate from
+movement locking and from immediately seeking the camera to a player.
+
+`giCameraSetMode` (`0x005d2f80`) also invokes the same setter with its second
+argument. The shared follow-mask side effect is now honored for valid modes
+0-5; preset transforms and the remaining mode-specific behavior are not
+implemented. Omitting this side effect after implementing autoseek would
+leave some original scripts with following disabled after their cutscenes.
+Task11's authored autoseek field is a different operation: its completion
+reselects the camera preset and seeks to the leader, not the party follow-mask
+setter. It must not simply be routed to `giCameraAutoSeek`.
+
+The session now persists four `camera_follow_players` flags. The existing
+all-player following default is retained until a script selects a follow
+target. `IPal4GameContext::camera_follow_enabled` reads the bound session
+for the controller's selected player; binding that context before scene
+publication remains required. The p7 party controller checks the flag only
+after movement, collision/event evaluation and animation updates, so turning
+following off cannot accidentally lock movement or overwrite a durable
+script lock.
+
+The bounded disabled-follow path suspends the p7 camera block, including
+its orbit input. Manual orbit controls around a fixed non-leader target
+remain unsupported; this is not a claim of native manual-camera parity.
+Enabled free-camera orbit settings still have their existing reset behavior
+on reload. This slice persists the follow mask and retains disabled fixed
+views, not native presets or free-orbit controller settings.
+
+Two focused regressions verify clear-all/current-leader semantics, leader
+changes, underlying lock preservation, JSON persistence and the bound
+host-to-controller getter. All ten camera-related regressions, affected
+all-target checks, formatting and the release build pass.
+
+Final-release live checks pass in original Q01 for leaders0 and1: matching
+and nonmatching follow masks, real ground movement with control unlocked,
+camera-block gating, saved flags, enabled following after reload and exact
+disabled-view restoration. The original M15/2 `trans19` / `func7007` callback
+also passes its disable/restore follow-mask transitions along with all four
+`viewG` trajectories, waits, pause, PNG and active-shot replacement.
+User-save hashes are unchanged; owned test slots are removed.
+
+Standalone M08 task11 execution still requires proximity/retrigger and
+disappearance lifecycle, scoped input ownership, native presets, camera
+distance optimization and completion/cancellation integration. M14 task11-14
+compounds remain gated wholesale; floating motion/surface census is unchanged.

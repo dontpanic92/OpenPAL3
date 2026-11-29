@@ -243,6 +243,7 @@ interface IPal4GameContext: IUnknown {
     // `player_id` matches drives input.
     int current_leader();
     bool menu_input_blocked();
+    bool camera_follow_enabled();
 
     // Walks every `SceneEventTrigger` registered for the current
     // scene, dispatching each one's check callback with the

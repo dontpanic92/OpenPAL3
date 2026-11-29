@@ -42,6 +42,14 @@ pub struct CameraData {
     data: Pal4NodeSection,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CameraOrbitTarget {
+    pub look_at: [f32; 3],
+    pub cached_eye: [f32; 3],
+    pub cached_look_at: [f32; 3],
+    pub distance: f32,
+}
+
 impl CameraData {
     pub fn get_look_at(&self) -> [f32; 3] {
         self.look_at
@@ -77,9 +85,48 @@ impl CameraData {
         self.is_instant != 0
     }
 
-    /// Returns the raw integer/float fields whose exact semantics are still
-    /// unknown. Useful for debugging camera-data parsing (the field interpreted
-    /// as `duration` is currently a best guess).
+    /// The bounded noninstant orbit family. Native startup derives angular
+    /// deltas from the named cached vectors, not the header's Euler fields.
+    pub fn orbit_target(&self) -> Option<CameraOrbitTarget> {
+        if self.is_instant != 0
+            || self.unknown_i3 != 1
+            || self.unknown_i1 != -1
+            || self.unknown_i2 != -1
+            || self.unknown_i5 != 0
+            || !self.duration.is_finite()
+            || self.duration <= 0.
+            || !self.unknown_f1.is_finite()
+            || self.unknown_f1 <= 0.
+        {
+            return None;
+        }
+        let node = self.data.root.as_ref()?.get_child_by_name("SCLD_Extend")?;
+        let vector = |prefix: &str| {
+            let mut result = [0.; 3];
+            for (value, axis) in result.iter_mut().zip(["x", "y", "z"]) {
+                *value = node
+                    .get_property_by_name(&format!("SCLD_Extend_{prefix}_{axis}"))?
+                    .f32()?;
+                if !value.is_finite() {
+                    return None;
+                }
+            }
+            Some(result)
+        };
+        let target = CameraOrbitTarget {
+            look_at: self.look_at,
+            cached_eye: vector("eye")?,
+            cached_look_at: vector("lookat")?,
+            distance: self.unknown_f1,
+        };
+        target
+            .look_at
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(target)
+    }
+
+    /// Raw fields retained for camera-data diagnostics.
     pub fn debug_fields(&self) -> (i32, i32, f32, i32, f32, i32, i32) {
         (
             self.unknown_i1,
@@ -90,5 +137,94 @@ impl CameraData {
             self.is_instant,
             self.unknown_i5,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CameraData;
+    use crate::utils::{Pal4Node, Pal4NodeProperty, Pal4NodePropertyValue, Pal4NodeSection};
+    use binrw::BinRead;
+
+    #[test]
+    fn camera_orbit_uses_named_vectors_and_rejects_unsupported_fields() {
+        let mut section =
+            Pal4NodeSection::read(&mut std::io::Cursor::new([2, 0, 0, 0, 2, 0, 0, 0])).unwrap();
+        let properties = [
+            ("eye_x", 10.),
+            ("eye_y", 20.),
+            ("eye_z", 30.),
+            ("lookat_x", 4.),
+            ("lookat_y", 5.),
+            ("lookat_z", 6.),
+        ]
+        .into_iter()
+        .map(|(name, value)| {
+            Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                name: format!("SCLD_Extend_{name}").into(),
+                value,
+            })
+        })
+        .collect();
+        section.root = Some(Pal4Node {
+            name: "root".into(),
+            property_count: 0,
+            properties: Vec::new(),
+            children_count: 1,
+            children: vec![Box::new(Pal4Node {
+                name: "SCLD_Extend".into(),
+                property_count: 6,
+                properties,
+                children_count: 0,
+                children: Vec::new(),
+            })],
+        });
+        let mut data = CameraData {
+            name: "camera".into(),
+            look_at: [1., 2., 3.],
+            unknown: [0.; 3],
+            unknown_i1: -1,
+            unknown_i2: -1,
+            unknown_f1: 30.,
+            unknown_i3: 1,
+            duration: 2.,
+            is_instant: 0,
+            unknown_i5: 0,
+            data: section,
+        };
+        let target = data.orbit_target().unwrap();
+        assert_eq!(target.cached_eye, [10., 20., 30.]);
+        assert_eq!(target.cached_look_at, [4., 5., 6.]);
+        let node = &mut data.data.root.as_mut().unwrap().children[0];
+        node.properties.reverse();
+        assert_eq!(data.orbit_target().unwrap().cached_eye, target.cached_eye);
+        data.unknown_i3 = 0;
+        assert!(data.orbit_target().is_none());
+        data.unknown_i3 = 1;
+        data.is_instant = 1;
+        assert!(data.orbit_target().is_none());
+        data.is_instant = 0;
+        data.unknown_i1 = 1;
+        assert!(data.orbit_target().is_none());
+        data.unknown_i1 = -1;
+        data.unknown_i2 = 1;
+        assert!(data.orbit_target().is_none());
+        data.unknown_i2 = -1;
+        data.duration = f32::NAN;
+        assert!(data.orbit_target().is_none());
+        data.duration = 2.;
+        data.unknown_f1 = f32::INFINITY;
+        assert!(data.orbit_target().is_none());
+        data.unknown_f1 = target.distance;
+        if let Pal4NodeProperty::Float(property) =
+            &mut data.data.root.as_mut().unwrap().children[0].properties[0]
+        {
+            property.value = f32::NAN;
+        }
+        assert!(data.orbit_target().is_none());
+        data.data.root.as_mut().unwrap().children[0]
+            .properties
+            .clear();
+        assert!(data.orbit_target().is_none());
     }
 }
