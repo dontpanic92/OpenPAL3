@@ -307,6 +307,7 @@ impl Pal4VmContext {
             self.scene.borrow().prepare_platform_rider(leader);
             self.tick_object_motions(notice_dt);
             self.tick_object_switches(notice_dt);
+            self.tick_object_links(notice_dt);
             self.scene.borrow().carry_platform_rider();
         }
         if let Some(source) = self.bgm_source.as_mut() {

@@ -2045,3 +2045,76 @@ these restored landings and another reload under the existing puzzle-success
 fallback. This is not a jigsaw solve or a claim of fixed-landings visibility
 changes from that callback: it touches moving H platforms, not the fixed ones.
 Owned validation game and slots96/97 are removed; user slots1-5 remain unchanged.
+
+### Forward-only multi-leg floating motion
+
+M15/1 `JPuzzleC03` is the only original floating `(16,0,0)` program. It has
+two silent 1.2-second translation legs, manual touch-type1 activation, no
+task6, and store=0. The first waypoint is `(113.966095,389.6297,1469.078)`;
+the second is `(74.14251,389.6297,1309.9594)`. Its authored flipped rotation
+`(180,341.002289,180)` remains intact. The native floating normalization
+overrides its authored disappearance/single-use flags.
+
+The sequential runner now distinguishes an explicit rollback task from a
+forward-only program. Each leg still captures its own start and uses strict
+predecessor-relative delays and separate start/update/finish ticks. Without
+task6 the primary group settles at the final waypoint: there is no reverse
+group, implicit return or automatic restart. Explicit reset/manual reactivation
+remain available. Only complete silent nonstored, nonrepeating manual sequences
+are admitted through this new branch; automatic/stored/sounded and controller
+variants remain gated rather than receiving guessed lifecycle behavior.
+
+Supported floating motion census is now **71**, with 146 empty surfaces and
+127 singleton boarding-script programs unchanged. The original-asset regression
+verifies manual startup, both waypoints, unchanged full orientation, busy-start
+rejection, pause/disable, settlement, cancellation/reactivation and cursor/pose
+round trips at every tick. It rejects an invented Returning cursor for this
+forward-only source and still rejects stored/automatic mutations.
+
+All 38 focused tests, affected all-target checks, the release build, formatting
+and whitespace checks pass. Final-release live validation invokes original
+`ctrlC_2`/`func7003` under the existing puzzle-success fallback and verifies
+both C03 waypoints, every-step actual-mesh leader transport, pause, unchanged
+visibility, final settlement without return/repetition, and nonstored reload
+back at the authored start. Owned game and slots96/97 are removed; original
+user saves remain unchanged. Camera/activation-controller compounds and actual
+puzzle gameplay are still incomplete.
+
+### Automatic linked-touch FLOAT controller
+
+M17/4 `autoexe` is a complete nonstored, nonrepeating automatic FLOAT program
+containing three nonwaiting task17 links to `rotate1`, `rotate2`, `rotate3`.
+It now runs in original order using the shared predecessor-relative clocks,
+with separate start/update and group-settlement ticks. It stays visible despite
+authored disappearance, does not automatically repeat, pauses with simulation,
+and starts once again on a fresh nonstored scene load.
+
+Native task17 configuration is `0x00598d50`; startup `0x00598a80` clears its
+dispatch flag, and first update `0x00598aa0` calls the target's touch slot
+`0x50` once. Nonwaiting completion is set during that update; the authored
+`EXPT_TIME=0.1` is not a movement duration or additional wait. Native group
+update `0x005ec0b0` checks completion after the update and recognizes group
+settlement on a later tick. Machine touch `0x005a1400` rejects an already
+running machine before destroying its groups. This is distinct from task15
+activation/reset: touching the already automatic rings must not restart them.
+
+Registration/startup require the complete target programs and supported camera
+clipping. Missing/unsupported targets prevent the entire source from starting;
+waited, stored, repeating, mixed and inventory-conditioned variants stay gated.
+Reset cancels pending links without rearming automatic startup. The native
+FLOAT mesh uses the existing rigid collider/boarding path when available.
+Motion census remains **71**; this controller is not another motion program.
+
+The broader pure-link controllers are not safe to enable just because task17
+is understood: M14/1 `autoLava` and M14/3 `antoLava` target unfinished obstacle
+programs with randomized task19 waits, movement effects and task6; M17/1 and
+M17/3 `ctrlr` target obstacle launch/effect programs with task22 self-rotation
+and rollback. Their complete dependencies, hazards and lifecycle remain gated.
+
+All **44** focused platform/mechanism/scene tests pass, including original
+dependencies, ordered dispatch, exact-delay equality, missing-target and
+rendering gates, busy/restart/cancellation, reset wiring and existing ring
+rotation. Affected checks, release build and formatting pass. Final-release
+live validation verifies the original M17/4 startup order, pause before
+dispatch, no repetition/disappearance and exactly one startup replay after
+save/reload. Owned game and slots96/97 are removed; user saves are unchanged.

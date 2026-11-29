@@ -1107,6 +1107,150 @@ enum SwitchPhase {
     Target,
 }
 
+pub(crate) struct ObjectLinks {
+    targets: Vec<(String, f32)>,
+    clocks: Option<Vec<MotionTaskClock>>,
+    automatic_pending: bool,
+    pub(crate) render_ready: bool,
+}
+
+impl ObjectLinks {
+    pub(crate) fn from_entry(entry: &GobEntry, kind: u32) -> Option<RefCell<Self>> {
+        let integer = |name, default| {
+            entry
+                .get_property(name)
+                .or_else(|| entry.get_parameter(name))
+                .and_then(GobProperty::value_i32)
+                .unwrap_or(default)
+        };
+        if kind != GobObjectType::FLOAT
+            || !super::platforms::supported_metadata(entry)
+            || integer(fileformats::pal4::gob::GobFloatProperty::AUTO_TOUCH, 0) != 1
+            || integer(fileformats::pal4::gob::GobFloatProperty::TOUCH_TYPE, 1) != 1
+            || integer(Machine::REPEAT, 0) != 0
+            || integer(Fixed::STORE, 0) != 0
+            || integer(Fixed::RESEARCH_NUM, -1) != -1
+            || integer(Fixed::VALIDFOR, -1) != -1
+            || integer(Fixed::MARKER, 0) != 0
+            || integer(Fixed::HIDE, 0) != 0
+            || !matches!(integer(Fixed::CLIP, 0), 0 | 1)
+            || !matches!(integer(Fixed::AUTO_DISAPPEAR, 0), 0 | 1)
+        {
+            return None;
+        }
+        let mut targets = Vec::new();
+        for property in &entry.parameters {
+            let GobProperty::GobPropertyObjectArray(array) = property else {
+                continue;
+            };
+            if property.name() == Machine::CONDITION {
+                if array.0.iter().any(|condition| {
+                    condition
+                        .get_property(Machine::PROPID)
+                        .and_then(GobProperty::value_i32)
+                        .is_some_and(|id| id >= 0)
+                }) {
+                    return None;
+                }
+            } else if property.name().starts_with(Machine::TASK_LIST_PREFIX) {
+                for task in &array.0 {
+                    if task.get_property(Task::TYPE)?.value_i32()? != 17
+                        || task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
+                        || task.get_property(Task::TOUCH_OTHER_WAIT)?.value_i32()? != 0
+                    {
+                        return None;
+                    }
+                    let wait = task.get_property(Task::WAIT_TIME)?.value_f32()?;
+                    let duration = task.get_property(Task::EXPT_TIME)?.value_f32()?;
+                    let target = task.get_property(Task::TOUCH_OTHER_NAME)?.value_string()?;
+                    if target.is_empty()
+                        || !wait.is_finite()
+                        || wait < 0.
+                        || !duration.is_finite()
+                        || duration < 0.
+                    {
+                        return None;
+                    }
+                    targets.push((target.to_owned(), wait));
+                }
+            }
+        }
+        if targets.is_empty() {
+            return None;
+        }
+        Some(RefCell::new(Self {
+            targets,
+            clocks: None,
+            automatic_pending: true,
+            render_ready: integer(Fixed::CLIP, 0) == 0,
+        }))
+    }
+
+    fn start(&mut self) -> bool {
+        if !self.render_ready || self.clocks.is_some() {
+            return false;
+        }
+        self.automatic_pending = false;
+        self.clocks = Some(vec![MotionTaskClock::new(); self.targets.len()]);
+        true
+    }
+
+    fn advance(&mut self, delta: f32) -> Vec<String> {
+        if !delta.is_finite() || delta <= 0. || !self.render_ready {
+            return Vec::new();
+        }
+        if self.automatic_pending {
+            self.start();
+            return Vec::new();
+        }
+        let Some(clocks) = self.clocks.as_mut() else {
+            return Vec::new();
+        };
+        let mut targets = Vec::new();
+        let mut finished = true;
+        for index in 0..clocks.len() {
+            if clocks[index].phase == TaskPhase::Finished {
+                continue;
+            }
+            finished = false;
+            // Native task17 dispatches once on its first update, not its start.
+            if clocks[index].phase == TaskPhase::Running {
+                targets.push(self.targets[index].0.clone());
+            }
+            let previous = index.checked_sub(1).map(|i| clocks[i]);
+            clocks[index].advance(index, previous, delta, self.targets[index].1, None);
+        }
+        if finished {
+            self.clocks = None;
+        }
+        targets
+    }
+
+    pub(crate) fn targets_supported(&self, scene: &ComRc<radiance::comdef::IScene>) -> bool {
+        use radiance::scene::ISceneExt;
+        let entities = scene.find_entities_by_tag(TAG_OBJECT);
+        self.targets.iter().all(|(name, _)| {
+            entities
+                .iter()
+                .find(|entity| entity.name() == *name)
+                .is_some_and(|entity| {
+                    object_component(entity).is_some_and(|component| {
+                        let component = component.inner::<Pal4ObjectComponent>();
+                        component.continuous_rotation.is_some()
+                            || (component.motion.is_some()
+                                && (component.object_type() != GobObjectType::FLOAT
+                                    || component.platform.get()))
+                    })
+                })
+        })
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.clocks = None;
+        self.automatic_pending = false;
+    }
+}
+
 pub(crate) struct ObjectSwitch {
     script: String,
     action: String,
@@ -1267,6 +1411,32 @@ impl ObjectSwitch {
 }
 
 impl Pal4VmContext {
+    pub(crate) fn tick_object_links(&mut self, delta_sec: f32) {
+        let entities = self.scene.borrow().scene.find_entities_by_tag(TAG_OBJECT);
+        for entity in entities {
+            if !entity.enabled() {
+                continue;
+            }
+            let Some(component) = object_component(&entity) else {
+                continue;
+            };
+            let Some(links) = component.inner::<Pal4ObjectComponent>().links.as_ref() else {
+                continue;
+            };
+            let targets = {
+                let mut links = links.borrow_mut();
+                if !links.targets_supported(&self.scene.borrow().scene) {
+                    continue;
+                }
+                links.advance(delta_sec)
+            };
+            for target in targets {
+                self.touch_object_motion(&target);
+                log::debug!("PAL4 linked touch: {} -> {}", entity.name(), target);
+            }
+        }
+    }
+
     pub(crate) fn move_script_object(
         &self,
         name: &str,
@@ -1396,6 +1566,12 @@ impl Pal4VmContext {
             return false;
         };
         let component = component.inner::<Pal4ObjectComponent>();
+        if let Some(links) = component.links.as_ref() {
+            let mut links = links.borrow_mut();
+            return entity.enabled()
+                && links.targets_supported(&self.scene.borrow().scene)
+                && links.start();
+        }
         if component.object_type() == GobObjectType::FLOAT && !component.platform.get() {
             return false;
         }
@@ -1553,6 +1729,302 @@ impl Pal4VmContext {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        use super::super::{comdef::IPal4ObjectComponent, scene::Pal4Scene};
+        use radiance::comdef::IComponent;
+        for (scene, block, name) in [
+            ("M14", "1", "autoLava"),
+            ("M14", "3", "antoLava"),
+            ("M17", "1", "ctrlr"),
+            ("M17", "3", "ctrlr"),
+            ("M17", "4", "autoexe"),
+        ] {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let index = gob
+                .entries
+                .iter()
+                .position(|entry| entry.name.to_string().unwrap() == name)
+                .unwrap();
+            let entry = &gob.entries[index];
+            if name != "autoexe" {
+                assert!(ObjectLinks::from_entry(entry, gob.header.object_types[index]).is_none());
+                continue;
+            }
+            let fresh = || {
+                ObjectLinks::from_entry(entry, gob.header.object_types[index])
+                    .unwrap()
+                    .into_inner()
+            };
+            let mut links = fresh();
+            assert_eq!(links.targets.len(), 3);
+            let mut target_scene = Pal4Scene::new_empty();
+            assert!(!links.targets_supported(&target_scene.scene));
+            for (target, _) in &links.targets {
+                let index = gob
+                    .entries
+                    .iter()
+                    .position(|entry| entry.name.to_string().unwrap() == *target)
+                    .unwrap();
+                let entry = &gob.entries[index];
+                assert!(
+                    super::super::scene::continuous_rotation_speed(
+                        entry,
+                        gob.header.object_types[index],
+                    )
+                    .is_some()
+                );
+                let entity = CoreEntity::create(target.clone(), true);
+                let component = Pal4ObjectComponent::create(
+                    entry.clone(),
+                    gob.header.object_types[index],
+                    Mat44::new_identity(),
+                );
+                entity.add_component(
+                    IPal4ObjectComponent::uuid(),
+                    component.query_interface::<IComponent>().unwrap(),
+                );
+                entity.add_tag(TAG_OBJECT);
+                target_scene.scene.add_entity(entity);
+                assert_eq!(
+                    links.targets_supported(&target_scene.scene),
+                    target == "rotate3",
+                    "every dependency is required before starting"
+                );
+            }
+            assert!(links.advance(1.).is_empty(), "rendering gate");
+            links.render_ready = true;
+            let mut dispatched = Vec::new();
+            for tick in 0..20 {
+                for target in links.advance(0.125) {
+                    dispatched.push((tick, target));
+                }
+                let before = serde_json::to_value(&links.clocks).unwrap();
+                assert!(links.advance(0.).is_empty());
+                assert_eq!(before, serde_json::to_value(&links.clocks).unwrap());
+                if tick == 1 {
+                    assert!(!links.start(), "busy controller must not restart");
+                }
+            }
+            assert_eq!(
+                dispatched,
+                links
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, _))| (2 + i * 2, name.clone()))
+                    .collect::<Vec<_>>()
+            );
+            assert!(!links.automatic_pending);
+            assert!(links.clocks.is_none());
+            assert!(links.start(), "explicit native touch may restart");
+            links.cancel();
+            assert!(links.advance(100.).is_empty());
+
+            let mut delayed = fresh();
+            delayed.render_ready = true;
+            delayed.targets[1].1 = 0.125;
+            let mut ticks = Vec::new();
+            for tick in 0..12 {
+                ticks.extend(delayed.advance(0.125).into_iter().map(|_| tick));
+            }
+            assert_eq!(ticks, [2, 5, 7], "strict predecessor-relative wait");
+
+            let source = CoreEntity::create(name.into(), true);
+            let component = Pal4ObjectComponent::create(
+                entry.clone(),
+                gob.header.object_types[index],
+                Mat44::new_identity(),
+            );
+            {
+                let mut program = component
+                    .inner::<Pal4ObjectComponent>()
+                    .links
+                    .as_ref()
+                    .unwrap()
+                    .borrow_mut();
+                program.render_ready = true;
+                assert!(program.start());
+            }
+            source.add_component(
+                IPal4ObjectComponent::uuid(),
+                component.query_interface::<IComponent>().unwrap(),
+            );
+            source.add_tag(TAG_OBJECT);
+            target_scene.scene.add_entity(source);
+            assert!(target_scene.reset_object(name));
+            let program = component
+                .inner::<Pal4ObjectComponent>()
+                .links
+                .as_ref()
+                .unwrap()
+                .borrow();
+            assert!(program.clocks.is_none());
+            assert!(!program.automatic_pending);
+
+            for property_name in [Machine::REPEAT, Fixed::STORE] {
+                let mut invalid = entry.clone();
+                if let Some(GobProperty::GobPropertyI32(property)) = invalid
+                    .properties
+                    .iter_mut()
+                    .chain(invalid.parameters.iter_mut())
+                    .find(|property| property.name() == property_name)
+                {
+                    property.value = 1;
+                    assert!(
+                        ObjectLinks::from_entry(&invalid, gob.header.object_types[index]).is_none()
+                    );
+                }
+                for property_name in [Task::TYPE, Task::WAIT_MODE, Task::TOUCH_OTHER_WAIT] {
+                    let mut invalid = entry.clone();
+                    let task = invalid
+                        .parameters
+                        .iter_mut()
+                        .find_map(|property| {
+                            if property.name().starts_with(Machine::TASK_LIST_PREFIX) {
+                                if let GobProperty::GobPropertyObjectArray(array) = property {
+                                    return array.0.first_mut();
+                                }
+                            }
+                            None
+                        })
+                        .unwrap();
+                    let property = task
+                        .properties
+                        .iter_mut()
+                        .find(|property| property.name() == property_name)
+                        .unwrap();
+                    if let GobProperty::GobPropertyI32(property) = property {
+                        property.value = if property_name == Task::TYPE { 15 } else { 2 };
+                    }
+                    assert!(
+                        ObjectLinks::from_entry(&invalid, gob.header.object_types[index]).is_none()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_forward_sequence_is_manual_reaches_both_waypoints_and_never_rolls_back() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M15/1/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let entry = gob
+            .entries
+            .iter()
+            .find(|e| e.name.to_string().unwrap() == "JPuzzleC03")
+            .unwrap();
+        let fresh = || ObjectMotion::from_entry(entry, GobObjectType::FLOAT).unwrap();
+        let parsed = fresh();
+        let mut motion = parsed.borrow_mut();
+        assert!(!motion.stored);
+        let entity = CoreEntity::create("JPuzzleC03".into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_matrix(motion.initial_transform);
+        let initial = motion.initial_transform;
+        motion.advance(&entity, 1.);
+        assert!(!motion.running());
+        assert_eq!(
+            entity.transform().borrow().matrix().floats(),
+            initial.floats()
+        );
+        assert!(motion.start(&entity));
+        assert!(!motion.start(&entity));
+        let points = [
+            Vec3::new(113.966095, 389.6297, 1469.078),
+            Vec3::new(74.14251, 389.6297, 1309.9594),
+        ];
+        let mut reached = [false; 2];
+        for _ in 0..100 {
+            let saved: MotionProgress =
+                serde_json::from_str(&serde_json::to_string(&motion.snapshot(&entity)).unwrap())
+                    .unwrap();
+            let restored = fresh();
+            let mut restored = restored.borrow_mut();
+            let reloaded = CoreEntity::create("reloaded".into(), true);
+            assert!(restored.restore(&reloaded, saved));
+            motion.advance(&entity, 0.1);
+            restored.advance(&reloaded, 0.1);
+            assert_eq!(
+                entity.transform().borrow().matrix().floats(),
+                reloaded.transform().borrow().matrix().floats()
+            );
+            let position = entity.transform().borrow().position();
+            for (index, target) in points.iter().enumerate() {
+                if Vec3::sub(&position, target).norm() < 0.001 {
+                    reached[index] = true;
+                }
+            }
+            for row in 0..3 {
+                for col in 0..3 {
+                    assert_eq!(
+                        entity.transform().borrow().matrix()[row][col],
+                        initial[row][col]
+                    );
+                }
+            }
+        }
+        assert_eq!(reached, [true, true]);
+        assert!(!motion.running());
+        assert!(Vec3::sub(&entity.transform().borrow().position(), &points[1]).norm() < 0.001);
+        assert_eq!(motion.progress.remaining, -1);
+        assert!(motion.start(&entity));
+        entity.set_enabled(false);
+        let paused = serde_json::to_value(motion.snapshot(&entity)).unwrap();
+        motion.advance(&entity, 10.);
+        assert_eq!(
+            serde_json::to_value(motion.snapshot(&entity)).unwrap(),
+            paused
+        );
+        entity.set_enabled(true);
+        motion.cancel();
+        motion.advance(&entity, 10.);
+        assert!(!motion.running());
+        assert!(motion.start(&entity));
+        let mut invalid = serde_json::to_value(motion.snapshot(&entity)).unwrap();
+        invalid["sequential"]["phase"] = "Returning".into();
+        let before = *entity.transform().borrow().matrix();
+        assert!(!motion.restore(&entity, serde_json::from_value(invalid).unwrap()));
+        assert_eq!(
+            entity.transform().borrow().matrix().floats(),
+            before.floats()
+        );
+        for name in [
+            fileformats::pal4::gob::GobFixedProperty::STORE,
+            fileformats::pal4::gob::GobFloatProperty::AUTO_TOUCH,
+        ] {
+            let mut unsupported = entry.clone();
+            let property = unsupported
+                .properties
+                .iter_mut()
+                .chain(&mut unsupported.parameters)
+                .find(|p| p.name() == name)
+                .unwrap();
+            let GobProperty::GobPropertyI32(property) = property else {
+                panic!()
+            };
+            property.value = 1;
+            assert!(ObjectMotion::from_entry(&unsupported, GobObjectType::FLOAT).is_none());
+        }
+    }
+
     use super::super::{
         comdef::IPal4ObjectComponent,
         scene::Pal4Scene,

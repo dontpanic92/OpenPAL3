@@ -284,7 +284,7 @@ pub(super) struct SequentialMotion {
     reference: Vec3,
     legs: Vec<Leg>,
     start_wait: f32,
-    rollback_wait: f32,
+    rollback_wait: Option<f32>,
     repeat: bool,
     progress: SequentialProgress,
 }
@@ -301,7 +301,7 @@ impl SequentialMotion {
         if kind != GobObjectType::FLOAT
             || !super::platforms::supported_motion_metadata(entry)
             || integer(Float::TOUCH_TYPE, 1) != 1
-            || integer(Float::AUTO_TOUCH, 0) != 1
+            || !matches!(integer(Float::AUTO_TOUCH, 0), 0 | 1)
             || !matches!(integer(Machine::REPEAT, 0), 0 | 1)
         {
             return None;
@@ -319,7 +319,7 @@ impl SequentialMotion {
             })
             .flatten()
             .collect();
-        if tasks.len() < 4 {
+        if tasks.len() < 3 {
             return None;
         }
         let scalar = |task: &GobObject, name| {
@@ -329,11 +329,21 @@ impl SequentialMotion {
         };
         let ty = |task: &GobObject| task.get_property(Task::TYPE)?.value_i32();
         let start = tasks[0];
-        let rollback = tasks[tasks.len() - 1];
+        let rollback = (ty(tasks[tasks.len() - 1]) == Some(6)).then_some(tasks[tasks.len() - 1]);
+        if rollback.is_some() {
+            if tasks.len() < 4 || integer(Float::AUTO_TOUCH, 0) != 1 {
+                return None;
+            }
+        } else if integer(Float::AUTO_TOUCH, 0) != 0
+            || integer(Machine::REPEAT, 0) != 0
+            || integer(Fixed::STORE, 0) != 0
+            || !super::platforms::supported_metadata(entry)
+        {
+            return None;
+        }
         if ty(start) != Some(16)
-            || ty(rollback) != Some(6)
             || scalar(start, Task::EXPT_TIME) != Some(0.)
-            || scalar(rollback, Task::EXPT_TIME) != Some(0.)
+            || rollback.is_some_and(|task| scalar(task, Task::EXPT_TIME) != Some(0.))
             || tasks.iter().any(|t| {
                 t.get_property(Task::WAIT_MODE)
                     .and_then(GobProperty::value_i32)
@@ -371,7 +381,7 @@ impl SequentialMotion {
                 start_scalar(Task::START_POS_Z)?,
             ));
         let mut legs = Vec::new();
-        for task in &tasks[1..tasks.len() - 1] {
+        for task in &tasks[1..tasks.len() - usize::from(rollback.is_some())] {
             let combined = ty(task)? == 10;
             if !matches!(ty(task), Some(0 | 10)) {
                 return None;
@@ -430,14 +440,14 @@ impl SequentialMotion {
             stored: integer(Fixed::STORE, 0) != 0,
             reference,
             start_wait: scalar(start, Task::WAIT_TIME)?,
-            rollback_wait: scalar(rollback, Task::WAIT_TIME)?,
+            rollback_wait: rollback.and_then(|task| scalar(task, Task::WAIT_TIME)),
             repeat: integer(Machine::REPEAT, 0) != 0,
             progress: SequentialProgress {
                 phase: Phase::Idle,
                 clocks: Vec::new(),
                 outbound: vec![None; legs.len()],
                 returning: vec![None; legs.len()],
-                automatic_pending: true,
+                automatic_pending: rollback.is_some(),
                 pose: *initial.matrix(),
             },
             legs,
@@ -450,7 +460,10 @@ impl SequentialMotion {
 
     pub fn start(&mut self) {
         self.progress.phase = Phase::Outbound;
-        self.progress.clocks = vec![MotionTaskClock::new(); self.legs.len() + 2];
+        self.progress.clocks = vec![
+            MotionTaskClock::new();
+            self.legs.len() + 1 + usize::from(self.rollback_wait.is_some())
+        ];
         self.progress.outbound.fill(None);
         self.progress.returning.fill(None);
         self.progress.automatic_pending = false;
@@ -485,7 +498,7 @@ impl SequentialMotion {
                 } else if index == 0 {
                     self.start_wait
                 } else {
-                    self.rollback_wait
+                    self.rollback_wait.unwrap_or(0.)
                 }
             })
     }
@@ -504,7 +517,7 @@ impl SequentialMotion {
             .iter()
             .all(|t| t.phase == TaskPhase::Finished)
         {
-            if self.progress.phase == Phase::Outbound {
+            if self.progress.phase == Phase::Outbound && self.rollback_wait.is_some() {
                 self.progress.phase = Phase::Returning;
                 self.progress.clocks.fill(MotionTaskClock::new());
             } else {
@@ -644,7 +657,10 @@ impl SequentialMotion {
                 })
             || (saved.phase == Phase::Idle && !saved.clocks.is_empty())
             || (saved.phase != Phase::Idle
-                && (saved.clocks.len() != n + 2 || saved.automatic_pending))
+                && (saved.clocks.len() != n + 1 + usize::from(self.rollback_wait.is_some())
+                    || saved.automatic_pending))
+            || (self.rollback_wait.is_none()
+                && (saved.phase == Phase::Returning || saved.automatic_pending))
         {
             return false;
         }

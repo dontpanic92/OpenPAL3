@@ -1118,6 +1118,7 @@ mod tests {
                 "M15/1/JPuzzleB04",
                 "M15/1/JPuzzleB05",
                 "M15/1/JPuzzleB06",
+                "M15/1/JPuzzleC03",
                 "M15/1/JPuzzleC05",
                 "M15/1/JPuzzleD_1",
                 "M15/1/JPuzzleD_2",

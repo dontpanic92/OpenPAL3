@@ -1016,10 +1016,24 @@ impl Pal4SceneLoader {
                     continue;
                 };
                 let component = component.inner::<Pal4ObjectComponent>();
+                if let Some(links) = component.links.as_ref() {
+                    fn rendered(entity: &ComRc<IEntity>) -> bool {
+                        entity.get_rendering_component().is_some()
+                            || entity.children().iter().any(rendered)
+                    }
+                    let mut links = links.borrow_mut();
+                    links.render_ready = links.render_ready
+                        || !rendered(&e)
+                        || super::platforms::enable_camera_clip(&e);
+                }
                 if super::platforms::supported_platform(
                     component.entry(),
                     component.object_type(),
-                    component.motion.is_some(),
+                    component.motion.is_some()
+                        || component.links.as_ref().is_some_and(|links| {
+                            let links = links.borrow();
+                            links.render_ready && links.targets_supported(&scene)
+                        }),
                 ) && super::platforms::examine_available(component.entry(), &module.borrow())
                     && component.platform_script.as_ref().is_none_or(|program| {
                         module
@@ -1423,6 +1437,9 @@ impl Pal4Scene {
             }
             if let Some(switch) = component.inner::<Pal4ObjectComponent>().switch.as_ref() {
                 switch.borrow_mut().cancel();
+            }
+            if let Some(links) = component.inner::<Pal4ObjectComponent>().links.as_ref() {
+                links.borrow_mut().cancel();
             }
         }
         true
