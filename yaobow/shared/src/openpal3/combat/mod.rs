@@ -2,6 +2,7 @@ pub mod ai;
 pub mod battle;
 pub mod casting;
 pub mod commands;
+pub mod effect_playback;
 pub mod loot;
 pub mod magic;
 pub mod poison;
