@@ -11,6 +11,9 @@ use crate::openpal3::{
     combat::{
         audio_playback::CombatAudioBank,
         battle::BattleState,
+        ending_group::{DefeatPresentation, DefeatStep, EndingEvent},
+        ending_music::{EndingMusicState, EndingMusicStep, EndingMusicTask},
+        ending_ui::EndingUiInput,
         lifecycle::{self, BattleId, BattleReturn, LifecycleError, StoryBattleLifecycle},
         settlement::{BattleSettlement, SettlementFailure},
     },
@@ -36,6 +39,7 @@ pub struct GlobalState {
     bgm_source: Box<dyn AudioMemorySource>,
     sound_sources: Vec<Rc<RefCell<Box<dyn AudioMemorySource>>>>,
     combat_audio: CombatAudioBank,
+    ending_music: EndingMusicState,
     story_battle: StoryBattleLifecycle,
     default_scene_bgm: HashMap<String, String>,
     video_player: Box<VideoPlayer>,
@@ -77,6 +81,7 @@ impl GlobalState {
             bgm_source,
             sound_sources,
             combat_audio: CombatAudioBank::default(),
+            ending_music: Default::default(),
             story_battle: StoryBattleLifecycle::default(),
             default_scene_bgm,
             video_player,
@@ -192,6 +197,55 @@ impl GlobalState {
 
     pub fn bgm_source(&mut self) -> &mut dyn AudioSource {
         self.bgm_source.as_mut()
+    }
+
+    pub fn advance_ending_music(
+        &mut self,
+        task: &mut EndingMusicTask,
+        now: f32,
+        manage_music: bool,
+        cancelled: bool,
+        group_valid: bool,
+    ) -> anyhow::Result<EndingMusicStep> {
+        let step = task.advance_to(
+            now,
+            manage_music,
+            cancelled,
+            group_valid,
+            &mut self.ending_music,
+        )?;
+        // This host currently has one BGM stream. The other native stream
+        // slots are empty, not sound-effect voices or the user's volume mixer.
+        step.apply(&mut [Some(self.bgm_source.as_mut()), None, None]);
+        Ok(step)
+    }
+
+    /// Applies audio in native callback order; the UI owner consumes the
+    /// returned UI steps and still owns the camera/other presentation groups.
+    pub fn advance_defeat_ending(
+        &mut self,
+        ending: &mut DefeatPresentation,
+        now: f32,
+        input: EndingUiInput,
+        manage_music: bool,
+        group_valid: bool,
+    ) -> anyhow::Result<DefeatStep> {
+        let step = ending.advance_to(
+            now,
+            input,
+            manage_music,
+            group_valid,
+            &mut self.ending_music,
+        )?;
+        for event in &step.events {
+            match event {
+                EndingEvent::Music(music) => {
+                    music.apply(&mut [Some(self.bgm_source.as_mut()), None, None]);
+                }
+                EndingEvent::Ui(ui) => ui.play_audio(self)?,
+            }
+        }
+        Ok(step)
     }
 
     pub fn video_player(&mut self) -> &mut VideoPlayer {

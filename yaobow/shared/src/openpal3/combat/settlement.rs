@@ -2,13 +2,16 @@ use crate::openpal3::{
     loaders::stats::StatsData,
     states::{
         inventory::InventoryState,
-        magic::MagicState,
+        magic::{MagicGain, MagicState},
         persistent_state::PersistentState,
         stats::{Resources, StatsState},
     },
 };
 
-use super::{battle::BattleState, lifecycle::BattleOutcome, native_integer};
+use super::{
+    battle::BattleState, ending_exp::ExpCharacter, ending_gains::Gain, lifecycle::BattleOutcome,
+    native_integer,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeathCredit {
@@ -45,6 +48,9 @@ pub struct SettlementReport {
     pub money_gained: i32,
     pub items: Vec<(u32, i32)>,
     pub learned_spells: Vec<(i32, u32)>,
+    pub gains: Vec<Gain>,
+    /// Battle-local snapshots, before exploration copyback repairs KO HP.
+    pub result_cards: [Option<ExpCharacter>; 5],
 }
 
 pub struct BattleSettlement {
@@ -102,6 +108,8 @@ impl BattleSettlement {
             money_gained: 0,
             items: Vec::new(),
             learned_spells: Vec::new(),
+            gains: Vec::new(),
+            result_cards: [None; 5],
         };
         if outcome == BattleOutcome::Defeat {
             // Native defeat copies exploration flags, not battle HP/Qi/MP/EXP
@@ -190,6 +198,8 @@ impl BattleSettlement {
         }
         let mut current: [Option<Resources>; 5] =
             std::array::from_fn(|role| battle.actor(role).map(|actor| actor.vitals.current));
+        let mut maximum: [Option<Resources>; 5] =
+            std::array::from_fn(|role| battle.actor(role).map(|actor| actor.vitals.maximum));
         if reward_group_available {
             for role in 0..5 {
                 let Some(actor) = battle.actor(role) else {
@@ -212,23 +222,41 @@ impl BattleSettlement {
                 report.applied_experience[role] = report.pending_experience[role];
                 report.levels[role] = level;
                 let learned = if level > actor.level {
+                    report.gains.push(Gain::Level {
+                        role: role as i32,
+                        level,
+                    });
                     // Native ordinary battle level-up refills all three pools.
                     current[role] = Some(Resources {
                         hp: actor.vitals.maximum.hp.wrapping_add(delta[0]),
                         qi: actor.vitals.maximum.qi.wrapping_add(delta[1]),
                         mp: actor.vitals.maximum.mp.wrapping_add(delta[2]),
                     });
+                    maximum[role] = current[role];
                     staged
                         .magic_mut()
-                        .learn_after_level_up(role as i32, level, data)
+                        .learn_after_level_up_gains(role as i32, level, data)
                 } else {
                     staged
                         .magic_mut()
-                        .refresh_spell_learning(role as i32, level, data)
+                        .refresh_spell_learning_gains(role as i32, level, data)
                 };
-                report
-                    .learned_spells
-                    .extend(learned.into_iter().map(|id| (role as i32, id)));
+                for gain in learned {
+                    report.gains.push(match gain {
+                        MagicGain::Learned(spell) => {
+                            report.learned_spells.push((role as i32, spell));
+                            Gain::LearnedSpell {
+                                role: role as i32,
+                                spell,
+                            }
+                        }
+                        MagicGain::Rank { spell, level } => Gain::SpellLevel {
+                            role: role as i32,
+                            spell,
+                            level,
+                        },
+                    });
+                }
             }
             if base_money > 0 {
                 let bonus: f64 = (0..5)
@@ -264,6 +292,45 @@ impl BattleSettlement {
                 if !staged.add_item(id as i32, count, data) {
                     return Err(SettlementFailure::UnknownItem);
                 }
+            }
+            for role in 0..5 {
+                let Some(actor) = battle.actor(role) else {
+                    continue;
+                };
+                let mut spell_uses = [0; 6];
+                for definition in data.magics().filter(|definition| {
+                    matches!(definition.kind, 1..=3) && definition.usable_by[role]
+                }) {
+                    let Some(progress) = staged.magic().progress(role as i32, definition.id) else {
+                        continue;
+                    };
+                    let group = if definition
+                        .elements
+                        .iter()
+                        .filter(|&&element| element)
+                        .count()
+                        > 1
+                    {
+                        5
+                    } else {
+                        let Some(group) = [0, 1, 3, 2, 4]
+                            .iter()
+                            .position(|&element| definition.elements[element])
+                        else {
+                            continue;
+                        };
+                        group
+                    };
+                    spell_uses[group] += u16::from(progress.uses);
+                }
+                report.result_cards[role] = Some(ExpCharacter {
+                    level: report.levels[role],
+                    earned_experience: report.pending_experience[role],
+                    current: current[role].unwrap(),
+                    maximum: maximum[role].unwrap(),
+                    spell_uses,
+                    conditions: actor.poison.active,
+                });
             }
         }
         for role in 0..5 {
@@ -321,7 +388,7 @@ mod tests {
         loaders::stats::test_data_with_combat_items,
         states::stats::Attributes,
     };
-    use fileformats::pal3::gdb::{ItemDefinition, RoleDefinition};
+    use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition, RoleDefinition};
 
     fn fixture() -> (PersistentState, BattleState, StatsData) {
         let data = test_data_with_combat_items(
@@ -434,6 +501,90 @@ mod tests {
     }
 
     #[test]
+    fn result_cards_preserve_battle_refills_conditions_and_ko_before_world_repair() {
+        let (mut state, battle, _) = fixture();
+        let data = test_data_with_combat_items(
+            &[RoleDefinition {
+                id: 706,
+                experience: 100,
+                money: 10,
+                reward_item: 42,
+                reward_item_count: 2,
+                ..Default::default()
+            }],
+            &[MagicDefinition {
+                id: 301,
+                kind: 2,
+                elements: [false, false, true, false, false],
+                usable_by: [true, false, false, false, false],
+                proficiency_uses: [15, 30, 45],
+                ..Default::default()
+            }],
+            &[ItemDefinition {
+                id: 6603,
+                category: 11,
+                ..Default::default()
+            }],
+        );
+        let mut value = serde_json::to_value(&state).unwrap();
+        value["magic"]["learned"][0]["301"]["uses"] = serde_json::json!(15);
+        state = serde_json::from_value(value).unwrap();
+        state.party_mut().set_in_team(1, true);
+        let mut actors = std::array::from_fn(|role| battle.actor(role).cloned());
+        actors[0].as_mut().unwrap().poison.active[3] = true;
+        let maximum = state.stats().attributes(1, &data).unwrap();
+        let mut defeated = PhysicalActor::new(
+            state.stats().character(1).unwrap().level(),
+            maximum,
+            Resources {
+                hp: 0,
+                qi: 2,
+                mp: 3,
+            },
+        );
+        defeated.vitals.enabled = false;
+        actors[1] = Some(defeated);
+        let battle = BattleState::new(actors, Opening::PartyReady, 1, battle.money());
+        let original = state.clone();
+        let before = state.battle_fields();
+        let plan = BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Victory, true)
+            .unwrap();
+        assert_eq!(state.battle_fields(), before);
+        assert_eq!(
+            plan.report().gains,
+            [
+                Gain::Level { role: 0, level: 2 },
+                Gain::SpellLevel {
+                    role: 0,
+                    spell: 301,
+                    level: 2
+                },
+            ]
+        );
+        let live = plan.report().result_cards[0].unwrap();
+        assert_eq!(live.current, live.maximum);
+        assert_eq!(live.current.hp, 96);
+        assert_eq!(live.conditions, [false, false, false, true, false]);
+        assert_eq!(live.spell_uses, [0, 0, 0, 15, 0, 0]);
+        let ko = plan.report().result_cards[1].unwrap();
+        assert_eq!(ko.current.hp, 0);
+        assert_eq!(ko.earned_experience, 0);
+        let report = plan.commit(&mut state).unwrap();
+        assert_eq!(report.result_cards[1].unwrap(), ko);
+        assert_eq!(state.stats().character(1).unwrap().current().hp, 1);
+        assert_eq!(battle.actor(1).unwrap().vitals.current.hp, 0);
+        for (outcome, available) in [
+            (BattleOutcome::Victory, false),
+            (BattleOutcome::Defeat, true),
+        ] {
+            let plan =
+                BattleSettlement::prepare(&battle, &original, &data, outcome, available).unwrap();
+            assert!(plan.report().gains.is_empty());
+            assert!(plan.report().result_cards.iter().all(Option::is_none));
+        }
+    }
+
+    #[test]
     fn missing_reward_data_never_mutates_stats_or_inventory() {
         let (state, battle, _) = fixture();
         let data = test_data_with_combat_items(
@@ -482,7 +633,13 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        for (case_index, case) in fixtures["cases"].as_array().unwrap().iter().enumerate() {
+        for (case_index, case) in fixtures["cases"]
+            .as_array()
+            .or_else(|| fixtures["settlement"].as_array())
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
             let mut value = serde_json::to_value(PersistentState::new("OpenPAL3".into())).unwrap();
             value["money"] = case["money"].clone();
             value["favor"] = case["favor"].clone();
@@ -580,6 +737,56 @@ mod tests {
                 })
                 .collect();
             assert_eq!(plan.report().items, grants, "case {case_index}");
+            if let Some(gains) = case.get("gains") {
+                let actual: Vec<_> = plan
+                    .report()
+                    .gains
+                    .iter()
+                    .map(|gain| match *gain {
+                        Gain::Level { role, level } => serde_json::json!(["level", role, level]),
+                        Gain::LearnedSpell { role, spell } => {
+                            serde_json::json!(["learned", role, spell])
+                        }
+                        Gain::SpellLevel { role, spell, level } => {
+                            serde_json::json!(["rank", role, spell, level])
+                        }
+                    })
+                    .collect();
+                assert_eq!(serde_json::json!(actual), *gains, "case {case_index}");
+                if let Some(cards) = case["cards"]
+                    .as_array()
+                    .filter(|_| case["reward_group"] == true && outcome == BattleOutcome::Victory)
+                {
+                    for role in 0..5 {
+                        let snapshot = plan.report().result_cards[role];
+                        let native = &cards[role];
+                        if native.is_null() {
+                            assert!(snapshot.is_none());
+                            continue;
+                        }
+                        let snapshot = snapshot.unwrap();
+                        assert_eq!(snapshot.level, native["level"].as_i64().unwrap() as i32);
+                        assert_eq!(
+                            snapshot.earned_experience,
+                            native["earned_experience"].as_i64().unwrap() as i32
+                        );
+                        assert_eq!(
+                            snapshot.current,
+                            resources(&native["current"]),
+                            "case {case_index} role {role}"
+                        );
+                        assert_eq!(
+                            snapshot.maximum,
+                            resources(&native["maximum"]),
+                            "case {case_index} role {role}"
+                        );
+                        assert_eq!(serde_json::json!(snapshot.spell_uses), native["spell_uses"]);
+                        assert_eq!(serde_json::json!(snapshot.conditions), native["conditions"]);
+                    }
+                } else {
+                    assert!(plan.report().result_cards.iter().all(Option::is_none));
+                }
+            }
             plan.commit(&mut state).unwrap();
             for role in 0..5 {
                 let actual = state.stats().character(role as i32).unwrap();

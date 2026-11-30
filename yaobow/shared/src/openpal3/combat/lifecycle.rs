@@ -41,7 +41,9 @@ pub enum TerminalPhase {
 pub struct TerminalSignals {
     pub rounds: i32,
     pub blocking_hit_group: bool,
+    /// Native group23 ID predicate, not all victory-related animations.
     pub victory_group_active: bool,
+    /// Central task-group count; camera and EXP widget clocks are separate.
     pub active_presentations: i32,
 }
 

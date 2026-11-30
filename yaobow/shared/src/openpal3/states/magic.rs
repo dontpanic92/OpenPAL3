@@ -19,6 +19,12 @@ pub struct SpellProgress {
     pub uses: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MagicGain {
+    Learned(u32),
+    Rank { spell: u32, level: u8 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MagicState {
     learned: [BTreeMap<u32, SpellProgress>; 5],
@@ -55,10 +61,8 @@ impl MagicState {
         true
     }
 
-    fn learn_new(&mut self, role: i32, id: u32, data: &StatsData, learned: &mut Vec<u32>) {
-        if self.progress(role, id).is_none() && self.learn(role, id, data) {
-            learned.push(id);
-        }
+    fn learn_new(&mut self, role: i32, id: u32, data: &StatsData) -> bool {
+        self.progress(role, id).is_none() && self.learn(role, id, data)
     }
 
     pub fn learn_from_script_level(&mut self, role: i32, level: i32, data: &StatsData) -> Vec<u32> {
@@ -70,14 +74,23 @@ impl MagicState {
         };
         let mut learned = vec![];
         for &(id, required) in *schedule {
-            if level >= required {
-                self.learn_new(role, id, data, &mut learned);
+            if level >= required && self.learn_new(role, id, data) {
+                learned.push(id);
             }
         }
         learned
     }
 
     pub fn learn_after_level_up(&mut self, role: i32, level: i32, data: &StatsData) -> Vec<u32> {
+        learned_ids(self.learn_after_level_up_gains(role, level, data))
+    }
+
+    pub(crate) fn learn_after_level_up_gains(
+        &mut self,
+        role: i32,
+        level: i32,
+        data: &StatsData,
+    ) -> Vec<MagicGain> {
         let Some(index) = usize::try_from(role).ok().filter(|&r| r < 5) else {
             return vec![];
         };
@@ -87,17 +100,27 @@ impl MagicState {
                 && definition.usable_by[index]
                 && definition.learning_level != 0
                 && level >= i32::from(definition.learning_level)
+                && self.learn_new(role, definition.id, data)
             {
-                self.learn_new(role, definition.id, data, &mut learned);
+                learned.push(MagicGain::Learned(definition.id));
             }
         }
-        learned.extend(self.refresh_spell_learning(role, level, data));
+        learned.extend(self.refresh_spell_learning_gains(role, level, data));
         learned
     }
 
     /// Native 0x4fae8d..0x4fb328 evaluates recorded uses and prerequisites.
     /// It does not cast spells or manufacture usage credit.
     pub fn refresh_spell_learning(&mut self, role: i32, level: i32, data: &StatsData) -> Vec<u32> {
+        learned_ids(self.refresh_spell_learning_gains(role, level, data))
+    }
+
+    pub(crate) fn refresh_spell_learning_gains(
+        &mut self,
+        role: i32,
+        level: i32,
+        data: &StatsData,
+    ) -> Vec<MagicGain> {
         let Some(index) = usize::try_from(role).ok().filter(|&r| r < 5) else {
             return vec![];
         };
@@ -136,6 +159,10 @@ impl MagicState {
                         .find(|&rank| progress.uses >= definition.proficiency_uses[rank])
                     {
                         progress.level = rank as u8 + 1;
+                        learned.push(MagicGain::Rank {
+                            spell: definition.id,
+                            level: progress.level + 1,
+                        });
                     }
                 }
             }
@@ -157,7 +184,9 @@ impl MagicState {
                             .progress(role, recipe.other_spell)
                             .is_some_and(|p| u16::from(p.level) + 1 >= u16::from(recipe.other_rank))
                     {
-                        self.learn_new(role, recipe.spell, data, &mut learned);
+                        if self.learn_new(role, recipe.spell, data) {
+                            learned.push(MagicGain::Learned(recipe.spell));
+                        }
                     }
                 }
             }
@@ -173,9 +202,9 @@ impl MagicState {
                     && available(definition.successor)
                     && rank >= u16::from(definition.successor_rank)
                     && level >= i32::from(definition.learning_level)
-                    && self.progress(role, definition.successor).is_none()
+                    && self.learn_new(role, definition.successor, data)
                 {
-                    self.learn_new(role, definition.successor, data, &mut learned);
+                    learned.push(MagicGain::Learned(definition.successor));
                     successor_learned = true;
                 }
             }
@@ -189,6 +218,16 @@ impl MagicState {
     }
 }
 
+fn learned_ids(gains: Vec<MagicGain>) -> Vec<u32> {
+    gains
+        .into_iter()
+        .filter_map(|gain| match gain {
+            MagicGain::Learned(id) => Some(id),
+            MagicGain::Rank { .. } => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +235,73 @@ mod tests {
         loaders::stats::test_data_with_magic, states::persistent_state::PersistentState,
     };
     use fileformats::pal3::gdb::MagicDefinition;
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_SETTLEMENT_GAINS_ORACLE"]
+    fn original_automatic_gain_order_matches_rank_recipe_and_successor_passes() {
+        use common::store_ext::StoreExt2;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let data = StatsData::load(
+            &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+                .unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap(),
+        )
+        .unwrap();
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SETTLEMENT_GAINS_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for (index, case) in oracle["learning"].as_array().unwrap().iter().enumerate() {
+            if case["unsafe_successor"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let role = case["role"].as_i64().unwrap() as i32;
+            let level = case["level"].as_i64().unwrap() as i32;
+            let mut state = MagicState {
+                learned: Default::default(),
+            };
+            for (id, progress) in case["learned"].as_object().unwrap() {
+                let id = id.parse().unwrap();
+                assert!(state.learn(role, id, &data));
+                state.learned[role as usize].insert(
+                    id,
+                    SpellProgress {
+                        level: progress[0].as_u64().unwrap() as u8,
+                        uses: progress[1].as_u64().unwrap() as u8,
+                    },
+                );
+            }
+            let gains = if case["mode"] == "level_up" {
+                state.learn_after_level_up_gains(role, level, &data)
+            } else {
+                state.refresh_spell_learning_gains(role, level, &data)
+            };
+            let gains: Vec<_> = gains
+                .into_iter()
+                .map(|gain| match gain {
+                    MagicGain::Learned(spell) => serde_json::json!(["learned", role, spell]),
+                    MagicGain::Rank { spell, level } => {
+                        serde_json::json!(["rank", role, spell, level])
+                    }
+                })
+                .collect();
+            assert_eq!(
+                serde_json::json!(gains),
+                case["gains"],
+                "case {index}: {case}"
+            );
+            let progress: BTreeMap<_, _> = state.learned[role as usize]
+                .iter()
+                .map(|(&id, p)| (id, [p.level, p.uses]))
+                .collect();
+            assert_eq!(
+                serde_json::to_value(progress).unwrap(),
+                case["result"],
+                "case {index}"
+            );
+        }
+    }
 
     #[test]
     #[ignore = "requires original PAL3 assets and PAL3_AUTO_MAGIC_ORACLE"]
@@ -371,6 +477,34 @@ mod tests {
         assert!(script.learn_from_script_level(-1, 99, &data).is_empty());
         assert!(script.learn_after_level_up(5, 99, &data).is_empty());
         assert_eq!(serde_json::to_string(&script).unwrap(), before);
+    }
+
+    #[test]
+    fn battle_gain_events_keep_skills_ranks_recipes_and_successors_in_native_order() {
+        let data = learning_data();
+        let mut magic = MagicState::default();
+        magic.learned[0].insert(301, SpellProgress { level: 0, uses: 45 });
+        magic.learned[0].insert(302, SpellProgress { level: 2, uses: 45 });
+        magic.learned[0].insert(316, SpellProgress { level: 1, uses: 0 });
+        assert_eq!(
+            magic.learn_after_level_up_gains(0, 35, &data),
+            [
+                MagicGain::Learned(4102),
+                MagicGain::Rank {
+                    spell: 301,
+                    level: 4
+                },
+                MagicGain::Rank {
+                    spell: 302,
+                    level: 4
+                },
+                MagicGain::Learned(326),
+                MagicGain::Learned(303),
+            ]
+        );
+        assert!(magic.refresh_spell_learning_gains(0, 35, &data).is_empty());
+        assert_eq!(magic.progress(0, 326).unwrap(), &SpellProgress::default());
+        assert_eq!(magic.progress(0, 303).unwrap(), &SpellProgress::default());
     }
 
     #[test]

@@ -9,6 +9,7 @@ use super::{
     battle::{AttackReport, BattleState, PhysicalActor},
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
     movement::{ActorTravel, TravelStep},
+    reaction_presentation::idle_clip,
 };
 
 enum Phase {
@@ -20,6 +21,11 @@ enum Phase {
     RestoreRest(ActorTravel),
     Done,
     Cancelled,
+}
+
+// Native 0x4fefb0 checks ownership, allocated actor tasks, then cancellation/HP.
+fn return_callback_finished(owner_matches: bool, idle: bool, cancelled: bool, hp: i32) -> bool {
+    !owner_matches || idle || (cancelled && hp == 0)
 }
 
 #[derive(Default)]
@@ -62,6 +68,31 @@ pub struct MeleePresentation {
 }
 
 impl MeleePresentation {
+    /// Only the post-attack ordinary party return is verified for ending overlap.
+    /// No remaining attack marker may mutate an already-staged settlement.
+    pub(super) fn victory_return_slot(&self, commands: &BattleCommands) -> Option<usize> {
+        if self.source >= 5
+            || !matches!(
+                self.phase,
+                Phase::StartReturn | Phase::Return(_) | Phase::RestoreRest(_)
+            )
+        {
+            return None;
+        }
+        let actor = commands.battle().actor(self.source)?;
+        let owner_matches = commands.melee_presentation_slots(self.id)
+            == Ok((self.source, self.target))
+            && RoleController::get_role_controller(self.entity.clone()).is_some_and(|controller| {
+                let role = controller.inner::<RoleController>();
+                role.is_active() && role.playback_id() == self.playback_id
+            });
+        (actor.vitals.enabled
+            && actor.vitals.current.hp > 0
+            && !actor.vitals.removed
+            && !return_callback_finished(owner_matches, false, true, actor.vitals.current.hp))
+        .then_some(self.source)
+    }
+
     fn clips(
         source: usize,
         actor: &PhysicalActor,
@@ -99,7 +130,7 @@ impl MeleePresentation {
         if !role.is_active() || role.auto_play_idle() {
             bail!("Melee requires a battle-owned active role");
         }
-        for clip in [clips.0, clips.1, clips.2] {
+        for clip in [clips.0, clips.1, clips.2, idle_clip(source, actor)] {
             if !role.prepare_anim(clip) {
                 bail!("Missing melee animation {clip}");
             }
@@ -303,7 +334,10 @@ impl MeleePresentation {
                 result.travel = Some(step);
             }
             Phase::RestoreRest(mut travel) => {
-                travel.restore_rest_pose(self.rest_yaw)?;
+                travel.restore_rest_pose(
+                    self.rest_yaw,
+                    idle_clip(self.source, commands.battle().actor(self.source).unwrap()),
+                )?;
                 self.capture_playback();
                 commands
                     .complete(self.id)
@@ -358,6 +392,32 @@ impl MeleePresentation {
             cancelled: true,
             stop_sound,
             ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires PAL3_MELEE_CANCEL_ORACLE from the original executable"]
+    fn return_cancellation_gates_match_original_callbacks() {
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_MELEE_CANCEL_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for gate in oracle["gates"].as_array().unwrap() {
+            assert_eq!(
+                return_callback_finished(
+                    gate["owner_matches"].as_bool().unwrap(),
+                    gate["idle_after"].as_bool().unwrap(),
+                    gate["cancelled"].as_bool().unwrap(),
+                    gate["hp"].as_i64().unwrap() as i32,
+                ),
+                gate["finished"].as_bool().unwrap(),
+                "{gate}",
+            );
         }
     }
 }

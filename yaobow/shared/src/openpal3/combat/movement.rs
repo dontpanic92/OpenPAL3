@@ -296,9 +296,13 @@ impl ActorTravel {
         Ok(step)
     }
 
-    /// Native 0x50e0d0 restores the captured rest yaw and starts z04/z1.
+    /// Native 0x50e0d0 restores the captured rest yaw and selected idle pose.
     /// The return-facing task finishes immediately; the idle loop need not end.
-    pub fn restore_rest_pose(&mut self, yaw_degrees: f32) -> Result<ActorAnimation> {
+    pub fn restore_rest_pose(
+        &mut self,
+        yaw_degrees: f32,
+        clip: &'static str,
+    ) -> Result<ActorAnimation> {
         if !self.motion.finished
             || !yaw_degrees.is_finite()
             || length(Vec3::sub(&self.motion.position, &self.motion.destination)) != 0.
@@ -315,7 +319,6 @@ impl ActorTravel {
                 bail!("Invalidated return source");
             }
         }
-        let clip = if self.motion.slot < 5 { "z04" } else { "z1" };
         let animation = ActorAnimation::start_loop(self.controller.clone(), clip)
             .map_err(|error| anyhow::anyhow!("Cannot restore rest animation: {error:?}"))?;
         let transform = self.entity.transform();

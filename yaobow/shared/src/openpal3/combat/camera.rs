@@ -106,6 +106,58 @@ pub struct EntryCamera {
     finished: Option<CameraPose>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    Victory,
+    Defeat,
+}
+
+/// Authored terminal camera only; its completion is not a battle-result gate.
+pub struct EndingCamera(EntryCamera);
+
+impl EndingCamera {
+    pub fn load(assets: &AssetManager, ending: Ending) -> Result<Self> {
+        if assets.game() != crate::GameType::PAL3 {
+            bail!("Ending camera is only verified for PAL3");
+        }
+        let bytes = assets
+            .vfs()
+            .read_to_end("/basedata/basedata/cbdata/flexcam.dat")?;
+        let catalog = CameraCatalog::read(&bytes)?;
+        let group = catalog.group(match ending {
+            Ending::Victory => 3,
+            Ending::Defeat => 10,
+        })?;
+        if group.len() != 1 {
+            bail!("Unsupported ending camera group");
+        }
+        Self::new(*group.first().context("Empty ending camera group")?)
+    }
+
+    fn new(mut track: CameraTrack) -> Result<Self> {
+        // Native 0x506f8c changes the starting yaw by one turn, according
+        // to the sign of end-start. This is not a general shortest-arc lerp.
+        if track.flags[9] != 0 {
+            let delta = track.end[3] - track.start[3];
+            if delta > 0. {
+                track.start[3] += std::f32::consts::TAU;
+            } else if delta < 0. {
+                track.start[3] -= std::f32::consts::TAU;
+            }
+            track.flags[9] = 0;
+        }
+        Ok(Self(EntryCamera::new(track)?))
+    }
+
+    pub fn advance_to(&mut self, time: f32) -> Result<(CameraPose, bool)> {
+        self.0.advance_to(time)
+    }
+
+    pub fn update_camera(&mut self, camera: &mut Camera, time: f32) -> Result<bool> {
+        self.0.update_camera(camera, time)
+    }
+}
+
 impl EntryCamera {
     pub fn load(assets: &AssetManager) -> Result<Self> {
         if assets.game() != crate::GameType::PAL3 {
@@ -283,6 +335,79 @@ mod tests {
         let (pose, done) = camera.advance_to(17.).unwrap();
         assert_eq!(pose.values, value.end);
         assert!(done);
+    }
+
+    #[test]
+    fn ending_yaw_winds_once_by_native_sign_not_by_shortest_arc() {
+        for (start, end, adjusted) in [
+            (3., -2., 3. - std::f32::consts::TAU),
+            (-3., 2., -3. + std::f32::consts::TAU),
+            (0., 0.1, std::f32::consts::TAU),
+            (0., 0., 0.),
+        ] {
+            let mut input = track();
+            input.flags[9] = 1;
+            input.start[3] = start;
+            input.end[3] = end;
+            let mut camera = EndingCamera::new(input).unwrap();
+            assert_eq!(camera.advance_to(17.).unwrap().0.values[3], adjusted);
+            assert_eq!(
+                camera.advance_to(17.5).unwrap().0.values[3],
+                adjusted + (end - adjusted) * 0.5
+            );
+            assert!(camera.advance_to(17.4).is_err());
+            assert!(camera.advance_to(18.).unwrap().1);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_ENDING_ORACLE"]
+    fn authored_ending_cameras_match_original_callback_frames() {
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let bytes = vfs
+            .read_to_end("/basedata/basedata/cbdata/flexcam.dat")
+            .unwrap();
+        let catalog = CameraCatalog::read(&bytes).unwrap();
+        let data: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ENDING_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut frames = 0;
+        for case in data["cameras"].as_array().unwrap() {
+            let input = catalog
+                .group(case["group"].as_u64().unwrap() as usize)
+                .unwrap()[0];
+            let mut ending = EndingCamera::new(input).unwrap();
+            let mut camera = ending.0.initial_camera(16. / 9.).unwrap();
+            for frame in case["frames"].as_array().unwrap() {
+                let (pose, done) = ending
+                    .advance_to(frame["time"].as_f64().unwrap() as f32)
+                    .unwrap();
+                assert_eq!(done, frame["done"].as_bool().unwrap());
+                for (i, value) in pose.values.iter().enumerate() {
+                    let expected = frame["pose"][i].as_f64().unwrap() as f32;
+                    assert!(
+                        (value - expected).abs() < 0.0002,
+                        "group {}, frame {frames}, component {i}: {value} != {expected}",
+                        case["group"]
+                    );
+                }
+                pose.apply(&mut camera).unwrap();
+                let matrix = camera.transform().matrix();
+                for row in 0..3 {
+                    let forward = frame["forward"][row].as_f64().unwrap() as f32;
+                    let up = frame["up"][row].as_f64().unwrap() as f32;
+                    let sign = if row == 1 { -1. } else { 1. };
+                    assert!((matrix[row][2] - sign * forward).abs() < 0.00002);
+                    assert!((matrix[row][1] + sign * up).abs() < 0.00002);
+                }
+                frames += 1;
+            }
+        }
+        assert!(frames > 0);
     }
 
     #[test]

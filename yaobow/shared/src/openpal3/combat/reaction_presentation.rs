@@ -19,7 +19,7 @@ fn reaction_clip(slot: usize, actor: &PhysicalActor) -> &'static str {
     }
 }
 
-fn idle_clip(slot: usize, actor: &PhysicalActor) -> &'static str {
+pub(super) fn idle_clip(slot: usize, actor: &PhysicalActor) -> &'static str {
     if slot >= 5 {
         "z1"
     } else if actor.vitals.current.hp <= 0 {

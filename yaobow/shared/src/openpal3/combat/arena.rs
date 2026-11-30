@@ -44,7 +44,7 @@ fn contact_radius(slot: usize, min: Vec3, max: Vec3) -> Result<f32> {
     Ok(radius)
 }
 
-fn rest_yaw(slot: usize) -> f32 {
+pub(super) fn rest_yaw(slot: usize) -> f32 {
     if slot < 5 { 45. } else { -135. }
 }
 

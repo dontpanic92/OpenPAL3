@@ -21,6 +21,616 @@ use radiance::{
 use std::rc::Rc;
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_EXP_GRAPHICS_ORACLE"]
+fn shipped_exp_cards_draw_native_gauge_crops_and_bitmap_resource_numbers() {
+    use crate::openpal3::{
+        combat::{
+            ending_exp::{ExpCharacter, ExpPanel, ExpPanelOverlay},
+            ending_gains::GainLabels,
+            ending_ui::EndingUiInput,
+        },
+        states::stats::Resources,
+    };
+    use common::store_ext::StoreExt2;
+    use radiance_scripting::services::{
+        sprite::SpriteUploader, texture_cache::ImguiTextureCache, texture_resolver::TextureResolver,
+    };
+    struct Textures;
+    impl TextureResolver for Textures {
+        fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(id as usize))
+        }
+    }
+    let assets = AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    );
+    for (file, dimensions) in [
+        ("SLOT.tga", [128, 16]),
+        ("HP.tga", [128, 8]),
+        ("GP.tga", [128, 8]),
+        ("MP.tga", [128, 8]),
+    ] {
+        let bytes = assets
+            .vfs()
+            .read_to_end(format!("/basedata/basedata/ui/combat/result/face/{file}",))
+            .unwrap();
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!([image.width(), image.height()], dimensions);
+    }
+    let labels = GainLabels::load(&assets).unwrap();
+    let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+    let overlay = ExpPanelOverlay::load(&assets, &SpriteUploader::new(&cache)).unwrap();
+    let oracle: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_EXP_GRAPHICS_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [1200., 900.];
+    context.fonts().build_rgba32_texture();
+    for (index, case) in oracle["numbers"].as_array().unwrap().iter().enumerate() {
+        let value = case["value"].as_i64().unwrap() as i32;
+        let snapshot = ExpCharacter {
+            level: 14,
+            earned_experience: 123,
+            current: Resources {
+                hp: value,
+                qi: value,
+                mp: value,
+            },
+            maximum: Resources {
+                hp: value.max(1),
+                qi: value.max(1),
+                mp: value.max(1),
+            },
+            spell_uses: [1, 23, 45, 67, 89, 2040],
+            conditions: [false, false, true, false, false],
+        };
+        let mut roster = [None; 5];
+        roster[index % 5] = Some(snapshot);
+        let mut panel = ExpPanel::new(roster, &labels, 0.).unwrap();
+        overlay
+            .draw(&panel, context.frame(), &mut Textures, [7., 11.], 1.5)
+            .unwrap();
+        assert_eq!(context.render().total_vtx_count, 0);
+        panel
+            .advance_admission_to(0., EndingUiInput::default(), true)
+            .unwrap();
+        panel.advance_rows_to(0., true).unwrap();
+        panel.advance_rows_to(0.75, true).unwrap();
+        panel.advance_gauges(0.5, true).unwrap();
+        overlay
+            .draw(&panel, context.frame(), &mut Textures, [7., 11.], 1.5)
+            .unwrap();
+        let draw = context.render();
+        let list = draw.draw_lists().next().unwrap();
+        let vertices = list.vtx_buffer();
+        assert_eq!(vertices[8].pos, [132.25, 80.]);
+        assert_eq!(vertices[10].pos, [259.75, 98.]);
+        assert_eq!(vertices[8].uv, [0., 0.28125]);
+        assert_eq!(vertices[10].uv, [0.66015625, 1.]);
+        if value > 0 {
+            assert_eq!(vertices[12].pos, [133.75, 83.]);
+            assert_eq!(vertices[14].pos, [160.75, 93.5]);
+            assert_eq!(vertices[12].uv, [0., 0.1875]);
+            assert_eq!(vertices[14].uv, [0.13671875, 1.]);
+        }
+        panel.advance_gauges(100., true).unwrap();
+        let before = (
+            panel.rows()[0].position,
+            panel.rows()[0].experience,
+            panel.rows()[0].gauges[0].displayed_value(),
+        );
+        assert_eq!(before.2, value);
+        overlay
+            .draw(&panel, context.frame(), &mut Textures, [7., 11.], 1.5)
+            .unwrap();
+        let draw = context.render();
+        let list = draw.draw_lists().next().unwrap();
+        let vertices = list.vtx_buffer();
+        assert_eq!(vertices[0].pos, [7., 11.]);
+        assert_eq!(vertices[2].pos, [391., 395.]);
+        assert_eq!(vertices[4].col, [0x39, 0x9a, 0xad, 0xff]);
+        // Three numeric strings are painted last; compare the corresponding
+        // atlas quads against original EXE -> gbengine.dll execution.
+        let native = case["quads"].as_array().unwrap();
+        let resource = index % 3;
+        let first = vertices.len() - native.len() * 12 + resource * native.len() * 4;
+        for (digit, quad) in native.iter().enumerate() {
+            let vertex = &vertices[first + digit * 4];
+            let opposite = &vertices[first + digit * 4 + 2];
+            for (actual, expected) in [
+                (
+                    vertex.pos[0],
+                    7. + (quad[0].as_f64().unwrap() as f32 + 1.) * 400. * 1.5,
+                ),
+                (
+                    vertex.pos[1],
+                    11. + (1. - quad[3].as_f64().unwrap() as f32) * 300. * 1.5,
+                ),
+                (
+                    opposite.pos[0],
+                    7. + (quad[2].as_f64().unwrap() as f32 + 1.) * 400. * 1.5,
+                ),
+                (
+                    opposite.pos[1],
+                    11. + (1. - quad[1].as_f64().unwrap() as f32) * 300. * 1.5,
+                ),
+            ] {
+                assert!((actual - expected).abs() < 0.001, "{case}");
+            }
+            assert!((vertex.uv[0] - quad[4].as_f64().unwrap() as f32).abs() < 0.0001);
+            assert!((vertex.uv[1] - (1. - quad[7].as_f64().unwrap() as f32)).abs() < 0.0001);
+            assert!((opposite.uv[0] - quad[6].as_f64().unwrap() as f32).abs() < 0.0001);
+            assert!((opposite.uv[1] - (1. - quad[5].as_f64().unwrap() as f32)).abs() < 0.0001);
+        }
+        assert_eq!(
+            (
+                panel.rows()[0].position,
+                panel.rows()[0].experience,
+                panel.rows()[0].gauges[0].displayed_value()
+            ),
+            before
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_GAIN_NOTICE_ORACLE"]
+fn shipped_gain_notices_draw_all_native_panels_and_dismiss_immediate_spell_ranks() {
+    use crate::openpal3::combat::{
+        ending_gains::{Gain, GainLabels, GainNotice, GainNoticeOverlay},
+        ending_ui::EndingUiInput,
+    };
+    use radiance_scripting::services::{
+        sprite::SpriteUploader, texture_cache::ImguiTextureCache, texture_resolver::TextureResolver,
+    };
+    struct Textures;
+    impl TextureResolver for Textures {
+        fn resolve(&mut self, _: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(42))
+        }
+    }
+    let assets = AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    );
+    let labels = GainLabels::load(&assets).unwrap();
+    let data = assets.stats_data();
+    for cue in ["wa014", "wa015"] {
+        let wav = assets.load_snd_data(cue).unwrap();
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+    }
+    let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+    let mut overlay = GainNoticeOverlay::load(&assets, &SpriteUploader::new(&cache)).unwrap();
+    let oracle: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_GAIN_NOTICE_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [1200., 900.];
+    context.fonts().build_rgba32_texture();
+    let mut seen = [false; 7];
+    for case in oracle["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case["kind"] == "learned")
+    {
+        let gain = Gain::LearnedSpell {
+            role: case["role"].as_i64().unwrap() as i32,
+            spell: case["spell"].as_u64().unwrap() as u32,
+        };
+        let mut notice = GainNotice::new(gain, &labels, &data, 17.).unwrap();
+        let index = notice.panel() as usize;
+        if seen[index] {
+            continue;
+        }
+        seen[index] = true;
+        let step = notice
+            .advance_to(17., EndingUiInput::default(), true)
+            .unwrap();
+        overlay.apply(&notice, &step);
+        let ui = context.frame();
+        overlay.draw(ui, &mut Textures, [7., 11.], 1.5).unwrap();
+        let draw = context.render();
+        let list = draw.draw_lists().next().unwrap();
+        let vertices = list.vtx_buffer();
+        assert!(vertices.len() > 4);
+        let id = case["frames"][0]["events"][0][1].as_i64().unwrap();
+        let layout = oracle["layouts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|layout| layout["id"] == id)
+            .unwrap();
+        let rect: [f32; 4] = std::array::from_fn(|i| {
+            [7., 11.][i % 2] + layout["rect"][i].as_i64().unwrap() as f32 * 1.5
+        });
+        assert_eq!(vertices[0].pos, [rect[0], rect[1]]);
+        assert_eq!(vertices[2].pos, [rect[2], rect[3]]);
+        assert_eq!(vertices[0].uv, [0., 0.]);
+        assert_eq!(vertices[2].uv, [1., 1.]);
+        let step = notice
+            .advance_to(
+                17.25,
+                EndingUiInput {
+                    pressed: true,
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        overlay.apply(&notice, &step);
+        let ui = context.frame();
+        overlay.draw(ui, &mut Textures, [7., 11.], 1.5).unwrap();
+        assert_eq!(context.render().total_vtx_count, 0);
+    }
+    assert!(seen.into_iter().all(|seen| seen));
+    let mut notice = GainNotice::new(
+        Gain::SpellLevel {
+            role: 0,
+            spell: 301,
+            level: 2,
+        },
+        &labels,
+        &data,
+        17.,
+    )
+    .unwrap();
+    let step = notice
+        .advance_to(
+            17.,
+            EndingUiInput {
+                pressed: true,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert!(step.finished);
+    overlay.apply(&notice, &step);
+    let ui = context.frame();
+    overlay.draw(ui, &mut Textures, [7., 11.], 1.5).unwrap();
+    assert_eq!(context.render().total_vtx_count, 0);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_REWARD_NOTICE_ORACLE"]
+fn shipped_reward_notices_draw_real_art_and_item_names() {
+    use crate::openpal3::combat::{
+        ending_rewards::{Reward, RewardLabels, RewardNotice, RewardNoticeOverlay},
+        ending_ui::EndingUiInput,
+    };
+    use radiance_scripting::services::{
+        sprite::SpriteUploader, texture_cache::ImguiTextureCache, texture_resolver::TextureResolver,
+    };
+    struct Textures;
+    impl TextureResolver for Textures {
+        fn resolve(&mut self, _: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(42))
+        }
+    }
+    let assets = AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    );
+    let labels = RewardLabels::load(&assets).unwrap();
+    let data = assets.stats_data();
+    let definition = data.item(8147).unwrap();
+    let mut notice =
+        RewardNotice::new(Reward::Item { id: 8147, count: 2 }, &labels, &data, 17.).unwrap();
+    assert!(notice.text().contains(&definition.name));
+    let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+    let mut overlay = RewardNoticeOverlay::load(&assets, &SpriteUploader::new(&cache)).unwrap();
+    let oracle: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_REWARD_NOTICE_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let step = notice
+        .advance_to(17., EndingUiInput::default(), true)
+        .unwrap();
+    overlay.apply(&notice, &step);
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [1200., 900.];
+    context.fonts().build_rgba32_texture();
+    let ui = context.frame();
+    overlay.draw(ui, &mut Textures, [0., 0.], 1.5).unwrap();
+    let data = context.render();
+    let list = data.draw_lists().next().unwrap();
+    let vertices = list.vtx_buffer();
+    assert!(vertices.len() > 4);
+    let rect: [f32; 4] =
+        std::array::from_fn(|i| oracle["layout"]["rect"][i].as_i64().unwrap() as f32 * 1.5);
+    assert_eq!(vertices[0].pos, [rect[0], rect[1]]);
+    assert_eq!(vertices[2].pos, [rect[2], rect[3]]);
+    assert_eq!(vertices[0].uv, [0., 0.]);
+    assert_eq!(vertices[2].uv, [1., 1.]);
+    let step = notice
+        .advance_to(
+            17.25,
+            EndingUiInput {
+                pressed: true,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    overlay.apply(&notice, &step);
+    let ui = context.frame();
+    overlay.draw(ui, &mut Textures, [0., 0.], 1.5).unwrap();
+    assert_eq!(context.render().total_vtx_count, 0);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_ENDING_UI_ORACLE"]
+fn shipped_ending_banners_draw_native_rectangles_and_fade_above_ui() {
+    use crate::openpal3::combat::{
+        camera::Ending,
+        ending_ui::{EndingOverlay, EndingUiInput, EndingUiKind, EndingUiTask},
+    };
+    use radiance_scripting::services::{
+        sprite::SpriteUploader, texture_cache::ImguiTextureCache, texture_resolver::TextureResolver,
+    };
+    struct Textures;
+    impl TextureResolver for Textures {
+        fn resolve(&mut self, _: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(42))
+        }
+    }
+    let assets = AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    );
+    let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+    let mut overlay = EndingOverlay::load(&assets, &SpriteUploader::new(&cache)).unwrap();
+    let oracle: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_ENDING_UI_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [1200., 900.];
+    context.fonts().build_rgba32_texture();
+    for (index, ending) in [Ending::Victory, Ending::Defeat].into_iter().enumerate() {
+        let mut task = EndingUiTask::new(EndingUiKind::Banner(ending), 17., 3., [0; 3]).unwrap();
+        overlay.apply(
+            &task
+                .advance_to(17., EndingUiInput::default(), true)
+                .unwrap(),
+        );
+        let ui = context.frame();
+        overlay.draw(ui, &mut Textures, [0., 0.], 1.5).unwrap();
+        let data = context.render();
+        let vertices: Vec<_> = data
+            .draw_lists()
+            .flat_map(|list| list.vtx_buffer().iter())
+            .collect();
+        assert_eq!(vertices.len(), 4);
+        let rect: [f32; 4] = std::array::from_fn(|i| {
+            oracle["layouts"][index]["rect"][i].as_i64().unwrap() as f32 * 1.5
+        });
+        assert_eq!(vertices[0].pos, [rect[0], rect[1]]);
+        assert_eq!(vertices[2].pos, [rect[2], rect[3]]);
+        assert_eq!(vertices[0].uv, [0., 0.]);
+        assert_eq!(vertices[2].uv, [1., 1.]);
+        overlay.apply(
+            &task
+                .advance_to(
+                    17.1,
+                    EndingUiInput {
+                        pressed: true,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap(),
+        );
+    }
+    let mut task = EndingUiTask::new(EndingUiKind::FadeOut, 17., 1., [0; 3]).unwrap();
+    overlay.apply(
+        &task
+            .advance_to(17., EndingUiInput::default(), true)
+            .unwrap(),
+    );
+    overlay.apply(
+        &task
+            .advance_to(17.5, EndingUiInput::default(), true)
+            .unwrap(),
+    );
+    // Applying an unrelated callback does not reset the persistent curtain.
+    let mut wait = EndingUiTask::new(EndingUiKind::Wait, 17.5, 5., [0; 3]).unwrap();
+    overlay.apply(
+        &wait
+            .advance_to(17.5, EndingUiInput::default(), true)
+            .unwrap(),
+    );
+    let ui = context.frame();
+    ui.get_background_draw_list()
+        .add_rect([100., 100.], [200., 200.], [1., 1., 1., 1.])
+        .filled(true)
+        .build();
+    overlay.draw(ui, &mut Textures, [0., 0.], 1.5).unwrap();
+    let data = context.render();
+    let last = data.draw_lists().last().unwrap();
+    let vertices = last.vtx_buffer();
+    assert_eq!(vertices[0].pos, [0., 0.]);
+    assert_eq!(vertices[2].pos, [1200., 900.]);
+    assert_eq!(vertices[0].col, [0, 0, 0, 127]);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_ENDING_ORACLE"]
+fn shipped_victory_survivors_wait_for_real_over_and_do_not_restore_stale_owners() {
+    use super::{RoleAnimationRepeatMode, RoleController};
+    use crate::openpal3::{
+        combat::{
+            battle::{BattleState, PhysicalActor},
+            ending_presentation::VictoryPose,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let oracle: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_ENDING_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for (slot, model) in [(0, "101"), (4, "102")] {
+        for (hp, defending, idle) in [(100, false, "z04"), (10, false, "z17"), (100, true, "z141")]
+        {
+            let entity =
+                super::create_mv3_entity(assets.clone(), model, idle, "victory".into(), true)
+                    .unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            role.set_active(true);
+            role.set_auto_play_idle(false);
+            role.play_anim(idle, RoleAnimationRepeatMode::Loop);
+            entity.load();
+            let make_battle = |hp, enabled, removed, unsupported| {
+                let mut actor = PhysicalActor::new(
+                    1,
+                    Attributes {
+                        hp: 100,
+                        ..Default::default()
+                    },
+                    Resources { hp, qi: 0, mp: 0 },
+                );
+                actor.vitals.enabled = enabled;
+                actor.vitals.removed = removed;
+                actor.vitals.defending = defending;
+                actor.unsupported_turn_effects = unsupported;
+                let mut actors = std::array::from_fn(|_| None);
+                actors[slot] = Some(actor);
+                BattleState::new(actors, Opening::Normal, 1, 0)
+            };
+            let battle = make_battle(hp, true, false, false);
+            let rendering = entity.get_rendering_component().unwrap();
+            let playback = role.playback_id();
+            VictoryPose::preflight(&battle, slot, &entity).unwrap();
+            for invalid in [
+                make_battle(0, true, false, false),
+                make_battle(hp, false, false, false),
+                make_battle(hp, true, true, false),
+                make_battle(hp, true, false, true),
+                BattleState::new(std::array::from_fn(|_| None), Opening::Normal, 1, 0),
+            ] {
+                assert!(VictoryPose::start(&invalid, slot, entity.clone(), 45.).is_err());
+            }
+            assert!(VictoryPose::start(&battle, slot, entity.clone(), f32::NAN).is_err());
+            assert_eq!(role.playback_id(), playback);
+            assert!(Rc::ptr_eq(
+                &rendering,
+                &entity.get_rendering_component().unwrap()
+            ));
+
+            entity
+                .transform()
+                .borrow_mut()
+                .rotate_axis_angle(&Vec3::new(0., 1., 0.), 123f32.to_radians());
+            let mut pose = VictoryPose::start(&battle, slot, entity.clone(), 45.).unwrap();
+            let group = oracle["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| {
+                    case["slot"] == slot
+                        && case["owned"] == true
+                        && case["busy"] == false
+                        && case["condition"] == 0
+                })
+                .unwrap();
+            assert!(group["admitted"].as_bool().unwrap());
+            assert!(!group["done"].as_bool().unwrap());
+            assert_eq!(role.active_animation_name(), "z20");
+            let matrix = entity.transform().borrow().matrix().clone();
+            let yaw = matrix[0][2].atan2(matrix[2][2]).to_degrees();
+            assert!((yaw - group["yaw"].as_f64().unwrap() as f32).abs() < 0.0001);
+            assert!(VictoryPose::start(&battle, slot, entity.clone(), 45.).is_err());
+            // Host time alone cannot complete a rendered animation.
+            for _ in 0..100 {
+                let step = pose.advance(&battle, true).unwrap();
+                assert!(!step.over && !step.finished);
+            }
+            let mut over = false;
+            for _ in 0..1000 {
+                let step = pose.advance(&battle, true).unwrap();
+                assert!(!step.finished);
+                if step.over {
+                    over = true;
+                    break;
+                }
+                entity.update(1. / 60.);
+            }
+            assert!(over);
+            assert!(pose.advance(&battle, true).unwrap().finished);
+            assert_eq!(role.active_animation_name(), idle);
+            assert_eq!(role.repeat_mode(), RoleAnimationRepeatMode::Loop);
+            let playback = role.playback_id();
+            assert!(pose.advance(&battle, true).unwrap().finished);
+            assert_eq!(role.playback_id(), playback);
+            assert!(entity.visible());
+
+            let mut stale = VictoryPose::start(&battle, slot, entity.clone(), 45.).unwrap();
+            role.play_anim(idle, RoleAnimationRepeatMode::Loop);
+            let mut current = VictoryPose::start(&battle, slot, entity.clone(), 45.).unwrap();
+            let playback = role.playback_id();
+            assert!(stale.advance(&battle, true).is_err());
+            drop(stale);
+            assert_eq!(role.playback_id(), playback);
+            assert!(current.advance(&battle, true).is_ok());
+            assert!(current.advance(&battle, false).is_err());
+            assert_eq!(role.playback_id(), playback);
+            assert_eq!(role.active_animation_name(), "z20");
+            drop(current);
+            role.play_anim(idle, RoleAnimationRepeatMode::Loop);
+            let mut stale = VictoryPose::start(&battle, slot, entity.clone(), 45.).unwrap();
+            let mut over = false;
+            for _ in 0..1000 {
+                if stale.advance(&battle, true).unwrap().over {
+                    over = true;
+                    break;
+                }
+                entity.update(1. / 60.);
+            }
+            assert!(over);
+            role.play_anim("z05", RoleAnimationRepeatMode::Repeat(1));
+            let playback = role.playback_id();
+            assert!(stale.advance(&battle, true).is_err());
+            assert_eq!(role.playback_id(), playback);
+            assert_eq!(role.active_animation_name(), "z05");
+            drop(stale);
+            entity.unload();
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3_DEATH_VISUAL_ORACLE"]
 fn shipped_death_reactions_follow_native_over_visibility_and_idle_rules() {
     use super::{RoleAnimationRepeatMode, RoleController};
@@ -166,9 +776,16 @@ fn shipped_presentation_host_drives_entry_melee_and_death_without_synthetic_comp
             arena::{ArenaConfig, BattleArena},
             battle::{BattleState, PhysicalActor},
             commands::BattleCommands,
+            ending_music::EndingMusicState,
+            ending_ui::EndingUiInput,
+            lifecycle::{
+                BattleOutcome, BattleSettings, BattleTerminal, TerminalPhase, TerminalSignals,
+            },
             presentation_host::BattlePresentationHost,
+            settlement::BattleSettlement,
             timeline::Opening,
         },
+        states::persistent_state::PersistentState,
         states::stats::{Attributes, Resources},
     };
     use radiance::comdef::ISceneExt;
@@ -180,7 +797,12 @@ fn shipped_presentation_host_drives_entry_melee_and_death_without_synthetic_comp
         )),
     ));
     let config = ArenaConfig::load(&assets).unwrap();
-    for (source, replay) in [(0, false), (5, false), (0, true)] {
+    for (source, replay, stale_ending) in [
+        (0, false, false),
+        (5, false, false),
+        (0, true, false),
+        (0, false, true),
+    ] {
         let target = if source == 0 { 5 } else { 0 };
         let mut actors = std::array::from_fn(|_| None);
         for slot in [0, 5] {
@@ -378,10 +1000,513 @@ fn shipped_presentation_host_drives_entry_melee_and_death_without_synthetic_comp
             host.arena().scene.update(1. / 60.);
         }
         assert_eq!(victim_role.playback_id(), victim_playback);
+
+        let mut terminal = BattleTerminal::new(BattleSettings::default());
+        assert_eq!(
+            terminal.select(
+                host.commands().battle(),
+                TerminalSignals {
+                    rounds: host.commands().rounds(),
+                    blocking_hit_group: false,
+                    victory_group_active: true,
+                    active_presentations: 1,
+                }
+            ),
+            Some(if source == 0 {
+                TerminalPhase::Victory
+            } else {
+                TerminalPhase::Defeat
+            }),
+        );
+        let outcome = if source == 0 {
+            BattleOutcome::Victory
+        } else {
+            BattleOutcome::Defeat
+        };
+        let data = assets.stats_data();
+        let mut state = PersistentState::new("OpenPAL3".into());
+        state
+            .stats_mut()
+            .apply_battle_progress(0, data.experience_threshold(20), 20)
+            .unwrap();
+        let state_before = serde_json::to_string(&state).unwrap();
+        let settlement =
+            BattleSettlement::prepare(host.commands().battle(), &state, &data, outcome, true)
+                .unwrap();
+        let report_before = settlement.report().clone();
+        let report = (source == 0).then_some(settlement.report());
+        assert!(
+            host.begin_ending(
+                &assets,
+                &terminal,
+                if source == 0 {
+                    None
+                } else {
+                    Some(settlement.report())
+                },
+                EndingMusicState::default(),
+            )
+            .is_err()
+        );
+        assert!(host.ending().is_none());
+        if source == 0 {
+            let mut mismatched = settlement.report().clone();
+            mismatched.result_cards[0] = None;
+            let playback = victim_role.playback_id();
+            assert!(
+                host.begin_ending(
+                    &assets,
+                    &terminal,
+                    Some(&mismatched),
+                    EndingMusicState::default(),
+                )
+                .is_err()
+            );
+            assert!(host.ending().is_none());
+            assert_eq!(victim_role.playback_id(), playback);
+        }
+        host.begin_ending(&assets, &terminal, report, EndingMusicState::default())
+            .unwrap();
+        assert!(
+            host.begin_ending(&assets, &terminal, report, EndingMusicState::default())
+                .is_err()
+        );
+        assert!(host.queue_attack(source, target).is_err());
+        assert!(
+            terminal
+                .finish(host.ending_terminal_signals().unwrap())
+                .is_none()
+        );
+        let source_entity = host.arena().actor(source).unwrap();
+        let source_controller = RoleController::get_role_controller(source_entity).unwrap();
+        let source_role = source_controller.inner::<RoleController>();
+
+        // No engine scene tick: press edges can dismiss the real central
+        // callbacks, but cannot advance a rendered survivor or camera clock.
+        let mut published = false;
+        for _ in 0..100 {
+            let step = host
+                .advance_with_ending_input(
+                    0.,
+                    EndingUiInput {
+                        pressed: true,
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .unwrap()
+                .ending
+                .unwrap();
+            assert!(!step.camera_finished);
+            assert!(
+                step.survivors
+                    .iter()
+                    .all(|(_, step)| !step.over && !step.finished)
+            );
+            let signals = host.ending_terminal_signals().unwrap();
+            if let Some(result) = terminal.finish(signals) {
+                assert_eq!(result, outcome);
+                assert!(!signals.victory_group_active);
+                assert_eq!(signals.active_presentations, i32::from(source == 0));
+                published = true;
+                break;
+            }
+        }
+        assert!(published);
+        assert_eq!(settlement.report(), &report_before);
+        assert_eq!(serde_json::to_string(&state).unwrap(), state_before);
+        if source == 0 {
+            assert_eq!(source_role.active_animation_name(), "z20");
+            let panel = host
+                .ending()
+                .unwrap()
+                .victory_presentation()
+                .unwrap()
+                .panel();
+            assert!(panel.visible());
+            assert_eq!(panel.rows()[0].experience, None);
+            if stale_ending {
+                source_role.play_anim("z05", super::RoleAnimationRepeatMode::Repeat(1));
+                let playback = source_role.playback_id();
+                assert!(host.advance(0.).is_err());
+                assert!(host.ending_terminal_signals().is_none());
+                assert_eq!(source_role.playback_id(), playback);
+                host.arena().scene.unload();
+                continue;
+            }
+            let ui_start = host.commands().battle().timeline().time();
+            assert!(
+                host.advance_ending_rows_to(ui_start)
+                    .unwrap()
+                    .unwrap()
+                    .events
+                    .is_empty()
+            );
+            host.advance_ending_gauges(0.5).unwrap();
+            assert_eq!(source_role.active_animation_name(), "z20");
+            let mut restored = false;
+            for _ in 0..1000 {
+                host.arena().scene.update(1. / 60.);
+                let step = host.advance(1. / 60.).unwrap().ending.unwrap();
+                if step.survivors.iter().any(|(_, step)| step.finished) {
+                    restored = true;
+                    assert_eq!(
+                        host.ending_terminal_signals().unwrap().active_presentations,
+                        1
+                    );
+                    break;
+                }
+            }
+            assert!(restored);
+            assert_eq!(source_role.active_animation_name(), "z04");
+            host.advance(0.).unwrap();
+            assert_eq!(
+                host.ending_terminal_signals().unwrap().active_presentations,
+                0
+            );
+            host.advance_ending_rows_to(ui_start + 2.).unwrap();
+            assert_eq!(
+                host.ending()
+                    .unwrap()
+                    .victory_presentation()
+                    .unwrap()
+                    .panel()
+                    .rows()[0]
+                    .experience,
+                Some(report_before.result_cards[0].unwrap().earned_experience),
+            );
+        }
+        assert!(
+            terminal
+                .finish(host.ending_terminal_signals().unwrap())
+                .is_none()
+        );
         host.arena().scene.set_active(false);
         assert!(host.advance(1. / 60.).is_err());
         assert!(host.blocked().is_some());
         assert!(host.queue_attack(source, target).is_err());
+        host.arena().scene.unload();
+    }
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_victory_return_handoff_preserves_owners_reactions_and_staged_settlement() {
+    use super::RoleController;
+    use crate::openpal3::{
+        combat::{
+            arena::{ArenaConfig, BattleArena},
+            battle::{BattleState, PhysicalActor},
+            commands::BattleCommands,
+            ending_music::EndingMusicState,
+            ending_ui::EndingUiInput,
+            lifecycle::{
+                BattleOutcome, BattleSettings, BattleTerminal, TerminalPhase, TerminalSignals,
+            },
+            presentation_host::BattlePresentationHost,
+            settlement::BattleSettlement,
+            timeline::Opening,
+        },
+        states::persistent_state::PersistentState,
+        states::stats::{Attributes, Resources},
+    };
+    use radiance::comdef::ISceneExt;
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let config = ArenaConfig::load(&assets).unwrap();
+    for (source, stale_return, low_hp) in [
+        (0, false, false),
+        (4, false, false),
+        (0, true, false),
+        (0, false, true),
+    ] {
+        let mut actors = std::array::from_fn(|_| None);
+        for slot in [0, 4, 5] {
+            let mut actor = PhysicalActor::new(
+                20,
+                Attributes {
+                    hp: 10000,
+                    attack: 350,
+                    defense: 30,
+                    speed: 3,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: if slot == 5 {
+                        1
+                    } else if slot == source && low_hp {
+                        1000
+                    } else {
+                        10000
+                    },
+                    qi: 0,
+                    mp: 0,
+                },
+            );
+            actor.normal_attack = 924;
+            actor.role_id = (slot == 5).then_some(706);
+            actors[slot] = Some(actor);
+        }
+        let commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+        let mut formation = [None; 11];
+        formation[0] = Some(3);
+        formation[4] = Some(4);
+        formation[5] = Some(1);
+        let (mut arena, entry) = BattleArena::load_ordinary_entry(
+            &assets,
+            &config,
+            config.select("q01", "x", 0).unwrap(),
+            &formation,
+            4. / 3.,
+        )
+        .unwrap();
+        for (slot, model, rest) in [(0, "101", "z04"), (4, "102", "z04"), (5, "B06", "z1")] {
+            let rest = if slot == source && low_hp {
+                "z17"
+            } else {
+                rest
+            };
+            arena
+                .add_actor(
+                    slot,
+                    super::create_mv3_entity(
+                        assets.clone(),
+                        model,
+                        rest,
+                        format!("return-handoff-{slot}"),
+                        true,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        let mut host = BattlePresentationHost::new(arena, commands, entry).unwrap();
+        host.arena().scene.set_active(true);
+        host.arena().scene.load();
+        for _ in 0..120 {
+            host.advance(1. / 60.).unwrap();
+            host.arena().scene.update(1. / 60.);
+            if host.entry_finished() {
+                break;
+            }
+        }
+        assert!(host.entry_finished());
+        let entity = host.arena().actor(source).unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        let rest = host.arena().rest_positions[source].unwrap();
+        let victim = host.arena().actor(5).unwrap();
+        host.queue_attack(source, 5).unwrap();
+        let mut hits = 0;
+        let mut reaction_done = false;
+        for _ in 0..1000 {
+            let step = host.advance(1. / 60.).unwrap();
+            hits += step.melee.unwrap().hits.len();
+            reaction_done |= step.reactions.iter().any(|(_, step)| step.finished);
+            if hits > 0 {
+                break;
+            }
+            host.arena().scene.update(1. / 60.);
+        }
+        assert_eq!(hits, 1);
+        let mut terminal = BattleTerminal::new(BattleSettings::default());
+        assert_eq!(
+            terminal.select(
+                host.commands().battle(),
+                TerminalSignals {
+                    rounds: host.commands().rounds(),
+                    blocking_hit_group: false,
+                    victory_group_active: true,
+                    active_presentations: 1,
+                },
+            ),
+            Some(TerminalPhase::Victory),
+        );
+        let data = assets.stats_data();
+        let mut state = PersistentState::new("OpenPAL3".into());
+        for slot in [0, 4] {
+            state.party_mut().set_in_team(slot as i32, true);
+            state
+                .stats_mut()
+                .apply_battle_progress(slot, data.experience_threshold(20), 20)
+                .unwrap();
+        }
+        let state_before = serde_json::to_string(&state).unwrap();
+        let settlement = BattleSettlement::prepare(
+            host.commands().battle(),
+            &state,
+            &data,
+            BattleOutcome::Victory,
+            true,
+        )
+        .unwrap();
+        let report_before = settlement.report().clone();
+        // The attack still owns future marker polling: admission must fail
+        // without touching its generation or the staged report.
+        let playback = role.playback_id();
+        assert!(
+            host.begin_ending(
+                &assets,
+                &terminal,
+                Some(settlement.report()),
+                EndingMusicState::default(),
+            )
+            .is_err()
+        );
+        assert_eq!(role.playback_id(), playback);
+        let mut admitted = false;
+        for _ in 0..1000 {
+            host.arena().scene.update(1. / 60.);
+            let step = host.advance(1. / 60.).unwrap();
+            assert!(step.melee.as_ref().unwrap().hits.iter().all(|hit| {
+                hit.recipient.is_none() && hit.hp_change == 0 && hit.qi_change == 0
+            }));
+            reaction_done |= step.reactions.iter().any(|(_, step)| step.finished);
+            if host
+                .begin_ending(
+                    &assets,
+                    &terminal,
+                    Some(settlement.report()),
+                    EndingMusicState::default(),
+                )
+                .is_ok()
+            {
+                admitted = true;
+                break;
+            }
+        }
+        assert!(admitted && host.has_pending_presentations());
+        assert!(
+            host.commands()
+                .battle()
+                .timeline()
+                .meter(source)
+                .unwrap()
+                .held()
+        );
+        assert!(host.queue_attack(source, 5).is_err());
+        let contact = entity.transform().borrow().position();
+        assert!(Vec3::sub(&contact, &rest).norm() > 1.);
+        if stale_return {
+            role.play_anim("z05", super::RoleAnimationRepeatMode::Repeat(1));
+            let playback = role.playback_id();
+            let step = host.advance(0.).unwrap();
+            assert!(step.melee.unwrap().cancelled);
+            assert!(step.ending.is_none());
+            assert!(host.blocked().is_some());
+            assert!(host.ending_terminal_signals().is_none());
+            assert_eq!(role.playback_id(), playback);
+            assert_eq!(settlement.report(), &report_before);
+            assert_eq!(
+                BattleSettlement::prepare(
+                    host.commands().battle(),
+                    &state,
+                    &data,
+                    BattleOutcome::Victory,
+                    true,
+                )
+                .unwrap()
+                .report(),
+                &report_before,
+            );
+            assert_eq!(serde_json::to_string(&state).unwrap(), state_before);
+            host.arena().scene.unload();
+            continue;
+        }
+        let mut published = false;
+        for _ in 0..100 {
+            let step = host
+                .advance_with_ending_input(
+                    0.,
+                    EndingUiInput {
+                        pressed: true,
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .unwrap();
+            assert!(!step.melee.as_ref().unwrap().finished);
+            assert!(step.melee.as_ref().unwrap().hits.is_empty());
+            let ending = step.ending.unwrap();
+            assert!(ending.survivors.iter().all(|(slot, _)| *slot != source));
+            assert_eq!(
+                Vec3::sub(&entity.transform().borrow().position(), &contact).norm(),
+                0.,
+            );
+            assert_eq!(role.active_animation_name(), "z03");
+            let signals = host.ending_terminal_signals().unwrap();
+            if terminal.finish(signals) == Some(BattleOutcome::Victory) {
+                assert!(signals.active_presentations >= 2);
+                published = true;
+                break;
+            }
+        }
+        assert!(published && host.has_pending_presentations());
+        let mut released = false;
+        for _ in 0..1000 {
+            host.arena().scene.update(1. / 60.);
+            let step = host.advance(1. / 60.).unwrap();
+            assert!(host.blocked().is_none());
+            reaction_done |= step.reactions.iter().any(|(_, step)| step.finished);
+            if let Some(melee) = step.melee {
+                assert!(melee.hits.is_empty() && !melee.cancelled);
+                if melee.finished {
+                    released = true;
+                    assert!(
+                        Vec3::sub(&entity.transform().borrow().position(), &rest).norm() < 0.01
+                    );
+                    assert!(
+                        !host
+                            .commands()
+                            .battle()
+                            .timeline()
+                            .meter(source)
+                            .unwrap()
+                            .held()
+                    );
+                }
+            }
+            if !released {
+                assert!(
+                    step.ending
+                        .unwrap()
+                        .survivors
+                        .iter()
+                        .all(|(slot, _)| *slot != source)
+                );
+            }
+            if host.ending_terminal_signals().unwrap().active_presentations == 0 {
+                break;
+            }
+        }
+        assert!(released && reaction_done && !victim.visible());
+        assert_eq!(
+            role.active_animation_name(),
+            if low_hp { "z17" } else { "z04" }
+        );
+        assert_eq!(
+            host.ending_terminal_signals().unwrap().active_presentations,
+            0
+        );
+        assert_eq!(settlement.report(), &report_before);
+        assert_eq!(
+            BattleSettlement::prepare(
+                host.commands().battle(),
+                &state,
+                &data,
+                BattleOutcome::Victory,
+                true,
+            )
+            .unwrap()
+            .report(),
+            &report_before,
+        );
+        assert_eq!(serde_json::to_string(&state).unwrap(), state_before);
         host.arena().scene.unload();
     }
 }
@@ -925,7 +2050,8 @@ fn shipped_standard_travel_uses_real_looping_clips_and_invalidates_replayed_role
         assert_eq!((position.x, position.y, position.z), (100., 0., 100.));
         let mut returning =
             ActorTravel::new(entity.clone(), slot, enemy, Vec3::new(0., 0., 0.)).unwrap();
-        assert!(returning.restore_rest_pose(0.).is_err());
+        let rest_clip = if slot < 5 { "z04" } else { "z1" };
+        assert!(returning.restore_rest_pose(0., rest_clip).is_err());
         returning.advance(0., true).unwrap();
         for _ in 0..60 {
             entity.update(1. / 60.);
@@ -935,7 +2061,7 @@ fn shipped_standard_travel_uses_real_looping_clips_and_invalidates_replayed_role
         }
         let position = entity.transform().borrow().position();
         assert_eq!((position.x, position.y, position.z), (0., 0., 0.));
-        let mut rest = returning.restore_rest_pose(0.).unwrap();
+        let mut rest = returning.restore_rest_pose(0., rest_clip).unwrap();
         assert_eq!(
             role.active_animation_name(),
             if slot == 0 { "z04" } else { "z1" }
