@@ -26,6 +26,7 @@ pub enum ActorTaskError {
 pub struct ActorTaskCallback {
     pub finished: bool,
     pub promote_front: bool,
+    pub promote_dispatched: bool,
 }
 
 pub struct ActorTaskEvent<T> {
@@ -201,6 +202,9 @@ impl<T> ActorTaskQueue<T> {
             let id = task.id;
             let outcome = callback(&mut task.payload, &mut task.initialized)?;
             task.finished = outcome.finished;
+            if outcome.promote_dispatched {
+                task.mode = ActorTaskMode::Interrupt;
+            }
             if outcome.promote_front {
                 self.tasks[0].mode = ActorTaskMode::Interrupt;
             }
@@ -356,6 +360,31 @@ mod tests {
         assert_eq!(queue.tasks()[0].payload, 67);
         queue.release(8).unwrap();
         assert!(queue.is_idle());
+    }
+
+    #[test]
+    fn dispatched_promotion_does_not_promote_a_finished_front() {
+        let mut queue = ActorTaskQueue::default();
+        assert!(queue.acquire(7, true));
+        for value in [10, 20] {
+            let id = queue.push(7, ActorTaskMode::Append, value).unwrap();
+            queue.finish(id).unwrap();
+        }
+        let cast = queue.push(7, ActorTaskMode::Append, 30).unwrap();
+        let event = queue
+            .dispatch_event(|_, initialized| {
+                *initialized = true;
+                Ok::<_, ()>(ActorTaskCallback {
+                    promote_dispatched: true,
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        assert_eq!(event.dispatched, Some(cast));
+        assert_eq!(event.completed, Some(10));
+        assert_eq!(event.abandoned, [30]);
+        assert_eq!(queue.tasks()[0].payload, 20);
+        assert_eq!(queue.tasks()[0].mode, ActorTaskMode::Append);
     }
 
     #[test]
@@ -527,6 +556,7 @@ mod tests {
                                 Ok::<_, ()>(ActorTaskCallback {
                                     finished: outcome["finished"].as_bool().unwrap(),
                                     promote_front: outcome["promote_front"].as_bool().unwrap(),
+                                    ..Default::default()
                                 })
                             })
                             .unwrap();

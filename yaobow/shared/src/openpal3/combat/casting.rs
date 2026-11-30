@@ -1,9 +1,85 @@
 use super::{
+    actor_animation::{ActorAnimation, ActorAnimationError},
+    actor_tasks::ActorTaskCallback,
     magic::SpellError,
     timeline::{InitiativeTimeline, READY_THRESHOLD},
 };
-use crate::openpal3::loaders::stats::StatsData;
+use crate::openpal3::{comdef::IRoleController, loaders::stats::StatsData, scene::RoleController};
+use crosscom::ComRc;
 use fileformats::pal3::effect_link::EffectStage;
+
+pub struct CastingAnimationStep {
+    pub callback: ActorTaskCallback,
+    pub started: bool,
+    pub footstep_volume: Option<f32>,
+}
+
+/// Native 0x50ef60 actor callback only. Its caller owns the group, queue and
+/// timed spell/effect callbacks; animation completion never applies a spell.
+pub struct CastingAnimation {
+    controller: ComRc<IRoleController>,
+    name: &'static str,
+    animation: Option<ActorAnimation>,
+}
+
+impl CastingAnimation {
+    pub fn new(
+        controller: ComRc<IRoleController>,
+        name: &'static str,
+    ) -> Result<Self, ActorAnimationError> {
+        let role = controller.inner::<RoleController>();
+        if !role.is_active() {
+            return Err(ActorAnimationError::Inactive);
+        }
+        if role.auto_play_idle() {
+            return Err(ActorAnimationError::AutomaticIdle);
+        }
+        if !matches!(name, "z06" | "x1" | "x2" | "x3") || !role.prepare_anim(name) {
+            return Err(ActorAnimationError::MissingAnimation);
+        }
+        Ok(Self {
+            controller,
+            name,
+            animation: None,
+        })
+    }
+
+    pub fn advance(
+        &mut self,
+        initialized: &mut bool,
+        actor_enabled: bool,
+    ) -> Result<CastingAnimationStep, ActorAnimationError> {
+        if !*initialized {
+            self.animation = Some(ActorAnimation::start(self.controller.clone(), self.name)?);
+            *initialized = true;
+            return Ok(CastingAnimationStep {
+                callback: ActorTaskCallback {
+                    // Unlike a physical attack's marker, 0x50f01e changes the
+                    // dispatched entry, not necessarily the queue's front.
+                    promote_dispatched: true,
+                    ..Default::default()
+                },
+                started: true,
+                footstep_volume: Some(0.01),
+            });
+        }
+        let finished = self
+            .animation
+            .as_mut()
+            .ok_or(ActorAnimationError::Invalidated)?
+            .poll()?
+            .finished
+            || !actor_enabled;
+        Ok(CastingAnimationStep {
+            callback: ActorTaskCallback {
+                finished,
+                ..Default::default()
+            },
+            started: false,
+            footstep_volume: finished.then_some(0.01),
+        })
+    }
+}
 
 pub(super) fn enemy_spell_rank(
     data: &StatsData,
@@ -271,6 +347,55 @@ mod tests {
                     .kind,
                 EffectKind::Audio
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_CAST_POSE_ORACLE"]
+    fn original_casting_effects_survive_actor_task_interruption_with_authored_timing() {
+        use common::store_ext::StoreExt2;
+        use fileformats::pal3::effect_link::EffectLinks;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let links = EffectLinks::read(
+            &vfs.read_to_end("/basedata/basedata/cbdata/efflinker.dat")
+                .unwrap(),
+        )
+        .unwrap();
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_CAST_POSE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["timed"].as_array().unwrap() {
+            let link = links
+                .get(case["spell_id"].as_u64().unwrap() as u32)
+                .unwrap();
+            let mut presentation = SpellPresentation::new(SpellTiming {
+                first_visual: link.stages[0].start_time,
+                second_visual: link.stages[1].start_time,
+                effect: link.effect_time,
+            });
+            for frame in case["frames"].as_array().unwrap() {
+                let step = presentation
+                    .advance(
+                        frame["now"].as_f64().unwrap() as f32,
+                        SpellPresentationSignals {
+                            group_valid: true,
+                            actor_idle: frame["idle"].as_bool().unwrap(),
+                            actor_enabled: frame["enabled"].as_bool().unwrap(),
+                            affordable: true,
+                            aborted: false,
+                        },
+                    )
+                    .unwrap();
+                let visuals: Vec<_> = [(1, step.first_visual), (2, step.second_visual)]
+                    .into_iter()
+                    .filter_map(|(stage, emitted)| emitted.then_some(stage))
+                    .collect();
+                assert_eq!(serde_json::json!(visuals), frame["visuals"], "{case}");
+                assert_eq!(step.start_animation, frame["start"], "{case}");
+                assert_eq!(step.apply_effect, frame["effect"], "{case}");
+                assert_eq!(step.ended, frame["ended"], "{case}");
+            }
         }
     }
 

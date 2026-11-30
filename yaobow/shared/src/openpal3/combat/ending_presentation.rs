@@ -1,6 +1,9 @@
 use anyhow::{Context, Result, bail};
 use crosscom::ComRc;
-use radiance::comdef::{IEntity, IEntityExt, IScene, ISceneExt};
+use radiance::{
+    comdef::{IEntity, IEntityExt, IScene, ISceneExt},
+    components::mesh::AnimatedMeshComponent,
+};
 
 use crate::openpal3::{
     asset_manager::AssetManager,
@@ -47,6 +50,7 @@ pub struct VictoryPose {
     role_id: Option<u32>,
     entity: ComRc<IEntity>,
     playback_id: u64,
+    mesh_playback_id: u64,
     phase: Phase,
 }
 
@@ -113,6 +117,11 @@ impl VictoryPose {
             slot,
             role_id: actor.role_id,
             playback_id: controller.inner::<RoleController>().playback_id(),
+            mesh_playback_id: controller
+                .inner::<RoleController>()
+                .active_animation()
+                .inner::<AnimatedMeshComponent>()
+                .playback_id(),
             entity,
             phase: Phase::Victory(animation),
         })
@@ -128,6 +137,11 @@ impl VictoryPose {
         if !group_valid
             || !role.is_active()
             || role.playback_id() != self.playback_id
+            || role
+                .active_animation()
+                .inner::<AnimatedMeshComponent>()
+                .playback_id()
+                != self.mesh_playback_id
             || actor.role_id != self.role_id
             || !actor.vitals.enabled
             || actor.vitals.current.hp <= 0
@@ -157,6 +171,10 @@ impl VictoryPose {
                     bail!("Missing victory idle animation {clip}");
                 }
                 self.playback_id = role.playback_id();
+                self.mesh_playback_id = role
+                    .active_animation()
+                    .inner::<AnimatedMeshComponent>()
+                    .playback_id();
                 self.phase = Phase::Done;
                 Ok(VictoryStep {
                     finished: true,
@@ -176,6 +194,7 @@ struct SurvivorGroup {
     slot: usize,
     entity: ComRc<IEntity>,
     playback_id: u64,
+    mesh_playback_id: u64,
     awaiting_return: bool,
     pose: Option<VictoryPose>,
 }
@@ -198,6 +217,11 @@ impl SurvivorGroup {
             group: EndingGroup::new(start, &[-1.; 3])?,
             slot,
             playback_id: controller.inner::<RoleController>().playback_id(),
+            mesh_playback_id: controller
+                .inner::<RoleController>()
+                .active_animation()
+                .inner::<AnimatedMeshComponent>()
+                .playback_id(),
             awaiting_return,
             entity,
             pose: None,
@@ -208,13 +232,14 @@ impl SurvivorGroup {
         &mut self,
         now: f32,
         battle: &BattleState,
-        pending_return: Option<usize>,
+        return_pending: bool,
     ) -> Result<Vec<VictoryStep>> {
         let mut steps = Vec::new();
         let slot = self.slot;
         let entity = &self.entity;
         let pose = &mut self.pose;
         let playback_id = &mut self.playback_id;
+        let mesh_playback_id = &mut self.mesh_playback_id;
         let awaiting_return = &mut self.awaiting_return;
         self.group.advance_to(now, false, true, |index, _, _| {
             let controller = RoleController::get_role_controller(entity.clone())
@@ -223,13 +248,25 @@ impl SurvivorGroup {
             if index == 0 && *awaiting_return {
                 // Native group24 acquire waits for the protected action owner.
                 // The physical host validates every generation until release.
-                if pending_return == Some(slot) {
+                if return_pending {
                     return Ok(false);
                 }
                 *playback_id = role.playback_id();
+                *mesh_playback_id = role
+                    .active_animation()
+                    .inner::<AnimatedMeshComponent>()
+                    .playback_id();
                 *awaiting_return = false;
             }
-            if !role.is_active() || role.auto_play_idle() || role.playback_id() != *playback_id {
+            if !role.is_active()
+                || role.auto_play_idle()
+                || role.playback_id() != *playback_id
+                || role
+                    .active_animation()
+                    .inner::<AnimatedMeshComponent>()
+                    .playback_id()
+                    != *mesh_playback_id
+            {
                 bail!("Invalidated ending survivor ownership");
             }
             match index {
@@ -246,11 +283,19 @@ impl SurvivorGroup {
                             rest_yaw(slot),
                         )?);
                         *playback_id = role.playback_id();
+                        *mesh_playback_id = role
+                            .active_animation()
+                            .inner::<AnimatedMeshComponent>()
+                            .playback_id();
                         steps.push(VictoryStep::default());
                         return Ok(false);
                     }
                     let step = pose.as_mut().unwrap().advance(battle, true)?;
                     *playback_id = role.playback_id();
+                    *mesh_playback_id = role
+                        .active_animation()
+                        .inner::<AnimatedMeshComponent>()
+                        .playback_id();
                     let finished = step.finished;
                     steps.push(step);
                     Ok(finished)
@@ -341,17 +386,19 @@ impl BattleEndingHost {
         start: f32,
         music: EndingMusicState,
     ) -> Result<Self> {
-        Self::new_victory_with_pending_return(assets, arena, battle, report, start, music, None)
+        Self::new_victory_with_pending_returns(
+            assets, arena, battle, report, start, music, [false; 5],
+        )
     }
 
-    pub(super) fn new_victory_with_pending_return(
+    pub(super) fn new_victory_with_pending_returns(
         assets: &AssetManager,
         arena: &BattleArena,
         battle: &BattleState,
         report: &SettlementReport,
         start: f32,
         music: EndingMusicState,
-        pending_return: Option<usize>,
+        pending_returns: [bool; 5],
     ) -> Result<Self> {
         if (0..5).any(|slot| battle.actor(slot).is_some() != report.result_cards[slot].is_some()) {
             bail!("Victory report does not match the ending roster");
@@ -378,7 +425,7 @@ impl BattleEndingHost {
                     battle,
                     slot,
                     entity,
-                    pending_return == Some(slot),
+                    pending_returns[slot],
                 )?);
             }
         }
@@ -463,16 +510,16 @@ impl BattleEndingHost {
         input: EndingUiInput,
         manage_music: bool,
     ) -> Result<EndingHostStep> {
-        self.advance_to_with_pending_return(now, battle, input, manage_music, None)
+        self.advance_to_with_pending_returns(now, battle, input, manage_music, [false; 5])
     }
 
-    pub(super) fn advance_to_with_pending_return(
+    pub(super) fn advance_to_with_pending_returns(
         &mut self,
         now: f32,
         battle: &BattleState,
         input: EndingUiInput,
         manage_music: bool,
-        pending_return: Option<usize>,
+        pending_returns: [bool; 5],
     ) -> Result<EndingHostStep> {
         if !self.scene.is_active() || !now.is_finite() || now < self.last_time {
             bail!("Invalidated ending arena or clock");
@@ -483,7 +530,7 @@ impl BattleEndingHost {
             .update_camera(&mut self.scene.camera_mut(), now)?;
         let mut survivors = Vec::new();
         for group in &mut self.survivors {
-            for step in group.advance_to(now, battle, pending_return)? {
+            for step in group.advance_to(now, battle, pending_returns[group.slot])? {
                 survivors.push((group.slot, step));
             }
         }

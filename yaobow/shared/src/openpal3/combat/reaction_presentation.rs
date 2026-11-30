@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use crosscom::ComRc;
-use radiance::comdef::IEntity;
+use radiance::{comdef::IEntity, components::mesh::AnimatedMeshComponent};
 
 use crate::openpal3::scene::{RoleAnimationRepeatMode, RoleController};
 
@@ -53,6 +53,7 @@ pub struct HitReaction {
     role_id: Option<u32>,
     entity: ComRc<IEntity>,
     playback_id: u64,
+    mesh_playback_id: u64,
     phase: Phase,
 }
 
@@ -97,12 +98,54 @@ impl HitReaction {
             slot,
             role_id: actor.role_id,
             playback_id: controller.inner::<RoleController>().playback_id(),
+            mesh_playback_id: controller
+                .inner::<RoleController>()
+                .active_animation()
+                .inner::<AnimatedMeshComponent>()
+                .playback_id(),
             entity,
             phase: Phase::Reaction(animation),
         })
     }
 
     pub fn advance(&mut self, battle: &BattleState, group_valid: bool) -> Result<ReactionStep> {
+        self.advance_inner(battle, group_valid, true)
+    }
+
+    pub(super) fn validate(&self, battle: &BattleState) -> Result<()> {
+        let actor = battle.actor(self.slot).context("Missing reaction actor")?;
+        let controller = RoleController::get_role_controller(self.entity.clone())
+            .context("Missing reaction role controller")?;
+        let role = controller.inner::<RoleController>();
+        if !role.is_active()
+            || role.playback_id() != self.playback_id
+            || role
+                .active_animation()
+                .inner::<AnimatedMeshComponent>()
+                .playback_id()
+                != self.mesh_playback_id
+            || actor.role_id != self.role_id
+            || actor.vitals.removed
+        {
+            bail!("Invalidated hit reaction");
+        }
+        Ok(())
+    }
+
+    pub(super) fn advance_task(
+        &mut self,
+        battle: &BattleState,
+        group_valid: bool,
+    ) -> Result<ReactionStep> {
+        self.advance_inner(battle, group_valid, false)
+    }
+
+    fn advance_inner(
+        &mut self,
+        battle: &BattleState,
+        group_valid: bool,
+        restore_idle: bool,
+    ) -> Result<ReactionStep> {
         if matches!(self.phase, Phase::Done) {
             return Ok(ReactionStep {
                 finished: true,
@@ -113,12 +156,8 @@ impl HitReaction {
         let controller = RoleController::get_role_controller(self.entity.clone())
             .context("Missing reaction role controller")?;
         let role = controller.inner::<RoleController>();
-        if !group_valid
-            || !role.is_active()
-            || role.playback_id() != self.playback_id
-            || actor.role_id != self.role_id
-            || actor.vitals.removed
-        {
+        self.validate(battle)?;
+        if !group_valid {
             bail!("Invalidated hit reaction");
         }
         match &mut self.phase {
@@ -135,10 +174,15 @@ impl HitReaction {
                     if hidden {
                         self.entity.set_visible(false);
                     }
-                    self.phase = Phase::RestoreIdle;
+                    self.phase = if restore_idle {
+                        Phase::RestoreIdle
+                    } else {
+                        Phase::Done
+                    };
                     Ok(ReactionStep {
                         over: true,
                         hidden,
+                        finished: !restore_idle,
                         ..Default::default()
                     })
                 } else {
@@ -151,6 +195,10 @@ impl HitReaction {
                     bail!("Missing reaction idle animation {clip}");
                 }
                 self.playback_id = role.playback_id();
+                self.mesh_playback_id = role
+                    .active_animation()
+                    .inner::<AnimatedMeshComponent>()
+                    .playback_id();
                 self.phase = Phase::Done;
                 Ok(ReactionStep {
                     finished: true,

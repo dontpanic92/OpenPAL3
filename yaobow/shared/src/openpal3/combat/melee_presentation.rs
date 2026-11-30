@@ -1,24 +1,29 @@
 use anyhow::{Context, Result, bail};
 use crosscom::ComRc;
-use radiance::{comdef::IEntity, math::Vec3};
+use radiance::{comdef::IEntity, components::mesh::AnimatedMeshComponent, math::Vec3};
 
 use crate::openpal3::scene::RoleController;
 
 use super::{
     actor_animation::ActorAnimation,
+    actor_tasks::{ActorTaskCallback, ActorTaskMode, ActorTaskQueue},
     battle::{AttackReport, BattleState, PhysicalActor},
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
     movement::{ActorTravel, TravelStep},
-    reaction_presentation::idle_clip,
+    reaction_presentation::{HitReaction, ReactionStep, idle_clip},
 };
 
-enum Phase {
+pub(super) enum Phase {
+    Queued,
     Approach(ActorTravel),
     StartAttack,
     Attack(ActorAnimation),
     StartReturn,
     Return(ActorTravel),
     RestoreRest(ActorTravel),
+    Reaction(Option<HitReaction>),
+    Guard(Option<super::guard_presentation::GuardPose>),
+    SourceDeath,
     Done,
     Cancelled,
 }
@@ -34,6 +39,9 @@ pub struct MeleeStep {
     pub travel: Option<TravelStep>,
     pub footstep_volume: Option<f32>,
     pub stop_sound: Option<&'static str>,
+    pub queued_reaction: Option<usize>,
+    pub released_reaction: Option<usize>,
+    pub reaction: Option<(usize, ReactionStep)>,
     pub finished: bool,
     pub cancelled: bool,
     pub failure: Option<String>,
@@ -64,7 +72,10 @@ pub struct MeleePresentation {
     rest: Vec3,
     rest_yaw: f32,
     playback_id: u64,
+    mesh_playback_id: u64,
+    // Central transitions are separate from actor-owned playback and cancellation.
     phase: Phase,
+    tasks: ActorTaskQueue<Phase>,
 }
 
 impl MeleePresentation {
@@ -73,19 +84,21 @@ impl MeleePresentation {
     pub(super) fn victory_return_slot(&self, commands: &BattleCommands) -> Option<usize> {
         if self.source >= 5
             || !matches!(
-                self.phase,
+                self.active_phase(),
                 Phase::StartReturn | Phase::Return(_) | Phase::RestoreRest(_)
             )
+            || self
+                .tasks
+                .tasks()
+                .iter()
+                .any(|task| matches!(task.payload, Phase::Reaction(_)))
         {
             return None;
         }
         let actor = commands.battle().actor(self.source)?;
-        let owner_matches = commands.melee_presentation_slots(self.id)
-            == Ok((self.source, self.target))
-            && RoleController::get_role_controller(self.entity.clone()).is_some_and(|controller| {
-                let role = controller.inner::<RoleController>();
-                role.is_active() && role.playback_id() == self.playback_id
-            });
+        let owner_matches = self.tasks.owner() == Some((self.id.task_owner(), true))
+            && commands.melee_presentation_slots(self.id) == Ok((self.source, self.target))
+            && self.playback_valid();
         (actor.vitals.enabled
             && actor.vitals.current.hp > 0
             && !actor.vitals.removed
@@ -148,11 +161,31 @@ impl MeleePresentation {
         rest: Vec3,
         rest_yaw: f32,
     ) -> Result<Self> {
+        Self::start_with_tasks(
+            commands,
+            id,
+            entity,
+            contact,
+            rest,
+            rest_yaw,
+            ActorTaskQueue::default(),
+        )
+    }
+
+    pub(super) fn start_with_tasks(
+        commands: &mut BattleCommands,
+        id: ActionId,
+        entity: ComRc<IEntity>,
+        contact: Vec3,
+        rest: Vec3,
+        rest_yaw: f32,
+        tasks: ActorTaskQueue<Phase>,
+    ) -> Result<Self> {
         let (source, target) = commands
             .melee_presentation_slots(id)
             .map_err(|error| anyhow::anyhow!("Invalid melee command: {error:?}"))?;
         let result = Self::prepare(
-            commands, id, entity, source, target, contact, rest, rest_yaw,
+            commands, id, entity, source, target, contact, rest, rest_yaw, tasks,
         );
         if result.is_err() {
             let _ = commands.cancel(id);
@@ -169,6 +202,7 @@ impl MeleePresentation {
         contact: Vec3,
         rest: Vec3,
         rest_yaw: f32,
+        mut tasks: ActorTaskQueue<Phase>,
     ) -> Result<Self> {
         if !rest_yaw.is_finite() {
             bail!("Invalid melee rest yaw");
@@ -176,12 +210,34 @@ impl MeleePresentation {
         let actor = commands.battle().actor(source).unwrap();
         let (attack_clip, _, _) = Self::clips(source, actor)?;
         Self::preflight_actor(commands.battle(), source, &entity)?;
+        if commands
+            .battle()
+            .actor(target)
+            .is_some_and(|actor| actor.reflect || actor.counter)
+        {
+            HitReaction::preflight(commands.battle(), source, &entity)?;
+        }
         let controller = RoleController::get_role_controller(entity.clone())
             .ok_or_else(|| anyhow::anyhow!("Missing melee role controller"))?;
         let role = controller.inner::<RoleController>();
         let approach = ActorTravel::new(entity.clone(), source, actor.role_id, contact)?;
         // Validate the return destination before the first movement/hit.
         ActorTravel::new(entity.clone(), source, actor.role_id, rest)?;
+        if !tasks.acquire_group(id.task_owner()) {
+            bail!("Melee actor queue is already protected");
+        }
+        let phase = if tasks.is_idle() {
+            tasks
+                .push(
+                    id.task_owner(),
+                    ActorTaskMode::Append,
+                    Phase::Approach(approach),
+                )
+                .map_err(|error| anyhow::anyhow!("Cannot queue melee approach: {error:?}"))?;
+            Phase::Queued
+        } else {
+            Phase::Approach(approach)
+        };
         Ok(Self {
             id,
             source,
@@ -192,7 +248,12 @@ impl MeleePresentation {
             rest,
             rest_yaw,
             playback_id: role.playback_id(),
-            phase: Phase::Approach(approach),
+            mesh_playback_id: role
+                .active_animation()
+                .inner::<AnimatedMeshComponent>()
+                .playback_id(),
+            phase,
+            tasks,
         })
     }
 
@@ -214,29 +275,102 @@ impl MeleePresentation {
             });
         }
         let slots = commands.melee_presentation_slots(self.id);
-        let source_animation_valid = RoleController::get_role_controller(self.entity.clone())
-            .is_some_and(|controller| {
-                let role = controller.inner::<RoleController>();
-                role.is_active() && role.playback_id() == self.playback_id
-            });
         if !group_valid
-            || !source_animation_valid
+            || self.tasks.owner() != Some((self.id.task_owner(), true))
+            || !self.playback_valid()
             || slots != Ok((self.source, self.target))
-            || !commands
-                .battle()
-                .actor(self.source)
-                .is_some_and(|actor| actor.vitals.enabled)
         {
             return Ok(self.cancel(commands));
         }
+        if matches!(self.phase, Phase::SourceDeath) {
+            if commands
+                .battle()
+                .actor(self.source)
+                .is_none_or(|actor| actor.vitals.current.hp != 0 || actor.vitals.removed)
+            {
+                bail!("Invalidated source-death handoff");
+            }
+            // 0x5136d0 cancels group11; the next central scan runs attack,
+            // return and release before damage group6 admits its unowned reaction.
+            let stop_sound = self
+                .tasks
+                .tasks()
+                .iter()
+                .any(|task| {
+                    matches!(
+                        task.payload,
+                        Phase::Approach(_) | Phase::Return(_) | Phase::RestoreRest(_)
+                    )
+                })
+                .then(|| match self.source {
+                    0 => Some("we011"),
+                    4 => Some("we011b"),
+                    _ => None,
+                })
+                .flatten();
+            self.tasks
+                .release(self.id.task_owner())
+                .map_err(|error| anyhow::anyhow!("Cannot release dying melee actor: {error:?}"))?;
+            commands
+                .cancel(self.id)
+                .map_err(|error| anyhow::anyhow!("Cannot retire dying melee command: {error:?}"))?;
+            self.phase = Phase::Done;
+            return Ok(MeleeStep {
+                finished: true,
+                released_reaction: Some(self.source),
+                stop_sound,
+                ..Default::default()
+            });
+        }
+        if !commands
+            .battle()
+            .actor(self.source)
+            .is_some_and(|actor| actor.vitals.enabled)
+        {
+            return Ok(self.cancel(commands));
+        }
+        if commands
+            .battle()
+            .actor(self.source)
+            .unwrap()
+            .vitals
+            .current
+            .hp
+            == 0
+            && !matches!(self.active_phase(), Phase::Attack(_))
+        {
+            self.phase = Phase::SourceDeath;
+            return Ok(MeleeStep::default());
+        }
         let stop_sound = self.travel_sound();
         let mut report = MeleeStep::default();
-        if let Err(error) =
-            self.advance_phase(commands, delta_sec, allocate_theft_notice, &mut report)
-        {
+        let result = self.advance_phase(commands, delta_sec, allocate_theft_notice, &mut report);
+        let source_died = commands
+            .battle()
+            .actor(self.source)
+            .is_some_and(|actor| actor.vitals.current.hp == 0);
+        let result = if source_died && (result.is_ok() || !report.hits.is_empty()) {
+            // Original 0x50e550 still dispatches same-scan attack markers after
+            // source death. Preserve their hits before next-scan cancellation.
+            self.phase = Phase::SourceDeath;
+            report.queued_reaction = Some(self.source);
+            Ok(())
+        } else {
+            result.and_then(|()| {
+                for hit in &report.hits {
+                    if hit.recipient == Some(self.source) {
+                        self.admit_reaction(commands)?;
+                        report.queued_reaction = Some(self.source);
+                    }
+                }
+                Ok(())
+            })
+        };
+        if let Err(error) = result {
             // Preserve already-applied hit reports so the host can still
             // schedule their resource/death presentation after cancellation.
             let _ = commands.cancel(self.id);
+            let _ = self.tasks.release(self.id.task_owner());
             self.phase = Phase::Cancelled;
             report.finished = true;
             report.cancelled = true;
@@ -249,6 +383,86 @@ impl MeleePresentation {
     /// Native 0x50b430 invokes one actor task per update. Do not fast-forward
     /// through approach, attack, return and rest inside one frame.
     fn advance_phase(
+        &mut self,
+        commands: &mut BattleCommands,
+        delta_sec: f64,
+        mut allocate_theft_notice: impl FnMut() -> bool,
+        result: &mut MeleeStep,
+    ) -> Result<()> {
+        if self.tasks.is_idle() && !matches!(self.phase, Phase::Queued) {
+            let phase = std::mem::replace(&mut self.phase, Phase::Queued);
+            self.tasks
+                .push(self.id.task_owner(), ActorTaskMode::Append, phase)
+                .map_err(|error| anyhow::anyhow!("Cannot queue melee phase: {error:?}"))?;
+        }
+        let pending = std::mem::replace(&mut self.phase, Phase::Queued);
+        let mut tasks = std::mem::take(&mut self.tasks);
+        let event = tasks.dispatch_event(|task, initialized| {
+            self.phase = std::mem::replace(task, Phase::Cancelled);
+            let step = (|| {
+                if !*initialized {
+                    match &mut self.phase {
+                        Phase::Approach(travel) | Phase::Return(travel) => {
+                            travel.reinitialize()?;
+                        }
+                        Phase::RestoreRest(travel) => {
+                            travel.reinitialize()?;
+                            if !travel.advance(0., true)?.finished {
+                                bail!("Interrupted rest restoration before arrival");
+                            }
+                        }
+                        Phase::Attack(_) => self.phase = Phase::StartAttack,
+                        Phase::Reaction(reaction) => *reaction = None,
+                        _ => {}
+                    }
+                    *initialized = true;
+                }
+                self.advance_task(commands, delta_sec, &mut allocate_theft_notice, result)?;
+                Ok(ActorTaskCallback {
+                    finished: matches!(
+                        self.phase,
+                        Phase::StartAttack
+                            | Phase::StartReturn
+                            | Phase::RestoreRest(_)
+                            | Phase::Done
+                    ) || result
+                        .reaction
+                        .as_ref()
+                        .is_some_and(|(_, step)| step.finished),
+                    promote_front: !result.hits.is_empty(),
+                    ..Default::default()
+                })
+            })();
+            *task = std::mem::replace(&mut self.phase, Phase::Queued);
+            step
+        });
+        self.tasks = tasks;
+        self.phase = pending;
+        let event = event?;
+        if event.dispatched.is_some() {
+            self.capture_playback();
+        }
+        if let Some(next) = event.completed {
+            if !matches!(next, Phase::Reaction(_)) {
+                self.phase = next;
+            }
+        }
+        if event
+            .abandoned
+            .iter()
+            .any(|phase| matches!(phase, Phase::Attack(_)))
+        {
+            self.phase = Phase::StartReturn;
+        }
+        if matches!(self.phase, Phase::Done) {
+            self.tasks
+                .release(self.id.task_owner())
+                .map_err(|error| anyhow::anyhow!("Cannot release melee tasks: {error:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn advance_task(
         &mut self,
         commands: &mut BattleCommands,
         delta_sec: f64,
@@ -345,14 +559,79 @@ impl MeleePresentation {
                 self.phase = Phase::Done;
                 result.finished = true;
             }
-            Phase::Done | Phase::Cancelled => unreachable!(),
+            Phase::Reaction(mut reaction) => {
+                let current = match &mut reaction {
+                    Some(current) => current,
+                    None => reaction.insert(HitReaction::start(
+                        commands.battle(),
+                        self.source,
+                        self.entity.clone(),
+                    )?),
+                };
+                result.reaction =
+                    Some((self.source, current.advance_task(commands.battle(), true)?));
+                self.phase = Phase::Reaction(reaction);
+            }
+            Phase::Queued
+            | Phase::SourceDeath
+            | Phase::Done
+            | Phase::Cancelled
+            | Phase::Guard(_) => unreachable!(),
         }
         Ok(())
     }
 
+    fn admit_reaction(&mut self, commands: &BattleCommands) -> Result<()> {
+        if !commands.battle().actor(self.source).is_some_and(|actor| {
+            actor.vitals.enabled && actor.vitals.current.hp > 0 && !actor.vitals.removed
+        }) {
+            bail!("Invalidated living source reaction");
+        }
+        HitReaction::preflight(commands.battle(), self.source, &self.entity)?;
+        self.tasks
+            .inject(ActorTaskMode::Interrupt, Phase::Reaction(None))
+            .map_err(|error| anyhow::anyhow!("Cannot queue source reaction: {error:?}"))?;
+        Ok(())
+    }
+
+    pub(super) fn receive_hit(
+        &mut self,
+        commands: &BattleCommands,
+        hit: &AttackReport,
+    ) -> Result<()> {
+        if hit.recipient != Some(self.source)
+            || self.tasks.owner() != Some((self.id.task_owner(), true))
+            || commands.melee_presentation_slots(self.id) != Ok((self.source, self.target))
+            || !self.playback_valid()
+        {
+            bail!("Invalidated incoming melee reaction");
+        }
+        let actor = commands.battle().actor(self.source).unwrap();
+        if actor.vitals.removed {
+            bail!("Removed incoming melee reaction actor");
+        }
+        if actor.vitals.current.hp == 0 {
+            self.phase = Phase::SourceDeath;
+            return Ok(());
+        }
+        self.admit_reaction(commands)
+    }
+
+    fn active_phase(&self) -> &Phase {
+        if matches!(self.phase, Phase::Queued) {
+            self.tasks
+                .tasks()
+                .first()
+                .map(|task| &task.payload)
+                .unwrap_or(&self.phase)
+        } else {
+            &self.phase
+        }
+    }
+
     fn travel_sound(&self) -> Option<&'static str> {
         if matches!(
-            self.phase,
+            self.active_phase(),
             Phase::Approach(_) | Phase::Return(_) | Phase::RestoreRest(_),
         ) {
             match self.source {
@@ -366,10 +645,49 @@ impl MeleePresentation {
     }
 
     fn capture_playback(&mut self) {
-        self.playback_id = RoleController::get_role_controller(self.entity.clone())
-            .unwrap()
-            .inner::<RoleController>()
+        let controller = RoleController::get_role_controller(self.entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        self.playback_id = role.playback_id();
+        self.mesh_playback_id = role
+            .active_animation()
+            .inner::<AnimatedMeshComponent>()
             .playback_id();
+    }
+
+    fn playback_valid(&self) -> bool {
+        RoleController::get_role_controller(self.entity.clone()).is_some_and(|controller| {
+            let role = controller.inner::<RoleController>();
+            role.is_active()
+                && role.playback_id() == self.playback_id
+                && role
+                    .active_animation()
+                    .inner::<AnimatedMeshComponent>()
+                    .playback_id()
+                    == self.mesh_playback_id
+        })
+    }
+
+    pub(super) fn take_tasks(&mut self) -> ActorTaskQueue<Phase> {
+        std::mem::take(&mut self.tasks)
+    }
+
+    pub(super) fn actor_idle(&self) -> bool {
+        self.tasks.is_idle()
+    }
+
+    pub(super) fn pending_approach(&self) -> Option<(usize, usize)> {
+        (self.tasks.is_idle() && matches!(self.phase, Phase::Approach(_)))
+            .then_some((self.source, self.target))
+    }
+
+    pub(super) fn refresh_approach(&mut self, contact: Vec3) -> Result<()> {
+        self.phase = Phase::Approach(ActorTravel::new(
+            self.entity.clone(),
+            self.source,
+            self.enemy_role,
+            contact,
+        )?);
+        Ok(())
     }
 
     pub fn cancel(&mut self, commands: &mut BattleCommands) -> MeleeStep {
@@ -386,6 +704,7 @@ impl MeleePresentation {
                 Err(error) => log::warn!("Cannot cancel melee presentation: {error:?}"),
             }
             self.phase = Phase::Cancelled;
+            let _ = self.tasks.release(self.id.task_owner());
         }
         MeleeStep {
             finished: true,

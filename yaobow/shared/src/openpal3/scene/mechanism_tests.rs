@@ -891,7 +891,14 @@ fn shipped_presentation_host_drives_entry_melee_and_death_without_synthetic_comp
             let source_role = source_controller.inner::<RoleController>();
             source_role.play_anim("z04", super::RoleAnimationRepeatMode::Loop);
             let playback = source_role.playback_id();
-            let cancelled = host.advance(1. / 60.).unwrap().melee.unwrap();
+            let cancelled = host
+                .advance(1. / 60.)
+                .unwrap()
+                .melees
+                .into_iter()
+                .next()
+                .unwrap()
+                .1;
             assert!(cancelled.cancelled && cancelled.hits.is_empty());
             assert!(host.blocked().is_some());
             assert_eq!(source_role.playback_id(), playback);
@@ -916,7 +923,7 @@ fn shipped_presentation_host_drives_entry_melee_and_death_without_synthetic_comp
         for _ in 0..1000 {
             let step = host.advance(1. / 60.).unwrap();
             assert!(host.blocked().is_none());
-            if let Some(melee) = step.melee {
+            if let Some((_, melee)) = step.melees.into_iter().next() {
                 assert!(!melee.cancelled);
                 hits += melee.hits.len();
                 if !melee.hits.is_empty() {
@@ -940,6 +947,15 @@ fn shipped_presentation_host_drives_entry_melee_and_death_without_synthetic_comp
                             .enabled
                     );
                     assert!(victim.visible());
+                    let admitted = host.advance(0.).unwrap();
+                    assert!(
+                        admitted
+                            .reactions
+                            .iter()
+                            .any(|(slot, reaction)| *slot == target
+                                && !reaction.over
+                                && !reaction.finished)
+                    );
                     assert_eq!(
                         victim_role.active_animation_name(),
                         if target < 5 { "z05" } else { "b" }
@@ -996,7 +1012,7 @@ fn shipped_presentation_host_drives_entry_melee_and_death_without_synthetic_comp
         assert!(host.queue_attack(source, target).is_err());
         let victim_playback = victim_role.playback_id();
         for _ in 0..3 {
-            assert!(host.advance(1. / 60.).unwrap().melee.is_none());
+            assert!(host.advance(1. / 60.).unwrap().melees.is_empty());
             host.arena().scene.update(1. / 60.);
         }
         assert_eq!(victim_role.playback_id(), victim_playback);
@@ -1306,7 +1322,7 @@ fn shipped_victory_return_handoff_preserves_owners_reactions_and_staged_settleme
         let mut reaction_done = false;
         for _ in 0..1000 {
             let step = host.advance(1. / 60.).unwrap();
-            hits += step.melee.unwrap().hits.len();
+            hits += step.melees.into_iter().next().unwrap().1.hits.len();
             reaction_done |= step.reactions.iter().any(|(_, step)| step.finished);
             if hits > 0 {
                 break;
@@ -1363,7 +1379,7 @@ fn shipped_victory_return_handoff_preserves_owners_reactions_and_staged_settleme
         for _ in 0..1000 {
             host.arena().scene.update(1. / 60.);
             let step = host.advance(1. / 60.).unwrap();
-            assert!(step.melee.as_ref().unwrap().hits.iter().all(|hit| {
+            assert!(step.melees.first().unwrap().1.hits.iter().all(|hit| {
                 hit.recipient.is_none() && hit.hp_change == 0 && hit.qi_change == 0
             }));
             reaction_done |= step.reactions.iter().any(|(_, step)| step.finished);
@@ -1396,7 +1412,7 @@ fn shipped_victory_return_handoff_preserves_owners_reactions_and_staged_settleme
             role.play_anim("z05", super::RoleAnimationRepeatMode::Repeat(1));
             let playback = role.playback_id();
             let step = host.advance(0.).unwrap();
-            assert!(step.melee.unwrap().cancelled);
+            assert!(step.melees.into_iter().next().unwrap().1.cancelled);
             assert!(step.ending.is_none());
             assert!(host.blocked().is_some());
             assert!(host.ending_terminal_signals().is_none());
@@ -1430,8 +1446,8 @@ fn shipped_victory_return_handoff_preserves_owners_reactions_and_staged_settleme
                     false,
                 )
                 .unwrap();
-            assert!(!step.melee.as_ref().unwrap().finished);
-            assert!(step.melee.as_ref().unwrap().hits.is_empty());
+            assert!(!step.melees.first().unwrap().1.finished);
+            assert!(step.melees.first().unwrap().1.hits.is_empty());
             let ending = step.ending.unwrap();
             assert!(ending.survivors.iter().all(|(slot, _)| *slot != source));
             assert_eq!(
@@ -1453,7 +1469,7 @@ fn shipped_victory_return_handoff_preserves_owners_reactions_and_staged_settleme
             let step = host.advance(1. / 60.).unwrap();
             assert!(host.blocked().is_none());
             reaction_done |= step.reactions.iter().any(|(_, step)| step.finished);
-            if let Some(melee) = step.melee {
+            if let Some((_, melee)) = step.melees.into_iter().next() {
                 assert!(melee.hits.is_empty() && !melee.cancelled);
                 if melee.finished {
                     released = true;
@@ -1695,6 +1711,2899 @@ fn shipped_melee_presentation_applies_hits_only_in_attack_and_releases_after_res
             .unwrap();
         assert!(repeated.finished && repeated.hits.is_empty());
         arena.scene.unload();
+    }
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_melee_queue_interrupts_actual_reflected_hits_without_replay_or_early_release() {
+    use super::{RoleAnimationRepeatMode, RoleController};
+    use crate::openpal3::{
+        combat::{
+            battle::{BattleState, PhysicalActor},
+            commands::{AttackMarkers, BattleCommands, CommandError},
+            melee_presentation::MeleePresentation,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for (source, model, idle) in [(0, "101", "z04"), (4, "102", "z04"), (5, "B06", "z1")] {
+        for (replay, lethal) in [(false, false), (true, false), (false, true)] {
+            let target = if source < 5 { 5 } else { 0 };
+            let mut actors = std::array::from_fn(|_| None);
+            for slot in [source, target] {
+                let mut actor = PhysicalActor::new(
+                    20,
+                    Attributes {
+                        hp: 10000,
+                        attack: 350,
+                        defense: 30,
+                        speed: 3,
+                        ..Default::default()
+                    },
+                    Resources {
+                        hp: if slot == source && lethal { 1 } else { 10000 },
+                        qi: 0,
+                        mp: 0,
+                    },
+                );
+                actor.normal_attack = 924;
+                actor.role_id = (slot >= 5).then_some(706);
+                actor.weapon_subtype = if slot == 4 { 2 } else { 0 };
+                actor.reflect = slot == target;
+                actors[slot] = Some(actor);
+            }
+            let opening = if source < 5 {
+                Opening::PartyReady
+            } else {
+                Opening::EnemiesReady
+            };
+            let mut commands = BattleCommands::new(BattleState::new(actors, opening, 1, 0));
+            let id = commands
+                .queue_attack_with_markers(source, target, AttackMarkers::NATIVE)
+                .unwrap();
+            commands.advance_to(0.).unwrap();
+            let entity = super::create_mv3_entity(
+                assets.clone(),
+                model,
+                idle,
+                "queued-reflection".into(),
+                true,
+            )
+            .unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            role.set_active(true);
+            role.set_auto_play_idle(false);
+            role.play_anim(idle, RoleAnimationRepeatMode::Loop);
+            entity.load();
+            let contact = Vec3::new(100., 0., 100.);
+            let mut presentation = MeleePresentation::start(
+                &mut commands,
+                id,
+                entity.clone(),
+                contact,
+                Vec3::new(0., 0., 0.),
+                45.,
+            )
+            .unwrap();
+            let mut hits = 0;
+            let mut frozen = false;
+            let mut over = false;
+            let mut finished = false;
+            for _ in 0..1000 {
+                let step = presentation
+                    .advance(&mut commands, 1. / 60., true, || false)
+                    .unwrap();
+                hits += step.hits.len();
+                assert_eq!(
+                    commands.battle().actor(target).unwrap().vitals.current.hp,
+                    10000
+                );
+                for hit in &step.hits {
+                    assert!(hit.reflected && hit.recipient == Some(source) && hit.hp_change < 0);
+                }
+                if lethal && !step.hits.is_empty() {
+                    assert!(!step.cancelled && !step.finished && step.failure.is_none());
+                    assert_eq!(step.queued_reaction, Some(source));
+                    assert_eq!(
+                        commands.battle().actor(source).unwrap().vitals.current.hp,
+                        0
+                    );
+                    let released = presentation
+                        .advance(&mut commands, 0., true, || false)
+                        .unwrap();
+                    assert!(released.finished && !released.cancelled && released.hits.is_empty());
+                    assert_eq!(released.released_reaction, Some(source));
+                    finished = true;
+                    break;
+                }
+                assert!(!step.cancelled && step.failure.is_none());
+                if !step.hits.is_empty() {
+                    assert_eq!(step.queued_reaction, Some(source));
+                }
+                if let Some((slot, reaction)) = step.reaction {
+                    assert_eq!(slot, source);
+                    assert_eq!(
+                        role.active_animation_name(),
+                        if source < 5 { "z05" } else { "b" }
+                    );
+                    assert!(!reaction.hidden);
+                    over |= reaction.over;
+                    if !frozen {
+                        frozen = true;
+                        let position = entity.transform().borrow().position();
+                        for _ in 0..50 {
+                            let held = presentation
+                                .advance(&mut commands, 10., true, || false)
+                                .unwrap();
+                            assert!(
+                                held.hits.is_empty() && held.travel.is_none() && !held.finished
+                            );
+                            assert!(!held.reaction.unwrap().1.over);
+                            assert_eq!(entity.transform().borrow().position().x, position.x);
+                            assert_eq!(entity.transform().borrow().position().z, position.z);
+                            assert!(commands.battle().timeline().meter(source).unwrap().held());
+                        }
+                        if replay {
+                            role.replay_anim();
+                            let playback = role.playback_id();
+                            let cancelled = presentation
+                                .advance(&mut commands, 0., true, || false)
+                                .unwrap();
+                            assert!(cancelled.cancelled && cancelled.hits.is_empty());
+                            assert_eq!(role.playback_id(), playback);
+                            finished = true;
+                            break;
+                        }
+                    }
+                }
+                if step.finished {
+                    finished = true;
+                    break;
+                }
+                assert!(commands.battle().timeline().meter(source).unwrap().held());
+                entity.update(1. / 60.);
+            }
+            assert!(finished);
+            assert_eq!(hits, 1);
+            assert!(!commands.battle().timeline().meter(source).unwrap().held());
+            assert_eq!(commands.complete(id), Err(CommandError::UnknownAction));
+            if !lethal && !replay {
+                assert!(frozen && over);
+                assert_eq!(role.active_animation_name(), idle);
+                let position = entity.transform().borrow().position();
+                assert_eq!((position.x, position.y, position.z), (0., 0., 0.));
+                assert!(commands.battle().actor(source).unwrap().vitals.current.hp > 0);
+            }
+            let repeated = presentation
+                .advance(&mut commands, 0., true, || false)
+                .unwrap();
+            assert!(repeated.finished && repeated.hits.is_empty());
+            entity.unload();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_UNOWNED_ACQUISITION_ORACLE"]
+fn shipped_unowned_reaction_acquisition_waits_for_retirement_without_replay_or_idle() {
+    use super::{RoleAnimationRepeatMode, RoleController};
+    use crate::openpal3::{
+        combat::{
+            arena::{ArenaConfig, BattleArena},
+            battle::{BattleState, PhysicalActor},
+            commands::BattleCommands,
+            movement::attack_contact_point,
+            presentation_host::BattlePresentationHost,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    use radiance::{comdef::ISceneExt, components::mesh::AnimatedMeshComponent};
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_UNOWNED_ACQUISITION_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let config = ArenaConfig::load(&assets).unwrap();
+    let coordinates = |position: radiance::math::Vec3| (position.x, position.y, position.z);
+    for source in [0, 4, 5] {
+        for (timing, repeated, stale_kind) in [
+            ("pending", false, 0),
+            ("playing", false, 0),
+            ("retired", false, 0),
+            ("playing", true, 0),
+            ("playing", false, 1),
+            ("playing", false, 2),
+            ("retired", false, 2),
+        ] {
+            let reference = native["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| {
+                    case["source"] == source
+                        && case["timing"] == timing
+                        && case["repeated"] == repeated
+                })
+                .unwrap();
+            assert!(!reference["frames"][0]["before"]["owner"].is_null());
+            assert_eq!(
+                reference["frames"][0]["journal"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event[0] == "contact"),
+                timing == "retired"
+            );
+            let incoming = if source < 5 { 5 } else { 0 };
+            let second = if source < 5 { 6 } else { 4 };
+            let mut actors = std::array::from_fn(|_| None);
+            for slot in [source, incoming, second] {
+                let mut actor = PhysicalActor::new(
+                    20,
+                    Attributes {
+                        hp: 10000,
+                        attack: 350,
+                        defense: 30,
+                        speed: 20,
+                        ..Default::default()
+                    },
+                    Resources {
+                        hp: 10000,
+                        qi: 0,
+                        mp: 0,
+                    },
+                );
+                actor.normal_attack = 924;
+                actor.role_id = (slot >= 5).then_some(706);
+                actors[slot] = Some(actor);
+            }
+            let commands = BattleCommands::new(BattleState::new(actors, Opening::Normal, 1, 200));
+            let mut formation = [None; 11];
+            formation[0] = Some(3);
+            formation[4] = Some(4);
+            formation[5] = Some(1);
+            formation[6] = Some(2);
+            let (mut arena, entry) = BattleArena::load_ordinary_entry(
+                &assets,
+                &config,
+                config.select("q01", "x", 0).unwrap(),
+                &formation,
+                4. / 3.,
+            )
+            .unwrap();
+            for slot in [source, incoming, second] {
+                let (model, idle) = match slot {
+                    0 => ("101", "z04"),
+                    4 => ("102", "z04"),
+                    _ => ("B06", "z1"),
+                };
+                arena
+                    .add_actor(
+                        slot,
+                        super::create_mv3_entity(
+                            assets.clone(),
+                            model,
+                            idle,
+                            "unowned-acquisition".into(),
+                            true,
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+            }
+            let mut host = BattlePresentationHost::new(arena, commands, entry).unwrap();
+            host.arena().scene.set_active(true);
+            host.arena().scene.load();
+            for _ in 0..120 {
+                host.advance(1. / 60.).unwrap();
+                host.arena().scene.update(1. / 60.);
+                if host.entry_finished() {
+                    break;
+                }
+            }
+            let entity = host.arena().actor(source).unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            let reaction_clip = if source < 5 { "z05" } else { "b" };
+            let idle_clip = if source < 5 { "z04" } else { "z1" };
+            for attacker in [incoming, second]
+                .into_iter()
+                .take(if repeated { 2 } else { 1 })
+            {
+                let attacker_entity = host.arena().actor(attacker).unwrap();
+                let contact = attack_contact_point(
+                    attacker_entity.transform().borrow().position(),
+                    host.arena().rest_positions[source].unwrap(),
+                    host.arena().actor_contact_radius(attacker).unwrap(),
+                    host.arena().actor_contact_radius(source).unwrap(),
+                    false,
+                )
+                .unwrap();
+                attacker_entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&contact);
+                host.queue_attack(attacker, source).unwrap();
+                let mut delivered = false;
+                // Tick only the attacking mesh to deliver genuine work markers,
+                // keeping the recipient's reaction at the acquisition boundary.
+                for _ in 0..200 {
+                    let step = host.advance(0.).unwrap();
+                    delivered = step.melees.iter().any(|(slot, melee)| {
+                        *slot == attacker
+                            && melee.hits.iter().any(|hit| hit.recipient == Some(source))
+                    });
+                    if delivered {
+                        break;
+                    }
+                    attacker_entity.update(1. / 60.);
+                }
+                assert!(delivered, "{source}/{timing}/{repeated}/{stale_kind}");
+                if timing != "pending" && attacker == incoming {
+                    let step = host.advance(0.).unwrap();
+                    assert!(
+                        step.reactions
+                            .iter()
+                            .any(|(slot, step)| *slot == source && !step.over)
+                    );
+                    assert_eq!(role.active_animation_name(), reaction_clip);
+                }
+            }
+            if timing == "retired" {
+                entity.update(10.);
+                entity.update(0.);
+                let step = host.advance(0.).unwrap();
+                assert!(
+                    step.reactions
+                        .iter()
+                        .any(|(slot, step)| *slot == source && step.over)
+                );
+                assert_eq!(role.active_animation_name(), reaction_clip);
+            }
+            let before = role.playback_id();
+            let position = entity.transform().borrow().position();
+            let retired_contact = (timing == "retired").then(|| {
+                attack_contact_point(
+                    position,
+                    host.arena().rest_positions[incoming].unwrap(),
+                    host.arena().actor_contact_radius(source).unwrap(),
+                    host.arena().actor_contact_radius(incoming).unwrap(),
+                    false,
+                )
+                .unwrap()
+            });
+            host.queue_attack(source, incoming).unwrap();
+            if stale_kind != 0 {
+                if stale_kind == 1 {
+                    role.play_anim(reaction_clip, RoleAnimationRepeatMode::Repeat(1));
+                } else {
+                    role.active_animation().play(true);
+                }
+                let newer_role = role.playback_id();
+                let newer_mesh = role
+                    .active_animation()
+                    .inner::<AnimatedMeshComponent>()
+                    .playback_id();
+                assert!(host.advance(0.).is_err());
+                assert!(host.blocked().is_some());
+                assert_eq!(role.playback_id(), newer_role);
+                assert_eq!(
+                    role.active_animation()
+                        .inner::<AnimatedMeshComponent>()
+                        .playback_id(),
+                    newer_mesh
+                );
+                assert_eq!(
+                    coordinates(entity.transform().borrow().position()),
+                    coordinates(position)
+                );
+                host.arena().scene.unload();
+                continue;
+            }
+            let acquired = host.advance(0.).unwrap();
+            let melee = &acquired
+                .melees
+                .iter()
+                .find(|(slot, _)| *slot == source)
+                .unwrap()
+                .1;
+            assert!(!melee.cancelled && !melee.finished && melee.hits.is_empty());
+            assert!(
+                host.commands()
+                    .battle()
+                    .timeline()
+                    .meter(source)
+                    .unwrap()
+                    .held()
+            );
+            assert_ne!(role.active_animation_name(), idle_clip);
+            assert_eq!(
+                coordinates(entity.transform().borrow().position()),
+                coordinates(position)
+            );
+            if timing == "playing" && !repeated {
+                assert_eq!(role.playback_id(), before);
+            }
+            if timing == "pending" || repeated {
+                assert_eq!(role.playback_id(), before.wrapping_add(1));
+            }
+            if timing != "retired" {
+                assert!(melee.travel.is_none());
+                assert_eq!(role.active_animation_name(), reaction_clip);
+                let playback = role.playback_id();
+                let mesh = role
+                    .active_animation()
+                    .inner::<AnimatedMeshComponent>()
+                    .playback_id();
+                for _ in 0..20 {
+                    let frozen = host.advance(0.).unwrap();
+                    let melee = &frozen
+                        .melees
+                        .iter()
+                        .find(|(slot, _)| *slot == source)
+                        .unwrap()
+                        .1;
+                    assert!(!melee.finished && melee.travel.is_none() && melee.hits.is_empty());
+                    assert_eq!(role.playback_id(), playback);
+                    assert_eq!(
+                        role.active_animation()
+                            .inner::<AnimatedMeshComponent>()
+                            .playback_id(),
+                        mesh
+                    );
+                    assert_eq!(
+                        coordinates(entity.transform().borrow().position()),
+                        coordinates(position)
+                    );
+                }
+                entity.update(10.);
+                entity.update(0.);
+                let retired = host.advance(0.).unwrap();
+                let melee = &retired
+                    .melees
+                    .iter()
+                    .find(|(slot, _)| *slot == source)
+                    .unwrap()
+                    .1;
+                assert!(
+                    melee
+                        .reaction
+                        .as_ref()
+                        .is_some_and(|(_, reaction)| reaction.over && reaction.finished)
+                );
+                assert!(melee.travel.is_none());
+                assert_eq!(role.active_animation_name(), reaction_clip);
+            }
+            let contact = retired_contact.unwrap_or_else(|| {
+                attack_contact_point(
+                    position,
+                    host.arena().rest_positions[incoming].unwrap(),
+                    host.arena().actor_contact_radius(source).unwrap(),
+                    host.arena().actor_contact_radius(incoming).unwrap(),
+                    false,
+                )
+                .unwrap()
+            });
+            let mut arrived = false;
+            let mut hits = 0;
+            let mut releases = 0;
+            for _ in 0..2000 {
+                let step = host.advance(1. / 60.).unwrap();
+                if let Some((_, melee)) = step.melees.iter().find(|(slot, _)| *slot == source) {
+                    assert!(
+                        !melee.cancelled,
+                        "{source}/{timing}/{repeated}: {:?}",
+                        melee.failure
+                    );
+                    if !arrived
+                        && let Some(travel) = &melee.travel
+                        && travel.finished
+                    {
+                        assert!((travel.position.x - contact.x).abs() < 0.001);
+                        assert!((travel.position.z - contact.z).abs() < 0.001);
+                        arrived = true;
+                    }
+                    hits += melee
+                        .hits
+                        .iter()
+                        .filter(|hit| hit.recipient == Some(incoming))
+                        .count();
+                    releases += usize::from(melee.finished);
+                }
+                host.arena().scene.update(1. / 60.);
+                if !host.has_pending_presentations() {
+                    break;
+                }
+            }
+            assert!(
+                arrived && hits == if source == 4 { 2 } else { 1 } && releases == 1,
+                "{source}/{timing}/{repeated}: {arrived}/{hits}/{releases}"
+            );
+            assert!(!host.has_pending_presentations());
+            assert!(
+                !host
+                    .commands()
+                    .battle()
+                    .timeline()
+                    .meter(source)
+                    .unwrap()
+                    .held()
+            );
+            assert_eq!(
+                coordinates(entity.transform().borrow().position()),
+                coordinates(host.arena().rest_positions[source].unwrap())
+            );
+            assert_eq!(role.active_animation_name(), idle_clip);
+            assert!(host.advance(0.).unwrap().melees.is_empty());
+            host.arena().scene.unload();
+        }
+    }
+}
+
+fn live_admission_host(
+    assets: Rc<AssetManager>,
+    source: usize,
+    crossings: usize,
+) -> crate::openpal3::combat::presentation_host::BattlePresentationHost {
+    live_admission_host_with_hp(assets, source, crossings, 10000)
+}
+
+fn live_admission_host_with_hp(
+    assets: Rc<AssetManager>,
+    source: usize,
+    crossings: usize,
+    hp: i32,
+) -> crate::openpal3::combat::presentation_host::BattlePresentationHost {
+    use crate::openpal3::{
+        combat::{
+            arena::{ArenaConfig, BattleArena},
+            battle::{BattleState, PhysicalActor},
+            commands::BattleCommands,
+            presentation_host::BattlePresentationHost,
+            timeline::{Opening, READY_THRESHOLD},
+        },
+        states::stats::{Attributes, Resources},
+    };
+    use radiance::comdef::ISceneExt;
+    let mut actors = std::array::from_fn(|_| None);
+    for slot in [0, 4, 5, 10] {
+        let mut actor = PhysicalActor::new(
+            20,
+            Attributes {
+                hp: 10000,
+                attack: 350,
+                defense: 30,
+                speed: 20,
+                ..Default::default()
+            },
+            Resources {
+                hp: if slot == source { hp } else { 10000 },
+                qi: 0,
+                mp: 0,
+            },
+        );
+        actor.normal_attack = 924;
+        actor.role_id = (slot >= 5).then_some(706);
+        actors[slot] = Some(actor);
+    }
+    let mut battle = BattleState::new(actors, Opening::EnemiesReady, 1, 0);
+    battle.timeline_mut().set_running(true);
+    for crossing in 0..crossings {
+        battle.timeline_mut().set_progress(source, 0, 0, false);
+        battle.timeline_mut().advance_to(
+            (crossing + 1) as f32 * 10.,
+            std::array::from_fn(|slot| slot == source),
+        );
+    }
+    for slot in [0, 4, 5, 10] {
+        battle.timeline_mut().set_progress(
+            slot,
+            if slot == 10 && source != 10 {
+                0
+            } else {
+                READY_THRESHOLD
+            },
+            0,
+            false,
+        );
+    }
+    let config = ArenaConfig::load(&assets).unwrap();
+    let mut formation = [None; 11];
+    formation[0] = Some(3);
+    formation[4] = Some(4);
+    formation[5] = Some(1);
+    formation[10] = Some(2);
+    let (mut arena, entry) = BattleArena::load_ordinary_entry(
+        &assets,
+        &config,
+        config.select("q01", "x", 0).unwrap(),
+        &formation,
+        4. / 3.,
+    )
+    .unwrap();
+    for (slot, model, idle) in [
+        (0, "101", "z04"),
+        (4, "102", "z04"),
+        (5, "B06", "z1"),
+        (10, "B06", "z1"),
+    ] {
+        let idle = if slot == source && slot < 5 && hp < 2500 {
+            "z17"
+        } else {
+            idle
+        };
+        arena
+            .add_actor(
+                slot,
+                super::create_mv3_entity(
+                    assets.clone(),
+                    model,
+                    idle,
+                    format!("live-admission-{slot}"),
+                    true,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let mut host = BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap();
+    host.arena().scene.set_active(true);
+    host.arena().scene.load();
+    for _ in 0..120 {
+        host.advance(1. / 60.).unwrap();
+        host.arena().scene.update(1. / 60.);
+        if host.entry_finished() {
+            break;
+        }
+    }
+    assert!(host.entry_finished());
+    host
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_CAST_POSE_ORACLE"]
+fn shipped_casting_tasks_match_native_initialization_interruption_and_retirement() {
+    use super::RoleController;
+    use crate::openpal3::combat::{
+        actor_tasks::{ActorTaskCallback, ActorTaskMode, ActorTaskQueue},
+        casting::CastingAnimation,
+        reaction_presentation::HitReaction,
+    };
+    enum Task {
+        Cast(CastingAnimation),
+        Reaction(Option<HitReaction>),
+    }
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_CAST_POSE_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for case in native["cases"].as_array().unwrap() {
+        let source = case["source"].as_u64().unwrap() as usize;
+        let variant = case["variant"].as_str().unwrap();
+        let animation = match case["animation"].as_str().unwrap() {
+            "z06" => "z06",
+            "x1" => "x1",
+            "x2" => "x2",
+            _ => unreachable!(),
+        };
+        let host = live_admission_host(assets.clone(), source, 0);
+        let entity = host.arena().actor(source).unwrap();
+        entity
+            .transform()
+            .borrow_mut()
+            .clear_rotation()
+            .rotate_axis_angle(&Vec3::UP, 123.0f32.to_radians());
+        let transform = entity.transform().borrow().clone();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let mut queue = ActorTaskQueue::default();
+        assert!(queue.acquire(11, true));
+        queue
+            .push(
+                11,
+                ActorTaskMode::Append,
+                Task::Cast(CastingAnimation::new(controller.clone(), animation).unwrap()),
+            )
+            .unwrap();
+        let mut cast_starts = 0;
+        let mut volumes = Vec::new();
+        for (frame, expected) in case["frames"].as_array().unwrap().iter().enumerate() {
+            if (frame == 0 && matches!(variant, "before_init" | "finished_prefix"))
+                || (frame == 2
+                    && matches!(
+                        variant,
+                        "after_init" | "double_hit" | "double_hit_early_over"
+                    ))
+            {
+                for _ in 0..if matches!(
+                    variant,
+                    "double_hit" | "double_hit_early_over" | "finished_prefix"
+                ) {
+                    2
+                } else {
+                    1
+                } {
+                    let id = queue
+                        .inject(ActorTaskMode::Interrupt, Task::Reaction(None))
+                        .unwrap();
+                    if variant == "finished_prefix" {
+                        queue.finish(id).unwrap();
+                    }
+                }
+            }
+            if (variant != "frozen" && frame == 8)
+                || (matches!(variant, "before_init" | "after_init" | "double_hit") && frame == 4)
+                || (variant == "double_hit_early_over" && frame == 3)
+                || (variant == "initial_over" && frame == 0)
+            {
+                entity.update(10.);
+                entity.update(0.);
+            }
+            queue
+                .dispatch_event(|task, initialized| -> anyhow::Result<ActorTaskCallback> {
+                    match task {
+                        Task::Cast(cast) => {
+                            let step = cast
+                                .advance(initialized, !(variant == "disabled" && frame >= 2))
+                                .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+                            cast_starts += usize::from(step.started);
+                            if let Some(volume) = step.footstep_volume {
+                                volumes.push((frame, volume));
+                            }
+                            if step.started {
+                                assert_eq!(
+                                    controller.inner::<RoleController>().active_animation_name(),
+                                    animation,
+                                );
+                            }
+                            Ok(step.callback)
+                        }
+                        Task::Reaction(reaction) => {
+                            if !*initialized {
+                                *reaction = Some(HitReaction::start(
+                                    host.commands().battle(),
+                                    source,
+                                    entity.clone(),
+                                )?);
+                                *initialized = true;
+                                Ok(ActorTaskCallback::default())
+                            } else {
+                                let step = reaction
+                                    .as_mut()
+                                    .unwrap()
+                                    .advance(host.commands().battle(), true)?;
+                                Ok(ActorTaskCallback {
+                                    finished: step.over || step.finished,
+                                    ..Default::default()
+                                })
+                            }
+                        }
+                    }
+                })
+                .unwrap();
+            let tasks: Vec<_> = queue
+                .tasks()
+                .iter()
+                .map(|task| {
+                    serde_json::json!({
+                        "callback": match task.payload {
+                            Task::Cast(_) => 0x50ef60,
+                            Task::Reaction(_) => 0x50eb00,
+                        },
+                        "mode": task.mode as u8,
+                        "initialized": task.initialized,
+                    })
+                })
+                .collect();
+            assert_eq!(
+                serde_json::json!(tasks),
+                expected["actor"]["callbacks"],
+                "source{source} {variant} frame{frame}"
+            );
+            assert_eq!(queue.owner(), Some((11, true)));
+            for row in 0..4 {
+                for column in 0..4 {
+                    assert_eq!(
+                        entity.transform().borrow().matrix()[row][column],
+                        transform.matrix()[row][column]
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            cast_starts,
+            if variant == "double_hit_early_over" {
+                2
+            } else {
+                1
+            }
+        );
+        let expected_volumes: Vec<_> = case["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event[1] == "cast_volume")
+            .map(|event| {
+                (
+                    event[0].as_u64().unwrap() as usize,
+                    event[2].as_f64().unwrap() as f32,
+                )
+            })
+            .collect();
+        assert_eq!(volumes, expected_volumes, "source{source} {variant}");
+        host.arena().scene.unload();
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_casting_tasks_reject_replaced_role_and_mesh_playback() {
+    use super::RoleController;
+    use crate::openpal3::combat::{
+        actor_animation::ActorAnimationError, casting::CastingAnimation,
+    };
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for (source, name) in [
+        (0, "z06"),
+        (4, "z06"),
+        (5, "x1"),
+        (5, "x2"),
+        (10, "x1"),
+        (10, "x2"),
+    ] {
+        for stale_mesh in [false, true] {
+            let host = live_admission_host(assets.clone(), source, 0);
+            let controller =
+                RoleController::get_role_controller(host.arena().actor(source).unwrap()).unwrap();
+            let role = controller.inner::<RoleController>();
+            let mut cast = CastingAnimation::new(controller.clone(), name).unwrap();
+            let mut initialized = false;
+            assert!(cast.advance(&mut initialized, true).unwrap().started);
+            if stale_mesh {
+                role.active_animation().play(true);
+            } else {
+                role.replay_anim();
+            }
+            assert!(matches!(
+                cast.advance(&mut initialized, true),
+                Err(ActorAnimationError::Invalidated),
+            ));
+            host.arena().scene.unload();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_GUARD_POSE_ORACLE"]
+fn shipped_guard_acquisition_preserves_reactions_and_lethal_interruptions_follow_native_callbacks()
+{
+    use super::RoleController;
+    use crate::openpal3::combat::movement::attack_contact_point;
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_GUARD_POSE_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for source in [0, 4] {
+        for timing in ["pending", "playing", "retired", "lethal"] {
+            let lethal = timing == "lethal";
+            let mut host = live_admission_host_with_hp(
+                assets.clone(),
+                source,
+                0,
+                if lethal { 10 } else { 10000 },
+            );
+            let entity = host.arena().actor(source).unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            assert!(host.select_source(source));
+            if lethal {
+                assert!(host.select_defend());
+                assert!(host.advance(0.).unwrap().guards[0].1.started);
+            }
+            let attacker = host.arena().actor(5).unwrap();
+            let attacker_controller =
+                RoleController::get_role_controller(attacker.clone()).unwrap();
+            let contact = attack_contact_point(
+                attacker.transform().borrow().position(),
+                host.arena().rest_positions[source].unwrap(),
+                host.arena().actor_contact_radius(5).unwrap(),
+                host.arena().actor_contact_radius(source).unwrap(),
+                false,
+            )
+            .unwrap();
+            attacker.transform().borrow_mut().set_position(&contact);
+            host.queue_attack(5, source).unwrap();
+            let mut hit = false;
+            for _ in 0..1000 {
+                let step = host.advance(0.01).unwrap();
+                hit |= step
+                    .melees
+                    .iter()
+                    .any(|(_, step)| step.hits.iter().any(|hit| hit.hp_change < 0));
+                if hit {
+                    break;
+                }
+                if attacker_controller
+                    .inner::<RoleController>()
+                    .active_animation_name()
+                    == "g"
+                {
+                    attacker.update(10.);
+                    attacker.update(0.);
+                } else {
+                    attacker.update(0.01);
+                }
+            }
+            assert!(hit);
+            if timing != "pending" {
+                host.advance(0.).unwrap();
+                assert_eq!(role.active_animation_name(), "z05");
+            }
+            if timing == "retired" {
+                entity.update(10.);
+                entity.update(0.);
+                host.advance(0.).unwrap();
+            }
+            if !lethal {
+                assert!(
+                    host.command_ui().is_open(),
+                    "a cached selection survives an unowned reaction"
+                );
+                assert!(host.select_defend());
+                let before = role.playback_id();
+                let start = host.advance(0.).unwrap();
+                assert!(start.ui_command.unwrap().is_ok());
+                if timing == "retired" {
+                    assert!(start.guards[0].1.started);
+                    assert_eq!(
+                        role.playback_id(),
+                        before + 1,
+                        "do not insert idle before guard acquisition"
+                    );
+                } else {
+                    assert!(!start.guards[0].1.started);
+                    assert_eq!(role.active_animation_name(), "z05");
+                    entity.update(10.);
+                    entity.update(0.);
+                    host.advance(0.).unwrap();
+                    assert!(host.advance(0.).unwrap().guards[0].1.started);
+                }
+                assert_eq!(role.active_animation_name(), "z14");
+                let reference = native["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|case| case["source"] == source && case["variant"] == "acquired_reaction")
+                    .unwrap();
+                let names: Vec<_> = reference["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| event[1] == "play")
+                    .map(|event| event[2].as_str().unwrap())
+                    .collect();
+                assert_eq!(names, ["z05", "z14"]);
+                entity.update(10.);
+                entity.update(0.);
+                assert!(host.advance(0.).unwrap().guards[0].1.activated);
+            } else {
+                assert_eq!(
+                    host.commands()
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .hp,
+                    0
+                );
+                assert!(
+                    !host
+                        .commands()
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .enabled
+                );
+                entity.update(10.);
+                entity.update(0.);
+                host.advance(0.).unwrap();
+                assert!(host.advance(0.).unwrap().guards[0].1.started);
+                assert_eq!(role.active_animation_name(), "z14");
+                // Native50eda0 completes a disabled actor without an over signal.
+                assert!(host.advance(0.).unwrap().guards[0].1.activated);
+                let reference = native["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|case| {
+                        case["source"] == source && case["variant"] == "lethal_interrupted"
+                    })
+                    .unwrap();
+                assert_eq!(reference["frames"][17]["actor"]["defending"], true);
+            }
+            assert!(host.advance(0.).unwrap().guards[0].1.finished);
+            assert_eq!(
+                role.active_animation_name(),
+                if lethal { "z18" } else { "z141" }
+            );
+            assert!(host.blocked().is_none());
+            host.arena().scene.unload();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_GUARD_POSE_ORACLE"]
+fn shipped_guard_pose_waits_for_over_and_outlives_command_expiry_without_stale_writes() {
+    use super::RoleController;
+    use crate::openpal3::combat::timeline::READY_THRESHOLD;
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_GUARD_POSE_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for source in [0, 4] {
+        for variant in [
+            "normal",
+            "ready_expired",
+            "mode_expired",
+            "turn_backlog",
+            "cancelled",
+            "stale_role",
+            "stale_mesh",
+            "stale_idle",
+        ] {
+            let mut host = live_admission_host(
+                assets.clone(),
+                source,
+                if variant == "turn_backlog" { 3 } else { 0 },
+            );
+            let entity = host.arena().actor(source).unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            let position = entity.transform().borrow().position();
+            assert!(host.select_source(source));
+            assert!(host.select_defend());
+            assert!(
+                !host
+                    .commands()
+                    .battle()
+                    .actor(source)
+                    .unwrap()
+                    .vitals
+                    .defending
+            );
+            let first = host.advance(0.).unwrap();
+            assert!(first.ui_command.unwrap().is_ok());
+            assert!(first.guards[0].1.started);
+            assert!(!first.guards[0].1.activated);
+            assert_eq!(first.guards[0].1.footstep_volume, Some(0.01));
+            assert_eq!(role.active_animation_name(), "z14");
+            assert!(
+                !host
+                    .commands()
+                    .battle()
+                    .timeline()
+                    .meter(source)
+                    .unwrap()
+                    .held()
+            );
+            if variant == "stale_role" || variant == "stale_mesh" {
+                if variant == "stale_role" {
+                    role.replay_anim();
+                } else {
+                    role.active_animation().play(true);
+                }
+                assert!(host.advance(0.).is_err());
+                assert!(
+                    !host
+                        .commands()
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .defending
+                );
+                assert!(host.blocked().is_some());
+                host.arena().scene.unload();
+                continue;
+            }
+            let frozen = host.advance(0.5).unwrap();
+            assert!(!frozen.guards[0].1.activated);
+            assert_eq!(host.commands().processed_turns()[source], 0);
+            if variant == "cancelled" {
+                host.cancel_guard(source).unwrap();
+                let cancelled = host.advance(0.).unwrap();
+                assert!(cancelled.guards[0].1.cancelled && cancelled.guards[0].1.finished);
+                assert!(
+                    !host
+                        .commands()
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .defending
+                );
+                assert_eq!(role.active_animation_name(), "z04");
+                assert!(!host.has_pending_presentations());
+                host.arena().scene.unload();
+                continue;
+            }
+            if variant == "ready_expired" {
+                host.advance(20.).unwrap();
+                host.advance(0.).unwrap();
+                assert_eq!(
+                    host.commands()
+                        .battle()
+                        .timeline()
+                        .meter(source)
+                        .unwrap()
+                        .ready,
+                    READY_THRESHOLD
+                );
+            } else if variant == "mode_expired" {
+                host.set_turns_allowed(false);
+                host.advance(0.).unwrap();
+            }
+            assert!(
+                !host
+                    .commands()
+                    .battle()
+                    .actor(source)
+                    .unwrap()
+                    .vitals
+                    .defending
+            );
+            entity.update(10.);
+            entity.update(0.);
+            let over = host.advance(0.).unwrap();
+            assert!(over.guards[0].1.activated);
+            assert!(!over.guards[0].1.finished);
+            assert_eq!(role.active_animation_name(), "z14");
+            assert!(
+                host.commands()
+                    .battle()
+                    .actor(source)
+                    .unwrap()
+                    .vitals
+                    .defending
+            );
+            let released = host.advance(0.).unwrap();
+            assert!(released.guards[0].1.finished);
+            assert!(!host.has_pending_presentations());
+            let defending = variant != "turn_backlog";
+            assert_eq!(
+                host.commands()
+                    .battle()
+                    .actor(source)
+                    .unwrap()
+                    .vitals
+                    .defending,
+                defending
+            );
+            assert_eq!(
+                role.active_animation_name(),
+                if defending { "z141" } else { "z04" }
+            );
+            if matches!(variant, "normal" | "ready_expired" | "mode_expired") {
+                let reference = native["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|case| case["source"] == source && case["variant"] == variant)
+                    .unwrap();
+                assert_eq!(reference["frames"][17]["actor"]["defending"], defending);
+            }
+            if variant == "stale_idle" {
+                role.active_animation().play(true);
+                assert!(host.advance(20.).is_err());
+                assert_eq!(role.active_animation_name(), "z141");
+            } else if variant == "normal" {
+                host.advance(20.).unwrap();
+                host.advance(0.).unwrap();
+                assert!(
+                    !host
+                        .commands()
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .defending
+                );
+                assert_eq!(role.active_animation_name(), "z04");
+            }
+            let current = entity.transform().borrow().position();
+            assert_eq!(
+                (current.x, current.y, current.z),
+                (position.x, position.y, position.z)
+            );
+            host.arena().scene.unload();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_GUARD_POSE_ORACLE"]
+fn shipped_guard_interruptions_restart_the_pose_and_guard_over_precedes_later_actor_hits() {
+    use super::RoleController;
+    use crate::openpal3::combat::movement::attack_contact_point;
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_GUARD_POSE_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for source in [0, 4] {
+        let mut damage = vec![];
+        for variant in ["interrupted", "interrupted_expired", "same_scan"] {
+            let mut host = live_admission_host(assets.clone(), source, 0);
+            let entity = host.arena().actor(source).unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            assert!(host.select_source(source) && host.select_defend());
+            assert!(host.advance(0.).unwrap().guards[0].1.started);
+            let attacker = host.arena().actor(5).unwrap();
+            let attacker_controller =
+                RoleController::get_role_controller(attacker.clone()).unwrap();
+            let contact = attack_contact_point(
+                attacker.transform().borrow().position(),
+                host.arena().rest_positions[source].unwrap(),
+                host.arena().actor_contact_radius(5).unwrap(),
+                host.arena().actor_contact_radius(source).unwrap(),
+                false,
+            )
+            .unwrap();
+            attacker.transform().borrow_mut().set_position(&contact);
+            host.queue_attack(5, source).unwrap();
+            let mut hit = None;
+            for _ in 0..1000 {
+                let step = host.advance(0.01).unwrap();
+                if let Some(report) = step
+                    .melees
+                    .iter()
+                    .flat_map(|(_, step)| &step.hits)
+                    .find(|hit| hit.hp_change < 0)
+                {
+                    hit = Some(report.hp_change);
+                    break;
+                }
+                if attacker_controller
+                    .inner::<RoleController>()
+                    .active_animation_name()
+                    == "g"
+                {
+                    if variant == "same_scan" {
+                        entity.update(10.);
+                        entity.update(0.);
+                    }
+                    attacker.update(10.);
+                    attacker.update(0.);
+                } else {
+                    attacker.update(0.01);
+                }
+            }
+            damage.push(hit.expect("genuine authored enemy hit"));
+            assert_eq!(
+                host.commands()
+                    .battle()
+                    .actor(source)
+                    .unwrap()
+                    .vitals
+                    .defending,
+                variant == "same_scan"
+            );
+            host.advance(0.).unwrap();
+            assert_eq!(
+                role.active_animation_name(),
+                if variant == "same_scan" {
+                    "z142"
+                } else {
+                    "z05"
+                }
+            );
+            if variant == "interrupted_expired" {
+                host.advance(20.).unwrap();
+                host.advance(0.).unwrap();
+            }
+            entity.update(10.);
+            entity.update(0.);
+            host.advance(0.).unwrap();
+            let next = host.advance(0.).unwrap();
+            if variant == "same_scan" {
+                assert!(next.guards[0].1.finished);
+            } else {
+                assert!(next.guards[0].1.started);
+                assert_eq!(role.active_animation_name(), "z14");
+                assert!(
+                    !host
+                        .commands()
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .defending
+                );
+                let reference = native["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|case| case["source"] == source && case["variant"] == variant)
+                    .unwrap();
+                let names: Vec<_> = reference["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| event[1] == "play")
+                    .map(|event| event[2].as_str().unwrap())
+                    .collect();
+                assert_eq!(names, ["z14", "z05", "z14"]);
+                entity.update(10.);
+                entity.update(0.);
+                assert!(host.advance(0.).unwrap().guards[0].1.activated);
+                assert!(
+                    host.commands()
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .defending
+                );
+                assert!(host.advance(0.).unwrap().guards[0].1.finished);
+            }
+            host.arena().scene.unload();
+        }
+        assert_eq!(damage[0], damage[1]);
+        assert!(
+            damage[2] < 0 && damage[2] > damage[0],
+            "earlier guard-over must protect the same-scan hit"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_LIVE_TURN_ORACLE"]
+fn shipped_live_turn_admission_preserves_backlog_and_rendered_queue_boundaries() {
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_LIVE_TURN_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for source in [0, 5, 10] {
+        let reference = native["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| {
+                case["slot"] == source
+                    && case["protected"] == true
+                    && case["busy"] == false
+                    && case["ui"] == false
+                    && case["mode"] == 2
+            })
+            .unwrap();
+        let mut host = live_admission_host(assets.clone(), source, 3);
+        for expected in reference["frames"].as_array().unwrap() {
+            host.advance(0.).unwrap();
+            assert_eq!(
+                host.commands().processed_turns()[source],
+                expected["processed"].as_i64().unwrap() as i32
+            );
+            assert_eq!(
+                host.commands().rounds(),
+                expected["rounds"].as_i64().unwrap() as i32
+            );
+        }
+        let mut host = live_admission_host(assets.clone(), source, 50);
+        let target = if source == 0 { 5 } else { 0 };
+        host.queue_attack(source, target).unwrap();
+        let mut accepted_while_owned = false;
+        let mut hit = false;
+        for _ in 0..1000 {
+            let step = host.advance(1. / 60.).unwrap();
+            accepted_while_owned |= step
+                .turns
+                .unwrap()
+                .turns
+                .iter()
+                .any(|turn| turn.source == source)
+                && step
+                    .melees
+                    .iter()
+                    .any(|(slot, melee)| *slot == source && !melee.finished);
+            hit |= step
+                .melees
+                .iter()
+                .any(|(_, melee)| melee.hits.iter().any(|hit| hit.hp_change < 0));
+            if hit {
+                break;
+            }
+            host.arena().scene.update(1. / 60.);
+        }
+        assert!(
+            accepted_while_owned,
+            "protected source {source} must accept at an empty-queue gap"
+        );
+        assert!(hit);
+        if target == 0 {
+            assert!(host.commands().ready_actors().any(|slot| slot == target));
+            assert!(
+                !host.select_source(target),
+                "an unowned reaction is not idle"
+            );
+        }
+        host.arena().scene.unload();
+    }
+    let mut host = live_admission_host(assets.clone(), 0, 1000);
+    host.queue_attack(5, 0).unwrap();
+    let mut hit = false;
+    for _ in 0..1000 {
+        let before = host.commands().processed_turns()[0];
+        let step = host.advance(1. / 60.).unwrap();
+        if step
+            .melees
+            .iter()
+            .any(|(_, melee)| melee.hits.iter().any(|hit| hit.hp_change < 0))
+        {
+            assert_eq!(host.commands().processed_turns()[0], before);
+            hit = true;
+            break;
+        }
+        host.arena().scene.update(1. / 60.);
+    }
+    assert!(hit);
+    let before = host.commands().processed_turns()[0];
+    host.advance(0.).unwrap();
+    host.advance(10.).unwrap(); // No scene update: no manufactured reaction-over.
+    assert_eq!(host.commands().processed_turns()[0], before);
+    let actor = host.arena().actor(0).unwrap();
+    actor.update(10.);
+    actor.update(0.);
+    host.advance(0.).unwrap();
+    assert_eq!(host.commands().processed_turns()[0], before + 1);
+    assert!(host.select_source(0));
+    host.arena().scene.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_LIVE_TURN_ORACLE"]
+fn shipped_live_ui_revalidates_clicks_and_physical_ai_preserves_authored_profiles() {
+    use crate::openpal3::combat::timeline::READY_THRESHOLD;
+    use radiance::math::Vec3;
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_LIVE_TURN_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for stale in [false, true] {
+        let mut host = live_admission_host(assets.clone(), 0, 3);
+        assert!(host.select_source(0));
+        if !stale {
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = [800., 600.];
+            context.fonts().build_rgba32_texture();
+            host.draw_ui(
+                context.frame(),
+                &std::array::from_fn(|slot| format!("actor-{slot}")),
+            );
+            context.render();
+            host.draw_ui(
+                context.frame(),
+                &std::array::from_fn(|slot| format!("actor-{slot}")),
+            );
+            assert!(context.render().total_vtx_count > 0);
+        }
+        let meter = *host.commands().battle().timeline().meter(10).unwrap();
+        host.advance(20.).unwrap();
+        assert_eq!(
+            *host.commands().battle().timeline().meter(10).unwrap(),
+            meter
+        );
+        assert_eq!(host.commands().processed_turns()[0], 0);
+        host.cancel_selection();
+        host.advance(0.).unwrap();
+        assert_eq!(
+            *host.commands().battle().timeline().meter(10).unwrap(),
+            meter
+        );
+        assert_eq!(host.commands().processed_turns()[0], 1);
+        host.advance(0.01).unwrap();
+        let resumed = host.commands().battle().timeline().meter(10).unwrap().ready;
+        assert!(
+            resumed > 0 && resumed < READY_THRESHOLD,
+            "UI time must not catch up"
+        );
+        assert!(host.select_source(0));
+        assert!(host.select_attack_target(5));
+        let hp = host.commands().battle().actor(5).unwrap().vitals.current.hp;
+        if stale {
+            host.queue_attack(0, 5).unwrap();
+        }
+        let step = host.advance(0.).unwrap();
+        assert_eq!(step.ui_command.unwrap().is_ok(), !stale);
+        if stale {
+            assert!(!host.command_ui().is_open());
+        }
+        assert_eq!(step.melees.len(), 1);
+        assert!(host.blocked().is_none());
+        assert_eq!(
+            host.commands().battle().actor(5).unwrap().vitals.current.hp,
+            hp
+        );
+        assert_eq!(
+            host.commands().battle().timeline().meter(0).unwrap().ready,
+            0
+        );
+        host.arena().scene.unload();
+    }
+    let mut host = live_admission_host(assets.clone(), 10, 3);
+    host.set_turns_allowed(false);
+    host.advance(10.).unwrap();
+    assert_eq!(host.commands().processed_turns()[10], 0);
+    host.set_turns_allowed(true);
+    host.set_max_rounds(1);
+    host.advance(0.).unwrap();
+    assert_eq!(host.commands().rounds(), 1);
+    assert!(host.advance(0.).unwrap().turns.unwrap().round_limit_reached);
+    host.advance(20.).unwrap();
+    assert_eq!(host.commands().processed_turns()[10], 1);
+    host.set_max_rounds(3);
+    host.advance(0.).unwrap();
+    assert_eq!(host.commands().processed_turns()[10], 2);
+    let entity = host.arena().actor(0).unwrap();
+    let rest = host.arena().rest_positions[0].unwrap();
+    for case in native["rests"].as_array().unwrap() {
+        let position = &case["position"];
+        entity.transform().borrow_mut().set_position(&Vec3::add(
+            &rest,
+            &Vec3::new(
+                position[0].as_f64().unwrap() as f32,
+                position[1].as_f64().unwrap() as f32,
+                position[2].as_f64().unwrap() as f32,
+            ),
+        ));
+        assert_eq!(
+            host.arena().actor_at_rest(0).unwrap(),
+            case["at_rest"].as_bool().unwrap(),
+            "{case}"
+        );
+    }
+    entity
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(f32::NAN, 0., 0.));
+    assert!(host.arena().actor_at_rest(0).is_err());
+    entity.transform().borrow_mut().set_position(&rest);
+    let data = assets.stats_data();
+    assert_eq!(data.combat_role(706).unwrap().spells, [207, 215, 0, 0]);
+    let rng = *host.commands().battle().rng();
+    assert!(
+        host.queue_enemy_physical(5, &data)
+            .unwrap_err()
+            .to_string()
+            .contains("UnsupportedCasting")
+    );
+    assert_eq!(*host.commands().battle().rng(), rng);
+    assert_eq!(
+        host.commands().battle().timeline().meter(5).unwrap().ready,
+        READY_THRESHOLD
+    );
+    assert!(!host.has_pending_presentations());
+    assert!(host.blocked().is_none());
+    host.arena().scene.unload();
+    {
+        use crate::openpal3::combat::{
+            arena::{ArenaConfig, BattleArena},
+            battle::BattleState,
+            commands::BattleCommands,
+            presentation_host::BattlePresentationHost,
+            timeline::Opening,
+        };
+        let mut actors = std::array::from_fn(|_| None);
+        let mut actor = host.commands().battle().actor(0).unwrap().clone();
+        actor.poison.active[0] = true;
+        actors[0] = Some(actor);
+        let config = ArenaConfig::load(&assets).unwrap();
+        let mut formation = [None; 11];
+        formation[0] = Some(3);
+        let (mut arena, entry) = BattleArena::load_ordinary_entry(
+            &assets,
+            &config,
+            config.select("q01", "x", 0).unwrap(),
+            &formation,
+            4. / 3.,
+        )
+        .unwrap();
+        arena
+            .add_actor(
+                0,
+                super::create_mv3_entity(
+                    assets,
+                    "101",
+                    "z04",
+                    "unsupported-turn-effect".into(),
+                    true,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let result = BattlePresentationHost::new(
+            arena,
+            BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0)),
+            entry,
+        );
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Unsupported rendered turn effects")
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_MULTIPLE_RETURN_ORACLE"]
+fn shipped_multiple_victory_returns_handoff_independently_without_resetting_or_stale_release() {
+    use super::{RoleAnimationRepeatMode, RoleController};
+    use crate::openpal3::{
+        combat::{
+            arena::{ArenaConfig, BattleArena},
+            battle::{BattleState, PhysicalActor},
+            commands::BattleCommands,
+            ending_music::EndingMusicState,
+            ending_ui::EndingUiInput,
+            lifecycle::{
+                BattleOutcome, BattleSettings, BattleTerminal, TerminalPhase, TerminalSignals,
+            },
+            movement::attack_contact_point,
+            presentation_host::BattlePresentationHost,
+            settlement::BattleSettlement,
+            timeline::Opening,
+        },
+        states::persistent_state::PersistentState,
+        states::stats::{Attributes, Resources},
+    };
+    use radiance::{comdef::ISceneExt, components::mesh::AnimatedMeshComponent};
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_MULTIPLE_RETURN_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let config = ArenaConfig::load(&assets).unwrap();
+    let pose = |host: &BattlePresentationHost, slot| -> [f32; 16] {
+        let entity = host.arena().actor(slot).unwrap();
+        let transform = entity.transform();
+        let transform = transform.borrow();
+        std::array::from_fn(|i| transform.matrix()[i / 4][i % 4])
+    };
+    for first in [0, 4] {
+        let second = if first == 0 { 4 } else { 0 };
+        let reference = native["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["order"][0] == first)
+            .unwrap();
+        assert_eq!(reference["return_cancelled"], true);
+        for slot in 0..2 {
+            assert_eq!(
+                reference["initial"][slot]["position"],
+                reference["admission"][slot]["position"]
+            );
+            assert_eq!(reference["admission"][slot]["yaw"], 45.);
+        }
+        assert_eq!(
+            reference["plans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|group| group["kind"] == 24)
+                .count(),
+            2
+        );
+        assert!(reference["frames"].as_array().unwrap().iter().any(|frame| {
+            frame["victory_active"] == false
+                && frame["actors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|actor| actor["locked"] == true)
+        }));
+        for stale in ["none", "return-role", "return-mesh", "pose-mesh"] {
+            let mut actors = std::array::from_fn(|_| None);
+            for slot in [0, 4, 5, 6] {
+                let mut actor = PhysicalActor::new(
+                    20,
+                    Attributes {
+                        hp: 10000,
+                        attack: 350,
+                        defense: 30,
+                        speed: 3,
+                        ..Default::default()
+                    },
+                    Resources {
+                        hp: if slot >= 5 { 1 } else { 10000 },
+                        qi: 0,
+                        mp: 0,
+                    },
+                );
+                actor.normal_attack = 924;
+                actor.role_id = (slot >= 5).then_some(706);
+                actors[slot] = Some(actor);
+            }
+            let commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+            let mut formation = [None; 11];
+            for (slot, position) in [(0, 3), (4, 4), (5, 1), (6, 2)] {
+                formation[slot] = Some(position);
+            }
+            let (mut arena, entry) = BattleArena::load_ordinary_entry(
+                &assets,
+                &config,
+                config.select("q01", "x", 0).unwrap(),
+                &formation,
+                4. / 3.,
+            )
+            .unwrap();
+            for (slot, model, idle) in [
+                (0, "101", "z04"),
+                (4, "102", "z04"),
+                (5, "B06", "z1"),
+                (6, "B06", "z1"),
+            ] {
+                arena
+                    .add_actor(
+                        slot,
+                        super::create_mv3_entity(
+                            assets.clone(),
+                            model,
+                            idle,
+                            "multiple-return".into(),
+                            true,
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+            }
+            let mut host = BattlePresentationHost::new(arena, commands, entry).unwrap();
+            host.arena().scene.set_active(true);
+            host.arena().scene.load();
+            for _ in 0..120 {
+                host.advance(1. / 60.).unwrap();
+                host.arena().scene.update(1. / 60.);
+                if host.entry_finished() {
+                    break;
+                }
+            }
+            for slot in [0, 4] {
+                let target = if slot == 0 { 5 } else { 6 };
+                let entity = host.arena().actor(slot).unwrap();
+                let contact = attack_contact_point(
+                    entity.transform().borrow().position(),
+                    host.arena().rest_positions[target].unwrap(),
+                    host.arena().actor_contact_radius(slot).unwrap(),
+                    host.arena().actor_contact_radius(target).unwrap(),
+                    false,
+                )
+                .unwrap();
+                entity.transform().borrow_mut().set_position(&contact);
+                host.queue_attack(slot, target).unwrap();
+            }
+            for _ in 0..5 {
+                host.advance(0.).unwrap();
+            }
+            let first_entity = host.arena().actor(first).unwrap();
+            let second_entity = host.arena().actor(second).unwrap();
+            let first_role_controller =
+                RoleController::get_role_controller(first_entity.clone()).unwrap();
+            let first_role = first_role_controller.inner::<RoleController>();
+            first_entity.update(10.);
+            first_entity.update(0.);
+            let hit = host.advance(0.).unwrap();
+            assert_eq!(
+                hit.melees
+                    .iter()
+                    .flat_map(|(_, melee)| &melee.hits)
+                    .filter(|hit| hit.recipient.is_some() && hit.hp_change < 0)
+                    .count(),
+                1
+            );
+            host.advance(0.).unwrap();
+            assert_eq!(first_role.active_animation_name(), "z03");
+            let rest = host.arena().rest_positions[first].unwrap();
+            let distance = Vec3::sub(&first_entity.transform().borrow().position(), &rest).norm();
+            let mut progressed = false;
+            // Only the first real actor mesh ticks; the second attack waits
+            // for its authored markers while the first return makes progress.
+            for _ in 0..1000 {
+                let step = host.advance(1. / 60.).unwrap();
+                assert!(step.melees.iter().all(|(_, melee)| !melee.finished
+                    && !melee.cancelled
+                    && melee.hits.is_empty()));
+                first_entity.update(1. / 60.);
+                if Vec3::sub(&first_entity.transform().borrow().position(), &rest).norm()
+                    < distance * 0.25
+                {
+                    progressed = true;
+                    break;
+                }
+            }
+            assert!(progressed);
+            second_entity.update(10.);
+            second_entity.update(0.);
+            let hit = host.advance(0.).unwrap();
+            assert_eq!(
+                hit.melees
+                    .iter()
+                    .flat_map(|(_, melee)| &melee.hits)
+                    .filter(|hit| hit.recipient.is_some() && hit.hp_change < 0)
+                    .count(),
+                1
+            );
+            host.advance(0.).unwrap();
+            let mut terminal = BattleTerminal::new(BattleSettings::default());
+            assert_eq!(
+                terminal.select(
+                    host.commands().battle(),
+                    TerminalSignals {
+                        rounds: host.commands().rounds(),
+                        blocking_hit_group: false,
+                        victory_group_active: true,
+                        active_presentations: 2,
+                    }
+                ),
+                Some(TerminalPhase::Victory)
+            );
+            let data = assets.stats_data();
+            let mut state = PersistentState::new("OpenPAL3".into());
+            for slot in [0, 4] {
+                state.party_mut().set_in_team(slot as i32, true);
+                state
+                    .stats_mut()
+                    .apply_battle_progress(slot, data.experience_threshold(20), 20)
+                    .unwrap();
+            }
+            let state_before = serde_json::to_string(&state).unwrap();
+            let settlement = BattleSettlement::prepare(
+                host.commands().battle(),
+                &state,
+                &data,
+                BattleOutcome::Victory,
+                true,
+            )
+            .unwrap();
+            let report_before = settlement.report().clone();
+            let poses = [pose(&host, 0), pose(&host, 4)];
+            host.begin_ending(
+                &assets,
+                &terminal,
+                Some(settlement.report()),
+                EndingMusicState::default(),
+            )
+            .unwrap();
+            for (slot, expected) in [0, 4].into_iter().zip(poses) {
+                let current = pose(&host, slot);
+                for component in [3, 7, 11] {
+                    assert_eq!(current[component], expected[component]);
+                }
+            }
+            assert!(host.queue_attack(0, 5).is_err());
+            if stale.starts_with("return-") {
+                let slot = if stale == "return-role" {
+                    first
+                } else {
+                    second
+                };
+                let entity = host.arena().actor(slot).unwrap();
+                let controller = RoleController::get_role_controller(entity).unwrap();
+                let role = controller.inner::<RoleController>();
+                if stale == "return-role" {
+                    role.play_anim("z05", RoleAnimationRepeatMode::Repeat(1));
+                } else {
+                    role.active_animation().play(true);
+                }
+                let role_id = role.playback_id();
+                let mesh_id = role
+                    .active_animation()
+                    .inner::<AnimatedMeshComponent>()
+                    .playback_id();
+                let step = host.advance(0.).unwrap();
+                assert!(step.melees.iter().any(|(_, melee)| melee.cancelled));
+                assert!(step.ending.is_none() && host.blocked().is_some());
+                assert!(host.ending_terminal_signals().is_none());
+                assert_eq!(role.playback_id(), role_id);
+                assert_eq!(
+                    role.active_animation()
+                        .inner::<AnimatedMeshComponent>()
+                        .playback_id(),
+                    mesh_id
+                );
+            } else {
+                let mut published = false;
+                for _ in 0..100 {
+                    let step = host
+                        .advance_with_ending_input(
+                            0.,
+                            EndingUiInput {
+                                pressed: true,
+                                ..Default::default()
+                            },
+                            false,
+                        )
+                        .unwrap();
+                    assert_eq!(step.melees.len(), 2);
+                    assert!(
+                        step.melees
+                            .iter()
+                            .all(|(_, melee)| !melee.finished && melee.hits.is_empty())
+                    );
+                    assert!(step.ending.unwrap().survivors.is_empty());
+                    for (slot, expected) in [0, 4].into_iter().zip(poses) {
+                        let current = pose(&host, slot);
+                        for component in [3, 7, 11] {
+                            assert_eq!(current[component], expected[component]);
+                        }
+                    }
+                    let signals = host.ending_terminal_signals().unwrap();
+                    if terminal.finish(signals) == Some(BattleOutcome::Victory) {
+                        assert!(signals.active_presentations >= 4);
+                        published = true;
+                        break;
+                    }
+                }
+                assert!(published);
+                let mut released = [0; 5];
+                let mut starts = [None; 5];
+                let mut first_handoff = false;
+                for _ in 0..1000 {
+                    let step = host.advance(1. / 60.).unwrap();
+                    for (slot, melee) in &step.melees {
+                        assert!(!melee.cancelled && melee.hits.is_empty());
+                        released[*slot] += usize::from(melee.finished);
+                    }
+                    for (slot, _) in &step.ending.as_ref().unwrap().survivors {
+                        assert_eq!(released[*slot], 1, "pose before release for {slot}");
+                    }
+                    for slot in [0, 4] {
+                        let controller =
+                            RoleController::get_role_controller(host.arena().actor(slot).unwrap())
+                                .unwrap();
+                        let role = controller.inner::<RoleController>();
+                        if role.active_animation_name() == "z20" {
+                            if let Some(playback) = starts[slot] {
+                                assert_eq!(role.playback_id(), playback);
+                            } else {
+                                starts[slot] = Some(role.playback_id());
+                                if slot == first {
+                                    assert_eq!(released[second], 0);
+                                    first_handoff = true;
+                                }
+                            }
+                        }
+                    }
+                    if stale == "pose-mesh" && first_handoff {
+                        first_entity.update(10.);
+                        first_entity.update(0.);
+                        let over = host.advance(0.).unwrap();
+                        assert!(
+                            over.ending
+                                .unwrap()
+                                .survivors
+                                .iter()
+                                .any(|(slot, step)| *slot == first && step.over && !step.finished)
+                        );
+                        first_role.active_animation().play(true);
+                        let mesh_id = first_role
+                            .active_animation()
+                            .inner::<AnimatedMeshComponent>()
+                            .playback_id();
+                        assert!(host.advance(0.).is_err());
+                        assert!(
+                            host.blocked().is_some() && host.ending_terminal_signals().is_none()
+                        );
+                        assert_eq!(first_role.active_animation_name(), "z20");
+                        assert_eq!(
+                            first_role
+                                .active_animation()
+                                .inner::<AnimatedMeshComponent>()
+                                .playback_id(),
+                            mesh_id
+                        );
+                        break;
+                    }
+                    host.arena().scene.update(1. / 60.);
+                    if host.ending_terminal_signals().unwrap().active_presentations == 0 {
+                        break;
+                    }
+                }
+                assert!(first_handoff);
+                if stale == "none" {
+                    assert_eq!([released[0], released[4]], [1, 1]);
+                    assert!(starts[0].is_some() && starts[4].is_some());
+                    assert_eq!(
+                        host.ending_terminal_signals().unwrap().active_presentations,
+                        0
+                    );
+                    for slot in [0, 4] {
+                        assert!(
+                            !host
+                                .commands()
+                                .battle()
+                                .timeline()
+                                .meter(slot)
+                                .unwrap()
+                                .held()
+                        );
+                        assert!(
+                            Vec3::sub(
+                                &host
+                                    .arena()
+                                    .actor(slot)
+                                    .unwrap()
+                                    .transform()
+                                    .borrow()
+                                    .position(),
+                                &host.arena().rest_positions[slot].unwrap()
+                            )
+                            .norm()
+                                < 0.01
+                        );
+                    }
+                    assert!(host.advance(0.).unwrap().melees.is_empty());
+                }
+            }
+            assert_eq!(settlement.report(), &report_before);
+            assert_eq!(serde_json::to_string(&state).unwrap(), state_before);
+            if stale == "none" {
+                let duplicate = BattleSettlement::prepare(
+                    host.commands().battle(),
+                    &state,
+                    &data,
+                    BattleOutcome::Victory,
+                    true,
+                )
+                .unwrap();
+                assert_eq!(settlement.commit(&mut state).unwrap(), report_before);
+                assert!(duplicate.commit(&mut state).is_err());
+            }
+            host.arena().scene.unload();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_CROSS_ACTOR_ORACLE"]
+fn shipped_concurrent_melee_interrupts_owned_approach_attack_and_return() {
+    use super::{RoleAnimationRepeatMode, RoleController};
+    use crate::openpal3::{
+        combat::{
+            arena::{ArenaConfig, BattleArena},
+            battle::{BattleState, PhysicalActor},
+            commands::BattleCommands,
+            movement::attack_contact_point,
+            presentation_host::BattlePresentationHost,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    use radiance::{comdef::ISceneExt, components::mesh::AnimatedMeshComponent};
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_CROSS_ACTOR_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let config = ArenaConfig::load(&assets).unwrap();
+    for recipient in [0, 5] {
+        let source = if recipient == 0 { 5 } else { 0 };
+        let target = if recipient == 0 { 6 } else { 4 };
+        for phase in ["approach", "unhit", "hit", "return"] {
+            for (lethal, stale_kind, same_scan) in [
+                (false, 0, false),
+                (true, 0, false),
+                (false, 1, false),
+                (false, 2, false),
+                (true, 2, false),
+                (true, 0, true),
+            ] {
+                let stale = stale_kind != 0;
+                if (stale || same_scan) && phase != "unhit" {
+                    continue;
+                }
+                let reference = native["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|case| {
+                        case["same_scan"] == same_scan
+                            && case["victim"] == recipient
+                            && case["phase"] == phase
+                            && case["delta"] == if lethal { -200 } else { -10 }
+                    })
+                    .unwrap();
+                let admitted = reference["frames"][3]["actors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|actor| actor["slot"] == recipient)
+                    .unwrap();
+                assert_eq!(admitted["before"]["owner"].is_null(), lethal);
+                if !lethal {
+                    assert_eq!(
+                        admitted["after"]["tasks"].as_array().unwrap().len(),
+                        if phase == "hit" { 1 } else { 2 }
+                    );
+                }
+                let mut actors = std::array::from_fn(|_| None);
+                for slot in [recipient, source, target] {
+                    let mut actor = PhysicalActor::new(
+                        20,
+                        Attributes {
+                            hp: 10000,
+                            attack: 350,
+                            defense: 30,
+                            speed: 20,
+                            ..Default::default()
+                        },
+                        Resources {
+                            hp: if lethal && slot == recipient {
+                                1
+                            } else {
+                                10000
+                            },
+                            qi: 0,
+                            mp: 0,
+                        },
+                    );
+                    actor.normal_attack = 924;
+                    actor.role_id = (slot >= 5).then_some(706);
+                    actors[slot] = Some(actor);
+                }
+                let commands =
+                    BattleCommands::new(BattleState::new(actors, Opening::Normal, 1, 200));
+                let mut formation = [None; 11];
+                formation[0] = Some(3);
+                formation[4] = Some(4);
+                formation[5] = Some(1);
+                formation[6] = (target == 6).then_some(2);
+                let (mut arena, entry) = BattleArena::load_ordinary_entry(
+                    &assets,
+                    &config,
+                    config.select("q01", "x", 0).unwrap(),
+                    &formation,
+                    4. / 3.,
+                )
+                .unwrap();
+                for slot in [recipient, source, target] {
+                    let (model, idle) = match slot {
+                        0 => ("101", "z04"),
+                        4 => ("102", "z04"),
+                        _ => ("B06", "z1"),
+                    };
+                    arena
+                        .add_actor(
+                            slot,
+                            super::create_mv3_entity(
+                                assets.clone(),
+                                model,
+                                idle,
+                                "cross-actor".into(),
+                                true,
+                            )
+                            .unwrap(),
+                        )
+                        .unwrap();
+                }
+                let mut host = BattlePresentationHost::new(arena, commands, entry).unwrap();
+                host.arena().scene.set_active(true);
+                host.arena().scene.load();
+                for _ in 0..120 {
+                    host.advance(1. / 60.).unwrap();
+                    host.arena().scene.update(1. / 60.);
+                    if host.entry_finished() {
+                        break;
+                    }
+                }
+                let victim = host.arena().actor(recipient).unwrap();
+                let controller = RoleController::get_role_controller(victim.clone()).unwrap();
+                let role = controller.inner::<RoleController>();
+                let mut victim_hits = 0;
+                host.queue_attack(recipient, target).unwrap();
+                let mut reached = false;
+                for _ in 0..1000 {
+                    let step = host.advance(1. / 60.).unwrap();
+                    let melee = &step
+                        .melees
+                        .iter()
+                        .find(|(slot, _)| *slot == recipient)
+                        .unwrap()
+                        .1;
+                    victim_hits += melee
+                        .hits
+                        .iter()
+                        .filter(|hit| hit.recipient.is_some())
+                        .count();
+                    reached = match phase {
+                        "approach" => melee.travel.as_ref().is_some_and(|travel| !travel.finished),
+                        "unhit" => {
+                            victim_hits == 0
+                                && role.active_animation_name()
+                                    == if recipient == 0 { "z01" } else { "g" }
+                        }
+                        "hit" => {
+                            victim_hits == 1
+                                && role.active_animation_name()
+                                    == if recipient == 0 { "z01" } else { "g" }
+                        }
+                        "return" => {
+                            victim_hits == 1
+                                && melee.travel.as_ref().is_some_and(|travel| !travel.finished)
+                        }
+                        _ => unreachable!(),
+                    };
+                    if reached {
+                        break;
+                    }
+                    host.arena().scene.update(1. / 60.);
+                }
+                assert!(reached, "unreached {phase}");
+                let position = victim.transform().borrow().position();
+                let attacker = host.arena().actor(source).unwrap();
+                let contact = attack_contact_point(
+                    attacker.transform().borrow().position(),
+                    host.arena().rest_positions[recipient].unwrap(),
+                    host.arena().actor_contact_radius(source).unwrap(),
+                    host.arena().actor_contact_radius(recipient).unwrap(),
+                    false,
+                )
+                .unwrap();
+                attacker.transform().borrow_mut().set_position(&contact);
+                host.queue_attack(source, recipient).unwrap();
+                assert!(host.queue_attack(source, recipient).is_err());
+                let mut hits = 0;
+                let mut delivered = false;
+                // Independently driven real meshes select an exact interruption
+                // boundary without synthetic hit/over events or advancing travel.
+                for _ in 0..200 {
+                    let step = host.advance(0.).unwrap();
+                    for (slot, melee) in step.melees {
+                        assert!(!melee.cancelled);
+                        if slot == source {
+                            hits += melee
+                                .hits
+                                .iter()
+                                .filter(|hit| hit.recipient == Some(recipient))
+                                .count();
+                        } else {
+                            assert_eq!(slot, recipient);
+                            if same_scan {
+                                victim_hits += melee
+                                    .hits
+                                    .iter()
+                                    .filter(|hit| hit.recipient.is_some())
+                                    .count();
+                            } else {
+                                assert!(melee.hits.is_empty());
+                            }
+                            assert!(!melee.finished);
+                        }
+                    }
+                    if hits == 1 {
+                        break;
+                    }
+                    let attacker_controller =
+                        RoleController::get_role_controller(attacker.clone()).unwrap();
+                    let attacker_role = attacker_controller.inner::<RoleController>();
+                    if same_scan
+                        && !delivered
+                        && attacker_role.active_animation_name()
+                            == if source == 0 { "z01" } else { "g" }
+                    {
+                        delivered = true;
+                        attacker.update(10.);
+                        victim.update(10.);
+                        attacker.update(0.);
+                        victim.update(0.);
+                    } else {
+                        attacker.update(1. / 60.);
+                    }
+                }
+                assert_eq!(hits, 1);
+                assert!(
+                    host.commands()
+                        .battle()
+                        .timeline()
+                        .meter(recipient)
+                        .unwrap()
+                        .held()
+                );
+                assert!(host.queue_attack(recipient, target).is_err());
+                if stale {
+                    if stale_kind == 1 {
+                        role.play_anim(
+                            if recipient == 0 { "z04" } else { "z1" },
+                            RoleAnimationRepeatMode::Loop,
+                        );
+                    } else {
+                        role.active_animation().play(true);
+                    }
+                    let playback = role.playback_id();
+                    let mesh_playback = role
+                        .active_animation()
+                        .inner::<AnimatedMeshComponent>()
+                        .playback_id();
+                    let step = host.advance(0.).unwrap();
+                    assert!(
+                        step.melees
+                            .iter()
+                            .any(|(slot, melee)| *slot == recipient && melee.cancelled)
+                    );
+                    assert!(host.blocked().is_some() && host.ending_terminal_signals().is_none());
+                    assert_eq!(role.playback_id(), playback);
+                    assert_eq!(
+                        role.active_animation()
+                            .inner::<AnimatedMeshComponent>()
+                            .playback_id(),
+                        mesh_playback
+                    );
+                    host.arena().scene.unload();
+                    continue;
+                }
+                let start = host.advance(0.).unwrap();
+                assert_eq!(
+                    role.active_animation_name(),
+                    if recipient == 0 { "z05" } else { "b" }
+                );
+                if lethal && recipient == 0 && ["approach", "return"].contains(&phase) {
+                    let released = &start
+                        .melees
+                        .iter()
+                        .find(|(slot, _)| *slot == recipient)
+                        .unwrap()
+                        .1;
+                    assert_eq!(released.stop_sound, Some("we011"));
+                }
+                assert_eq!(
+                    start
+                        .melees
+                        .iter()
+                        .any(|(slot, melee)| *slot == recipient && melee.finished),
+                    lethal
+                );
+                for _ in 0..20 {
+                    let frozen = host.advance(0.).unwrap();
+                    assert!(frozen.melees.iter().all(|(_, melee)| melee.hits.is_empty()));
+                    assert!(frozen.reactions.iter().all(|(_, reaction)| !reaction.over));
+                    assert_eq!(
+                        Vec3::sub(&victim.transform().borrow().position(), &position).norm(),
+                        0.
+                    );
+                    assert_eq!(
+                        host.commands()
+                            .battle()
+                            .timeline()
+                            .meter(recipient)
+                            .unwrap()
+                            .held(),
+                        !lethal
+                    );
+                }
+                let mut over = false;
+                let mut completed = false;
+                for _ in 0..1000 {
+                    host.arena().scene.update(1. / 60.);
+                    let step = host.advance(1. / 60.).unwrap();
+                    assert!(host.blocked().is_none());
+                    for (slot, melee) in step.melees {
+                        let count = melee
+                            .hits
+                            .iter()
+                            .filter(|hit| hit.recipient.is_some())
+                            .count();
+                        if slot == source {
+                            hits += count;
+                        } else {
+                            victim_hits += count;
+                        }
+                        assert!(!melee.cancelled);
+                    }
+                    over |= step
+                        .reactions
+                        .iter()
+                        .any(|(slot, reaction)| *slot == recipient && reaction.over);
+                    if !host.has_pending_presentations() {
+                        completed = true;
+                        break;
+                    }
+                }
+                assert!(completed && over, "unfinished {phase}/{lethal}");
+                assert_eq!(hits, 1);
+                assert_eq!(
+                    victim_hits,
+                    if lethal && !same_scan && ["approach", "unhit"].contains(&phase) {
+                        0
+                    } else {
+                        1
+                    },
+                    "victim hits: {recipient}/{phase}/{lethal}/{same_scan}"
+                );
+                assert!(
+                    !host
+                        .commands()
+                        .battle()
+                        .timeline()
+                        .meter(recipient)
+                        .unwrap()
+                        .held()
+                );
+                let expected = if lethal {
+                    position
+                } else {
+                    host.arena().rest_positions[recipient].unwrap()
+                };
+                assert!(
+                    Vec3::sub(&victim.transform().borrow().position(), &expected).norm() < 0.01
+                );
+                assert_eq!(victim.visible(), recipient < 5 || !lethal);
+                if lethal {
+                    assert_eq!(
+                        host.commands()
+                            .battle()
+                            .actor(recipient)
+                            .unwrap()
+                            .death_credit
+                            .unwrap()
+                            .source,
+                        source as i32
+                    );
+                }
+                host.arena().scene.unload();
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH, PAL3_CENTRAL_INTERRUPTION_ORACLE and PAL3_COUNTER_ORACLE"]
+fn shipped_reflection_counter_host_follows_native_central_release_and_reaction_handoffs() {
+    use super::{RoleAnimationRepeatMode, RoleController};
+    use crate::openpal3::{
+        combat::{
+            arena::{ArenaConfig, BattleArena},
+            battle::{BattleState, PhysicalActor},
+            commands::BattleCommands,
+            presentation_host::BattlePresentationHost,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    use radiance::comdef::ISceneExt;
+    let read_oracle = |name| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(std::env::var(name).unwrap()).unwrap()).unwrap()
+    };
+    let native = read_oracle("PAL3_CENTRAL_INTERRUPTION_ORACLE");
+    let counters = read_oracle("PAL3_COUNTER_ORACLE");
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let config = ArenaConfig::load(&assets).unwrap();
+    for source in [0, 4, 5] {
+        for counter in [false, true] {
+            for (lethal, stale) in [(false, false), (true, false), (true, true)] {
+                if counter && stale {
+                    continue;
+                }
+                let target = if source < 5 { 5 } else { 0 };
+                let reference = native["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|case| {
+                        case["source"] == source
+                            && case["delta"] == if lethal { -200 } else { -10 }
+                            && case["over_frame"] == 5
+                    })
+                    .unwrap();
+                let admission = reference["frames"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|frame| {
+                        frame["journal"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|event| event[1] == 0x4fee60)
+                    })
+                    .unwrap();
+                assert_eq!(admission["before"]["owner"].is_null(), lethal);
+                let journal = admission["journal"].as_array().unwrap();
+                if lethal {
+                    let release = journal
+                        .iter()
+                        .position(|event| event[1] == 0x4fe600)
+                        .unwrap();
+                    let reaction = journal
+                        .iter()
+                        .position(|event| event[1] == 0x4fee60)
+                        .unwrap();
+                    assert!(release < reaction);
+                }
+                let over_reference = reference["frames"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|frame| frame["event"] == 0x6f766572)
+                    .unwrap();
+                assert_eq!(over_reference["after"]["owner"].is_null(), lethal);
+                let counter_case = counters["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|case| case["input"]["source"] == if source < 5 { 0 } else { 5 })
+                    .unwrap();
+                assert!(counter_case["result"]["reflected"].as_bool().unwrap());
+                let seed = if counter {
+                    counter_case["input"]["seed"].as_u64().unwrap() as u32
+                } else {
+                    1
+                };
+                let mut actors = std::array::from_fn(|_| None);
+                for slot in [source, target] {
+                    let mut actor = PhysicalActor::new(
+                        20,
+                        Attributes {
+                            hp: 10000,
+                            qi: 100,
+                            mp: 100,
+                            attack: 350,
+                            defense: 30,
+                            speed: 3,
+                            luck: 2,
+                            ..Default::default()
+                        },
+                        Resources {
+                            hp: if slot == source && lethal { 1 } else { 10000 },
+                            qi: 0,
+                            mp: 100,
+                        },
+                    );
+                    actor.normal_attack = 924;
+                    actor.role_id = (slot >= 5).then_some(706);
+                    actor.weapon_subtype = if slot == 4 { 2 } else { 0 };
+                    actor.reflect = slot == target && !counter;
+                    actor.counter = slot == target && counter;
+                    actors[slot] = Some(actor);
+                }
+                let opening = if source < 5 {
+                    Opening::PartyReady
+                } else {
+                    Opening::EnemiesReady
+                };
+                let commands = BattleCommands::new(BattleState::new(actors, opening, seed, 200));
+                let mut formation = [None; 11];
+                formation[source] = Some(if source == 4 {
+                    4
+                } else if source == 0 {
+                    3
+                } else {
+                    1
+                });
+                formation[target] = Some(if target < 5 { 3 } else { 1 });
+                let (mut arena, entry) = BattleArena::load_ordinary_entry(
+                    &assets,
+                    &config,
+                    config.select("q01", "x", 0).unwrap(),
+                    &formation,
+                    4. / 3.,
+                )
+                .unwrap();
+                for slot in [source, target] {
+                    let (model, idle) = match slot {
+                        0 => ("101", "z04"),
+                        4 => ("102", "z04"),
+                        _ => ("B06", "z1"),
+                    };
+                    arena
+                        .add_actor(
+                            slot,
+                            super::create_mv3_entity(
+                                assets.clone(),
+                                model,
+                                idle,
+                                "central-handoff".into(),
+                                true,
+                            )
+                            .unwrap(),
+                        )
+                        .unwrap();
+                }
+                let mut host = BattlePresentationHost::new(arena, commands, entry).unwrap();
+                host.arena().scene.set_active(true);
+                host.arena().scene.load();
+                for _ in 0..120 {
+                    host.advance(1. / 60.).unwrap();
+                    host.arena().scene.update(1. / 60.);
+                    if host.entry_finished() {
+                        break;
+                    }
+                }
+                assert!(host.entry_finished());
+                let entity = host.arena().actor(source).unwrap();
+                let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+                let role = controller.inner::<RoleController>();
+                let mut hits = 0;
+                let mut frozen = false;
+                let mut over = false;
+                let mut released = false;
+                let mut finished = false;
+                let mut contact = None;
+                let mut contact_yaw = None;
+                let mut coarse_attack = counter && lethal;
+                host.queue_attack(source, target).unwrap();
+                for _ in 0..1000 {
+                    let step = host.advance(1. / 60.).unwrap();
+                    assert!(host.blocked().is_none());
+                    if let Some((_, melee)) = step.melees.first() {
+                        assert!(!melee.cancelled && melee.failure.is_none());
+                        hits += melee.hits.len();
+                        for hit in &melee.hits {
+                            assert!(hit.reflected && hit.recipient == Some(source));
+                            contact = Some(entity.transform().borrow().position());
+                            let transform = entity.transform();
+                            let transform = transform.borrow();
+                            contact_yaw =
+                                Some(transform.matrix()[0][2].atan2(transform.matrix()[2][2]));
+                            assert!(
+                                host.commands()
+                                    .battle()
+                                    .timeline()
+                                    .meter(source)
+                                    .unwrap()
+                                    .held()
+                            );
+                            assert!(!melee.finished && melee.released_reaction.is_none());
+                            if counter && !lethal {
+                                let native_slot = if source < 5 { 0 } else { 5 };
+                                assert_eq!(
+                                    host.commands()
+                                        .battle()
+                                        .actor(source)
+                                        .unwrap()
+                                        .vitals
+                                        .current
+                                        .hp,
+                                    counter_case["result"]["actors"][native_slot]["hp"]
+                                        .as_i64()
+                                        .unwrap() as i32
+                                );
+                            }
+                            if stale {
+                                role.play_anim(
+                                    if source < 5 { "z04" } else { "z1" },
+                                    RoleAnimationRepeatMode::Loop,
+                                );
+                                let playback = role.playback_id();
+                                let cancelled = host.advance(0.).unwrap();
+                                assert!(
+                                    cancelled.melees.into_iter().next().unwrap().1.cancelled
+                                        && cancelled.reactions.is_empty()
+                                );
+                                assert!(
+                                    host.blocked().is_some()
+                                        && host.ending_terminal_signals().is_none()
+                                );
+                                assert_eq!(role.playback_id(), playback);
+                                finished = true;
+                                break;
+                            }
+                        }
+                        if melee.finished {
+                            released = true;
+                            assert_eq!(melee.released_reaction, lethal.then_some(source));
+                        }
+                    }
+                    if finished {
+                        break;
+                    }
+                    assert_eq!(
+                        host.commands()
+                            .battle()
+                            .actor(target)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .hp,
+                        10000
+                    );
+                    for (slot, reaction) in step.reactions {
+                        assert_eq!(slot, source);
+                        assert_eq!(
+                            host.commands()
+                                .battle()
+                                .timeline()
+                                .meter(source)
+                                .unwrap()
+                                .held(),
+                            !lethal
+                        );
+                        over |= reaction.over;
+                        if reaction.over {
+                            assert_eq!(
+                                reaction.hidden,
+                                source >= 5
+                                    && !over_reference["after"]["visible"].as_bool().unwrap()
+                            );
+                        }
+                    }
+                    if hits > 0
+                        && role.active_animation_name() == if source < 5 { "z05" } else { "b" }
+                        && !frozen
+                    {
+                        frozen = true;
+                        assert_eq!(released, lethal);
+                        for _ in 0..50 {
+                            let held = host.advance(0.).unwrap();
+                            assert!(
+                                held.melees
+                                    .first()
+                                    .is_none_or(|(_, melee)| melee.hits.is_empty())
+                            );
+                            assert!(
+                                held.reactions
+                                    .iter()
+                                    .all(|(_, reaction)| !reaction.over && !reaction.finished)
+                            );
+                            assert!(host.has_pending_presentations());
+                            assert_eq!(
+                                host.commands()
+                                    .battle()
+                                    .timeline()
+                                    .meter(source)
+                                    .unwrap()
+                                    .held(),
+                                !lethal
+                            );
+                        }
+                    }
+                    if hits > 0 && !host.has_pending_presentations() {
+                        finished = true;
+                        break;
+                    }
+                    if coarse_attack
+                        && ["z01", "z02", "g"].contains(&role.active_animation_name().as_str())
+                    {
+                        coarse_attack = false;
+                        // A real long frame may deliver both markers and over together.
+                        host.arena().scene.update(2.);
+                    } else {
+                        host.arena().scene.update(1. / 60.);
+                    }
+                }
+                assert!(finished && hits == 1);
+                if !stale {
+                    assert!(frozen && over && released);
+                    assert!(
+                        !host
+                            .commands()
+                            .battle()
+                            .timeline()
+                            .meter(source)
+                            .unwrap()
+                            .held()
+                    );
+                    let actor = host.commands().battle().actor(source).unwrap();
+                    assert_eq!(actor.vitals.enabled, !lethal);
+                    let position = entity.transform().borrow().position();
+                    let expected = if lethal {
+                        contact.unwrap()
+                    } else {
+                        host.arena().rest_positions[source].unwrap()
+                    };
+                    assert_eq!(
+                        (position.x, position.y, position.z),
+                        (expected.x, expected.y, expected.z)
+                    );
+                    assert_eq!(
+                        role.active_animation_name(),
+                        if source >= 5 {
+                            "z1"
+                        } else if lethal {
+                            "z18"
+                        } else {
+                            "z04"
+                        }
+                    );
+                    assert_eq!(entity.visible(), source < 5 || !lethal);
+                    if lethal {
+                        assert_eq!(actor.death_credit.unwrap().source, target as i32);
+                        let transform = entity.transform();
+                        let transform = transform.borrow();
+                        let yaw = transform.matrix()[0][2].atan2(transform.matrix()[2][2]);
+                        assert!((yaw - contact_yaw.unwrap()).abs() < 0.001);
+                    }
+                    for _ in 0..3 {
+                        assert!(host.advance(0.).unwrap().melees.is_empty());
+                    }
+                }
+                host.arena().scene.unload();
+            }
+        }
     }
 }
 
@@ -2071,6 +4980,31 @@ fn shipped_standard_travel_uses_real_looping_clips_and_invalidates_replayed_role
         departing.advance(0., true).unwrap();
         role.replay_anim();
         assert!(departing.advance(0.1, true).is_err());
+        let displaced = Vec3::new(40., 0., -30.);
+        entity.transform().borrow_mut().set_position(&displaced);
+        role.play_anim(
+            if slot == 0 { "z05" } else { "b" },
+            super::RoleAnimationRepeatMode::Repeat(1),
+        );
+        departing.reinitialize().unwrap();
+        let restarted = departing.advance(0., true).unwrap();
+        assert!(restarted.start_animation && !restarted.finished);
+        assert_eq!(
+            (
+                restarted.position.x,
+                restarted.position.y,
+                restarted.position.z
+            ),
+            (displaced.x, displaced.y, displaced.z),
+        );
+        let resumed = departing.advance(0.1, true).unwrap();
+        assert!((Vec3::sub(&resumed.position, &displaced).norm() - 38.).abs() < 0.001);
+        let arrived = departing.advance(1., true).unwrap();
+        assert!(arrived.finished);
+        assert_eq!(
+            (arrived.position.x, arrived.position.y, arrived.position.z),
+            (100., 0., 100.)
+        );
         entity.unload();
     }
 }

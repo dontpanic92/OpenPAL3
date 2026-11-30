@@ -269,41 +269,91 @@ impl BattleArena {
         contact_radius(slot, min, max)
     }
 
+    /// Native 0x50a700 compares the current XYZ distance with 13, inclusively.
+    pub fn actor_at_rest(&self, slot: usize) -> Result<bool> {
+        let position = self
+            .actor(slot)
+            .context("Missing battle actor")?
+            .transform()
+            .borrow()
+            .position();
+        let rest = self
+            .rest_positions
+            .get(slot)
+            .copied()
+            .flatten()
+            .context("Missing battle rest position")?;
+        let delta = Vec3::sub(&position, &rest);
+        if ![delta.x, delta.y, delta.z].into_iter().all(f32::is_finite) {
+            bail!("Invalid battle actor position");
+        }
+        Ok(
+            (f64::from(delta.x).powi(2) + f64::from(delta.y).powi(2) + f64::from(delta.z).powi(2))
+                .sqrt()
+                <= 13.,
+        )
+    }
+
     pub fn start_melee(
         &self,
         commands: &mut BattleCommands,
         id: ActionId,
+    ) -> Result<MeleePresentation> {
+        self.start_melee_with_tasks(commands, id, super::actor_tasks::ActorTaskQueue::default())
+    }
+
+    pub(super) fn start_melee_with_tasks(
+        &self,
+        commands: &mut BattleCommands,
+        id: ActionId,
+        tasks: super::actor_tasks::ActorTaskQueue<super::melee_presentation::Phase>,
     ) -> Result<MeleePresentation> {
         let (source, target) = commands
             .melee_presentation_slots(id)
             .map_err(|error| anyhow::anyhow!("Invalid melee command: {error:?}"))?;
         let result = (|| {
             let entity = self.actor(source).context("Missing melee source")?;
-            let target_rest =
-                self.rest_positions[target].context("Missing target rest position")?;
-            let contact = attack_contact_point(
-                entity.transform().borrow().position(),
-                target_rest,
-                self.actor_contact_radius(source)?,
-                self.actor_contact_radius(target)?,
-                matches!(
-                    commands.battle().actor(source).unwrap().role_id,
-                    Some(7364 | 7381)
-                ),
-            )?;
-            MeleePresentation::start(
+            let contact = if tasks.is_idle() {
+                self.melee_contact(commands.battle(), source, target)?
+            } else {
+                entity.transform().borrow().position()
+            };
+            MeleePresentation::start_with_tasks(
                 commands,
                 id,
                 entity,
                 contact,
                 self.rest_positions[source].context("Missing source rest position")?,
                 rest_yaw(source),
+                tasks,
             )
         })();
         if result.is_err() {
             let _ = commands.cancel(id);
         }
         result
+    }
+
+    pub(super) fn melee_contact(
+        &self,
+        battle: &super::battle::BattleState,
+        source: usize,
+        target: usize,
+    ) -> Result<Vec3> {
+        attack_contact_point(
+            self.actor(source)
+                .context("Missing melee source")?
+                .transform()
+                .borrow()
+                .position(),
+            self.rest_positions[target].context("Missing target rest position")?,
+            self.actor_contact_radius(source)?,
+            self.actor_contact_radius(target)?,
+            matches!(
+                battle.actor(source).context("Missing melee actor")?.role_id,
+                Some(7364 | 7381)
+            ),
+        )
     }
 }
 

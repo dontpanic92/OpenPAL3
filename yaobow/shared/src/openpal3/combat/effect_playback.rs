@@ -1,6 +1,7 @@
 use fileformats::pal3::effect::{EffectCatalog, EffectKind, EffectObject, EffectTrack};
+use fileformats::pal3::{effect_link::EffectStage, gdb::MagicDefinition};
 
-use super::native_integer;
+use super::{native_integer, timeline::ACTOR_SLOTS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackError {
@@ -17,6 +18,77 @@ pub struct NestedEffectRequest {
     pub effect_id: i32,
     pub position: [f32; 3],
     pub group_id: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PositionedEffect {
+    pub effect_id: i32,
+    /// Original game coordinates; renderers reflect X/Z at their boundary.
+    pub position: [f32; 3],
+}
+
+/// Native 0x508930 inputs, not averages of the currently living actors.
+pub struct SpellVisualAnchors {
+    /// Original controller+0x14's captured [FiveLineup] XYZ (+0x384).
+    pub party_lineup: [f32; 3],
+    /// Original actor10's captured rest XYZ (+0x19c4).
+    pub enemy_reference: [f32; 3],
+    pub actor_rest: [Option<[f32; 3]>; ACTOR_SLOTS],
+}
+
+impl SpellVisualAnchors {
+    pub fn position_stage(
+        &self,
+        stage: EffectStage,
+        source: usize,
+        target: Option<usize>,
+        spell: &MagicDefinition,
+    ) -> Result<Option<PositionedEffect>, PlaybackError> {
+        if stage.effect_id == -1 {
+            return Ok(None);
+        }
+        if stage.effect_id < 0
+            || source >= ACTOR_SLOTS
+            || target.is_some_and(|target| target >= ACTOR_SLOTS)
+        {
+            return Err(PlaybackError::InvalidParameters);
+        }
+        let source_party = source < 5;
+        // 0x4f6a20 tests magic kind==2, not its target-mode byte.
+        let target_party = target.map_or(source_party != (spell.kind == 2), |slot| slot < 5);
+        let side = |party| {
+            if party {
+                self.party_lineup
+            } else {
+                self.enemy_reference
+            }
+        };
+        let mut position = stage.position;
+        // Flags are assignments in this order; authored XYZ is used only
+        // when all four are clear, never added to a selected anchor.
+        if stage.position_flags[0] != 0 {
+            position = side(source_party);
+        }
+        if stage.position_flags[1] != 0 {
+            position = side(target_party);
+        }
+        if stage.position_flags[2] != 0 {
+            position = self.actor_rest[source].ok_or(PlaybackError::InvalidParameters)?;
+        }
+        if stage.position_flags[3] != 0 {
+            position = match target {
+                Some(target) => self.actor_rest[target].ok_or(PlaybackError::InvalidParameters)?,
+                None => side(target_party),
+            };
+        }
+        if position.iter().any(|value| !value.is_finite()) {
+            return Err(PlaybackError::InvalidParameters);
+        }
+        Ok(Some(PositionedEffect {
+            effect_id: stage.effect_id,
+            position,
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +108,8 @@ pub(super) struct CallbackTrack {
 }
 
 /// Native callback-object playback (0x4c2d00/0x4c29a0), not a visual renderer.
-/// Child requests retain their owning presentation group and authored position.
+/// Child requests retain their visual-effect group and authored position.
+/// That group is independent of the actor's central presentation group.
 pub struct CallbackPlayback {
     tracks: [Option<CallbackTrack>; 8],
     origin: [f32; 3],
@@ -251,6 +324,104 @@ fn finish_phase(track: &mut CallbackTrack, index: usize, now: f32, duration: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spell_placement_rejects_missing_rest_and_nonfinite_final_positions() {
+        let mut anchors = SpellVisualAnchors {
+            party_lineup: [1., 2., 3.],
+            enemy_reference: [4., 5., 6.],
+            actor_rest: [None; ACTOR_SLOTS],
+        };
+        let mut stage = EffectStage {
+            effect_id: 338,
+            position_flags: [0; 4],
+            position: [f32::NAN; 3],
+            start_time: 0.,
+        };
+        let spell = MagicDefinition {
+            kind: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            anchors.position_stage(stage, 5, Some(0), &spell),
+            Err(PlaybackError::InvalidParameters),
+        );
+        stage.position_flags[3] = 2;
+        assert_eq!(
+            anchors.position_stage(stage, 5, Some(0), &spell),
+            Err(PlaybackError::InvalidParameters),
+        );
+        anchors.actor_rest[0] = Some([7., 8., 9.]);
+        assert_eq!(
+            anchors
+                .position_stage(stage, 5, Some(0), &spell)
+                .unwrap()
+                .unwrap()
+                .position,
+            [7., 8., 9.],
+        );
+        assert!(anchors.position_stage(stage, 11, Some(0), &spell).is_err());
+        assert!(anchors.position_stage(stage, 5, Some(11), &spell).is_err());
+        stage.effect_id = -1;
+        assert_eq!(anchors.position_stage(stage, 11, None, &spell), Ok(None));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SPELL_PLACEMENT_ORACLE"]
+    fn original_spell_visual_stages_match_native_anchor_precedence_and_group_sides() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_PLACEMENT_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let point = |value: &serde_json::Value| {
+            std::array::from_fn(|axis| value[axis].as_f64().unwrap() as f32)
+        };
+        let anchors = SpellVisualAnchors {
+            party_lineup: point(&native["anchors"][0]),
+            enemy_reference: point(&native["anchors"][1]),
+            actor_rest: std::array::from_fn(|slot| Some(point(&native["rest"][slot]))),
+        };
+        for case in native["cases"].as_array().unwrap() {
+            let stage = EffectStage {
+                effect_id: case["effect_id"].as_i64().unwrap() as i32,
+                position_flags: std::array::from_fn(|index| {
+                    case["flags"][index].as_u64().unwrap() as u8
+                }),
+                position: point(&case["position"]),
+                start_time: 0.,
+            };
+            let spell = MagicDefinition {
+                kind: case["kind"].as_u64().unwrap_or(0) as u8,
+                ..Default::default()
+            };
+            let target = case["target"].as_i64().unwrap();
+            let result = anchors
+                .position_stage(
+                    stage,
+                    case["source"].as_u64().unwrap() as usize,
+                    (target >= 0).then_some(target as usize),
+                    &spell,
+                )
+                .unwrap();
+            if case["spawns"].as_array().unwrap().is_empty() {
+                assert_eq!(result, None, "{case}");
+                assert_eq!(case["returned"], 0);
+            } else {
+                let result = result.unwrap();
+                let expected = &case["spawns"][0];
+                assert_eq!(
+                    serde_json::json!(result.effect_id),
+                    expected["effect_id"],
+                    "{case}"
+                );
+                assert_eq!(result.position, point(&expected["position"]), "{case}");
+                // Root visuals request a fresh effect handle, not the actor
+                // group. CallbackPlayback forwards that handle to children.
+                assert_eq!(expected["group_id"], 0);
+                assert_eq!(case["returned"], 91);
+            }
+        }
+    }
 
     fn track(delay: f32, duration: f32) -> EffectTrack {
         let mut words = [0; 31];

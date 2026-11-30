@@ -23,6 +23,10 @@ impl BattleUi {
         self.source.is_some()
     }
 
+    pub(super) fn selected_source(&self) -> Option<usize> {
+        self.source
+    }
+
     pub fn cancel(&mut self) {
         self.source = None;
         self.selecting_target = false;
@@ -93,11 +97,9 @@ impl BattleUi {
         &mut self,
         commands: &mut BattleCommands,
     ) -> Result<Option<ActionId>, CommandError> {
-        let Some(command) = self.pending.take() else {
+        let Some(command) = self.take_pending() else {
             return Ok(None);
         };
-        self.source = None;
-        self.selecting_target = false;
         let source = match command {
             BattleUiCommand::Attack { source, .. } | BattleUiCommand::Defend { source } => source,
         };
@@ -113,8 +115,26 @@ impl BattleUi {
         .map(Some)
     }
 
+    pub(super) fn take_pending(&mut self) -> Option<BattleUiCommand> {
+        let command = self.pending.take()?;
+        self.source = None;
+        self.selecting_target = false;
+        Some(command)
+    }
+
     /// Functional host controls; native atlas composition is a separate layer.
     pub fn draw(&mut self, ui: &Ui, commands: &BattleCommands, names: &[String; ACTOR_SLOTS]) {
+        self.draw_with_actor_idle(ui, commands, names, [true; ACTOR_SLOTS], true);
+    }
+
+    pub(super) fn draw_with_actor_idle(
+        &mut self,
+        ui: &Ui,
+        commands: &BattleCommands,
+        names: &[String; ACTOR_SLOTS],
+        actor_idle: [bool; ACTOR_SLOTS],
+        defend_supported: bool,
+    ) {
         if self
             .source
             .is_some_and(|source| !commands.ready_actors().any(|actor| actor == source))
@@ -153,7 +173,8 @@ impl BattleUi {
                         .overlay_text("")
                         .build(ui);
                     }
-                    let enabled = commands.ready_actors().any(|source| source == slot);
+                    let enabled =
+                        actor_idle[slot] && commands.ready_actors().any(|source| source == slot);
                     let _disabled = ui.begin_disabled(!enabled || self.pending.is_some());
                     if ui.button(format!("选择 {name}##battle-role-{slot}")) {
                         self.select_source(commands, slot);
@@ -193,9 +214,17 @@ impl BattleUi {
                         }
                     }
                     {
-                        let _disabled = ui.begin_disabled(self.pending.is_some());
+                        let _disabled =
+                            ui.begin_disabled(self.pending.is_some() || !defend_supported);
                         if ui.button("防御") {
                             self.choose_defend();
+                        }
+                        if !defend_supported
+                            && ui.is_item_hovered_with_flags(
+                                imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
+                            )
+                        {
+                            ui.tooltip_text("尚未实现，不能使用");
                         }
                     }
                     {

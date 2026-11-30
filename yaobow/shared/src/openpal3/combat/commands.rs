@@ -14,6 +14,12 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ActionId(u64);
 
+impl ActionId {
+    pub(super) fn task_owner(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttackMarkers {
     pub primary: i32,
@@ -57,6 +63,7 @@ pub enum CommandError {
     IdExhausted,
     InvalidSpellTiming,
     UnknownEffectLink,
+    UnsupportedPresentation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,6 +428,16 @@ impl BattleCommands {
         profile: &EnemyAiProfile,
         at_rest: [bool; ACTOR_SLOTS],
     ) -> Result<Option<ActionId>, CommandError> {
+        self.queue_enemy_physical_with_markers(source, profile, at_rest, None)
+    }
+
+    pub(super) fn queue_enemy_physical_with_markers(
+        &mut self,
+        source: usize,
+        profile: &EnemyAiProfile,
+        at_rest: [bool; ACTOR_SLOTS],
+        markers: Option<AttackMarkers>,
+    ) -> Result<Option<ActionId>, CommandError> {
         if !self.active {
             return Err(CommandError::NotActive);
         }
@@ -435,7 +452,7 @@ impl BattleCommands {
             .choose_enemy_physical_with_rest(source, profile, at_rest)
             .map_err(CommandError::Ai)?;
         choice
-            .map(|target| self.queue_attack(source, target))
+            .map(|target| self.queue_attack_internal(source, target, markers))
             .transpose()
     }
 
@@ -943,6 +960,51 @@ impl BattleCommands {
         Ok(())
     }
 
+    pub(super) fn defend_presentation_source(&self, id: ActionId) -> Result<usize, CommandError> {
+        let command = self.queue[self.find(id)?].unwrap();
+        if command.kind != CommandKind::Defend {
+            return Err(CommandError::WrongCommand);
+        }
+        if !command.started {
+            return Err(CommandError::NotStarted);
+        }
+        if command.presentation_done {
+            return Err(CommandError::PresentationAlreadyCompleted);
+        }
+        Ok(command.source)
+    }
+
+    pub(super) fn activate_defend_callback(
+        &mut self,
+        id: ActionId,
+        source: usize,
+    ) -> Result<(), CommandError> {
+        // 0x515c50 removes the command, not group19. Its valid actor task can
+        // still set guard at 0x50ee64 after readiness/turn/mode expiry.
+        if self.find(id).is_ok() {
+            if self.defend_presentation_source(id)? != source {
+                return Err(CommandError::WrongCommand);
+            }
+            self.activate_defend(id)?;
+        } else {
+            self.battle.set_defending(source, true);
+        }
+        Ok(())
+    }
+
+    pub(super) fn complete_defend_presentation(
+        &mut self,
+        id: ActionId,
+        source: usize,
+    ) -> Result<(), CommandError> {
+        if self.find(id).is_ok() {
+            if self.defend_presentation_source(id)? != source {
+                return Err(CommandError::WrongCommand);
+            }
+            self.complete(id)?;
+        }
+        Ok(())
+    }
     fn expire_defend(
         &mut self,
         slot: usize,
@@ -971,6 +1033,32 @@ impl BattleCommands {
             return Err(AttackError::UnsupportedEquipment);
         }
         Ok(())
+    }
+
+    pub(super) fn expire_defends_for_mode(&mut self, mode_allows: bool) -> Vec<CommandEvent> {
+        let mut events = vec![];
+        if !mode_allows {
+            for slot in 0..self.queue.len() {
+                if let Some(command) = self.queue[slot]
+                    .filter(|command| command.kind == CommandKind::Defend && command.started)
+                {
+                    self.battle.set_defending(command.source, false);
+                    self.queue[slot] = None;
+                    events.push(CommandEvent::DefendEnded {
+                        id: command.id,
+                        source: command.source,
+                    });
+                }
+            }
+        }
+        events
+    }
+
+    pub(super) fn has_defend_commands(&self) -> bool {
+        self.queue
+            .iter()
+            .flatten()
+            .any(|command| command.kind == CommandKind::Defend)
     }
 
     fn source_busy(&self, source: usize) -> bool {
@@ -2284,6 +2372,60 @@ mod tests {
         );
         assert!(commands.hit(id).unwrap().hp_change < 0);
         commands.complete(id).unwrap();
+    }
+
+    #[test]
+    fn marker_aware_physical_ai_preserves_no_choice_and_requires_authored_hit() {
+        let actor = battle().actor(0).unwrap().clone();
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor.clone());
+        actors[5] = Some(actor);
+        let mut commands =
+            BattleCommands::new(BattleState::new(actors, Opening::EnemiesReady, 0, 0));
+        let profile = EnemyAiProfile {
+            role_id: 701,
+            spells: [0; 4],
+            uses_items: false,
+        };
+        let queue = |commands: &mut BattleCommands| {
+            commands.queue_enemy_physical_with_markers(
+                5,
+                &profile,
+                [true; ACTOR_SLOTS],
+                Some(AttackMarkers::NATIVE),
+            )
+        };
+        assert_eq!(queue(&mut commands), Ok(None));
+        assert_eq!(
+            commands.battle().timeline().meter(5).unwrap().ready,
+            READY_THRESHOLD
+        );
+        assert_eq!(commands.battle().rng().draws(), 8);
+        let id = (0..64).find_map(|_| queue(&mut commands).unwrap()).unwrap();
+        commands.set_running(true);
+        assert_eq!(
+            commands.advance_to(0.).unwrap(),
+            [CommandEvent::Started {
+                id,
+                source: 5,
+                target: 0
+            }]
+        );
+        assert_eq!(commands.hit(id), Err(CommandError::WrongCommand));
+        let hp = commands.battle().actor(0).unwrap().vitals.current.hp;
+        assert!(commands.hit_frame(id, 0).unwrap().is_empty());
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.hp, hp);
+        assert!(
+            commands
+                .hit_frame(id, AttackMarkers::NATIVE.primary)
+                .unwrap()[0]
+                .hp_change
+                < 0
+        );
+        assert_eq!(
+            commands.hit_frame(id, AttackMarkers::NATIVE.primary),
+            Err(CommandError::HitAlreadyConsumed)
+        );
     }
 
     #[test]

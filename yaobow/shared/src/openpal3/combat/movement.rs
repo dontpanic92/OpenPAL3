@@ -296,6 +296,21 @@ impl ActorTravel {
         Ok(step)
     }
 
+    pub(crate) fn reinitialize(&mut self) -> Result<()> {
+        let role = self.controller.inner::<RoleController>();
+        if !role.is_active() || role.auto_play_idle() {
+            bail!("Invalidated travel reinitialization");
+        }
+        self.animation = None;
+        self.motion = StandardTravel::new(
+            self.motion.slot,
+            self.entity.transform().borrow().position(),
+            reflected(self.motion.destination),
+        )?;
+        self.playback_id = role.playback_id();
+        Ok(())
+    }
+
     /// Native 0x50e0d0 restores the captured rest yaw and selected idle pose.
     /// The return-facing task finishes immediately; the idle loop need not end.
     pub fn restore_rest_pose(
