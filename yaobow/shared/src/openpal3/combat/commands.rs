@@ -192,6 +192,10 @@ impl BattleCommands {
         &self.battle
     }
 
+    pub(super) fn normalize_resources(&mut self) -> [bool; ACTOR_SLOTS] {
+        self.battle.normalize_resources()
+    }
+
     pub(super) fn melee_presentation_slots(
         &self,
         id: ActionId,

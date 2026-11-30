@@ -67,7 +67,7 @@ impl BattleTerminal {
         self.outcome
     }
 
-    /// Native 0x4f7910 tests completed actor removal, not just zero HP.
+    /// Native 0x4f7910 tests enabled state after resource normalization.
     /// The host installs the selected ending presentation before calling finish.
     pub fn select(
         &mut self,
@@ -316,11 +316,7 @@ impl StoryBattleLifecycle {
 mod tests {
     use super::*;
     use crate::openpal3::{
-        combat::{
-            battle::{AttackError, PhysicalActor},
-            resources::CombatVitals,
-            timeline::Opening,
-        },
+        combat::{battle::PhysicalActor, resources::CombatVitals, timeline::Opening},
         states::stats::{Attributes, Resources},
     };
 
@@ -367,16 +363,27 @@ mod tests {
     }
 
     #[test]
-    fn terminal_waits_for_death_and_actual_ending_group_before_publishing_once() {
+    fn terminal_waits_for_resource_update_hit_group_and_actual_ending_group() {
         let mut state = battle("alive", "zero");
         let mut terminal = BattleTerminal::new(BattleSettings::default());
         assert_eq!(terminal.select(&state, signals()), None);
         assert_eq!(
-            state.finish_death_presentation(0),
-            Err(AttackError::InvalidActor)
+            state.normalize_resources(),
+            std::array::from_fn(|slot| slot == 5)
         );
-        assert!(state.finish_death_presentation(5).unwrap());
-        assert!(!state.finish_death_presentation(5).unwrap());
+        assert!(state.actor(0).unwrap().vitals.enabled);
+        assert!(!state.actor(5).unwrap().vitals.removed);
+        assert_eq!(state.normalize_resources(), [false; ACTOR_SLOTS]);
+        assert_eq!(
+            terminal.select(
+                &state,
+                TerminalSignals {
+                    blocking_hit_group: true,
+                    ..signals()
+                }
+            ),
+            None
+        );
         assert_eq!(
             terminal.select(&state, signals()),
             Some(TerminalPhase::Victory)

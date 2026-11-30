@@ -13,6 +13,8 @@ pub mod magic;
 pub mod melee_presentation;
 pub mod movement;
 pub mod poison;
+pub mod presentation_host;
+pub mod reaction_presentation;
 pub mod resources;
 pub mod settlement;
 pub mod setup;

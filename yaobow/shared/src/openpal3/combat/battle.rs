@@ -179,19 +179,23 @@ impl BattleState {
         self.must_fail = must_fail;
     }
 
-    /// Called only after the host completes the actor's death presentation.
-    pub fn finish_death_presentation(&mut self, slot: usize) -> Result<bool, AttackError> {
-        let actor = self
-            .actors
-            .get_mut(slot)
-            .and_then(Option::as_mut)
-            .ok_or(AttackError::InvalidActor)?;
-        if actor.vitals.current.hp > 0 {
-            return Err(AttackError::InvalidActor);
-        }
-        let enabled = actor.vitals.enabled;
-        actor.vitals.enabled = false;
-        Ok(enabled)
+    /// Native 0x4f7880, before terminal selection and presentation updates.
+    /// Returns newly disabled slots, not animation completion or actor removal.
+    pub fn normalize_resources(&mut self) -> [bool; ACTOR_SLOTS] {
+        std::array::from_fn(|slot| {
+            let Some(actor) = self.actors[slot].as_mut() else {
+                return false;
+            };
+            let current = &mut actor.vitals.current;
+            current.hp = current.hp.max(0);
+            current.qi = current.qi.max(0);
+            current.mp = current.mp.max(0);
+            let disabled = actor.vitals.enabled && current.hp == 0;
+            if current.hp == 0 {
+                actor.vitals.enabled = false;
+            }
+            disabled
+        })
     }
 
     pub(super) fn set_defending(&mut self, slot: usize, defending: bool) {
@@ -844,7 +848,7 @@ mod tests {
                 .iter()
                 .any(|&value| value)
         );
-        battle.finish_death_presentation(5).unwrap();
+        assert!(battle.normalize_resources()[5]);
         battle.set_poison(5, 0, true).unwrap();
         battle.apply_hp(5, 0, 0);
         assert_eq!(
@@ -855,6 +859,117 @@ mod tests {
             })
         );
         assert!(battle.actor(5).unwrap().poison.active[0]);
+    }
+
+    #[test]
+    fn resource_update_disables_zero_hp_without_removing_or_reviving_actors() {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut enemy = actor();
+        enemy.vitals.current = Resources {
+            hp: -1,
+            qi: -1,
+            mp: 20000,
+        };
+        enemy.death_credit = Some(DeathCredit {
+            source: 0,
+            time: 1.0,
+        });
+        actors[5] = Some(enemy);
+        let mut disabled = actor();
+        disabled.vitals.enabled = false;
+        disabled.vitals.removed = true;
+        actors[10] = Some(disabled);
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+        assert_eq!(
+            battle.normalize_resources(),
+            std::array::from_fn(|slot| slot == 5)
+        );
+        let enemy = battle.actor(5).unwrap();
+        assert_eq!(
+            (
+                enemy.vitals.current.hp,
+                enemy.vitals.current.qi,
+                enemy.vitals.current.mp
+            ),
+            (0, 0, 20000)
+        );
+        assert!(!enemy.vitals.removed);
+        assert_eq!(
+            enemy.death_credit,
+            Some(DeathCredit {
+                source: 0,
+                time: 1.0
+            })
+        );
+        assert!(!battle.actor(10).unwrap().vitals.enabled);
+        assert!(battle.actor(10).unwrap().vitals.removed);
+        assert_eq!(battle.normalize_resources(), [false; ACTOR_SLOTS]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_DEATH_UPDATE_ORACLE"]
+    fn resource_update_matches_original_zero_hp_normalization() {
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        struct Snapshot {
+            current: [i32; 3],
+            enabled: bool,
+            removed: bool,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            slot: usize,
+            current: [i32; 3],
+            enabled: bool,
+            removed: bool,
+            result: Snapshot,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_DEATH_UPDATE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty());
+        for case in oracle.cases {
+            let mut actors = std::array::from_fn(|_| None);
+            let mut actor = actor();
+            actor.vitals.maximum = Resources {
+                hp: 100,
+                qi: 100,
+                mp: 100,
+            };
+            actor.vitals.current = Resources {
+                hp: case.current[0],
+                qi: case.current[1],
+                mp: case.current[2],
+            };
+            actor.vitals.enabled = case.enabled;
+            actor.vitals.removed = case.removed;
+            actors[case.slot] = Some(actor);
+            let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+            assert_eq!(
+                battle.normalize_resources(),
+                std::array::from_fn(|slot| {
+                    slot == case.slot && case.enabled && !case.result.enabled
+                })
+            );
+            let actor = battle.actor(case.slot).unwrap();
+            assert_eq!(
+                [
+                    actor.vitals.current.hp,
+                    actor.vitals.current.qi,
+                    actor.vitals.current.mp
+                ],
+                case.result.current
+            );
+            assert_eq!(actor.vitals.enabled, case.result.enabled);
+            assert_eq!(actor.vitals.removed, case.result.removed);
+            assert_eq!(battle.normalize_resources(), [false; ACTOR_SLOTS]);
+        }
     }
 
     #[test]

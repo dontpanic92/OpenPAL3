@@ -157,7 +157,7 @@ pub enum DefeatCheck {
     Enabled,
 }
 
-/// Native 0x4ed0a0/0x4ed100 distinguish zero HP from completed actor removal.
+/// Native 0x4ed0a0/0x4ed100 distinguish HP from normalized enabled state.
 /// Removed enemies do not prevent completion even if their HP remains positive.
 pub fn side_defeated(
     actors: &[Option<CombatVitals>; ACTOR_SLOTS],

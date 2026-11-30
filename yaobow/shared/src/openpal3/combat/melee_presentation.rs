@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use crosscom::ComRc;
 use radiance::{comdef::IEntity, math::Vec3};
 
@@ -6,7 +6,7 @@ use crate::openpal3::scene::RoleController;
 
 use super::{
     actor_animation::ActorAnimation,
-    battle::AttackReport,
+    battle::{AttackReport, BattleState, PhysicalActor},
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
     movement::{ActorTravel, TravelStep},
 };
@@ -62,6 +62,51 @@ pub struct MeleePresentation {
 }
 
 impl MeleePresentation {
+    fn clips(
+        source: usize,
+        actor: &PhysicalActor,
+    ) -> Result<(&'static str, &'static str, &'static str)> {
+        Ok(match source {
+            0 => ("z01", "z03", "z04"),
+            4 => (
+                if actor.weapon_subtype == 2 {
+                    "z02"
+                } else {
+                    "z01"
+                },
+                "z03",
+                "z04",
+            ),
+            5..=10
+                if actor.role_id.is_some() && !matches!(actor.role_id, Some(720 | 738 | 739)) =>
+            {
+                ("g", "z3", "z1")
+            }
+            _ => bail!("Unsupported melee presentation actor"),
+        })
+    }
+
+    pub(super) fn preflight_actor(
+        battle: &BattleState,
+        source: usize,
+        entity: &ComRc<IEntity>,
+    ) -> Result<()> {
+        let actor = battle.actor(source).context("Missing melee actor")?;
+        let clips = Self::clips(source, actor)?;
+        let controller = RoleController::get_role_controller(entity.clone())
+            .context("Missing melee role controller")?;
+        let role = controller.inner::<RoleController>();
+        if !role.is_active() || role.auto_play_idle() {
+            bail!("Melee requires a battle-owned active role");
+        }
+        for clip in [clips.0, clips.1, clips.2] {
+            if !role.prepare_anim(clip) {
+                bail!("Missing melee animation {clip}");
+            }
+        }
+        Ok(())
+    }
+
     /// Contact coordinates and rest yaw come from native entry/geometry setup.
     /// Preflight all clips without changing the current actor animation.
     pub fn start(
@@ -98,35 +143,11 @@ impl MeleePresentation {
             bail!("Invalid melee rest yaw");
         }
         let actor = commands.battle().actor(source).unwrap();
-        let (attack_clip, travel_clip, rest_clip) = match source {
-            0 => ("z01", "z03", "z04"),
-            4 => (
-                if actor.weapon_subtype == 2 {
-                    "z02"
-                } else {
-                    "z01"
-                },
-                "z03",
-                "z04",
-            ),
-            5..=10
-                if actor.role_id.is_some() && !matches!(actor.role_id, Some(720 | 738 | 739)) =>
-            {
-                ("g", "z3", "z1")
-            }
-            _ => bail!("Unsupported melee presentation actor"),
-        };
+        let (attack_clip, _, _) = Self::clips(source, actor)?;
+        Self::preflight_actor(commands.battle(), source, &entity)?;
         let controller = RoleController::get_role_controller(entity.clone())
             .ok_or_else(|| anyhow::anyhow!("Missing melee role controller"))?;
         let role = controller.inner::<RoleController>();
-        if !role.is_active() || role.auto_play_idle() {
-            bail!("Melee requires a battle-owned active role");
-        }
-        for clip in [attack_clip, travel_clip, rest_clip] {
-            if !role.prepare_anim(clip) {
-                bail!("Missing melee animation {clip}");
-            }
-        }
         let approach = ActorTravel::new(entity.clone(), source, actor.role_id, contact)?;
         // Validate the return destination before the first movement/hit.
         ActorTravel::new(entity.clone(), source, actor.role_id, rest)?;

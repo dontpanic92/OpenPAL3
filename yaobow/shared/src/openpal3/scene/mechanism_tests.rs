@@ -21,6 +21,372 @@ use radiance::{
 use std::rc::Rc;
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_DEATH_VISUAL_ORACLE"]
+fn shipped_death_reactions_follow_native_over_visibility_and_idle_rules() {
+    use super::{RoleAnimationRepeatMode, RoleController};
+    use crate::openpal3::{
+        combat::{
+            battle::{BattleState, PhysicalActor},
+            reaction_presentation::HitReaction,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let oracle: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_DEATH_VISUAL_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for (slot, model, rest) in [(0, "101", "z04"), (4, "102", "z04"), (5, "B06", "z1")] {
+        for (hp, enabled, defending) in [
+            (0, false, false),
+            (10, true, false),
+            (100, true, false),
+            (100, true, true),
+        ] {
+            let entity =
+                super::create_mv3_entity(assets.clone(), model, rest, "reaction".into(), true)
+                    .unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            role.set_active(true);
+            role.set_auto_play_idle(false);
+            entity.load();
+            let mut actor = PhysicalActor::new(
+                1,
+                Attributes {
+                    hp: 100,
+                    ..Default::default()
+                },
+                Resources { hp, qi: 0, mp: 0 },
+            );
+            actor.vitals.enabled = enabled;
+            actor.vitals.defending = defending;
+            actor.role_id = (slot >= 5).then_some(706);
+            let mut actors = std::array::from_fn(|_| None);
+            actors[slot] = Some(actor);
+            let battle = BattleState::new(actors, Opening::Normal, 1, 0);
+            let old_playback = role.playback_id();
+            let rendering = entity.get_rendering_component().unwrap();
+            HitReaction::preflight(&battle, slot, &entity).unwrap();
+            assert_eq!(role.playback_id(), old_playback);
+            assert!(Rc::ptr_eq(
+                &rendering,
+                &entity.get_rendering_component().unwrap()
+            ));
+            let case = oracle["reactions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| {
+                    case["slot"] == slot
+                        && case["enabled"] == enabled
+                        && case["defending"] == defending
+                        && case["event"] == 0x6f766572u32
+                })
+                .unwrap();
+            let mut reaction = HitReaction::start(&battle, slot, entity.clone()).unwrap();
+            assert_eq!(
+                role.active_animation_name(),
+                if slot >= 5 {
+                    "b"
+                } else if defending {
+                    "z142"
+                } else {
+                    "z05"
+                }
+            );
+            let mut over = false;
+            for _ in 0..1000 {
+                let report = reaction.advance(&battle, true).unwrap();
+                assert!(!report.finished);
+                if report.over {
+                    over = true;
+                    assert_eq!(
+                        report.hidden,
+                        slot >= 5 && !case["task_visible"].as_bool().unwrap()
+                    );
+                    assert_eq!(entity.visible(), !report.hidden);
+                    break;
+                }
+                assert!(entity.visible());
+                entity.update(1. / 60.);
+            }
+            assert!(over);
+            assert!(role.is_active());
+            assert_eq!(battle.actor(slot).unwrap().vitals.enabled, enabled);
+            assert!(!battle.actor(slot).unwrap().vitals.removed);
+            assert!(reaction.advance(&battle, true).unwrap().finished);
+            assert_eq!(
+                role.active_animation_name(),
+                if slot >= 5 {
+                    "z1"
+                } else if hp == 0 {
+                    "z18"
+                } else if defending {
+                    "z141"
+                } else if hp == 10 {
+                    "z17"
+                } else {
+                    "z04"
+                }
+            );
+            assert_eq!(role.repeat_mode(), RoleAnimationRepeatMode::Loop);
+            let playback = role.playback_id();
+            assert!(reaction.advance(&battle, true).unwrap().finished);
+            assert_eq!(role.playback_id(), playback);
+
+            if slot == 0 && hp == 100 && !defending {
+                let mut stale = HitReaction::start(&battle, slot, entity.clone()).unwrap();
+                let mut current = HitReaction::start(&battle, slot, entity.clone()).unwrap();
+                assert!(stale.advance(&battle, true).is_err());
+                drop(stale);
+                assert!(entity.visible());
+                assert!(current.advance(&battle, true).is_ok());
+                assert!(current.advance(&battle, false).is_err());
+                drop(current);
+            }
+            entity.unload();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+fn shipped_presentation_host_drives_entry_melee_and_death_without_synthetic_completion() {
+    use super::RoleController;
+    use crate::openpal3::{
+        combat::{
+            arena::{ArenaConfig, BattleArena},
+            battle::{BattleState, PhysicalActor},
+            commands::BattleCommands,
+            presentation_host::BattlePresentationHost,
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    use radiance::comdef::ISceneExt;
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let config = ArenaConfig::load(&assets).unwrap();
+    for (source, replay) in [(0, false), (5, false), (0, true)] {
+        let target = if source == 0 { 5 } else { 0 };
+        let mut actors = std::array::from_fn(|_| None);
+        for slot in [0, 5] {
+            let mut actor = PhysicalActor::new(
+                20,
+                Attributes {
+                    hp: 10000,
+                    attack: 350,
+                    defense: 30,
+                    speed: 3,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: if slot == target { 1 } else { 10000 },
+                    qi: 0,
+                    mp: 0,
+                },
+            );
+            actor.normal_attack = 924;
+            actor.role_id = (slot == 5).then_some(706);
+            actors[slot] = Some(actor);
+        }
+        let opening = if source == 0 {
+            Opening::PartyReady
+        } else {
+            Opening::EnemiesReady
+        };
+        let commands = BattleCommands::new(BattleState::new(actors, opening, 1, 0));
+        let mut formation = [None; 11];
+        formation[0] = Some(3);
+        formation[5] = Some(1);
+        let (mut arena, entry) = BattleArena::load_ordinary_entry(
+            &assets,
+            &config,
+            config.select("q01", "x", 0).unwrap(),
+            &formation,
+            4. / 3.,
+        )
+        .unwrap();
+        for (slot, model, rest) in [(0, "101", "z04"), (5, "B06", "z1")] {
+            arena
+                .add_actor(
+                    slot,
+                    super::create_mv3_entity(
+                        assets.clone(),
+                        model,
+                        rest,
+                        format!("host-{slot}"),
+                        true,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        let mut host = BattlePresentationHost::new(arena, commands, entry).unwrap();
+        host.arena().scene.set_active(true);
+        host.arena().scene.load();
+        let victim = host.arena().actor(target).unwrap();
+        let victim_controller = RoleController::get_role_controller(victim.clone()).unwrap();
+        let victim_role = victim_controller.inner::<RoleController>();
+        assert!(host.queue_attack(source, target).is_err());
+        for _ in 0..120 {
+            host.advance(1. / 60.).unwrap();
+            host.arena().scene.update(1. / 60.);
+            assert_eq!(
+                host.commands()
+                    .battle()
+                    .actor(target)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .hp,
+                1
+            );
+            if host.entry_finished() {
+                break;
+            }
+        }
+        assert!(host.entry_finished());
+        host.queue_attack(source, target).unwrap();
+        assert!(host.queue_attack(source, target).is_err());
+        if replay {
+            host.advance(1. / 60.).unwrap();
+            let source_entity = host.arena().actor(source).unwrap();
+            let source_controller = RoleController::get_role_controller(source_entity).unwrap();
+            let source_role = source_controller.inner::<RoleController>();
+            source_role.play_anim("z04", super::RoleAnimationRepeatMode::Loop);
+            let playback = source_role.playback_id();
+            let cancelled = host.advance(1. / 60.).unwrap().melee.unwrap();
+            assert!(cancelled.cancelled && cancelled.hits.is_empty());
+            assert!(host.blocked().is_some());
+            assert_eq!(source_role.playback_id(), playback);
+            assert_eq!(
+                host.commands()
+                    .battle()
+                    .actor(target)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .hp,
+                1
+            );
+            assert!(host.advance(1. / 60.).is_err());
+            host.arena().scene.unload();
+            continue;
+        }
+        let mut hits = 0;
+        let mut hidden = false;
+        let mut reaction_done = false;
+        let mut completed = false;
+        for _ in 0..1000 {
+            let step = host.advance(1. / 60.).unwrap();
+            assert!(host.blocked().is_none());
+            if let Some(melee) = step.melee {
+                assert!(!melee.cancelled);
+                hits += melee.hits.len();
+                if !melee.hits.is_empty() {
+                    assert_eq!(
+                        host.commands()
+                            .battle()
+                            .actor(target)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .hp,
+                        0
+                    );
+                    assert!(
+                        !host
+                            .commands()
+                            .battle()
+                            .actor(target)
+                            .unwrap()
+                            .vitals
+                            .enabled
+                    );
+                    assert!(victim.visible());
+                    assert_eq!(
+                        victim_role.active_animation_name(),
+                        if target < 5 { "z05" } else { "b" }
+                    );
+                }
+            }
+            for (slot, reaction) in step.reactions {
+                assert_eq!(slot, target);
+                if reaction.over {
+                    hidden = reaction.hidden;
+                    assert_eq!(hidden, target >= 5);
+                    assert_eq!(victim.visible(), !hidden);
+                }
+                reaction_done |= reaction.finished;
+            }
+            if hits > 0 && !host.has_pending_presentations() {
+                completed = true;
+                break;
+            }
+            host.arena().scene.update(1. / 60.);
+        }
+        assert!(completed && reaction_done && hits == 1);
+        assert_eq!(hidden, target >= 5);
+        assert_eq!(
+            victim_role.active_animation_name(),
+            if target < 5 { "z18" } else { "z1" }
+        );
+        assert!(
+            !host
+                .commands()
+                .battle()
+                .actor(target)
+                .unwrap()
+                .vitals
+                .removed
+        );
+        assert!(
+            host.commands()
+                .battle()
+                .actor(target)
+                .unwrap()
+                .death_credit
+                .is_some()
+        );
+        assert!(
+            !host
+                .commands()
+                .battle()
+                .timeline()
+                .meter(source)
+                .unwrap()
+                .held()
+        );
+        assert!(host.queue_attack(source, target).is_err());
+        let victim_playback = victim_role.playback_id();
+        for _ in 0..3 {
+            assert!(host.advance(1. / 60.).unwrap().melee.is_none());
+            host.arena().scene.update(1. / 60.);
+        }
+        assert_eq!(victim_role.playback_id(), victim_playback);
+        host.arena().scene.set_active(false);
+        assert!(host.advance(1. / 60.).is_err());
+        assert!(host.blocked().is_some());
+        assert!(host.queue_attack(source, target).is_err());
+        host.arena().scene.unload();
+    }
+}
+
+#[test]
 #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
 fn shipped_melee_presentation_applies_hits_only_in_attack_and_releases_after_restoration() {
     use super::RoleController;
