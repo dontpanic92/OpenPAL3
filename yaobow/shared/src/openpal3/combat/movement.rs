@@ -324,7 +324,7 @@ impl ActorTravel {
     }
 }
 
-fn apply_heading(transform: &mut radiance::math::Transform, yaw_degrees: f32) {
+pub(super) fn apply_heading(transform: &mut radiance::math::Transform, yaw_degrees: f32) {
     let current = transform.matrix()[0][2].atan2(transform.matrix()[2][2]);
     let difference = (yaw_degrees.to_radians() - current + std::f32::consts::PI)
         .rem_euclid(std::f32::consts::TAU)

@@ -176,8 +176,12 @@ impl RoleController {
 
     pub fn collision_bounds(&self) -> Option<(Vec3, Vec3)> {
         let name = self.active_anim_name.borrow();
+        self.animation_bounds(name.as_str())
+    }
+
+    pub fn animation_bounds(&self, name: &str) -> Option<(Vec3, Vec3)> {
         self.animations
-            .get(name.as_str())
+            .get(name)
             .and_then(|animation| animation.inner::<AnimatedMeshComponent>().model_bounds())
     }
 

@@ -10,11 +10,43 @@ use radiance::{
 };
 
 use crate::openpal3::{
-    asset_manager::AssetManager, loaders::pol::try_create_entity_from_pol_model,
+    asset_manager::AssetManager,
+    loaders::pol::try_create_entity_from_pol_model,
+    scene::{RoleAnimationRepeatMode, RoleController},
 };
 
-use super::camera::EntryCamera;
-use super::timeline::ACTOR_SLOTS;
+use super::{
+    camera::EntryCamera,
+    commands::{ActionId, BattleCommands},
+    melee_presentation::MeleePresentation,
+    movement::{apply_heading, attack_contact_point},
+    timeline::ACTOR_SLOTS,
+};
+
+/// Native 0x50a520 reads the active clip's collision OBBox Z extent, not
+/// its sphere radius, height, or a yaw-transformed world AABB.
+fn contact_radius(slot: usize, min: Vec3, max: Vec3) -> Result<f32> {
+    if slot >= ACTOR_SLOTS
+        || [min.x, min.y, min.z, max.x, max.y, max.z]
+            .iter()
+            .any(|value| !value.is_finite())
+        || min.x > max.x
+        || min.y > max.y
+        || min.z > max.z
+    {
+        bail!("Invalid battle actor collision bounds");
+    }
+    let extent = max.z - min.z;
+    let radius = (f64::from(extent) * 0.5 - if slot == 1 { 10. } else { 0. }) as f32;
+    if !radius.is_finite() {
+        bail!("Invalid battle actor contact radius");
+    }
+    Ok(radius)
+}
+
+fn rest_yaw(slot: usize) -> f32 {
+    if slot < 5 { 45. } else { -135. }
+}
 
 pub struct ArenaConfig {
     mappings: SceneNames,
@@ -185,6 +217,7 @@ impl BattleArena {
         })
     }
 
+    /// Install an ordinary-entry role in its real resting loop and native pose.
     pub fn add_actor(&mut self, slot: usize, entity: ComRc<IEntity>) -> Result<()> {
         let position = self
             .rest_positions
@@ -195,7 +228,27 @@ impl BattleArena {
         if self.actors[slot].is_some() {
             bail!("Actor {slot} already installed");
         }
-        entity.transform().borrow_mut().set_position(&position);
+        let controller = RoleController::get_role_controller(entity.clone())
+            .context("Missing battle role controller")?;
+        let role = controller.inner::<RoleController>();
+        let clip = if slot < 5 { "z04" } else { "z1" };
+        if !role.prepare_anim(clip) {
+            bail!("Missing battle rest animation {clip}");
+        }
+        let (min, max) = role
+            .animation_bounds(clip)
+            .context("Missing battle rest collision bounds")?;
+        contact_radius(slot, min, max)?;
+        // Ordinary native 0x5096d0 captures this yaw before any reversed-entry
+        // facing adjustment. Special entry modes are not implemented here.
+        role.set_auto_play_idle(false);
+        role.set_active(true);
+        role.play_anim(clip, RoleAnimationRepeatMode::Loop);
+        let transform = entity.transform();
+        let mut transform = transform.borrow_mut();
+        transform.clear_rotation().set_position(&position);
+        apply_heading(&mut transform, rest_yaw(slot));
+        drop(transform);
         self.scene.add_entity(entity.clone());
         self.actors[slot] = Some(entity);
         Ok(())
@@ -203,6 +256,54 @@ impl BattleArena {
 
     pub fn actor(&self, slot: usize) -> Option<ComRc<IEntity>> {
         self.actors.get(slot)?.clone()
+    }
+
+    pub fn actor_contact_radius(&self, slot: usize) -> Result<f32> {
+        let entity = self.actor(slot).context("Missing battle actor")?;
+        let controller = RoleController::get_role_controller(entity)
+            .context("Missing battle role controller")?;
+        let (min, max) = controller
+            .inner::<RoleController>()
+            .collision_bounds()
+            .context("Missing battle actor collision bounds")?;
+        contact_radius(slot, min, max)
+    }
+
+    pub fn start_melee(
+        &self,
+        commands: &mut BattleCommands,
+        id: ActionId,
+    ) -> Result<MeleePresentation> {
+        let (source, target) = commands
+            .melee_presentation_slots(id)
+            .map_err(|error| anyhow::anyhow!("Invalid melee command: {error:?}"))?;
+        let result = (|| {
+            let entity = self.actor(source).context("Missing melee source")?;
+            let target_rest =
+                self.rest_positions[target].context("Missing target rest position")?;
+            let contact = attack_contact_point(
+                entity.transform().borrow().position(),
+                target_rest,
+                self.actor_contact_radius(source)?,
+                self.actor_contact_radius(target)?,
+                matches!(
+                    commands.battle().actor(source).unwrap().role_id,
+                    Some(7364 | 7381)
+                ),
+            )?;
+            MeleePresentation::start(
+                commands,
+                id,
+                entity,
+                contact,
+                self.rest_positions[source].context("Missing source rest position")?,
+                rest_yaw(source),
+            )
+        })();
+        if result.is_err() {
+            let _ = commands.cancel(id);
+        }
+        result
     }
 }
 
@@ -263,5 +364,55 @@ mod tests {
         }
         assert!(ArenaConfig::parse("", &combat().replace("Role0-x=1", "Role0-x=NaN")).is_err());
         assert!(ArenaConfig::parse("", "[RolePos]").is_err());
+    }
+
+    #[test]
+    fn contact_radius_uses_local_z_extent_and_preserves_small_slot_one_radii() {
+        let min = Vec3::new(-100., -40., -4.);
+        let max = Vec3::new(200., 2000., 6.);
+        assert_eq!(contact_radius(0, min, max).unwrap(), 5.);
+        assert_eq!(contact_radius(1, min, max).unwrap(), -5.);
+        assert_eq!(contact_radius(10, min, max).unwrap(), 5.);
+        assert!(contact_radius(11, min, max).is_err());
+        assert!(contact_radius(0, max, min).is_err());
+        assert!(contact_radius(0, Vec3::new(f32::NAN, 0., 0.), max).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SPAWN_GEOMETRY_ORACLE from the original executable/DLL"]
+    fn contact_radius_and_rest_yaw_match_native_execution() {
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPAWN_GEOMETRY_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in oracle["radii"].as_array().unwrap() {
+            let bounds: Vec<f32> = case["bounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_f64().unwrap() as f32)
+                .collect();
+            let slot = case["slot"].as_u64().unwrap() as usize;
+            assert_eq!(
+                contact_radius(
+                    slot,
+                    Vec3::new(bounds[0], bounds[1], bounds[2]),
+                    Vec3::new(bounds[3], bounds[4], bounds[5]),
+                )
+                .unwrap(),
+                case["radius"].as_f64().unwrap() as f32,
+            );
+        }
+        for case in oracle["spawns"].as_array().unwrap() {
+            let slot = case["slot"].as_u64().unwrap() as usize;
+            let yaw = rest_yaw(slot);
+            assert_eq!(yaw, case["rest_yaw"].as_f64().unwrap() as f32);
+            let reversed = case["reversed"].as_bool().unwrap();
+            assert_eq!(
+                yaw + if reversed { 180. } else { 0. },
+                case["yaw"].as_f64().unwrap() as f32
+            );
+            assert_eq!(case["position"], case["rest"]);
+        }
     }
 }

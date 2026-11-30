@@ -26,13 +26,15 @@ fn shipped_melee_presentation_applies_hits_only_in_attack_and_releases_after_res
     use super::RoleController;
     use crate::openpal3::{
         combat::{
+            arena::{ArenaConfig, BattleArena},
             battle::{BattleState, PhysicalActor},
             commands::{AttackMarkers, BattleCommands, CommandError},
-            melee_presentation::MeleePresentation,
+            movement::attack_contact_point,
             timeline::Opening,
         },
         states::stats::{Attributes, Resources},
     };
+    use radiance::comdef::ISceneExt;
     let assets = Rc::new(AssetManager::new(
         Rc::new(UnusedFactory),
         Rc::new(packfs::init_virtual_fs(
@@ -40,7 +42,7 @@ fn shipped_melee_presentation_applies_hits_only_in_attack_and_releases_after_res
             None,
         )),
     ));
-    for source in [0, 5] {
+    for source in [0, 4, 5] {
         let actor = || {
             let mut actor = PhysicalActor::new(
                 20,
@@ -62,44 +64,82 @@ fn shipped_melee_presentation_applies_hits_only_in_attack_and_releases_after_res
         };
         let mut actors = std::array::from_fn(|_| None);
         actors[0] = Some(actor());
+        let mut alternate = actor();
+        alternate.weapon_subtype = 2;
+        actors[4] = Some(alternate);
         let mut enemy = actor();
         enemy.role_id = Some(706);
         actors[5] = Some(enemy);
-        let opening = if source == 0 {
+        let opening = if source < 5 {
             Opening::PartyReady
         } else {
             Opening::EnemiesReady
         };
         let mut commands = BattleCommands::new(BattleState::new(actors, opening, 1, 0));
-        let target = if source == 0 { 5 } else { 0 };
+        let target = if source < 5 { 5 } else { 0 };
         let id = commands
             .queue_attack_with_markers(source, target, AttackMarkers::NATIVE)
             .unwrap();
         commands.advance_to(0.).unwrap();
-        let (model, rest_clip, attack_clip) = if source == 0 {
-            ("101", "z04", "z01")
-        } else {
-            ("B06", "z1", "g")
+        let (rest_clip, attack_clip) = match source {
+            0 => ("z04", "z01"),
+            4 => ("z04", "z02"),
+            _ => ("z1", "g"),
         };
-        let entity =
-            super::create_mv3_entity(assets.clone(), model, rest_clip, "melee-actor".into(), true)
-                .unwrap();
-        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
-        let role = controller.inner::<RoleController>();
-        role.set_active(true);
-        role.set_auto_play_idle(false);
-        entity.load();
-        let original_rendering = entity.get_rendering_component().unwrap();
-        let original_playback = role.playback_id();
-        let mut presentation = MeleePresentation::start(
-            &mut commands,
-            id,
-            entity.clone(),
-            Vec3::new(100., 0., 100.),
-            Vec3::new(0., 0., 0.),
-            0.,
+        let config = ArenaConfig::load(&assets).unwrap();
+        let mut formation = [None; 11];
+        formation[0] = Some(3);
+        formation[4] = Some(4);
+        formation[5] = Some(1);
+        let (mut arena, _entry) = BattleArena::load_ordinary_entry(
+            &assets,
+            &config,
+            config.select("q01", "x", 0).unwrap(),
+            &formation,
+            4. / 3.,
         )
         .unwrap();
+        for (slot, model, clip) in [(0, "101", "z04"), (4, "102", "z04"), (5, "B06", "z1")] {
+            let entity = super::create_mv3_entity(
+                assets.clone(),
+                model,
+                clip,
+                format!("melee-actor-{slot}"),
+                true,
+            )
+            .unwrap();
+            arena.add_actor(slot, entity).unwrap();
+        }
+        let entity = arena.actor(source).unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        arena.scene.set_active(true);
+        arena.scene.load();
+        let source_rest = arena.rest_positions[source].unwrap();
+        let current = Vec3::new(source_rest.x + 12., source_rest.y, source_rest.z - 9.);
+        entity.transform().borrow_mut().set_position(&current);
+        let target_rest = arena.rest_positions[target].unwrap();
+        arena
+            .actor(target)
+            .unwrap()
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(
+                target_rest.x + 100.,
+                target_rest.y,
+                target_rest.z - 100.,
+            ));
+        let original_rendering = entity.get_rendering_component().unwrap();
+        let original_playback = role.playback_id();
+        let contact = attack_contact_point(
+            current,
+            target_rest,
+            arena.actor_contact_radius(source).unwrap(),
+            arena.actor_contact_radius(target).unwrap(),
+            false,
+        )
+        .unwrap();
+        let mut presentation = arena.start_melee(&mut commands, id).unwrap();
         assert_eq!(role.playback_id(), original_playback);
         assert!(Rc::ptr_eq(
             &original_rendering,
@@ -127,27 +167,161 @@ fn shipped_melee_presentation_applies_hits_only_in_attack_and_releases_after_res
             if report.travel.is_some_and(|step| step.start_animation) {
                 travel_starts += 1;
             }
+            if travel_starts == 1 && report.travel.is_some_and(|step| step.finished) {
+                let position = entity.transform().borrow().position();
+                assert_eq!(
+                    (position.x, position.y, position.z),
+                    (contact.x, contact.y, contact.z)
+                );
+            }
             if report.finished {
                 finished = true;
                 break;
             }
             assert!(commands.battle().timeline().meter(source).unwrap().held());
-            entity.update(1. / 60.);
+            arena.scene.update(1. / 60.);
         }
         assert!(finished);
         assert!(hits > 0);
         assert_eq!(travel_starts, 2);
         assert_eq!(role.active_animation_name(), rest_clip);
         let position = entity.transform().borrow().position();
-        assert_eq!((position.x, position.y, position.z), (0., 0., 0.));
+        let rest = arena.rest_positions[source].unwrap();
+        assert_eq!(
+            (position.x, position.y, position.z),
+            (rest.x, rest.y, rest.z)
+        );
+        let transform = entity.transform();
+        let transform = transform.borrow();
+        let yaw = transform.matrix()[0][2]
+            .atan2(transform.matrix()[2][2])
+            .to_degrees();
+        assert!((yaw - if source < 5 { 45. } else { -135. }).abs() < 0.001);
         assert!(!commands.battle().timeline().meter(source).unwrap().held());
         assert_eq!(commands.complete(id), Err(CommandError::UnknownAction));
         let repeated = presentation
             .advance(&mut commands, 1., true, || true)
             .unwrap();
         assert!(repeated.finished && repeated.hits.is_empty());
-        entity.unload();
+        arena.scene.unload();
     }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_SPAWN_GEOMETRY_ORACLE"]
+fn shipped_arena_contact_radii_follow_active_clips_without_changing_rest_positions() {
+    use crate::openpal3::{
+        combat::{
+            arena::{ArenaConfig, BattleArena},
+            battle::{BattleState, PhysicalActor},
+            commands::{AttackMarkers, BattleCommands, CommandError},
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let oracle: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_SPAWN_GEOMETRY_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let config = ArenaConfig::load(&assets).unwrap();
+    let mut formation = [None; 11];
+    formation[0] = Some(3);
+    formation[4] = Some(4);
+    formation[5] = Some(1);
+    let (mut arena, _) = BattleArena::load_ordinary_entry(
+        &assets,
+        &config,
+        config.select("q01", "x", 0).unwrap(),
+        &formation,
+        4. / 3.,
+    )
+    .unwrap();
+    for (slot, model, clip) in [(0, "101", "z04"), (4, "102", "z04"), (5, "B06", "z1")] {
+        let entity = super::create_mv3_entity(
+            assets.clone(),
+            model,
+            clip,
+            format!("geometry-{slot}"),
+            true,
+        )
+        .unwrap();
+        arena.add_actor(slot, entity).unwrap();
+    }
+    let mut observed = 0;
+    for case in oracle["radii"].as_array().unwrap() {
+        let Some(model) = case["model"].as_str() else {
+            continue;
+        };
+        let slot = match model {
+            "101" => 0,
+            "102" => 4,
+            "B06" => 5,
+            _ => panic!("Unexpected native geometry model"),
+        };
+        let entity = arena.actor(slot).unwrap();
+        let controller = super::RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<super::RoleController>();
+        assert!(!role.auto_play_idle());
+        let clip = case["clip"].as_str().unwrap();
+        assert!(role.try_play_anim(clip, super::RoleAnimationRepeatMode::Loop));
+        assert_eq!(
+            arena.actor_contact_radius(slot).unwrap(),
+            case["radius"].as_f64().unwrap() as f32
+        );
+        let position = entity.transform().borrow().position();
+        let rest = arena.rest_positions[slot].unwrap();
+        assert_eq!(
+            (position.x, position.y, position.z),
+            (rest.x, rest.y, rest.z)
+        );
+        observed += 1;
+    }
+    assert_eq!(observed, 12);
+    assert!(arena.actor_contact_radius(1).is_err());
+    assert!(arena.actor_contact_radius(11).is_err());
+
+    let mut actors = std::array::from_fn(|_| None);
+    for slot in [0, 5] {
+        actors[slot] = Some(PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+    }
+    let mut commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+    let id = commands
+        .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
+        .unwrap();
+    commands.advance_to(0.).unwrap();
+    let source = arena.actor(0).unwrap();
+    let before = source.transform().borrow().position();
+    let target = arena.actor(5).unwrap();
+    let controller = super::RoleController::get_role_controller(target).unwrap();
+    controller
+        .inner::<super::RoleController>()
+        .active_animation()
+        .inner::<AnimatedMeshComponent>()
+        .set_model_bounds((Vec3::new(0., 0., 0.), Vec3::new(f32::NAN, 1., 1.)));
+    assert!(arena.start_melee(&mut commands, id).is_err());
+    assert!(!commands.battle().timeline().meter(0).unwrap().held());
+    assert_eq!(commands.complete(id), Err(CommandError::UnknownAction));
+    assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 100);
+    let after = source.transform().borrow().position();
+    assert_eq!((before.x, before.y, before.z), (after.x, after.y, after.z));
 }
 
 #[test]
@@ -460,6 +634,35 @@ fn shipped_battle_arena_loads_real_ground_and_owned_actor_formation_without_worl
     let (mut arena, mut entry) =
         BattleArena::load_ordinary_entry(&assets, &config, selection, &formation, 4. / 3.).unwrap();
     assert!(!arena.scene.is_active());
+    let invalid = CoreEntity::create("invalid-rest".into(), false);
+    invalid
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(12., 34., 56.));
+    let mesh = crosscom::ComRc::from_object(AnimatedMeshComponent::new(
+        invalid.clone(),
+        Rc::new(UnusedFactory),
+    ));
+    let controller = crosscom::ComRc::<crate::openpal3::comdef::IRoleController>::from_object(
+        super::RoleController::new_from_idle_animation(
+            invalid.clone(),
+            assets.clone(),
+            "test",
+            "z04",
+            mesh,
+        ),
+    );
+    invalid.add_component(
+        crate::openpal3::comdef::IRoleController::uuid(),
+        controller.query_interface::<IComponent>().unwrap(),
+    );
+    assert!(arena.add_actor(0, invalid.clone()).is_err());
+    assert!(arena.actor(0).is_none());
+    assert_eq!(arena.scene.root_entities().len(), 1);
+    assert!(!controller.inner::<super::RoleController>().is_active());
+    assert!(controller.inner::<super::RoleController>().auto_play_idle());
+    let position = invalid.transform().borrow().position();
+    assert_eq!((position.x, position.y, position.z), (12., 34., 56.));
     for (slot, model, idle) in [(0, "101", "c01"), (5, "B06", "z1")] {
         let actor = super::create_mv3_entity(
             assets.clone(),
