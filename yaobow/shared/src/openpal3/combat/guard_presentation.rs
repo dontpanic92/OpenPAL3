@@ -262,10 +262,14 @@ impl GuardPresentation {
         commands: &BattleCommands,
         hit: &AttackReport,
     ) -> Result<()> {
-        self.validate(commands)?;
         if hit.recipient != Some(self.source) {
             bail!("Mismatched guard hit recipient");
         }
+        self.receive_damage(commands)
+    }
+
+    pub(super) fn receive_damage(&mut self, commands: &BattleCommands) -> Result<()> {
+        self.validate(commands)?;
         HitReaction::preflight(commands.battle(), self.source, &self.entity)?;
         self.tasks
             .inject(ActorTaskMode::Interrupt, Phase::Reaction(None))

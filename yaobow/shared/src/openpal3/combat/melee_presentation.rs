@@ -23,6 +23,7 @@ pub(super) enum Phase {
     RestoreRest(ActorTravel),
     Reaction(Option<HitReaction>),
     Guard(Option<super::guard_presentation::GuardPose>),
+    Casting(super::casting::CastingAnimation),
     SourceDeath,
     Done,
     Cancelled,
@@ -576,7 +577,8 @@ impl MeleePresentation {
             | Phase::SourceDeath
             | Phase::Done
             | Phase::Cancelled
-            | Phase::Guard(_) => unreachable!(),
+            | Phase::Guard(_)
+            | Phase::Casting(_) => unreachable!(),
         }
         Ok(())
     }
@@ -599,8 +601,14 @@ impl MeleePresentation {
         commands: &BattleCommands,
         hit: &AttackReport,
     ) -> Result<()> {
-        if hit.recipient != Some(self.source)
-            || self.tasks.owner() != Some((self.id.task_owner(), true))
+        if hit.recipient != Some(self.source) {
+            bail!("Mismatched melee hit recipient");
+        }
+        self.receive_damage(commands)
+    }
+
+    pub(super) fn receive_damage(&mut self, commands: &BattleCommands) -> Result<()> {
+        if self.tasks.owner() != Some((self.id.task_owner(), true))
             || commands.melee_presentation_slots(self.id) != Ok((self.source, self.target))
             || !self.playback_valid()
         {

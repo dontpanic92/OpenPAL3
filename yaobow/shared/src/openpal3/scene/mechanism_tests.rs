@@ -2256,7 +2256,7 @@ fn shipped_unowned_reaction_acquisition_waits_for_retirement_without_replay_or_i
     }
 }
 
-fn live_admission_host(
+pub(crate) fn live_admission_host(
     assets: Rc<AssetManager>,
     source: usize,
     crossings: usize,

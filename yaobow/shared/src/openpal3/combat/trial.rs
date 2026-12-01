@@ -13,7 +13,6 @@ use crate::openpal3::{
 
 use super::{
     CombatRng,
-    ai::choose_noncasting_physical,
     arena::{ArenaConfig, BattleArena},
     commands::BattleCommands,
     lifecycle::{
@@ -160,19 +159,14 @@ impl ActiveTrial {
             .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?
         };
         setup.battle.set_must_fail(request.settings.must_fail);
-        // Validate the entire AI profile before changing scenes. In particular,
-        // spell-capable enemies must not become physical-only trial enemies.
-        let actors = std::array::from_fn(|slot| setup.battle.actor(slot).cloned());
-        for (index, profile) in setup.enemy_profiles.iter().enumerate() {
-            if let Some(profile) = profile {
-                choose_noncasting_physical(&actors, index + 5, profile, &mut CombatRng::new(0))
-                    .map_err(|error| {
-                        anyhow::anyhow!(
-                            "Enemy {} is not supported by the physical combat trial: {error:?}",
-                            profile.role_id,
-                        )
-                    })?;
-            }
+        if request.settings.max_rounds != i32::MAX
+            && setup
+                .enemy_profiles
+                .iter()
+                .flatten()
+                .any(|profile| profile.spells.iter().any(|&spell| spell != 0))
+        {
+            bail!("Finite-round caster encounters require native ending cancellation");
         }
         let config = ArenaConfig::load(&assets)?;
         // Trial-only visual limitation: use the authored default terrain map.
@@ -225,6 +219,7 @@ impl ActiveTrial {
             BattleCommands::new(setup.battle),
             entry,
         )?);
+        host.enable_trial_casting(&assets)?;
         host.set_max_rounds(request.settings.max_rounds);
         Ok(Self {
             id: request.id,
@@ -286,7 +281,7 @@ impl ActiveTrial {
                 scene.set_active(false);
             } else {
                 self.host
-                    .queue_ready_physical_enemies(&state.asset_mgr().stats_data())?;
+                    .queue_ready_trial_enemies(&state.asset_mgr().stats_data())?;
                 self.host.draw_trial_ui(ui, &self.names);
                 return Ok(None);
             }
@@ -393,12 +388,8 @@ mod tests {
             )),
         ));
         let data = assets.stats_data();
-        let mut persistent = PersistentState::new("OpenPAL3".into());
+        let persistent = PersistentState::new("OpenPAL3".into());
         let initial_stats = persistent.stats().clone();
-        for _ in 0..39 {
-            assert!(persistent.advance_level(0, &data));
-        }
-        persistent.stats_mut().fill_all_resources(&data);
         let persistent = Rc::new(RefCell::new(persistent));
         let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent.clone());
         let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
@@ -407,15 +398,14 @@ mod tests {
         adventure.set_active(true);
         let original_camera = adventure.camera().transform().position();
 
-        let enemy = 7301;
         let mut context = imgui::Context::create();
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.fonts().build_rgba32_texture();
 
-        // A genuine unsupported authored caster must leave the adventure intact.
+        // A genuine unsupported authored boss must leave the adventure intact.
         let mut rejected = StoryBattleLifecycle::default();
-        rejected.request([706, 0, 0, 0, 0, 0], true).unwrap();
+        rejected.request([739, 0, 0, 0, 0, 0], true).unwrap();
         let error = ActiveTrial::prepare(
             &state,
             &scenes,
@@ -423,23 +413,53 @@ mod tests {
             *rejected.current().unwrap(),
         )
         .err()
-        .expect("B06 spell profile must not enter physical-only execution");
+        .expect("Unsupported special boss must not enter trial execution");
         context.render();
         assert!(
-            error.to_string().contains("UnsupportedCasting"),
+            error.to_string().to_lowercase().contains("unsupported"),
             "{error:#}"
         );
         assert!(adventure.is_active());
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
+        let mut finite_cast = StoryBattleLifecycle::default();
+        finite_cast
+            .configure(BattleSettings {
+                max_rounds: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        finite_cast.request([706, 0, 0, 0, 0, 0], true).unwrap();
+        let error = ActiveTrial::prepare(
+            &state,
+            &scenes,
+            context.frame(),
+            *finite_cast.current().unwrap(),
+        )
+        .err()
+        .expect("Finite-round casting must not deadlock paused preparation");
+        context.render();
+        assert!(error.to_string().contains("Finite-round caster"));
+        assert!(adventure.is_active());
+        assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
 
-        for (outcome, restore_input, game_over) in [
-            (BattleOutcome::Victory, true, true),
-            (BattleOutcome::Victory, false, true),
-            (BattleOutcome::Defeat, true, false),
-            (BattleOutcome::Defeat, false, true),
+        for (enemy, outcome, restore_input, game_over) in [
+            (7301, BattleOutcome::Victory, true, true),
+            (7301, BattleOutcome::Victory, false, true),
+            (706, BattleOutcome::Defeat, true, false),
+            (7301, BattleOutcome::Defeat, true, false),
+            (7301, BattleOutcome::Defeat, false, true),
         ] {
-            if outcome == BattleOutcome::Defeat {
-                *persistent.borrow_mut().stats_mut() = initial_stats.clone();
+            *persistent.borrow_mut().stats_mut() = initial_stats.clone();
+            if outcome == BattleOutcome::Victory || enemy == 706 {
+                for _ in 0..39 {
+                    assert!(persistent.borrow_mut().advance_level(0, &data));
+                }
+                persistent
+                    .borrow_mut()
+                    .stats_mut()
+                    .fill_all_resources(&data);
+            }
+            if outcome == BattleOutcome::Defeat && enemy != 706 {
                 assert!(persistent.borrow_mut().stats_mut().set_resource(
                     0,
                     Resource::Hp,
@@ -467,13 +487,41 @@ mod tests {
             assert!(!std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
             let mut attacks = 0;
             let mut enemy_acted = false;
+            let initial_enemy_mp = driver
+                .active
+                .as_ref()
+                .unwrap()
+                .host
+                .commands()
+                .battle()
+                .actor(5)
+                .unwrap()
+                .vitals
+                .current
+                .mp;
+            let mut enemy_cast = false;
             for _ in 0..18000 {
                 if let Some(active) = &mut driver.active {
                     let enemy_role =
                         RoleController::get_role_controller(active.host.arena().actor(5).unwrap())
                             .unwrap();
-                    enemy_acted |=
-                        enemy_role.inner::<RoleController>().active_animation_name() == "g";
+                    enemy_acted |= matches!(
+                        enemy_role
+                            .inner::<RoleController>()
+                            .active_animation_name()
+                            .as_str(),
+                        "g" | "x1" | "x2"
+                    );
+                    enemy_cast |= active
+                        .host
+                        .commands()
+                        .battle()
+                        .actor(5)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .mp
+                        < initial_enemy_mp;
                     if active.result.is_none()
                         && outcome == BattleOutcome::Victory
                         && enemy_acted
@@ -494,8 +542,15 @@ mod tests {
                 }
             }
             let active = driver.active.as_ref().unwrap();
-            assert_eq!(active.result.as_ref().map(|result| result.0), Some(outcome));
+            assert_eq!(
+                active.result.as_ref().map(|result| result.0),
+                Some(outcome),
+                "enemy {enemy}"
+            );
             assert!(enemy_acted);
+            if enemy == 706 {
+                assert!(enemy_cast, "B06 never applied its actual AI-selected spell");
+            }
             if outcome == BattleOutcome::Victory {
                 assert!(attacks > 0);
                 assert!(

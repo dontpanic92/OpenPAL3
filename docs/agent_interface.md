@@ -457,15 +457,23 @@ fall back gracefully.
 
 `YAOBOW_PAL3_COMBAT_TRIAL=1` opts into the work-in-progress `CombatBoss`
 handoff. It is disabled by default and is **not yet a validated playable
-story trial**: the early B06 encounter requires casting, which this host
-explicitly rejects rather than replacing with physical attacks.
+story trial**. B06 now retains its native offensive AI and spells 207/215:
+actual casting poses, authored effect clocks, MP costs, wind/fire poison
+and accepted-turn poison damage are integrated. Unsupported profiles still
+stop explicitly rather than becoming physical-only enemies.
+Finite-round caster encounters remain gated pending native ending cancellation.
 
-The supported physical subset uses the real arena, actor animations,
+The supported trial subset uses the real arena, actor animations,
 enemy AI, Attack controls and settlement. Its basic result screen accepts
 Continue or Enter; native ending presentation, Defend handoff, terrain
 selection and ordinary exploration encounters remain unfinished.
-Original-asset CPU tests cover victory and defeat, once-only settlement
-and scene/input restoration; they do not establish live GPU rendering.
+Spell names and poison status use a basic trial window; spell VFX,
+screen tint and spell audio are **not rendered**. The production effect
+graph/backend admission gates are unchanged.
+Original-asset CPU tests cover both B06 spells, interrupted casting,
+caster death, poison-turn reactions, victory and defeat, once-only
+settlement and scene/input restoration; they do not establish live GPU
+rendering or genuine SCE/story playability.
 
 While combat owns the adventure, save, teleport, status-menu and dialog
 advance requests return **409**. Load/new-game still rebuild the session

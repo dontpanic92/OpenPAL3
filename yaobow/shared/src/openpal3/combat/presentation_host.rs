@@ -10,6 +10,8 @@ use super::{
     ai::EnemyAiProfile,
     arena::{BattleArena, rest_yaw},
     camera::EntryCamera,
+    casting::{CastingAnimation, SpellTiming, enemy_cast_animation},
+    casting_presentation::{CastingPresentation, CastingStep},
     commands::{
         ActionId, AttackMarkers, BattleCommands, CommandError, CommandEvent, TurnGates, TurnReport,
     },
@@ -32,11 +34,379 @@ pub struct PresentationHostStep {
     pub entry_finished: bool,
     pub melees: Vec<(usize, MeleeStep)>,
     pub guards: Vec<(usize, GuardStep)>,
+    pub casts: Vec<(usize, CastingStep)>,
     pub reactions: Vec<(usize, ReactionStep)>,
     pub disabled: [bool; ACTOR_SLOTS],
     pub ending: Option<EndingHostStep>,
     pub turns: Option<TurnReport>,
     pub ui_command: Option<Result<ActionId, CommandError>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openpal3::{
+        asset_manager::AssetManager,
+        combat::{battle::BattleState, magic::SpellTargets, timeline::Opening},
+        scene::mechanism_tests::{UnusedFactory, live_admission_host},
+    };
+    use std::rc::Rc;
+
+    fn casting_host(assets: Rc<AssetManager>, source: usize) -> Box<BattlePresentationHost> {
+        let mut host = Box::new(live_admission_host(assets.clone(), source, 0));
+        let actors = std::array::from_fn(|slot| {
+            host.commands
+                .battle()
+                .actor(slot)
+                .cloned()
+                .map(|mut actor| {
+                    actor.attributes.mp = 10000;
+                    actor.vitals.maximum.mp = 10000;
+                    actor.vitals.current.mp = 10000;
+                    actor
+                })
+        });
+        host.commands = BattleCommands::new(BattleState::new(actors, Opening::EnemiesReady, 1, 0));
+        host.commands.set_running(true);
+        host.enable_trial_casting(&assets).unwrap();
+        host
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_CAST_GROUP_ORACLE; controlled model-over events"]
+    fn shipped_casting_group_matches_original_ownership_and_callback_clocks() {
+        use crate::openpal3::combat::timeline::READY_THRESHOLD;
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_CAST_GROUP_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        let links = assets.combat_effect_links();
+        for case in native["cases"].as_array().unwrap() {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let spell = case["spell"].as_u64().unwrap() as u32;
+            let variant = case["variant"].as_str().unwrap();
+            let mut host = casting_host(assets.clone(), source);
+            let profile = EnemyAiProfile::from_role(data.combat_role(706).unwrap());
+            let id = host
+                .commands
+                .queue_enemy_spell(source, &profile, spell, SpellTargets::Single(0), &data)
+                .unwrap();
+            host.commands.advance_to(0.).unwrap();
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .set_progress(source, 0, READY_THRESHOLD, true);
+            host.commands.advance_to(0.).unwrap();
+            let entity = host.arena.actor(source).unwrap();
+            let mut cast = CastingPresentation::new(
+                &mut host.commands,
+                id,
+                entity.clone(),
+                ActorTaskQueue::default(),
+                0.,
+                &links,
+                &data,
+            )
+            .unwrap();
+            let mut effects = 0;
+            for (frame, expected) in case["frames"].as_array().unwrap().iter().enumerate() {
+                if frame == 4 && variant == "hit" {
+                    cast.receive_damage(&host.commands).unwrap();
+                }
+                if frame == 4 && variant == "death" {
+                    while host
+                        .commands
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .hp
+                        > 0
+                    {
+                        host.commands
+                            .battle_mut_for_test()
+                            .resolve_physical(0, source)
+                            .unwrap();
+                    }
+                    host.commands.normalize_resources();
+                }
+                if matches!(frame, 6 | 8) {
+                    entity.update(10.);
+                    entity.update(0.);
+                }
+                let step = cast
+                    .advance(
+                        &mut host.commands,
+                        expected["now"].as_f64().unwrap() as f32,
+                        [true; ACTOR_SLOTS],
+                        &data,
+                    )
+                    .unwrap();
+                effects += usize::from(
+                    step.callback
+                        .as_ref()
+                        .is_some_and(|step| step.effect.is_some()),
+                );
+                let label = format!("{source}/{spell}/{variant}/{frame}");
+                assert_eq!(
+                    step.finished,
+                    !expected["command_active"].as_bool().unwrap(),
+                    "{label}"
+                );
+                assert_eq!(
+                    cast.actor_idle(),
+                    expected["tasks"].as_u64().unwrap() == 0,
+                    "{label}"
+                );
+                assert_eq!(
+                    effects as u64,
+                    expected["effects"].as_u64().unwrap(),
+                    "{label}"
+                );
+                assert_eq!(
+                    host.commands.spell_action(id).is_ok(),
+                    !step.finished,
+                    "{label}"
+                );
+            }
+            host.arena.scene.unload();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; real actor playback and CPU scene, not GPU rendering"]
+    fn shipped_casting_host_preserves_poison_costs_interruptions_and_death() {
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        for source in [5, 10] {
+            for spell in [207, 215] {
+                for variant in [
+                    "normal",
+                    "before_pose",
+                    "after_pose",
+                    "double_hit",
+                    "death",
+                    "death_at_effect",
+                ] {
+                    let mut host = casting_host(assets.clone(), source);
+                    let profile = EnemyAiProfile::from_role(data.combat_role(706).unwrap());
+                    let id = host
+                        .commands
+                        .queue_enemy_spell(source, &profile, spell, SpellTargets::Single(0), &data)
+                        .unwrap();
+                    host.queued[source] = Some(id);
+                    let mut starts = 0;
+                    let mut effects = 0;
+                    let mut injected = false;
+                    let mut poisoned = false;
+                    let mut callback_start = None;
+                    for _ in 0..1200 {
+                        if variant == "death_at_effect"
+                            && !injected
+                            && callback_start.is_some_and(|start| {
+                                let next = (f64::from(host.time) + 1. / 60.) as f32;
+                                next - start
+                                    >= assets.combat_effect_links().get(spell).unwrap().effect_time
+                            })
+                        {
+                            while host
+                                .commands
+                                .battle()
+                                .actor(source)
+                                .unwrap()
+                                .vitals
+                                .current
+                                .hp
+                                > 0
+                            {
+                                host.commands
+                                    .battle_mut_for_test()
+                                    .resolve_physical(0, source)
+                                    .unwrap();
+                            }
+                            // Leave enabled stale, as a marker earlier in the host scan does.
+                            host.receive_damage(source).unwrap();
+                            injected = true;
+                        }
+                        let step = host.advance(1. / 60.).unwrap_or_else(|error| {
+                            panic!("{source}/{spell}/{variant}: {error:#}")
+                        });
+                        for (_, cast) in &step.casts {
+                            if cast.callback.is_some() {
+                                callback_start.get_or_insert(host.time);
+                            }
+                            starts += usize::from(cast.animation_started);
+                            if let Some(effect) =
+                                cast.callback.as_ref().and_then(|step| step.effect.as_ref())
+                            {
+                                effects += 1;
+                                assert_eq!(effect.mp_change, -data.magic(spell).unwrap().mp_cost);
+                                assert!(effect.targets[0].poison_changed);
+                                assert_eq!(effect.targets[0].hp_change, 0);
+                                assert!(
+                                    host.commands.battle().actor(0).unwrap().poison.active
+                                        [if spell == 207 { 0 } else { 3 }]
+                                );
+                                poisoned = true;
+                                assert!(
+                                    host.has_pending_presentations(),
+                                    "packet is not group retirement"
+                                );
+                            }
+                        }
+                        let before_pose = host.casts[source].is_some() && starts == 0;
+                        if !injected
+                            && ((variant == "before_pose" && before_pose)
+                                || (matches!(variant, "after_pose" | "double_hit" | "death")
+                                    && starts > 0))
+                        {
+                            for _ in 0..if variant == "double_hit" { 2 } else { 1 } {
+                                host.commands
+                                    .battle_mut_for_test()
+                                    .resolve_physical(0, source)
+                                    .unwrap();
+                                if variant == "death" {
+                                    while host
+                                        .commands
+                                        .battle()
+                                        .actor(source)
+                                        .unwrap()
+                                        .vitals
+                                        .current
+                                        .hp
+                                        > 0
+                                    {
+                                        host.commands
+                                            .battle_mut_for_test()
+                                            .resolve_physical(0, source)
+                                            .unwrap();
+                                    }
+                                }
+                                host.commands.normalize_resources();
+                                host.receive_damage(source).unwrap();
+                            }
+                            injected = true;
+                        }
+                        host.arena.scene.update(1. / 60.);
+                        if !host.has_pending_presentations() {
+                            break;
+                        }
+                    }
+                    assert!(
+                        !host.has_pending_presentations(),
+                        "{source}/{spell}/{variant}"
+                    );
+                    assert_eq!(
+                        host.commands.spell_action(id),
+                        Err(CommandError::UnknownAction)
+                    );
+                    assert_eq!(
+                        effects,
+                        usize::from(!variant.starts_with("death")),
+                        "{source}/{spell}/{variant}"
+                    );
+                    assert_eq!(poisoned, !variant.starts_with("death"));
+                    assert!(starts > 0);
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        10000 - data.magic(spell).unwrap().mp_cost * effects as i32,
+                    );
+                    if variant == "normal" {
+                        let before = host.commands.battle().actor(0).unwrap().vitals.current.hp;
+                        let mut poison_damage = false;
+                        let mut reaction = false;
+                        for _ in 0..3600 {
+                            if !host.has_pending_presentations()
+                                && host.commands.ready_actors().any(|slot| slot == 0)
+                            {
+                                host.queue_attack(0, 5).unwrap();
+                            }
+                            let step = host.advance(1. / 60.).unwrap();
+                            if let Some(turns) = &step.turns {
+                                poison_damage |= turns.turns.iter().any(|turn| {
+                                    turn.source == 0
+                                        && turn.poison.iter().any(|tick| tick.hp_change < 0)
+                                });
+                            }
+                            reaction |=
+                                poison_damage && step.reactions.iter().any(|(slot, _)| *slot == 0);
+                            host.arena.scene.update(1. / 60.);
+                            if reaction {
+                                break;
+                            }
+                        }
+                        assert!(
+                            poison_damage && reaction,
+                            "{source}/{spell}: poison turn/reaction missing"
+                        );
+                        assert!(
+                            host.commands.battle().actor(0).unwrap().vitals.current.hp < before
+                        );
+                    }
+                    host.arena.scene.unload();
+                }
+            }
+        }
+
+        let mut host = casting_host(assets, 5);
+        let profile = EnemyAiProfile::from_role(data.combat_role(706).unwrap());
+        let id = host
+            .commands
+            .queue_enemy_spell(5, &profile, 207, SpellTargets::Single(0), &data)
+            .unwrap();
+        host.queued[5] = Some(id);
+        for _ in 0..1200 {
+            let step = host.advance(1. / 60.).unwrap();
+            if step.casts.iter().any(|(_, step)| step.animation_started) {
+                let controller =
+                    RoleController::get_role_controller(host.arena.actor(5).unwrap()).unwrap();
+                assert!(controller.inner::<RoleController>().try_play_anim(
+                    "z1", crate::openpal3::scene::RoleAnimationRepeatMode::Loop,
+                ));
+                assert!(host.advance(1. / 60.).is_err());
+                assert!(host.blocked().is_some());
+                assert_eq!(
+                    host.commands.battle().actor(5).unwrap().vitals.current.mp,
+                    10000
+                );
+                assert!(
+                    !host
+                        .commands
+                        .battle()
+                        .actor(0)
+                        .unwrap()
+                        .poison
+                        .active
+                        .contains(&true)
+                );
+                break;
+            }
+            host.arena.scene.update(1. / 60.);
+        }
+        assert!(host.blocked().is_some(), "casting pose never started");
+        host.arena.scene.unload();
+    }
 }
 
 impl PresentationHostStep {
@@ -51,10 +421,9 @@ impl PresentationHostStep {
     }
 }
 
-/// Actual arena/animation driver for supported ordinary physical presentations.
+/// Actual arena/animation driver for supported ordinary presentations.
 /// It neither owns the adventure scene stack nor publishes a battle outcome.
-/// Casting, autonomous AI scheduling and adventure/SCE
-/// ownership must be bound before this can arm a story battle.
+/// Casting without cosmetic VFX is available only through explicit trial admission.
 pub struct BattlePresentationHost {
     arena: BattleArena,
     commands: BattleCommands,
@@ -64,6 +433,11 @@ pub struct BattlePresentationHost {
     queued: [Option<ActionId>; ACTOR_SLOTS],
     melees: [Option<MeleePresentation>; ACTOR_SLOTS],
     guards: [Option<GuardPresentation>; ACTOR_SLOTS],
+    casts: [Option<CastingPresentation>; ACTOR_SLOTS],
+    trial_casting: Option<(
+        std::rc::Rc<crate::openpal3::loaders::stats::StatsData>,
+        std::rc::Rc<fileformats::pal3::effect_link::EffectLinks>,
+    )>,
     actor_tasks: [ActorTaskQueue<Phase>; ACTOR_SLOTS],
     reaction_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     idle_reactions: [Option<HitReaction>; ACTOR_SLOTS],
@@ -88,7 +462,7 @@ impl BattlePresentationHost {
                     if actor.vitals.current.hp <= 0 {
                         bail!("Unsupported initial actor state");
                     }
-                    if actor.unsupported_turn_effects || actor.poison.active.contains(&true) {
+                    if actor.unsupported_turn_effects {
                         bail!("Unsupported rendered turn effects");
                     }
                     MeleePresentation::preflight_actor(commands.battle(), slot, &entity)?;
@@ -110,6 +484,8 @@ impl BattlePresentationHost {
             queued: [None; ACTOR_SLOTS],
             melees: std::array::from_fn(|_| None),
             guards: std::array::from_fn(|_| None),
+            casts: std::array::from_fn(|_| None),
+            trial_casting: None,
             actor_tasks: std::array::from_fn(|_| ActorTaskQueue::default()),
             reaction_playback: [None; ACTOR_SLOTS],
             idle_reactions: std::array::from_fn(|_| None),
@@ -124,6 +500,82 @@ impl BattlePresentationHost {
 
     pub fn arena(&self) -> &BattleArena {
         &self.arena
+    }
+
+    pub(crate) fn enable_trial_casting(
+        &mut self,
+        assets: &crate::openpal3::asset_manager::AssetManager,
+    ) -> Result<()> {
+        let data = assets.stats_data();
+        let links = assets.combat_effect_links();
+        let actors = std::array::from_fn(|slot| self.commands.battle().actor(slot).cloned());
+        for source in 5..ACTOR_SLOTS {
+            let Some(actor) = &actors[source] else {
+                continue;
+            };
+            let role = data
+                .combat_role(actor.role_id.context("Missing enemy role")?)
+                .context("Unknown enemy role")?;
+            let profile = EnemyAiProfile::from_role(role);
+            super::ai::choose_offensive_action(
+                &actors,
+                source,
+                &profile,
+                &mut super::CombatRng::new(0),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .map_err(|error| anyhow::anyhow!("Unsupported trial AI {}: {error:?}", role.id))?;
+            for spell_id in profile.spells.into_iter().filter(|&id| id != 0) {
+                let spell = data.magic(spell_id).context("Unknown trial spell")?;
+                if actors[..5]
+                    .iter()
+                    .flatten()
+                    .any(|actor| actor.vitals.money_shield)
+                {
+                    bail!("Unsupported trial spell money-shield presentation");
+                }
+                let targets = match spell.target_mode {
+                    3 => super::magic::SpellTargets::Single(
+                        (0..5)
+                            .find(|&slot| actors[slot].is_some())
+                            .context("Missing trial spell target")?,
+                    ),
+                    4 => super::magic::SpellTargets::Group(std::array::from_fn(|slot| {
+                        slot < 5 && actors[slot].is_some()
+                    })),
+                    _ => bail!("Unsupported trial spell target mode"),
+                };
+                self.commands
+                    .battle()
+                    .validate_enemy_spell(source, &profile, spell_id, targets, &data, false)
+                    .map_err(|error| {
+                        anyhow::anyhow!("Unsupported trial spell {spell_id}: {error:?}")
+                    })?;
+                let link = links
+                    .get(spell_id)
+                    .context("Missing authored trial spell timing")?;
+                if !(SpellTiming {
+                    first_visual: link.stages[0].start_time,
+                    second_visual: link.stages[1].start_time,
+                    effect: link.effect_time,
+                })
+                .valid()
+                {
+                    bail!("Invalid authored trial spell timing");
+                }
+                let controller = RoleController::get_role_controller(
+                    self.arena.actor(source).context("Missing caster entity")?,
+                )
+                .context("Missing caster controller")?;
+                let animation = enemy_cast_animation(&data, profile.role_id, spell_id)
+                    .map_err(|error| anyhow::anyhow!("Unsupported trial cast pose: {error:?}"))?;
+                CastingAnimation::new(controller, animation)
+                    .map_err(|error| anyhow::anyhow!("Cannot preload trial casting: {error:?}"))?;
+            }
+        }
+        self.trial_casting = Some((data, links));
+        Ok(())
     }
 
     pub fn commands(&self) -> &BattleCommands {
@@ -184,6 +636,37 @@ impl BattlePresentationHost {
     }
 
     pub(crate) fn draw_trial_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {
+        if let Some((data, _)) = &self.trial_casting {
+            ui.window("PAL3 spell trial")
+                .always_auto_resize(true)
+                .build(|| {
+                    ui.text_wrapped(
+                        "Experimental: spell VFX, tint and spell audio are not rendered.",
+                    );
+                    for (slot, cast) in self.casts.iter().enumerate() {
+                        if let Some(spell) = cast.as_ref().and_then(CastingPresentation::name_spell)
+                        {
+                            ui.text(format!(
+                                "{}: {}",
+                                names[slot],
+                                data.magic(spell).unwrap().name
+                            ));
+                        }
+                    }
+                    for (slot, name) in names.iter().enumerate() {
+                        if let Some(actor) = self.commands.battle().actor(slot) {
+                            for (index, poison) in ["wind", "thunder", "water", "fire", "earth"]
+                                .into_iter()
+                                .enumerate()
+                            {
+                                if actor.poison.active[index] {
+                                    ui.text(format!("{name}: {poison} poison"));
+                                }
+                            }
+                        }
+                    }
+                });
+        }
         self.draw_controls(ui, names, false);
     }
 
@@ -223,6 +706,9 @@ impl BattlePresentationHost {
 
     fn actor_idle(&self) -> [bool; ACTOR_SLOTS] {
         std::array::from_fn(|slot| {
+            if let Some(cast) = &self.casts[slot] {
+                return cast.actor_idle();
+            }
             if let Some(guard) = &self.guards[slot] {
                 return guard.actor_idle();
             }
@@ -254,6 +740,7 @@ impl BattlePresentationHost {
             signals.active_presentations +=
                 self.melees.iter().filter(|melee| melee.is_some()).count() as i32
                     + self.guards.iter().filter(|guard| guard.is_some()).count() as i32
+                    + self.casts.iter().filter(|cast| cast.is_some()).count() as i32
                     + (0..ACTOR_SLOTS)
                         .filter(|&slot| {
                             !self.actor_tasks[slot].is_idle() || self.idle_reactions[slot].is_some()
@@ -279,6 +766,7 @@ impl BattlePresentationHost {
                 && (terminal.phase() != TerminalPhase::Victory
                     || self.queued.iter().any(Option::is_some)
                     || self.guards.iter().any(Option::is_some)
+                    || self.casts.iter().any(Option::is_some)
                     || self.melees.iter().enumerate().any(|(slot, melee)| {
                         melee.is_some() && (slot >= 5 || !pending_returns[slot])
                     })
@@ -355,6 +843,7 @@ impl BattlePresentationHost {
         self.queued.iter().any(Option::is_some)
             || self.melees.iter().any(Option::is_some)
             || self.guards.iter().any(Option::is_some)
+            || self.casts.iter().any(Option::is_some)
             || self.actor_tasks.iter().any(|tasks| !tasks.is_idle())
             || self.idle_reactions.iter().any(Option::is_some)
     }
@@ -388,6 +877,7 @@ impl BattlePresentationHost {
             || self.queued[source].is_some()
             || self.melees[source].is_some()
             || self.guards[source].is_some()
+            || self.casts[source].is_some()
             || self.ending.is_some()
         {
             return Err(CommandError::NotReady);
@@ -410,6 +900,7 @@ impl BattlePresentationHost {
             || self.queued[source].is_some()
             || self.melees[source].is_some()
             || self.guards[source].is_some()
+            || self.casts[source].is_some()
         {
             return Err(CommandError::NotReady);
         }
@@ -472,7 +963,7 @@ impl BattlePresentationHost {
         Ok(id)
     }
 
-    pub(crate) fn queue_ready_physical_enemies(
+    pub(crate) fn queue_ready_trial_enemies(
         &mut self,
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<()> {
@@ -493,12 +984,46 @@ impl BattlePresentationHost {
                 && self.queued[source].is_none()
                 && self.melees[source].is_none()
                 && self.guards[source].is_none()
+                && self.casts[source].is_none()
                 && self.arena.actor_at_rest(source)?
             {
-                self.queue_enemy_physical(source, data)?;
+                if self.trial_casting.is_none() {
+                    bail!("Trial offensive AI has not been admitted");
+                }
+                let role = self
+                    .commands
+                    .battle()
+                    .actor(source)
+                    .unwrap()
+                    .role_id
+                    .unwrap();
+                let profile = EnemyAiProfile::from_role(data.combat_role(role).unwrap());
+                let at_rest = self.at_rest()?;
+                self.queued[source] = self
+                    .commands
+                    .queue_enemy_offensive_with_markers(
+                        source,
+                        &profile,
+                        at_rest,
+                        data,
+                        Some(AttackMarkers::NATIVE),
+                    )
+                    .map_err(|error| {
+                        anyhow::anyhow!("Cannot queue trial offensive AI: {error:?}")
+                    })?;
             }
         }
         Ok(())
+    }
+
+    fn at_rest(&self) -> Result<[bool; ACTOR_SLOTS]> {
+        let mut at_rest = [false; ACTOR_SLOTS];
+        for (slot, rest) in at_rest.iter_mut().enumerate() {
+            if self.commands.battle().actor(slot).is_some() {
+                *rest = self.arena.actor_at_rest(slot)?;
+            }
+        }
+        Ok(at_rest)
     }
 
     /// Called once by the director, before the engine ticks the arena scene.
@@ -662,6 +1187,45 @@ impl BattlePresentationHost {
                     self.guard_idle_playback[source] = None;
                 }
                 CommandEvent::DefendEnded { source, .. } => expired_guards.push(source),
+                CommandEvent::SpellPreparing { id, source, .. }
+                    if self.queued[source] == Some(id) && self.trial_casting.is_some() => {}
+                CommandEvent::SpellReady { id, source, .. }
+                    if self.queued[source] == Some(id) && self.trial_casting.is_some() =>
+                {
+                    if self.melees[source].is_some()
+                        || self.guards[source].is_some()
+                        || self.casts[source].is_some()
+                    {
+                        bail!("Casting actor is still owned at dispatch");
+                    }
+                    self.validate_reaction_playback(source)?;
+                    self.validate_guard_idle(source)?;
+                    if let Some(reaction) = &self.idle_reactions[source] {
+                        reaction.validate(self.commands.battle())?;
+                    }
+                    let (data, links) = self.trial_casting.as_ref().unwrap();
+                    self.casts[source] = Some(CastingPresentation::new(
+                        &mut self.commands,
+                        id,
+                        self.arena.actor(source).context("Missing casting entity")?,
+                        std::mem::take(&mut self.actor_tasks[source]),
+                        now,
+                        links,
+                        data,
+                    )?);
+                    self.queued[source] = None;
+                    self.idle_reactions[source] = None;
+                    self.reaction_playback[source] = None;
+                    self.guard_idle_playback[source] = None;
+                }
+                CommandEvent::SpellCancelled { id, .. } if self.queued.contains(&Some(id)) => {
+                    let source = self
+                        .queued
+                        .iter()
+                        .position(|queued| *queued == Some(id))
+                        .unwrap();
+                    self.queued[source] = None;
+                }
                 _ => bail!("Unexpected command in physical presentation host"),
             }
         }
@@ -698,6 +1262,17 @@ impl BattlePresentationHost {
                 })
                 .map_err(|error| anyhow::anyhow!("Cannot accept rendered actor turn: {error:?}"))?;
             self.round_limit_reached |= turns.round_limit_reached;
+            let disabled = self.commands.normalize_resources();
+            for (slot, disabled) in disabled.into_iter().enumerate() {
+                report.disabled[slot] |= disabled;
+            }
+            for turn in &turns.turns {
+                for tick in &turn.poison {
+                    if tick.hp_change < 0 {
+                        self.receive_damage(turn.source)?;
+                    }
+                }
+            }
             report.turns = Some(turns);
         }
         report.entry_finished = true;
@@ -710,11 +1285,60 @@ impl BattlePresentationHost {
         report: &mut PresentationHostStep,
     ) -> Result<()> {
         for slot in 0..ACTOR_SLOTS {
-            if self.melees[slot].is_none() && self.guards[slot].is_none() {
+            if self.melees[slot].is_none()
+                && self.guards[slot].is_none()
+                && self.casts[slot].is_none()
+            {
                 self.advance_unowned(slot, report)?;
             }
         }
         for slot in 0..ACTOR_SLOTS {
+            if self.casts[slot].is_some() {
+                // Earlier physical markers in this scan may have killed this
+                // caster. Publish that state before admitting a timed packet.
+                for (slot, disabled) in self.commands.normalize_resources().into_iter().enumerate()
+                {
+                    report.disabled[slot] |= disabled;
+                }
+                let at_rest = self.at_rest()?;
+                let current = self.casts[slot].as_mut().unwrap();
+                let (data, _) = self
+                    .trial_casting
+                    .as_ref()
+                    .context("Missing casting data")?;
+                let mut step = current.advance(&mut self.commands, self.time, at_rest, data)?;
+                if let Some(reaction) = step.reaction.take() {
+                    report.reactions.push((slot, reaction));
+                }
+                if step.finished {
+                    self.actor_tasks[slot] = current.take_tasks();
+                    self.casts[slot] = None;
+                }
+                let recipients: Vec<_> = step
+                    .callback
+                    .as_ref()
+                    .and_then(|callback| callback.effect.as_ref())
+                    .map(|effect| {
+                        effect
+                            .targets
+                            .iter()
+                            // 0x4f2eef adds the actor callback only for negative damage.
+                            // Poison application alone does not play a hit animation.
+                            .filter(|target| !target.missed && target.hp_change < 0)
+                            .map(|target| target.target)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (slot, disabled) in self.commands.normalize_resources().into_iter().enumerate()
+                {
+                    report.disabled[slot] |= disabled;
+                }
+                for target in recipients {
+                    self.receive_damage(target)?;
+                }
+                report.casts.push((slot, step));
+                continue;
+            }
             if let Some(current) = &mut self.guards[slot] {
                 let mut step = current.advance(&mut self.commands)?;
                 if let Some(reaction) = step.reaction.take() {
@@ -757,7 +1381,9 @@ impl BattlePresentationHost {
                 break;
             }
         }
-        report.disabled = self.commands.normalize_resources();
+        for (slot, disabled) in self.commands.normalize_resources().into_iter().enumerate() {
+            report.disabled[slot] |= disabled;
+        }
         if self.blocked.is_some() {
             return Ok(());
         }
@@ -793,10 +1419,26 @@ impl BattlePresentationHost {
                     recipient.receive_hit(&self.commands, hit)?;
                     continue;
                 }
+                if let Some(recipient) = &mut self.casts[slot] {
+                    recipient.receive_damage(&self.commands)?;
+                    continue;
+                }
                 self.queue_reaction(slot)?;
             }
         }
         Ok(())
+    }
+
+    fn receive_damage(&mut self, slot: usize) -> Result<()> {
+        if let Some(recipient) = &mut self.melees[slot] {
+            recipient.receive_damage(&self.commands)
+        } else if let Some(recipient) = &mut self.guards[slot] {
+            recipient.receive_damage(&self.commands)
+        } else if let Some(recipient) = &mut self.casts[slot] {
+            recipient.receive_damage(&self.commands)
+        } else {
+            self.queue_reaction(slot)
+        }
     }
 
     fn actor_playback(&self, slot: usize) -> Result<(u64, u64)> {

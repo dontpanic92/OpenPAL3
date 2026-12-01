@@ -6,6 +6,7 @@ pub mod audio_playback;
 pub mod battle;
 pub mod camera;
 pub mod casting;
+pub mod casting_presentation;
 pub mod commands;
 pub mod effect_instances;
 pub mod effect_playback;

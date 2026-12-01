@@ -199,6 +199,11 @@ impl BattleCommands {
         &self.battle
     }
 
+    #[cfg(test)]
+    pub(super) fn battle_mut_for_test(&mut self) -> &mut BattleState {
+        &mut self.battle
+    }
+
     pub(super) fn normalize_resources(&mut self) -> [bool; ACTOR_SLOTS] {
         self.battle.normalize_resources()
     }
@@ -365,6 +370,17 @@ impl BattleCommands {
         at_rest: [bool; ACTOR_SLOTS],
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<Option<ActionId>, CommandError> {
+        self.queue_enemy_offensive_with_markers(source, profile, at_rest, data, None)
+    }
+
+    pub(super) fn queue_enemy_offensive_with_markers(
+        &mut self,
+        source: usize,
+        profile: &EnemyAiProfile,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+        markers: Option<AttackMarkers>,
+    ) -> Result<Option<ActionId>, CommandError> {
         if !self.active {
             return Err(CommandError::NotActive);
         }
@@ -379,7 +395,9 @@ impl BattleCommands {
             .choose_enemy_offensive_action(source, profile, at_rest, data)
             .map_err(CommandError::Ai)?;
         match choice {
-            Some(EnemyAction::Physical { target }) => self.queue_attack(source, target).map(Some),
+            Some(EnemyAction::Physical { target }) => self
+                .queue_attack_internal(source, target, markers)
+                .map(Some),
             Some(EnemyAction::Spell { spell_id, target }) => {
                 let targets = target.map_or_else(
                     || {
@@ -562,6 +580,20 @@ impl BattleCommands {
         if spell.ready {
             return;
         }
+        if !self
+            .battle
+            .actor(command.source)
+            .is_some_and(|actor| actor.vitals.enabled)
+        {
+            self.battle.timeline_mut().reset_progress(command.source);
+            self.battle.timeline_mut().hold_actor(command.source, false);
+            self.queue[slot] = None;
+            events.push(CommandEvent::SpellCancelled {
+                id: command.id,
+                reason: SpellCancelReason::Interrupted,
+            });
+            return;
+        }
         if !command.started {
             let meter = self.battle.timeline().meter(command.source).unwrap();
             if meter.ready < READY_THRESHOLD {
@@ -618,6 +650,12 @@ impl BattleCommands {
             command.spell = Some(spell);
             self.queue[slot] = Some(command);
         }
+    }
+
+    pub(super) fn spell_action(&self, id: ActionId) -> Result<(usize, u32), CommandError> {
+        let command = self.queue[self.find(id)?].unwrap();
+        let spell = command.spell.ok_or(CommandError::WrongCommand)?;
+        Ok((command.source, spell.spell_id))
     }
 
     /// Start the native 0x514ae0 presentation group after SpellReady. The host
@@ -1538,6 +1576,37 @@ mod tests {
         );
         assert_eq!(commands.battle().timeline().meter(5).unwrap().ready, 5750);
         assert_eq!(commands.battle().actor(5).unwrap().vitals.current.mp, 100);
+    }
+
+    #[test]
+    fn dead_preparing_caster_is_retired_even_when_another_enemy_survives() {
+        let (original, profile, data) = caster();
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = original.battle.actor(0).cloned();
+        actors[5] = original.battle.actor(5).cloned();
+        actors[5].as_mut().unwrap().vitals.current.hp = 1;
+        actors[10] = original.battle.actor(5).cloned();
+        let mut commands =
+            BattleCommands::new(BattleState::new(actors, Opening::EnemiesReady, 1, 0));
+        commands.set_running(true);
+        let id = commands
+            .queue_enemy_spell(5, &profile, 207, SpellTargets::Single(0), &data)
+            .unwrap();
+        commands.advance_to(0.).unwrap();
+        assert!(commands.battle.timeline().meter(5).unwrap().preparing);
+        commands.battle.resolve_physical(0, 5).unwrap();
+        commands.normalize_resources();
+        assert!(!commands.enemies_disabled());
+        assert_eq!(
+            commands.advance_to(0.).unwrap(),
+            vec![CommandEvent::SpellCancelled {
+                id,
+                reason: SpellCancelReason::Interrupted,
+            }]
+        );
+        assert_eq!(commands.spell_action(id), Err(CommandError::UnknownAction));
+        assert_eq!(commands.battle.actor(5).unwrap().vitals.current.mp, 100);
+        assert!(!commands.battle.timeline().meter(5).unwrap().held());
     }
 
     #[test]
