@@ -75,6 +75,16 @@ pub fn dispatch_pal3_command(ctx: &Pal3DispatchCtx, command: AgentCommand) -> Ag
     {
         return AgentResponse::err(AgentError::conflict("PAL3 is loading"));
     }
+    if ctx.director.is_some_and(AdventureDirector::is_in_combat)
+        && matches!(
+            &command,
+            C::SaveSlot(_) | C::TeleportPlayer(_) | C::SetStatusMenu(_) | C::AdvanceDialog
+        )
+    {
+        return AgentResponse::err(AgentError::conflict(
+            "PAL3 combat owns the adventure session",
+        ));
+    }
 
     match command {
         // --- generic bridge / observability -------------------------------

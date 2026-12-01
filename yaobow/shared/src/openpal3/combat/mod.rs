@@ -44,6 +44,7 @@ pub mod settlement;
 pub mod setup;
 pub mod sword;
 pub mod timeline;
+pub(crate) mod trial;
 pub mod ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

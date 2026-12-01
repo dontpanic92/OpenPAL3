@@ -5,7 +5,7 @@ mod effect;
 mod error;
 mod mechanism;
 #[cfg(test)]
-mod mechanism_tests;
+pub(crate) mod mechanism_tests;
 mod msh_actor;
 mod path;
 mod role_controller;

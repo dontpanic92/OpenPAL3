@@ -6,6 +6,7 @@ use std::{
 use crate::{
     openpal3::{
         asset_manager::AssetManager,
+        combat::trial::{self, StoryBattleTrial},
         directors::SceneManagerExtensions,
         loaders::stats::StatsData,
         scene::{LadderTestResult, RoleController},
@@ -125,11 +126,12 @@ impl AdventureDirector {
                 .fill_all_resources(&asset_mgr.stats_data());
         }
         let p_state = Rc::new(RefCell::new(p_state));
-        let global_state = GlobalState::new(asset_mgr.clone(), audio_engine.clone(), p_state);
+        let mut global_state = GlobalState::new(asset_mgr.clone(), audio_engine.clone(), p_state);
+        trial::enable_requested(&mut global_state);
         let mut sce_vm = SceVm::new(
             audio_engine.clone(),
             input_engine.clone(),
-            ui,
+            ui.clone(),
             scene_manager.clone(),
             asset_mgr.load_init_sce(),
             "init".to_string(),
@@ -146,6 +148,8 @@ impl AdventureDirector {
                 input_engine,
                 scene_manager,
                 sce_vm,
+                ui,
+                combat_trial: StoryBattleTrial::default(),
                 camera_rotation: 0.,
                 layer_switch_triggered: false,
                 hazard_cooldown: 0.,
@@ -193,16 +197,17 @@ impl AdventureDirector {
         }
 
         let show_loading = asset_mgr.game() == crate::GameType::PAL3;
-        let global_state = GlobalState::new(
+        let mut global_state = GlobalState::new(
             asset_mgr.clone(),
             audio_engine.clone(),
             Rc::new(RefCell::new(p_state)),
         );
+        trial::enable_requested(&mut global_state);
 
         let mut sce_vm = SceVm::new(
             audio_engine.clone(),
             input_engine.clone(),
-            ui,
+            ui.clone(),
             scene_manager.clone(),
             asset_mgr.load_sce(scene_name.as_ref().unwrap()),
             scene_name.as_ref().unwrap().clone(),
@@ -226,6 +231,8 @@ impl AdventureDirector {
                 input_engine,
                 scene_manager: scene_manager.clone(),
                 sce_vm,
+                ui,
+                combat_trial: StoryBattleTrial::default(),
                 camera_rotation: 0.,
                 layer_switch_triggered: false,
                 hazard_cooldown: 0.,
@@ -270,11 +277,23 @@ impl AdventureDirector {
         props.pending_load.is_some() || props.sce_vm.is_loading()
     }
 
+    pub fn is_in_combat(&self) -> bool {
+        self.props
+            .borrow()
+            .sce_vm
+            .global_state()
+            .story_battle()
+            .suspended()
+    }
+
     /// Resolve the currently-controlled role entity (player slot
     /// returned by `GlobalState::role_controlled`). `None` when no
     /// scene is mounted or the role cannot be resolved.
     pub fn controlled_role_position(&self) -> Option<Vec3> {
         let p = self.props.borrow();
+        if p.sce_vm.global_state().story_battle().suspended() {
+            return None;
+        }
         if p.scene_manager.scene().is_none() {
             return None;
         }
@@ -287,6 +306,9 @@ impl AdventureDirector {
     /// semantics. Returns `false` when no scene/role is available.
     pub fn teleport_controlled_role(&self, pos: Vec3) -> bool {
         let p = self.props.borrow();
+        if p.sce_vm.global_state().story_battle().suspended() {
+            return false;
+        }
         if p.scene_manager.scene().is_none() {
             return false;
         }
@@ -376,13 +398,21 @@ impl IDirectorImpl for AdventureDirector {
         props.do_update(effective_dt)
     }
 
-    fn deactivate(&self) {}
+    fn deactivate(&self) {
+        self.props
+            .borrow_mut()
+            .sce_vm
+            .global_state_mut()
+            .stop_combat_travel_sounds();
+    }
 }
 
 struct AdventureDirectorProps {
     input_engine: Rc<RefCell<dyn InputEngine>>,
     scene_manager: ComRc<ISceneManager>,
     sce_vm: SceVm,
+    ui: Rc<UiManager>,
+    combat_trial: StoryBattleTrial,
     camera_rotation: f32,
     layer_switch_triggered: bool,
     hazard_cooldown: f32,
@@ -401,6 +431,15 @@ enum SaveLoadPhase {
 }
 
 impl AdventureDirectorProps {
+    fn update_combat_trial(&mut self, delta_sec: f32) -> bool {
+        self.combat_trial.update(
+            self.sce_vm.global_state_mut(),
+            &self.scene_manager,
+            self.ui.ui(),
+            delta_sec,
+        )
+    }
+
     fn create_scene(&mut self, deferred: bool) {
         let (name, sub_name) = {
             let state = self.sce_vm.global_state().persistent_state();
@@ -546,8 +585,14 @@ impl AdventureDirectorProps {
     }
 
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        if self.update_combat_trial(delta_sec) {
+            return None;
+        }
         let was_loading = self.sce_vm.is_loading();
         self.sce_vm.update(delta_sec);
+        if self.update_combat_trial(0.) {
+            return None;
+        }
 
         // Freeze the whole game world while the full-screen status (状态)
         // menu is open, but only when the player actually has control —

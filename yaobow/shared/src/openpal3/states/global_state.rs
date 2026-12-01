@@ -140,6 +140,14 @@ impl GlobalState {
             reward_group_available,
         )
         .map_err(lifecycle::SettlementError::Commit)?;
+        self.commit_story_battle_settlement(id, plan)
+    }
+
+    pub(crate) fn commit_story_battle_settlement(
+        &mut self,
+        id: BattleId,
+        plan: BattleSettlement,
+    ) -> Result<BattleReturn, lifecycle::SettlementError<SettlementFailure>> {
         let persistent = self.persistent_state.clone();
         self.story_battle
             .settle(id, || plan.commit(&mut persistent.borrow_mut()).map(|_| ()))

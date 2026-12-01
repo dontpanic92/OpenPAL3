@@ -637,19 +637,18 @@ impl SceProcContext {
             }
             80 => {
                 // CombatBoss
-                nop_command!(self, CombatBoss, i32, i32, i32, i32, i32, i32)
+                command!(self, SceCommandCombatBoss, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32)
             }
             81 => {
                 // FadeOutWhite
                 command!(self, SceCommandFadeOutWhite)
             }
             82 => {
-                // CombatBoss
-                nop_command!(self, CombatMaxRound, i32)
+                command!(self, SceCommandCombatSetting, rounds: i32)
             }
             83 => {
                 // CombatMustFail
-                nop_command!(self, CombatMustFail)
+                Some(Box::new(SceCommandCombatSetting::must_fail()))
             }
             85 => {
                 // ObjectActive
@@ -766,10 +765,7 @@ impl SceProcContext {
                 // Dist
                 nop_command!(self, Dist, i16, i16)
             }
-            131 => {
-                // GetSwitch
-                nop_command!(self, CombatNotGameOver)
-            }
+            131 => Some(Box::new(SceCommandCombatSetting::not_game_over())),
             132 => {
                 // GetCombat
                 command!(self, SceCommandGetCombat, var: i16)
@@ -1029,6 +1025,60 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn combat_commands_decode_all_six_slots_and_mark_story_handoff_as_blocking() {
+        let mut inst = vec![];
+        for (opcode, arguments) in [
+            (82i16, vec![-7i32]),
+            (83, vec![]),
+            (131, vec![]),
+            (80, vec![706, 0, 703, 0, 701, 0]),
+            (48, vec![25]),
+        ] {
+            inst.extend_from_slice(&opcode.to_le_bytes());
+            inst.extend_from_slice(&0i16.to_le_bytes());
+            for value in arguments {
+                inst.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id: 500,
+                offset: 0,
+                name: "combat-test".into(),
+            }],
+            procs: HashMap::from([(
+                500,
+                SceProc {
+                    id: 500,
+                    name: "combat-test".into(),
+                    local_vars: vec![],
+                    inst,
+                },
+            )]),
+        });
+        let mut context = SceProcContext::new_from_id(sce, 500);
+        for expected in [
+            "SceCommandCombatSetting(MaxRounds(-7))",
+            "SceCommandCombatSetting(MustFail)",
+            "SceCommandCombatSetting(NotGameOver)",
+        ] {
+            assert_eq!(context.get_next_cmd().unwrap().debug(), expected);
+        }
+        let boss = context.get_next_cmd().unwrap();
+        assert_eq!(
+            boss.debug(),
+            "SceCommandCombatBoss { enemies: [0, 701, 0, 703, 0, 706], waiting: false, error: None }"
+        );
+        assert!(boss.blocks_script());
+        assert_eq!(
+            context.get_next_cmd().unwrap().debug(),
+            "SceCommandAddMoney { amount: 25 }"
+        );
+        assert!(context.get_next_cmd().is_none());
+    }
 
     #[test]
     fn gameplay_commands_decode_reversed_arguments_and_variable_widths() {

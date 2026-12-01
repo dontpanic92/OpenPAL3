@@ -447,11 +447,29 @@ game-agnostic bridge, boot helpers and generic command handlers live in
 
 The PAL3 binary (`yaobow --pal3 --agent-port N`) speaks the same wire
 protocol, but PAL3 has a smaller modeled gameplay surface than PAL4
-(no battle system, no inventory/HP/MP, no world-map prompt, no GOB
+(no combat-command endpoints, no world-map prompt, no GOB
 `Examine` callback, and SCE bytecode instead of AngelScript). The
 unsupported endpoints return `{"type":"error","data":{"kind":
 "not_implemented","message":…}}` so external drivers can probe and
 fall back gracefully.
+
+### Experimental PAL3 story combat
+
+`YAOBOW_PAL3_COMBAT_TRIAL=1` opts into the work-in-progress `CombatBoss`
+handoff. It is disabled by default and is **not yet a validated playable
+story trial**: the early B06 encounter requires casting, which this host
+explicitly rejects rather than replacing with physical attacks.
+
+The supported physical subset uses the real arena, actor animations,
+enemy AI, Attack controls and settlement. Its basic result screen accepts
+Continue or Enter; native ending presentation, Defend handoff, terrain
+selection and ordinary exploration encounters remain unfinished.
+Original-asset CPU tests cover victory and defeat, once-only settlement
+and scene/input restoration; they do not establish live GPU rendering.
+
+While combat owns the adventure, save, teleport, status-menu and dialog
+advance requests return **409**. Load/new-game still rebuild the session
+and can recover from an explicitly stopped unsupported encounter.
 
 ### Snapshot field semantics (`/v1/state`)
 
@@ -463,8 +481,8 @@ Differences from PAL4:
 | `scene`              | `PersistentState::scene_name()` (e.g. `"q01"`, `"m22"`)     |
 | `block`              | `PersistentState::sub_scene_name()` (PAL3's "sub-scene")    |
 | `leader`             | `GlobalState::role_controlled()`                            |
-| `leader_pos`         | Live transform of the resolved role entity                  |
-| `party`              | Always `[]` — PAL3 has no battle system in the OSS impl     |
+| `leader_pos`         | Live adventure-role transform; default `[0,0,0]` during combat |
+| `party`              | Always `[]` — battle roster is not exposed by this adapter |
 | `money`              | Always `0` (not modeled)                                    |
 | `quest_percentage`   | Always `0` (not modeled)                                    |
 | `inventory`          | Always `[]` (not modeled)                                   |

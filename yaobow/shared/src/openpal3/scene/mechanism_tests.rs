@@ -6245,7 +6245,7 @@ fn native_hazards_share_strict_cooldown_and_disabled_hammer_keeps_phase_and_heig
     );
 }
 
-pub(super) struct UnusedFactory;
+pub(crate) struct UnusedFactory;
 
 struct UnusedRenderObject(std::cell::RefCell<VertexBuffer>);
 
@@ -6295,7 +6295,7 @@ impl ComponentFactory for UnusedFactory {
         component
     }
     fn create_video_player(&self) -> Box<VideoPlayer> {
-        unreachable!()
+        Box::new(VideoPlayer::new())
     }
     fn create_render_target(&self, _: u32, _: u32) -> Box<dyn RenderTarget> {
         unreachable!()

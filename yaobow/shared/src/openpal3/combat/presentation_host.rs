@@ -180,6 +180,14 @@ impl BattlePresentationHost {
     }
 
     pub fn draw_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {
+        self.draw_controls(ui, names, true);
+    }
+
+    pub(crate) fn draw_trial_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {
+        self.draw_controls(ui, names, false);
+    }
+
+    fn draw_controls(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS], allow_defend: bool) {
         if !self.entry_finished
             || self.blocked.is_some()
             || self.ending.is_some()
@@ -190,10 +198,11 @@ impl BattlePresentationHost {
             self.ui.cancel();
             return;
         }
-        let guard_supported = self
-            .ui
-            .selected_source()
-            .is_some_and(|source| self.guard_supported(source));
+        let guard_supported = allow_defend
+            && self
+                .ui
+                .selected_source()
+                .is_some_and(|source| self.guard_supported(source));
         self.ui.draw_with_actor_idle(
             ui,
             &self.commands,
@@ -461,6 +470,35 @@ impl BattlePresentationHost {
             .map_err(|error| anyhow::anyhow!("Cannot queue physical AI: {error:?}"))?;
         self.queued[source] = id;
         Ok(id)
+    }
+
+    pub(crate) fn queue_ready_physical_enemies(
+        &mut self,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<()> {
+        if !self.entry_finished
+            || !self.turns_allowed
+            || self.round_limit_reached
+            || self.ui.is_open()
+        {
+            return Ok(());
+        }
+        let ready: Vec<_> = self
+            .commands
+            .ready_actors()
+            .filter(|&slot| slot >= 5)
+            .collect();
+        for source in ready {
+            if self.actor_idle()[source]
+                && self.queued[source].is_none()
+                && self.melees[source].is_none()
+                && self.guards[source].is_none()
+                && self.arena.actor_at_rest(source)?
+            {
+                self.queue_enemy_physical(source, data)?;
+            }
+        }
+        Ok(())
     }
 
     /// Called once by the director, before the engine ticks the arena scene.

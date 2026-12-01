@@ -154,6 +154,7 @@ enum StoryPhase {
 /// Battle-local SCE bridge. Neither requests nor suspended execution enter saves.
 /// CombatBoss dispatch is armed by the live host only after settlement is wired.
 pub struct StoryBattleLifecycle {
+    trial_enabled: bool,
     settings: BattleSettings,
     request: Option<StoryBattleRequest>,
     phase: StoryPhase,
@@ -164,6 +165,7 @@ pub struct StoryBattleLifecycle {
 impl Default for StoryBattleLifecycle {
     fn default() -> Self {
         Self {
+            trial_enabled: false,
             settings: BattleSettings::default(),
             request: None,
             phase: StoryPhase::Idle,
@@ -174,6 +176,14 @@ impl Default for StoryBattleLifecycle {
 }
 
 impl StoryBattleLifecycle {
+    pub fn enable_trial(&mut self) {
+        self.trial_enabled = true;
+    }
+
+    pub fn trial_enabled(&self) -> bool {
+        self.trial_enabled
+    }
+
     pub fn settings(&self) -> BattleSettings {
         self.settings
     }
