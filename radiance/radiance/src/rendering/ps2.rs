@@ -201,6 +201,7 @@ impl Ps2Texture {
 
     fn upload_rgba(buffer: &[u8], row_length: u32, width: u32, height: u32) -> Self {
         let mut id = 0;
+        let row_length = if row_length == 0 { width } else { row_length };
         unsafe {
             glGenTextures(1, &mut id);
             glBindTexture(GL_TEXTURE_2D, id);

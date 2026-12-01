@@ -537,8 +537,12 @@ impl AssetManager {
     }
 
     pub fn load_music_data(&self, music_name: &str) -> Vec<u8> {
+        self.try_load_music_data(music_name).unwrap()
+    }
+
+    pub fn try_load_music_data(&self, music_name: &str) -> io::Result<Vec<u8>> {
         let path = self.music_path.join(music_name).with_extension("mp3");
-        self.vfs.read_to_end(path).unwrap()
+        self.vfs.read_to_end(path)
     }
 
     pub fn load_movie_data(&self, movie_name: &str) -> Box<dyn SeekRead> {

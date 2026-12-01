@@ -209,7 +209,10 @@ impl GlobalState {
     }
 
     pub fn play_bgm(&mut self, name: &str) {
-        let data = self.asset_mgr.load_music_data(name);
+        let Ok(data) = self.asset_mgr.try_load_music_data(name) else {
+            log::warn!("cannot load PAL3 BGM {name}");
+            return;
+        };
         self.bgm_source.set_data(data, AudioCodec::Mp3);
         self.bgm_source.play(true);
     }

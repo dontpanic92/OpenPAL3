@@ -210,11 +210,32 @@ impl SpriteService {
         ComRc::from_object(Self { vfs, cache })
     }
 
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
+    fn decode(&self, path: &str) -> Option<image::DynamicImage> {
+        let format = image::ImageFormat::from_path(path).ok();
+        if let Some(format) = format {
+            let file = self.vfs.open(path).ok()?;
+            if format == image::ImageFormat::Tga {
+                if let Some(bytes) = file.into_bytes() {
+                    if let Some(image) = decode_uncompressed_rgba_tga(bytes) {
+                        return Some(image);
+                    }
+                }
+            } else if let Ok(image) = image::load(BufReader::new(file), format) {
+                return Some(image);
+            }
+            return self
+                .vfs
+                .open(path)
+                .ok()
+                .and_then(|file| image::load(BufReader::new(file), image::ImageFormat::Tga).ok());
+        }
+
         let file = self.vfs.open(path).ok()?;
         let mut bytes = Vec::new();
         BufReader::new(file).read_to_end(&mut bytes).ok()?;
-        Some(bytes)
+        image::load_from_memory(&bytes)
+            .or_else(|_| image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga))
+            .ok()
     }
 
     /// Read + decode + upload `path`, returning the shared page backing.
@@ -222,28 +243,18 @@ impl SpriteService {
     /// with a headerless-TGA fallback, plus the D3D9 bottom-up `.dds`
     /// vertical flip.
     fn upload(&self, path: &str) -> Option<Rc<AtlasPageInner>> {
-        let bytes = match self.read(path) {
-            Some(b) => b,
+        let dyn_image = match self.decode(path) {
+            Some(image) => image,
             None => {
                 log::warn!("SpriteService: cannot read {}", path);
                 return None;
             }
         };
-        let decoded = image::load_from_memory(&bytes)
-            .or_else(|_| image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga));
-        let dyn_image = match decoded {
-            Ok(img) => img,
-            Err(e) => {
-                log::warn!("SpriteService: {} decode failed: {:#}", path, e);
-                return None;
-            }
-        };
-        let dyn_image = if path.to_ascii_lowercase().ends_with(".dds") {
-            dyn_image.flipv()
-        } else {
-            dyn_image
-        };
-        let rgba = dyn_image.to_rgba8();
+        let mut dyn_image = dyn_image;
+        if path.to_ascii_lowercase().ends_with(".dds") {
+            image::imageops::flip_vertical_in_place(&mut dyn_image);
+        }
+        let rgba = dyn_image.into_rgba8();
         let (w, h) = rgba.dimensions();
         let com_id = next_handle_com_id();
         let pending_forgets = {
@@ -286,6 +297,61 @@ impl ISpriteServiceImpl for SpriteService {
     }
 }
 
+fn decode_uncompressed_rgba_tga(mut bytes: Vec<u8>) -> Option<image::DynamicImage> {
+    let header = bytes.get(..18)?;
+    if header[1] != 0 || header[2] != 2 || header[7] % 8 != 0 {
+        return None;
+    }
+    let width = u32::from(u16::from_le_bytes([header[12], header[13]]));
+    let height = u32::from(u16::from_le_bytes([header[14], header[15]]));
+    let id_len = usize::from(header[0]);
+    let color_map_len = usize::from(u16::from_le_bytes([header[5], header[6]]));
+    let descriptor = header[17];
+    let bits_per_pixel = header[16];
+    let color_map_size = color_map_len.checked_mul(usize::from(header[7]))? / 8;
+    if bits_per_pixel != 32 || width == 0 || height == 0 {
+        return None;
+    }
+    let pixels_len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    let data_start = 18usize.checked_add(id_len)?.checked_add(color_map_size)?;
+    let data_end = data_start.checked_add(pixels_len)?;
+    if data_end > bytes.len() {
+        return None;
+    }
+    bytes.copy_within(data_start..data_end, 0);
+    bytes.truncate(pixels_len);
+
+    let row_len = width as usize * 4;
+    if descriptor & 0x20 == 0 {
+        for y in 0..height as usize / 2 {
+            let top = y * row_len;
+            let bottom = (height as usize - 1 - y) * row_len;
+            for offset in 0..row_len {
+                bytes.swap(top + offset, bottom + offset);
+            }
+        }
+    }
+    if descriptor & 0x10 != 0 {
+        for row in bytes.chunks_exact_mut(row_len) {
+            let half = width as usize / 2;
+            for x in 0..half {
+                for channel in 0..4 {
+                    let left = x * 4 + channel;
+                    let right = (width as usize - 1 - x) * 4 + channel;
+                    row.swap(left, right);
+                }
+            }
+        }
+    }
+    for pixel in bytes.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+
+    image::RgbaImage::from_raw(width, height, bytes).map(image::DynamicImage::ImageRgba8)
+}
+
 /// Normalised UV for a pixel sub-rect, with a half-texel inset on every
 /// edge to prevent atlas bleeding (the GPU's bilinear sampler at the
 /// exact boundary otherwise picks up neighbouring atlas pixels). Mirrors
@@ -304,7 +370,33 @@ fn sub_rect_uv(page_w: i32, page_h: i32, x: i32, y: i32, w: i32, h: i32) -> (f32
 
 #[cfg(test)]
 mod tests {
-    use super::sub_rect_uv;
+    use super::{decode_uncompressed_rgba_tga, sub_rect_uv};
+
+    #[test]
+    fn uncompressed_tga_is_converted_in_place_to_top_down_rgba() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&2u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&2u16.to_le_bytes());
+        tga[16] = 32;
+        tga[17] = 8;
+        tga.extend_from_slice(&[
+            10, 20, 30, 255, // bottom-left, BGRA
+            11, 21, 31, 255, // bottom-right
+            12, 22, 32, 255, // top-left
+            13, 23, 33, 255, // top-right
+        ]);
+
+        let rgba = decode_uncompressed_rgba_tga(tga)
+            .expect("decode")
+            .to_rgba8();
+        assert_eq!(
+            rgba.as_raw(),
+            &[
+                32, 22, 12, 255, 33, 23, 13, 255, 30, 20, 10, 255, 31, 21, 11, 255
+            ]
+        );
+    }
 
     #[test]
     fn sub_rect_applies_half_texel_inset() {

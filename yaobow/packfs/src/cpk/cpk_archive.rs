@@ -109,6 +109,9 @@ impl CpkArchive {
         if !entry.is_compressed() {
             Ok(MemoryFile::new(Cursor::new(content)))
         } else {
+            if entry.origin_size >= 512 * 1024 {
+                crate::release_ps2_cpk_decode_heap();
+            }
             let decompressed_content = self
                 .lzo
                 .decompress(&content, entry.origin_size as usize)

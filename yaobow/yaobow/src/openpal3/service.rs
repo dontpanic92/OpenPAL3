@@ -671,12 +671,7 @@ impl IPal3ServiceImpl for Pal3Service {
             GameType::PAL3A => "P01",
             _ => "PI01",
         };
-        // `load_music_data` panics on a missing track; isolate it so a
-        // partial asset set still yields a (silent) menu.
-        let data = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            asset_mgr.load_music_data(track)
-        }))
-        .ok()?;
+        let data = asset_mgr.try_load_music_data(track).ok()?;
         let mut source = audio_engine.create_source();
         source.set_data(data, AudioCodec::Mp3);
         source.set_gain(Pal3AudioMix::load().music());
