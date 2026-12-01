@@ -2,16 +2,27 @@ use super::buffer::{Buffer, BufferType};
 use super::descriptor_managers::DescriptorManager;
 use super::descriptor_pool::DescriptorPool;
 use super::material::VulkanMaterial;
+use super::pipeline_manager::PipelineManager;
 use super::render_object::VulkanRenderObject;
 use super::uniform_buffers::{
     DynamicUniformBufferManager, MaterialParamsGpu, PerInstanceUniformBuffer,
 };
 use crate::comdef::{IEntity, IEntityExt};
 use crate::math::Mat44;
+use crate::rendering::Pal3QuadDraw;
 use ash::vk;
 use crosscom::ComRc;
 use std::collections::{HashMap, HashSet};
+use std::error::Error;
 use std::rc::Rc;
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuadPrepareFailure {
+    Descriptor(usize),
+    VertexUpload,
+    ModelBuffer,
+}
 
 struct FrameObject {
     object: Rc<VulkanRenderObject>,
@@ -28,6 +39,22 @@ struct FrameMaterial {
     descriptor_pool: Rc<DescriptorPool>,
 }
 
+struct FrameQuad {
+    material: Rc<VulkanMaterial>,
+    descriptor_set: vk::DescriptorSet,
+    descriptor_manager: Rc<DescriptorManager>,
+    first_vertex: u32,
+    vertex_count: u32,
+    model_slot: usize,
+}
+
+impl Drop for FrameQuad {
+    fn drop(&mut self) {
+        self.descriptor_manager
+            .free_per_object_descriptor_set(self.descriptor_set);
+    }
+}
+
 impl Drop for FrameMaterial {
     fn drop(&mut self) {
         self.descriptor_manager
@@ -42,6 +69,8 @@ pub(super) struct DrawFrame {
     models: Buffer,
     objects: HashMap<usize, FrameObject>,
     materials: HashMap<usize, FrameMaterial>,
+    quad_vertices: Option<Buffer>,
+    quads: Vec<FrameQuad>,
     allocator: Rc<vk_mem::Allocator>,
     descriptor_manager: Rc<DescriptorManager>,
     material_pool: Rc<DescriptorPool>,
@@ -50,6 +79,8 @@ pub(super) struct DrawFrame {
     used_objects: HashSet<usize>,
     used_materials: HashSet<usize>,
     matrices: Vec<(usize, Mat44)>,
+    #[cfg(test)]
+    pub(super) quad_failure: Option<QuadPrepareFailure>,
 }
 
 impl DrawFrame {
@@ -77,13 +108,25 @@ impl DrawFrame {
             alignment: manager.alignment(),
             objects: HashMap::new(),
             materials: HashMap::new(),
+            quad_vertices: None,
+            quads: Vec::new(),
             used_objects: HashSet::new(),
             used_materials: HashSet::new(),
             matrices: Vec::new(),
+            #[cfg(test)]
+            quad_failure: None,
         }
     }
 
     pub fn prepare(&mut self, entities: &[ComRc<IEntity>]) -> u64 {
+        self.prepare_with_quads(entities, &[])
+    }
+
+    pub fn prepare_with_quads(
+        &mut self,
+        entities: &[ComRc<IEntity>],
+        quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
+    ) -> u64 {
         self.used_objects.clear();
         self.used_materials.clear();
         self.matrices.clear();
@@ -120,7 +163,16 @@ impl DrawFrame {
             .map(|(id, _)| id + 1)
             .max()
             .unwrap_or(0);
+        self.quads.clear();
         self.ensure_model_capacity(required);
+        let scene_matrices = self.matrices.len();
+        if let Err(error) = self.try_prepare_quads(required, quads) {
+            // Unlike the native per-draw skip, reject the whole quad batch
+            // rather than publish a partially prepared ordering.
+            self.quads.clear();
+            self.matrices.truncate(scene_matrices);
+            log::warn!("Skipping native quad frame after preparation failure: {error}");
+        }
         if self.matrices.is_empty() {
             return count;
         }
@@ -133,25 +185,152 @@ impl DrawFrame {
                 }
             }
         });
-        count
+        count + self.quads.len() as u64
+    }
+
+    fn try_prepare_quads(
+        &mut self,
+        required: usize,
+        quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
+    ) -> Result<(), Box<dyn Error>> {
+        let model_count = required
+            .checked_add(quads.len())
+            .ok_or(vk::Result::ERROR_OUT_OF_HOST_MEMORY)?;
+        let size = quads
+            .iter()
+            .try_fold(0usize, |size, (draw, _)| {
+                size.checked_add(draw.vertices.data().len())
+            })
+            .filter(|&size| size / 24 <= u32::MAX as usize)
+            .ok_or(vk::Result::ERROR_OUT_OF_HOST_MEMORY)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size)?;
+        self.quads.try_reserve(quads.len())?;
+        self.matrices.try_reserve(quads.len())?;
+        for (index, (draw, material)) in quads.iter().enumerate() {
+            let first_vertex = u32::try_from(bytes.len() / 24)?;
+            bytes.extend_from_slice(draw.vertices.data());
+            let mut matrix = Mat44::new_identity();
+            for row in 0..4 {
+                for column in 0..4 {
+                    matrix[row][column] = draw.local_to_clip[row][column];
+                }
+            }
+            let model_slot = required + index;
+            self.matrices.push((model_slot, matrix));
+            #[cfg(test)]
+            self.check_quad_failure(QuadPrepareFailure::Descriptor(index))?;
+            self.quads.push(FrameQuad {
+                material: material.clone(),
+                descriptor_set: self
+                    .descriptor_manager
+                    .allocate_per_object_descriptor_set(material)?,
+                descriptor_manager: self.descriptor_manager.clone(),
+                first_vertex,
+                vertex_count: draw.vertices.count() as u32,
+                model_slot,
+            });
+        }
+        if !bytes.is_empty() {
+            #[cfg(test)]
+            self.check_quad_failure(QuadPrepareFailure::VertexUpload)?;
+            if let Some(buffer) = self
+                .quad_vertices
+                .as_mut()
+                .filter(|b| b.element_count() as usize >= bytes.len())
+            {
+                buffer.try_copy_memory_from(&bytes)?;
+            } else {
+                self.quad_vertices = Some(Buffer::new_dynamic_buffer_with_data(
+                    &self.allocator,
+                    BufferType::Vertex,
+                    &bytes,
+                )?);
+            }
+        }
+        #[cfg(test)]
+        if !quads.is_empty() {
+            self.check_quad_failure(QuadPrepareFailure::ModelBuffer)?;
+        }
+        self.try_ensure_model_capacity(model_count)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn check_quad_failure(&mut self, stage: QuadPrepareFailure) -> Result<(), Box<dyn Error>> {
+        if self.quad_failure == Some(stage) {
+            self.quad_failure = None;
+            Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Called inside the main scene render pass, before UI. Never bucket or
+    /// depth-sort native packets: manager-slot and dense-primitive order matter.
+    pub fn record_quads(
+        &self,
+        device: &super::device::Device,
+        command_buffer: vk::CommandBuffer,
+        pipelines: &mut PipelineManager,
+    ) {
+        if self.quads.is_empty() {
+            return;
+        }
+        let Some(vertices) = &self.quad_vertices else {
+            return;
+        };
+        device.cmd_bind_vertex_buffers(command_buffer, 0, &[vertices.vk_buffer()], &[0]);
+        for quad in &self.quads {
+            let pipeline = pipelines.create_pipeline_if_not_exist(&quad.material);
+            device.cmd_bind_pipeline(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.vk_pipeline(),
+            );
+            device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline_layout().vk_pipeline_layout(),
+                1,
+                &[self.descriptor_set, quad.descriptor_set],
+                &[self.get_offset(quad.model_slot) as u32],
+            );
+            unsafe {
+                device.vk_device().cmd_draw(
+                    command_buffer,
+                    quad.vertex_count,
+                    1,
+                    quad.first_vertex,
+                    0,
+                );
+            }
+        }
     }
 
     fn ensure_model_capacity(&mut self, required: usize) {
+        self.try_ensure_model_capacity(required)
+            .expect("grow frame model buffer");
+    }
+
+    fn try_ensure_model_capacity(&mut self, required: usize) -> Result<(), Box<dyn Error>> {
         if required <= self.models.element_count() as usize {
-            return;
+            return Ok(());
         }
         let models = Buffer::new_dynamic_buffer(
             &self.allocator,
             BufferType::Uniform,
             self.alignment as usize,
-            required.next_power_of_two(),
-        )
-        .expect("grow frame model buffer");
+            required
+                .checked_next_power_of_two()
+                .ok_or(vk::Result::ERROR_OUT_OF_HOST_MEMORY)?,
+        )?;
         let descriptors = self.descriptor_manager.dub_descriptor_manager();
-        let descriptor_set = descriptors.allocate_descriptor_sets(&models);
+        let descriptor_set = descriptors.try_allocate_descriptor_sets(&models)?;
         descriptors.free_descriptor_set(self.descriptor_set);
         self.descriptor_set = descriptor_set;
         self.models = models;
+        Ok(())
     }
 
     fn prepare_object(&mut self, object: &Rc<VulkanRenderObject>) {

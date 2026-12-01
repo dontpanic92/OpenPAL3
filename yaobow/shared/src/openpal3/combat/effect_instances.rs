@@ -92,6 +92,14 @@ impl<T> EffectInstancePool<T> {
             })
     }
 
+    pub(super) fn active_payloads_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.instances
+            .iter_mut()
+            .flatten()
+            .filter(|instance| !instance.finished)
+            .map(|instance| &mut instance.payload)
+    }
+
     pub fn instance(&self, id: EffectInstanceId) -> Result<&EffectInstance<T>, InstanceError> {
         self.instances
             .get(id.slot)
@@ -159,6 +167,20 @@ impl<T> EffectInstancePool<T> {
         Ok(EffectInstanceId { slot, generation })
     }
 
+    pub(super) fn check_admission(&self, count: usize) -> Result<(), InstanceError> {
+        let live = self
+            .instances()
+            .filter(|(_, instance)| !instance.finished)
+            .count();
+        if count > CAPACITY - live {
+            return Err(InstanceError::Full);
+        }
+        self.generation
+            .checked_add(count as u64)
+            .ok_or(InstanceError::Exhausted)?;
+        Ok(())
+    }
+
     /// Native 0x4ce580 tests the manager's cached completion flag, not merely
     /// the object's ended flag. Completion becomes visible after its callback.
     pub fn group_active(&self, group_id: u32) -> bool {
@@ -174,10 +196,18 @@ impl<T> EffectInstancePool<T> {
     pub fn advance_to(
         &mut self,
         now: f32,
-        mut advance: impl FnMut(&mut Self, EffectInstanceId, f32) -> Result<bool, InstanceError>,
+        advance: impl FnMut(&mut Self, EffectInstanceId, f32) -> Result<bool, InstanceError>,
     ) -> Result<(), InstanceError> {
+        self.advance_with(now, advance)
+    }
+
+    pub(super) fn advance_with<E: From<InstanceError>>(
+        &mut self,
+        now: f32,
+        mut advance: impl FnMut(&mut Self, EffectInstanceId, f32) -> Result<bool, E>,
+    ) -> Result<(), E> {
         if !now.is_finite() || now < self.time {
-            return Err(InstanceError::InvalidClock);
+            return Err(InstanceError::InvalidClock.into());
         }
         self.time = now;
         for slot in 0..CAPACITY {

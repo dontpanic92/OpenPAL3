@@ -620,6 +620,7 @@ impl SwapChain {
             self.draw_bucket_grouped(command_buffer, opaque_objects, dub_manager);
             self.draw_bucket_grouped(command_buffer, cutout_objects, dub_manager);
             self.draw_bucket_ordered(command_buffer, transparent_objects, dub_manager);
+            dub_manager.record_quads(&self.device, command_buffer, &mut self.pipeline_manager);
 
             self.imgui
                 .as_ref()
@@ -710,6 +711,7 @@ impl SwapChain {
         self.draw_bucket_grouped(command_buffer, opaque_objects, dub_manager);
         self.draw_bucket_grouped(command_buffer, cutout_objects, dub_manager);
         self.draw_bucket_ordered(command_buffer, transparent_objects, dub_manager);
+        dub_manager.record_quads(&self.device, command_buffer, &mut self.pipeline_manager);
 
         self.device.cmd_end_render_pass(command_buffer);
         // Offscreen color is now in TRANSFER_SRC_OPTIMAL (RP final

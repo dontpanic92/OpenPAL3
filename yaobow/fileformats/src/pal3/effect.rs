@@ -58,6 +58,8 @@ pub struct EffectTemplate {
     pub kind: EffectKind,
     pub name: String,
     pub audio_prefix: Option<String>,
+    /// Inline native resource path for Particle/Quad; other kinds stay opaque.
+    pub resource_name: Option<String>,
     /// Object-specific serialized properties. Never follow stored native pointers.
     pub properties: [u32; 28],
 }
@@ -121,7 +123,10 @@ impl EffectCatalog {
                 .position(|&value| value == 0)
                 .unwrap_or(name.len());
             let kind = EffectKind::from_native(integer(record, 0));
-            let audio_prefix = if kind == EffectKind::Audio {
+            let resource = if matches!(
+                kind,
+                EffectKind::Audio | EffectKind::Particle | EffectKind::Quad
+            ) {
                 let prefix = &record[40..168];
                 let end = prefix
                     .iter()
@@ -131,11 +136,17 @@ impl EffectCatalog {
             } else {
                 None
             };
+            let (audio_prefix, resource_name) = if kind == EffectKind::Audio {
+                (resource, None)
+            } else {
+                (None, resource)
+            };
             templates.push(EffectTemplate {
                 id: integer(record, 36),
                 kind,
                 name: crate::utils::to_gbk_string(&name[..end]).map_err(|_| invalid())?,
                 audio_prefix,
+                resource_name,
                 properties: std::array::from_fn(|index| integer(record, 168 + index * 4)),
             });
         }
@@ -235,5 +246,44 @@ mod tests {
             bytes[TEMPLATE_BYTES..TEMPLATE_BYTES + 4].copy_from_slice(&count.to_le_bytes());
             assert!(EffectCatalog::from_unpacked(&bytes).is_err());
         }
+    }
+
+    #[test]
+    fn resource_paths_and_audio_prefixes_are_typed_without_decoding_other_kind_bytes() {
+        let mut bytes = vec![0; UNPACKED_SIZE];
+        for (index, (kind, resource)) in [
+            (
+                0xf3669c0cu32,
+                b"effect\\gbParticle\\xiangyan.par".as_slice(),
+            ),
+            (0x71756164, b"effect\\dongdongbo.tga".as_slice()),
+            (0x6cf7f204, b"wd".as_slice()),
+            (0x12345678, [0xffu8; 128].as_slice()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let record = &mut bytes[index * TEMPLATE_SIZE..(index + 1) * TEMPLATE_SIZE];
+            record[..4].copy_from_slice(&kind.to_le_bytes());
+            record[36..40].copy_from_slice(&(index as u32).to_le_bytes());
+            record[40..40 + resource.len()].copy_from_slice(resource);
+            record[212] = 1;
+        }
+        let catalog = EffectCatalog::from_unpacked(&bytes).unwrap();
+        assert_eq!(
+            catalog.template(0).unwrap().resource_name.as_deref(),
+            Some("effect\\gbParticle\\xiangyan.par")
+        );
+        assert_eq!(
+            catalog.template(1).unwrap().resource_name.as_deref(),
+            Some("effect\\dongdongbo.tga")
+        );
+        assert_eq!(
+            catalog.template(2).unwrap().audio_prefix.as_deref(),
+            Some("wd")
+        );
+        assert_eq!(catalog.template(2).unwrap().resource_name, None);
+        assert_eq!(catalog.template(3).unwrap().resource_name, None);
+        assert_eq!(catalog.template(3).unwrap().audio_prefix, None);
     }
 }

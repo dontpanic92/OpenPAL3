@@ -1,4 +1,6 @@
-use fileformats::pal3::effect::{EffectCatalog, EffectKind, EffectObject, EffectTrack};
+use fileformats::pal3::effect::{
+    EffectCatalog, EffectKind, EffectObject, EffectTemplate, EffectTrack,
+};
 use fileformats::pal3::{effect_link::EffectStage, gdb::MagicDefinition};
 
 use super::{native_integer, timeline::ACTOR_SLOTS};
@@ -10,6 +12,7 @@ pub enum PlaybackError {
     UnknownTemplate,
     UnsupportedKind,
     QueueFull,
+    AllocationFailed,
     Finished,
 }
 
@@ -92,7 +95,7 @@ impl SpellVisualAnchors {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
+pub(super) enum Phase {
     Waiting = 2,
     Playing = 3,
     Finished = 4,
@@ -145,6 +148,16 @@ impl CallbackPlayback {
         let template = catalog
             .template(object.template_id)
             .ok_or(PlaybackError::UnknownTemplate)?;
+        Self::from_template(template, object, origin, group_id, now)
+    }
+
+    pub(super) fn from_template(
+        template: &EffectTemplate,
+        object: &EffectObject,
+        origin: [f32; 3],
+        group_id: u32,
+        now: f32,
+    ) -> Result<Self, PlaybackError> {
         if template.kind != EffectKind::Callback {
             return Err(PlaybackError::UnsupportedKind);
         }
@@ -291,27 +304,37 @@ fn emit_nested(
 ) {
     if !track.consumed[0] {
         track.consumed = [true; 4];
-        // Native 0x4c2f30 visits these four child channels in this order.
-        for (id, position) in [
-            (0, [1, 2, 3]),
-            (8, [10, 11, 12]),
-            (5, [6, 7, 9]),
-            (14, [15, 16, 17]),
-        ] {
-            let value = f32::from_bits(track.track.words[id]);
-            if value != 0.0 {
-                events.push(NestedEffectRequest {
-                    effect_id: native_integer(value),
-                    position: std::array::from_fn(|axis| {
-                        (f64::from(origin[axis])
-                            + f64::from(f32::from_bits(track.track.words[position[axis]])))
-                            as f32
-                    }),
-                    group_id,
-                });
-            }
+        events.extend(nested_effects(&track.track, origin, group_id));
+    }
+}
+
+pub(super) fn nested_effects(
+    track: &EffectTrack,
+    origin: [f32; 3],
+    group_id: u32,
+) -> Vec<NestedEffectRequest> {
+    let mut events = Vec::new();
+    // Native 0x4c2f30 visits these four child channels in this order.
+    for (id, position) in [
+        (0, [1, 2, 3]),
+        (8, [10, 11, 12]),
+        (5, [6, 7, 9]),
+        (14, [15, 16, 17]),
+    ] {
+        let value = f32::from_bits(track.words[id]);
+        if value != 0.0 {
+            events.push(NestedEffectRequest {
+                effect_id: native_integer(value),
+                position: std::array::from_fn(|axis| {
+                    (f64::from(origin[axis])
+                        + f64::from(f32::from_bits(track.words[position[axis]])))
+                        as f32
+                }),
+                group_id,
+            });
         }
     }
+    events
 }
 
 fn finish_phase(track: &mut CallbackTrack, index: usize, now: f32, duration: f32) {

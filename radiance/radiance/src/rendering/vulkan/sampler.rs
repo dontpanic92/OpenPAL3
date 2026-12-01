@@ -20,7 +20,7 @@ fn vk_filter(f: FilterMode) -> vk::Filter {
 
 fn vk_mip_mode(m: MipmapMode) -> vk::SamplerMipmapMode {
     match m {
-        MipmapMode::Nearest => vk::SamplerMipmapMode::NEAREST,
+        MipmapMode::Disabled | MipmapMode::Nearest => vk::SamplerMipmapMode::NEAREST,
         MipmapMode::Linear => vk::SamplerMipmapMode::LINEAR,
     }
 }
@@ -38,16 +38,21 @@ impl Sampler {
     /// Create a Vulkan sampler matching the cross-backend `SamplerDef`,
     /// with a `max_lod` derived from the bound texture's mip count.
     ///
-    /// Anisotropy is enabled (max 16) only when both filters are
+    /// Requested anisotropy is enabled (max 16) only when both filters are
     /// `Linear` — Vulkan validation requires `samplerAnisotropy` to be
     /// disabled when either filter is `NEAREST`. `min_lod` is pinned
     /// to 0; `max_lod` is `(mip_levels - 1) as f32` so single-level
     /// textures (`mip_levels = 1`) keep the legacy `max_lod = 0`
-    /// behaviour and multi-level textures get the full chain.
+    /// behaviour and multi-level textures get the full chain unless mipmaps
+    /// are explicitly disabled.
     pub fn new(device: Rc<Device>, def: &SamplerDef, mip_levels: u32) -> VkResult<Self> {
         let anisotropy = def.uses_anisotropy();
         let mip_levels = mip_levels.max(1);
-        let max_lod = (mip_levels - 1) as f32;
+        let max_lod = if def.mipmap_mode == MipmapMode::Disabled {
+            0.
+        } else {
+            (mip_levels - 1) as f32
+        };
         let sampler_info = vk::SamplerCreateInfo::default()
             .mag_filter(vk_filter(def.mag_filter))
             .min_filter(vk_filter(def.min_filter))

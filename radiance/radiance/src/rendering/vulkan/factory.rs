@@ -63,6 +63,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn material_cache_separates_inherited_quad_sampler_states() {
+        use crate::rendering::{MipmapMode, SamplerDef, ShaderProgram, TextureStore};
+        let texture = TextureStore::get_or_update_straight("test::quad-sampler-cache", || {
+            Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
+        });
+        let identity = |sampler| {
+            MaterialIdentity::from(
+                &MaterialDef::builder(ShaderProgram::Pal3Quad)
+                    .textures_with_samplers(vec![texture.clone()], vec![sampler])
+                    .build(),
+            )
+        };
+        let baseline = identity(SamplerDef::DEFAULT);
+        for sampler in [
+            SamplerDef {
+                anisotropy: false,
+                ..SamplerDef::DEFAULT
+            },
+            SamplerDef {
+                mipmap_mode: MipmapMode::Disabled,
+                ..SamplerDef::DEFAULT
+            },
+            SamplerDef::UI,
+        ] {
+            assert!(identity(sampler) != baseline);
+        }
+        assert!(identity(SamplerDef::default()) == baseline);
+    }
+
+    #[test]
     fn material_cache_separates_straight_and_premultiplied_textures() {
         use crate::rendering::TextureStore;
         let name = "test::material-alpha-encoding";
@@ -157,6 +187,7 @@ mod tests {
 struct MaterialIdentity {
     key: MaterialKey,
     texture_names: Vec<String>,
+    samplers: Vec<crate::rendering::SamplerDef>,
     params: MaterialParamsBits,
     /// When `Some`, this material was explicitly opted out of cache
     /// de-duplication via `MaterialDef::make_unique`. The nonce is part
@@ -175,6 +206,7 @@ impl MaterialIdentity {
                 .iter()
                 .map(|t| t.cache_key().to_string())
                 .collect(),
+            samplers: def.samplers().to_vec(),
             params: MaterialParamsBits::from(def.params()),
             unique_nonce: def.unique_nonce(),
         }
@@ -333,7 +365,7 @@ impl VulkanComponentFactory {
         }
     }
 
-    fn get_or_create_material(&self, def: &MaterialDef) -> Rc<VulkanMaterial> {
+    pub(super) fn get_or_create_material(&self, def: &MaterialDef) -> Rc<VulkanMaterial> {
         let identity = MaterialIdentity::from(def);
         if let Some(existing) = self.material_cache.borrow().get(&identity) {
             return existing.clone();

@@ -1,0 +1,1091 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+
+use fileformats::pal3::effect::{EffectCatalog, EffectKind, EffectObject, EffectTemplate};
+
+use super::{
+    audio_playback::{AudioCue, AudioPlayback},
+    effect_instances::{EffectGroupIds, EffectInstancePool, InstanceError},
+    effect_playback::{CallbackPlayback, PlaybackError, nested_effects},
+    quad_geometry::QuadTemplate,
+    quad_primitives::QuadPrimitives,
+    quad_timeline::QuadTimeline,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectWorldError {
+    UnknownEffect(i32),
+    Cycle(i32),
+    Playback(PlaybackError),
+    Instances(InstanceError),
+    Faulted,
+}
+
+impl From<PlaybackError> for EffectWorldError {
+    fn from(error: PlaybackError) -> Self {
+        Self::Playback(error)
+    }
+}
+
+impl From<InstanceError> for EffectWorldError {
+    fn from(error: InstanceError) -> Self {
+        Self::Instances(error)
+    }
+}
+
+#[derive(Clone)]
+struct PlannedObject {
+    template: EffectTemplate,
+    object: EffectObject,
+}
+
+impl PlannedObject {
+    fn instantiate(
+        &self,
+        origin: [f32; 3],
+        group: u32,
+        now: f32,
+    ) -> Result<Playback, EffectWorldError> {
+        Ok(match self.template.kind {
+            EffectKind::Callback => Playback::Callback(CallbackPlayback::from_template(
+                &self.template,
+                &self.object,
+                origin,
+                group,
+                now,
+            )?),
+            EffectKind::Audio => Playback::Audio(AudioPlayback::from_template(
+                &self.template,
+                &self.object,
+                now,
+            )?),
+            EffectKind::Quad => Playback::Quad(QuadPlayback::new(self, origin, now)?),
+            _ => return Err(PlaybackError::UnsupportedKind.into()),
+        })
+    }
+}
+
+/// Immutable, fully checked reachable graph. Callback/audio-only roots are not
+/// sufficient: every descendant must have an implemented backend.
+pub struct EffectPlan {
+    root: i32,
+    effects: BTreeMap<i32, Vec<PlannedObject>>,
+}
+
+impl EffectPlan {
+    pub fn prepare(catalog: &EffectCatalog, root: i32) -> Result<Self, EffectWorldError> {
+        Self::prepare_with(root, |id| {
+            catalog
+                .effect(id)
+                .ok_or(EffectWorldError::UnknownEffect(id))?
+                .objects
+                .iter()
+                .map(|object| {
+                    Ok(PlannedObject {
+                        template: catalog
+                            .template(object.template_id)
+                            .ok_or(PlaybackError::UnknownTemplate)?
+                            .clone(),
+                        object: object.clone(),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn prepare_with(
+        root: i32,
+        mut resolve: impl FnMut(i32) -> Result<Vec<PlannedObject>, EffectWorldError>,
+    ) -> Result<Self, EffectWorldError> {
+        fn visit(
+            id: i32,
+            effects: &mut BTreeMap<i32, Vec<PlannedObject>>,
+            visiting: &mut BTreeSet<i32>,
+            resolve: &mut impl FnMut(i32) -> Result<Vec<PlannedObject>, EffectWorldError>,
+        ) -> Result<(), EffectWorldError> {
+            if effects.contains_key(&id) {
+                return Ok(());
+            }
+            if !visiting.insert(id) {
+                return Err(EffectWorldError::Cycle(id));
+            }
+            let objects = resolve(id)?;
+            for object in &objects {
+                // Vita has no quad renderer.
+                #[cfg(vita)]
+                if object.template.kind == EffectKind::Quad {
+                    return Err(PlaybackError::UnsupportedKind.into());
+                }
+                object.instantiate([0.; 3], 1, 0.)?;
+                if object.template.kind == EffectKind::Callback {
+                    for child in object
+                        .object
+                        .tracks
+                        .iter()
+                        .flat_map(|track| nested_effects(track, [0.; 3], 1))
+                    {
+                        visit(child.effect_id, effects, visiting, resolve)?;
+                    }
+                }
+            }
+            visiting.remove(&id);
+            effects.insert(id, objects);
+            Ok(())
+        }
+        let mut effects = BTreeMap::new();
+        visit(root, &mut effects, &mut BTreeSet::new(), &mut resolve)?;
+        Ok(Self { root, effects })
+    }
+}
+
+enum Playback {
+    Callback(CallbackPlayback),
+    Audio(AudioPlayback),
+    Quad(QuadPlayback),
+}
+
+struct QuadPlayback {
+    timeline: QuadTimeline,
+    primitives: QuadPrimitives,
+}
+
+impl QuadPlayback {
+    fn new(object: &PlannedObject, origin: [f32; 3], clock: f32) -> Result<Self, PlaybackError> {
+        let template = Rc::new(QuadTemplate::from_template(&object.template)?);
+        let mut playback = Self {
+            timeline: QuadTimeline::new(clock)?,
+            primitives: QuadPrimitives::new(template, origin)?,
+        };
+        for track in &object.object.tracks {
+            playback.timeline.queue(track)?;
+        }
+        Ok(playback)
+    }
+
+    fn reset(&mut self, object: &PlannedObject, origin: [f32; 3]) -> Result<(), PlaybackError> {
+        self.primitives.reset(origin)?;
+        self.timeline.reset(|_| {});
+        for track in &object.object.tracks {
+            self.timeline.queue(track)?;
+        }
+        Ok(())
+    }
+
+    fn advance_to(&mut self, now: f32) -> Result<bool, PlaybackError> {
+        let mut result = Ok(());
+        self.timeline.advance_with(now, |event| {
+            if result.is_ok() {
+                result = self.primitives.apply(now, event);
+            }
+        })?;
+        result?;
+        Ok(self.timeline.finished())
+    }
+}
+
+struct Instance {
+    plan: Rc<EffectPlan>,
+    playback: Playback,
+    clock: f32,
+}
+
+/// Owns effect tracks, not sound voices. Returned cues use the existing global
+/// audio bank; collecting/clearing a finished track must not stop its sample.
+pub struct EffectWorld {
+    pool: EffectInstancePool<Instance>,
+    time: f32,
+    faulted: bool,
+}
+
+impl EffectWorld {
+    pub fn new(now: f32) -> Result<Self, EffectWorldError> {
+        Ok(Self {
+            pool: EffectInstancePool::new(now)?,
+            time: now,
+            faulted: false,
+        })
+    }
+
+    pub fn start(
+        &mut self,
+        ids: &mut EffectGroupIds,
+        plan: Rc<EffectPlan>,
+        origin: [f32; 3],
+    ) -> Result<u32, EffectWorldError> {
+        if self.faulted {
+            return Err(EffectWorldError::Faulted);
+        }
+        if origin.iter().any(|value| !value.is_finite()) {
+            return Err(PlaybackError::InvalidParameters.into());
+        }
+        self.pool.check_admission(plan.effects[&plan.root].len())?;
+        let group = ids.resolve(0)?;
+        let root = plan.root;
+        Self::spawn(&mut self.pool, plan, root, origin, group)?;
+        Ok(group)
+    }
+
+    fn prepare_instances(
+        plan: &EffectPlan,
+        effect: i32,
+        origin: [f32; 3],
+        group: u32,
+    ) -> Result<Vec<Playback>, EffectWorldError> {
+        if origin.iter().any(|value| !value.is_finite()) {
+            return Err(PlaybackError::InvalidParameters.into());
+        }
+        plan.effects
+            .get(&effect)
+            .ok_or(EffectWorldError::UnknownEffect(effect))?
+            .iter()
+            .map(|object| object.instantiate(origin, group, 0.))
+            .collect()
+    }
+
+    fn spawn(
+        pool: &mut EffectInstancePool<Instance>,
+        plan: Rc<EffectPlan>,
+        effect: i32,
+        origin: [f32; 3],
+        group: u32,
+    ) -> Result<(), EffectWorldError> {
+        let prepared = Self::prepare_instances(&plan, effect, origin, group)?;
+        pool.check_admission(prepared.len())?;
+        for (playback, object) in prepared.into_iter().zip(&plan.effects[&effect]) {
+            pool.insert_with(object.template.kind, object.template.id, group, |old| {
+                // Native reset preserves the object's last scan clock; a new
+                // object's constructor starts at zero, not admission time.
+                let clock = old.as_ref().map_or(0., |instance| instance.clock);
+                let playback = if let Some(Instance {
+                    playback: Playback::Quad(mut quad),
+                    ..
+                }) = old
+                {
+                    quad.reset(object, origin)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    Playback::Quad(quad)
+                } else if clock == 0. {
+                    playback
+                } else {
+                    object
+                        .instantiate(origin, group, clock)
+                        .map_err(|_| InstanceError::Initialization)?
+                };
+                Ok(Instance {
+                    plan: plan.clone(),
+                    playback,
+                    clock,
+                })
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn group_active(&self, group: u32) -> Result<bool, EffectWorldError> {
+        if self.faulted {
+            return Err(EffectWorldError::Faulted);
+        }
+        Ok(self.pool.group_active(group))
+    }
+
+    pub fn advance_to(&mut self, now: f32) -> Result<Vec<AudioCue>, EffectWorldError> {
+        if self.faulted {
+            return Err(EffectWorldError::Faulted);
+        }
+        if !now.is_finite() || now < self.time {
+            return Err(PlaybackError::InvalidClock.into());
+        }
+        let mut cues = Vec::new();
+        let result: Result<(), EffectWorldError> = self.pool.advance_with(now, |pool, id, now| {
+            let instance = pool.payload_mut(id)?;
+            let plan = instance.plan.clone();
+            instance.clock = now;
+            match &mut instance.playback {
+                Playback::Callback(playback) => {
+                    let children = playback.advance_to(now)?;
+                    let finished = playback.finished();
+                    for child in children {
+                        Self::spawn(
+                            pool,
+                            plan.clone(),
+                            child.effect_id,
+                            child.position,
+                            child.group_id,
+                        )?;
+                    }
+
+                    Ok(finished)
+                }
+                Playback::Audio(playback) => {
+                    cues.extend(playback.advance_to(now)?);
+                    Ok(playback.finished())
+                }
+                Playback::Quad(playback) => Ok(playback.advance_to(now)?),
+            }
+        });
+        self.time = now;
+        if result.is_err() {
+            // Partial frame progress cannot safely be retried as a new frame.
+            self.faulted = true;
+        }
+        result?;
+        Ok(cues)
+    }
+
+    /// World-space quads in ascending native instance-slot order. Resources
+    /// must already be loaded; preparation never submits a partial frame.
+    #[cfg(not(vita))]
+    pub fn prepare_quads(
+        &mut self,
+        resources: &BTreeMap<String, super::quad_material::QuadTextureResource>,
+        camera: &radiance::scene::Camera,
+        projection: &super::quad_projection::QuadProjection,
+        context: super::quad_material::QuadRenderContext,
+    ) -> Result<super::quad_draw::QuadRenderBatch, EffectWorldError> {
+        if self.faulted {
+            return Err(EffectWorldError::Faulted);
+        }
+        let mut objects = Vec::new();
+        for instance in self.pool.active_payloads_mut() {
+            if let Playback::Quad(quad) = &mut instance.playback {
+                let resource = resources
+                    .get(quad.primitives.texture_name())
+                    .ok_or(PlaybackError::InvalidParameters)?;
+                objects
+                    .try_reserve(1)
+                    .map_err(|_| PlaybackError::AllocationFailed)?;
+                objects.push((&mut quad.primitives, resource));
+            }
+        }
+        Ok(super::quad_draw::QuadRenderBatch::prepare(
+            objects, camera, projection, context,
+        )?)
+    }
+
+    pub fn collect_finished(&mut self) {
+        self.pool.collect_finished();
+    }
+
+    pub fn clear(&mut self) {
+        self.pool.clear();
+        self.faulted = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fileformats::pal3::effect::EffectTrack;
+    use serde_json::{Value, json};
+
+    #[cfg(not(vita))]
+    #[derive(Default)]
+    struct Sink {
+        draws: Vec<radiance::rendering::Pal3QuadDraw>,
+    }
+
+    #[cfg(not(vita))]
+    impl radiance::rendering::RenderingEngine for Sink {
+        fn submit_pal3_quads(
+            &mut self,
+            draws: Vec<radiance::rendering::Pal3QuadDraw>,
+        ) -> Result<(), Vec<radiance::rendering::Pal3QuadDraw>> {
+            self.draws = draws;
+            Ok(())
+        }
+
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+            unreachable!()
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            unreachable!()
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            unreachable!()
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+            unreachable!()
+        }
+    }
+
+    #[cfg(not(vita))]
+    fn quad_camera() -> radiance::scene::Camera {
+        let mut camera = radiance::scene::Camera::new();
+        let mut transform = radiance::math::Mat44::new_identity();
+        transform[0][0] = -1.;
+        transform[2][2] = -1.;
+        camera.transform_mut().set_matrix(transform);
+        camera
+    }
+
+    fn object(kind: EffectKind, id: u32, child: f32) -> PlannedObject {
+        let mut words = [0; 31];
+        words[0] = child.to_bits();
+        words[22] = 1;
+        PlannedObject {
+            template: EffectTemplate {
+                id,
+                kind,
+                name: String::new(),
+                audio_prefix: (kind == EffectKind::Audio).then(|| "wd".into()),
+                resource_name: None,
+                properties: [0; 28],
+            },
+            object: EffectObject {
+                template_id: id,
+                tracks: vec![EffectTrack { words }],
+            },
+        }
+    }
+
+    fn plan(
+        root: i32,
+        definitions: &BTreeMap<i32, Vec<PlannedObject>>,
+    ) -> Result<EffectPlan, EffectWorldError> {
+        EffectPlan::prepare_with(root, |id| {
+            definitions
+                .get(&id)
+                .cloned()
+                .ok_or(EffectWorldError::UnknownEffect(id))
+        })
+    }
+
+    #[test]
+    fn full_graph_preflight_rejects_unsupported_missing_cyclic_and_invalid_descendants() {
+        let root = object(EffectKind::Callback, 1, 1.);
+        let mut definitions = BTreeMap::from([
+            (0, vec![root]),
+            (1, vec![object(EffectKind::Particle, 2, 0.)]),
+        ]);
+        for kind in [EffectKind::Particle, EffectKind::Model] {
+            definitions.insert(1, vec![object(kind, 2, 0.)]);
+            assert!(matches!(
+                plan(0, &definitions),
+                Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
+            ));
+        }
+        definitions.remove(&1);
+        assert!(matches!(
+            plan(0, &definitions),
+            Err(EffectWorldError::UnknownEffect(1))
+        ));
+        definitions.insert(1, vec![object(EffectKind::Callback, 1, 2.)]);
+        definitions.insert(2, vec![object(EffectKind::Callback, 1, 1.)]);
+        assert!(matches!(
+            plan(0, &definitions),
+            Err(EffectWorldError::Cycle(1))
+        ));
+        definitions.insert(2, vec![object(EffectKind::Audio, 2, f32::NAN)]);
+        assert!(matches!(
+            plan(0, &definitions),
+            Err(EffectWorldError::Playback(PlaybackError::InvalidParameters))
+        ));
+        definitions.insert(2, vec![object(EffectKind::Audio, 2, 168.)]);
+        definitions
+            .get_mut(&0)
+            .unwrap()
+            .push(object(EffectKind::Callback, 1, 2.));
+        assert_eq!(plan(0, &definitions).unwrap().effects.len(), 3);
+        #[cfg(not(vita))]
+        {
+            definitions
+                .get_mut(&1)
+                .unwrap()
+                .push(quad_object(3, "test\\preflight\\quad.tga"));
+            assert!(plan(0, &definitions).is_ok());
+            definitions
+                .get_mut(&2)
+                .unwrap()
+                .push(object(EffectKind::Particle, 4, 0.));
+            assert!(matches!(
+                plan(0, &definitions),
+                Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
+            ));
+        }
+    }
+
+    #[test]
+    fn invalid_roots_and_batch_capacity_cannot_publish_half_a_root() {
+        let plan = Rc::new(
+            plan(
+                0,
+                &BTreeMap::from([(0, vec![object(EffectKind::Audio, 2, 168.); 2])]),
+            )
+            .unwrap(),
+        );
+        let mut world = EffectWorld::new(0.).unwrap();
+        let mut ids = EffectGroupIds::default();
+        assert_eq!(
+            world.start(&mut ids, plan.clone(), [f32::NAN; 3]),
+            Err(PlaybackError::InvalidParameters.into())
+        );
+        for _ in 0..2047 {
+            world
+                .pool
+                .insert_with(EffectKind::Audio, 2, 71, |_| {
+                    Ok(Instance {
+                        plan: plan.clone(),
+                        playback: Playback::Audio(AudioPlayback::new("wd".into(), 0.).unwrap()),
+                        clock: 0.,
+                    })
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            world.start(&mut ids, plan, [0.; 3]),
+            Err(InstanceError::Full.into())
+        );
+        assert_eq!(world.pool.instances().count(), 2047);
+        assert_eq!(world.group_active(71), Ok(true));
+        assert_eq!(ids.resolve(0), Ok(1));
+    }
+
+    #[test]
+    fn failed_descendant_frame_cannot_be_retried_or_report_false_completion() {
+        let mut root = object(EffectKind::Callback, 1, 1.);
+        root.object.tracks[0].words[1] = f32::MAX.to_bits();
+        let mut child = object(EffectKind::Callback, 1, 0.);
+        child.template.properties[4] = f32::MAX.to_bits();
+        let plan = Rc::new(plan(0, &BTreeMap::from([(0, vec![root]), (1, vec![child])])).unwrap());
+        let mut world = EffectWorld::new(0.).unwrap();
+        let mut ids = EffectGroupIds::default();
+        let group = world.start(&mut ids, plan.clone(), [0.; 3]).unwrap();
+        assert_eq!(
+            world.advance_to(f32::NAN),
+            Err(PlaybackError::InvalidClock.into())
+        );
+        world.advance_to(0.125).unwrap();
+        assert_eq!(
+            world.advance_to(0.25),
+            Err(PlaybackError::InvalidParameters.into())
+        );
+        assert_eq!(world.advance_to(0.25), Err(EffectWorldError::Faulted));
+        assert_eq!(world.group_active(group), Err(EffectWorldError::Faulted));
+        assert_eq!(
+            world.start(&mut ids, plan, [0.; 3]),
+            Err(EffectWorldError::Faulted)
+        );
+        world.clear();
+        assert_eq!(world.group_active(group), Ok(false));
+    }
+
+    #[cfg(not(vita))]
+    fn quad_object(id: u32, name: &str) -> PlannedObject {
+        let mut object = object(EffectKind::Quad, id, 0.);
+        object.template.resource_name = Some(name.into());
+        object.template.properties[..3].copy_from_slice(&[1, 1, 1]);
+        object.template.properties[8] = 2f32.to_bits();
+        object.template.properties[9] = 0xff403020;
+        object.template.properties[10] = 4;
+        object.template.properties[11] = 1;
+        object.object.tracks[0].words[18] = (-1f32).to_bits();
+        object.object.tracks[0].words[19] = f32::MAX.to_bits();
+        object.object.tracks[0].words[20] = 1;
+        object
+    }
+
+    #[cfg(not(vita))]
+    fn quad_resource(name: &str) -> super::super::quad_material::QuadTextureResource {
+        super::super::quad_material::QuadTextureResource::load_with(name, |path| {
+            if path.ends_with(".dds") {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            let mut bytes = vec![0; 18];
+            bytes[2] = 2;
+            bytes[12] = 1;
+            bytes[14] = 1;
+            bytes[16] = 32;
+            bytes.extend([10, 20, 30, 255]);
+            Ok(bytes)
+        })
+        .unwrap()
+    }
+
+    #[cfg(not(vita))]
+    #[test]
+    fn quad_world_preparation_is_retryable_and_owns_packets_across_world_clear() {
+        use super::super::{quad_material::QuadRenderContext, quad_projection::QuadProjection};
+        use radiance::rendering::MipmapMode;
+        let a = "test\\quad-world\\a.tga";
+        let b = "test\\quad-world\\b.tga";
+        let prepared = Rc::new(
+            plan(
+                0,
+                &BTreeMap::from([(0, vec![quad_object(1, a), quad_object(2, b)])]),
+            )
+            .unwrap(),
+        );
+        let mut world = EffectWorld::new(0.).unwrap();
+        let group = world
+            .start(&mut EffectGroupIds::default(), prepared, [10., 20., -30.])
+            .unwrap();
+        world.advance_to(0.125).unwrap();
+        world.advance_to(0.25).unwrap();
+        let camera = quad_camera();
+        let projection = QuadProjection::perspective(60., 192, 108, 1., 1000., 0).unwrap();
+        let context = QuadRenderContext::frame_baseline(MipmapMode::Disabled);
+        let mut resources = BTreeMap::from([(a.into(), quad_resource(a))]);
+        assert!(matches!(
+            world.prepare_quads(&resources, &camera, &projection, context),
+            Err(EffectWorldError::Playback(PlaybackError::InvalidParameters))
+        ));
+        resources.insert(b.into(), quad_resource(b));
+        assert!(matches!(
+            world.prepare_quads(
+                &resources,
+                &camera,
+                &projection,
+                QuadRenderContext {
+                    fog_enabled: true,
+                    ..context
+                }
+            ),
+            Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
+        ));
+        assert_eq!(world.group_active(group), Ok(true));
+        let batch = world
+            .prepare_quads(&resources, &camera, &projection, context)
+            .unwrap();
+        world.clear();
+        assert_eq!(world.group_active(group), Ok(false));
+        drop(world);
+        let a_texture = resources[a].texture.clone();
+        let b_texture = resources[b].texture.clone();
+        drop(resources);
+        let mut sink = Sink::default();
+        batch.submit(&mut sink).ok().unwrap();
+        assert_eq!(sink.draws.len(), 2);
+        for (draw, texture) in sink.draws.iter().zip([a_texture, b_texture]) {
+            assert_eq!(draw.vertices().count(), 6);
+            assert!(std::sync::Arc::ptr_eq(
+                &draw.material().textures()[0],
+                &texture
+            ));
+        }
+    }
+
+    #[cfg(not(vita))]
+    #[test]
+    fn quad_update_failure_blocks_rendering_and_completion_until_teardown() {
+        use super::super::{quad_material::QuadRenderContext, quad_projection::QuadProjection};
+        use radiance::rendering::MipmapMode;
+        let mut quad = quad_object(1, "test\\quad-world\\overflow.tga");
+        quad.template.properties[3] = f32::MAX.to_bits();
+        let prepared = Rc::new(plan(0, &BTreeMap::from([(0, vec![quad])])).unwrap());
+        let mut world = EffectWorld::new(0.).unwrap();
+        let group = world
+            .start(&mut EffectGroupIds::default(), prepared, [0.; 3])
+            .unwrap();
+        world.advance_to(0.125).unwrap();
+        world.advance_to(0.25).unwrap();
+        assert_eq!(
+            world.advance_to(2.),
+            Err(PlaybackError::InvalidParameters.into())
+        );
+        assert_eq!(world.advance_to(2.), Err(EffectWorldError::Faulted));
+        assert_eq!(world.group_active(group), Err(EffectWorldError::Faulted));
+        let projection = QuadProjection::perspective(60., 192, 108, 1., 1000., 0).unwrap();
+        let context = QuadRenderContext::frame_baseline(MipmapMode::Disabled);
+        assert!(matches!(
+            world.prepare_quads(&BTreeMap::new(), &quad_camera(), &projection, context),
+            Err(EffectWorldError::Faulted)
+        ));
+        world.clear();
+        assert_eq!(world.group_active(group), Ok(false));
+        assert!(
+            world
+                .prepare_quads(&BTreeMap::new(), &quad_camera(), &projection, context)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_EFFECT_WORLD_ORACLE"]
+    fn original_composed_pool_callbacks_audio_clocks_and_descendants_match() {
+        let path = std::env::var("PAL3_EFFECT_WORLD_ORACLE").expect("PAL3_EFFECT_WORLD_ORACLE");
+        let fixtures: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        check_original_world(fixtures, false, None);
+    }
+
+    #[cfg(not(vita))]
+    #[test]
+    #[ignore = "requires PAL3_QUAD_WORLD_ORACLE and PAL3_ASSET_PATH"]
+    fn original_composed_quad_world_reuse_clocks_children_and_ordered_render_batches_match() {
+        let path = std::env::var("PAL3_QUAD_WORLD_ORACLE").unwrap();
+        let fixtures: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        check_original_world(fixtures, true, None);
+    }
+
+    #[cfg(not(vita))]
+    #[test]
+    #[ignore = "requires PAL3_QUAD_AUTHORED_ORACLE and PAL3_ASSET_PATH"]
+    fn original_authored_quad_graphs_match_catalog_manager_and_frame_submissions() {
+        let fixtures: Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_QUAD_AUTHORED_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(fixtures["native_eye"].is_array());
+        let export = std::env::var("PAL3_QUAD_AUTHORED_FRAME_EXPORT").ok();
+        check_original_world(fixtures, true, export.as_deref());
+    }
+
+    fn check_original_world(fixtures: Value, staged_quads: bool, export: Option<&str>) {
+        let templates: BTreeMap<u32, EffectTemplate> = fixtures["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|template| {
+                let id = template["template_id"].as_u64().unwrap() as u32;
+                (
+                    id,
+                    EffectTemplate {
+                        id,
+                        kind: match template["kind_name"].as_str().unwrap() {
+                            "Callback" => EffectKind::Callback,
+                            "Audio" => EffectKind::Audio,
+                            "Quad" => EffectKind::Quad,
+                            other => panic!("Unsupported oracle template {other}"),
+                        },
+                        name: template["name"].as_str().unwrap().into(),
+                        audio_prefix: template["audio_prefix"].as_str().map(str::to_owned),
+                        resource_name: template["resource_name"].as_str().map(str::to_owned),
+                        properties: std::array::from_fn(|i| {
+                            template["properties"][i].as_u64().unwrap() as u32
+                        }),
+                    },
+                )
+            })
+            .collect();
+        #[cfg(not(vita))]
+        let resources: BTreeMap<String, super::super::quad_material::QuadTextureResource> =
+            if staged_quads {
+                use mini_fs::StoreExt;
+                use std::io::Read;
+                let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+                templates
+                    .values()
+                    .filter(|template| template.kind == EffectKind::Quad)
+                    .map(|template| {
+                        let name = template.resource_name.as_ref().unwrap();
+                        let resource = super::super::quad_material::QuadTextureResource::load_with(
+                            name,
+                            |path| {
+                                let mut bytes = Vec::new();
+                                vfs.open(path)?.read_to_end(&mut bytes)?;
+                                Ok(bytes)
+                            },
+                        )
+                        .unwrap();
+                        (name.clone(), resource)
+                    })
+                    .collect()
+            } else {
+                BTreeMap::new()
+            };
+        #[cfg(not(vita))]
+        let mut camera = quad_camera();
+        #[cfg(not(vita))]
+        let authored_catalog = fixtures["native_eye"].as_array().map(|eye| {
+            use common::store_ext::StoreExt2;
+            let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+            let catalog = EffectCatalog::read(
+                &vfs.read_to_end("/basedata/basedata/cbdata/flexeff.data")
+                    .unwrap(),
+            )
+            .unwrap();
+            for (id, template) in &templates {
+                assert_eq!(catalog.template(*id), Some(template));
+            }
+            for root in fixtures["supported_roots"].as_array().unwrap() {
+                let root = root.as_i64().unwrap() as i32;
+                assert!(EffectPlan::prepare(&catalog, root).is_ok(), "root {root}");
+            }
+            assert!(matches!(
+                EffectPlan::prepare(&catalog, 338),
+                Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
+            ));
+            let mut transform = radiance::math::Mat44::new_identity();
+            transform[0][0] = -1.;
+            transform[2][2] = -1.;
+            for axis in 0..3 {
+                transform[axis][3] =
+                    eye[axis].as_f64().unwrap() as f32 * if axis == 1 { 1. } else { -1. };
+            }
+            camera.transform_mut().set_matrix(transform);
+            catalog
+        });
+        #[cfg(not(vita))]
+        let (width, height) = if authored_catalog.is_some() {
+            (128, 128)
+        } else {
+            (192, 108)
+        };
+        #[cfg(not(vita))]
+        let projection = super::super::quad_projection::QuadProjection::perspective(
+            60., width, height, 1., 1000., 0,
+        )
+        .unwrap();
+        #[cfg(not(vita))]
+        let mut gpu_frames = Vec::new();
+        for (case, input) in fixtures["cases"].as_array().unwrap().iter().enumerate() {
+            let definitions: BTreeMap<i32, Vec<PlannedObject>> = input["definitions"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(id, objects)| {
+                    (
+                        id.parse().unwrap(),
+                        objects
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|object| {
+                                let template_id = object["template_id"].as_u64().unwrap() as u32;
+                                PlannedObject {
+                                    template: templates[&template_id].clone(),
+                                    object: EffectObject {
+                                        template_id,
+                                        tracks: object["tracks"]
+                                            .as_array()
+                                            .unwrap()
+                                            .iter()
+                                            .map(|track| EffectTrack {
+                                                words: std::array::from_fn(|i| {
+                                                    track[i].as_u64().unwrap() as u32
+                                                }),
+                                            })
+                                            .collect(),
+                                    },
+                                }
+                            })
+                            .collect(),
+                    )
+                })
+                .collect();
+            #[cfg(not(vita))]
+            if let Some(catalog) = &authored_catalog {
+                for (id, objects) in &definitions {
+                    assert_eq!(
+                        catalog.effect(*id).unwrap().objects,
+                        objects.iter().map(|o| o.object.clone()).collect::<Vec<_>>(),
+                        "authored effect {id}"
+                    );
+                }
+            }
+            let mut world = EffectWorld::new(0.).unwrap();
+            let mut ids = EffectGroupIds::default();
+            let mut groups = BTreeSet::from([0]);
+            for (frame, expected) in input["frames"].as_array().unwrap().iter().enumerate() {
+                let action = &expected["action"];
+                let mut returned = None;
+                let mut cues = Vec::<String>::new();
+                match action[0].as_str().unwrap() {
+                    "start" => {
+                        let effect = action[1].as_i64().unwrap() as i32;
+                        let origin =
+                            std::array::from_fn(|axis| action[2][axis].as_f64().unwrap() as f32);
+                        let prepared = plan(effect, &definitions).unwrap();
+                        #[cfg(not(vita))]
+                        let prepared = if let Some(catalog) = &authored_catalog {
+                            EffectPlan::prepare(catalog, effect).unwrap()
+                        } else {
+                            prepared
+                        };
+                        let group = world.start(&mut ids, Rc::new(prepared), origin).unwrap();
+                        groups.insert(group);
+                        returned = Some(group);
+                    }
+                    "tick" => {
+                        cues = world
+                            .advance_to(action[1].as_f64().unwrap() as f32)
+                            .unwrap()
+                            .into_iter()
+                            .map(|cue| cue.name)
+                            .collect()
+                    }
+                    "collect" => world.collect_finished(),
+                    "clear" => world.clear(),
+                    _ => panic!("Unknown action {action}"),
+                }
+                let entries: Vec<Value> = world.pool.instances().map(|(id, instance)| {
+                                        let ended = match &instance.payload.playback {
+                                            Playback::Callback(playback) => playback.finished(),
+                                            Playback::Audio(playback) => playback.finished(),
+                                            Playback::Quad(playback) => playback.timeline.finished(),
+                                        };
+                                        json!({
+                                            "slot": id.slot, "template_id": instance.template_id, "group": instance.group_id,
+                                            "finished": instance.finished, "ended": ended, "clock": instance.payload.clock,
+                                        })
+                                    }).collect();
+                let active: BTreeMap<String, bool> = groups
+                    .iter()
+                    .map(|&group| (group.to_string(), world.group_active(group).unwrap()))
+                    .collect();
+                let state = json!({ "entries": entries, "groups": active });
+                #[cfg(not(vita))]
+                if staged_quads {
+                    use super::super::quad_material::{QuadMaterial, QuadRenderContext};
+                    use radiance::rendering::{BlendMode, DepthMode, MipmapMode};
+                    let mut sink = Sink::default();
+                    world
+                        .prepare_quads(
+                            &resources,
+                            &camera,
+                            &projection,
+                            QuadRenderContext::frame_baseline(MipmapMode::Disabled),
+                        )
+                        .unwrap()
+                        .submit(&mut sink)
+                        .ok()
+                        .unwrap();
+                    let draws = expected["state"]["draws"].as_array().unwrap();
+                    assert_eq!(sink.draws.len(), draws.len(), "case {case}, frame {frame}");
+                    for (actual, native) in sink.draws.iter().zip(draws) {
+                        let mut vertices = Vec::new();
+                        for quad in native["quads"].as_array().unwrap() {
+                            let words: Vec<u32> = quad["words"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|word| word.as_u64().unwrap() as u32)
+                                .collect();
+                            for corner in [0, 1, 3, 3, 1, 2] {
+                                for word in [
+                                    words[corner * 3],
+                                    words[corner * 3 + 1],
+                                    words[corner * 3 + 2],
+                                    words[16],
+                                    words[12 + if corner == 0 || corner == 3 { 0 } else { 2 }],
+                                    words[12 + if corner < 2 { 1 } else { 3 }],
+                                ] {
+                                    vertices.extend(word.to_le_bytes());
+                                }
+                            }
+                        }
+                        assert_eq!(
+                            actual.vertices().data(),
+                            vertices,
+                            "case {case}, frame {frame}"
+                        );
+                        let view = std::array::from_fn(|row| {
+                            std::array::from_fn(|column| {
+                                f32::from_bits(
+                                    native["transform"][row * 4 + column].as_u64().unwrap() as u32,
+                                )
+                            })
+                        });
+                        assert_eq!(
+                            *actual.local_to_clip(),
+                            projection.clip_transform(view).unwrap()
+                        );
+                        let material_slot = native["material_slot"].as_u64().unwrap() as usize;
+                        let material = QuadMaterial::from_slot(material_slot).unwrap();
+                        assert_eq!(actual.material().debug_name(), material.resource_name);
+                        assert_eq!(
+                            actual.material().blend(),
+                            if material_slot % 2 == 0 {
+                                BlendMode::Additive
+                            } else {
+                                BlendMode::AlphaBlend
+                            },
+                        );
+                        assert_eq!(
+                            actual.material().depth(),
+                            if material_slot < 2 {
+                                DepthMode::Disabled
+                            } else {
+                                DepthMode::TestOnly
+                            },
+                        );
+                        assert_eq!(
+                            actual.material().samplers(),
+                            [QuadRenderContext::frame_baseline(MipmapMode::Disabled).sampler],
+                        );
+                        let slot = native["instance_slot"].as_u64().unwrap();
+                        let entry = expected["state"]["entries"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|entry| entry["slot"] == slot)
+                            .unwrap();
+                        let template = &templates[&(entry["template_id"].as_u64().unwrap() as u32)];
+                        let resource = &resources[template.resource_name.as_ref().unwrap()];
+                        assert!(std::sync::Arc::ptr_eq(
+                            &actual.material().textures()[0],
+                            &resource.texture
+                        ));
+                    }
+                    if export.is_some() {
+                        gpu_frames.push(json!({
+                            "case": case,
+                            "frame": frame,
+                            "draws": sink.draws.iter().zip(draws).map(|(draw, native)| {
+                                json!({
+                                    "vertices": draw.vertices().data(),
+                                    "matrix": draw.local_to_clip(),
+                                    "material_slot": native["material_slot"],
+                                    "texture": resources.values().position(|resource| {
+                                        std::sync::Arc::ptr_eq(
+                                            &draw.material().textures()[0], &resource.texture,
+                                        )
+                                    }).unwrap(),
+                                })
+                            }).collect::<Vec<_>>(),
+                        }));
+                    }
+                }
+                let mut expected = expected.clone();
+                if staged_quads {
+                    expected["state"].as_object_mut().unwrap().remove("draws");
+                }
+                assert_eq!(
+                    json!({
+                        "action": action, "returned": returned, "cues": cues, "state": state,
+                    }),
+                    expected,
+                    "case {case}, frame {frame}: {action}"
+                );
+            }
+        }
+        #[cfg(not(vita))]
+        if let Some(path) = export {
+            let textures: Vec<Value> = resources
+                .values()
+                .map(|resource| {
+                    resource.texture.with_image(|image| {
+                        let image = image.unwrap();
+                        json!({
+                            "name": resource.texture.cache_key(),
+                            "width": image.width(),
+                            "height": image.height(),
+                            "rgba": image.as_raw(),
+                        })
+                    })
+                })
+                .collect();
+            std::fs::write(
+                path,
+                serde_json::to_vec(&json!({
+                    "width": width, "height": height,
+                    "textures": textures, "frames": gpu_frames,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+    }
+}

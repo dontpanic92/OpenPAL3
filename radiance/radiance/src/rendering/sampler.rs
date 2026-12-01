@@ -15,12 +15,9 @@
 //! (LINEAR + REPEAT in all axes), so any caller that doesn't supply a
 //! `SamplerDef` keeps the legacy behavior bit-for-bit.
 //!
-//! Mipmap support is intentionally minimal: the field is carried but
-//! the Vulkan texture pipeline does not generate mip levels yet, so
-//! the chosen `MipmapMode` only takes effect once mip generation is
-//! wired up. `From<rwbs filter_mode>` collapses RW's MIP_* values to
-//! the matching non-mipped filter to avoid wrongly sampling a
-//! single-level image with a mip-aware sampler.
+//! The Vulkan texture pipeline generates mip chains. `MipmapMode::Disabled`
+//! clamps sampling to level zero; other modes expose the available chain.
+//! Linear filtering retains legacy anisotropy unless explicitly opted out.
 
 #[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
 pub enum FilterMode {
@@ -30,6 +27,8 @@ pub enum FilterMode {
 
 #[derive(Copy, Clone, Hash, PartialEq, Eq, Debug)]
 pub enum MipmapMode {
+    /// Sample only level zero even when the image has a mip chain.
+    Disabled,
     Nearest,
     Linear,
 }
@@ -50,6 +49,9 @@ pub struct SamplerDef {
     pub address_u: AddressMode,
     pub address_v: AddressMode,
     pub address_w: AddressMode,
+    /// Defaults to the existing enhanced filtering; native linear samplers
+    /// can explicitly opt out without switching to nearest filtering.
+    pub anisotropy: bool,
 }
 
 impl SamplerDef {
@@ -60,6 +62,7 @@ impl SamplerDef {
         address_u: AddressMode::Repeat,
         address_v: AddressMode::Repeat,
         address_w: AddressMode::Repeat,
+        anisotropy: true,
     };
 
     /// Sampler for UI / imgui textures (sprites, 9-slice chrome, video,
@@ -79,6 +82,7 @@ impl SamplerDef {
             address_u: address,
             address_v: address,
             address_w: address,
+            anisotropy: true,
         }
     }
 
@@ -94,6 +98,7 @@ impl SamplerDef {
             address_u,
             address_v,
             address_w: AddressMode::Repeat,
+            anisotropy: true,
         }
     }
 
@@ -102,7 +107,8 @@ impl SamplerDef {
         // when either mag or min filter is NEAREST. Pixel-art-style
         // assets that explicitly request NEAREST also look better
         // without anisotropic filtering.
-        matches!(self.mag_filter, FilterMode::Linear)
+        self.anisotropy
+            && matches!(self.mag_filter, FilterMode::Linear)
             && matches!(self.min_filter, FilterMode::Linear)
     }
 }

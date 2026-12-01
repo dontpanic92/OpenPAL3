@@ -14,12 +14,14 @@
 //! See `generated/pal3_scn.md` for the reverse-engineering write-up.
 
 pub mod camera;
+pub mod csf;
 pub mod cvd;
 pub mod effect;
 pub mod effect_link;
 pub mod gdb;
 pub mod lgt;
 pub mod msh;
+pub mod particle;
 pub mod scene_names;
 // pub mod dkl;  // added in the static-scenery baked-lighting phase
 // pub mod dkm;  // added in the static-scenery baked-lighting phase

@@ -4017,6 +4017,7 @@ dependencies = [
  "radiance-assets",
  "raw-window-handle",
  "serde",
+ "serde_json",
  "symphonia",
  "toml 0.7.8",
  "ttf-parser",

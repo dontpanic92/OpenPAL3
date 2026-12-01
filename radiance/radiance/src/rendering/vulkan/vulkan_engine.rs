@@ -81,6 +81,7 @@ pub struct VulkanRenderingEngine {
     descriptor_manager: Option<Rc<DescriptorManager>>,
     dub_manager: Option<Arc<DynamicUniformBufferManager>>,
     draw_frames: Vec<super::draw_frame::DrawFrame>,
+    pending_quads: Vec<crate::rendering::Pal3QuadDraw>,
     adhoc_command_runner: Rc<AdhocCommandRunner>,
 
     /// Directional shadow map, allocated once and shared with the swapchain.
@@ -159,12 +160,22 @@ pub struct VulkanRenderingEngine {
 }
 
 impl RenderingEngine for VulkanRenderingEngine {
+    fn submit_pal3_quads(
+        &mut self,
+        draws: Vec<crate::rendering::Pal3QuadDraw>,
+    ) -> Result<(), Vec<crate::rendering::Pal3QuadDraw>> {
+        self.pending_quads.extend(draws);
+        Ok(())
+    }
+
     fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, ui_frame: ImguiFrame) {
         if self.surface.is_none() {
+            self.pending_quads.clear();
             self.drain_pending_offscreen();
             return;
         }
         if self.swapchain.is_none() {
+            self.pending_quads.clear();
             self.drain_pending_offscreen();
             self.recreate_swapchain().unwrap();
             return;
@@ -255,9 +266,13 @@ impl RenderingEngine for VulkanRenderingEngine {
         self.drop_swapchain();
     }
 
-    fn begin_frame(&mut self) {}
+    fn begin_frame(&mut self) {
+        self.pending_quads.clear();
+    }
 
-    fn end_frame(&mut self) {}
+    fn end_frame(&mut self) {
+        self.pending_quads.clear();
+    }
 
     fn render_scene_to_target(
         &mut self,
@@ -758,6 +773,7 @@ impl VulkanRenderingEngine {
             descriptor_manager: Some(descriptor_manager),
             dub_manager: Some(dub_manager),
             draw_frames,
+            pending_quads: Vec::new(),
             adhoc_command_runner,
             shadow_map,
             component_factory,
@@ -924,8 +940,17 @@ impl VulkanRenderingEngine {
         if let Some(camera) = camera {
             Self::update_camera_clips(&entities, camera);
         }
+        let quads = std::mem::take(&mut self.pending_quads)
+            .into_iter()
+            .map(|draw| {
+                let material = self
+                    .component_factory
+                    .get_or_create_material(&draw.material);
+                (draw, material)
+            })
+            .collect::<Vec<_>>();
         let updated_vros = crate::perf::time("vulkan.render.ubo_update_total_ns", || {
-            self.draw_frames[frame].prepare(&entities)
+            self.draw_frames[frame].prepare_with_quads(&entities, &quads)
         });
         crate::perf::gauge("vulkan.render.updated_vros", updated_vros);
 

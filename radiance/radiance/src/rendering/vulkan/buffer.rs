@@ -77,7 +77,7 @@ impl Buffer {
             vk_mem::MemoryUsage::Auto,
         )?;
 
-        dynamic_buffer.copy_memory_from(data);
+        dynamic_buffer.try_copy_memory_from(data)?;
         Ok(dynamic_buffer)
     }
 
@@ -145,7 +145,10 @@ impl Buffer {
         buffer_usage: vk::BufferUsageFlags,
         memory_usage: vk_mem::MemoryUsage,
     ) -> Result<Self, Box<dyn Error>> {
-        let buffer_size = element_count as u64 * element_size as u64;
+        let buffer_size = (element_count as u64)
+            .checked_mul(element_size as u64)
+            .filter(|_| u32::try_from(element_count).is_ok())
+            .ok_or(vk::Result::ERROR_OUT_OF_HOST_MEMORY)?;
         let (buffer, allocation) = {
             let allcation_create_info = vk_mem::AllocationCreateInfo {
                 usage: memory_usage,
@@ -165,7 +168,7 @@ impl Buffer {
                 .usage(buffer_usage)
                 .size(buffer_size);
 
-            unsafe { allocator.create_buffer(&buffer_create_info, &allcation_create_info) }.unwrap()
+            unsafe { allocator.create_buffer(&buffer_create_info, &allcation_create_info) }?
         };
 
         Ok(Self {
@@ -195,32 +198,45 @@ impl Buffer {
     }
 
     pub fn copy_memory_from<T>(&mut self, data: &[T]) {
-        self.map_memory_do(|dst| {
-            unsafe {
-                std::ptr::copy(
-                    data.as_ptr() as *const u8,
-                    dst,
-                    data.len() * std::mem::size_of::<T>(),
-                )
-            };
-        });
+        self.try_copy_memory_from(data).expect("copy mapped buffer");
+    }
+
+    pub fn try_copy_memory_from<T>(&mut self, data: &[T]) -> Result<(), Box<dyn Error>> {
+        let size = data
+            .len()
+            .checked_mul(size_of::<T>())
+            .filter(|&size| size as u64 <= self.buffer_size)
+            .ok_or(vk::Result::ERROR_OUT_OF_HOST_MEMORY)?;
+        self.try_map_memory_do(|dst| {
+            unsafe { std::ptr::copy(data.as_ptr() as *const u8, dst, size) };
+        })
     }
 
     pub fn map_memory_do<F: FnMut(*mut u8)>(&mut self, mut action: F) {
-        let dst = unsafe { self.allocator.map_memory(&mut self.allocation).unwrap() };
+        self.try_map_memory_do(&mut action).expect("map buffer");
+    }
 
-        if dst == std::ptr::null_mut() {
-            panic!("Unable to map the dest memory");
+    fn try_map_memory_do<F: FnMut(*mut u8)>(
+        &mut self,
+        mut action: F,
+    ) -> Result<(), Box<dyn Error>> {
+        let dst = unsafe { self.allocator.map_memory(&mut self.allocation) }?;
+
+        if dst.is_null() {
+            unsafe { self.allocator.unmap_memory(&mut self.allocation) };
+            return Err(vk::Result::ERROR_MEMORY_MAP_FAILED.into());
         }
 
         action(dst);
 
-        self.allocator
-            .flush_allocation(&self.allocation, 0, self.buffer_size)
-            .expect("flush mapped buffer");
+        let result = self
+            .allocator
+            .flush_allocation(&self.allocation, 0, self.buffer_size);
         unsafe {
             self.allocator.unmap_memory(&mut self.allocation);
         }
+        result?;
+        Ok(())
     }
 
     /// Map the buffer, copy `size` bytes from the mapping into a

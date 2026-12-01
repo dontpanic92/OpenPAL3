@@ -18,6 +18,18 @@ pub struct CapturedFrame {
 }
 
 pub trait RenderingEngine {
+    /// Enqueue owned packets for this frame's main scene pass. Unsupported
+    /// backends return the entire batch unchanged. Offscreen previews do not
+    /// consume it. Submit between `begin_frame` and `render`; callers must
+    /// resubmit each frame, including after surface-loss or resize skips.
+    #[cfg(not(vita))]
+    fn submit_pal3_quads(
+        &mut self,
+        draws: Vec<super::Pal3QuadDraw>,
+    ) -> Result<(), Vec<super::Pal3QuadDraw>> {
+        Err(draws)
+    }
+
     fn begin_frame(&mut self);
     fn end_frame(&mut self);
     /// Record + present one frame. `scene` is optional so the engine can

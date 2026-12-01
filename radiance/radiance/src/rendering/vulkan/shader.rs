@@ -98,6 +98,19 @@ impl VulkanShader {
             descs.push(texcoord2_attr);
         }
 
+        if let Some(offset) = self
+            .vertex_component_layout
+            .get_offset(VertexComponents::DIFFUSE_ARGB)
+        {
+            descs.push(
+                vk::VertexInputAttributeDescription::default()
+                    .offset(offset as u32)
+                    .binding(0)
+                    .location(4)
+                    .format(vk::Format::R32_UINT),
+            );
+        }
+
         descs
     }
 
@@ -182,9 +195,19 @@ static PAL3_PROP_VERT: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_prop.vert.spv"));
 static PAL3_PROP_FRAG: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_prop.frag.spv"));
+static PAL3_QUAD_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_quad.vert.spv"));
+static PAL3_QUAD_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_quad.frag.spv"));
 
 fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
     match shader {
+        ShaderProgram::Pal3Quad => ShaderProgramData::new(
+            "pal3_quad",
+            PAL3_QUAD_VERT,
+            PAL3_QUAD_FRAG,
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+        ),
         ShaderProgram::TexturedNoLight => ShaderProgramData::new(
             "simple_shader",
             SIMPLE_TRIANGLE_VERT,

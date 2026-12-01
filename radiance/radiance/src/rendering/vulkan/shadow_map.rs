@@ -427,6 +427,9 @@ impl Drop for ShadowMap {
 
 fn program_components(program: ShaderProgram) -> VertexComponents {
     match program {
+        ShaderProgram::Pal3Quad => {
+            VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD
+        }
         ShaderProgram::TexturedNoLight => VertexComponents::POSITION | VertexComponents::TEXCOORD,
         ShaderProgram::TexturedLightmap => {
             VertexComponents::POSITION | VertexComponents::TEXCOORD | VertexComponents::TEXCOORD2

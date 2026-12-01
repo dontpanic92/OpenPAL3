@@ -44,6 +44,12 @@ pub enum ShaderProgram {
     /// `POSITION | NORMAL | TEXCOORD`. Lives under `shaders/openpal3/`.
     Pal3Prop,
 
+    /// Native PAL3 quad stream: XYZ, packed ARGB, UV; straight texture*diffuse.
+    /// The instance matrix is the complete native local-to-D3D-clip transform,
+    /// not a world matrix. No camera view or depth remap is applied again.
+    #[cfg(not(vita))]
+    Pal3Quad,
+
     /// PAL5 terrain multi-layer splat shader. Blends up to four terrain
     /// textures (`texSampler[0..4]`) per-texel by a weight atlas
     /// (`texSampler[4]`, RGBA = the four layers' weights), then applies the

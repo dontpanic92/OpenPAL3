@@ -1,0 +1,963 @@
+use crate::rendering::{
+    BlendMode, CullMode, DepthMode, MaterialDef, MipmapMode, Pal3QuadDraw, SamplerDef,
+    ShaderProgram, TextureStore, VertexBuffer, VertexComponents,
+    vulkan::{
+        adhoc_command_runner::AdhocCommandRunner,
+        buffer::{Buffer, BufferType},
+        creation_helpers,
+        descriptor_managers::DescriptorManager,
+        device::Device,
+        draw_frame::{DrawFrame, QuadPrepareFailure},
+        image::Image,
+        image_view::ImageView,
+        instance::Instance,
+        material::VulkanMaterial,
+        pipeline_manager::PipelineManager,
+        render_pass::RenderPass,
+        shader_cache::VulkanShaderCache,
+        texture::VulkanTextureStore,
+        uniform_buffers::DynamicUniformBufferManager,
+    },
+};
+use ash::vk;
+use std::{rc::Rc, sync::Arc};
+
+fn vertices(z: f32) -> VertexBuffer {
+    let mut bytes = Vec::new();
+    for (x, y, u) in [
+        (-0.5f32, -0.5f32, 0.375f32),
+        (0.5, -0.5, 4.375),
+        (-0.5, 0.5, 0.375),
+        (-0.5, 0.5, 0.375),
+        (0.5, -0.5, 4.375),
+        (0.5, 0.5, 4.375),
+    ] {
+        for value in [x, y, z] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0x80a040c0u32.to_le_bytes());
+        for value in [u, 0.25] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    VertexBuffer::new_with_data_blob(
+        VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD,
+        bytes,
+    )
+}
+
+fn draw(
+    z: f32,
+    material: MaterialDef,
+    mut native: [[f32; 4]; 4],
+    perspective: bool,
+) -> Pal3QuadDraw {
+    let mut vertices = vertices(z);
+    if perspective {
+        // Original square 90-degree projection, near=1/far=2, with fixed
+        // D3D view Z reflection. Keep the same screen coverage and NDC depth.
+        let distance = 2. / (2. - z);
+        for index in 0..vertices.count() {
+            vertices.set_vertex_blob(index, |bytes| {
+                for offset in [0, 4] {
+                    let value = f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+                    bytes[offset..offset + 4].copy_from_slice(&(value * distance).to_le_bytes());
+                }
+                bytes[8..12].copy_from_slice(&(-distance).to_le_bytes());
+            });
+        }
+        native[2][2] = -2.;
+        native[2][3] = -1.;
+        native[3][0] *= distance;
+        native[3][1] *= distance;
+        native[3][2] = -2.;
+        native[3][3] = 0.;
+    }
+    Pal3QuadDraw::new(vertices, material, native).unwrap()
+}
+
+fn expected_pixel(blends: impl IntoIterator<Item = bool>) -> [u8; 4] {
+    // Wrapped, minified UVs land 1/4 of the way from texel zero to one.
+    // This distinguishes linear base-level sampling from nearest/mip/anisotropy.
+    let texture = [152.5, 132.5, 55., 159.75];
+    let diffuse = [160., 64., 192., 128.];
+    let source = std::array::from_fn::<_, 4, _>(|i| texture[i] * diffuse[i] / (255. * 255.));
+    let mut destination = [20u8, 40, 60, 80];
+    for additive in blends {
+        for i in 0..4 {
+            let factor = if additive { 1. } else { 1. - source[3] };
+            destination[i] = (source[i] * source[3] * 255. + f64::from(destination[i]) * factor)
+                .round()
+                .clamp(0., 255.) as u8;
+        }
+    }
+    destination
+}
+
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn native_quad_gpu_preserves_argb_blending_depth_projection_and_linear_wrap_sampling() {
+    check_quad_gpu(None);
+}
+
+#[test]
+#[ignore = "requires PAL3_QUAD_AUTHORED_FRAMES and a working Vulkan loader/ICD"]
+fn original_authored_quad_frames_match_reference_pixels_with_shipped_textures() {
+    let frames = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_QUAD_AUTHORED_FRAMES").unwrap()).unwrap(),
+    )
+    .unwrap();
+    check_quad_gpu(Some(frames));
+}
+
+fn check_quad_gpu(authored: Option<AuthoredQuadFrames>) {
+    let entry = Rc::new(unsafe { ash::Entry::load().unwrap() });
+    let instance = Rc::new(Instance::new(entry));
+    let physical = creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
+    let family = unsafe {
+        instance
+            .vk_instance()
+            .get_physical_device_queue_family_properties(physical)
+    }
+    .iter()
+    .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+    .unwrap() as u32;
+    let device = Rc::new(Device::new(instance.clone(), physical, family));
+    let allocator = Rc::new(unsafe {
+        vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
+            instance.vk_instance(),
+            device.vk_device(),
+            physical,
+        ))
+        .unwrap()
+    });
+    let pool = device
+        .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family))
+        .unwrap();
+    let runner = Rc::new(AdhocCommandRunner::new(
+        device.clone(),
+        pool,
+        device.get_device_queue(family, 0),
+    ));
+    {
+        let descriptors = Rc::new(
+            DescriptorManager::new(device.clone(), &instance, physical, &allocator, &runner)
+                .unwrap(),
+        );
+        let manager = Arc::new(DynamicUniformBufferManager::new(
+            instance
+                .get_physical_device_properties(physical)
+                .limits
+                .min_uniform_buffer_offset_alignment,
+        ));
+        let extent = authored
+            .as_ref()
+            .map(|frames| vk::Extent2D {
+                width: frames.width,
+                height: frames.height,
+            })
+            .unwrap_or(vk::Extent2D {
+                width: 4,
+                height: 4,
+            });
+        let color = Image::new_color_attachment_image_with(
+            &allocator,
+            extent.width,
+            extent.height,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+        )
+        .unwrap();
+        let depth = Image::new_depth_image(
+            instance.vk_instance(),
+            physical,
+            &allocator,
+            extent.width,
+            extent.height,
+        )
+        .unwrap();
+        let color_view =
+            ImageView::new_color_image_view(device.clone(), color.vk_image(), color.vk_format(), 1)
+                .unwrap();
+        let depth_view =
+            ImageView::new_depth_image_view(device.clone(), depth.vk_image(), depth.vk_format())
+                .unwrap();
+        let render_pass = RenderPass::new_offscreen_blit_src(
+            device.clone(),
+            color.vk_format(),
+            depth.vk_format(),
+        );
+        let attachments = [color_view.vk_image_view(), depth_view.vk_image_view()];
+        let framebuffer = device
+            .create_framebuffer(
+                &vk::FramebufferCreateInfo::default()
+                    .render_pass(render_pass.vk_render_pass())
+                    .attachments(&attachments)
+                    .width(extent.width)
+                    .height(extent.height)
+                    .layers(1),
+            )
+            .unwrap();
+        let shaders = VulkanShaderCache::new(device.clone());
+        let mut textures = VulkanTextureStore::new();
+        let mut pipelines = PipelineManager::new(
+            device.clone(),
+            &descriptors,
+            color.vk_format(),
+            depth.vk_format(),
+            extent,
+        );
+        let mut readback =
+            Buffer::new_staging_dst(&allocator, (extent.width * extent.height * 4) as usize)
+                .unwrap();
+        let mut target = QuadReadback {
+            runner: &runner,
+            render_pass: &render_pass,
+            framebuffer,
+            extent,
+            color: color.vk_image(),
+            readback: &mut readback,
+            pipelines: &mut pipelines,
+        };
+        let mut bounded =
+            Buffer::new_dynamic_buffer_with_data(&allocator, BufferType::Vertex, &[7u8; 16])
+                .unwrap();
+        assert!(bounded.try_copy_memory_from(&[9u8; 17]).is_err());
+        assert_eq!(bounded.read_into_vec(16), [7u8; 16]);
+        if authored.is_none() {
+            for perspective in [false, true] {
+                for slot in 0..4 {
+                    for clear_depth in [0.4f32, 0.5, 0.8] {
+                        let texture = TextureStore::get_or_update_straight(
+                            &format!(
+                                "test::pal3-ordered-quad-{perspective}-{slot}-{}",
+                                clear_depth.to_bits()
+                            ),
+                            || {
+                                Some(
+                                    image::RgbaImage::from_raw(
+                                        2,
+                                        2,
+                                        vec![
+                                            200, 100, 50, 128, 10, 230, 70, 255, 250, 50, 90, 255,
+                                            50, 250, 10, 255,
+                                        ],
+                                    )
+                                    .unwrap(),
+                                )
+                            },
+                        );
+                        let additive = slot % 2 == 0;
+                        let def = MaterialDef::builder(ShaderProgram::Pal3Quad)
+                            .textures_with_samplers(
+                                vec![texture.clone()],
+                                vec![SamplerDef {
+                                    mipmap_mode: MipmapMode::Disabled,
+                                    anisotropy: false,
+                                    ..SamplerDef::DEFAULT
+                                }],
+                            )
+                            .blend(if additive {
+                                BlendMode::Additive
+                            } else {
+                                BlendMode::AlphaBlend
+                            })
+                            .depth(if slot < 2 {
+                                DepthMode::Disabled
+                            } else {
+                                DepthMode::TestOnly
+                            })
+                            .cull(CullMode::None)
+                            .build();
+                        let material = Rc::new(VulkanMaterial::new(
+                            &def,
+                            &device,
+                            &allocator,
+                            &runner,
+                            &mut textures,
+                            &shaders,
+                            &descriptors,
+                        ));
+                        let other_def = def
+                            .clone()
+                            .with_blend(if additive {
+                                BlendMode::AlphaBlend
+                            } else {
+                                BlendMode::Additive
+                            })
+                            .with_depth(def.depth());
+                        let alternate = Rc::new(VulkanMaterial::new(
+                            &other_def,
+                            &device,
+                            &allocator,
+                            &runner,
+                            &mut textures,
+                            &shaders,
+                            &descriptors,
+                        ));
+                        let mut native = [[0f32; 4]; 4];
+                        for i in 0..4 {
+                            native[i][i] = 1.;
+                        }
+                        native[3][0] = 0.5;
+                        native[3][1] = 0.5;
+                        let mut frame = DrawFrame::new(&allocator, &descriptors, &manager);
+                        let empty = VertexBuffer::new(vertices(0.4).components(), 0);
+                        let draws = vec![
+                            (
+                                draw(0.4, def.clone(), native, perspective),
+                                material.clone(),
+                            ),
+                            (
+                                Pal3QuadDraw::new(empty, def.clone(), native).unwrap(),
+                                material.clone(),
+                            ),
+                            (
+                                draw(0.6, other_def.clone(), native, perspective),
+                                alternate.clone(),
+                            ),
+                            (
+                                draw(0.4, def.clone(), native, perspective),
+                                material.clone(),
+                            ),
+                        ];
+                        frame.prepare_with_quads(&[], &draws);
+                        let mut next = DrawFrame::new(&allocator, &descriptors, &manager);
+                        native[3][0] = -0.5;
+                        native[3][1] = -0.5;
+                        next.prepare_with_quads(
+                            &[],
+                            &[(
+                                draw(0.1, other_def.clone(), native, perspective),
+                                alternate.clone(),
+                            )],
+                        );
+                        let weak = Rc::downgrade(&material);
+                        let weak_alternate = Rc::downgrade(&alternate);
+                        let weak_texture = Rc::downgrade(&material.textures()[0]);
+                        drop(draws);
+                        drop(material);
+                        drop(alternate);
+                        textures = VulkanTextureStore::new();
+                        assert!(weak.upgrade().is_some() && weak_texture.upgrade().is_some());
+                        let mut render_current =
+                            |current: &DrawFrame| target.render(current, clear_depth);
+                        if !perspective && slot == 0 && clear_depth == 0.4 {
+                            let mut failure_native = [[0f32; 4]; 4];
+                            for i in 0..4 {
+                                failure_native[i][i] = 1.;
+                            }
+                            failure_native[3][0] = 0.5;
+                            failure_native[3][1] = 0.5;
+                            let failures = [
+                                QuadPrepareFailure::Descriptor(0),
+                                QuadPrepareFailure::Descriptor(1),
+                                QuadPrepareFailure::VertexUpload,
+                                QuadPrepareFailure::ModelBuffer,
+                            ];
+                            for failure in failures {
+                                let mut failed = DrawFrame::new(&allocator, &descriptors, &manager);
+                                let material = weak.upgrade().unwrap();
+                                let alternate = weak_alternate.upgrade().unwrap();
+                                let mut draws: Vec<_> = (0..63)
+                                    .map(|_| {
+                                        (
+                                            Pal3QuadDraw::new(
+                                                VertexBuffer::new(vertices(0.4).components(), 0),
+                                                def.clone(),
+                                                failure_native,
+                                            )
+                                            .unwrap(),
+                                            material.clone(),
+                                        )
+                                    })
+                                    .collect();
+                                draws.extend([
+                                    (
+                                        draw(0.4, def.clone(), failure_native, false),
+                                        material.clone(),
+                                    ),
+                                    (
+                                        draw(0.4, other_def.clone(), failure_native, false),
+                                        alternate.clone(),
+                                    ),
+                                ]);
+                                assert_eq!(failed.prepare_with_quads(&[], &draws[63..]), 2);
+                                failed.quad_failure = Some(failure);
+                                assert_eq!(failed.prepare_with_quads(&[], &draws), 0);
+                                assert!(failed.quad_failure.is_none());
+                                let pixels = render_current(&failed);
+                                assert!(pixels.chunks_exact(4).all(|p| p == [20, 40, 60, 80]));
+                                assert_eq!(failed.prepare_with_quads(&[], &draws), 65);
+                                let pixels = render_current(&failed);
+                                for y in 0..4 {
+                                    for x in 0..4 {
+                                        let expected = if x >= 2 && y < 2 {
+                                            expected_pixel([additive, !additive])
+                                        } else {
+                                            [20, 40, 60, 80]
+                                        };
+                                        assert!(
+                                            pixels[(y * 4 + x) * 4..(y * 4 + x + 1) * 4]
+                                                .iter()
+                                                .zip(expected)
+                                                .all(|(&a, b)| a.abs_diff(b) <= 1)
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        for frame_index in 0..3 {
+                            let current = if frame_index == 1 { &next } else { &frame };
+                            let pixels = render_current(current);
+                            let foreground = if frame_index == 0 {
+                                expected_pixel(
+                                    [(0.4, additive), (0.6, !additive), (0.4, additive)]
+                                        .into_iter()
+                                        .filter(|(z, _)| slot < 2 || *z < clear_depth)
+                                        .map(|(_, blend)| blend),
+                                )
+                            } else {
+                                expected_pixel([!additive])
+                            };
+                            for y in 0..4 {
+                                for x in 0..4 {
+                                    let inside = match frame_index {
+                                        0 => x >= 2 && y < 2,
+                                        1 => x < 2 && y >= 2,
+                                        _ => x >= 2 && y >= 2,
+                                    };
+                                    let expected =
+                                        if inside { foreground } else { [20, 40, 60, 80] };
+                                    let actual = &pixels[(y * 4 + x) * 4..(y * 4 + x + 1) * 4];
+                                    assert!(
+                                        actual
+                                            .iter()
+                                            .zip(expected)
+                                            .all(|(&a, b)| a.abs_diff(b) <= 1),
+                                        "perspective={perspective} frame={frame_index} slot={slot} depth={clear_depth} pixel=({x},{y}) actual={actual:?} expected={expected:?}"
+                                    );
+                                }
+                                if frame_index == 0 {
+                                    frame.prepare(&[]);
+                                    assert!(weak.upgrade().is_none());
+                                    native[3][0] = 0.5;
+                                    frame.prepare_with_quads(
+                                        &[],
+                                        &[(
+                                            draw(0.1, other_def.clone(), native, perspective),
+                                            weak_alternate.upgrade().unwrap(),
+                                        )],
+                                    );
+                                    assert!(weak_texture.upgrade().is_some());
+                                } else if frame_index == 1 {
+                                    next.prepare(&[]);
+                                    assert!(weak_alternate.upgrade().is_some());
+                                } else {
+                                    frame.prepare(&[]);
+                                    assert!(weak_alternate.upgrade().is_none());
+                                    assert!(weak_texture.upgrade().is_none());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(authored) = authored {
+            let gpu_textures: Vec<_> = authored
+                .textures
+                .iter()
+                .map(|texture| {
+                    TextureStore::get_or_update_straight(&texture.name, || {
+                        Some(
+                            image::RgbaImage::from_raw(
+                                texture.width,
+                                texture.height,
+                                texture.rgba.clone(),
+                            )
+                            .unwrap(),
+                        )
+                    })
+                })
+                .collect();
+            let mut materials = std::collections::BTreeMap::new();
+            let mut frame = DrawFrame::new(&allocator, &descriptors, &manager);
+            let mut visible_cases = std::collections::BTreeSet::new();
+            let mut cases = std::collections::BTreeSet::new();
+            let mut checked = 0;
+            for input in &authored.frames {
+                cases.insert(input.case);
+                let draws: Vec<_> = input
+                    .draws
+                    .iter()
+                    .map(|draw| {
+                        assert!(draw.material_slot < 4);
+                        let def = MaterialDef::builder(ShaderProgram::Pal3Quad)
+                            .textures_with_samplers(
+                                vec![gpu_textures[draw.texture].clone()],
+                                vec![SamplerDef {
+                                    mipmap_mode: MipmapMode::Disabled,
+                                    anisotropy: false,
+                                    ..SamplerDef::DEFAULT
+                                }],
+                            )
+                            .blend(if draw.material_slot % 2 == 0 {
+                                BlendMode::Additive
+                            } else {
+                                BlendMode::AlphaBlend
+                            })
+                            .depth(if draw.material_slot < 2 {
+                                DepthMode::Disabled
+                            } else {
+                                DepthMode::TestOnly
+                            })
+                            .cull(CullMode::None)
+                            .build();
+                        let material = materials
+                            .entry((draw.texture, draw.material_slot))
+                            .or_insert_with(|| {
+                                Rc::new(VulkanMaterial::new(
+                                    &def,
+                                    &device,
+                                    &allocator,
+                                    &runner,
+                                    &mut textures,
+                                    &shaders,
+                                    &descriptors,
+                                ))
+                            });
+                        (
+                            Pal3QuadDraw::new(
+                                VertexBuffer::new_with_data_blob(
+                                    vertices(0.).components(),
+                                    draw.vertices.clone(),
+                                ),
+                                def,
+                                draw.matrix,
+                            )
+                            .unwrap(),
+                            material.clone(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(frame.prepare_with_quads(&[], &draws), draws.len() as u64);
+                let pixels = target.render(&frame, 1.);
+                if draws.is_empty() {
+                    assert!(pixels.chunks_exact(4).all(|p| p == [20, 40, 60, 80]));
+                }
+                if pixels.chunks_exact(4).any(|p| p[..3] != [20, 40, 60]) {
+                    visible_cases.insert(input.case);
+                }
+                let triangles = reference_triangles(input, target.extent);
+                for y in (3..authored.height).step_by(7) {
+                    for x in (3..authored.width).step_by(7) {
+                        let Some(expected) = reference_pixel(
+                            &triangles,
+                            &authored.textures,
+                            [f64::from(x) + 0.5, f64::from(y) + 0.5],
+                        ) else {
+                            continue;
+                        };
+                        let offset = ((y * authored.width + x) * 4) as usize;
+                        let actual = &pixels[offset..offset + 4];
+                        // Filtered UNORM rounding accumulates across overlapping draws.
+                        assert!(
+                            actual
+                                .iter()
+                                .zip(expected)
+                                .all(|(&a, b)| a.abs_diff(b) <= 3),
+                            "case={} frame={} pixel=({x},{y}) actual={actual:?} reference={expected:?}",
+                            input.case,
+                            input.frame
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(!cases.is_empty());
+            assert_eq!(
+                visible_cases, cases,
+                "every authored graph must actually render RGB"
+            );
+            eprintln!(
+                "PASS: {} authored Vulkan readbacks; {checked} independent interior pixel comparisons; {} RGB-visible graphs; {} shipped textures",
+                authored.frames.len(),
+                cases.len(),
+                authored.textures.len()
+            );
+        }
+        device.destroy_framebuffer(framebuffer);
+    }
+    device.destroy_command_pool(pool);
+}
+
+struct QuadReadback<'a> {
+    runner: &'a AdhocCommandRunner,
+    render_pass: &'a RenderPass,
+    framebuffer: vk::Framebuffer,
+    extent: vk::Extent2D,
+    color: vk::Image,
+    readback: &'a mut Buffer,
+    pipelines: &'a mut PipelineManager,
+}
+
+impl QuadReadback<'_> {
+    fn render(&mut self, frame: &DrawFrame, depth: f32) -> Vec<u8> {
+        self.runner
+            .run_commands_one_shot(|dev, cb| unsafe {
+                let device = dev.vk_device();
+                let clears = [
+                    vk::ClearValue {
+                        color: vk::ClearColorValue {
+                            float32: [20. / 255., 40. / 255., 60. / 255., 80. / 255.],
+                        },
+                    },
+                    vk::ClearValue {
+                        depth_stencil: vk::ClearDepthStencilValue { depth, stencil: 0 },
+                    },
+                ];
+                device.cmd_begin_render_pass(
+                    *cb,
+                    &vk::RenderPassBeginInfo::default()
+                        .render_pass(self.render_pass.vk_render_pass())
+                        .framebuffer(self.framebuffer)
+                        .render_area(vk::Rect2D {
+                            offset: vk::Offset2D::default(),
+                            extent: self.extent,
+                        })
+                        .clear_values(&clears),
+                    vk::SubpassContents::INLINE,
+                );
+                device.cmd_set_viewport(
+                    *cb,
+                    0,
+                    &[vk::Viewport::default()
+                        .width(self.extent.width as f32)
+                        .height(self.extent.height as f32)
+                        .max_depth(1.)],
+                );
+                frame.record_quads(dev, *cb, self.pipelines);
+                device.cmd_end_render_pass(*cb);
+                device.cmd_pipeline_barrier(
+                    *cb,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                    &[],
+                    &[],
+                );
+                device.cmd_copy_image_to_buffer(
+                    *cb,
+                    self.color,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    self.readback.vk_buffer(),
+                    &[vk::BufferImageCopy::default()
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .layer_count(1),
+                        )
+                        .image_extent(vk::Extent3D {
+                            width: self.extent.width,
+                            height: self.extent.height,
+                            depth: 1,
+                        })],
+                );
+            })
+            .unwrap();
+        self.readback
+            .read_into_vec((self.extent.width * self.extent.height * 4) as usize)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AuthoredQuadFrames {
+    width: u32,
+    height: u32,
+    textures: Vec<AuthoredTexture>,
+    frames: Vec<AuthoredFrame>,
+}
+
+#[derive(serde::Deserialize)]
+struct AuthoredTexture {
+    name: String,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+#[derive(serde::Deserialize)]
+struct AuthoredFrame {
+    case: usize,
+    frame: usize,
+    draws: Vec<AuthoredDraw>,
+}
+
+#[derive(serde::Deserialize)]
+struct AuthoredDraw {
+    vertices: Vec<u8>,
+    matrix: [[f32; 4]; 4],
+    material_slot: usize,
+    texture: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ReferenceVertex {
+    clip: [f64; 4],
+    uv: [f64; 2],
+    color: [f64; 4],
+}
+
+struct ReferenceTriangle {
+    vertices: [ReferenceVertex; 3],
+    screen: [[f64; 2]; 3],
+    texture: usize,
+    slot: usize,
+}
+
+fn reference_triangles(frame: &AuthoredFrame, extent: vk::Extent2D) -> Vec<ReferenceTriangle> {
+    let mut triangles = Vec::new();
+    for draw in &frame.draws {
+        assert_eq!(draw.vertices.len() % 72, 0);
+        for bytes in draw.vertices.chunks_exact(72) {
+            let mut polygon: Vec<_> = bytes
+                .chunks_exact(24)
+                .map(|vertex| {
+                    let xyz: [f32; 4] = std::array::from_fn(|axis| {
+                        if axis == 3 {
+                            1.
+                        } else {
+                            f32::from_le_bytes(vertex[axis * 4..axis * 4 + 4].try_into().unwrap())
+                        }
+                    });
+                    let mut clip: [f64; 4] = std::array::from_fn(|axis| {
+                        f64::from((0..4).map(|i| xyz[i] * draw.matrix[i][axis]).sum::<f32>())
+                    });
+                    clip[1] = -clip[1];
+                    let argb = u32::from_le_bytes(vertex[12..16].try_into().unwrap());
+                    ReferenceVertex {
+                        clip,
+                        uv: std::array::from_fn(|i| {
+                            f64::from(f32::from_le_bytes(
+                                vertex[16 + i * 4..20 + i * 4].try_into().unwrap(),
+                            ))
+                        }),
+                        color: [16, 8, 0, 24].map(|shift| f64::from((argb >> shift) & 255) / 255.),
+                    }
+                })
+                .collect();
+            // Clip homogeneous attributes before perspective interpolation.
+            for plane in 0..6 {
+                let distance = |v: ReferenceVertex| match plane {
+                    0 => v.clip[0] + v.clip[3],
+                    1 => v.clip[3] - v.clip[0],
+                    2 => v.clip[1] + v.clip[3],
+                    3 => v.clip[3] - v.clip[1],
+                    4 => v.clip[2],
+                    _ => v.clip[3] - v.clip[2],
+                };
+                let mut clipped = Vec::new();
+                for i in 0..polygon.len() {
+                    let a = polygon[i];
+                    let b = polygon[(i + 1) % polygon.len()];
+                    let da = distance(a);
+                    let db = distance(b);
+                    if da >= 0. {
+                        clipped.push(a);
+                    }
+                    if (da >= 0.) != (db >= 0.) {
+                        let t = da / (da - db);
+                        clipped.push(ReferenceVertex {
+                            clip: std::array::from_fn(|i| a.clip[i] + t * (b.clip[i] - a.clip[i])),
+                            uv: std::array::from_fn(|i| a.uv[i] + t * (b.uv[i] - a.uv[i])),
+                            color: std::array::from_fn(|i| {
+                                a.color[i] + t * (b.color[i] - a.color[i])
+                            }),
+                        });
+                    }
+                }
+                polygon = clipped;
+            }
+            for i in 2..polygon.len() {
+                let vertices = [polygon[0], polygon[i - 1], polygon[i]];
+                if vertices.iter().any(|v| v.clip[3] <= 0.) {
+                    continue;
+                }
+                let screen = vertices.map(|v| {
+                    [
+                        (v.clip[0] / v.clip[3] + 1.) * f64::from(extent.width) / 2.,
+                        (v.clip[1] / v.clip[3] + 1.) * f64::from(extent.height) / 2.,
+                    ]
+                });
+                triangles.push(ReferenceTriangle {
+                    vertices,
+                    screen,
+                    texture: draw.texture,
+                    slot: draw.material_slot,
+                });
+            }
+        }
+    }
+    triangles
+}
+
+fn reference_pixel(
+    triangles: &[ReferenceTriangle],
+    textures: &[AuthoredTexture],
+    point: [f64; 2],
+) -> Option<[u8; 4]> {
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let mut result = [20u8, 40, 60, 80];
+    for triangle in triangles {
+        let [a, b, c] = triangle.screen;
+        let area = cross(a, b, c);
+        if area.abs() < 1e-10 {
+            continue;
+        }
+        let bary = [cross(b, c, point), cross(c, a, point), cross(a, b, point)].map(|w| w / area);
+        let distances: [f64; 3] = std::array::from_fn(|i| {
+            let start = triangle.screen[(i + 1) % 3];
+            let end = triangle.screen[(i + 2) % 3];
+            bary[i] * area.abs() / (end[0] - start[0]).hypot(end[1] - start[1])
+        });
+        // Vulkan subpixel snapping/edge ownership is not a D3D9 pixel oracle.
+        if distances.iter().all(|&d| d >= -0.03) && distances.iter().any(|d| d.abs() < 0.03) {
+            return None;
+        }
+        if bary.iter().any(|&w| w < 0.) {
+            continue;
+        }
+        let vertices = triangle.vertices;
+        let depth: f64 = (0..3)
+            .map(|i| bary[i] * vertices[i].clip[2] / vertices[i].clip[3])
+            .sum();
+        if triangle.slot >= 2 && depth >= 1. {
+            continue;
+        }
+        let weights: [f64; 3] = std::array::from_fn(|i| bary[i] / vertices[i].clip[3]);
+        let total: f64 = weights.iter().sum();
+        let uv: [f64; 2] = std::array::from_fn(|axis| {
+            (0..3)
+                .map(|i| weights[i] * vertices[i].uv[axis])
+                .sum::<f64>()
+                / total
+        });
+        let diffuse: [f64; 4] = std::array::from_fn(|axis| {
+            (0..3)
+                .map(|i| weights[i] * vertices[i].color[axis])
+                .sum::<f64>()
+                / total
+        });
+        let texture = &textures[triangle.texture];
+        let texel = [
+            uv[0] * f64::from(texture.width) - 0.5,
+            uv[1] * f64::from(texture.height) - 0.5,
+        ];
+        let frac = texel.map(|v| v - v.floor());
+        let mut source = [0.; 4];
+        for y in 0..2 {
+            for x in 0..2 {
+                let weight = (if x == 0 { 1. - frac[0] } else { frac[0] })
+                    * (if y == 0 { 1. - frac[1] } else { frac[1] });
+                let u = (texel[0].floor() as i64 + x).rem_euclid(i64::from(texture.width)) as usize;
+                let v =
+                    (texel[1].floor() as i64 + y).rem_euclid(i64::from(texture.height)) as usize;
+                for channel in 0..4 {
+                    source[channel] += weight
+                        * f64::from(texture.rgba[(v * texture.width as usize + u) * 4 + channel])
+                        / 255.;
+                }
+            }
+        }
+        for channel in 0..4 {
+            source[channel] *= diffuse[channel];
+        }
+        let destination = if triangle.slot % 2 == 0 {
+            1.
+        } else {
+            1. - source[3]
+        };
+        for channel in 0..4 {
+            result[channel] = (source[channel] * source[3] * 255.
+                + f64::from(result[channel]) * destination)
+                .round()
+                .clamp(0., 255.) as u8;
+        }
+    }
+    Some(result)
+}
+
+#[test]
+fn authored_pixel_reference_matches_independent_native_recipe_controls() {
+    let texture = AuthoredTexture {
+        name: "test::pal3-quad-pixel-reference".into(),
+        width: 2,
+        height: 2,
+        rgba: vec![
+            200, 100, 50, 128, 10, 230, 70, 255, 250, 50, 90, 255, 50, 250, 10, 255,
+        ],
+    };
+    let def = MaterialDef::builder(ShaderProgram::Pal3Quad)
+        .textures(vec![TextureStore::get_or_update_straight(
+            &texture.name,
+            || Some(image::RgbaImage::from_raw(2, 2, texture.rgba.clone()).unwrap()),
+        )])
+        .blend(BlendMode::Additive)
+        .depth(DepthMode::TestOnly)
+        .cull(CullMode::None)
+        .build();
+    for perspective in [false, true] {
+        for slot in 0..4 {
+            for depth in [0.4, 1.5] {
+                let mut native = [[0.; 4]; 4];
+                for i in 0..4 {
+                    native[i][i] = 1.;
+                }
+                native[3][0] = 0.5;
+                native[3][1] = 0.5;
+                let packet = draw(depth, def.clone(), native, perspective);
+                let input = AuthoredFrame {
+                    case: 0,
+                    frame: 0,
+                    draws: vec![AuthoredDraw {
+                        vertices: packet.vertices().data().to_vec(),
+                        matrix: *packet.local_to_clip(),
+                        material_slot: slot,
+                        texture: 0,
+                    }],
+                };
+                let triangles = reference_triangles(
+                    &input,
+                    vk::Extent2D {
+                        width: 4,
+                        height: 4,
+                    },
+                );
+                let expected = if depth < 1. {
+                    expected_pixel([slot % 2 == 0])
+                } else {
+                    [20, 40, 60, 80]
+                };
+                let actual =
+                    reference_pixel(&triangles, std::slice::from_ref(&texture), [3.5, 0.5])
+                        .unwrap();
+                assert!(
+                    actual
+                        .iter()
+                        .zip(expected)
+                        .all(|(&a, b)| a.abs_diff(b) <= 1)
+                );
+                assert_eq!(
+                    reference_pixel(&triangles, std::slice::from_ref(&texture), [0.5, 3.5]),
+                    Some([20, 40, 60, 80])
+                );
+            }
+        }
+    }
+}

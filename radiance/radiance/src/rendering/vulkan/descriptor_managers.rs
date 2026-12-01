@@ -591,11 +591,19 @@ impl DynamicUniformBufferDescriptorManager {
     }
 
     pub fn allocate_descriptor_sets(&self, dynamic_uniform_buffer: &Buffer) -> vk::DescriptorSet {
+        self.try_allocate_descriptor_sets(dynamic_uniform_buffer)
+            .expect("allocate dynamic uniform buffer descriptor")
+    }
+
+    pub fn try_allocate_descriptor_sets(
+        &self,
+        dynamic_uniform_buffer: &Buffer,
+    ) -> VkResult<vk::DescriptorSet> {
         let layouts = [self.layout.vk_layout()];
         let create_info = vk::DescriptorSetAllocateInfo::default()
             .descriptor_pool(self.pool.vk_pool())
             .set_layouts(&layouts);
-        let descriptor_sets = self.device.allocate_descriptor_sets(&create_info).unwrap();
+        let descriptor_sets = self.device.allocate_descriptor_sets(&create_info)?;
 
         let buffer_info = vk::DescriptorBufferInfo::default()
             .buffer(dynamic_uniform_buffer.vk_buffer())
@@ -613,7 +621,7 @@ impl DynamicUniformBufferDescriptorManager {
         self.device
             .update_descriptor_sets(&write_descriptor_sets, &[]);
 
-        descriptor_sets[0]
+        Ok(descriptor_sets[0])
     }
 
     pub fn free_descriptor_set(&self, set: vk::DescriptorSet) {

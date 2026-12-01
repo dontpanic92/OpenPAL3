@@ -1,6 +1,8 @@
 use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
 
-use fileformats::pal3::effect::{EffectCatalog, EffectKind, EffectObject, EffectTrack};
+use fileformats::pal3::effect::{
+    EffectCatalog, EffectKind, EffectObject, EffectTemplate, EffectTrack,
+};
 use radiance::audio::{AudioMemorySource, Codec};
 
 use crate::openpal3::states::global_state::GlobalState;
@@ -108,6 +110,14 @@ impl AudioPlayback {
         let template = catalog
             .template(object.template_id)
             .ok_or(PlaybackError::UnknownTemplate)?;
+        Self::from_template(template, object, now)
+    }
+
+    pub(super) fn from_template(
+        template: &EffectTemplate,
+        object: &EffectObject,
+        now: f32,
+    ) -> Result<Self, PlaybackError> {
         if template.kind != EffectKind::Audio {
             return Err(PlaybackError::UnsupportedKind);
         }
@@ -179,7 +189,9 @@ mod tests {
         }
         fn pause(&mut self) {}
         fn resume(&mut self) {}
-        fn stop(&mut self) {}
+        fn stop(&mut self) {
+            self.0.lock().unwrap().push("stop");
+        }
         fn state(&self) -> AudioSourceState {
             AudioSourceState::Playing
         }
@@ -246,6 +258,70 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*calls.lock().unwrap(), ["data", "relative", "play"]);
+    }
+
+    #[test]
+    #[ignore = "requires original assets via PAL3_ASSET_PATH"]
+    fn composed_world_preflights_shipped_graphs_and_keeps_wav_voices_after_track_teardown() {
+        use crate::openpal3::combat::{
+            effect_instances::EffectGroupIds,
+            effect_world::{EffectPlan, EffectWorld, EffectWorldError},
+        };
+        use common::store_ext::StoreExt2;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let bytes = vfs
+            .read_to_end("/basedata/basedata/cbdata/flexeff.data")
+            .unwrap();
+        let catalog = EffectCatalog::read(&bytes).unwrap();
+        assert!(matches!(
+            EffectPlan::prepare(&catalog, 338),
+            Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
+        ));
+        #[cfg(not(vita))]
+        assert!(EffectPlan::prepare(&catalog, 379).is_ok());
+        let mut bank = CombatAudioBank::default();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut voices = HashMap::new();
+        for root in [340, 381] {
+            let plan = Rc::new(EffectPlan::prepare(&catalog, root).unwrap());
+            let mut world = EffectWorld::new(0.).unwrap();
+            let mut ids = EffectGroupIds::default();
+            for pass in 0..2 {
+                let base = pass as f32 * 256.;
+                let group = world.start(&mut ids, plan.clone(), [0.; 3]).unwrap();
+                let mut played = 0;
+                for elapsed in [
+                    0., 0.125, 0.25, 0.5, 1., 2., 4., 8., 16., 32., 64., 128., 256.,
+                ] {
+                    for cue in world.advance_to(base + elapsed).unwrap() {
+                        let voice = bank
+                            .play(
+                                &cue.name,
+                                |name| {
+                                    assert_eq!(pass, 0, "A repeated graph must use cached WAVs");
+                                    let bytes = vfs.read_to_end(format!("/snd/{name}.wav"))?;
+                                    assert_eq!(&bytes[..4], b"RIFF");
+                                    Ok(bytes)
+                                },
+                                || Box::new(RecordedSource(calls.clone())),
+                            )
+                            .unwrap();
+                        if let Some(prior) = voices.insert(cue.name, voice.clone()) {
+                            assert!(Rc::ptr_eq(&prior, &voice));
+                        }
+                        played += 1;
+                    }
+                }
+                assert!(played > 0);
+                assert!(!world.group_active(group).unwrap());
+                let before = calls.lock().unwrap().clone();
+                world.collect_finished();
+                world.clear();
+                assert_eq!(*calls.lock().unwrap(), before);
+            }
+        }
+        assert!(!calls.lock().unwrap().contains(&"stop"));
+        assert!(calls.lock().unwrap().contains(&"restart"));
     }
 
     struct LoopVoice {

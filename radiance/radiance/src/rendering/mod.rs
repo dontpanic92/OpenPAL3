@@ -1,6 +1,8 @@
 mod engine;
 mod factory;
 mod material;
+#[cfg(not(vita))]
+mod pal3_quad;
 mod platform;
 mod render_object;
 mod render_target;
@@ -26,6 +28,8 @@ pub use material::{
     Pal3ActorMaterialDef, Pal3GeomMaterialDef, Pal3PropMaterialDef, SimpleMaterialDef,
     TerrainLayer, TerrainSplatMaterialDef,
 };
+#[cfg(not(vita))]
+pub use pal3_quad::Pal3QuadDraw;
 pub use platform::Window;
 pub use render_object::{RenderObject, RenderObjectHandle};
 pub use render_target::RenderTarget;

@@ -199,6 +199,14 @@ impl Pipeline {
                 vk::BlendFactor::ONE,
             ),
         };
+        // Native quads sample straight RGB and use SRCALPHA for alpha too.
+        let (src_color, src_alpha) = if key.program == ShaderProgram::Pal3Quad
+            && matches!(key.blend, BlendMode::AlphaBlend | BlendMode::Additive)
+        {
+            (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
+        } else {
+            (src_color, src_alpha)
+        };
         // PAL3 CVD's opaque coverage pass is a real, non-blended alpha test.
         let blend_enable = blend_enable
             && !(key.program == ShaderProgram::Pal3Prop && key.blend == BlendMode::AlphaTest);
@@ -275,3 +283,7 @@ impl Drop for Pipeline {
         self.device.destroy_pipeline(self.pipeline);
     }
 }
+
+#[cfg(test)]
+#[path = "quad_gpu_tests.rs"]
+mod quad_gpu_tests;

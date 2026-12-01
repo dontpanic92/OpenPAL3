@@ -9,15 +9,17 @@ bitflags! {
         const NORMAL = 0x2;
         const TEXCOORD = 0x4;
         const TEXCOORD2 = 0x8;
+        const DIFFUSE_ARGB = 0x10;
     }
 }
 
 impl VertexComponents {
-    const NUM_OF_SUPPORTED_COMPONENTS: usize = 4;
+    const NUM_OF_SUPPORTED_COMPONENTS: usize = 5;
 
-    fn get_supported_components() -> [VertexComponents; 4] {
+    fn get_supported_components() -> [VertexComponents; 5] {
         [
             VertexComponents::POSITION,
+            VertexComponents::DIFFUSE_ARGB,
             VertexComponents::NORMAL,
             VertexComponents::TEXCOORD,
             VertexComponents::TEXCOORD2,
@@ -60,6 +62,7 @@ impl VertexComponentsLayout {
             VertexComponents::NORMAL => 1,
             VertexComponents::TEXCOORD => 2,
             VertexComponents::TEXCOORD2 => 3,
+            VertexComponents::DIFFUSE_ARGB => 4,
             _ => unreachable!(),
         }
     }
@@ -70,6 +73,7 @@ impl VertexComponentsLayout {
             VertexComponents::NORMAL => std::mem::size_of::<Vec3>(),
             VertexComponents::TEXCOORD => std::mem::size_of::<Vec2>(),
             VertexComponents::TEXCOORD2 => std::mem::size_of::<Vec2>(),
+            VertexComponents::DIFFUSE_ARGB => std::mem::size_of::<u32>(),
             _ => unreachable!(),
         }
     }
