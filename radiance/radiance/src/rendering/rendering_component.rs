@@ -20,6 +20,8 @@ pub struct RenderingComponent {
     vulkan_objects: Vec<std::rc::Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vitagl)]
     vitagl_objects: Vec<std::rc::Rc<super::vitagl::VitaGLRenderObject>>,
+    #[cfg(ps2)]
+    ps2_objects: Vec<std::rc::Rc<super::ps2::Ps2RenderObject>>,
 }
 
 impl RenderingComponent {
@@ -30,6 +32,8 @@ impl RenderingComponent {
             vulkan_objects: vec![],
             #[cfg(vitagl)]
             vitagl_objects: vec![],
+            #[cfg(ps2)]
+            ps2_objects: vec![],
         }
     }
 
@@ -41,6 +45,10 @@ impl RenderingComponent {
         #[cfg(vitagl)]
         if let Some(v) = handle.as_vitagl() {
             self.vitagl_objects.push(v.clone());
+        }
+        #[cfg(ps2)]
+        if let Some(v) = handle.as_ps2() {
+            self.ps2_objects.push(v.clone());
         }
         self.objects.push(handle);
     }
@@ -63,5 +71,10 @@ impl RenderingComponent {
     #[cfg(vitagl)]
     pub fn vitagl_render_objects(&self) -> &[std::rc::Rc<super::vitagl::VitaGLRenderObject>] {
         &self.vitagl_objects
+    }
+
+    #[cfg(ps2)]
+    pub fn ps2_render_objects(&self) -> &[std::rc::Rc<super::ps2::Ps2RenderObject>] {
+        &self.ps2_objects
     }
 }

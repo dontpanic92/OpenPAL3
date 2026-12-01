@@ -111,6 +111,8 @@ pub struct RenderObjectHandle {
     vulkan: Option<Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vitagl)]
     vitagl: Option<Rc<super::vitagl::VitaGLRenderObject>>,
+    #[cfg(ps2)]
+    ps2: Option<Rc<super::ps2::Ps2RenderObject>>,
 }
 
 impl RenderObjectHandle {
@@ -125,6 +127,8 @@ impl RenderObjectHandle {
             vulkan: None,
             #[cfg(vitagl)]
             vitagl: None,
+            #[cfg(ps2)]
+            ps2: None,
         }
     }
 
@@ -139,6 +143,8 @@ impl RenderObjectHandle {
             vulkan: Some(obj),
             #[cfg(vitagl)]
             vitagl: None,
+            #[cfg(ps2)]
+            ps2: None,
         }
     }
 
@@ -152,6 +158,20 @@ impl RenderObjectHandle {
             #[cfg(vulkan)]
             vulkan: None,
             vitagl: Some(obj),
+            #[cfg(ps2)]
+            ps2: None,
+        }
+    }
+
+    #[cfg(ps2)]
+    pub fn from_ps2(obj: Rc<super::ps2::Ps2RenderObject>) -> Self {
+        Self {
+            dyn_view: obj.clone(),
+            #[cfg(vulkan)]
+            vulkan: None,
+            #[cfg(vitagl)]
+            vitagl: None,
+            ps2: Some(obj),
         }
     }
 
@@ -174,5 +194,10 @@ impl RenderObjectHandle {
     #[cfg(vitagl)]
     pub fn as_vitagl(&self) -> Option<&Rc<super::vitagl::VitaGLRenderObject>> {
         self.vitagl.as_ref()
+    }
+
+    #[cfg(ps2)]
+    pub fn as_ps2(&self) -> Option<&Rc<super::ps2::Ps2RenderObject>> {
+        self.ps2.as_ref()
     }
 }

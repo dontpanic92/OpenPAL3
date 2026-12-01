@@ -56,6 +56,9 @@ alto = { git = "https://github.com/dontpanic92/alto", features = ["dynamic"] }
 [target.'cfg(any(target_os = "android", target_os = "vita", target_os = "ps2"))'.dependencies]
 alto = { git = "https://github.com/dontpanic92/alto", default-features = false }
 
+[target.'cfg(target_os = "ps2")'.dependencies]
+ps2-gles = { path = "../../../ps2-rust/crates/ps2-gles" }
+
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3.8", features = ["winuser", "libloaderapi", "errhandlingapi", "windef", "wingdi"] }
 

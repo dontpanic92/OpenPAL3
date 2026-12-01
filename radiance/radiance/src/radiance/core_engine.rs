@@ -310,4 +310,52 @@ impl CoreRadianceEngine {
             frame_start.elapsed().as_nanos() as u64,
         );
     }
+
+    #[cfg(ps2)]
+    pub fn update_scene_only(&self, delta_sec: f32) {
+        use crate::{math::Rect, scene::Viewport};
+
+        self.rendering_engine.borrow_mut().begin_frame();
+        self.input_engine.borrow_mut().update(delta_sec);
+        self.scene_manager.update(delta_sec);
+        self.task_manager.update(delta_sec);
+        self.audio_engine.update(delta_sec);
+
+        let scene = self.scene_manager.scene();
+        let mut rendering_engine = self.rendering_engine.borrow_mut();
+        let viewport = match scene.as_ref() {
+            Some(s) => {
+                let mut camera = s.camera_mut();
+                match camera.viewport() {
+                    Viewport::FullExtent(_) => {
+                        let extent = rendering_engine.view_extent();
+                        camera.set_viewport(Viewport::FullExtent(Rect {
+                            x: 0.,
+                            y: 0.,
+                            width: extent.0 as f32,
+                            height: extent.1 as f32,
+                        }));
+                        camera.set_aspect(extent.0 as f32 / extent.1 as f32);
+                    }
+                    Viewport::CustomViewport(rect) => {
+                        camera.set_aspect(rect.width as f32 / rect.height as f32);
+                    }
+                }
+                camera.viewport()
+            }
+            None => {
+                let extent = rendering_engine.view_extent();
+                Viewport::FullExtent(Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: extent.0 as f32,
+                    height: extent.1 as f32,
+                })
+            }
+        };
+        rendering_engine.render(scene, viewport, Default::default());
+        drop(rendering_engine);
+        self.rendering_engine.borrow_mut().end_frame();
+    }
+
 }
