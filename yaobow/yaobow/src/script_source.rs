@@ -9,6 +9,9 @@ use crate::application::yaobow_host_context::YaobowHostContext;
 use crate::comdef::yaobow_services::IYaobowScriptApp;
 
 const YAOBOW_YPK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yaobow.ypk"));
+#[cfg(feature = "ps2-rust-only-probe")]
+const YAOBOW_P7BC: &[u8] = &[];
+#[cfg(not(feature = "ps2-rust-only-probe"))]
 const YAOBOW_P7BC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yaobow.p7bc"));
 
 pub fn precompiled_artifact() -> &'static [u8] {

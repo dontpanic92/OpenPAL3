@@ -143,6 +143,10 @@ fn build_scripts() {
     )
     .expect("yaobow script bundle must pack");
 
+    if std::env::var_os("CARGO_FEATURE_PS2_RUST_ONLY_PROBE").is_some() {
+        return;
+    }
+
     modules.extend(authored);
     modules.extend(
         script_package::collect_script_modules(
