@@ -333,6 +333,26 @@ unsafe extern "C" fn fwrite(
     0
 }
 
+#[unsafe(export_name = "fread")]
+unsafe extern "C" fn fread(
+    _buffer: *mut c_void,
+    _size: usize,
+    _count: usize,
+    _file: *mut c_void,
+) -> usize {
+    0
+}
+
+#[unsafe(export_name = "fseek")]
+unsafe extern "C" fn fseek(_file: *mut c_void, _offset: i32, _origin: c_int) -> c_int {
+    -1
+}
+
+#[unsafe(export_name = "ftell")]
+unsafe extern "C" fn ftell(_file: *mut c_void) -> i32 {
+    -1
+}
+
 #[unsafe(export_name = "fflush")]
 unsafe extern "C" fn fflush(_file: *mut c_void) -> c_int {
     0

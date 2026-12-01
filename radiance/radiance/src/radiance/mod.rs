@@ -12,7 +12,11 @@ pub use ui_manager::UiManager;
 
 use crosscom::ComRc;
 
-use crate::{application::Platform, audio::OpenAlAudioEngine, scene::DefaultSceneManager};
+#[cfg(not(ps2))]
+use crate::audio::OpenAlAudioEngine;
+#[cfg(ps2)]
+use crate::audio::Ps2AudioEngine;
+use crate::{application::Platform, scene::DefaultSceneManager};
 use std::{cell::RefCell, error::Error, rc::Rc};
 
 pub fn create_radiance_engine(
@@ -101,7 +105,10 @@ pub fn create_radiance_engine(
         }));
     }
 
+    #[cfg(not(ps2))]
     let audio_engine = Rc::new(OpenAlAudioEngine::new());
+    #[cfg(ps2)]
+    let audio_engine = Rc::new(Ps2AudioEngine::new());
     let input_engine = crate::input::CoreInputEngine::new(platform);
     let scene_manager = ComRc::from_object(DefaultSceneManager::new());
 

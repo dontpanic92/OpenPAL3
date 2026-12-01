@@ -96,7 +96,7 @@ impl ImguiContext {
         let dpi_scale = platform.dpi_scale();
         context.style_mut().scale_all_sizes(dpi_scale);
         scale_menu_item_padding(dpi_scale);
-        #[cfg(not(vita))]
+        #[cfg(not(any(vita, ps2)))]
         {
             add_font_with_lucide(&mut context, 28. * platform.dpi_scale());
             add_font_with_lucide(&mut context, 18. * platform.dpi_scale());

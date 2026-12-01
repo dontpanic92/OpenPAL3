@@ -1,8 +1,14 @@
 mod decoders;
+#[cfg(not(ps2))]
 mod openal;
+#[cfg(ps2)]
+mod ps2;
 
 pub use decoders::{Decoder, Samples};
+#[cfg(not(ps2))]
 pub use openal::OpenAlAudioEngine;
+#[cfg(ps2)]
+pub use ps2::Ps2AudioEngine;
 
 #[derive(Copy, Clone, PartialEq)]
 pub enum Codec {

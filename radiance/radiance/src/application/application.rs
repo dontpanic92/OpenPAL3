@@ -167,13 +167,11 @@ impl IApplicationImpl for Application {
             let _ = event_loop.run_app(&mut adapter);
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, ps2))]
         {
-            // The legacy Win32 Platform has no first-resumed concept —
-            // the window already exists by the time `Platform::new`
-            // returns. Bootstrap the engine inline so `engine_ready`
-            // is true before the first tick, then drive the Win32
-            // message pump.
+            // Platforms without winit already have their backend available
+            // when Platform::new returns. Bootstrap inline so engine-ready
+            // callbacks and components are drained by the first tick.
             Self::bootstrap_engine(
                 &self.platform,
                 &self.radiance_engine,
@@ -183,7 +181,7 @@ impl IApplicationImpl for Application {
             self.platform.borrow().run_event_loop(tick);
         }
 
-        // On platforms where the event loop returns cleanly (Vita,
+        // On platforms where the event loop returns cleanly (PS2,
         // Windows native), give the application a chance to fire
         // `on_unloading` on its loaded components before Drop tears
         // everything down. Platforms whose event loop never returns

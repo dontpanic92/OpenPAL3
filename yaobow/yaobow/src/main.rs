@@ -175,21 +175,51 @@ fn init_logger(agent_enabled: bool) {
         logger.init().unwrap();
     }
     #[cfg(vita)]
-    simplelog::CombinedLogger::init(vec![simplelog::WriteLogger::new(
-        simplelog::LevelFilter::Error,
-        simplelog::Config::default(),
-        std::fs::File::create("ux0:data/yaobow.log").unwrap(),
-    )])
-    .unwrap();
+    {
+        let logger = simplelog::WriteLogger::new(
+            simplelog::LevelFilter::Error,
+            simplelog::Config::default(),
+            std::fs::File::create("ux0:data/yaobow.log").unwrap(),
+        );
+
+        simplelog::CombinedLogger::init(vec![logger]).unwrap();
+    }
+
+    #[cfg(target_os = "ps2")]
+    {
+        log::set_logger(&Ps2ConsoleLogger).expect("install PS2 console logger");
+        log::set_max_level(log::LevelFilter::Trace);
+    }
 }
 
-#[cfg(all(feature = "agent", not(vita)))]
+#[cfg(target_os = "ps2")]
+struct Ps2ConsoleLogger;
+
+#[cfg(target_os = "ps2")]
+impl log::Log for Ps2ConsoleLogger {
+    fn enabled(&self, _metadata: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        eprintln!("[{}] {}", record.level(), record.args());
+    }
+
+    fn flush(&self) {}
+}
+
+/// Two-way fan-out logger used when the agent server is enabled. Each
+/// record is mirrored into the ring-buffered `AgentLogSink` (drained
+/// by `/v1/log/tail`) **and** into `SimpleLogger` (which formats and
+/// prints to stdout). `enabled`/`flush` short-circuit through both
+/// backends so existing level filters keep working.
+#[cfg(all(feature = "agent", not(any(vita, target_os = "ps2"))))]
 struct TeeLogger {
     agent: &'static agent_server::AgentLogSink,
     console: simple_logger::SimpleLogger,
 }
 
-#[cfg(all(feature = "agent", not(vita)))]
+#[cfg(all(feature = "agent", not(any(vita, target_os = "ps2"))))]
 impl log::Log for TeeLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         self.agent.enabled(metadata) || self.console.enabled(metadata)
