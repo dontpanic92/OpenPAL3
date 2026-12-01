@@ -137,7 +137,7 @@ impl ImguiContext {
             dpi_scale,
             current_theme: RefCell::new(applied.to_string()),
             pending_theme: RefCell::new(None),
-            atlas_dirty: Cell::new(false),
+            atlas_dirty: Cell::new(cfg!(target_os = "ps2")),
             pending_game_font: RefCell::new(None),
             pending_native_game_font: RefCell::new(None),
             mouse_input: Rc::new(RefCell::new(SyntheticMouseInput::default())),

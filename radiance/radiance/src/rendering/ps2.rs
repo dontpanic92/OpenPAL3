@@ -6,7 +6,7 @@ use std::{
 };
 
 use crosscom::ComRc;
-use imgui::TextureId;
+use imgui::{DrawCmd, DrawData, TextureId};
 use ps2_gles::*;
 
 use super::{
@@ -63,12 +63,7 @@ impl RenderingEngine for Ps2RenderingEngine {
 
     fn end_frame(&mut self) {}
 
-    fn render(
-        &mut self,
-        scene: Option<ComRc<IScene>>,
-        _viewport: Viewport,
-        _ui_frame: ImguiFrame,
-    ) {
+    fn render(&mut self, scene: Option<ComRc<IScene>>, _viewport: Viewport, ui_frame: ImguiFrame) {
         unsafe {
             if let Some(scene) = scene {
                 let camera = scene.camera();
@@ -89,6 +84,7 @@ impl RenderingEngine for Ps2RenderingEngine {
                     }
                 }
             }
+            self.render_ui(ui_frame);
             eglSwapBuffers(self.display, self.surface);
         }
     }
@@ -102,6 +98,20 @@ impl RenderingEngine for Ps2RenderingEngine {
     }
 
     fn render_scene_to_target(&mut self, _scene: ComRc<IScene>, _target: &mut dyn RenderTarget) {}
+
+    fn update_imgui_font_atlas(&mut self, context: &crate::imgui::ImguiContext) {
+        let mut context = context.context_mut();
+        let atlas = context.fonts().build_rgba32_texture();
+        let (texture, id) = self.factory.create_imgui_texture(
+            atlas.data,
+            atlas.width,
+            atlas.width,
+            atlas.height,
+            None,
+        );
+        self.factory.imgui_font_texture.replace(Some(texture));
+        context.fonts().tex_id = id;
+    }
 }
 
 impl Drop for Ps2RenderingEngine {
@@ -111,6 +121,7 @@ impl Drop for Ps2RenderingEngine {
 #[derive(Default)]
 struct Ps2ComponentFactory {
     textures: RefCell<HashMap<String, Rc<Ps2Texture>>>,
+    imgui_font_texture: RefCell<Option<Box<dyn Texture>>>,
 }
 
 impl ComponentFactory for Ps2ComponentFactory {
@@ -184,6 +195,111 @@ impl Ps2ComponentFactory {
     }
 }
 
+impl Ps2RenderingEngine {
+    unsafe fn render_ui(&self, frame: ImguiFrame) {
+        if !frame.frame_begun {
+            return;
+        }
+        let data = unsafe {
+            imgui::sys::igRender();
+            &*(imgui::sys::igGetDrawData() as *mut DrawData)
+        };
+        if data.total_idx_count == 0 || data.display_size[0] <= 0.0 || data.display_size[1] <= 0.0 {
+            return;
+        }
+
+        let display_pos = data.display_pos;
+        let display_size = data.display_size;
+        let framebuffer_width = (display_size[0] * data.framebuffer_scale[0]) as i32;
+        let framebuffer_height = (display_size[1] * data.framebuffer_scale[1]) as i32;
+        glViewport(0, 0, framebuffer_width, framebuffer_height);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrthof(
+            display_pos[0],
+            display_pos[0] + display_size[0],
+            display_pos[1] + display_size[1],
+            display_pos[1],
+            -1.0,
+            1.0,
+        );
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(false as GLboolean);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glEnable(GL_SCISSOR_TEST);
+        glEnable(GL_TEXTURE_2D);
+        glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE as f32);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glEnableClientState(GL_COLOR_ARRAY);
+        glDisableClientState(GL_NORMAL_ARRAY);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+        for draw_list in data.draw_lists() {
+            let vertices = draw_list.vtx_buffer();
+            let indices = draw_list.idx_buffer();
+            if vertices.is_empty() || indices.is_empty() {
+                continue;
+            }
+            let stride = std::mem::size_of_val(&vertices[0]) as GLsizei;
+
+            for command in draw_list.commands() {
+                let DrawCmd::Elements { count, cmd_params } = command else {
+                    continue;
+                };
+                if count == 0 || cmd_params.vtx_offset >= vertices.len() {
+                    continue;
+                }
+                let command_vertices = vertices.as_ptr().add(cmd_params.vtx_offset);
+                glVertexPointer(2, GL_FLOAT, stride, command_vertices.cast());
+                glTexCoordPointer(2, GL_FLOAT, stride, command_vertices.byte_add(8).cast());
+                glColorPointer(
+                    4,
+                    GL_UNSIGNED_BYTE,
+                    stride,
+                    command_vertices.byte_add(16).cast(),
+                );
+                let clip_x = (cmd_params.clip_rect[0] - display_pos[0]) * data.framebuffer_scale[0];
+                let clip_y = (cmd_params.clip_rect[3] - display_pos[1]) * data.framebuffer_scale[1];
+                let clip_w =
+                    (cmd_params.clip_rect[2] - cmd_params.clip_rect[0]) * data.framebuffer_scale[0];
+                let clip_h =
+                    (cmd_params.clip_rect[3] - cmd_params.clip_rect[1]) * data.framebuffer_scale[1];
+                if clip_w <= 0.0 || clip_h <= 0.0 {
+                    continue;
+                }
+                glScissor(
+                    clip_x.max(0.0) as GLint,
+                    framebuffer_height - clip_y as GLint,
+                    clip_w.min(framebuffer_width as f32) as GLsizei,
+                    clip_h.min(framebuffer_height as f32) as GLsizei,
+                );
+                let texture_id = cmd_params.texture_id.id() as GLuint;
+                if texture_id == 0 {
+                    glDisable(GL_TEXTURE_2D);
+                } else {
+                    glEnable(GL_TEXTURE_2D);
+                    glBindTexture(GL_TEXTURE_2D, texture_id);
+                }
+                glDrawElements(
+                    GL_TRIANGLES,
+                    count as GLsizei,
+                    GL_UNSIGNED_SHORT,
+                    indices.as_ptr().add(cmd_params.idx_offset).cast(),
+                );
+            }
+        }
+
+        glDisable(GL_SCISSOR_TEST);
+        glDepthMask(true as GLboolean);
+        glEnable(GL_DEPTH_TEST);
+    }
+}
+
 #[derive(Clone, Default)]
 struct Ps2Texture {
     width: u32,
@@ -206,7 +322,20 @@ impl Ps2Texture {
             glGenTextures(1, &mut id);
             glBindTexture(GL_TEXTURE_2D, id);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            if row_length == width {
+            if width > 256 || height > 256 {
+                let (upload_width, upload_height, indexed) =
+                    palette8_rgba(buffer, row_length, width, height);
+                glCompressedTexImage2D(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_PALETTE8_RGBA8_OES,
+                    upload_width as i32,
+                    upload_height as i32,
+                    0,
+                    indexed.len() as i32,
+                    indexed.as_ptr().cast(),
+                );
+            } else if row_length == width {
                 glTexImage2D(
                     GL_TEXTURE_2D,
                     0,
@@ -244,6 +373,46 @@ impl Ps2Texture {
         }
         Self { width, height, id }
     }
+}
+
+fn palette8_rgba(buffer: &[u8], row_length: u32, width: u32, height: u32) -> (u32, u32, Vec<u8>) {
+    let (mut upload_width, mut upload_height) = (width, height);
+    while upload_width > 256 || upload_height > 256 {
+        upload_width = (upload_width / 2).max(1);
+        upload_height = (upload_height / 2).max(1);
+    }
+
+    let mut alpha_sum = [0u64; 256];
+    let mut counts = [0u32; 256];
+    let mut indices = Vec::with_capacity(upload_width as usize * upload_height as usize);
+    let row_bytes = row_length as usize * 4;
+    for y in 0..upload_height as usize {
+        let source_y = ((y * height as usize) / upload_height as usize).min(height as usize - 1);
+        for x in 0..upload_width as usize {
+            let source_x = ((x * width as usize) / upload_width as usize).min(width as usize - 1);
+            let offset = source_y * row_bytes + source_x * 4;
+            let pixel = &buffer[offset..offset + 4];
+            let index = (pixel[0] & 0xe0) | ((pixel[1] & 0xe0) >> 3) | (pixel[2] >> 6);
+            alpha_sum[index as usize] += u64::from(pixel[3]);
+            counts[index as usize] += 1;
+            indices.push(index);
+        }
+    }
+
+    let mut indexed = Vec::with_capacity(256 * 4 + indices.len());
+    for index in 0..256usize {
+        let red = (((index >> 5) & 7) * 255 / 7) as u8;
+        let green = (((index >> 2) & 7) * 255 / 7) as u8;
+        let blue = ((index & 3) * 255 / 3) as u8;
+        let alpha = if counts[index] == 0 {
+            255
+        } else {
+            (alpha_sum[index] / u64::from(counts[index])) as u8
+        };
+        indexed.extend_from_slice(&[red, green, blue, alpha]);
+    }
+    indexed.extend_from_slice(&indices);
+    (upload_width, upload_height, indexed)
 }
 
 impl Texture for Ps2Texture {
@@ -293,12 +462,7 @@ impl Ps2RenderObject {
         }
     }
 
-    unsafe fn draw(
-        &self,
-        view: &Mat44,
-        model: &Mat44,
-        factory: &Ps2ComponentFactory,
-    ) {
+    unsafe fn draw(&self, view: &Mat44, model: &Mat44, factory: &Ps2ComponentFactory) {
         configure_material(&self.material);
         if let Some(texture_def) = self.material.textures().first() {
             let texture = factory.texture(texture_def);
@@ -323,12 +487,21 @@ impl Ps2RenderObject {
             vertices
                 .data()
                 .as_ptr()
-                .add(vertices.layout().get_offset(VertexComponents::POSITION).unwrap_or(0))
+                .add(
+                    vertices
+                        .layout()
+                        .get_offset(VertexComponents::POSITION)
+                        .unwrap_or(0),
+                )
                 .cast(),
         );
         if let Some(offset) = vertices.layout().get_offset(VertexComponents::NORMAL) {
             glEnableClientState(GL_NORMAL_ARRAY);
-            glNormalPointer(GL_FLOAT, stride, vertices.data().as_ptr().add(offset).cast());
+            glNormalPointer(
+                GL_FLOAT,
+                stride,
+                vertices.data().as_ptr().add(offset).cast(),
+            );
         } else {
             glDisableClientState(GL_NORMAL_ARRAY);
         }
@@ -360,11 +533,13 @@ impl RenderObject for Ps2RenderObject {
     }
 
     fn local_centroid(&self) -> [f32; 3] {
-        self.aabb.map_or([0.0; 3], |(min, max)| [
-            (min[0] + max[0]) * 0.5,
-            (min[1] + max[1]) * 0.5,
-            (min[2] + max[2]) * 0.5,
-        ])
+        self.aabb.map_or([0.0; 3], |(min, max)| {
+            [
+                (min[0] + max[0]) * 0.5,
+                (min[1] + max[1]) * 0.5,
+                (min[2] + max[2]) * 0.5,
+            ]
+        })
     }
 
     fn local_aabb(&self) -> Option<([f32; 3], [f32; 3])> {
