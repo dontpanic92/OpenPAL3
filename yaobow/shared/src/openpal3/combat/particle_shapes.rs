@@ -27,6 +27,14 @@ impl ParticleRng {
         self.0.next_u15()
     }
 
+    pub(super) fn integer(&mut self, lower: i32, upper: i32) -> Result<i32, PlaybackError> {
+        let width = i64::from(upper) - i64::from(lower) + 1;
+        if width <= 0 || width > i64::from(i32::MAX) {
+            return Err(PlaybackError::InvalidParameters);
+        }
+        Ok((i64::from(lower) + i64::from(self.next_u15()) % width) as i32)
+    }
+
     pub(super) fn random(&mut self, lower: f32, upper: f32) -> X87 {
         wide(upper)
             .add(wide(-lower))

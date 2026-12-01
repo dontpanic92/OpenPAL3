@@ -41,10 +41,9 @@ impl ParticleGroupState {
     }
 }
 
-/// gbParticleEffect's post-Reset lifetime shell, not a Particle playback backend.
-/// The real emission/unit kernel must consume every positive drain before this
-/// can be admitted to EffectWorld. Clock arithmetic matches the precision-64
-/// CPU controls; live-device floating-point mode still needs host validation.
+/// gbParticleEffect's retained CPU state, not a Particle rendering backend.
+/// Arithmetic matches the precision-64 CPU controls; live-device floating-point
+/// mode and rendering still need validation before EffectWorld admission.
 pub struct ParticleRuntime {
     definition: Rc<ParticleFile>,
     groups: Vec<ParticleGroupState>,
@@ -93,6 +92,28 @@ impl ParticleRuntime {
 
     pub fn elapsed(&self) -> f64 {
         self.elapsed
+    }
+
+    /// One selected render-queue group, without choosing queue order or advancing
+    /// simulation. Supply the camera view for baked-world units, or the captured
+    /// queue matrix for local units. Packets already contain camera-space vertices.
+    pub fn prepare_group_draw(
+        &self,
+        par: &str,
+        index: usize,
+        matrix: &[f32; 16],
+    ) -> Result<Option<super::particle_draw::ParticleDrawPacket>, PlaybackError> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let group = self
+            .groups
+            .get(index)
+            .ok_or(PlaybackError::InvalidParameters)?;
+        if group.live == 0 {
+            return Ok(None);
+        }
+        super::particle_draw::prepare_group(par, &self.definition, index, group, matrix).map(Some)
     }
 
     pub fn reset(&mut self) {
@@ -280,6 +301,49 @@ impl X87 {
             exponent,
             negative,
         })
+    }
+
+    pub(super) fn sqrt(self) -> Option<Self> {
+        if self.significand == 0 {
+            return Some(self);
+        }
+        if self.negative {
+            return None;
+        }
+        let radicand = u128::from(self.significand) << (63 + self.exponent.rem_euclid(2));
+        let root = radicand.isqrt();
+        // The midpoint's square has a fractional quarter, so an integer
+        // radicand cannot tie. Round before any subsequent f32/f64 store.
+        let rounded = root + u128::from(radicand - root * root > root);
+        Some(Self::rounded(
+            rounded,
+            self.exponent.div_euclid(2) - 63,
+            false,
+        ))
+    }
+
+    pub(super) fn compare(self, other: Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        if self.significand == 0 && other.significand == 0 {
+            return Ordering::Equal;
+        }
+        if self.negative != other.negative {
+            return if self.negative {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        let order = (self.significand != 0, self.exponent, self.significand).cmp(&(
+            other.significand != 0,
+            other.exponent,
+            other.significand,
+        ));
+        if self.negative {
+            order.reverse()
+        } else {
+            order
+        }
     }
 
     /// DLL _ftol truncates under a temporary control word. Reject counts outside

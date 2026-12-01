@@ -155,7 +155,7 @@ fn wide(value: f32) -> X87 {
 }
 
 // Native truncates/wraps, including low-byte zero for integer-indefinite.
-fn native_byte(value: X87) -> u8 {
+pub(super) fn native_byte(value: X87) -> u8 {
     value.truncate_i64().unwrap_or(i64::MIN) as u8
 }
 
