@@ -277,9 +277,10 @@ impl ScriptHost {
     /// Load a precompiled protosept bytecode artifact without resolving or
     /// compiling any script source at runtime.
     pub fn load_artifact(&self, bytes: &[u8]) -> Result<(), HostError> {
-        let module = p7::bytecode::Module::from_artifact_bytes(bytes)
+        let artifact = p7::artifact::decode_flat(bytes)
             .map_err(|err| HostError::message(format!("p7 artifact failed: {err}")))?;
-        self.with_inner(|inner| inner.host.ctx.load_module(module));
+        self.with_inner(|inner| inner.host.ctx.load_flat_artifact(artifact))
+            .map_err(|err| HostError::message(format!("p7 artifact load failed: {err}")))?;
         Ok(())
     }
 
