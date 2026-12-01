@@ -142,7 +142,7 @@ fn choose_action(
             || actor.reflect
             || actor.cannot_evade
             || actor.double_damage
-            || actor.element_table.iter().any(|&value| value != 0)
+            || (data.is_none() && actor.element_table.iter().any(|&value| value != 0))
             || (data.is_none() && actor.poison.active.contains(&true))
         {
             return Err(AiError::UnsupportedStatusOrFormation);
@@ -602,6 +602,8 @@ mod tests {
             result: ResultState,
             #[serde(default)]
             poisons: Vec<(usize, usize)>,
+            #[serde(default)]
+            elements: Vec<(usize, [u32; 5])>,
         }
         #[derive(Deserialize)]
         struct Oracle {
@@ -631,6 +633,9 @@ mod tests {
                 })
             });
             actors[case.source].as_mut().unwrap().vitals.current.mp = case.mp;
+            for &(slot, elements) in &case.elements {
+                actors[slot].as_mut().unwrap().element_table = elements;
+            }
             for &(slot, poison) in &case.poisons {
                 actors[slot]
                     .as_mut()

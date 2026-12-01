@@ -73,6 +73,144 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_ROUND_CAST_ORACLE; CPU terminal boundary only"]
+    fn shipped_casting_trial_terminal_matches_native_round_limit_boundary() {
+        use crate::openpal3::combat::{lifecycle::BattleSettings, timeline::READY_THRESHOLD};
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ROUND_CAST_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        for case in native["cases"].as_array().unwrap() {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let spell = case["spell"].as_u64().unwrap() as u32;
+            let stage = case["stage"].as_str().unwrap();
+            let mut host = casting_host(assets.clone(), source);
+            let profile = EnemyAiProfile::from_role(data.combat_role(706).unwrap());
+            let id = host
+                .commands
+                .queue_enemy_spell(source, &profile, spell, SpellTargets::Single(0), &data)
+                .unwrap();
+            host.queued[source] = Some(id);
+            if stage != "queued" {
+                host.advance(0.).unwrap();
+            }
+            if matches!(stage, "casting" | "effect_due") {
+                host.commands
+                    .battle_mut_for_test()
+                    .timeline_mut()
+                    .set_progress(source, 0, READY_THRESHOLD, true);
+                for _ in 0..3 {
+                    host.advance(0.125).unwrap();
+                    host.arena.scene.update(0.125);
+                }
+                assert!(host.casts[source].is_some());
+            }
+            if case["blocking"].as_bool().unwrap() {
+                host.commands
+                    .battle_mut_for_test()
+                    .timeline_mut()
+                    .set_progress(0, READY_THRESHOLD, 0, false);
+                host.queue_attack(0, source).unwrap();
+            }
+            let mut terminal = BattleTerminal::new(BattleSettings {
+                max_rounds: 1,
+                must_fail: case["must_fail"].as_bool().unwrap(),
+                ..Default::default()
+            });
+            let selected = terminal.select(
+                host.commands.battle(),
+                TerminalSignals {
+                    rounds: 1,
+                    blocking_hit_group: host.trial_terminal_blocked(),
+                    victory_group_active: false,
+                    active_presentations: 0,
+                },
+            );
+            assert_eq!(selected.is_some(), case["mode"] == 5, "{case}");
+            assert!(host.commands.spell_action(id).is_ok());
+            assert!(host.has_pending_presentations());
+            if selected.is_some() {
+                assert_eq!(terminal.phase(), TerminalPhase::Victory);
+                assert!(
+                    !case["cancelled"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|v| v == true)
+                );
+            }
+            if stage == "effect_due" {
+                let before = host
+                    .commands
+                    .battle()
+                    .actor(source)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .mp;
+                let mut boundary = BattleTerminal::new(BattleSettings {
+                    max_rounds: 0,
+                    must_fail: case["must_fail"].as_bool().unwrap(),
+                    ..Default::default()
+                });
+                host.set_max_rounds(0);
+                let step = host.advance_trial(2., &mut boundary).unwrap();
+                if selected.is_some() {
+                    assert_eq!(boundary.phase(), TerminalPhase::Victory);
+                    assert!(step.casts.is_empty());
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        before,
+                    );
+                    assert!(
+                        !host
+                            .commands
+                            .battle()
+                            .actor(0)
+                            .unwrap()
+                            .poison
+                            .active
+                            .iter()
+                            .any(|&v| v)
+                    );
+                    assert_eq!(case["late_packets"], 1);
+                } else {
+                    assert_eq!(boundary.phase(), TerminalPhase::Fighting);
+                    assert!(step.casts.iter().any(|(_, cast)| {
+                        cast.callback
+                            .as_ref()
+                            .is_some_and(|step| step.effect.is_some())
+                    }));
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        before - data.magic(spell).unwrap().mp_cost,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3_CAST_GROUP_ORACLE; controlled model-over events"]
     fn shipped_casting_group_matches_original_ownership_and_callback_clocks() {
         use crate::openpal3::combat::timeline::READY_THRESHOLD;
@@ -582,6 +720,35 @@ impl BattlePresentationHost {
         &self.commands
     }
 
+    #[cfg(test)]
+    pub(super) fn commands_mut_for_test(&mut self) -> &mut BattleCommands {
+        &mut self.commands
+    }
+
+    #[cfg(test)]
+    pub(super) fn queue_enemy_spell_for_test(&mut self, source: usize, spell: u32) {
+        let (data, _) = self.trial_casting.as_ref().unwrap();
+        let role = self
+            .commands
+            .battle()
+            .actor(source)
+            .unwrap()
+            .role_id
+            .unwrap();
+        let profile = EnemyAiProfile::from_role(data.combat_role(role).unwrap());
+        self.queued[source] = Some(
+            self.commands
+                .queue_enemy_spell(
+                    source,
+                    &profile,
+                    spell,
+                    super::magic::SpellTargets::Single(0),
+                    data,
+                )
+                .unwrap(),
+        );
+    }
+
     pub fn command_ui(&self) -> &BattleUi {
         &self.ui
     }
@@ -640,9 +807,8 @@ impl BattlePresentationHost {
             ui.window("PAL3 spell trial")
                 .always_auto_resize(true)
                 .build(|| {
-                    ui.text_wrapped(
-                        "Experimental: spell VFX, tint and spell audio are not rendered.",
-                    );
+                    ui.text("Experimental spell presentation");
+                    ui.text("VFX, tint and spell audio are not rendered.");
                     for (slot, cast) in self.casts.iter().enumerate() {
                         if let Some(spell) = cast.as_ref().and_then(CastingPresentation::name_spell)
                         {
@@ -848,6 +1014,23 @@ impl BattlePresentationHost {
             || self.idle_reactions.iter().any(Option::is_some)
     }
 
+    /// Native 0x4f7910 does not wait for enemy group14. The basic trial
+    /// freezes the scene at settlement capture; native ending admission is separate.
+    fn trial_terminal_blocked(&self) -> bool {
+        !self.entry_finished
+            || self.queued.iter().flatten().any(|&id| {
+                !self
+                    .commands
+                    .spell_action(id)
+                    .is_ok_and(|(source, _)| source >= 5)
+            })
+            || self.melees.iter().any(Option::is_some)
+            || self.guards.iter().any(Option::is_some)
+            || self.casts[..5].iter().any(Option::is_some)
+            || self.actor_tasks.iter().any(|tasks| !tasks.is_idle())
+            || self.idle_reactions.iter().any(Option::is_some)
+    }
+
     fn pending_returns(&self) -> [bool; 5] {
         std::array::from_fn(|slot| {
             self.melees[slot]
@@ -1038,6 +1221,24 @@ impl BattlePresentationHost {
         input: EndingUiInput,
         manage_music: bool,
     ) -> Result<PresentationHostStep> {
+        self.advance_with_terminal(delta_sec, input, manage_music, None)
+    }
+
+    pub(super) fn advance_trial(
+        &mut self,
+        delta_sec: f64,
+        terminal: &mut BattleTerminal,
+    ) -> Result<PresentationHostStep> {
+        self.advance_with_terminal(delta_sec, EndingUiInput::default(), true, Some(terminal))
+    }
+
+    fn advance_with_terminal(
+        &mut self,
+        delta_sec: f64,
+        input: EndingUiInput,
+        manage_music: bool,
+        terminal: Option<&mut BattleTerminal>,
+    ) -> Result<PresentationHostStep> {
         if !delta_sec.is_finite() || delta_sec < 0. {
             bail!("Invalid physical presentation delta");
         }
@@ -1045,7 +1246,7 @@ impl BattlePresentationHost {
         if !now.is_finite() {
             bail!("Invalid physical presentation clock");
         }
-        let result = self.advance_frame(now, delta_sec, input, manage_music);
+        let result = self.advance_frame(now, delta_sec, input, manage_music, terminal);
         self.guard_result(result)
     }
 
@@ -1064,6 +1265,7 @@ impl BattlePresentationHost {
         delta_sec: f64,
         input: EndingUiInput,
         manage_music: bool,
+        terminal: Option<&mut BattleTerminal>,
     ) -> Result<PresentationHostStep> {
         if let Some(reason) = &self.blocked {
             bail!("Physical presentation host blocked: {reason}");
@@ -1251,7 +1453,34 @@ impl BattlePresentationHost {
                 self.guard_idle_playback[source] = None;
             }
         }
-        self.advance_presentations(delta_sec, &mut report)?;
+        if let Some(terminal) = terminal {
+            // Native context/terminal update precedes group14 timed packets.
+            self.accept_rendered_turns(&mut report)?;
+            if terminal
+                .select(
+                    self.commands.battle(),
+                    TerminalSignals {
+                        rounds: self.commands.rounds(),
+                        blocking_hit_group: self.trial_terminal_blocked(),
+                        victory_group_active: false,
+                        active_presentations: 0,
+                    },
+                )
+                .is_some()
+            {
+                report.entry_finished = true;
+                return Ok(report);
+            }
+            self.advance_presentations(delta_sec, &mut report)?;
+        } else {
+            self.advance_presentations(delta_sec, &mut report)?;
+            self.accept_rendered_turns(&mut report)?;
+        }
+        report.entry_finished = true;
+        Ok(report)
+    }
+
+    fn accept_rendered_turns(&mut self, report: &mut PresentationHostStep) -> Result<()> {
         if self.blocked.is_none() {
             let turns = self
                 .commands
@@ -1275,8 +1504,7 @@ impl BattlePresentationHost {
             }
             report.turns = Some(turns);
         }
-        report.entry_finished = true;
-        Ok(report)
+        Ok(())
     }
 
     fn advance_presentations(

@@ -461,7 +461,16 @@ story trial**. B06 now retains its native offensive AI and spells 207/215:
 actual casting poses, authored effect clocks, MP costs, wind/fire poison
 and accepted-turn poison damage are integrated. Unsupported profiles still
 stop explicitly rather than becoming physical-only enemies.
-Finite-round caster encounters remain gated pending native ending cancellation.
+Finite-round caster encounters capture settlement without waiting for enemy
+casting to drain, as the original terminal selector does. The basic trial
+freezes the arena at that boundary, so pending spells cannot mutate the staged
+result; it does not claim native cast-to-ending rendering or cancellation parity.
+Must-fail encounters with finite round limits remain unsupported.
+
+Jing Tian, Xue Jian and Xu Chang have basic attack presentations; other party
+attack paths still stop explicitly. Xue Jian uses her distinct native movement
+callback: authored `flyup`/`flydown` events gate travel, and `over` completes it.
+Elemental equipment flags no longer incorrectly reject supported offensive AI.
 
 The supported trial subset uses the real arena, actor animations,
 enemy AI, Attack controls and settlement. Its basic result screen accepts
@@ -472,8 +481,19 @@ screen tint and spell audio are **not rendered**. The production effect
 graph/backend admission gates are unchanged.
 Original-asset CPU tests cover both B06 spells, interrupted casting,
 caster death, poison-turn reactions, victory and defeat, once-only
-settlement and scene/input restoration; they do not establish live GPU
+settlement and scene/input restoration, including finite-round results during
+preparation and before/after spell effects. These do not establish live GPU
 rendering or genuine SCE/story playability.
+
+A windowed smoke check used an isolated, seeded q01/x checkpoint at plot
+31100, not a natural new-game walkthrough. Original procedure 1005 added
+Xue Jian and entered its authored two-B06 formation. Unboosted new-game
+resources produced a genuine defeat; clicking Continue committed GameOver
+without advancing the suspended story. This verifies scene entry, rendering,
+defeat confirmation and game-over handoff, **not live victory/story return or
+spell-effect rendering**. CPU tests additionally exercise Xue Jian's actual
+attack markers against that formation and confirmation-only settlement/return.
+The log records trial start, staged result and confirmed settlement separately.
 
 While combat owns the adventure, save, teleport, status-menu and dialog
 advance requests return **409**. Load/new-game still rebuild the session

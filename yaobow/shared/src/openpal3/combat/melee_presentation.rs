@@ -112,7 +112,7 @@ impl MeleePresentation {
         actor: &PhysicalActor,
     ) -> Result<(&'static str, &'static str, &'static str)> {
         Ok(match source {
-            0 => ("z01", "z03", "z04"),
+            0 | 1 => ("z01", "z03", "z04"),
             4 => (
                 if actor.weapon_subtype == 2 {
                     "z02"
@@ -127,7 +127,7 @@ impl MeleePresentation {
             {
                 ("g", "z3", "z1")
             }
-            _ => bail!("Unsupported melee presentation actor"),
+            _ => bail!("Unsupported melee presentation actor {source}"),
         })
     }
 
@@ -305,6 +305,7 @@ impl MeleePresentation {
                 })
                 .then(|| match self.source {
                     0 => Some("we011"),
+                    1 => Some("we012"),
                     4 => Some("we011b"),
                     _ => None,
                 })
@@ -644,6 +645,7 @@ impl MeleePresentation {
         ) {
             match self.source {
                 0 => Some("we011"),
+                1 => Some("we012"),
                 4 => Some("we011b"),
                 _ => None,
             }

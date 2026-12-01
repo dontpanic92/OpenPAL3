@@ -228,13 +228,164 @@ impl StandardTravel {
     }
 }
 
+/// Native 0x50cde0: Xue Jian's z03 movement waits for authored flyup/flydown
+/// events and snaps to the destination on animation completion.
+struct XueJianTravel {
+    position: Vec3,
+    destination: Vec3,
+    velocity: Option<Vec3>,
+    yaw: Option<f32>,
+    moving: bool,
+    finished: bool,
+}
+
+impl XueJianTravel {
+    fn new(position: Vec3, destination: Vec3) -> Result<Self> {
+        if !finite(position) || !finite(destination) {
+            bail!("Invalid Xue Jian travel coordinates");
+        }
+        Ok(Self {
+            position: reflected(position),
+            destination: reflected(destination),
+            velocity: None,
+            yaw: None,
+            moving: false,
+            finished: false,
+        })
+    }
+
+    fn needs_animation(&self) -> bool {
+        self.velocity.is_none() && length(Vec3::sub(&self.destination, &self.position)) >= 2.
+    }
+
+    fn advance(
+        &mut self,
+        delta_sec: f64,
+        enabled: bool,
+        event: Option<&str>,
+        animation_finished: bool,
+    ) -> Result<TravelStep> {
+        if !delta_sec.is_finite() || delta_sec < 0. {
+            bail!("Invalid Xue Jian travel delta");
+        }
+        let mut step = TravelStep {
+            position: reflected(self.position),
+            yaw_degrees: self.yaw,
+            finished: self.finished,
+            start_animation: false,
+            start_sound: None,
+            stop_sound: None,
+            footstep_volume: None,
+        };
+        if self.finished {
+            return Ok(step);
+        }
+        if self.velocity.is_none() {
+            let remaining = Vec3::sub(&self.destination, &self.position);
+            let distance = length(remaining) as f32;
+            if distance < 2. {
+                self.position = self.destination;
+                self.finished = true;
+                step.position = reflected(self.position);
+                step.finished = true;
+                return Ok(step);
+            }
+            let direction = normalize(remaining);
+            self.yaw = Some(heading(direction));
+            self.velocity = Some(Vec3::new(
+                (f64::from(direction.x) * (f64::from(distance) * 2.)) as f32,
+                (f64::from(direction.y) * (f64::from(distance) * 2.)) as f32,
+                (f64::from(direction.z) * (f64::from(distance) * 2.)) as f32,
+            ));
+            step.start_animation = true;
+            step.start_sound = Some(TravelSound {
+                name: "we012",
+                looping: true,
+            });
+            step.footstep_volume = Some(0.01);
+        }
+        let remaining = Vec3::sub(&self.destination, &self.position);
+        if event == Some("flyup") {
+            self.moving = true;
+        }
+        if self.moving && length(remaining) > 2. {
+            let velocity = self.velocity.unwrap();
+            let dx = (f64::from(velocity.x) * delta_sec) as f32;
+            let dy = (f64::from(velocity.y) * delta_sec) as f32;
+            self.position = Vec3::new(
+                self.position.x + dx,
+                self.position.y + dy,
+                (f64::from(self.position.z) + f64::from(velocity.z) * delta_sec) as f32,
+            );
+            if !finite(self.position) {
+                bail!("Invalid Xue Jian travel step");
+            }
+        }
+        if event == Some("flydown") && length(remaining) <= 2. {
+            self.moving = false;
+        }
+        let direction = normalize(remaining);
+        if (f64::from(heading(direction)) - f64::from(self.yaw.unwrap())).abs()
+            >= f64::from(std::f32::consts::FRAC_PI_2)
+        {
+            self.position = self.destination;
+            self.moving = false;
+        }
+        if animation_finished || event == Some("over") {
+            self.position = self.destination;
+            self.finished = true;
+        } else if !enabled {
+            self.finished = true;
+        }
+        if self.finished {
+            step.stop_sound = Some("we012");
+        }
+        step.position = reflected(self.position);
+        step.yaw_degrees = self.yaw;
+        step.finished = self.finished;
+        Ok(step)
+    }
+}
+
+enum TravelMotion {
+    Standard(StandardTravel),
+    XueJian(XueJianTravel),
+}
+
+impl TravelMotion {
+    fn new(slot: usize, position: Vec3, destination: Vec3) -> Result<Self> {
+        Ok(if slot == 1 {
+            Self::XueJian(XueJianTravel::new(position, destination)?)
+        } else {
+            Self::Standard(StandardTravel::new(slot, position, destination)?)
+        })
+    }
+
+    fn needs_animation(&self) -> bool {
+        match self {
+            Self::Standard(motion) => motion.needs_animation(),
+            Self::XueJian(motion) => motion.needs_animation(),
+        }
+    }
+
+    fn arrived(&self) -> bool {
+        let (finished, position, destination) = match self {
+            Self::Standard(motion) => (motion.finished, motion.position, motion.destination),
+            Self::XueJian(motion) => (motion.finished, motion.position, motion.destination),
+        };
+        finished && length(Vec3::sub(&position, &destination)) == 0.
+    }
+}
+
 pub struct ActorTravel {
+    slot: usize,
+    destination: Vec3,
     entity: ComRc<IEntity>,
     controller: ComRc<IRoleController>,
     playback_id: u64,
     animation: Option<ActorAnimation>,
     clip: &'static str,
-    motion: StandardTravel,
+    motion: TravelMotion,
 }
 
 impl ActorTravel {
@@ -245,7 +396,7 @@ impl ActorTravel {
         destination: Vec3,
     ) -> Result<Self> {
         let clip = match slot {
-            0 | 4 => "z03",
+            0 | 1 | 4 => "z03",
             5..=10 if enemy_role.is_some() && !matches!(enemy_role, Some(720 | 738 | 739)) => "z3",
             _ => bail!("Unsupported actor travel callback"),
         };
@@ -256,9 +407,11 @@ impl ActorTravel {
             bail!("Travel requires a battle-owned active role");
         }
         let position = entity.transform().borrow().position();
-        let motion = StandardTravel::new(slot, position, destination)?;
+        let motion = TravelMotion::new(slot, position, destination)?;
         let playback_id = role.playback_id();
         Ok(Self {
+            slot,
+            destination,
             entity,
             controller,
             playback_id,
@@ -273,20 +426,50 @@ impl ActorTravel {
             bail!("Invalid actor travel delta");
         }
         let role = self.controller.inner::<RoleController>();
-        if let Some(animation) = &mut self.animation {
-            animation
-                .poll()
-                .map_err(|error| anyhow::anyhow!("Invalidated travel: {error:?}"))?;
+        let animation_step = if let Some(animation) = &mut self.animation {
+            Some(
+                animation
+                    .poll()
+                    .map_err(|error| anyhow::anyhow!("Invalidated travel: {error:?}"))?,
+            )
         } else if !role.is_active() || role.playback_id() != self.playback_id {
             bail!("Invalidated travel source");
-        }
+        } else {
+            None
+        };
         if self.motion.needs_animation() {
             self.animation = Some(
-                ActorAnimation::start_loop(self.controller.clone(), self.clip)
-                    .map_err(|error| anyhow::anyhow!("Cannot start travel animation: {error:?}"))?,
+                if self.slot == 1 {
+                    ActorAnimation::start(self.controller.clone(), self.clip)
+                } else {
+                    ActorAnimation::start_loop(self.controller.clone(), self.clip)
+                }
+                .map_err(|error| anyhow::anyhow!("Cannot start travel animation: {error:?}"))?,
             );
         }
-        let step = self.motion.advance(delta_sec, enabled)?;
+        let step = match &mut self.motion {
+            TravelMotion::Standard(motion) => motion.advance(delta_sec, enabled)?,
+            TravelMotion::XueJian(motion) => {
+                let mut step = motion.advance(0., enabled, None, false)?;
+                if let Some(animation) = &animation_step {
+                    for event in &animation.events {
+                        let event_step = motion.advance(0., enabled, Some(&event.name), false)?;
+                        step.stop_sound = step.stop_sound.or(event_step.stop_sound);
+                    }
+                }
+                let next = motion.advance(
+                    delta_sec,
+                    enabled,
+                    None,
+                    animation_step.is_some_and(|animation| animation.finished),
+                )?;
+                step.position = next.position;
+                step.yaw_degrees = next.yaw_degrees;
+                step.finished = next.finished;
+                step.stop_sound = step.stop_sound.or(next.stop_sound);
+                step
+            }
+        };
         let transform = self.entity.transform();
         let mut transform = transform.borrow_mut();
         if let Some(yaw) = step.yaw_degrees {
@@ -302,10 +485,10 @@ impl ActorTravel {
             bail!("Invalidated travel reinitialization");
         }
         self.animation = None;
-        self.motion = StandardTravel::new(
-            self.motion.slot,
+        self.motion = TravelMotion::new(
+            self.slot,
             self.entity.transform().borrow().position(),
-            reflected(self.motion.destination),
+            self.destination,
         )?;
         self.playback_id = role.playback_id();
         Ok(())
@@ -318,10 +501,7 @@ impl ActorTravel {
         yaw_degrees: f32,
         clip: &'static str,
     ) -> Result<ActorAnimation> {
-        if !self.motion.finished
-            || !yaw_degrees.is_finite()
-            || length(Vec3::sub(&self.motion.position, &self.motion.destination)) != 0.
-        {
+        if !self.motion.arrived() || !yaw_degrees.is_finite() {
             bail!("Cannot restore rest pose before arrival");
         }
         if let Some(animation) = &mut self.animation {
@@ -356,6 +536,92 @@ pub(super) fn apply_heading(transform: &mut radiance::math::Transform, yaw_degre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xue_jian_travel_waits_for_flyup_and_completes_only_at_the_authored_end() {
+        let mut travel =
+            XueJianTravel::new(Vec3::new(0., 0., 0.), Vec3::new(100., 0., 0.)).unwrap();
+        let waiting = travel.advance(1., true, None, false).unwrap();
+        assert_eq!(waiting.position.x, 0.);
+        assert!(!waiting.finished);
+        assert_eq!(waiting.start_sound.unwrap().name, "we012");
+        let flying = travel.advance(0.5, true, Some("flyup"), false).unwrap();
+        assert_eq!(flying.position.x, 100.);
+        assert!(!flying.finished);
+        let landed = travel.advance(1., true, Some("flydown"), false).unwrap();
+        assert_eq!(landed.position.x, 100.);
+        assert!(!landed.finished);
+        assert!(!travel.moving);
+        let finished = travel.advance(0., true, None, true).unwrap();
+        assert!(finished.finished);
+        assert_eq!(finished.stop_sound, Some("we012"));
+
+        let mut disabled =
+            XueJianTravel::new(Vec3::new(0., 0., 0.), Vec3::new(100., 0., 0.)).unwrap();
+        disabled.advance(0., true, None, false).unwrap();
+        let stopped = disabled.advance(0.1, false, Some("flyup"), false).unwrap();
+        assert!(stopped.finished);
+        assert_eq!(stopped.position.x, 20.);
+        assert_eq!(stopped.stop_sound, Some("we012"));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_XUE_TRAVEL_ORACLE from the original executable"]
+    fn xue_jian_travel_matches_native_marker_position_and_audio_frames() {
+        let data: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_XUE_TRAVEL_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in data["cases"].as_array().unwrap() {
+            let vector = |key: &str| {
+                reflected(Vec3::new(
+                    case[key][0].as_f64().unwrap() as f32,
+                    case[key][1].as_f64().unwrap() as f32,
+                    case[key][2].as_f64().unwrap() as f32,
+                ))
+            };
+            let mut travel = XueJianTravel::new(vector("start"), vector("target")).unwrap();
+            for frame in case["frames"].as_array().unwrap() {
+                let step = travel
+                    .advance(
+                        frame["delta"].as_f64().unwrap(),
+                        frame["enabled"].as_bool().unwrap(),
+                        frame["event"].as_str(),
+                        false,
+                    )
+                    .unwrap();
+                assert_eq!(step.finished, frame["done"].as_bool().unwrap(), "{frame}");
+                assert_eq!(travel.moving, frame["moving"].as_bool().unwrap(), "{frame}");
+                let position = reflected(step.position);
+                for (i, value) in [position.x, position.y, position.z].into_iter().enumerate() {
+                    let expected = frame["position"][i].as_f64().unwrap() as f32;
+                    assert!(
+                        (value - expected).abs() < 0.0002,
+                        "{frame}: {value} != {expected}"
+                    );
+                }
+                assert!(
+                    (step.yaw_degrees.unwrap_or(0.) - frame["yaw"].as_f64().unwrap() as f32).abs()
+                        < 0.0002,
+                    "{frame}"
+                );
+                let mut events = vec![];
+                if step.start_animation {
+                    events.push(serde_json::json!(["animation", 31]));
+                }
+                if let Some(volume) = step.footstep_volume {
+                    events.push(serde_json::json!(["footstep", f64::from(volume)]));
+                }
+                if let Some(sound) = step.start_sound {
+                    events.push(serde_json::json!(["play", sound.name, sound.looping]));
+                }
+                if let Some(sound) = step.stop_sound {
+                    events.push(serde_json::json!(["stop", sound]));
+                }
+                assert_eq!(serde_json::Value::Array(events), frame["events"], "{frame}");
+            }
+        }
+    }
 
     #[test]
     fn movement_closes_on_native_distance_or_overshoot_and_does_not_teleport_disabled_sources() {

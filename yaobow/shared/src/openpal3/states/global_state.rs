@@ -341,7 +341,7 @@ impl GlobalState {
     }
 
     pub fn stop_combat_travel_sounds(&mut self) {
-        for name in ["we011", "we011b"] {
+        for name in ["we011", "we011b", "we012"] {
             self.stop_combat_sound(name);
         }
     }

@@ -17,7 +17,6 @@ use super::{
     commands::BattleCommands,
     lifecycle::{
         BattleId, BattleOutcome, BattleReturn, BattleTerminal, StoryBattleRequest, TerminalPhase,
-        TerminalSignals,
     },
     presentation_host::BattlePresentationHost,
     settlement::BattleSettlement,
@@ -61,17 +60,21 @@ impl StoryBattleTrial {
         delta: f32,
     ) -> bool {
         if self.game_over {
-            ui.window("PAL3 game over").build(|| {
-                ui.text("Defeat");
-                ui.text_wrapped("Reload a save or restart to play again.");
-            });
+            ui.window("PAL3 game over")
+                .size([360., 140.], imgui::Condition::FirstUseEver)
+                .build(|| {
+                    ui.text("Defeat");
+                    ui.text_wrapped("Reload a save or restart to play again.");
+                });
             return true;
         }
         if let Some(reason) = &self.blocked {
-            ui.window("PAL3 combat trial stopped").build(|| {
-                ui.text_wrapped(reason);
-                ui.text_wrapped("Reload a save or restart. The story has not advanced.");
-            });
+            ui.window("PAL3 combat trial stopped")
+                .size([480., 180.], imgui::Condition::FirstUseEver)
+                .build(|| {
+                    ui.text_wrapped(reason);
+                    ui.text_wrapped("Reload a save or restart. The story has not advanced.");
+                });
             return true;
         }
         if self.active.is_none() {
@@ -89,7 +92,14 @@ impl StoryBattleTrial {
                 Ok(trial)
             });
             match result {
-                Ok(trial) => self.active = Some(trial),
+                Ok(trial) => {
+                    log::info!(
+                        "PAL3 combat trial started: {:?}, enemies={:?}",
+                        request.id,
+                        request.enemies
+                    );
+                    self.active = Some(trial);
+                }
                 Err(error) => self.stop(state, scenes, error),
             }
             return true;
@@ -159,15 +169,6 @@ impl ActiveTrial {
             .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?
         };
         setup.battle.set_must_fail(request.settings.must_fail);
-        if request.settings.max_rounds != i32::MAX
-            && setup
-                .enemy_profiles
-                .iter()
-                .flatten()
-                .any(|profile| profile.spells.iter().any(|&spell| spell != 0))
-        {
-            bail!("Finite-round caster encounters require native ending cancellation");
-        }
         let config = ArenaConfig::load(&assets)?;
         // Trial-only visual limitation: use the authored default terrain map.
         // Native terrain selection and encounter activation remain separate.
@@ -244,7 +245,9 @@ impl ActiveTrial {
             bail!("Battle scene ownership changed");
         }
         if self.result.is_none() {
-            let step = self.host.advance(f64::from(delta))?;
+            let step = self
+                .host
+                .advance_trial(f64::from(delta), &mut self.terminal)?;
             step.play_motion_audio(state)?;
             if let Some(Err(error)) = step.ui_command {
                 log::warn!("PAL3 trial command rejected: {error:?}");
@@ -252,17 +255,7 @@ impl ActiveTrial {
             if let Some(reason) = self.host.blocked() {
                 bail!("Battle animation stopped: {reason}");
             }
-            let signals = TerminalSignals {
-                rounds: self.host.commands().rounds(),
-                blocking_hit_group: self.host.has_pending_presentations(),
-                victory_group_active: false,
-                active_presentations: 0,
-            };
-            if self
-                .terminal
-                .select(self.host.commands().battle(), signals)
-                .is_some()
-            {
+            if self.terminal.phase() != TerminalPhase::Fighting {
                 self.host.set_turns_allowed(false);
                 let outcome = match self.terminal.phase() {
                     TerminalPhase::Victory => BattleOutcome::Victory,
@@ -279,6 +272,10 @@ impl ActiveTrial {
                 .map_err(|error| anyhow::anyhow!("Cannot settle combat trial: {error:?}"))?;
                 self.result = Some((outcome, plan));
                 scene.set_active(false);
+                log::info!(
+                    "PAL3 combat trial result staged: {:?}, {outcome:?}; awaiting confirmation",
+                    self.id
+                );
             } else {
                 self.host
                     .queue_ready_trial_enemies(&state.asset_mgr().stats_data())?;
@@ -327,6 +324,10 @@ impl ActiveTrial {
             scenes.pop_scene();
             self.adventure.set_active(self.adventure_active);
         }
+        log::info!(
+            "PAL3 combat trial settled: {:?}, {outcome:?}, return={action:?}",
+            self.id
+        );
         Ok(Some(action))
     }
 }
@@ -421,38 +422,54 @@ mod tests {
         );
         assert!(adventure.is_active());
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
-        let mut finite_cast = StoryBattleLifecycle::default();
-        finite_cast
-            .configure(BattleSettings {
-                max_rounds: 1,
-                ..Default::default()
-            })
-            .unwrap();
-        finite_cast.request([706, 0, 0, 0, 0, 0], true).unwrap();
-        let error = ActiveTrial::prepare(
-            &state,
-            &scenes,
-            context.frame(),
-            *finite_cast.current().unwrap(),
-        )
-        .err()
-        .expect("Finite-round casting must not deadlock paused preparation");
-        context.render();
-        assert!(error.to_string().contains("Finite-round caster"));
-        assert!(adventure.is_active());
-        assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
-
-        for (enemy, outcome, restore_input, game_over) in [
-            (7301, BattleOutcome::Victory, true, true),
-            (7301, BattleOutcome::Victory, false, true),
-            (706, BattleOutcome::Defeat, true, false),
-            (7301, BattleOutcome::Defeat, true, false),
-            (7301, BattleOutcome::Defeat, false, true),
+        for (enemy, outcome, restore_input, game_over, max_rounds, cast_stage) in [
+            (7301, BattleOutcome::Victory, true, true, i32::MAX, None),
+            (7301, BattleOutcome::Victory, false, true, i32::MAX, None),
+            (706, BattleOutcome::Defeat, true, false, i32::MAX, None),
+            (7301, BattleOutcome::Defeat, true, false, i32::MAX, None),
+            (706, BattleOutcome::Victory, true, true, 0, None),
+            (
+                706,
+                BattleOutcome::Victory,
+                true,
+                true,
+                1,
+                Some("preparing"),
+            ),
+            (706, BattleOutcome::Victory, true, true, 1, Some("casting")),
+            (
+                706,
+                BattleOutcome::Victory,
+                true,
+                true,
+                1,
+                Some("after_effect"),
+            ),
+            (
+                706,
+                BattleOutcome::Defeat,
+                true,
+                false,
+                i32::MAX,
+                Some("xue_jian"),
+            ),
+            (7301, BattleOutcome::Defeat, false, true, i32::MAX, None),
         ] {
+            let xue_trial = cast_stage == Some("xue_jian");
+            let cast_stage = cast_stage.filter(|stage| *stage != "xue_jian");
+            let enemy_slot = if xue_trial { 8 } else { 5 };
+            let source = if xue_trial { 1 } else { 0 };
+            persistent
+                .borrow_mut()
+                .party_mut()
+                .set_in_team(1, xue_trial);
             *persistent.borrow_mut().stats_mut() = initial_stats.clone();
             if outcome == BattleOutcome::Victory || enemy == 706 {
                 for _ in 0..39 {
                     assert!(persistent.borrow_mut().advance_level(0, &data));
+                    if xue_trial {
+                        assert!(persistent.borrow_mut().advance_level(1, &data));
+                    }
                 }
                 persistent
                     .borrow_mut()
@@ -471,13 +488,25 @@ mod tests {
                 .story_battle_mut()
                 .configure(BattleSettings {
                     game_over_enabled: game_over,
+                    max_rounds,
                     ..Default::default()
                 })
                 .unwrap();
             state.set_adv_input_enabled(restore_input);
             let before = persistent.borrow().battle_fields();
             let id = state
-                .request_story_battle([enemy as i32, 0, 0, 0, 0, 0])
+                .request_story_battle(if xue_trial {
+                    [0, 0, 0, 706, 706, 0]
+                } else {
+                    [
+                        enemy as i32,
+                        0,
+                        0,
+                        0,
+                        0,
+                        if cast_stage.is_some() { 7301 } else { 0 },
+                    ]
+                })
                 .unwrap();
             let mut driver = StoryBattleTrial::default();
             assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
@@ -487,6 +516,18 @@ mod tests {
             assert!(!std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
             let mut attacks = 0;
             let mut enemy_acted = false;
+            let initial_enemy_hp = driver
+                .active
+                .as_ref()
+                .unwrap()
+                .host
+                .commands()
+                .battle()
+                .actor(enemy_slot)
+                .unwrap()
+                .vitals
+                .current
+                .hp;
             let initial_enemy_mp = driver
                 .active
                 .as_ref()
@@ -494,17 +535,63 @@ mod tests {
                 .host
                 .commands()
                 .battle()
-                .actor(5)
+                .actor(enemy_slot)
                 .unwrap()
                 .vitals
                 .current
                 .mp;
             let mut enemy_cast = false;
+            let mut cast_queued = false;
+            let mut round_armed = false;
             for _ in 0..18000 {
                 if let Some(active) = &mut driver.active {
-                    let enemy_role =
-                        RoleController::get_role_controller(active.host.arena().actor(5).unwrap())
-                            .unwrap();
+                    if let Some(stage) = cast_stage {
+                        use crate::openpal3::combat::timeline::READY_THRESHOLD;
+                        if active.host.entry_finished() && !cast_queued {
+                            let timeline = active
+                                .host
+                                .commands_mut_for_test()
+                                .battle_mut_for_test()
+                                .timeline_mut();
+                            timeline.hold_actor(10, true);
+                            timeline.set_progress(5, READY_THRESHOLD, 0, false);
+                            active.host.queue_enemy_spell_for_test(5, 207);
+                            cast_queued = true;
+                        }
+                        if cast_queued
+                            && !round_armed
+                            && match stage {
+                                "preparing" => true,
+                                "casting" => enemy_acted,
+                                "after_effect" => {
+                                    active
+                                        .host
+                                        .commands()
+                                        .battle()
+                                        .actor(5)
+                                        .unwrap()
+                                        .vitals
+                                        .current
+                                        .mp
+                                        < initial_enemy_mp
+                                }
+                                _ => unreachable!(),
+                            }
+                        {
+                            let timeline = active
+                                .host
+                                .commands_mut_for_test()
+                                .battle_mut_for_test()
+                                .timeline_mut();
+                            timeline.hold_actor(10, false);
+                            timeline.set_progress(10, READY_THRESHOLD - 1, 0, false);
+                            round_armed = true;
+                        }
+                    }
+                    let enemy_role = RoleController::get_role_controller(
+                        active.host.arena().actor(enemy_slot).unwrap(),
+                    )
+                    .unwrap();
                     enemy_acted |= matches!(
                         enemy_role
                             .inner::<RoleController>()
@@ -516,20 +603,33 @@ mod tests {
                         .host
                         .commands()
                         .battle()
-                        .actor(5)
+                        .actor(enemy_slot)
                         .unwrap()
                         .vitals
                         .current
                         .mp
                         < initial_enemy_mp;
                     if active.result.is_none()
-                        && outcome == BattleOutcome::Victory
+                        && (outcome == BattleOutcome::Victory || xue_trial)
+                        && max_rounds == i32::MAX
                         && enemy_acted
-                        && active.host.commands().ready_actors().any(|slot| slot == 0)
-                        && !active.host.has_pending_presentations()
+                        && active
+                            .host
+                            .commands()
+                            .ready_actors()
+                            .any(|slot| slot == source)
+                        && (xue_trial || !active.host.has_pending_presentations())
+                        && active.host.select_source(source)
                     {
-                        assert!(active.host.select_source(0));
-                        assert!(active.host.select_attack_target(5));
+                        let target =
+                            (5..ACTOR_SLOTS)
+                                .find(|&slot| {
+                                    active.host.commands().battle().actor(slot).is_some_and(
+                                        |actor| actor.vitals.enabled && actor.vitals.current.hp > 0,
+                                    )
+                                })
+                                .unwrap();
+                        assert!(active.host.select_attack_target(target));
                         attacks += 1;
                     }
                 }
@@ -545,26 +645,107 @@ mod tests {
             assert_eq!(
                 active.result.as_ref().map(|result| result.0),
                 Some(outcome),
-                "enemy {enemy}"
+                "enemy {enemy}, source {source}, attacks {attacks}, actor {:?}",
+                active.host.commands().battle().actor(source)
             );
-            assert!(enemy_acted);
-            if enemy == 706 {
-                assert!(enemy_cast, "B06 never applied its actual AI-selected spell");
+            assert!(active.host.entry_finished());
+            if max_rounds == i32::MAX {
+                assert!(enemy_acted);
             }
-            if outcome == BattleOutcome::Victory {
+            if enemy == 706
+                && !xue_trial
+                && (max_rounds == i32::MAX || cast_stage == Some("after_effect"))
+            {
+                assert!(
+                    enemy_cast,
+                    "B06 never applied its actual AI-selected spell; source {source}"
+                );
+            }
+            if max_rounds != i32::MAX {
+                assert_eq!(attacks, 0);
+                assert_eq!(active.host.commands().rounds(), max_rounds);
+                assert!(
+                    active
+                        .host
+                        .commands()
+                        .battle()
+                        .actor(enemy_slot)
+                        .unwrap()
+                        .vitals
+                        .enabled
+                );
+                if cast_stage.is_some() {
+                    assert!(active.host.has_pending_presentations(), "{cast_stage:?}");
+                    assert!(round_armed);
+                }
+                let resources = active
+                    .host
+                    .commands()
+                    .battle()
+                    .actor(0)
+                    .unwrap()
+                    .vitals
+                    .current;
+                let poison = active
+                    .host
+                    .commands()
+                    .battle()
+                    .actor(0)
+                    .unwrap()
+                    .poison
+                    .clone();
+                for _ in 0..240 {
+                    driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+                    context.render();
+                    scenes.scene().unwrap().update(1. / 60.);
+                }
+                let frozen = driver.active.as_ref().unwrap();
+                assert_eq!(
+                    frozen
+                        .host
+                        .commands()
+                        .battle()
+                        .actor(0)
+                        .unwrap()
+                        .vitals
+                        .current,
+                    resources
+                );
+                assert_eq!(
+                    frozen.host.commands().battle().actor(0).unwrap().poison,
+                    poison
+                );
+            } else if outcome == BattleOutcome::Victory {
                 assert!(attacks > 0);
                 assert!(
                     !active
                         .host
                         .commands()
                         .battle()
-                        .actor(5)
+                        .actor(enemy_slot)
                         .unwrap()
                         .vitals
                         .enabled
                 );
             } else {
-                assert_eq!(attacks, 0);
+                if xue_trial {
+                    assert!(attacks > 0);
+                    assert!(
+                        active
+                            .host
+                            .commands()
+                            .battle()
+                            .actor(enemy_slot)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .hp
+                            < initial_enemy_hp,
+                        "Xue Jian's authored attack markers never damaged the enemy"
+                    );
+                } else {
+                    assert_eq!(attacks, 0);
+                }
                 assert!(
                     !active
                         .host
@@ -581,7 +762,16 @@ mod tests {
                 before,
                 "settlement preceded confirmation"
             );
-            let expected = active.result.as_ref().unwrap().1.report().clone();
+            let expected = driver
+                .active
+                .as_ref()
+                .unwrap()
+                .result
+                .as_ref()
+                .unwrap()
+                .1
+                .report()
+                .clone();
             context.io_mut().add_key_event(imgui::Key::Enter, true);
             driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
             context.render();
