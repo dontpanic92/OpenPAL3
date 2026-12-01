@@ -12,17 +12,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crosscom::ComRc;
-use radiance::asset::AssetManager;
 use radiance::comdef::{IApplication, IApplicationExt, IDirector};
 use radiance_scripting::services::ImguiTextureCache;
 use radiance_scripting::{
-    ScriptHost, bootstrap_script_root_from_path, install_imgui_ui_renderer_with_cache,
+    ScriptHost, bootstrap_script_root_from_artifact, install_imgui_ui_renderer_with_cache,
     wrap_director,
 };
 use shared::config::YaobowConfig;
 
 use crate::directors::app_service::AppService;
-use crate::script_source::mount_scripts;
+use crate::script_source::artifact as editor_script_artifact;
 use crate::services::editor_host_context::EditorHostContext;
 use shared::config_service::ConfigService;
 
@@ -71,15 +70,11 @@ impl ScriptedWelcomePage {
             )
         };
 
-        // Install the dedicated script `AssetManager` so the
-        // VFS-backed `ModuleProvider` can resolve every
-        // `import <crate>.<module>;` lookup, then load the editor's
-        // root via `bootstrap_script_root_from_path`.
-        let assets = build_editor_script_assets();
-        host.set_script_assets(assets);
-        let director_data = bootstrap_script_root_from_path(
+        // Production editor scripts are precompiled by build.rs. Loading the
+        // artifact restores the complete import graph without a source VFS.
+        let director_data = bootstrap_script_root_from_artifact(
             &host,
-            "/yaobow_editor/main.p7",
+            editor_script_artifact(),
             host_ctx,
             EDITOR_HOST_CONTEXT_TYPE_TAG,
             "init",
@@ -112,18 +107,4 @@ impl ScriptedWelcomePage {
 fn build_texture_cache(app: &ComRc<IApplication>) -> Rc<RefCell<ImguiTextureCache>> {
     let factory = app.engine().borrow().rendering_component_factory();
     Rc::new(RefCell::new(ImguiTextureCache::new(factory)))
-}
-
-/// Builds the dedicated script `AssetManager` used by the editor
-/// binary: engine bindings + `radiance_scripting` + `shared` + this
-/// crate's own ypk. Scripts resolve cross-crate imports through this
-/// VFS (`import shared.openpal3;`, `import yaobow_editor.welcome;`,
-/// …).
-fn build_editor_script_assets() -> Rc<AssetManager> {
-    let assets = AssetManager::new();
-    radiance_scripting::mount_engine_bindings(&assets);
-    radiance_scripting::mount_scripts(&assets);
-    shared::mount_scripts(&assets);
-    mount_scripts(&assets);
-    assets
 }

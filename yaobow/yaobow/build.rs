@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use vergen::EmitBuilder;
 
 mod features;
@@ -21,6 +21,7 @@ fn main() {
     };
 
     pack_script_bundle();
+    compile_script_bundle();
 }
 
 fn idl_path(idl_file: &str) -> PathBuf {
@@ -104,6 +105,94 @@ fn pack_script_bundle() {
         &out,
     )
     .unwrap_or_else(|err| panic!("Failed to pack yaobow scripts: {err}"));
+}
+
+fn compile_script_bundle() {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let mut modules = Vec::new();
+
+    for (idl_file, output_file, module_path) in [
+        ("crosscom.idl", "compile_crosscom.p7", "crosscom"),
+        (
+            "scripting_services.idl",
+            "compile_scripting_services.p7",
+            "scripting_services",
+        ),
+        ("radiance.idl", "compile_radiance.p7", "radiance"),
+        ("editor.idl", "compile_editor.p7", "editor"),
+        (
+            "openpal3.idl",
+            "compile_shared_openpal3.p7",
+            "shared.openpal3",
+        ),
+        (
+            "openpal4.idl",
+            "compile_shared_openpal4.p7",
+            "shared.openpal4",
+        ),
+        (
+            "openpal5.idl",
+            "compile_shared_openpal5.p7",
+            "shared.openpal5",
+        ),
+        (
+            "openswd5.idl",
+            "compile_shared_openswd5.p7",
+            "shared.openswd5",
+        ),
+        (
+            "pal4_debug.idl",
+            "compile_shared_pal4_debug.p7",
+            "shared.pal4_debug",
+        ),
+    ] {
+        let output = out_path(output_file);
+        generate_p7_binding(idl_file, &output);
+        modules.push((output, module_path.to_string()));
+    }
+
+    modules.extend(
+        script_package::collect_script_modules(
+            &workspace_root.join("radiance/radiance_scripting/scripts"),
+            "radiance_scripting",
+        )
+        .unwrap_or_else(|err| panic!("Failed to collect radiance scripts: {err}")),
+    );
+    modules.extend(
+        script_package::collect_script_modules(&manifest_dir.join("scripts"), "yaobow")
+            .unwrap_or_else(|err| panic!("Failed to collect yaobow scripts: {err}")),
+    );
+    modules.push((
+        out_path("yaobow_services.p7"),
+        "yaobow.yaobow_services".to_string(),
+    ));
+
+    let sources = modules
+        .iter()
+        .map(|(source_path, module_path)| script_package::SourceModule {
+            source_path,
+            module_path,
+        })
+        .collect::<Vec<_>>();
+    let root = manifest_dir.join("scripts/app.p7");
+    script_package::compile(
+        &script_package::CompileInput {
+            root_module_path: "yaobow.app",
+            root_source_path: &root,
+            modules: &sources,
+        },
+        &out_path("yaobow.p7bc"),
+    )
+    .unwrap_or_else(|err| panic!("Failed to precompile yaobow scripts: {err}"));
+}
+
+fn generate_p7_binding(idl_file: &str, output: &Path) {
+    let dependencies = crosscom_ccidl::generate_protosept_to_file(&idl_path(idl_file), output)
+        .unwrap_or_else(|err| panic!("Failed to generate {}: {err}", output.display()));
+    for dependency in dependencies {
+        println!("cargo:rerun-if-changed={}", dependency.display());
+    }
 }
 
 fn emit_rerun_if_changed_recursive(dir: &std::path::Path) {

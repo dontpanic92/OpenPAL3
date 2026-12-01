@@ -17,7 +17,9 @@ use yaobow_editor::comdef::editor_services::{
     IEditorHostContext, IEditorHostContextImpl, IImportService, IPreviewerHub, IPreviewerHubImpl,
     IProjectService,
 };
-use yaobow_editor::script_source::mount_scripts as mount_editor_scripts;
+use yaobow_editor::script_source::{
+    artifact as precompiled_editor_artifact, mount_scripts as mount_editor_scripts,
+};
 
 /// Helper: build the dedicated script `AssetManager` used by editor
 /// tests (engine bindings + radiance_scripting + shared + this
@@ -38,6 +40,15 @@ mod comdef {
     // so taking the editor-side glob alone avoids the `services` ambiguous-import
     // future-incompat warning.
     pub use yaobow_editor::comdef::*;
+}
+
+#[test]
+fn embedded_editor_bytecode_loads_without_script_assets() {
+    let runtime = radiance_scripting::ScriptHost::new();
+    runtime
+        .load_artifact(precompiled_editor_artifact())
+        .expect("embedded editor bytecode should load");
+    assert!(runtime.has_function("init"));
 }
 
 struct StubDirector;

@@ -72,7 +72,7 @@ pub mod script_source {
 
     use crosscom::ComRc;
     use radiance::comdef::{IApplication, IApplicationExt};
-    use radiance_scripting::{ScriptHost, bootstrap_script_root_from_path};
+    use radiance_scripting::{ScriptHost, bootstrap_script_root_from_artifact};
 
     use crate::application::yaobow_host_context::{
         YAOBOW_HOST_CONTEXT_TYPE_TAG, YaobowHostContext,
@@ -84,6 +84,11 @@ pub mod script_source {
     /// the codegen-derived `yaobow_services.p7`. Mounted at `/yaobow/`
     /// on the script `AssetManager` by [`mount_scripts`].
     const YAOBOW_YPK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yaobow.ypk"));
+    const YAOBOW_P7BC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yaobow.p7bc"));
+
+    pub fn precompiled_artifact() -> &'static [u8] {
+        YAOBOW_P7BC
+    }
 
     /// Mounts this crate's `yaobow.ypk` at `/yaobow/` on the script
     /// `AssetManager`, so scripts can `import yaobow.title;`,
@@ -141,12 +146,9 @@ pub mod script_source {
             YaobowHostContext::create(app.clone(), config, pal3.clone(), pal4.clone(), pal5, swd5);
 
         let host = ScriptHost::install(&engine);
-        // Install the dedicated script `AssetManager` so the VFS-backed
-        // `ModuleProvider` can resolve every `import <crate>.<module>;`.
-        host.set_script_assets(install_script_assets());
-        let app_data = bootstrap_script_root_from_path(
+        let app_data = bootstrap_script_root_from_artifact(
             &host,
-            "/yaobow/app.p7",
+            YAOBOW_P7BC,
             host_context.clone(),
             YAOBOW_HOST_CONTEXT_TYPE_TAG,
             "init",

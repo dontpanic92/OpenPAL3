@@ -23,7 +23,7 @@ use radiance_scripting::{
 };
 use yaobow_lib::comdef::yaobow_services::IYaobowScriptApp;
 use yaobow_lib::script_bridges::yaobow_services::wrap_yaobow_script_app;
-use yaobow_lib::script_source::install_script_assets;
+use yaobow_lib::script_source::{install_script_assets, precompiled_artifact};
 
 /// Helper: build a fresh `ScriptHost` with the dedicated script
 /// `AssetManager` already installed, then load `/yaobow/app.p7` via
@@ -153,6 +153,15 @@ fn title_script_compiles() {
 }
 
 #[test]
+fn embedded_bytecode_loads_without_script_assets() {
+    let runtime = ScriptHost::new();
+    runtime
+        .load_artifact(precompiled_artifact())
+        .expect("embedded yaobow bytecode should load");
+    assert!(runtime.has_function("init"));
+}
+
+#[test]
 fn title_script_init_loads_with_imported_bindings() {
     register_ui_layer_proto();
     let open_calls = Rc::new(RefCell::new(Vec::new()));
@@ -164,7 +173,10 @@ fn title_script_init_loads_with_imported_bindings() {
         config: make_test_config(),
     });
 
-    let runtime = fresh_runtime_with_yaobow_loaded();
+    let runtime = ScriptHost::new();
+    runtime
+        .load_artifact(precompiled_artifact())
+        .expect("embedded yaobow bytecode should load");
     let app_ctx_id = runtime.intern(app_ctx);
     let app_ctx_box = runtime
         .foreign_box(

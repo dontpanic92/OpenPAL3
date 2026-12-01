@@ -12,6 +12,11 @@ use radiance::asset::AssetManager;
 
 /// In-binary `.ypk` produced by `build.rs`.
 const EDITOR_YPK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yaobow_editor.ypk"));
+const EDITOR_P7BC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yaobow_editor.p7bc"));
+
+pub fn artifact() -> &'static [u8] {
+    EDITOR_P7BC
+}
 
 /// Mounts this crate's `yaobow_editor.ypk` at `/yaobow_editor/` on
 /// the script `AssetManager`.

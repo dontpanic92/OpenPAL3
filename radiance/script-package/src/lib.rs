@@ -10,8 +10,9 @@
 //!   [`pack`], and [`rewrite_imports`], plus a slim vendored
 //!   `YpkWriter` matching the wire format produced by
 //!   `radiance::asset::ypk::YpkWriter`. Build scripts opt into this
-//!   feature so the heavy `radiance` crate stays out of `build.rs`
-//!   dependency graphs.
+//! feature so the heavy `radiance` crate stays out of `build.rs`
+//! dependency graphs. This feature also compiles canonical source roots into
+//! versioned `.p7bc` artifacts.
 //!
 //! # Layout of the produced ypk
 //!
@@ -24,7 +25,9 @@
 //! `radiance_scripting::script_vfs::ScriptVfsProvider`).
 
 #[cfg(feature = "build")]
-pub use build::{ExtraFile, PackInput, pack};
+pub use build::{
+    CompileInput, ExtraFile, PackInput, SourceModule, collect_script_modules, compile, pack,
+};
 
 #[cfg(feature = "build")]
 mod build;

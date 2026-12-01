@@ -274,6 +274,15 @@ impl ScriptHost {
         Ok(())
     }
 
+    /// Load a precompiled protosept bytecode artifact without resolving or
+    /// compiling any script source at runtime.
+    pub fn load_artifact(&self, bytes: &[u8]) -> Result<(), HostError> {
+        let module = p7::bytecode::Module::from_artifact_bytes(bytes)
+            .map_err(|err| HostError::message(format!("p7 artifact failed: {err}")))?;
+        self.with_inner(|inner| inner.host.ctx.load_module(module));
+        Ok(())
+    }
+
     /// Discards every loaded module, every rooted handle, and every interned
     /// ComObject, then re-initialises a fresh interpreter. Any
     /// `ScriptDirectorHandle` outstanding from before the call is silently

@@ -110,6 +110,22 @@ pub fn bootstrap_script_root_from_path<I: ComInterface + 'static>(
     host.call_returning_data(root_fn, vec![ctx_box])
 }
 
+/// Bootstrap a precompiled script project without reading or compiling source.
+pub fn bootstrap_script_root_from_artifact<I: ComInterface + 'static>(
+    host: &ScriptHost,
+    artifact: &[u8],
+    ctx: ComRc<I>,
+    ctx_type_tag: &str,
+    root_fn: &str,
+) -> Result<Data, HostError> {
+    if !host.has_function(root_fn) {
+        host.load_artifact(artifact)?;
+    }
+    let ctx_id = host.intern(ctx);
+    let ctx_box = host.foreign_box(ctx_type_tag, ctx_id)?;
+    host.call_returning_data(root_fn, vec![ctx_box])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

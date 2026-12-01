@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
     generate_pair(
@@ -9,6 +9,7 @@ fn main() {
     );
     generate_lucide_icons_module();
     pack_script_bundle();
+    compile_script_bundle();
 }
 
 fn generate_comdef(idl_file: &str, out_file: &str) {
@@ -156,4 +157,68 @@ fn pack_script_bundle() {
         &out,
     )
     .unwrap_or_else(|err| panic!("Failed to pack yaobow_editor scripts: {err}"));
+}
+
+fn compile_script_bundle() {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let mut modules = Vec::new();
+
+    for (idl_file, output_file, module_path) in [
+        ("crosscom.idl", "compile_crosscom.p7", "crosscom"),
+        (
+            "scripting_services.idl",
+            "compile_scripting_services.p7",
+            "scripting_services",
+        ),
+        ("radiance.idl", "compile_radiance.p7", "radiance"),
+        ("editor.idl", "compile_editor.p7", "editor"),
+    ] {
+        let output = out_path(output_file);
+        generate_p7_binding(idl_file, &output);
+        modules.push((output, module_path.to_string()));
+    }
+
+    modules.extend(
+        script_package::collect_script_modules(
+            &workspace_root.join("radiance/radiance_scripting/scripts"),
+            "radiance_scripting",
+        )
+        .unwrap_or_else(|err| panic!("Failed to collect radiance scripts: {err}")),
+    );
+    modules.extend(
+        script_package::collect_script_modules(&manifest_dir.join("scripts"), "yaobow_editor")
+            .unwrap_or_else(|err| panic!("Failed to collect editor scripts: {err}")),
+    );
+    modules.push((
+        out_path("yaobow_editor_services.p7"),
+        "yaobow_editor.yaobow_editor_services".to_string(),
+    ));
+    modules.push((out_path("icons.p7"), "yaobow_editor.icons".to_string()));
+
+    let sources = modules
+        .iter()
+        .map(|(source_path, module_path)| script_package::SourceModule {
+            source_path,
+            module_path,
+        })
+        .collect::<Vec<_>>();
+    let root = manifest_dir.join("scripts/main.p7");
+    script_package::compile(
+        &script_package::CompileInput {
+            root_module_path: "yaobow_editor.main",
+            root_source_path: &root,
+            modules: &sources,
+        },
+        &out_path("yaobow_editor.p7bc"),
+    )
+    .unwrap_or_else(|err| panic!("Failed to precompile editor scripts: {err}"));
+}
+
+fn generate_p7_binding(idl_file: &str, output: &Path) {
+    let dependencies = crosscom_ccidl::generate_protosept_to_file(&idl_path(idl_file), output)
+        .unwrap_or_else(|err| panic!("Failed to generate {}: {err}", output.display()));
+    for dependency in dependencies {
+        println!("cargo:rerun-if-changed={}", dependency.display());
+    }
 }

@@ -3528,6 +3528,7 @@ dependencies = [
  "num-derive 0.4.2",
  "num-traits",
  "serde",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -4485,6 +4486,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "binrw 0.11.3",
+ "p7",
  "walkdir",
  "xxhash-rust",
  "zstd 0.13.6",

@@ -35,7 +35,10 @@ pub use services::ui_host::{ImguiUiHost, UiManagerImmediateExt, with_ui_host};
 // callers don't need to know where the codegen lives.
 pub use runtime::{RuntimeServices, ScriptDirectorHandle, ScriptHost};
 pub use script_bridges::radiance::{register_ui_layer_proto, wrap_director};
-pub use script_vfs::{HOST_CONTEXT_TYPE_TAG, ScriptVfsProvider, bootstrap_script_root_from_path};
+pub use script_vfs::{
+    HOST_CONTEXT_TYPE_TAG, ScriptVfsProvider, bootstrap_script_root_from_artifact,
+    bootstrap_script_root_from_path,
+};
 pub use services::HostContext;
 
 /// In-binary `.ypk` of codegen engine bindings (`crosscom.p7`,

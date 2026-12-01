@@ -11,6 +11,110 @@ mod ypk_writer;
 
 use ypk_writer::PackerYpkWriter;
 
+/// Walk a script tree and return canonical `(path, dotted module)` pairs.
+pub fn collect_script_modules(
+    scripts_dir: &Path,
+    module_prefix: &str,
+) -> anyhow::Result<Vec<(PathBuf, String)>> {
+    if !scripts_dir.is_dir() {
+        anyhow::bail!(
+            "script source directory does not exist: {}",
+            scripts_dir.display()
+        );
+    }
+    println!("cargo:rerun-if-changed={}", scripts_dir.display());
+    let mut modules = Vec::new();
+    for entry in walkdir::WalkDir::new(scripts_dir)
+        .follow_links(false)
+        .into_iter()
+    {
+        let entry = entry.map_err(|error| anyhow::anyhow!("cannot walk script tree: {error}"))?;
+        if !entry.file_type().is_file()
+            || !entry
+                .path()
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("p7"))
+        {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", entry.path().display());
+        let relative = entry
+            .path()
+            .strip_prefix(scripts_dir)
+            .expect("walked script is below scripts_dir")
+            .with_extension("");
+        let suffix = forward_slashes(&relative).replace('/', ".");
+        let module_path = if suffix.is_empty() {
+            module_prefix.to_string()
+        } else if module_prefix.is_empty() {
+            suffix
+        } else {
+            format!("{module_prefix}.{suffix}")
+        };
+        modules.push((entry.into_path(), module_path));
+    }
+    modules.sort_by(|left, right| left.1.cmp(&right.1));
+    Ok(modules)
+}
+
+/// One source module available to the build-time compiler.
+pub struct SourceModule<'a> {
+    /// Absolute source path.
+    pub source_path: &'a Path,
+    /// Canonical dotted module path, for example `yaobow.openpal4.start_menu`.
+    pub module_path: &'a str,
+}
+
+/// Input to the build-time protosept compiler.
+pub struct CompileInput<'a> {
+    /// Canonical dotted path of the root module.
+    pub root_module_path: &'a str,
+    /// Root module source path.
+    pub root_source_path: &'a Path,
+    /// All modules visible to imports, including generated IDL bindings.
+    pub modules: &'a [SourceModule<'a>],
+}
+
+/// Compile a canonical root and its complete import graph into a `.p7bc`.
+///
+/// The resulting artifact is self-contained; runtime module resolution is not
+/// required. This intentionally uses the same provider semantics as source
+/// compilation so compiler/type errors fail the Rust build.
+pub fn compile(input: &CompileInput, output: &Path) -> anyhow::Result<()> {
+    let mut provider = p7::InMemoryModuleProvider::new();
+    let mut seen = HashSet::new();
+    for module in input.modules {
+        if !seen.insert(module.module_path) {
+            anyhow::bail!("duplicate canonical script module {:?}", module.module_path);
+        }
+        println!("cargo:rerun-if-changed={}", module.source_path.display());
+        provider.add_module(
+            module.module_path.to_string(),
+            std::fs::read_to_string(module.source_path)?,
+        );
+    }
+
+    println!(
+        "cargo:rerun-if-changed={}",
+        input.root_source_path.display()
+    );
+    let root_source = std::fs::read_to_string(input.root_source_path)?;
+    let module =
+        p7::compile_module_with_provider(root_source, input.root_module_path, Box::new(provider))
+            .map_err(|error| {
+            anyhow::anyhow!("failed to compile {}: {error}", input.root_module_path)
+        })?;
+    let bytes = module
+        .to_artifact_bytes()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(output, bytes)?;
+    Ok(())
+}
+
 /// One extra file to inject into the ypk, typically a build-script-generated
 /// `.p7` sitting in `OUT_DIR`.
 pub struct ExtraFile<'a> {
@@ -245,5 +349,37 @@ mod tests {
         pack(&mk_input(), &out2).unwrap();
 
         assert_eq!(fs::read(&out1).unwrap(), fs::read(&out2).unwrap());
+    }
+
+    #[test]
+    fn compile_embeds_the_complete_import_graph() {
+        let root_dir = tmp_dir("compile");
+        let dependency = root_dir.join("dependency.p7");
+        let root = root_dir.join("app.p7");
+        fs::write(&dependency, "pub fn answer() -> int { 42 }").unwrap();
+        fs::write(
+            &root,
+            "import demo.dependency as dep; fn main() -> int { dep.answer() }",
+        )
+        .unwrap();
+
+        let modules = [SourceModule {
+            source_path: &dependency,
+            module_path: "demo.dependency",
+        }];
+        let output = root_dir.join("app.p7bc");
+        compile(
+            &CompileInput {
+                root_module_path: "demo.app",
+                root_source_path: &root,
+                modules: &modules,
+            },
+            &output,
+        )
+        .unwrap();
+
+        let module = p7::bytecode::Module::from_artifact_bytes(&fs::read(output).unwrap())
+            .expect("artifact should decode");
+        assert!(module.imported_modules.contains_key("demo.dependency"));
     }
 }

@@ -12,10 +12,11 @@ default = []
 # Enables the build-script-facing API: directory walking and a slim
 # YpkWriter so build.rs callers don't need the full `radiance` crate
 # (Vulkan/imgui/audio) as a build-dependency.
-build = ["dep:walkdir", "dep:binrw", "dep:zstd", "dep:xxhash-rust", "dep:anyhow"]
+build = ["dep:walkdir", "dep:binrw", "dep:zstd", "dep:xxhash-rust", "dep:anyhow", "dep:p7"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
+p7 = { path = "../protosept/p7", optional = true }
 walkdir = { version = "2", optional = true }
 binrw = { version = "0.11", optional = true }
 zstd = { version = "0.13", optional = true }
