@@ -102,6 +102,11 @@ impl ImguiContext {
             add_font_with_lucide(&mut context, 18. * platform.dpi_scale());
         }
 
+        #[cfg(ps2)]
+        context
+            .fonts()
+            .add_font(&[FontSource::DefaultFontData { config: None }]);
+
         #[cfg(vita)]
         context.fonts().add_font(&[FontSource::TtfData {
             data: radiance_assets::FONT_LXGW_NEOXIHEI_SCREEN,

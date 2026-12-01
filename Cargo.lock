@@ -2704,7 +2704,6 @@ dependencies = [
 [[package]]
 name = "minilzo-rs"
 version = "0.5.0"
-source = "git+https://github.com/dontpanic92/minilzo-rs/#ea9ec91dd163026dc6263952e514f43524261b51"
 dependencies = [
  "cc",
 ]

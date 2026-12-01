@@ -6,3 +6,6 @@ typed-path = { path = "../upstreams/typed-path" }
 
 [patch."https://github.com/dontpanic92/lua50-32-sys"]
 lua50-32-sys = { path = "../upstreams/lua50-32-sys" }
+
+[patch."https://github.com/dontpanic92/minilzo-rs"]
+minilzo-rs = { path = "../upstreams/minilzo-rs" }
