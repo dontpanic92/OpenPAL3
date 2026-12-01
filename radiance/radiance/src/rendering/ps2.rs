@@ -111,6 +111,10 @@ impl RenderingEngine for Ps2RenderingEngine {
         );
         self.factory.imgui_font_texture.replace(Some(texture));
         context.fonts().tex_id = id;
+        let error = glGetError();
+        if error != GL_NO_ERROR {
+            log::error!("PS2 ImGui font atlas upload error: {error:#x}");
+        }
     }
 }
 
@@ -207,7 +211,6 @@ impl Ps2RenderingEngine {
         if data.total_idx_count == 0 || data.display_size[0] <= 0.0 || data.display_size[1] <= 0.0 {
             return;
         }
-
         let display_pos = data.display_pos;
         let display_size = data.display_size;
         let framebuffer_width = (display_size[0] * data.framebuffer_scale[0]) as i32;
@@ -322,18 +325,19 @@ impl Ps2Texture {
             glGenTextures(1, &mut id);
             glBindTexture(GL_TEXTURE_2D, id);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            if width > 256 || height > 256 {
-                let (upload_width, upload_height, indexed) =
-                    palette8_rgba(buffer, row_length, width, height);
-                glCompressedTexImage2D(
+            if width > 128 || height > 128 {
+                let (upload_width, upload_height, rgba) =
+                    reduce_rgba(buffer, row_length, width, height);
+                glTexImage2D(
                     GL_TEXTURE_2D,
                     0,
-                    GL_PALETTE8_RGBA8_OES,
+                    GL_RGBA as GLint,
                     upload_width as i32,
                     upload_height as i32,
                     0,
-                    indexed.len() as i32,
-                    indexed.as_ptr().cast(),
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    rgba.as_ptr().cast(),
                 );
             } else if row_length == width {
                 glTexImage2D(
@@ -375,44 +379,24 @@ impl Ps2Texture {
     }
 }
 
-fn palette8_rgba(buffer: &[u8], row_length: u32, width: u32, height: u32) -> (u32, u32, Vec<u8>) {
+fn reduce_rgba(buffer: &[u8], row_length: u32, width: u32, height: u32) -> (u32, u32, Vec<u8>) {
     let (mut upload_width, mut upload_height) = (width, height);
-    while upload_width > 256 || upload_height > 256 {
+    while upload_width > 128 || upload_height > 128 {
         upload_width = (upload_width / 2).max(1);
         upload_height = (upload_height / 2).max(1);
     }
 
-    let mut alpha_sum = [0u64; 256];
-    let mut counts = [0u32; 256];
-    let mut indices = Vec::with_capacity(upload_width as usize * upload_height as usize);
+    let mut rgba = Vec::with_capacity(upload_width as usize * upload_height as usize * 4);
     let row_bytes = row_length as usize * 4;
     for y in 0..upload_height as usize {
         let source_y = ((y * height as usize) / upload_height as usize).min(height as usize - 1);
         for x in 0..upload_width as usize {
             let source_x = ((x * width as usize) / upload_width as usize).min(width as usize - 1);
             let offset = source_y * row_bytes + source_x * 4;
-            let pixel = &buffer[offset..offset + 4];
-            let index = (pixel[0] & 0xe0) | ((pixel[1] & 0xe0) >> 3) | (pixel[2] >> 6);
-            alpha_sum[index as usize] += u64::from(pixel[3]);
-            counts[index as usize] += 1;
-            indices.push(index);
+            rgba.extend_from_slice(&buffer[offset..offset + 4]);
         }
     }
-
-    let mut indexed = Vec::with_capacity(256 * 4 + indices.len());
-    for index in 0..256usize {
-        let red = (((index >> 5) & 7) * 255 / 7) as u8;
-        let green = (((index >> 2) & 7) * 255 / 7) as u8;
-        let blue = ((index & 3) * 255 / 3) as u8;
-        let alpha = if counts[index] == 0 {
-            255
-        } else {
-            (alpha_sum[index] / u64::from(counts[index])) as u8
-        };
-        indexed.extend_from_slice(&[red, green, blue, alpha]);
-    }
-    indexed.extend_from_slice(&indices);
-    (upload_width, upload_height, indexed)
+    (upload_width, upload_height, rgba)
 }
 
 impl Texture for Ps2Texture {
