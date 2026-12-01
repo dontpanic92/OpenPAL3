@@ -1076,7 +1076,14 @@ fn invoke_script_method(
         }
     };
     match ret {
-        RetKind::Void => DispatchOutcome::Void,
+        RetKind::Void => {
+            if let Err(error) = ctx.collect_garbage() {
+                return DispatchOutcome::Error(HostError::message(format!(
+                    "{method_name}: garbage collection failed: {error:?}"
+                )));
+            }
+            DispatchOutcome::Void
+        }
         RetKind::Int => match result {
             Some(Data::Int(i)) => DispatchOutcome::Int(i),
             other => DispatchOutcome::Error(HostError::message(format!(
