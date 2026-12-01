@@ -21,6 +21,7 @@ pub mod zpk;
 pub mod zpkg;
 
 use std::{
+    cell::RefCell,
     fs,
     path::{Path, PathBuf},
 };
@@ -29,6 +30,35 @@ use common::SeekRead;
 use mini_fs::{LocalFs, MiniFs, ZipFs};
 
 pub use catalog::{AssetCatalog, MountedPackage, PackageType};
+
+#[cfg(target_os = "ps2")]
+thread_local! {
+    static PS2_CPK_DECODE_RESERVE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+#[cfg(target_os = "ps2")]
+pub fn reserve_ps2_cpk_decode_heap() {
+    PS2_CPK_DECODE_RESERVE.with(|reserve| {
+        let mut bytes = Vec::new();
+        if bytes.try_reserve_exact(6 * 1024 * 1024).is_ok() {
+            bytes.resize(6 * 1024 * 1024, 0);
+            reserve.replace(Some(bytes));
+        }
+    });
+}
+
+#[cfg(not(target_os = "ps2"))]
+pub fn reserve_ps2_cpk_decode_heap() {}
+
+#[cfg(target_os = "ps2")]
+pub(crate) fn release_ps2_cpk_decode_heap() {
+    PS2_CPK_DECODE_RESERVE.with(|reserve| {
+        reserve.replace(None);
+    });
+}
+
+#[cfg(not(target_os = "ps2"))]
+pub(crate) fn release_ps2_cpk_decode_heap() {}
 
 #[cfg(feature = "cpk")]
 use crate::cpk::CpkFs;
@@ -178,7 +208,7 @@ fn mount_packages_recursive(
     vfs
 }
 
-#[cfg(vita)]
+#[cfg(any(vita, target_os = "ps2"))]
 fn create_reader<P: AsRef<Path>>(path: P) -> anyhow::Result<Box<dyn SeekRead>> {
     let file = std::fs::File::open(path.as_ref())?;
     Ok(Box::new(file))

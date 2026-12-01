@@ -53,7 +53,10 @@ pub fn create_radiance_engine(
     #[cfg(vitagl)]
     let rendering_engine = Rc::new(RefCell::new(crate::rendering::VitaGLRenderingEngine::new()));
 
-    #[cfg(vitagl)]
+    #[cfg(ps2)]
+    let rendering_engine = Rc::new(RefCell::new(crate::rendering::Ps2RenderingEngine::new()));
+
+    #[cfg(any(vitagl, ps2))]
     let _ = options;
 
     #[cfg(target_os = "android")]

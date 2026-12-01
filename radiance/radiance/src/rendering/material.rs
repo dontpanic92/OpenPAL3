@@ -330,9 +330,15 @@ impl MaterialDef {
     /// `UvAnimationComponent`). Idempotent — calling it again replaces the
     /// existing nonce with a fresh one.
     pub fn make_unique(mut self) -> Self {
+        #[cfg(target_has_atomic = "64")]
         use std::sync::atomic::{AtomicU64, Ordering};
+        #[cfg(target_has_atomic = "64")]
         static COUNTER: AtomicU64 = AtomicU64::new(1);
-        self.unique_nonce = Some(COUNTER.fetch_add(1, Ordering::Relaxed));
+        #[cfg(not(target_has_atomic = "64"))]
+        use std::sync::atomic::{AtomicU32, Ordering};
+        #[cfg(not(target_has_atomic = "64"))]
+        static COUNTER: AtomicU32 = AtomicU32::new(1);
+        self.unique_nonce = Some(COUNTER.fetch_add(1, Ordering::Relaxed) as u64);
         self
     }
 

@@ -1,9 +1,27 @@
+#![cfg_attr(target_os = "ps2", feature(c_variadic))]
+
 //! Thin binary entry point. All app logic lives in `yaobow_lib`.
 
 use shared::GameType;
 #[cfg(feature = "agent")]
 use shared::agent_common::AgentBootOptions;
 use yaobow_lib::{BootOptions, boot_for, run_app};
+
+#[cfg(target_os = "ps2")]
+mod ps2_c_abi;
+
+#[cfg(target_os = "ps2")]
+getrandom::register_custom_getrandom!(ps2_random);
+
+#[cfg(target_os = "ps2")]
+fn ps2_random(bytes: &mut [u8]) -> Result<(), getrandom::Error> {
+    let mut state = std::os::ps2::cpu_cycles();
+    for byte in bytes {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *byte = (state >> 24) as u8;
+    }
+    Ok(())
+}
 
 #[cfg(not(any(
     feature = "pal3",
@@ -21,6 +39,8 @@ compile_error!("Enable at least one game feature, for example --features pal3");
 
 pub fn main() {
     radiance::application::Application::set_panic_hook();
+    #[cfg(target_os = "ps2")]
+    packfs::reserve_ps2_cpk_decode_heap();
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--test") {
         return;

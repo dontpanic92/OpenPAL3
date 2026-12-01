@@ -62,7 +62,7 @@ xtea = { git = "https://github.com/Brekcel/xtea", optional = true }
 xxtea = { version = "0.2.0", optional = true }
 ypk = { path = "../../radiance/ypk" }
 
-[target.'cfg(not(target_os = "vita"))'.dependencies]
+[target.'cfg(not(any(target_os = "vita", target_os = "ps2")))'.dependencies]
 memmap = "0.7.0"
 
 [build-dependencies]

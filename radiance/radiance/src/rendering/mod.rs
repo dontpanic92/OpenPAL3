@@ -14,6 +14,9 @@ mod texture;
 mod vertex_buffer;
 mod video_player;
 
+#[cfg(ps2)]
+mod ps2;
+
 #[cfg(vulkan)]
 mod vulkan;
 
@@ -43,6 +46,8 @@ pub use video_player::VideoPlayer;
 
 #[cfg(vitagl)]
 pub use vitagl::VitaGLRenderingEngine;
+#[cfg(ps2)]
+pub use ps2::Ps2RenderingEngine;
 #[cfg(vulkan)]
 pub use vulkan::VulkanRenderingEngine;
 

@@ -16,6 +16,7 @@ path = "src/lib.rs"
 crate-type = ["lib", "cdylib"]
 
 [features]
+ps2-rust-only-probe = []
 default = ["all-games", "launcher", "agent"]
 all-games = ["pal3", "pal3a", "pal4", "pal5", "pal5q", "swd5", "swdhc", "swdcf", "gujian", "gujian2"]
 pal3 = ["pal3-runtime", "shared/pal3"]
@@ -68,7 +69,10 @@ ndk = "0.5.0"
 ndk-sys = "0.3.0"
 ndk-glue = "0.5.0"
 
-[target.'cfg(not(target_os = "vita"))'.dependencies]
+[target.'cfg(target_os = "ps2")'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }
+
+[target.'cfg(not(any(target_os = "vita", target_os = "ps2")))'.dependencies]
 simple_logger = "4"
 
 [target.'cfg(target_os = "vita")'.dependencies]

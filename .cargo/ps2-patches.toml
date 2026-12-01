@@ -1,0 +1,8 @@
+[patch.crates-io]
+libffi-sys = { path = "../upstreams/libffi-rs/libffi-sys-rs" }
+libffi = { path = "../upstreams/libffi-rs/libffi-rs" }
+imgui-sys = { path = "../upstreams/imgui-rs/imgui-sys" }
+typed-path = { path = "../upstreams/typed-path" }
+
+[patch."https://github.com/dontpanic92/lua50-32-sys"]
+lua50-32-sys = { path = "../upstreams/lua50-32-sys" }

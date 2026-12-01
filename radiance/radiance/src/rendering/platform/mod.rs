@@ -1,4 +1,4 @@
-#[cfg(vita)]
+#[cfg(any(vita, ps2))]
 mod dummy;
 #[cfg(windows)]
 mod windows;
@@ -9,4 +9,6 @@ pub use ::winit::window::Window;
 pub use windows::Window;
 
 #[cfg(vita)]
+pub use dummy::Window;
+#[cfg(ps2)]
 pub use dummy::Window;

@@ -3,7 +3,11 @@ use std::collections::HashMap;
 use std::mem::{align_of, size_of};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
+#[cfg(target_has_atomic = "64")]
+use std::sync::atomic::AtomicI64;
+#[cfg(not(target_has_atomic = "64"))]
+use std::sync::atomic::AtomicI32;
 
 use crosscom::ComRc;
 use imgui::TextureId;
@@ -274,8 +278,11 @@ impl TextureResolver for ImguiTextureCache {
 /// are used to keep the space disjoint from the positive ids the COM table
 /// hands out.
 pub fn next_handle_com_id() -> i64 {
+    #[cfg(target_has_atomic = "64")]
     static NEXT: AtomicI64 = AtomicI64::new(0);
-    -1 - NEXT.fetch_add(1, Ordering::Relaxed)
+    #[cfg(not(target_has_atomic = "64"))]
+    static NEXT: AtomicI32 = AtomicI32::new(0);
+    -1 - i64::from(NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 fn concrete_texture(tex: &ComRc<ITexture>) -> &Texture {
