@@ -87,19 +87,44 @@ unsafe fn allocation_size(ptr: *mut c_void) -> usize {
 
 #[unsafe(export_name = "memcpy")]
 unsafe extern "C" fn memcpy(dest: *mut c_void, source: *const c_void, count: usize) -> *mut c_void {
-    unsafe { core::ptr::copy_nonoverlapping(source.cast::<u8>(), dest.cast::<u8>(), count) };
+    for offset in 0..count {
+        unsafe {
+            let source = core::ptr::read_volatile(source.cast::<u8>().add(offset));
+            core::ptr::write_volatile(dest.cast::<u8>().add(offset), source);
+        }
+    }
     dest
 }
 
 #[unsafe(export_name = "memmove")]
 unsafe extern "C" fn memmove(dest: *mut c_void, source: *const c_void, count: usize) -> *mut c_void {
-    unsafe { core::ptr::copy(source.cast::<u8>(), dest.cast::<u8>(), count) };
+    let dest_bytes = dest.cast::<u8>();
+    let source_bytes = source.cast::<u8>();
+    if (dest_bytes as usize) < (source_bytes as usize) {
+        for offset in 0..count {
+            unsafe {
+                let byte = core::ptr::read_volatile(source_bytes.add(offset));
+                core::ptr::write_volatile(dest_bytes.add(offset), byte);
+            }
+        }
+    } else {
+        for offset in (0..count).rev() {
+            unsafe {
+                let byte = core::ptr::read_volatile(source_bytes.add(offset));
+                core::ptr::write_volatile(dest_bytes.add(offset), byte);
+            }
+        }
+    }
     dest
 }
 
 #[unsafe(export_name = "memset")]
 unsafe extern "C" fn memset(dest: *mut c_void, value: c_int, count: usize) -> *mut c_void {
-    unsafe { core::ptr::write_bytes(dest.cast::<u8>(), value as u8, count) };
+    for offset in 0..count {
+        unsafe {
+            core::ptr::write_volatile(dest.cast::<u8>().add(offset), value as u8);
+        }
+    }
     dest
 }
 

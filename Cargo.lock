@@ -80,6 +80,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
 dependencies = [
  "cfg-if 1.0.5",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -2158,8 +2159,6 @@ dependencies = [
 [[package]]
 name = "imgui-sys"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ead193f9f4b60398e8b8f4ab1483e2321640d87aeebdaa3e5f44c55633ccd804"
 dependencies = [
  "cc",
  "cfg-if 1.0.5",
@@ -2483,9 +2482,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libffi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35c640a983039b35eb10c3123f10c3747f644118421102bb7eedf7366e941034"
+version = "5.2.0"
 dependencies = [
  "libc",
  "libffi-sys",
@@ -2493,9 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "libffi-sys"
-version = "4.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36bb12a232b639906b83e413d25048822ca94e1524b1f05bb61fe34e9ed155c4"
+version = "4.2.2"
 dependencies = [
  "cc",
 ]
@@ -2606,7 +2601,6 @@ dependencies = [
 [[package]]
 name = "lua50-32-sys"
 version = "0.0.1"
-source = "git+https://github.com/dontpanic92/lua50-32-sys#8ad5856f0e4feb636015c4a016a905862143b127"
 dependencies = [
  "cc",
  "libc",
@@ -5344,8 +5338,6 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 [[package]]
 name = "typed-path"
 version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
 
 [[package]]
 name = "typenum"
