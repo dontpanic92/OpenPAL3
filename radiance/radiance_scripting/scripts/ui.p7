@@ -394,6 +394,79 @@ pub fn resolve_sprite(sprite: ?&scripting_services.ISprite) -> SpriteData {
     );
 }
 
+// Semantic image drawing recorder. Screens call the same `image_rect` /
+// `image_rotated` shape as `IUiHost`, but the commands stay in reusable p7
+// arrays until one `flush` crosses the COM boundary.
+pub struct ImageBatch(
+    kinds: box<array<int>>,
+    textures: box<array<int>>,
+    commands: box<array<float>>,
+) {
+    pub fn clear(self: &Self) {
+        self.kinds.clear();
+        self.textures.clear();
+        self.commands.clear();
+    }
+
+    pub fn image_rect(
+        self: &Self,
+        texture: int,
+        x0: float, y0: float, x1: float, y1: float,
+        u0: float, v0: float, u1: float, v1: float,
+        alpha: float = 1.0,
+    ) {
+        self.kinds.push(0);
+        self.textures.push(texture);
+        self.commands.push(x0);
+        self.commands.push(y0);
+        self.commands.push(x1);
+        self.commands.push(y1);
+        self.commands.push(u0);
+        self.commands.push(v0);
+        self.commands.push(u1);
+        self.commands.push(v1);
+        self.commands.push(0.0);
+        self.commands.push(0.0);
+        self.commands.push(0.0);
+        self.commands.push(alpha);
+    }
+
+    pub fn image_rotated(
+        self: &Self,
+        texture: int,
+        x0: float, y0: float, x1: float, y1: float,
+        pivot_x: float, pivot_y: float, radians: float,
+        u0: float, v0: float, u1: float, v1: float,
+        alpha: float = 1.0,
+    ) {
+        self.kinds.push(1);
+        self.textures.push(texture);
+        self.commands.push(x0);
+        self.commands.push(y0);
+        self.commands.push(x1);
+        self.commands.push(y1);
+        self.commands.push(u0);
+        self.commands.push(v0);
+        self.commands.push(u1);
+        self.commands.push(v1);
+        self.commands.push(pivot_x);
+        self.commands.push(pivot_y);
+        self.commands.push(radians);
+        self.commands.push(alpha);
+    }
+
+    pub fn flush(self: &Self, ui: &radiance.IUiHost) {
+        ui.image_batch(self.kinds, self.textures, self.commands);
+    }
+}
+
+pub fn make_image_batch() -> box<ImageBatch> {
+    let kinds: array<int> = [];
+    let textures: array<int> = [];
+    let commands: array<float> = [];
+    return box(ImageBatch(box(kinds), box(textures), box(commands)));
+}
+
 pub struct[Element] Button(
     label: string,
     w: float,

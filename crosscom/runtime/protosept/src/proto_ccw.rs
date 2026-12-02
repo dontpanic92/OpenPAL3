@@ -88,7 +88,9 @@ pub struct MethodSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgKind {
     Int,
+    IntArray,
     Float,
+    FloatArray,
     Bool,
     Str,
     /// Retained `&F` (or legacy `box<F>`) interface arg. The C-ABI is a `*const *const c_void`
@@ -315,7 +317,12 @@ fn validate_spec(spec: &ProtoSpec) -> Result<(), HostError> {
     for m in &spec.methods {
         for a in &m.args {
             match a {
-                ArgKind::Int | ArgKind::Float | ArgKind::Bool | ArgKind::Str => {}
+                ArgKind::Int
+                | ArgKind::IntArray
+                | ArgKind::Float
+                | ArgKind::FloatArray
+                | ArgKind::Bool
+                | ArgKind::Str => {}
                 ArgKind::Foreign { .. } => {}
             }
         }
@@ -426,7 +433,9 @@ fn build_cif_for(method: &MethodSpec) -> Cif {
     for a in &method.args {
         arg_types.push(match a {
             ArgKind::Int => Type::c_int(),
+            ArgKind::IntArray => Type::pointer(),
             ArgKind::Float => Type::f32(),
+            ArgKind::FloatArray => Type::pointer(),
             ArgKind::Bool => Type::c_int(),
             ArgKind::Str => Type::pointer(),
             ArgKind::Foreign { .. } => Type::pointer(),
@@ -1199,6 +1208,34 @@ unsafe fn marshal_arg_in(
             ArgKind::Float => {
                 let p = slot_ptr as *const c_float;
                 Ok(Data::Float(*p as f64))
+            }
+            ArgKind::IntArray => {
+                let p = *(slot_ptr as *const *const crosscom::PrimitiveArray<c_int>);
+                if p.is_null() {
+                    return Err(HostError::message("int[] arg is null"));
+                }
+                let array = &*p;
+                let value = Data::array(
+                    std::slice::from_raw_parts(array.data, array.len)
+                        .iter()
+                        .map(|value| Data::Int(i64::from(*value)))
+                        .collect(),
+                );
+                Ok(ctx.box_value(value))
+            }
+            ArgKind::FloatArray => {
+                let p = *(slot_ptr as *const *const crosscom::PrimitiveArray<c_float>);
+                if p.is_null() {
+                    return Err(HostError::message("float[] arg is null"));
+                }
+                let array = &*p;
+                let value = Data::array(
+                    std::slice::from_raw_parts(array.data, array.len)
+                        .iter()
+                        .map(|value| Data::Float(f64::from(*value)))
+                        .collect(),
+                );
+                Ok(ctx.box_value(value))
             }
             ArgKind::Bool => {
                 let p = slot_ptr as *const c_int;
