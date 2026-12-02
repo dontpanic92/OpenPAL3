@@ -28,8 +28,6 @@
 //! | `bool`       | `bool`    |
 //! | `int` / `long` / `longlong` / `byte` | `int` |
 //! | `float`      | `float`   |
-//! | `int[]`      | `box<array<int>>` |
-//! | `float[]`    | `box<array<float>>` |
 //! | `UUID`       | `string`  |
 //! | `&str` / `string` | `string` |
 //! | `IFoo`       | `&IFoo` |
@@ -285,7 +283,7 @@ impl ProtoseptGen {
         };
         let mut params = format!("self: {receiver}");
         for p in &method.params {
-            let Some(ty) = self.protosept_type(&p.ty, true)? else {
+            let Some(ty) = self.protosept_type(&p.ty)? else {
                 return Ok(None);
             };
             params.push_str(", ");
@@ -294,7 +292,7 @@ impl ProtoseptGen {
             params.push_str(&ty);
         }
 
-        let Some(ret) = self.protosept_type(&method.ret_ty, false)? else {
+        let Some(ret) = self.protosept_type(&method.ret_ty)? else {
             return Ok(None);
         };
 
@@ -319,11 +317,7 @@ impl ProtoseptGen {
     /// pointers (e.g. `IObjectArray::get`) lower it to `int`, treating it as
     /// an opaque COM handle that scripts can only forward back to host
     /// builtins (e.g. `com.query_interface`).
-    fn protosept_type(
-        &self,
-        idl_ty: &str,
-        allow_primitive_array: bool,
-    ) -> Result<Option<String>, Error> {
+    fn protosept_type(&self, idl_ty: &str) -> Result<Option<String>, Error> {
         let trimmed = idl_ty.trim();
 
         if let Some(inner) = trimmed.strip_suffix("[]") {
@@ -334,12 +328,7 @@ impl ProtoseptGen {
             if let Some(iface) = self.interface_value_type(inner) {
                 return Ok(Some(format!("array<{iface}>")));
             }
-            if allow_primitive_array && matches!(inner, "int" | "float") {
-                return Ok(Some(format!(
-                    "box<array<{}>>",
-                    primitive_protosept(inner).unwrap()
-                )));
-            }
+            // Primitive-element arrays could be added later.
             return Ok(None);
         }
 

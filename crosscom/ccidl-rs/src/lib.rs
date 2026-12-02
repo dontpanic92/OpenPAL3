@@ -1335,19 +1335,6 @@ pub fn query_interface<T: {crosscom}::ComInterface>(&self) -> Option<{crosscom}:
                 ));
             } else {
                 let signature = self.gen_method_signature2(&method)?;
-                let array_args = method
-                    .params
-                    .iter()
-                    .filter(|param| matches!(param.ty.trim(), "int[]" | "float[]"))
-                    .map(|param| {
-                        format!(
-                            "let __crosscom_{name}_array = {crosscom}::PrimitiveArray {{ data: {name}.as_ptr(), len: {name}.len() }};",
-                            name = param.name,
-                            crosscom = self.crosscom_module_name
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n        ");
                 let call_args = method
                     .params
                     .iter()
@@ -1356,8 +1343,6 @@ pub fn query_interface<T: {crosscom}::ComInterface>(&self) -> Option<{crosscom}:
                             && (param.ty == "&str" || param.ty == "string")
                         {
                             format!("std::ffi::CString::new({}).unwrap().as_ptr()", param.name)
-                        } else if matches!(param.ty.trim(), "int[]" | "float[]") {
-                            format!("&__crosscom_{}_array", param.name)
                         } else {
                             format!("{}.into()", param.name)
                         }
@@ -1373,7 +1358,6 @@ pub fn query_interface<T: {crosscom}::ComInterface>(&self) -> Option<{crosscom}:
                     r#"
 pub {signature} {{
     unsafe {{
-        {array_args}
         let this = self as *const {interface_name} as *const *const std::os::raw::c_void;
         let ret = ((*self.vtable).{method_name})(this{call_args_prefix});
         {ret_mapping}
@@ -1469,12 +1453,6 @@ pub {signature} {{
     }
 
     fn gen_method_signature2(&self, method: &Method) -> Result<String, Error> {
-        if matches!(method.ret_ty.trim(), "int[]" | "float[]") {
-            return Err(Error::Generate(format!(
-                "method {} cannot return primitive arrays; primitive arrays are currently input-only",
-                method.name
-            )));
-        }
         let mut params = Vec::new();
         for param in &method.params {
             let ty = if method.attrs.contains_key("internal") {
@@ -1503,14 +1481,6 @@ pub {signature} {{
         if param.ty == "&str" || param.ty == "string" {
             return format!(
                 "unsafe {{ std::ffi::CStr::from_ptr({}).to_str().unwrap() }}",
-                param.name
-            );
-        }
-        if let Some(inner) = param.ty.strip_suffix("[]")
-            && matches!(inner.trim(), "int" | "float")
-        {
-            return format!(
-                "unsafe {{ let array = &*{}; std::slice::from_raw_parts(array.data, array.len) }}",
                 param.name
             );
         }
@@ -1557,17 +1527,7 @@ pub {signature} {{
     fn map_raw_type(&self, idl_ty: &str, attrs: &[String]) -> Result<String, Error> {
         let is_out = attrs.iter().any(|attr| attr == "out");
         if idl_ty.ends_with("[]") {
-            let inner = idl_ty.strip_suffix("[]").unwrap().trim();
-            if let Some((raw, _, _)) = type_map(inner)
-                && matches!(inner, "int" | "float")
-            {
-                Ok(format!(
-                    "*const {}::PrimitiveArray<{raw}>",
-                    self.crosscom_module_name
-                ))
-            } else {
-                Ok("*const *const std::os::raw::c_void".to_string())
-            }
+            Ok("*const *const std::os::raw::c_void".to_string())
         } else if let Some(inner) = idl_ty.strip_suffix('?') {
             let inner = inner.trim();
             // Nullable primitives travel by-value with a sentinel:
@@ -1594,11 +1554,6 @@ pub {signature} {{
 
     fn map_type(&self, idl_ty: &str, mod_prefix: bool) -> Result<String, Error> {
         if let Some(inner_idl_ty) = idl_ty.strip_suffix("[]") {
-            if let Some((_, safe, _)) = type_map(inner_idl_ty.trim())
-                && matches!(inner_idl_ty.trim(), "int" | "float")
-            {
-                return Ok(format!("&[{safe}]"));
-            }
             if let Some(interface) = self.interface_symbol(inner_idl_ty)? {
                 let module = &interface.module.as_ref().unwrap().module_name;
                 return Ok(format!(
@@ -1781,10 +1736,7 @@ mod tests {
             "interface arguments must retain identity: {out}"
         );
         assert!(
-            !out.replace("box<IScene>", "")
-                .replace("box<array<int>>", "")
-                .replace("box<array<float>>", "")
-                .contains("box<"),
+            !out.replace("box<IScene>", "").contains("box<"),
             "only explicitly owned interfaces expose carriers: {out}"
         );
         assert!(out.contains("scene: box<IScene>"), "{out}");
@@ -1833,36 +1785,6 @@ interface IItem {
         let out = protosept::generate(unit).unwrap();
         assert!(out.contains("-> array<&IItem>"), "{out}");
         assert!(out.contains("-> ?&IItem"), "{out}");
-    }
-
-    #[test]
-    fn primitive_arrays_generate_boxed_script_slices() {
-        let unit = parse_source(
-            r#"
-            module(rust) foo;
-[uuid(11111111-1111-1111-1111-111111111111)]
-interface IArrayHost {
-    void submit(int[] ids, float[] values);
-}
-"#,
-        )
-        .unwrap();
-        let protosept = protosept::generate(unit.clone()).unwrap();
-        assert!(
-            protosept.contains("ids: box<array<int>>, values: box<array<float>>"),
-            "{protosept}"
-        );
-        let rust = RustGen::new(unit).unwrap().r#gen().unwrap();
-        assert!(rust.contains("ids: &[std::os::raw::c_int]"), "{rust}");
-        assert!(rust.contains("values: &[f32]"), "{rust}");
-        assert!(
-            rust.contains("PrimitiveArray<std::os::raw::c_int>"),
-            "{rust}"
-        );
-        assert!(
-            rust.contains("PrimitiveArray<std::os::raw::c_float>"),
-            "{rust}"
-        );
     }
 
     #[test]

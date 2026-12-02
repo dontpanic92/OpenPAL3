@@ -40,11 +40,14 @@ use crate::proto_ccw::wrap_proto_unknown;
 use crate::{ComObjectTable, with_services};
 use libffi::middle::{Arg, Cif, CodePtr, Type, arg};
 use p7::errors::RuntimeError;
-use p7::interpreter::context::{Context, Data, ForeignArgumentKind, ProtocolValue};
+use p7::interpreter::context::{Context, Data, ProtocolValue};
 use p7::semantic::HostReturnTy;
 
 thread_local! {
     static UUID_CACHE: std::cell::RefCell<std::collections::HashMap<String, [u8; 16]>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static ARGUMENT_TAG_CACHE:
+        std::cell::RefCell<std::collections::HashMap<(String, u32), Vec<Option<String>>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -105,16 +108,24 @@ fn com_invoke_inner(ctx: &mut Context) -> Result<(), RuntimeError> {
     let vtable_slot = pop_int(ctx, "com.invoke: vtable_slot")? as usize;
     let return_ty = pop_return_ty(ctx)?;
 
-    let argument_kinds = ctx.foreign_method_argument_kinds_cached(&type_tag, vtable_slot as u32)?;
-    let argument_count = argument_kinds.len();
+    let cache_key = (type_tag.clone(), vtable_slot as u32);
+    let argument_tags = ARGUMENT_TAG_CACHE.with(|cache| {
+        if let Some(tags) = cache.borrow().get(&cache_key).cloned() {
+            return Ok(tags);
+        }
+        let tags = ctx.foreign_method_argument_tags(&type_tag, vtable_slot as u32)?;
+        cache.borrow_mut().insert(cache_key, tags.clone());
+        Ok::<_, RuntimeError>(tags)
+    })?;
+    let argument_count = argument_tags.len();
     let mut popped_args = Vec::with_capacity(argument_count);
-    for kind in argument_kinds.iter().rev() {
+    for tag in argument_tags.iter().rev() {
         let data = ctx
             .stack_frame_mut()?
             .stack
             .pop()
             .ok_or(RuntimeError::StackUnderflow)?;
-        popped_args.push(classify_arg(ctx, data, kind)?);
+        popped_args.push(classify_arg(ctx, data, tag.as_deref())?);
     }
     let receiver = ctx
         .stack_frame_mut()?
@@ -251,14 +262,6 @@ enum MarshalledArg {
     /// Owns the C string for the duration of the call; lifetime is the
     /// dispatcher's stack frame (this Rust fn's locals).
     Str(CString),
-    IntArray {
-        _values: Box<[c_int]>,
-        header: Box<crosscom::PrimitiveArray<c_int>>,
-    },
-    FloatArray {
-        _values: Box<[c_float]>,
-        header: Box<crosscom::PrimitiveArray<c_float>>,
-    },
 }
 
 impl MarshalledArg {
@@ -270,7 +273,6 @@ impl MarshalledArg {
             MarshalledArg::Pointer(_) | MarshalledArg::Interface { .. } | MarshalledArg::Str(_) => {
                 Type::pointer()
             }
-            MarshalledArg::IntArray { .. } | MarshalledArg::FloatArray { .. } => Type::pointer(),
         }
     }
 }
@@ -278,72 +280,8 @@ impl MarshalledArg {
 fn classify_arg(
     ctx: &mut Context,
     data: Data,
-    expected_kind: &ForeignArgumentKind,
+    expected_tag: Option<&str>,
 ) -> Result<MarshalledArg, RuntimeError> {
-    let data = if matches!(
-        expected_kind,
-        ForeignArgumentKind::IntArray | ForeignArgumentKind::FloatArray
-    ) && matches!(data, Data::BoxRef { .. })
-    {
-        ctx.clone_boxed_value(&data)?
-    } else {
-        data
-    };
-    if let ForeignArgumentKind::IntArray = expected_kind {
-        let Data::Array(values) = data else {
-            return Err(RuntimeError::Other(
-                "com.invoke: expected int[] argument".into(),
-            ));
-        };
-        let values: Result<Vec<c_int>, _> = values
-            .iter()
-            .map(|value| match value {
-                Data::Int(value) => c_int::try_from(*value).map_err(|_| {
-                    RuntimeError::Other("com.invoke: int[] value out of range".into())
-                }),
-                other => Err(RuntimeError::Other(format!(
-                    "com.invoke: int[] contained non-int value: {other:?}"
-                ))),
-            })
-            .collect();
-        let values = values?.into_boxed_slice();
-        let header = Box::new(crosscom::PrimitiveArray {
-            data: values.as_ptr(),
-            len: values.len(),
-        });
-        return Ok(MarshalledArg::IntArray {
-            _values: values,
-            header,
-        });
-    }
-    if let ForeignArgumentKind::FloatArray = expected_kind {
-        let Data::Array(values) = data else {
-            return Err(RuntimeError::Other(
-                "com.invoke: expected float[] argument".into(),
-            ));
-        };
-        let values: Result<Vec<c_float>, _> = values
-            .iter()
-            .map(|value| match value {
-                Data::Float(value) => Ok(*value as c_float),
-                other => Err(RuntimeError::Other(format!(
-                    "com.invoke: float[] contained non-float value: {other:?}"
-                ))),
-            })
-            .collect();
-        let values = values?.into_boxed_slice();
-        let header = Box::new(crosscom::PrimitiveArray {
-            data: values.as_ptr(),
-            len: values.len(),
-        });
-        return Ok(MarshalledArg::FloatArray {
-            _values: values,
-            header,
-        });
-    }
-    let ForeignArgumentKind::Value(expected_tag) = expected_kind else {
-        unreachable!()
-    };
     match data {
         Data::Int(i) => Ok(MarshalledArg::Long(i as c_long)),
         Data::Float(f) => Ok(MarshalledArg::Float(f as c_float)),
@@ -354,13 +292,9 @@ fn classify_arg(
             Ok(MarshalledArg::Str(c))
         }
         Data::Null => Ok(MarshalledArg::Pointer(std::ptr::null())),
-        Data::Some(inner) => classify_arg(
-            ctx,
-            (*inner).clone(),
-            &ForeignArgumentKind::Value(expected_tag.clone()),
-        ),
+        Data::Some(inner) => classify_arg(ctx, (*inner).clone(), expected_tag),
         data @ (Data::ProtoBoxRef { .. } | Data::BoxRef { .. } | Data::ManagedReference { .. }) => {
-            classify_interface_arg(ctx, data, expected_tag.as_deref())
+            classify_interface_arg(ctx, data, expected_tag)
         }
         other => Err(RuntimeError::Other(format!(
             "com.invoke: unsupported argument shape: {:?}",
@@ -532,18 +466,6 @@ unsafe fn invoke_via_catalog(
             _ => std::ptr::null(),
         })
         .collect();
-    let array_ptrs: Vec<*const c_void> = args
-        .iter()
-        .map(|a| match a {
-            MarshalledArg::IntArray { header, .. } => {
-                &**header as *const crosscom::PrimitiveArray<c_int> as *const c_void
-            }
-            MarshalledArg::FloatArray { header, .. } => {
-                &**header as *const crosscom::PrimitiveArray<c_float> as *const c_void
-            }
-            _ => std::ptr::null(),
-        })
-        .collect();
     let mut ffi_args: Vec<Arg> = Vec::with_capacity(args.len() + 1);
     ffi_args.push(arg(&this));
     for (i, a) in args.iter().enumerate() {
@@ -553,9 +475,6 @@ unsafe fn invoke_via_catalog(
             MarshalledArg::Pointer(v) => arg(v),
             MarshalledArg::Interface { pointer, .. } => arg(pointer),
             MarshalledArg::Str(_) => arg(&str_ptrs[i]),
-            MarshalledArg::IntArray { .. } | MarshalledArg::FloatArray { .. } => {
-                arg(&array_ptrs[i])
-            }
         };
         ffi_args.push(argp);
     }
