@@ -48,6 +48,11 @@ pub enum UiCall {
         title: String,
         flags: i32,
     },
+    WindowFullscreenBegin {
+        title: String,
+        flags: i32,
+    },
+    WindowFullscreenEnd,
     ChildWindow {
         id: String,
         w: f32,
@@ -383,6 +388,15 @@ impl IUiHostImpl for HostFacade {
             flags,
         });
         invoke_body("window_fullscreen", &self.inner, body);
+    }
+    fn begin_window_fullscreen(&self, title: &str, flags: i32) {
+        self.inner.record(UiCall::WindowFullscreenBegin {
+            title: title.into(),
+            flags,
+        });
+    }
+    fn end_window_fullscreen(&self) {
+        self.inner.record(UiCall::WindowFullscreenEnd);
     }
 
     fn child_window(&self, id: &str, w: f32, h: f32, body: ComRc<IAction>) {

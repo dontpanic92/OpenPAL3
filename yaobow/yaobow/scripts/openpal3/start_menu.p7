@@ -405,10 +405,10 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
         // Fullscreen imgui window with no background. The cover uses a
         // specialized element so stable atlas data and input state are not
         // re-read through COM for every widget.
-        ui.window_fullscreen("##pal3_start_menu", IMGUI_NO_BACKGROUND, () => {
-            let root = self.build(ui);
-            gui.paint_root(root, ui, self.ctx);
-        });
+        ui.begin_window_fullscreen("##pal3_start_menu", IMGUI_NO_BACKGROUND);
+        let root = self.build(ui);
+        gui.paint_root(root, ui, self.ctx);
+        ui.end_window_fullscreen();
         // Consume the dismissing press, including its later release over a button.
         if credits_was_active || self.credits_dismissing {
             ui.set_press_latch(-1);

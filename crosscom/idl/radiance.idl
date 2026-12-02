@@ -499,6 +499,8 @@ interface IUiHost: IUnknown {
     // true on the frame the user requests close.
     bool window_centered_closable(&str title, float w, float h, IAction body);
     void window_fullscreen(&str title, int flags, IAction body);
+    void begin_window_fullscreen(&str title, int flags);
+    void end_window_fullscreen();
     void child_window(&str id, float w, float h, IAction body);
     void table(&str id, int cols, IAction body);
     void tab_bar(&str id, IAction body);

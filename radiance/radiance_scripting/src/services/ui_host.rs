@@ -27,6 +27,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
 
 use crosscom::{ComRc, IAction};
 
@@ -42,6 +43,7 @@ pub struct ImguiFrameState<'a> {
     pub textures: RefCell<&'a mut dyn TextureResolver>,
     pub fonts: &'a [imgui::FontId],
     pub dpi_scale: f32,
+    fullscreen_window_depth: Cell<u32>,
     table_counter: Cell<u32>,
     multiline_counter: Cell<u32>,
     /// Current row index inside an active `list_clipped(...)` body,
@@ -118,6 +120,7 @@ impl<'a> ImguiFrameState<'a> {
             textures: RefCell::new(textures),
             fonts,
             dpi_scale,
+            fullscreen_window_depth: Cell::new(0),
             table_counter: Cell::new(0),
             multiline_counter: Cell::new(0),
             list_clipped_index: Cell::new(-1),
@@ -202,13 +205,26 @@ pub fn with_imgui_frame<'a, R>(frame: &mut ImguiFrameState<'a>, body: impl FnOnc
     let prev = FRAME.with(|cell| cell.replace(raw));
     struct Guard {
         prev: *mut ImguiFrameState<'static>,
+        frame: *mut ImguiFrameState<'static>,
     }
     impl Drop for Guard {
         fn drop(&mut self) {
+            // Recover from a script error/panic between explicit begin/end
+            // calls so the next frame never inherits an unclosed ImGui window.
+            let frame = unsafe { &*self.frame };
+            while frame.fullscreen_window_depth.get() > 0 {
+                unsafe {
+                    imgui::sys::igEnd();
+                    imgui::sys::igPopStyleVar(3);
+                }
+                frame
+                    .fullscreen_window_depth
+                    .set(frame.fullscreen_window_depth.get() - 1);
+            }
             FRAME.with(|cell| cell.set(self.prev));
         }
     }
-    let _guard = Guard { prev };
+    let _guard = Guard { prev, frame: raw };
     body()
 }
 
@@ -501,6 +517,70 @@ impl IUiHostImpl for ImguiUiHost {
             border_token.pop();
             rounding_token.pop();
             pad_token.pop();
+        });
+    }
+
+    fn begin_window_fullscreen(&self, title: &str, flags: i32) {
+        with_frame("begin_window_fullscreen", |f| {
+            let display = f.ui.io().display_size;
+            let chrome = imgui::WindowFlags::NO_TITLE_BAR
+                | imgui::WindowFlags::NO_RESIZE
+                | imgui::WindowFlags::NO_MOVE
+                | imgui::WindowFlags::NO_COLLAPSE
+                | imgui::WindowFlags::NO_BRING_TO_FRONT_ON_FOCUS
+                | imgui::WindowFlags::NO_NAV_FOCUS
+                | imgui::WindowFlags::NO_SCROLLBAR
+                | imgui::WindowFlags::NO_SCROLL_WITH_MOUSE;
+            let extra = imgui::WindowFlags::from_bits_truncate(flags as u32);
+            let title = CString::new(title).expect("window title cannot contain NUL");
+            unsafe {
+                imgui::sys::igPushStyleVar_Vec2(
+                    imgui::sys::ImGuiStyleVar_WindowPadding as i32,
+                    imgui::sys::ImVec2 { x: 0.0, y: 0.0 },
+                );
+                imgui::sys::igPushStyleVar_Float(
+                    imgui::sys::ImGuiStyleVar_WindowRounding as i32,
+                    0.0,
+                );
+                imgui::sys::igPushStyleVar_Float(
+                    imgui::sys::ImGuiStyleVar_WindowBorderSize as i32,
+                    0.0,
+                );
+                imgui::sys::igSetNextWindowPos(
+                    imgui::sys::ImVec2 { x: 0.0, y: 0.0 },
+                    imgui::sys::ImGuiCond_Always as i32,
+                    imgui::sys::ImVec2 { x: 0.0, y: 0.0 },
+                );
+                imgui::sys::igSetNextWindowSize(
+                    imgui::sys::ImVec2 {
+                        x: display[0],
+                        y: display[1],
+                    },
+                    imgui::sys::ImGuiCond_Always as i32,
+                );
+                imgui::sys::igBegin(
+                    title.as_ptr(),
+                    std::ptr::null_mut(),
+                    (chrome | extra).bits() as imgui::sys::ImGuiWindowFlags,
+                );
+            }
+            f.fullscreen_window_depth
+                .set(f.fullscreen_window_depth.get() + 1);
+        });
+    }
+
+    fn end_window_fullscreen(&self) {
+        with_frame("end_window_fullscreen", |f| {
+            if f.fullscreen_window_depth.get() == 0 {
+                log::error!("end_window_fullscreen called without a matching begin");
+                return;
+            }
+            unsafe {
+                imgui::sys::igEnd();
+                imgui::sys::igPopStyleVar(3);
+            }
+            f.fullscreen_window_depth
+                .set(f.fullscreen_window_depth.get() - 1);
         });
     }
 
