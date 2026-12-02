@@ -419,7 +419,8 @@ fn native_credits_route_scroll_fade_and_dismiss_without_click_through() {
             &start_menu.Pal3StartMenuDirector(host, "", atlas, null,
                 start_menu.Intent.None, 0, -1, 0.0, 0.4, false,
                 box(xs), box(xs), box(xs), box(names), null, false,
-                gui.make_ctx(), save_load.make_browser(), false, null)
+                gui.make_ctx(), save_load.make_browser(), false, null,
+                gui.make_image_batch())
         }
         pub fn click(d: &start_menu.Pal3StartMenuDirector, wid: int) { d.dispatch_click(wid); }
         pub fn active(d: &start_menu.Pal3StartMenuDirector) -> bool { d.credits.active }
@@ -711,7 +712,8 @@ fn dream_routes_unlocked_movies_defers_player_creation_and_restores_cover_audio(
             &start_menu.Pal3StartMenuDirector(host, "", atlas, bgm,
                 start_menu.Intent.None, 0, -1, 0.0, 0.4, false,
                 box(xs), box(xs), box(xs), box(names), null, false,
-                gui.make_ctx(), save_load.make_browser(), false, null)
+                gui.make_ctx(), save_load.make_browser(), false, null,
+                gui.make_image_batch())
         }
 
         pub fn open(d: &start_menu.Pal3StartMenuDirector) { d.dispatch_click(1); }
@@ -1043,6 +1045,7 @@ fn profile_pal3_start_menu_frames() {
         mut run_one: impl FnMut(),
     ) {
         recorder.calls.borrow_mut().clear();
+        recorder.image_batch_calls.set(0);
         calls.atlas.set(0);
         calls.sprite.set(0);
         host.with_ctx_mut(|ctx| {
@@ -1063,12 +1066,13 @@ fn profile_pal3_start_menu_frames() {
         let profile = host.with_ctx(|ctx| ctx.profile_snapshot());
         let sum: u64 = elapsed_ns.iter().sum();
         println!(
-            "{label}: p50={}us p95={}us avg={}us per-frame; ui={} atlas={} sprite={} \
+            "{label}: p50={}us p95={}us avg={}us per-frame; ui={} batch_calls={} atlas={} sprite={} \
              instructions={} allocations={} gc={} gc_ns={} foreign={} foreign_ns={}",
             elapsed_ns[FRAMES / 2] / 1_000,
             elapsed_ns[FRAMES * 95 / 100] / 1_000,
             sum / FRAMES as u64 / 1_000,
             ui_calls / FRAMES,
+            recorder.image_batch_calls.get() / FRAMES,
             calls.atlas.get() / FRAMES as u64,
             calls.sprite.get() / FRAMES as u64,
             profile.instructions / FRAMES as u64,
@@ -1118,7 +1122,8 @@ fn profile_pal3_start_menu_frames() {
             &start_menu.Pal3StartMenuDirector(
                 host, "", atlas, null, start_menu.Intent.None, 0, -1, 0.0, 0.4,
                 false, box(x), box(y), box(speed), box(names), null, false,
-                gui.make_ctx(), save_load.make_browser(), false, null)
+                gui.make_ctx(), save_load.make_browser(), false, null,
+                gui.make_image_batch())
         }
         pub fn frame(d: &start_menu.Pal3StartMenuDirector, ui: &radiance.IUiHost) {
             d.render(ui, 0.016);

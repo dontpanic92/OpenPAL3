@@ -67,6 +67,89 @@ fn rotated_sprite_preserves_pivot_angle_and_atlas_uv_across_script_bridge() {
     );
 }
 
+#[test]
+fn image_batch_marshals_primitive_arrays_in_one_host_call() {
+    let host = ScriptHost::new();
+    host.load_source(
+        r#"
+        import radiance;
+        pub fn entry(ui: &radiance.IUiHost) {
+            let kinds: array<int> = [0, 1];
+            let textures: array<int> = [11, 12];
+            let commands: array<float> = [
+                1.0,2.0,3.0,4.0, 0.0,0.0,1.0,1.0, 0.0,0.0,0.0,0.75,
+                5.0,6.0,7.0,8.0, 0.1,0.2,0.9,0.8, 6.5,7.5,-0.5,1.0,
+            ];
+            ui.image_batch(box(kinds), box(textures), box(commands));
+        }
+    "#,
+    )
+    .unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    ui.image_batch(&[0], &[], &[]);
+    assert_eq!(recorder.image_batch_calls.get(), 0);
+    let id = host.intern(ui);
+    host.call_void(
+        "entry",
+        vec![host.foreign_box("radiance.comdef.IUiHost", id).unwrap()],
+    )
+    .unwrap();
+    assert_eq!(recorder.image_batch_calls.get(), 1);
+    assert_eq!(
+        *recorder.calls.borrow(),
+        vec![
+            UiCall::ImageRect {
+                texture_com_id: 11,
+                x0: 1.0,
+                y0: 2.0,
+                x1: 3.0,
+                y1: 4.0,
+                u0: 0.0,
+                v0: 0.0,
+                u1: 1.0,
+                v1: 1.0,
+            },
+            UiCall::RotatedImage {
+                texture_com_id: 12,
+                rect: [5.0, 6.0, 7.0, 8.0],
+                pivot: [6.5, 7.5],
+                radians: -0.5,
+                uv: [0.1, 0.2, 0.9, 0.8],
+            },
+        ]
+    );
+}
+
+#[test]
+fn image_batch_hides_packed_payload_behind_drawing_methods() {
+    let host = ScriptHost::new();
+    host.add_binding("radiance_scripting.ui", include_str!("../scripts/ui.p7"));
+    host.load_source(
+        r#"
+        import radiance;
+        import radiance_scripting.ui as gui;
+        pub fn entry(ui: &radiance.IUiHost) {
+            let batch = gui.make_image_batch();
+            batch.image_rect(21, 1.0, 2.0, 3.0, 4.0,
+                0.0, 0.0, 1.0, 1.0);
+            batch.image_rotated(22, 5.0, 6.0, 7.0, 8.0,
+                6.5, 7.5, -0.5, 0.1, 0.2, 0.9, 0.8);
+            batch.flush(ui);
+        }
+    "#,
+    )
+    .unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    let id = host.intern(ui);
+    host.call_void(
+        "entry",
+        vec![host.foreign_box("radiance.comdef.IUiHost", id).unwrap()],
+    )
+    .unwrap();
+    assert_eq!(recorder.image_batch_calls.get(), 1);
+    assert_eq!(recorder.calls.borrow().len(), 2);
+}
+
 const WITH_CAPTURE_SOURCE: &str = r#"
 import radiance;
 
