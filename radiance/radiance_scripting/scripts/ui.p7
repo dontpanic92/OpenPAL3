@@ -417,18 +417,11 @@ pub struct ImageBatch(
     ) {
         self.kinds.push(0);
         self.textures.push(texture);
-        self.commands.push(x0);
-        self.commands.push(y0);
-        self.commands.push(x1);
-        self.commands.push(y1);
-        self.commands.push(u0);
-        self.commands.push(v0);
-        self.commands.push(u1);
-        self.commands.push(v1);
-        self.commands.push(0.0);
-        self.commands.push(0.0);
-        self.commands.push(0.0);
-        self.commands.push(alpha);
+        self.commands.extend([
+            x0, y0, x1, y1,
+            u0, v0, u1, v1,
+            0.0, 0.0, 0.0, alpha,
+        ]);
     }
 
     pub fn image_rotated(
@@ -441,18 +434,11 @@ pub struct ImageBatch(
     ) {
         self.kinds.push(1);
         self.textures.push(texture);
-        self.commands.push(x0);
-        self.commands.push(y0);
-        self.commands.push(x1);
-        self.commands.push(y1);
-        self.commands.push(u0);
-        self.commands.push(v0);
-        self.commands.push(u1);
-        self.commands.push(v1);
-        self.commands.push(pivot_x);
-        self.commands.push(pivot_y);
-        self.commands.push(radians);
-        self.commands.push(alpha);
+        self.commands.extend([
+            x0, y0, x1, y1,
+            u0, v0, u1, v1,
+            pivot_x, pivot_y, radians, alpha,
+        ]);
     }
 
     pub fn flush(self: &Self, ui: &radiance.IUiHost) {
