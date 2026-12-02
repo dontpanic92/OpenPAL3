@@ -474,8 +474,9 @@ artwork and five party portraits, retaining their sprite handles through the
 live host. The nine command-child rectangles and disabled `*3.tga` mappings
 come from the original executable's `0x5196c0` constructor, exercised with
 controlled widget/graphics leaves. Click a ready portrait, Attack, then a
-target; Escape or right-click cancels without spending a turn. Drawing only
-queues the existing deferred command and the host revalidates it. Defend and
+target; Escape or right-click backs out one selection stage without spending a
+turn. Canceling target selection returns to the same actor's command wheel.
+Drawing only queues the existing deferred command and the host revalidates it. Defend and
 other unsupported trial actions remain disabled. This is a **partial native
 UI**, not complete native UI: command-wheel viewport anchoring
 and target list remain provisional; remaining condition icons, scene pointers,
@@ -530,10 +531,10 @@ retain native truncation and overshoot rather than clamping a progress-bar ratio
 the background's last three native pixels extend beyond the canvas and clip.
 Selection uses the original opaque party-gray/enemy-red pulses and persistent
 raise-to-front order, driven by effective host time, not ImGui time or actor
-animation activity. The current source and hovered provisional target supply
-selection intent; this does not implement native scene picking, default target
-selection, keyboard target cycling or clickable timeline markers. The initiative
-simulation and deferred command admission are unchanged. Checks replay 20 original
+animation activity. The current source and persistent selected target supply
+selection intent; this does not implement native scene picking, keyboard target
+cycling or clickable timeline markers. The initiative simulation and core command
+admission are unchanged. Checks replay 20 original
 all-slot position cases, 44 visibility cases, 165 pulse samples and six selection
 orders. Original-asset draw packets check identities, crop, colors, layering,
 clearing and pause at four viewport sizes. A rebuilt Vulkan-host check visually
@@ -543,6 +544,23 @@ results, one settlement and the original m08/1a story return. Save/dialog reques
 remained blocked during results and late input did not resettle. This still uses
 the isolated level-98 checkpoint, not natural-level balance or original-game GPU
 parity.
+
+Ordinary Attack now follows original `0x503680` mode `0x11`: prefer the soonest
+opponent from the initiative track, validate it with native target restrictions,
+then fall back to the original HP-ratio scan and f32-store tie behavior.
+Fallback selection precedes final eligibility, so an ineligible fallback winner
+is cleared rather than silently replaced by another target. Player selection
+excludes invulnerable targets and revalidates deferred clicks in both basic and
+live hosts; core/system attacks retain their existing invulnerability handling.
+The default/current target stays highlighted when the pointer leaves the
+provisional target buttons. Original `0x4fd3d0` and its completion handoff return
+target cancellation to the command wheel; Escape uses a press edge, so holding it
+does not cancel both stages. Checks replay 67 original-executable selection cases
+and real ImGui input/draw packets at four viewport sizes. This slice is limited to
+ordinary single-opponent Attack with the trial's existing actor flags; native
+scene ray/actor picking, pointers, alternate target modes and keyboard routing
+remain unimplemented. This is CPU/artwork validation, not new windowed or
+original-game GPU-parity acceptance.
 
 Standalone combat bitmaps use the original `0x540210` source crop and
 half-texel UV bias, not full-texture shrinking. This matters for padded

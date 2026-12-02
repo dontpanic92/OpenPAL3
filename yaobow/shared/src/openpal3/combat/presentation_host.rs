@@ -78,6 +78,53 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original assets via PAL3_ASSET_PATH"]
+    fn shipped_live_ui_revalidates_target_invulnerability_before_admission() {
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(crate::openpal3::scene::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let mut host = Box::new(live_admission_host(assets, 0, 0));
+        assert!(host.select_source(0));
+        assert!(host.select_attack_target(5));
+        let actors = std::array::from_fn(|slot| {
+            host.commands
+                .battle()
+                .actor(slot)
+                .cloned()
+                .map(|mut actor| {
+                    if slot == 5 {
+                        actor.vitals.invulnerable = true;
+                    }
+                    actor
+                })
+        });
+        host.commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+        host.commands.set_running(true);
+        let step = host.advance(0.).unwrap();
+        assert_eq!(
+            step.ui_command,
+            Some(Err(CommandError::Attack(
+                super::super::battle::AttackError::InvalidTarget
+            )))
+        );
+        assert!(!step.melees.iter().any(|(slot, _)| *slot == 0));
+        assert!(host.commands.ready_actors().any(|slot| slot == 0));
+        assert!(!host.command_ui().is_open());
+        assert!(host.select_source(0));
+        assert!(!host.select_attack_target(5));
+        host.cancel_selection();
+        assert!(
+            host.queue_attack(0, 5).is_ok(),
+            "system admission still supports invulnerable targets"
+        );
+        host.arena.scene.unload();
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3_STATUS_ALPHA_ORACLE; controlled alpha backend"]
     fn shipped_defeat_opacity_matches_native_prefix_and_both_ending_admission_paths() {
         let native: serde_json::Value = serde_json::from_slice(
@@ -2007,7 +2054,8 @@ impl BattlePresentationHost {
         if let Some(command) = self.ui.take_pending() {
             report.ui_command = Some(match command {
                 BattleUiCommand::Attack { source, target } => {
-                    self.queue_attack_command(source, target)
+                    BattleUi::validate_attack_selection(&self.commands, source, target)
+                        .and_then(|_| self.queue_attack_command(source, target))
                 }
                 BattleUiCommand::Defend { source } => self.queue_defend_command(source),
             });

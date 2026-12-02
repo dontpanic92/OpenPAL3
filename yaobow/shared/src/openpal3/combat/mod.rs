@@ -47,6 +47,7 @@ pub mod settlement;
 pub mod setup;
 pub(super) mod status_opacity;
 pub mod sword;
+mod target_selection;
 pub mod timeline;
 mod timeline_hud;
 pub(crate) mod trial;

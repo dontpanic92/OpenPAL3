@@ -3,8 +3,10 @@ use std::rc::Rc;
 use imgui::{Condition, ProgressBar, Ui};
 
 use super::{
+    battle::AttackError,
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
     party_hud::PartyHud,
+    target_selection::attack_default,
     timeline::{ACTOR_SLOTS, READY_THRESHOLD},
     timeline_hud::TimelineHud,
     ui_skin::BattleUiSkin,
@@ -26,7 +28,7 @@ pub struct BattleUi {
     timeline: TimelineHud,
     models: [String; ACTOR_SLOTS],
     now: f32,
-    hovered_target: Option<usize>,
+    target: Option<usize>,
 }
 
 impl BattleUi {
@@ -70,6 +72,17 @@ impl BattleUi {
         self.source = None;
         self.selecting_target = false;
         self.pending = None;
+        self.target = None;
+    }
+
+    fn back(&mut self) {
+        if self.selecting_target {
+            self.selecting_target = false;
+            self.target = None;
+            self.pending = None;
+        } else {
+            self.cancel();
+        }
     }
 
     pub fn select_source(&mut self, commands: &BattleCommands, source: usize) -> bool {
@@ -81,17 +94,34 @@ impl BattleUi {
         }
         self.source = Some(source);
         self.selecting_target = false;
+        self.target = None;
         true
     }
 
     pub fn attack_targets(commands: &BattleCommands, source: usize) -> Vec<usize> {
         (5..ACTOR_SLOTS)
-            .filter(|&target| {
-                commands
-                    .validate_attack_command(source, target, Some(AttackMarkers::NATIVE))
-                    .is_ok()
-            })
+            .filter(|&target| Self::validate_attack_selection(commands, source, target).is_ok())
             .collect()
+    }
+
+    pub(super) fn validate_attack_selection(
+        commands: &BattleCommands,
+        source: usize,
+        target: usize,
+    ) -> Result<(), CommandError> {
+        commands.validate_attack_command(source, target, Some(AttackMarkers::NATIVE))?;
+        if commands.battle().actor(target).unwrap().vitals.invulnerable {
+            return Err(CommandError::Attack(AttackError::InvalidTarget));
+        }
+        Ok(())
+    }
+
+    fn default_target(commands: &BattleCommands, source: usize) -> Option<usize> {
+        let targets = Self::attack_targets(commands, source);
+        attack_default(
+            commands.battle(),
+            std::array::from_fn(|slot| targets.contains(&slot)),
+        )
     }
 
     pub fn begin_attack(&mut self, commands: &BattleCommands) -> bool {
@@ -102,6 +132,7 @@ impl BattleUi {
             return false;
         }
         self.selecting_target = true;
+        self.target = Self::default_target(commands, source);
         true
     }
 
@@ -116,6 +147,7 @@ impl BattleUi {
             return false;
         }
         self.pending = Some(BattleUiCommand::Attack { source, target });
+        self.target = Some(target);
         true
     }
 
@@ -147,6 +179,7 @@ impl BattleUi {
         }
         match command {
             BattleUiCommand::Attack { source, target } => {
+                Self::validate_attack_selection(commands, source, target)?;
                 commands.queue_attack_with_markers(source, target, AttackMarkers::NATIVE)
             }
             BattleUiCommand::Defend { source } => commands.queue_defend(source),
@@ -158,6 +191,7 @@ impl BattleUi {
         let command = self.pending.take()?;
         self.source = None;
         self.selecting_target = false;
+        self.target = None;
         Some(command)
     }
 
@@ -174,13 +208,12 @@ impl BattleUi {
         actor_idle: [bool; ACTOR_SLOTS],
         defend_supported: bool,
     ) {
-        self.hovered_target = None;
         self.draw_controls(ui, commands, names, actor_idle, defend_supported);
         if let Some(skin) = &self.skin {
             let mut selected = [false; ACTOR_SLOTS];
             if self.pending.is_none() {
                 let slot = if self.selecting_target {
-                    self.hovered_target
+                    self.target
                 } else {
                     self.source
                 };
@@ -206,8 +239,18 @@ impl BattleUi {
         }) {
             self.cancel();
         }
-        if ui.is_key_pressed(imgui::Key::Escape) || ui.is_mouse_clicked(imgui::MouseButton::Right) {
-            self.cancel();
+        if ui.is_key_pressed_no_repeat(imgui::Key::Escape)
+            || ui.is_mouse_clicked(imgui::MouseButton::Right)
+        {
+            self.back();
+        }
+        if self.selecting_target && self.pending.is_none() {
+            let source = self.source.unwrap();
+            if self.target.is_none_or(|target| {
+                Self::validate_attack_selection(commands, source, target).is_err()
+            }) {
+                self.target = Self::default_target(commands, source);
+            }
         }
         let [width, height] = ui.io().display_size;
         let scale = (width / 800.).min(height / 600.);
@@ -335,7 +378,7 @@ impl BattleUi {
                             self.choose_target(commands, target);
                         }
                         if ui.is_item_hovered() {
-                            self.hovered_target = Some(target);
+                            self.target = Some(target);
                         }
                     }
                 } else {
@@ -375,7 +418,7 @@ impl BattleUi {
                     }
                 }
                 if ui.button("取消") {
-                    self.cancel();
+                    self.back();
                 }
             });
     }
@@ -428,6 +471,8 @@ mod tests {
         assert!(ui.select_source(&commands, 0));
         assert!(ui.is_open());
         assert!(ui.begin_attack(&commands));
+        assert_eq!(ui.target, Some(5));
+        assert!(ui.pending.is_none());
         assert!(!ui.choose_target(&commands, 0));
         assert!(ui.choose_target(&commands, 5));
         assert!(!ui.choose_target(&commands, 5));
@@ -469,6 +514,59 @@ mod tests {
         ui.cancel();
         assert_eq!(ui.apply_pending(&mut commands).unwrap(), None);
         assert!(commands.ready_actors().any(|slot| slot == 0));
+    }
+
+    #[test]
+    fn target_back_discards_pending_attack_but_keeps_source_ready() {
+        let mut commands = commands(false);
+        let mut ui = BattleUi::default();
+        assert!(ui.select_source(&commands, 0));
+        assert!(ui.begin_attack(&commands));
+        assert!(ui.choose_target(&commands, 5));
+        ui.back();
+        assert_eq!(ui.selected_source(), Some(0));
+        assert_eq!(ui.target, None);
+        assert!(!ui.selecting_target);
+        assert_eq!(ui.apply_pending(&mut commands).unwrap(), None);
+        assert!(commands.ready_actors().any(|slot| slot == 0));
+        assert!(ui.begin_attack(&commands));
+        assert_eq!(ui.target, Some(5));
+    }
+
+    #[test]
+    fn deferred_attack_rejects_new_invulnerability_without_changing_core_admission() {
+        let original = commands(false);
+        let mut ui = BattleUi::default();
+        assert!(ui.select_source(&original, 0));
+        assert!(ui.begin_attack(&original));
+        assert!(ui.choose_target(&original, 5));
+        let actors = std::array::from_fn(|slot| {
+            original.battle().actor(slot).cloned().map(|mut actor| {
+                if slot == 5 {
+                    actor.vitals.invulnerable = true;
+                }
+                actor
+            })
+        });
+        let mut changed = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+        assert!(
+            changed
+                .validate_attack_command(0, 5, Some(AttackMarkers::NATIVE))
+                .is_ok()
+        );
+        assert_eq!(
+            ui.apply_pending(&mut changed),
+            Err(CommandError::Attack(AttackError::InvalidTarget))
+        );
+        assert!(changed.ready_actors().any(|slot| slot == 0));
+        assert!(!ui.is_open());
+        assert!(ui.select_source(&changed, 0));
+        assert!(!ui.begin_attack(&changed));
+        assert!(
+            changed
+                .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -644,6 +742,55 @@ mod tests {
                 assert_eq!(panel.selecting_target, center[0] == 76.);
                 assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
             }
+            assert_eq!(panel.target, Some(5));
+            context.io_mut().add_mouse_pos_event([1., 200.]);
+            for _ in 0..2 {
+                panel.draw(context.frame(), &commands, &names);
+                let draw = context.render();
+                assert_eq!(panel.target, Some(5));
+                let positions = [[460., 8.], [524., 8.], [524., 72.], [460., 72.]]
+                    .map(|pos| [canvas[0] + pos[0] * scale, canvas[1] + pos[1] * scale]);
+                assert!(draw.draw_lists().any(|list| {
+                    list.vtx_buffer().windows(4).any(|vertices| {
+                        vertices.iter().map(|vertex| vertex.pos).eq(positions)
+                            && vertices
+                                .iter()
+                                .all(|vertex| vertex.col == [255, 90, 90, 255])
+                    })
+                }));
+            }
+            context
+                .io_mut()
+                .add_mouse_button_event(imgui::MouseButton::Right, true);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+            assert!(panel.is_open());
+            assert!(!panel.selecting_target);
+            assert_eq!(panel.target, None);
+            assert!(panel.pending.is_none());
+            context
+                .io_mut()
+                .add_mouse_button_event(imgui::MouseButton::Right, false);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+            assert!(panel.begin_attack(&commands));
+            context.io_mut().add_key_event(imgui::Key::Escape, true);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+            assert!(panel.is_open());
+            assert!(!panel.selecting_target);
+            for _ in 0..3 {
+                context.io_mut().delta_time = 0.3;
+                panel.draw(context.frame(), &commands, &names);
+                context.render();
+                assert!(
+                    panel.is_open(),
+                    "held Escape must not cancel the next stage"
+                );
+            }
+            context.io_mut().add_key_event(imgui::Key::Escape, false);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
             context
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Right, true);
