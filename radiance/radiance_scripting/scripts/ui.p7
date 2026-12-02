@@ -362,6 +362,38 @@ pub struct[Element] Sprite(
     }
 }
 
+// A frame-stable snapshot of the scalar fields exposed by `ISprite`.
+// Resolving these once turns each paint from five COM crossings into one
+// `IUiHost.image_rect` crossing. Screens that rebuild sprite handles from
+// immutable atlases can retain this value alongside their widget state.
+pub struct[Copy] SpriteData(
+    pub valid: bool,
+    pub texture: int,
+    pub w: float,
+    pub h: float,
+    pub u0: float,
+    pub v0: float,
+    pub u1: float,
+    pub v1: float,
+) {
+    pub EMPTY = Self(false, 0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0);
+}
+
+pub fn resolve_sprite(sprite: ?&scripting_services.ISprite) -> SpriteData {
+    if sprite == null { return SpriteData.EMPTY; }
+    let s = sprite!;
+    return SpriteData(
+        true,
+        s.com_id(),
+        s.width() as float,
+        s.height() as float,
+        s.u0(),
+        s.v0(),
+        s.u1(),
+        s.v1(),
+    );
+}
+
 pub struct[Element] Button(
     label: string,
     w: float,

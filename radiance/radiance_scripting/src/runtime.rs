@@ -88,6 +88,7 @@ impl Inner {
     ) -> Self {
         let mut host = P7HostContext::new(RuntimeServices::default());
         install_com_dispatcher(&mut host.ctx);
+        host.ctx.set_profiling(radiance::perf::enabled());
         Self {
             host,
             epoch: 0,
@@ -118,6 +119,7 @@ pub struct ScriptHost {
     /// the freshly-constructed services without needing the original
     /// `Rc<Self>` again.
     runtime_handle: OnceCell<RuntimeHandle>,
+    profile_depth: Cell<usize>,
 }
 
 impl ScriptHost {
@@ -153,6 +155,7 @@ impl ScriptHost {
             inner: UnsafeCell::new(Inner::fresh()),
             next_epoch: Cell::new(0),
             runtime_handle: OnceCell::new(),
+            profile_depth: Cell::new(0),
         });
         Self::install_runtime_handle(&host);
         Self::register_built_in_protos();
@@ -166,6 +169,7 @@ impl ScriptHost {
             inner: UnsafeCell::new(Inner::fresh()),
             next_epoch: Cell::new(0),
             runtime_handle: OnceCell::new(),
+            profile_depth: Cell::new(0),
         });
         Self::install_runtime_handle(&host);
         Self::register_built_in_protos();
@@ -626,7 +630,38 @@ impl RuntimeAccess for ScriptHost {
             scope(services, || {
                 scope_context(ctx, || {
                     let _ = with_context(|c| {
+                        let outermost = self.profile_depth.get() == 0;
+                        self.profile_depth.set(self.profile_depth.get() + 1);
+                        let before = c.profile_snapshot();
+                        let start =
+                            (outermost && c.profiling_enabled()).then(std::time::Instant::now);
                         body(c);
+                        if let Some(start) = start {
+                            let after = c.profile_snapshot();
+                            radiance::perf::count(
+                                "p7.script_call_total_ns",
+                                start.elapsed().as_nanos() as u64,
+                            );
+                            radiance::perf::count(
+                                "p7.instructions",
+                                after.instructions - before.instructions,
+                            );
+                            radiance::perf::count(
+                                "p7.box_allocations",
+                                after.box_allocations - before.box_allocations,
+                            );
+                            radiance::perf::count("p7.gc_runs", after.gc_runs - before.gc_runs);
+                            radiance::perf::count("p7.gc_ns", after.gc_ns - before.gc_ns);
+                            radiance::perf::count(
+                                "p7.foreign_calls",
+                                after.foreign_calls - before.foreign_calls,
+                            );
+                            radiance::perf::count(
+                                "p7.foreign_ns",
+                                after.foreign_ns - before.foreign_ns,
+                            );
+                        }
+                        self.profile_depth.set(self.profile_depth.get() - 1);
                     });
                 });
             });

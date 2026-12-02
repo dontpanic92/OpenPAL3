@@ -168,6 +168,70 @@ impl IPal3UiAtlasImpl for CreditsAtlas {
         600
     }
 }
+
+#[derive(Default)]
+struct ProfileCalls {
+    atlas: std::cell::Cell<u64>,
+    sprite: std::cell::Cell<u64>,
+}
+
+struct ProfileAtlas(std::rc::Rc<ProfileCalls>);
+mod profile_atlas {
+    shared::ComObject_Pal3UiAtlas!(crate::ProfileAtlas);
+}
+impl IPal3UiAtlasImpl for ProfileAtlas {
+    fn has_sprite(&self, _: &str) -> bool {
+        self.0.atlas.set(self.0.atlas.get() + 1);
+        true
+    }
+    fn sprite(&self, _: &str) -> Option<ComRc<radiance_scripting::comdef::services::ISprite>> {
+        self.0.atlas.set(self.0.atlas.get() + 1);
+        Some(ComRc::from_object(ProfileSprite(self.0.clone())))
+    }
+    fn native_width(&self) -> i32 {
+        self.0.atlas.set(self.0.atlas.get() + 1);
+        800
+    }
+    fn native_height(&self) -> i32 {
+        self.0.atlas.set(self.0.atlas.get() + 1);
+        600
+    }
+}
+
+struct ProfileSprite(std::rc::Rc<ProfileCalls>);
+mod profile_sprite {
+    radiance_scripting::ComObject_Sprite!(crate::ProfileSprite);
+}
+impl radiance_scripting::comdef::services::ISpriteImpl for ProfileSprite {
+    fn com_id(&self) -> i32 {
+        self.0.sprite.set(self.0.sprite.get() + 1);
+        -12345
+    }
+    fn width(&self) -> i32 {
+        self.0.sprite.set(self.0.sprite.get() + 1);
+        160
+    }
+    fn height(&self) -> i32 {
+        self.0.sprite.set(self.0.sprite.get() + 1);
+        80
+    }
+    fn u0(&self) -> f32 {
+        self.0.sprite.set(self.0.sprite.get() + 1);
+        0.0
+    }
+    fn v0(&self) -> f32 {
+        self.0.sprite.set(self.0.sprite.get() + 1);
+        0.0
+    }
+    fn u1(&self) -> f32 {
+        self.0.sprite.set(self.0.sprite.get() + 1);
+        1.0
+    }
+    fn v1(&self) -> f32 {
+        self.0.sprite.set(self.0.sprite.get() + 1);
+        1.0
+    }
+}
 struct Thumbnail;
 radiance_scripting::ComObject_Sprite!(crate::Thumbnail);
 impl radiance_scripting::comdef::services::ISpriteImpl for Thumbnail {
@@ -355,7 +419,7 @@ fn native_credits_route_scroll_fade_and_dismiss_without_click_through() {
             &start_menu.Pal3StartMenuDirector(host, "", atlas, null,
                 start_menu.Intent.None, 0, -1, 0.0, 0.4, false,
                 box(xs), box(xs), box(xs), box(names), null, false,
-                gui.make_ctx(), save_load.make_browser(), false)
+                gui.make_ctx(), save_load.make_browser(), false, null)
         }
         pub fn click(d: &start_menu.Pal3StartMenuDirector, wid: int) { d.dispatch_click(wid); }
         pub fn active(d: &start_menu.Pal3StartMenuDirector) -> bool { d.credits.active }
@@ -647,8 +711,9 @@ fn dream_routes_unlocked_movies_defers_player_creation_and_restores_cover_audio(
             &start_menu.Pal3StartMenuDirector(host, "", atlas, bgm,
                 start_menu.Intent.None, 0, -1, 0.0, 0.4, false,
                 box(xs), box(xs), box(xs), box(names), null, false,
-                gui.make_ctx(), save_load.make_browser(), false)
+                gui.make_ctx(), save_load.make_browser(), false, null)
         }
+
         pub fn open(d: &start_menu.Pal3StartMenuDirector) { d.dispatch_click(1); }
         pub fn mode(d: &start_menu.Pal3StartMenuDirector) -> int { d.mode }
         pub fn frame(d: &start_menu.Pal3StartMenuDirector, ui: &radiance.IUiHost) { d.render(ui, 0.0); }
@@ -962,4 +1027,183 @@ fn save_browser_pages_to_slot_36_rejects_bad_loads_and_confirms_overwrites() {
     click(false, 450.0, 20.0);
     assert_eq!(click(false, 200.0, 152.0), Data::Int(0));
     assert_eq!(click(false, 200.0, 60.0), Data::Int(1));
+}
+
+#[test]
+#[ignore = "performance profile; run with --release -- --ignored --nocapture"]
+fn profile_pal3_start_menu_frames() {
+    const WARMUP: usize = 100;
+    const FRAMES: usize = 1_000;
+
+    fn measure(
+        label: &str,
+        host: &ScriptHost,
+        recorder: &std::rc::Rc<RecordingUiHost>,
+        calls: &std::rc::Rc<ProfileCalls>,
+        mut run_one: impl FnMut(),
+    ) {
+        recorder.calls.borrow_mut().clear();
+        calls.atlas.set(0);
+        calls.sprite.set(0);
+        host.with_ctx_mut(|ctx| {
+            ctx.set_profiling(true);
+            ctx.reset_profile();
+        });
+
+        let mut elapsed_ns = Vec::with_capacity(FRAMES);
+        let mut ui_calls = 0;
+        for _ in 0..FRAMES {
+            let start = std::time::Instant::now();
+            run_one();
+            elapsed_ns.push(start.elapsed().as_nanos() as u64);
+            ui_calls += recorder.calls.borrow().len();
+            recorder.calls.borrow_mut().clear();
+        }
+        elapsed_ns.sort_unstable();
+        let profile = host.with_ctx(|ctx| ctx.profile_snapshot());
+        let sum: u64 = elapsed_ns.iter().sum();
+        println!(
+            "{label}: p50={}us p95={}us avg={}us per-frame; ui={} atlas={} sprite={} \
+             instructions={} allocations={} gc={} gc_ns={} foreign={} foreign_ns={}",
+            elapsed_ns[FRAMES / 2] / 1_000,
+            elapsed_ns[FRAMES * 95 / 100] / 1_000,
+            sum / FRAMES as u64 / 1_000,
+            ui_calls / FRAMES,
+            calls.atlas.get() / FRAMES as u64,
+            calls.sprite.get() / FRAMES as u64,
+            profile.instructions / FRAMES as u64,
+            profile.box_allocations / FRAMES as u64,
+            profile.gc_runs as f64 / FRAMES as f64,
+            profile.gc_ns / FRAMES as u64,
+            profile.foreign_calls / FRAMES as u64,
+            profile.foreign_ns / FRAMES as u64,
+        );
+    }
+
+    let host = ScriptHost::new();
+    host.set_script_assets(install_script_assets());
+    host.load_source(
+        r#"
+        import radiance;
+        import radiance_scripting.ui as gui;
+        import shared.openpal3;
+        import yaobow.yaobow_services;
+        import yaobow.openpal3.start_menu;
+        import yaobow.openpal3.save_load;
+
+        pub fn make(
+            host: &yaobow_services.IYaobowHostContext,
+            atlas: &openpal3.IPal3UiAtlas,
+        ) -> &start_menu.Pal3StartMenuDirector {
+            let x: array<float> = [
+                100.0,480.0,260.0,720.0,560.0,360.0,20.0,200.0,640.0,
+                300.0,460.0,760.0,120.0,580.0,360.0,80.0,420.0,680.0,
+            ];
+            let y: array<float> = [
+                410.0,340.0,120.0,360.0,320.0,130.0,350.0,300.0,130.0,
+                130.0,140.0,135.0,125.0,110.0,345.0,125.0,335.0,410.0,
+            ];
+            let speed: array<float> = [
+                42.0,46.0,42.0,29.0,38.0,18.0,24.0,21.0,55.0,
+                28.0,23.0,24.0,39.0,31.0,27.0,40.0,35.0,17.0,
+            ];
+            let names: array<string> = [
+                "ui/menu/yun0.tga","ui/menu/yun1.tga","ui/menu/yun2.tga",
+                "ui/menu/yun3.tga","ui/menu/yun4.tga","ui/menu/yun5.tga",
+                "ui/menu/yun6.tga","ui/menu/yun7.tga","ui/menu/yun8.tga",
+                "ui/menu/yun9.tga","ui/menu/yun10.tga","ui/menu/yun11.tga",
+                "ui/menu/yun12.tga","ui/menu/yun13.tga","ui/menu/yun14.tga",
+                "ui/menu/yun15.tga","ui/menu/yun16.tga","ui/menu/yun17.tga",
+            ];
+            &start_menu.Pal3StartMenuDirector(
+                host, "", atlas, null, start_menu.Intent.None, 0, -1, 0.0, 0.4,
+                false, box(x), box(y), box(speed), box(names), null, false,
+                gui.make_ctx(), save_load.make_browser(), false, null)
+        }
+        pub fn frame(d: &start_menu.Pal3StartMenuDirector, ui: &radiance.IUiHost) {
+            d.render(ui, 0.016);
+        }
+        pub fn build(
+            d: &start_menu.Pal3StartMenuDirector,
+            ui: &radiance.IUiHost,
+        ) -> box<gui.Element> {
+            d.build(ui)
+        }
+        pub fn paint(
+            d: &start_menu.Pal3StartMenuDirector,
+            root: box<gui.Element>,
+            ui: &radiance.IUiHost,
+        ) {
+            gui.paint_root(root, ui, d.ctx);
+        }
+    "#,
+    )
+    .unwrap();
+
+    let host_object = host
+        .foreign_box(
+            "yaobow.comdef.yaobow_services.IYaobowHostContext",
+            host.intern(ComRc::<
+                yaobow_lib::comdef::yaobow_services::IYaobowHostContext,
+            >::from_object(TestHost(
+                None,
+                Default::default(),
+            ))),
+        )
+        .unwrap();
+    let profile_calls = std::rc::Rc::new(ProfileCalls::default());
+    let atlas = host
+        .foreign_box(
+            "shared.openpal3.comdef.IPal3UiAtlas",
+            host.intern(ComRc::<IPal3UiAtlas>::from_object(ProfileAtlas(
+                profile_calls.clone(),
+            ))),
+        )
+        .unwrap();
+    let director = host
+        .call_returning_data("make", vec![host_object.clone(), atlas])
+        .unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let ui_box = host
+        .foreign_box("radiance.comdef.IUiHost", host.intern(ui))
+        .unwrap();
+    let host_root = host.root(host_object);
+    let director_root = host.root(director.clone());
+    let ui_root = host.root(ui_box.clone());
+
+    for _ in 0..WARMUP {
+        host.call_void("frame", vec![director.clone(), ui_box.clone()])
+            .unwrap();
+        recorder.calls.borrow_mut().clear();
+    }
+
+    measure("full-frame", &host, &recorder, &profile_calls, || {
+        host.call_void("frame", vec![director.clone(), ui_box.clone()])
+            .unwrap();
+    });
+
+    measure("build-only", &host, &recorder, &profile_calls, || {
+        let root = host
+            .call_returning_data("build", vec![director.clone(), ui_box.clone()])
+            .unwrap();
+        host.unroot(host.root(root));
+    });
+
+    let retained = host
+        .call_returning_data("build", vec![director.clone(), ui_box.clone()])
+        .unwrap();
+    let retained_root = host.root(retained.clone());
+    measure("retained-paint", &host, &recorder, &profile_calls, || {
+        host.call_void(
+            "paint",
+            vec![director.clone(), retained.clone(), ui_box.clone()],
+        )
+        .unwrap();
+    });
+
+    host.unroot(retained_root);
+    host.unroot(director_root);
+    host.unroot(ui_root);
+    host.unroot(host_root);
 }

@@ -43,6 +43,11 @@ use p7::errors::RuntimeError;
 use p7::interpreter::context::{Context, Data, ProtocolValue};
 use p7::semantic::HostReturnTy;
 
+thread_local! {
+    static UUID_CACHE: std::cell::RefCell<std::collections::HashMap<String, [u8; 16]>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 /// Register the generic crosscom dispatcher and finalizer on `ctx`. Any
 /// previously-registered handler under the same names is overwritten.
 /// Idempotent: safe to call once per [`Context`] (multiple calls just
@@ -83,13 +88,25 @@ pub fn install_com_dispatcher(ctx: &mut Context) {
 ///   receiver:    owned foreign box or owner-backed managed reference
 /// ```
 fn com_invoke(ctx: &mut Context) -> Result<(), RuntimeError> {
+    let profiling = ctx.begin_foreign_call();
+    let start = profiling.then(std::time::Instant::now);
+    let result = com_invoke_inner(ctx);
+    if let Some(start) = start {
+        ctx.end_foreign_call(start.elapsed().as_nanos() as u64, true);
+    } else {
+        ctx.end_foreign_call(0, false);
+    }
+    result
+}
+
+fn com_invoke_inner(ctx: &mut Context) -> Result<(), RuntimeError> {
     let type_tag = pop_string(ctx, "com.invoke: type_tag")?;
     let _method_name = pop_string(ctx, "com.invoke: method_name")?;
     let vtable_slot = pop_int(ctx, "com.invoke: vtable_slot")? as usize;
     let return_ty = pop_return_ty(ctx)?;
 
-    let argument_count = ctx.foreign_method_argument_count(&type_tag, vtable_slot as u32)?;
-    let argument_tags = ctx.foreign_method_argument_tags(&type_tag, vtable_slot as u32)?;
+    let argument_tags = ctx.foreign_method_argument_tags_cached(&type_tag, vtable_slot as u32)?;
+    let argument_count = argument_tags.len();
     let mut popped_args = Vec::with_capacity(argument_count);
     for tag in argument_tags.iter().rev() {
         let data = ctx
@@ -110,17 +127,23 @@ fn com_invoke(ctx: &mut Context) -> Result<(), RuntimeError> {
     popped_args.reverse();
 
     // Resolve the receiver via ComObjectTable + QI by the proto's UUID.
-    let recv_uuid_str = ctx
-        .foreign_uuid(&type_tag)
-        .ok_or_else(|| {
+    let cached_uuid = UUID_CACHE.with(|cache| cache.borrow().get(&type_tag).copied());
+    let recv_uuid_bytes = if let Some(uuid) = cached_uuid {
+        uuid
+    } else {
+        let uuid_str = ctx.foreign_uuid(&type_tag).ok_or_else(|| {
             RuntimeError::Other(format!(
                 "com.invoke: no UUID registered for type_tag '{}' (did the @foreign \
                  proto omit `uuid=\"...\"`?)",
                 type_tag
             ))
-        })?
-        .to_string();
-    let recv_uuid_bytes = parse_uuid(&recv_uuid_str)?;
+        })?;
+        let uuid = parse_uuid(uuid_str)?;
+        UUID_CACHE.with(|cache| {
+            cache.borrow_mut().insert(type_tag.clone(), uuid);
+        });
+        uuid
+    };
 
     let this_ptr: *const *const c_void =
         with_services(|s| s.com_table_mut().get_raw_qi(recv_handle, recv_uuid_bytes))

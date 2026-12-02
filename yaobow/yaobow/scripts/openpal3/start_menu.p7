@@ -109,21 +109,26 @@ pub struct CreditsRoll(pub active: bool = false, pub y: float = 518.0, pub logo_
     }
 }
 
-struct[gui.Element] Taiji(
-    sprite: ?&scripting_services.ISprite,
-    nx: float, ny: float, pivot_x: float, pivot_y: float, degrees: float,
-) {
-    fn measure(self: ref<Self>, avail: gui.Size, ui: &radiance.IUiHost) -> gui.Size { avail }
-    fn paint(self: ref<Self>, rect: gui.Rect, ui: &radiance.IUiHost, ctx: box<gui.UiCtx>) {
-        if self.sprite == null || rect.is_empty() { return; }
-        let sp = self.sprite!;
-        let s = rect.w / 800.0;
-        ui.image_rotated(sp.com_id(), rect.x + self.nx * s, rect.y + self.ny * s,
-            rect.x + (self.nx + 332.0) * s, rect.y + (self.ny + 436.0) * s,
-            rect.x + self.pivot_x * s, rect.y + self.pivot_y * s,
-            -self.degrees * 0.017453292519943295, sp.u0(), sp.v0(), sp.u1(), sp.v1());
-    }
-}
+pub struct[Copy] CoverButtonArt(
+    pub normal: gui.SpriteData,
+    pub hover: gui.SpriteData,
+    pub pressed: gui.SpriteData,
+) {}
+
+pub struct CoverArt(
+    pub pal3a: bool,
+    pub native: gui.Size,
+    pub background: gui.SpriteData,
+    pub taiji_a: gui.SpriteData,
+    pub taiji_b: gui.SpriteData,
+    pub clouds: box<array<gui.SpriteData>>,
+    pub mountain_a: gui.SpriteData,
+    pub mountain_b: gui.SpriteData,
+    pub plate: gui.SpriteData,
+    pub credits: gui.SpriteData,
+    pub logo: gui.SpriteData,
+    pub buttons: box<array<CoverButtonArt>>,
+) {}
 
 // Cloud band: 18 yun sprites (yun0..yun17) drifting right→left at
 // varied speeds across the sky band (y ≈ 100–250). Each cloud has
@@ -248,6 +253,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
     pub ctx: box<gui.UiCtx>,
     pub browser: &save_load.Browser,
     pub load_prev_down: bool,
+    pub cover_art: ?&CoverArt,
     pub taiji: &TaijiMotion = &TaijiMotion(),
     pub credits: &CreditsRoll = &CreditsRoll(),
     pub credits_dismissing: bool = false,
@@ -336,12 +342,14 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
         // `dt * speed` so it drifts right→left; on wrap (x < -sprite_w)
         // it re-enters from the right.
         if self.atlas != null {
-            let nat_w = self.atlas!.native_width() as float;
+            if self.cover_art == null {
+                self.cover_art = load_cover_art(self.atlas!, self.cloud_names);
+            }
+            let art = self.cover_art!;
+            let nat_w = art.native.w;
             for i in Range(0, YUN_COUNT) {
-                let osp = self.atlas!.sprite(self.cloud_names[i]);
-                let sprite_w = if osp == null { 0.0 } else { osp!.width() as float };
                 self.cloud_x[i] = advance_cloud(
-                    self.cloud_x[i], self.cloud_speed[i], anim_dt, nat_w, sprite_w,
+                    self.cloud_x[i], self.cloud_speed[i], anim_dt, nat_w, art.clouds[i].w,
                 );
             }
         }
@@ -393,11 +401,9 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
         }
         if credits_was_active && !self.credits.active { self.credits_dismissing = true; }
 
-        // Fullscreen imgui window with no background so any 3D scene
-        // below shows through. The whole screen is DECLARED by `build()`
-        // (a `Stack` of the `Pal3Cover` hosting element + the load
-        // overlay) and painted via `gui.paint_root`, which advances the
-        // shared press latch in `self.ctx`.
+        // Fullscreen imgui window with no background. The cover uses a
+        // specialized element so stable atlas data and input state are not
+        // re-read through COM for every widget.
         ui.window_fullscreen("##pal3_start_menu", IMGUI_NO_BACKGROUND, () => {
             let root = self.build(ui);
             gui.paint_root(root, ui, self.ctx);
@@ -410,9 +416,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
         0
     }
 
-    // Declare the whole screen as a widget tree. Dispatches on the
-    // current state: intro video, missing-assets fallback, or the cover
-    // (optionally with the load overlay stacked on top).
+    // Dispatch to the intro, fallback, or the lightweight PAL3 cover element.
     pub fn build(self: &Self, ui: &radiance.IUiHost) -> box<gui.Element> {
         if self.intro != null {
             return self.build_intro(ui);
@@ -420,24 +424,10 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
         if self.atlas == null {
             return self.build_missing();
         }
-        // PAL3A retains eased sliding; PAL3 uses the frame-stepped angle.
-        let mut tnorm = (self.taiji_t - TAIJI_WAIT_DURATION) / (TAIJI_ANIM_DURATION - TAIJI_WAIT_DURATION);
-        if tnorm > 1.0 { tnorm = 1.0; }
-        if tnorm < 0.0 { tnorm = 0.0; }
-        let inv = 1.0 - tnorm;
-        let eased = 1.0 - inv * inv;
-        let ax = TAIJI_A_START_X + (TAIJI_A_END_X - TAIJI_A_START_X) * eased;
-        let bx = TAIJI_B_START_X + (TAIJI_B_END_X - TAIJI_B_START_X) * eased;
-
-        let cover = build_cover(
-            self.atlas!, self.cloud_x, self.cloud_y, self.cloud_names,
-            ax, bx, self.taiji.angle, self.credits, (wid: int) => {
-                if !self.closing { self.dispatch_click(wid); }
-            },
-        );
-
-        let items: array<box<gui.Element>> = [cover];
-        return gui.Stack(items);
+        if self.cover_art == null {
+            self.cover_art = load_cover_art(self.atlas!, self.cloud_names);
+        }
+        return box(Pal3Cover(self));
     }
 
     // Intro `LOGO.bik` frame, letterboxed full-canvas. The source aspect
@@ -559,150 +549,225 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
     }
 }
 
-// The PAL3 cover composition, declared as a `gui.NativeCanvas`.
-//
-// Everything here is authored in the original 800x600 canvas coordinates.
-// `NativeCanvas` letterbox-fits that canvas into the viewport and clips to it,
-// so nothing in this file computes a scale factor or an origin offset, and the
-// drifting clouds / moving taiji discs are trimmed at the canvas edge by the
-// host clip rect.
-//
-// This replaces a screen-local `Pal3Cover` element plus three free helpers:
-//   * `paint_sprite`          -> `gui.Sprite` (via `spr` below)
-//   * `paint_sprite_clipped`  -> `NativeCanvas(clip = true)`; the ~40 lines of
-//                                per-edge trimming and proportional UV
-//                                adjustment are gone entirely
-//   * `paint_button`          -> `gui.SpriteButton`
-fn build_cover(
+struct[gui.Element] Pal3Cover(menu: &Pal3StartMenuDirector) {
+    fn measure(self: ref<Self>, avail: gui.Size, ui: &radiance.IUiHost) -> gui.Size {
+        return avail;
+    }
+    fn paint(self: ref<Self>, rect: gui.Rect, ui: &radiance.IUiHost, ctx: box<gui.UiCtx>) {
+        paint_cover(self.menu, rect, ui, ctx);
+    }
+}
+
+fn resolved_button(atlas: &openpal3.IPal3UiAtlas, base: string) -> CoverButtonArt {
+    return CoverButtonArt(
+        gui.resolve_sprite(atlas.sprite(base + "0.tga")),
+        gui.resolve_sprite(atlas.sprite(base + "1.tga")),
+        gui.resolve_sprite(atlas.sprite(base + "2.tga")),
+    );
+}
+
+fn load_cover_art(
     atlas: &openpal3.IPal3UiAtlas,
-    cloud_x: box<array<float>>,
-    cloud_y: box<array<float>>,
     cloud_names: box<array<string>>,
-    // Eased taiji disc x positions (native pixels), computed per-frame by the
-    // director from `taiji_t`.
-    taiji_ax: float,
-    taiji_bx: float,
-    taiji_angle: float,
-    credits: &CreditsRoll,
-    on_click: fn(int),
-) -> box<gui.Element> {
-    // PAL3A (问情篇) ships abbreviated cover-button names in UIArtist.plug;
-    // same six slots, all three states present. Detect via the full PAL3
-    // name's absence and swap the base set.
-    let a = !atlas.has_sprite(BTN_QIANCHENYIMENG_BASE + "0.tga");
-    let qcym = if a { BTN_A_QIANCHENYIMENG_BASE } else { BTN_QIANCHENYIMENG_BASE };
-    let bbty = if a { BTN_A_BABITONGYOU_BASE }    else { BTN_BABITONGYOU_BASE };
-    let xdgs = if a { BTN_A_XINDEGUSHI_BASE }      else { BTN_XINDEGUSHI_BASE };
-    let jdhy = if a { BTN_A_JIUDEHUIYI_BASE }      else { BTN_JIUDEHUIYI_BASE };
-    let zzq  = if a { BTN_A_ZHIZUOQUN_BASE }       else { BTN_ZHIZUOQUN_BASE };
-    let lkyx = if a { BTN_A_LIKAIYOUXI_BASE }      else { BTN_LIKAIYOUXI_BASE };
-
-    let mut items: array<box<gui.Element>> = [
-        // Dial frame.
-        spr(atlas, SPR_BG, if a { BEIJING_X } else { 169.0 }, BEIJING_Y),
-    ];
-    if a {
-        items.push(spr(atlas, SPR_TAIJI_A, taiji_ax, TAIJI_A_Y));
-        items.push(spr(atlas, SPR_TAIJI_B, taiji_bx, TAIJI_B_Y));
-    } else {
-        // 0x443200 rotates around rect centre + (pivot - screen centre).
-        items.push(box(Taiji(atlas.sprite(SPR_TAIJI_A), 170.0, 83.0, 342.0, 591.0, taiji_angle)));
-        items.push(box(Taiji(atlas.sprite(SPR_TAIJI_B), 278.0, 86.0, 380.0, 32.0, taiji_angle)));
-    }
-
-    // Drifting clouds (positions advanced by the director each frame).
+) -> &CoverArt {
+    let pal3a = !atlas.has_sprite(BTN_QIANCHENYIMENG_BASE + "0.tga");
+    let qcym = if pal3a { BTN_A_QIANCHENYIMENG_BASE } else { BTN_QIANCHENYIMENG_BASE };
+    let bbty = if pal3a { BTN_A_BABITONGYOU_BASE } else { BTN_BABITONGYOU_BASE };
+    let xdgs = if pal3a { BTN_A_XINDEGUSHI_BASE } else { BTN_XINDEGUSHI_BASE };
+    let jdhy = if pal3a { BTN_A_JIUDEHUIYI_BASE } else { BTN_JIUDEHUIYI_BASE };
+    let zzq = if pal3a { BTN_A_ZHIZUOQUN_BASE } else { BTN_ZHIZUOQUN_BASE };
+    let lkyx = if pal3a { BTN_A_LIKAIYOUXI_BASE } else { BTN_LIKAIYOUXI_BASE };
+    let mut clouds: array<gui.SpriteData> = [];
     for i in Range(0, YUN_COUNT) {
-        items.push(spr(atlas, cloud_names[i], cloud_x[i], cloud_y[i]));
+        clouds.push(gui.resolve_sprite(atlas.sprite(cloud_names[i])));
     }
-    if !a {
-        items.push(spr(atlas, "ui/Menu/mountainA.tga", 79.0, 192.0));
-        items.push(spr(atlas, "ui/Menu/mountainB.tga", 556.0, 203.0));
-    }
-
-    // Background plate + logo over the discs, then the six cover buttons.
-    items.push(spr(atlas, SPR_DITU, DITU_X, DITU_Y));
-    if !a && credits.active {
-        items.push(gui.NativeRect(NATIVE_CANVAS_W, 220.0, credits.y, 366.0, 1024.0,
-            gui.Sprite(atlas.sprite("ui/uilib/zzq.tga"))));
-    }
-    let logo = spr(atlas, SPR_LOG0, if a { LOG0_X } else { 200.0 }, if a { LOG0_Y } else { 223.0 });
-    if a { items.push(logo); } else { items.push(gui.Opacity(logo, credits.logo_alpha)); }
-    items.push(btn(atlas, qcym, WID_QIANCHENYIMENG,
-                   if a { BTN_QIANCHENYIMENG_X } else { 59.0 },
-                   if a { BTN_QIANCHENYIMENG_Y } else { 175.0 }, on_click));
-    items.push(btn(atlas, bbty, WID_BABITONGYOU,
-                   if a { BTN_BABITONGYOU_X } else { 585.0 },
-                   if a { BTN_BABITONGYOU_Y } else { 179.0 }, on_click));
-    items.push(btn(atlas, xdgs, WID_XINDEGUSHI,
-                   if a { BTN_XINDEGUSHI_X } else { 152.0 },
-                   if a { BTN_XINDEGUSHI_Y } else { 0.0 }, on_click));
-    items.push(btn(atlas, jdhy, WID_JIUDEHUIYI,
-                   if a { BTN_JIUDEHUIYI_X } else { 416.0 },
-                   if a { BTN_JIUDEHUIYI_Y } else { 0.0 }, on_click));
-    items.push(btn(atlas, zzq, WID_ZHIZUOQUN,
-                   if a { BTN_ZHIZUOQUN_X } else { 142.0 },
-                   if a { BTN_ZHIZUOQUN_Y } else { 446.0 }, on_click));
-    items.push(btn(atlas, lkyx, WID_LIKAIYOUXI,
-                   if a { BTN_LIKAIYOUXI_X } else { 410.0 },
-                   if a { BTN_LIKAIYOUXI_Y } else { 446.0 }, on_click));
-
-    return gui.NativeCanvas(native_size(atlas), items, true);
+    let buttons: array<CoverButtonArt> = [
+        resolved_button(atlas, qcym),
+        resolved_button(atlas, bbty),
+        resolved_button(atlas, xdgs),
+        resolved_button(atlas, jdhy),
+        resolved_button(atlas, zzq),
+        resolved_button(atlas, lkyx),
+    ];
+    return &CoverArt(
+        pal3a,
+        gui.Size(atlas.native_width() as float, atlas.native_height() as float),
+        gui.resolve_sprite(atlas.sprite(SPR_BG)),
+        gui.resolve_sprite(atlas.sprite(SPR_TAIJI_A)),
+        gui.resolve_sprite(atlas.sprite(SPR_TAIJI_B)),
+        box(clouds),
+        gui.resolve_sprite(atlas.sprite("ui/Menu/mountainA.tga")),
+        gui.resolve_sprite(atlas.sprite("ui/Menu/mountainB.tga")),
+        gui.resolve_sprite(atlas.sprite(SPR_DITU)),
+        gui.resolve_sprite(atlas.sprite("ui/uilib/zzq.tga")),
+        gui.resolve_sprite(atlas.sprite(SPR_LOG0)),
+        box(buttons),
+    );
 }
 
-// The atlas's native canvas size (800x600 for PAL3's cover).
-fn native_size(atlas: &openpal3.IPal3UiAtlas) -> gui.Size {
-    return gui.Size(atlas.native_width() as float, atlas.native_height() as float);
+fn paint_cover_data(
+    data: gui.SpriteData,
+    canvas: gui.Rect,
+    nx: float,
+    ny: float,
+    nw: float,
+    nh: float,
+    ui: &radiance.IUiHost,
+) {
+    if !data.valid || nw <= 0.0 || nh <= 0.0 { return; }
+    let scale = canvas.w / NATIVE_CANVAS_W;
+    let x = canvas.x + nx * scale;
+    let y = canvas.y + ny * scale;
+    ui.image_rect(data.texture, x, y, x + nw * scale, y + nh * scale,
+        data.u0, data.v0, data.u1, data.v1);
 }
 
-// Place an atlas sprite at native `(nx, ny)` at its natural pixel size.
-// A missing sprite yields a zero-size placeholder that paints nothing.
-fn spr(
-    atlas: &openpal3.IPal3UiAtlas,
-    name: string,
-    nx: float, ny: float,
-) -> box<gui.Element> {
-    let s = atlas.sprite(name);
-    let w = sprite_w(s);
-    let h = sprite_h(s);
-    return gui.NativeRect(NATIVE_CANVAS_W, nx, ny, w, h, gui.Sprite(s));
-}
-
-// A 3-state cover button at native `(nx, ny)`, sized from its base art.
-// `base` is the sprite path without the trailing state digit (e.g.
-// "ui/menu/btn_qianchenyimeng"); `0`/`1`/`2` are normal/hover/press. Atlases
-// that ship only a subset degrade cleanly — `gui.SpriteButton` falls back to
-// the base art for any missing state.
-fn btn(
-    atlas: &openpal3.IPal3UiAtlas,
-    base: string,
+fn paint_cover_button(
+    menu: &Pal3StartMenuDirector,
+    art: CoverButtonArt,
     wid: int,
-    nx: float, ny: float,
-    on_click: fn(int),
-) -> box<gui.Element> {
-    let normal = atlas.sprite(base + "0.tga");
-    let w = sprite_w(normal);
-    let h = sprite_h(normal);
-    return gui.NativeRect(NATIVE_CANVAS_W, nx, ny, w, h,
-        gui.SpriteButton(
-            wid,
-            normal,
-            () => { on_click(wid); },
-            atlas.sprite(base + "1.tga"),
-            atlas.sprite(base + "2.tga"),
-            true,
-        ));
+    nx: float,
+    ny: float,
+    canvas: gui.Rect,
+    ui: &radiance.IUiHost,
+    ctx: box<gui.UiCtx>,
+    mouse_x: float,
+    mouse_y: float,
+    held: bool,
+) {
+    if !art.normal.valid { return; }
+    let scale = canvas.w / NATIVE_CANVAS_W;
+    let rect = gui.Rect(
+        canvas.x + nx * scale,
+        canvas.y + ny * scale,
+        art.normal.w * scale,
+        art.normal.h * scale,
+    );
+    let hovered = rect.contains(mouse_x, mouse_y);
+    let press = ctx.pressed(ui);
+    let mut image = art.normal;
+    if press == wid && held && hovered {
+        if art.pressed.valid { image = art.pressed; }
+    } else if hovered && art.hover.valid {
+        image = art.hover;
+    }
+    ui.image_rect(image.texture, rect.x, rect.y, rect.right(), rect.bottom(),
+        image.u0, image.v0, image.u1, image.v1);
+    if hovered && held && press == gui.NO_PRESS {
+        ctx.set_pressed(ui, wid);
+        return;
+    }
+    if press == wid && !held && hovered {
+        ctx.set_pressed(ui, gui.NO_PRESS);
+        if !menu.closing { menu.dispatch_click(wid); }
+    }
 }
 
-// Native pixel width / height of a (possibly null) sprite, as a float.
-fn sprite_w(s: ?&scripting_services.ISprite) -> float {
-    if s == null { return 0.0; }
-    return s!.width() as float;
-}
-fn sprite_h(s: ?&scripting_services.ISprite) -> float {
-    if s == null { return 0.0; }
-    return s!.height() as float;
-}
+fn paint_cover(
+    menu: &Pal3StartMenuDirector,
+    viewport: gui.Rect,
+    ui: &radiance.IUiHost,
+    ctx: box<gui.UiCtx>,
+) {
+    let art = menu.cover_art!;
+    let fitted = viewport.fit(art.native);
+    if fitted.is_empty() { return; }
+    let canvas = gui.Rect(
+        fitted.x, fitted.y, art.native.w * viewport.fit_scale(art.native),
+        art.native.h * viewport.fit_scale(art.native));
+    let mut tnorm = (menu.taiji_t - TAIJI_WAIT_DURATION)
+        / (TAIJI_ANIM_DURATION - TAIJI_WAIT_DURATION);
+    if tnorm > 1.0 { tnorm = 1.0; }
+    if tnorm < 0.0 { tnorm = 0.0; }
+    let inv = 1.0 - tnorm;
+    let eased = 1.0 - inv * inv;
+    let taiji_ax = TAIJI_A_START_X + (TAIJI_A_END_X - TAIJI_A_START_X) * eased;
+    let taiji_bx = TAIJI_B_START_X + (TAIJI_B_END_X - TAIJI_B_START_X) * eased;
+    let mouse_x = ui.mouse_pos_x();
+    let mouse_y = ui.mouse_pos_y();
+    let held = ui.mouse_down(0);
 
+    ui.clip_rect(fitted.x, fitted.y, fitted.right(), fitted.bottom(), () => {
+        paint_cover_data(art.background, canvas,
+            if art.pal3a { BEIJING_X } else { 169.0 }, BEIJING_Y,
+            art.background.w, art.background.h, ui);
+        if art.pal3a {
+            paint_cover_data(art.taiji_a, canvas, taiji_ax, TAIJI_A_Y,
+                art.taiji_a.w, art.taiji_a.h, ui);
+            paint_cover_data(art.taiji_b, canvas, taiji_bx, TAIJI_B_Y,
+                art.taiji_b.w, art.taiji_b.h, ui);
+        } else {
+            let scale = canvas.w / NATIVE_CANVAS_W;
+            if art.taiji_a.valid {
+                ui.image_rotated(
+                    art.taiji_a.texture,
+                    canvas.x + 170.0 * scale, canvas.y + 83.0 * scale,
+                    canvas.x + 502.0 * scale, canvas.y + 519.0 * scale,
+                    canvas.x + 342.0 * scale, canvas.y + 591.0 * scale,
+                    -menu.taiji.angle * 0.017453292519943295,
+                    art.taiji_a.u0, art.taiji_a.v0, art.taiji_a.u1, art.taiji_a.v1);
+            }
+            if art.taiji_b.valid {
+                ui.image_rotated(
+                    art.taiji_b.texture,
+                    canvas.x + 278.0 * scale, canvas.y + 86.0 * scale,
+                    canvas.x + 610.0 * scale, canvas.y + 522.0 * scale,
+                    canvas.x + 380.0 * scale, canvas.y + 32.0 * scale,
+                    -menu.taiji.angle * 0.017453292519943295,
+                    art.taiji_b.u0, art.taiji_b.v0, art.taiji_b.u1, art.taiji_b.v1);
+            }
+        }
+        for i in Range(0, YUN_COUNT) {
+            let cloud = art.clouds[i];
+            paint_cover_data(cloud, canvas, menu.cloud_x[i], menu.cloud_y[i],
+                cloud.w, cloud.h, ui);
+        }
+        if !art.pal3a {
+            paint_cover_data(art.mountain_a, canvas, 79.0, 192.0,
+                art.mountain_a.w, art.mountain_a.h, ui);
+            paint_cover_data(art.mountain_b, canvas, 556.0, 203.0,
+                art.mountain_b.w, art.mountain_b.h, ui);
+        }
+        paint_cover_data(art.plate, canvas, DITU_X, DITU_Y,
+            art.plate.w, art.plate.h, ui);
+        if !art.pal3a && menu.credits.active {
+            paint_cover_data(art.credits, canvas, 220.0, menu.credits.y,
+                366.0, 1024.0, ui);
+        }
+        ui.style_alpha(menu.credits.logo_alpha, () => {
+            paint_cover_data(
+                art.logo, canvas,
+                if art.pal3a { LOG0_X } else { 200.0 },
+                if art.pal3a { LOG0_Y } else { 223.0 },
+                art.logo.w, art.logo.h, ui);
+        });
+
+        paint_cover_button(menu, art.buttons[0], WID_QIANCHENYIMENG,
+            if art.pal3a { BTN_QIANCHENYIMENG_X } else { 59.0 },
+            if art.pal3a { BTN_QIANCHENYIMENG_Y } else { 175.0 },
+            canvas, ui, ctx, mouse_x, mouse_y, held);
+        paint_cover_button(menu, art.buttons[1], WID_BABITONGYOU,
+            if art.pal3a { BTN_BABITONGYOU_X } else { 585.0 },
+            if art.pal3a { BTN_BABITONGYOU_Y } else { 179.0 },
+            canvas, ui, ctx, mouse_x, mouse_y, held);
+        paint_cover_button(menu, art.buttons[2], WID_XINDEGUSHI,
+            if art.pal3a { BTN_XINDEGUSHI_X } else { 152.0 },
+            if art.pal3a { BTN_XINDEGUSHI_Y } else { 0.0 },
+            canvas, ui, ctx, mouse_x, mouse_y, held);
+        paint_cover_button(menu, art.buttons[3], WID_JIUDEHUIYI,
+            if art.pal3a { BTN_JIUDEHUIYI_X } else { 416.0 },
+            if art.pal3a { BTN_JIUDEHUIYI_Y } else { 0.0 },
+            canvas, ui, ctx, mouse_x, mouse_y, held);
+        paint_cover_button(menu, art.buttons[4], WID_ZHIZUOQUN,
+            if art.pal3a { BTN_ZHIZUOQUN_X } else { 142.0 },
+            if art.pal3a { BTN_ZHIZUOQUN_Y } else { 446.0 },
+            canvas, ui, ctx, mouse_x, mouse_y, held);
+        paint_cover_button(menu, art.buttons[5], WID_LIKAIYOUXI,
+            if art.pal3a { BTN_LIKAIYOUXI_X } else { 410.0 },
+            if art.pal3a { BTN_LIKAIYOUXI_Y } else { 446.0 },
+            canvas, ui, ctx, mouse_x, mouse_y, held);
+    });
+}
 
 // Cheap stdlib-less integer-to-string for the load overlay slot labels.
 fn int_to_str(n: int) -> string {
@@ -796,6 +861,10 @@ pub fn make_pal3_start_menu(
         cloud_names.push(SPR_YUN_PREFIX + int_to_str(i) + ".tga");
     }
 
+    let mut cover_art: ?&CoverArt = null;
+    if atlas != null {
+        cover_art = load_cover_art(atlas!, cloud_names);
+    }
     return &Pal3StartMenuDirector(
         host, asset_path, atlas, bgm,
         Intent.None, MODE_MAIN, NO_SLOT,
@@ -815,5 +884,6 @@ pub fn make_pal3_start_menu(
         gui.make_ctx(),
         save_load.make_browser(),
         false,
+        cover_art,
     ) as &radiance.IDirector;
 }
