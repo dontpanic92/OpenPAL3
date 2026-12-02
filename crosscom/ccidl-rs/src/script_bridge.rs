@@ -32,13 +32,11 @@
 //! | `int`/`long`/`longlong`/`byte` | `Int` | `Int` |
 //! | `float` | `Float` | `Float` |
 //! | `&str`/`string` | `Str` | (unsupported in return) |
-//! | `int[]` | `IntArray` | (unsupported in return) |
-//! | `float[]` | `FloatArray` | (unsupported in return) |
 //! | `IFoo` | `Foreign { type_tag, uuid }` | `Foreign { type_tag, uuid }` |
 //! | `IFoo?` | (unsupported — `ArgKind::OptionalForeign` not yet implemented) | `OptionalForeign { type_tag, uuid }` |
 //!
-//! Any other shape on a `[protosept(scriptable)]` interface — foreign
-//! arrays, `UUID`, raw pointer types — is a hard build error so the IDL author
+//! Any other shape on a `[protosept(scriptable)]` interface — arrays,
+//! `UUID`, raw pointer types — is a hard build error so the IDL author
 //! can either drop the `scriptable` flag or extend the marshalling
 //! layer.
 
@@ -427,12 +425,6 @@ impl<'a> ScriptBridgeGen<'a> {
             "float" => return Ok("::crosscom_protosept::ArgKind::Float".to_string()),
             "&str" | "string" => return Ok("::crosscom_protosept::ArgKind::Str".to_string()),
             _ => {}
-        }
-        if trimmed == "int[]" {
-            return Ok("::crosscom_protosept::ArgKind::IntArray".to_string());
-        }
-        if trimmed == "float[]" {
-            return Ok("::crosscom_protosept::ArgKind::FloatArray".to_string());
         }
 
         // Bare foreign interface (e.g. `IUiHost`) — supported.

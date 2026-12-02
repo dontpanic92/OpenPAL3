@@ -7,12 +7,6 @@ pub use memoffset::offset_of;
 pub type Void = ();
 pub type StaticStr = &'static str;
 
-#[repr(C)]
-pub struct PrimitiveArray<T> {
-    pub data: *const T,
-    pub len: usize,
-}
-
 pub struct ComRc<TComInterface: ComInterface> {
     this: *const TComInterface,
     /// Make `ComRc` explicitly `!Send` and `!Sync`.
