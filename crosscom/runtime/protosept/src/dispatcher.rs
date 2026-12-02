@@ -91,6 +91,18 @@ pub fn install_com_dispatcher(ctx: &mut Context) {
 ///   receiver:    owned foreign box or owner-backed managed reference
 /// ```
 fn com_invoke(ctx: &mut Context) -> Result<(), RuntimeError> {
+    let profiling = ctx.begin_foreign_call();
+    let start = profiling.then(std::time::Instant::now);
+    let result = com_invoke_inner(ctx);
+    if let Some(start) = start {
+        ctx.end_foreign_call(start.elapsed().as_nanos() as u64, true);
+    } else {
+        ctx.end_foreign_call(0, false);
+    }
+    result
+}
+
+fn com_invoke_inner(ctx: &mut Context) -> Result<(), RuntimeError> {
     let type_tag = pop_string(ctx, "com.invoke: type_tag")?;
     let _method_name = pop_string(ctx, "com.invoke: method_name")?;
     let vtable_slot = pop_int(ctx, "com.invoke: vtable_slot")? as usize;
