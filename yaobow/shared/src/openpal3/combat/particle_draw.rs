@@ -392,10 +392,12 @@ mod tests {
         use std::rc::Rc;
 
         let mut runtime = ParticleRuntime::new(Rc::new(definition())).unwrap();
-        assert!(runtime
-            .prepare_group_draw("effect/a.par", 0, &[f32::NAN; 16])
-            .unwrap()
-            .is_none());
+        assert!(
+            runtime
+                .prepare_group_draw("effect/a.par", 0, &[f32::NAN; 16])
+                .unwrap()
+                .is_none()
+        );
         runtime.update_frame(0., 1., 1.).unwrap();
         runtime.update_frame(0., 0.125, 1.).unwrap();
         let mut cached_world = IDENTITY;
@@ -418,9 +420,11 @@ mod tests {
             assert_eq!(packet.vertices[0].position, [8., 20., 36.]);
             assert_eq!(runtime.elapsed(), 0.125);
         }
-        assert!(runtime
-            .prepare_group_draw("effect/a.par", 1, &queue_matrix)
-            .is_err());
+        assert!(
+            runtime
+                .prepare_group_draw("effect/a.par", 1, &queue_matrix)
+                .is_err()
+        );
     }
 
     #[test]
@@ -584,6 +588,8 @@ mod tests {
         }
         assert_eq!((assets.len(), authored.len()), (57, 70));
         assert_eq!((draws, failures), (756, 252));
-        println!("native particle draw: {draws} full CPU packets and {failures} native lock-failure states");
+        println!(
+            "native particle draw: {draws} full CPU packets and {failures} native lock-failure states"
+        );
     }
 }

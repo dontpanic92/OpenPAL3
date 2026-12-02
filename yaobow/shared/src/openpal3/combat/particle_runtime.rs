@@ -492,25 +492,31 @@ mod tests {
         assert_eq!(runtime.pending, f64::from(0.1f32) * 2.);
         runtime.update_frame(0., -0.25, 1.).unwrap();
         assert!(runtime.pending < 0.);
-        assert!(!runtime
-            .drain_with(identity(), |_, _, _, _| panic!())
-            .unwrap());
+        assert!(
+            !runtime
+                .drain_with(identity(), |_, _, _, _| panic!())
+                .unwrap()
+        );
         runtime.update_frame(0., 0.125, 1.).unwrap();
         assert_eq!((runtime.elapsed, runtime.pending), (0., 0.));
         runtime.update_frame(0., 0.125, 1.).unwrap();
         let mut transform = identity();
         transform[12] = 37.;
         let mut calls = Vec::new();
-        assert!(runtime
-            .drain_with(transform, |_, index, group, delta| {
-                calls.push((index, group.elapsed, delta));
-                Ok(())
-            })
-            .unwrap());
+        assert!(
+            runtime
+                .drain_with(transform, |_, index, group, delta| {
+                    calls.push((index, group.elapsed, delta));
+                    Ok(())
+                })
+                .unwrap()
+        );
         assert_eq!(calls, [(0, 0.125, 0.125)]);
-        assert!(!runtime
-            .drain_with(identity(), |_, _, _, _| panic!())
-            .unwrap());
+        assert!(
+            !runtime
+                .drain_with(identity(), |_, _, _, _| panic!())
+                .unwrap()
+        );
         runtime.reset();
         assert_eq!((runtime.elapsed, runtime.pending), (-1., 0.));
         assert_eq!(runtime.transform, transform);
@@ -645,7 +651,7 @@ mod tests {
     #[ignore = "requires PAL3_PARTICLE_RUNTIME_ORACLE and PAL3_ASSET_PATH"]
     fn original_particle_lifetimes_and_deferred_group_clocks_match() {
         use common::store_ext::StoreExt2;
-        use serde_json::{json, Value};
+        use serde_json::{Value, json};
         let fixture: Value = serde_json::from_slice(
             &std::fs::read(std::env::var("PAL3_PARTICLE_RUNTIME_ORACLE").unwrap()).unwrap(),
         )

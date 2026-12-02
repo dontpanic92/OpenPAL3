@@ -218,7 +218,7 @@ impl QuadTimeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn track(delay: f32, duration: f32, repeating: bool, interval: f32) -> EffectTrack {
         let mut words = [0; 31];

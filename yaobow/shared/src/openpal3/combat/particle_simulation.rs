@@ -145,11 +145,7 @@ fn forces(
 
 // The native helper retains X intermediates, but spills Y/Z to f32.
 fn axis_store(value: X87, axis: usize) -> Result<X87, PlaybackError> {
-    if axis == 0 {
-        Ok(value)
-    } else {
-        stored(value)
-    }
+    if axis == 0 { Ok(value) } else { stored(value) }
 }
 
 fn stored(value: X87) -> Result<X87, PlaybackError> {
@@ -516,19 +512,25 @@ mod tests {
             runtime.prepare_group_draw("effect/a.par", 0, &IDENTITY),
             Err(PlaybackError::InvalidParameters)
         ));
-        assert!(runtime
-            .drain_simulated(IDENTITY, &shapes, &[IDENTITY], &mut rng, 16)
-            .is_err());
+        assert!(
+            runtime
+                .drain_simulated(IDENTITY, &shapes, &[IDENTITY], &mut rng, 16)
+                .is_err()
+        );
         assert_eq!((rng.state(), rng.draws()), state);
         runtime.reset();
         runtime.update_frame(0., 1., 1.).unwrap();
         runtime.update_frame(0., 0.125, 1.).unwrap();
-        assert!(runtime
-            .drain_simulated(IDENTITY, &shapes, &[IDENTITY], &mut rng, 1)
-            .unwrap());
-        assert!(!runtime
-            .drain_simulated(IDENTITY, &[], &[], &mut rng, 0)
-            .unwrap());
+        assert!(
+            runtime
+                .drain_simulated(IDENTITY, &shapes, &[IDENTITY], &mut rng, 1)
+                .unwrap()
+        );
+        assert!(
+            !runtime
+                .drain_simulated(IDENTITY, &[], &[], &mut rng, 0)
+                .unwrap()
+        );
         runtime.update_frame(0., 0.125, 1.).unwrap();
         runtime
             .drain_with(IDENTITY, |_, _, state, _| {

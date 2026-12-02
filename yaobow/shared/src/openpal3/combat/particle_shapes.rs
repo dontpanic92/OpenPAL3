@@ -3,7 +3,7 @@ use std::rc::Rc;
 use encoding::{DecoderTrap, Encoding};
 use fileformats::pal3::{csf::CsfFile, particle::ParticleEmitter};
 
-use super::{effect_playback::PlaybackError, particle_runtime::X87, CombatRng};
+use super::{CombatRng, effect_playback::PlaybackError, particle_runtime::X87};
 
 /// DLL visual randomness has separate ownership from the executable's combat RNG.
 /// Preserve this stream across effect/emitter instances, rather than reseeding births.
@@ -325,14 +325,16 @@ mod tests {
         assert!(shape.velocity(&mut rng, &[f32::NAN.to_bits(); 10]).is_err());
         assert_eq!((rng.state(), rng.draws()), (7, 0));
         for points in [vec![], vec![[f32::NAN, 0., 0.]]] {
-            assert!(ParticleEmitterShape::new(
-                &emitter(2),
-                Some(Rc::new(CsfFile {
-                    version: 100,
-                    points
-                }))
-            )
-            .is_err());
+            assert!(
+                ParticleEmitterShape::new(
+                    &emitter(2),
+                    Some(Rc::new(CsfFile {
+                        version: 100,
+                        points
+                    }))
+                )
+                .is_err()
+            );
         }
         assert!(ParticleEmitterShape::new(&emitter(3), None).is_err());
         assert!(ParticleEmitterShape::new(&emitter(2), None).is_err());

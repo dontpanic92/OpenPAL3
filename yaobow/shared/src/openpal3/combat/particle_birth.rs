@@ -342,16 +342,18 @@ mod tests {
         let initial = state.units.clone();
         let mut rng = ParticleRng::new(7);
         file.settings[0] = 0;
-        assert!(create_particle(
-            &file,
-            0,
-            &mut state,
-            &shape,
-            &IDENTITY,
-            &[f32::NAN; 16],
-            &mut rng
-        )
-        .is_err());
+        assert!(
+            create_particle(
+                &file,
+                0,
+                &mut state,
+                &shape,
+                &IDENTITY,
+                &[f32::NAN; 16],
+                &mut rng
+            )
+            .is_err()
+        );
         file.settings[0] = 1;
         file.parameters[0].settings[9] = 0;
         assert!(

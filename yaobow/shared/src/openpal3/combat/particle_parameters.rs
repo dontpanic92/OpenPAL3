@@ -1,4 +1,4 @@
-use fileformats::pal3::particle::{ParticleCurve, CURVE_SAMPLES};
+use fileformats::pal3::particle::{CURVE_SAMPLES, ParticleCurve};
 
 use super::{effect_playback::PlaybackError, particle_runtime::X87};
 
@@ -323,6 +323,9 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, references.len());
-        eprintln!("Verified {} distinct PAR assets, {count} Particle template references and {evaluations} bit-exact native curve evaluations", checked.len());
+        eprintln!(
+            "Verified {} distinct PAR assets, {count} Particle template references and {evaluations} bit-exact native curve evaluations",
+            checked.len()
+        );
     }
 }
