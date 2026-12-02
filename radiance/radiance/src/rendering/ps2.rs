@@ -325,7 +325,7 @@ impl Ps2Texture {
             glGenTextures(1, &mut id);
             glBindTexture(GL_TEXTURE_2D, id);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            if width > 128 || height > 128 {
+            if width > 256 || height > 256 {
                 let (upload_width, upload_height, rgba) =
                     reduce_rgba(buffer, row_length, width, height);
                 glTexImage2D(
@@ -370,10 +370,10 @@ impl Ps2Texture {
                     packed.as_ptr().cast(),
                 );
             }
-            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as f32);
-            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as f32);
-            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT as f32);
-            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT as f32);
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST as f32);
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST as f32);
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as f32);
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as f32);
         }
         Self { width, height, id }
     }
@@ -381,7 +381,7 @@ impl Ps2Texture {
 
 fn reduce_rgba(buffer: &[u8], row_length: u32, width: u32, height: u32) -> (u32, u32, Vec<u8>) {
     let (mut upload_width, mut upload_height) = (width, height);
-    while upload_width > 128 || upload_height > 128 {
+    while upload_width > 256 || upload_height > 256 {
         upload_width = (upload_width / 2).max(1);
         upload_height = (upload_height / 2).max(1);
     }

@@ -38,6 +38,8 @@ struct AtlasPageInner {
     com_id: i64,
     width: i32,
     height: i32,
+    upload_width: i32,
+    upload_height: i32,
     pending_forgets: Rc<RefCell<Vec<i64>>>,
 }
 
@@ -94,6 +96,8 @@ impl SpriteUploader {
                 com_id,
                 width: width as i32,
                 height: height as i32,
+                upload_width: width as i32,
+                upload_height: height as i32,
                 pending_forgets: self.forgets.clone(),
             }),
             width as i32,
@@ -176,7 +180,16 @@ impl IAtlasPageImpl for AtlasPage {
     }
 
     fn sprite(&self, x: i32, y: i32, w: i32, h: i32) -> ComRc<ISprite> {
-        let (u0, v0, u1, v1) = sub_rect_uv(self.inner.width, self.inner.height, x, y, w, h);
+        let (u0, v0, u1, v1) = sub_rect_uv(
+            self.inner.width,
+            self.inner.height,
+            self.inner.upload_width,
+            self.inner.upload_height,
+            x,
+            y,
+            w,
+            h,
+        );
         Sprite::create(self.inner.clone(), w.max(0), h.max(0), u0, v0, u1, v1)
     }
 
@@ -256,11 +269,22 @@ impl SpriteService {
         }
         let rgba = dyn_image.into_rgba8();
         let (w, h) = rgba.dimensions();
+        let pixels = rgba.into_raw();
+        let (upload_pixels, upload_w, upload_h) = {
+            #[cfg(target_os = "ps2")]
+            {
+                downsample_ps2_ui(path, pixels.as_slice(), w, h)
+            }
+            #[cfg(not(target_os = "ps2"))]
+            {
+                (pixels, w, h)
+            }
+        };
         let com_id = next_handle_com_id();
         let pending_forgets = {
             let mut cache = self.cache.borrow_mut();
             if cache
-                .upload_pixels(com_id, &rgba.into_raw(), w, h)
+                .upload_pixels(com_id, &upload_pixels, upload_w, upload_h)
                 .is_none()
             {
                 log::warn!("SpriteService: {} upload failed (com_id={})", path, com_id);
@@ -272,6 +296,8 @@ impl SpriteService {
             com_id,
             width: w as i32,
             height: h as i32,
+            upload_width: upload_w as i32,
+            upload_height: upload_h as i32,
             pending_forgets,
         }))
     }
@@ -356,11 +382,20 @@ fn decode_uncompressed_rgba_tga(mut bytes: Vec<u8>) -> Option<image::DynamicImag
 /// edge to prevent atlas bleeding (the GPU's bilinear sampler at the
 /// exact boundary otherwise picks up neighbouring atlas pixels). Mirrors
 /// the legacy `Pal3StartMenuScene::resolve_sprite`.
-fn sub_rect_uv(page_w: i32, page_h: i32, x: i32, y: i32, w: i32, h: i32) -> (f32, f32, f32, f32) {
+fn sub_rect_uv(
+    page_w: i32,
+    page_h: i32,
+    upload_w: i32,
+    upload_h: i32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> (f32, f32, f32, f32) {
     let pw = page_w.max(1) as f32;
     let ph = page_h.max(1) as f32;
-    let inset_u = 0.5 / pw;
-    let inset_v = 0.5 / ph;
+    let inset_u = 0.5 / upload_w.max(1) as f32;
+    let inset_v = 0.5 / upload_h.max(1) as f32;
     let u0 = x as f32 / pw + inset_u;
     let v0 = y as f32 / ph + inset_v;
     let u1 = (x + w) as f32 / pw - inset_u;
@@ -368,9 +403,88 @@ fn sub_rect_uv(page_w: i32, page_h: i32, x: i32, y: i32, w: i32, h: i32) -> (f32
     (u0, v0, u1, v1)
 }
 
+#[cfg(target_os = "ps2")]
+fn downsample_ps2_ui(path: &str, pixels: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
+    let path = path.to_ascii_lowercase();
+    // Pages 9-11 contain the PAL3 title cover; the other eager atlas pages
+    // stay small so the three readable pages fit alongside double buffering.
+    let max_extent = if path.ends_with("/9.tga")
+        || path.ends_with("/9.dds")
+        || path.ends_with("/10.tga")
+        || path.ends_with("/10.dds")
+        || path.ends_with("/11.tga")
+        || path.ends_with("/11.dds")
+    {
+        256
+    } else if path.ends_with("/8.tga") || path.ends_with("/8.dds") || path.ends_with("/zzq.tga") {
+        128
+    } else {
+        64
+    };
+    let (out_width, out_height) = downsample_extent(width, height, max_extent);
+    if out_width == width && out_height == height {
+        return (pixels.to_vec(), width, height);
+    }
+    (
+        downsample_rgba_box(pixels, width, height, out_width, out_height),
+        out_width,
+        out_height,
+    )
+}
+
+fn downsample_extent(width: u32, height: u32, max_extent: u32) -> (u32, u32) {
+    let (mut out_width, mut out_height) = (width.max(1), height.max(1));
+    while out_width > max_extent || out_height > max_extent {
+        out_width = (out_width / 2).max(1);
+        out_height = (out_height / 2).max(1);
+    }
+    (out_width, out_height)
+}
+
+fn downsample_rgba_box(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    out_width: u32,
+    out_height: u32,
+) -> Vec<u8> {
+    let mut output = Vec::with_capacity(out_width as usize * out_height as usize * 4);
+    let sx = width as usize / out_width as usize;
+    let sy = height as usize / out_height as usize;
+    for y in 0..out_height as usize {
+        for x in 0..out_width as usize {
+            let mut red = 0u64;
+            let mut green = 0u64;
+            let mut blue = 0u64;
+            let mut alpha = 0u64;
+            for source_y in y * sy..(y + 1) * sy {
+                for source_x in x * sx..(x + 1) * sx {
+                    let offset = (source_y * width as usize + source_x) * 4;
+                    let a = u64::from(pixels[offset + 3]);
+                    red += u64::from(pixels[offset]) * a;
+                    green += u64::from(pixels[offset + 1]) * a;
+                    blue += u64::from(pixels[offset + 2]) * a;
+                    alpha += a;
+                }
+            }
+            if alpha == 0 {
+                output.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                output.extend_from_slice(&[
+                    (red / alpha) as u8,
+                    (green / alpha) as u8,
+                    (blue / alpha) as u8,
+                    (alpha / (sx * sy) as u64) as u8,
+                ]);
+            }
+        }
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{decode_uncompressed_rgba_tga, sub_rect_uv};
+    use super::{decode_uncompressed_rgba_tga, downsample_rgba_box, sub_rect_uv};
 
     #[test]
     fn uncompressed_tga_is_converted_in_place_to_top_down_rgba() {
@@ -401,7 +515,7 @@ mod tests {
     #[test]
     fn sub_rect_applies_half_texel_inset() {
         // 256x256 page, the top-left 64x64 tile.
-        let (u0, v0, u1, v1) = sub_rect_uv(256, 256, 0, 0, 64, 64);
+        let (u0, v0, u1, v1) = sub_rect_uv(256, 256, 256, 256, 0, 0, 64, 64);
         let texel = 0.5 / 256.0;
         assert!((u0 - texel).abs() < 1e-6);
         assert!((v0 - texel).abs() < 1e-6);
@@ -412,7 +526,7 @@ mod tests {
     #[test]
     fn sub_rect_offset_tile() {
         // A 32x16 tile at (64, 128) of a 128x256 page.
-        let (u0, v0, u1, v1) = sub_rect_uv(128, 256, 64, 128, 32, 16);
+        let (u0, v0, u1, v1) = sub_rect_uv(128, 256, 128, 256, 64, 128, 32, 16);
         assert!((u0 - (64.0 / 128.0 + 0.5 / 128.0)).abs() < 1e-6);
         assert!((v0 - (128.0 / 256.0 + 0.5 / 256.0)).abs() < 1e-6);
         assert!((u1 - (96.0 / 128.0 - 0.5 / 128.0)).abs() < 1e-6);
@@ -421,9 +535,22 @@ mod tests {
 
     #[test]
     fn degenerate_page_size_does_not_divide_by_zero() {
-        let (u0, v0, u1, v1) = sub_rect_uv(0, 0, 0, 0, 0, 0);
+        let (u0, v0, u1, v1) = sub_rect_uv(0, 0, 0, 0, 0, 0, 0, 0);
         for c in [u0, v0, u1, v1] {
             assert!(c.is_finite());
         }
+    }
+
+    #[test]
+    fn downsample_uses_uploaded_texel_for_inset() {
+        let (u0, _, u1, _) = sub_rect_uv(1024, 1024, 256, 256, 256, 0, 256, 256);
+        assert!((u0 - (0.25 + 0.5 / 256.0)).abs() < 1e-6);
+        assert!((u1 - (0.5 - 0.5 / 256.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn box_downsample_preserves_transparent_border_color() {
+        let pixels = [255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0];
+        assert_eq!(downsample_rgba_box(&pixels, 2, 2, 1, 1), [255, 0, 0, 63]);
     }
 }
