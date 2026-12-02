@@ -9,7 +9,10 @@ use radiance_scripting::{
     services::{sprite::SpriteUploader, texture_resolver::TextureResolver},
 };
 
-use crate::{GameType, openpal3::asset_manager::AssetManager};
+use crate::{
+    GameType,
+    openpal3::{asset_manager::AssetManager, loaders::stats::StatsData},
+};
 
 use super::{
     battle::BattleState,
@@ -54,6 +57,7 @@ pub(crate) struct BattleUiSkin {
     timeline: TimelineArtwork,
     textures: Rc<RefCell<dyn TextureResolver>>,
     result: Rc<ResultArtwork>,
+    stats: Rc<StatsData>,
 }
 
 impl BattleUiSkin {
@@ -119,6 +123,7 @@ impl BattleUiSkin {
             markers,
         };
         Ok(Self {
+            stats: assets.stats_data(),
             timeline,
             hud: HudArtwork {
                 panels: [load("state/StatePanel0")?, load("state/StatePanel")?],
@@ -155,6 +160,10 @@ impl BattleUiSkin {
 
     pub(super) fn result_presentation(&self) -> TrialResultUi {
         self.result.presentation()
+    }
+
+    pub(super) fn role_name(&self, role: u32) -> Option<&str> {
+        self.stats.combat_role(role).map(|role| role.name.as_str())
     }
 
     pub(super) fn validate_timeline_models(
@@ -230,6 +239,41 @@ impl BattleUiSkin {
                     }
                 }
             });
+    }
+
+    pub(super) fn enemy_statuses(
+        &self,
+        ui: &imgui::Ui,
+        actor: &super::battle::PhysicalActor,
+        baseline: [i32; 2],
+    ) {
+        for (index, rect) in super::target_label::status_rects(actor, baseline)
+            .into_iter()
+            .enumerate()
+        {
+            let Some(rect) = rect else { continue };
+            let sprite = &self.hud.statuses[index];
+            let Some(texture) = self
+                .textures
+                .borrow_mut()
+                .resolve(i64::from(sprite.com_id()))
+            else {
+                continue;
+            };
+            let uv = bitmap_uv(
+                [sprite.width(), sprite.height()],
+                [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
+            );
+            ui.get_background_draw_list()
+                .add_image(
+                    texture,
+                    [rect[0] as f32, rect[1] as f32],
+                    [rect[2] as f32, rect[3] as f32],
+                )
+                .uv_min([uv[0], uv[1]])
+                .uv_max([uv[2], uv[3]])
+                .build();
+        }
     }
 
     fn image(
@@ -500,6 +544,176 @@ fn rgba_color(color: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires original assets via PAL3_ASSET_PATH"]
+    fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pulse() {
+        use crate::openpal3::{
+            combat::{
+                battle::{BattleState, PhysicalActor},
+                commands::BattleCommands,
+                timeline::Opening,
+                ui::BattleUi,
+            },
+            scene::mechanism_tests::UnusedFactory,
+            states::stats::{Attributes, Resources},
+        };
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = BattleUiSkin::load(
+            &assets,
+            &SpriteUploader::new(&cache),
+            Rc::new(RefCell::new(Textures)),
+        )
+        .unwrap();
+        let skin = Rc::new(skin);
+        let mut actor = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        actor.poison.active = [true; 5];
+        actor.counter = true;
+        for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = size;
+            context.fonts().build_rgba32_texture();
+            for mask in [63, 63, 10, 0] {
+                actor.cannot_evade = mask & 1 != 0;
+                actor.double_damage = mask & 2 != 0;
+                actor.reflect = mask & 4 != 0;
+                actor.physical_barrier = mask & 8 != 0;
+                actor.vitals.invulnerable = mask & 16 != 0;
+                actor.poison_immune = mask & 32 != 0;
+                context.io_mut().delta_time = 10.;
+                let baseline = [137, 211];
+                skin.enemy_statuses(context.frame(), &actor, baseline);
+                let draw = context.render();
+                let rects = super::super::target_label::status_rects(&actor, baseline);
+                assert_eq!(
+                    draw.total_vtx_count,
+                    rects.iter().filter(|rect| rect.is_some()).count() as i32 * 4,
+                );
+                if draw.total_vtx_count == 0 {
+                    continue;
+                }
+                for (index, sprite) in skin.hud.statuses.iter().enumerate() {
+                    let mut matches = 0;
+                    for list in draw.draw_lists() {
+                        for command in list.commands() {
+                            let imgui::DrawCmd::Elements { count, cmd_params } = command else {
+                                continue;
+                            };
+                            if cmd_params.texture_id.id() != sprite.com_id() as usize {
+                                continue;
+                            }
+                            matches += 1;
+                            assert_eq!(count, 6);
+                            let rect = rects[index].unwrap();
+                            let vertices: Vec<_> = [0, 1, 2, 5]
+                                .into_iter()
+                                .map(|offset| {
+                                    list.vtx_buffer()[cmd_params.vtx_offset
+                                        + list.idx_buffer()[cmd_params.idx_offset + offset]
+                                            as usize]
+                                })
+                                .collect();
+                            assert!(vertices.iter().map(|v| v.pos).eq([
+                                [rect[0] as f32, rect[1] as f32],
+                                [rect[2] as f32, rect[1] as f32],
+                                [rect[2] as f32, rect[3] as f32],
+                                [rect[0] as f32, rect[3] as f32],
+                            ]));
+                            let uv = bitmap_uv(
+                                [sprite.width(), sprite.height()],
+                                [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
+                            );
+                            assert!(vertices.iter().map(|v| v.uv).eq([
+                                [uv[0], uv[1]],
+                                [uv[2], uv[1]],
+                                [uv[2], uv[3]],
+                                [uv[0], uv[3]],
+                            ]));
+                            assert!(vertices.iter().all(|v| v.col == [255; 4]));
+                        }
+                    }
+                    assert_eq!(
+                        matches,
+                        usize::from(rects[index].is_some()),
+                        "{size:?} mask{mask} status{index}"
+                    );
+                }
+            }
+            let mut party = actor.clone();
+            party.poison_immune = true;
+            let mut enemy = party.clone();
+            enemy.role_id = Some(706);
+            let mut actors = std::array::from_fn(|_| None);
+            actors[0] = Some(party);
+            actors[5] = Some(enemy);
+            let commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+            let models =
+                std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
+            let mut panel = BattleUi::default();
+            panel.set_skin(skin.clone(), &commands, &models).unwrap();
+            assert!(panel.select_source(&commands, 0));
+            let camera = radiance::scene::Camera::new();
+            for stage in 0..4 {
+                match stage {
+                    1 => assert!(panel.begin_attack(&commands)),
+                    2 => assert!(panel.choose_target(&commands, 5)),
+                    3 => panel.cancel(),
+                    _ => {}
+                }
+                panel.draw_scene_label(
+                    context.frame(),
+                    &commands,
+                    &camera,
+                    radiance::math::Vec3::new(0., 90., -400.),
+                );
+                let draw = context.render();
+                let mut icons = 0;
+                if draw.total_vtx_count != 0 {
+                    for list in draw.draw_lists() {
+                        for command in list.commands() {
+                            let imgui::DrawCmd::Elements { cmd_params, .. } = command else {
+                                continue;
+                            };
+                            if skin.hud.statuses.iter().any(|sprite| {
+                                cmd_params.texture_id.id() == sprite.com_id() as usize
+                            }) {
+                                icons += 1;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(icons, usize::from(stage == 1), "{size:?} stage{stage}");
+                assert!(commands.ready_actors().any(|slot| slot == 0));
+                assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 100);
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3_TIMELINE_HUD_ORACLE"]

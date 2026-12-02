@@ -20,6 +20,7 @@ use super::{
     commands::{ActionId, BattleCommands},
     melee_presentation::MeleePresentation,
     movement::{apply_heading, attack_contact_point},
+    target_picking::PickRay,
     timeline::ACTOR_SLOTS,
 };
 
@@ -263,6 +264,24 @@ impl BattleArena {
         self.actors.get(slot)?.clone()
     }
 
+    pub(super) fn target_hits(&self, size: [f32; 2], mouse: [f32; 2]) -> [bool; ACTOR_SLOTS] {
+        let Some(ray) = PickRay::from_screen(&self.scene.camera(), size, mouse) else {
+            return [false; ACTOR_SLOTS];
+        };
+        std::array::from_fn(|slot| {
+            let Some(entity) = self.actor(slot) else {
+                return false;
+            };
+            let Some(controller) = RoleController::get_role_controller(entity.clone()) else {
+                return false;
+            };
+            let Some((min, max)) = controller.inner::<RoleController>().collision_bounds() else {
+                return false;
+            };
+            ray.hits_actor(min, max, entity.transform().borrow().matrix())
+        })
+    }
+
     pub fn actor_contact_radius(&self, slot: usize) -> Result<f32> {
         let entity = self.actor(slot).context("Missing battle actor")?;
         let controller = RoleController::get_role_controller(entity)
@@ -272,6 +291,16 @@ impl BattleArena {
             .collision_bounds()
             .context("Missing battle actor collision bounds")?;
         contact_radius(slot, min, max)
+    }
+
+    pub(super) fn label_anchor(&self, slot: usize, role: Option<u32>) -> Option<Vec3> {
+        if slot >= 5 && !self.actor_at_rest(slot).ok()? {
+            return None;
+        }
+        let entity = self.actor(slot)?;
+        let controller = RoleController::get_role_controller(entity.clone())?;
+        let (min, max) = controller.inner::<RoleController>().collision_bounds()?;
+        super::target_label::anchor(min, max, entity.transform().borrow().matrix(), role)
     }
 
     /// Native 0x50a700 compares the current XYZ distance with 13, inclusively.

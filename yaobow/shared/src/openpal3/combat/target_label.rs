@@ -1,0 +1,326 @@
+use encoding::{EncoderTrap, Encoding};
+use radiance::{
+    math::{Mat44, Vec3},
+    scene::Camera,
+};
+
+use super::{
+    battle::PhysicalActor,
+    movement::finite,
+    party_hud::{STATUS_ART, status_icons},
+};
+
+pub(super) fn status_rects(actor: &PhysicalActor, baseline: [i32; 2]) -> [Option<[i32; 4]>; 6] {
+    let active = status_icons(actor);
+    let [mut x, y] = baseline;
+    std::array::from_fn(|index| {
+        if !active[index] {
+            return None;
+        }
+        let (_, _, [width, height]) = STATUS_ART[index];
+        let rect = [x, y, x + width, y + height];
+        // Native 50b580 packs these conditions at 20px steps, not icon widths.
+        x += 20;
+        Some(rect)
+    })
+}
+
+pub(super) fn anchor(min: Vec3, max: Vec3, transform: &Mat44, role: Option<u32>) -> Option<Vec3> {
+    if !finite(min) || !finite(max) || min.x > max.x || min.y > max.y || min.z > max.z {
+        return None;
+    }
+    let center = [
+        (f64::from(min.x) + f64::from(max.x)) * 0.5,
+        (f64::from(min.y) + f64::from(max.y)) * 0.5,
+        (f64::from(min.z) + f64::from(max.z)) * 0.5,
+    ];
+    let yaw = f64::from(transform[0][2].atan2(transform[2][2]));
+    let (sin, cos) = (yaw.sin() as f32, yaw.cos() as f32);
+    let mut point = Vec3::new(
+        (center[0] * f64::from(cos) + center[2] * f64::from(sin)) as f32 + transform[0][3],
+        center[1] as f32 + transform[1][3],
+        (-center[0] * f64::from(sin) + center[2] * f64::from(cos)) as f32 + transform[2][3],
+    );
+    point.y = (f64::from(max.y - min.y) * 0.5 + f64::from(point.y) + 10.) as f32;
+    if role == Some(707) {
+        point.y -= 80.;
+    }
+    finite(point).then_some(point)
+}
+
+pub(super) fn text(hp: i32, maximum: i32, concealed: bool, name: Option<&str>) -> Option<String> {
+    if concealed && hp > maximum / 4 {
+        name.map(str::to_owned)
+    } else {
+        Some(format!("{hp}/{maximum}"))
+    }
+}
+
+/// Original 509c21: full-viewport projection, GBK-byte width and baseline clamps.
+pub(super) fn position(
+    camera: &Camera,
+    size: [f32; 2],
+    mut anchor: Vec3,
+    slot: usize,
+    now: f32,
+    text: &str,
+) -> Option<[i32; 2]> {
+    if !finite(anchor)
+        || !now.is_finite()
+        || size
+            .into_iter()
+            .any(|v| !v.is_finite() || v < 1. || v >= i32::MAX as f32)
+    {
+        return None;
+    }
+    anchor.y = ((f64::from(now) * 10. + slot as f64).sin() * 5. + f64::from(anchor.y) + 6.) as f32;
+    let world = camera.transform().matrix();
+    let delta = Vec3::sub(&anchor, &camera.transform().position());
+    let local: [f32; 3] = std::array::from_fn(|axis| {
+        (f64::from(delta.x) * f64::from(world[0][axis])
+            + f64::from(delta.y) * f64::from(world[1][axis])
+            + f64::from(delta.z) * f64::from(world[2][axis])) as f32
+    });
+    // Outside this range the original writes only X, leaving Y uninitialized.
+    // Do not turn that undefined coordinate into an on-screen label.
+    if local.iter().any(|v| !v.is_finite())
+        || local[2] > -camera.near_clip()
+        || local[2] < -camera.far_clip()
+    {
+        return None;
+    }
+    let projection = camera.projection_matrix();
+    let ndc: [f32; 2] = std::array::from_fn(|axis| {
+        (-f64::from(local[axis]) / f64::from(local[2]) * f64::from(projection[axis][axis])) as f32
+    });
+    let [width, height] = size.map(|v| v as i32);
+    let x = ((f64::from(ndc[0]) + 1.) * f64::from(width) * 0.5) as i32;
+    let y = ((1. - f64::from(ndc[1])) * f64::from(height) * 0.5) as i32;
+    let gbk = encoding::all::GBK.encode(text, EncoderTrap::Strict).ok()?;
+    let right = width.checked_sub(i32::try_from(gbk.len()).ok()?.checked_mul(10)?)?;
+    Some([
+        if x < 0 { 0 } else { x.min(right) },
+        if y < 20 { 20 } else { y.min(height) },
+    ])
+}
+
+pub(super) fn draw(ui: &imgui::Ui, text: &str, position: [i32; 2]) {
+    let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
+        .map(|font| ui.push_font(font));
+    let mut x = position[0] as f32;
+    for ch in text.chars() {
+        let mut buffer = [0; 4];
+        let glyph = ch.encode_utf8(&mut buffer);
+        unsafe {
+            imgui::sys::ImDrawList_AddText_FontPtr(
+                imgui::sys::igGetBackgroundDrawList_Nil(),
+                imgui::sys::igGetFont(),
+                20.,
+                imgui::sys::ImVec2 {
+                    x,
+                    y: position[1] as f32 - 20.,
+                },
+                u32::MAX,
+                glyph.as_ptr().cast(),
+                glyph.as_ptr().add(glyph.len()).cast(),
+                0.,
+                std::ptr::null(),
+            );
+        }
+        x += if ch.is_ascii() { 10. } else { 20. };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires PAL3_ENEMY_STATUS_ORACLE from the local original executable"]
+    fn original_enemy_status_rows() {
+        use crate::openpal3::states::stats::{Attributes, Resources};
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ENEMY_STATUS_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut checked = 0;
+        for case in native["cases"].as_array().unwrap() {
+            let conditions: Vec<_> = case["conditions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_u64().unwrap() as u8)
+                .collect();
+            if conditions
+                .iter()
+                .any(|id| (6..14).contains(id) || (15..19).contains(id) || *id == 22)
+            {
+                continue;
+            }
+            let mut actor = PhysicalActor::new(
+                1,
+                Attributes {
+                    hp: 100,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: case["hp"].as_i64().unwrap() as i32,
+                    qi: 0,
+                    mp: 0,
+                },
+            );
+            actor.vitals.enabled = case["enabled"].as_bool().unwrap();
+            actor.cannot_evade = conditions.contains(&14);
+            actor.double_damage = conditions.contains(&19);
+            actor.reflect = conditions.contains(&20);
+            actor.physical_barrier = conditions.contains(&21);
+            actor.vitals.invulnerable = conditions.contains(&23);
+            actor.poison_immune = conditions.contains(&26);
+            actor.poison.active =
+                std::array::from_fn(|index| conditions.contains(&(index as u8 + 1)));
+            actor.counter = case["passive_counter"].as_bool().unwrap();
+            let position =
+                std::array::from_fn(|axis| case["position"][axis].as_i64().unwrap() as i32);
+            let actual: Vec<_> = status_rects(&actor, position)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, rect)| rect.map(|rect| (index, rect)))
+                .collect();
+            let expected: Vec<_> = case["icons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|icon| {
+                    let path = icon["image"].as_str().unwrap();
+                    let index = STATUS_ART
+                        .iter()
+                        .position(|(_, name, _)| path.ends_with(&format!("\\{name}.tga")))
+                        .unwrap();
+                    (
+                        index,
+                        std::array::from_fn(|axis| icon["rect"][axis].as_i64().unwrap() as i32),
+                    )
+                })
+                .collect();
+            assert_eq!(actual, expected, "{case}");
+            checked += 1;
+        }
+        assert_eq!(checked, 398);
+        for pulse in native["pulses"].as_array().unwrap() {
+            let fields = pulse["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), 76);
+            assert!(
+                fields
+                    .iter()
+                    .all(|field| (field.as_u64().unwrap() - 0xb0) % 44 < 16)
+            );
+        }
+    }
+
+    #[test]
+    fn concealed_hp_reveals_at_truncated_quarter() {
+        assert_eq!(text(26, 100, true, Some("boss")).as_deref(), Some("boss"));
+        assert_eq!(text(25, 100, true, Some("boss")).as_deref(), Some("25/100"));
+        assert_eq!(text(25, 99, true, Some("boss")).as_deref(), Some("boss"));
+        assert_eq!(text(24, 99, true, Some("boss")).as_deref(), Some("24/99"));
+        assert_eq!(text(26, 100, false, None).as_deref(), Some("26/100"));
+        assert_eq!(text(26, 100, true, None), None);
+    }
+
+    #[test]
+    fn full_viewport_labels_clamp_baselines_and_gbk_byte_width() {
+        let camera = Camera::new();
+        let point = Vec3::new(0., 0., -400.);
+        assert_eq!(
+            position(&camera, [16., 600.], point, 0, 0., "\u{5996}\u{602a}").unwrap()[0],
+            -24
+        );
+        assert_eq!(
+            position(&camera, [800., 600.], Vec3::new(0., 0., 0.), 0, 0., "boss"),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_TARGET_LABEL_ORACLE from the local original executable"]
+    fn original_selected_labels() {
+        use super::super::{camera::configure_projection, movement::apply_heading};
+        use radiance::math::Transform;
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_TARGET_LABEL_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let vector = |value: &serde_json::Value| {
+            Vec3::new(
+                value[0].as_f64().unwrap() as f32,
+                value[1].as_f64().unwrap() as f32,
+                value[2].as_f64().unwrap() as f32,
+            )
+        };
+        let reflect = |v: Vec3| Vec3::new(-v.x, v.y, -v.z);
+        for case in native["cases"].as_array().unwrap() {
+            let size = [
+                case["width"].as_f64().unwrap() as f32,
+                case["height"].as_f64().unwrap() as f32,
+            ];
+            let mut camera = Camera::new_with_params(0.5, size[0] / size[1], 50., 6000.);
+            configure_projection(&mut camera, size[0] / size[1]).unwrap();
+            let mut matrix = Mat44::new_identity();
+            for row in 0..3 {
+                for column in 0..4 {
+                    matrix[row][column] = case["matrix"][column * 4 + row].as_f64().unwrap() as f32
+                        * if row == 1 { 1. } else { -1. };
+                }
+            }
+            camera.transform_mut().set_matrix(matrix);
+            let mut transform = Transform::new();
+            apply_heading(&mut transform, case["yaw"].as_f64().unwrap() as f32);
+            transform.set_position(&reflect(vector(&case["position"])));
+            let min = vector(&case["minimum"]);
+            let max = vector(&case["maximum_box"]);
+            let actual_anchor = anchor(
+                Vec3::new(-max.x, min.y, -max.z),
+                Vec3::new(-min.x, max.y, -min.z),
+                transform.matrix(),
+                Some(case["role"].as_u64().unwrap() as u32),
+            )
+            .unwrap();
+            let expected_anchor = reflect(vector(&case["anchor"]));
+            assert!(
+                Vec3::sub(&actual_anchor, &expected_anchor).norm() < 0.0001,
+                "{case}"
+            );
+            let slot = case["slot"].as_u64().unwrap() as usize;
+            if !case["selected"].as_bool().unwrap()
+                || (slot >= 5 && case["distance"].as_f64().unwrap() > 13.)
+            {
+                assert!(case["output"].is_null());
+                continue;
+            }
+            let text = text(
+                case["hp"].as_i64().unwrap() as i32,
+                case["maximum"].as_i64().unwrap() as i32,
+                slot >= 5 && case["conceal"].as_bool().unwrap(),
+                case["name"].as_str(),
+            )
+            .unwrap();
+            assert_eq!(text, case["output"]["text"].as_str().unwrap(), "{case}");
+            let actual = position(
+                &camera,
+                size,
+                actual_anchor,
+                slot,
+                case["now"].as_f64().unwrap() as f32,
+                &text,
+            )
+            .unwrap();
+            for axis in 0..2 {
+                let expected = case["output"]["pixel"][axis].as_i64().unwrap() as i32;
+                assert!(
+                    (actual[axis] - expected).abs() <= 1,
+                    "{actual:?} vs {expected}, {case}"
+                );
+            }
+        }
+    }
+}

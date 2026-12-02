@@ -68,6 +68,66 @@ impl BattleUi {
         self.source
     }
 
+    pub(super) fn selecting_scene_target(&self) -> bool {
+        self.skin.is_some() && self.selecting_target
+    }
+
+    pub(super) fn selected_scene_actor(&self) -> Option<usize> {
+        if self.skin.is_none() || self.pending.is_some() {
+            return None;
+        }
+        if self.selecting_target {
+            self.target
+        } else {
+            self.source
+        }
+    }
+
+    pub(super) fn scene_label(
+        &self,
+        commands: &BattleCommands,
+        camera: &radiance::scene::Camera,
+        size: [f32; 2],
+        anchor: radiance::math::Vec3,
+    ) -> Option<(String, [i32; 2])> {
+        let slot = self.selected_scene_actor()?;
+        let actor = commands.battle().actor(slot)?;
+        let skin = self.skin.as_ref()?;
+        let name = actor.role_id.and_then(|id| skin.role_name(id));
+        let model = &self.models[slot];
+        let concealed = slot >= 5 && (model.starts_with('B') || model.starts_with('b'));
+        let text = super::target_label::text(
+            actor.vitals.current.hp,
+            actor.vitals.maximum.hp,
+            concealed,
+            name,
+        )?;
+        let position = super::target_label::position(camera, size, anchor, slot, self.now, &text)?;
+        Some((text, position))
+    }
+
+    pub(super) fn draw_scene_label(
+        &self,
+        ui: &Ui,
+        commands: &BattleCommands,
+        camera: &radiance::scene::Camera,
+        anchor: radiance::math::Vec3,
+    ) {
+        if let Some((text, position)) =
+            self.scene_label(commands, camera, ui.io().display_size, anchor)
+        {
+            super::target_label::draw(ui, &text, position);
+            if let Some(slot) = self.selected_scene_actor().filter(|&slot| slot >= 5) {
+                if let Some(actor) = commands.battle().actor(slot) {
+                    self.skin
+                        .as_ref()
+                        .unwrap()
+                        .enemy_statuses(ui, actor, position);
+                }
+            }
+        }
+    }
+
     pub fn cancel(&mut self) {
         self.source = None;
         self.selecting_target = false;
@@ -197,7 +257,7 @@ impl BattleUi {
 
     /// Functional host controls; native atlas composition is a separate layer.
     pub fn draw(&mut self, ui: &Ui, commands: &BattleCommands, names: &[String; ACTOR_SLOTS]) {
-        self.draw_with_actor_idle(ui, commands, names, [true; ACTOR_SLOTS], true);
+        self.draw_with_actor_idle(ui, commands, names, [true; ACTOR_SLOTS], true, None);
     }
 
     pub(super) fn draw_with_actor_idle(
@@ -207,19 +267,20 @@ impl BattleUi {
         names: &[String; ACTOR_SLOTS],
         actor_idle: [bool; ACTOR_SLOTS],
         defend_supported: bool,
+        scene_hits: Option<[bool; ACTOR_SLOTS]>,
     ) {
-        self.draw_controls(ui, commands, names, actor_idle, defend_supported);
+        self.draw_controls(
+            ui,
+            commands,
+            names,
+            actor_idle,
+            defend_supported,
+            scene_hits,
+        );
         if let Some(skin) = &self.skin {
             let mut selected = [false; ACTOR_SLOTS];
-            if self.pending.is_none() {
-                let slot = if self.selecting_target {
-                    self.target
-                } else {
-                    self.source
-                };
-                if let Some(slot) = slot {
-                    selected[slot] = true;
-                }
+            if let Some(slot) = self.selected_scene_actor() {
+                selected[slot] = true;
             }
             let markers = self.timeline.markers(commands.battle(), selected, self.now);
             skin.timeline(ui, &self.models, &markers);
@@ -233,6 +294,7 @@ impl BattleUi {
         names: &[String; ACTOR_SLOTS],
         actor_idle: [bool; ACTOR_SLOTS],
         defend_supported: bool,
+        scene_hits: Option<[bool; ACTOR_SLOTS]>,
     ) {
         if self.source.is_some_and(|source| {
             !actor_idle[source] || !commands.ready_actors().any(|actor| actor == source)
@@ -250,6 +312,21 @@ impl BattleUi {
                 Self::validate_attack_selection(commands, source, target).is_err()
             }) {
                 self.target = Self::default_target(commands, source);
+            }
+            if let Some(hits) = scene_hits {
+                // Native 4fd3d0 scans ascending slots: the last eligible hit
+                // wins, with no depth sort; a miss retains the current target.
+                if let Some(target) = Self::attack_targets(commands, source)
+                    .into_iter()
+                    .rfind(|&slot| hits[slot])
+                {
+                    self.target = Some(target);
+                }
+                if ui.is_mouse_clicked(imgui::MouseButton::Left) {
+                    if let Some(target) = self.target {
+                        self.choose_target(commands, target);
+                    }
+                }
             }
         }
         let [width, height] = ui.io().display_size;
@@ -344,6 +421,9 @@ impl BattleUi {
                     });
                 return;
             }
+        }
+        if self.selecting_target && scene_hits.is_some() {
+            return;
         }
         ui.window("PAL3 battle commands")
             .title_bar(false)
@@ -592,12 +672,64 @@ mod tests {
                 &names,
                 [idle; ACTOR_SLOTS],
                 true,
+                None,
             );
             assert!(!panel.is_open());
             assert_eq!(panel.apply_pending(&mut commands).unwrap(), None);
             assert_eq!(commands.ready_actors().any(|slot| slot == 0), !idle);
             context.render();
         }
+    }
+
+    #[test]
+    fn scene_hits_keep_last_eligible_target_and_clicking_empty_space_confirms_it() {
+        let original = commands(false);
+        let mut actors = std::array::from_fn(|slot| original.battle().actor(slot).cloned());
+        actors[8] = actors[5].clone();
+        let mut commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+        let mut panel = BattleUi::default();
+        assert!(panel.select_source(&commands, 0));
+        assert!(panel.begin_attack(&commands));
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800., 600.];
+        context.io_mut().add_mouse_pos_event([700., 100.]);
+        context.fonts().build_rgba32_texture();
+        let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+        for hits in [
+            std::array::from_fn(|slot| [5, 8].contains(&slot)),
+            [false; ACTOR_SLOTS],
+        ] {
+            panel.draw_with_actor_idle(
+                context.frame(),
+                &commands,
+                &names,
+                [true; ACTOR_SLOTS],
+                true,
+                Some(hits),
+            );
+            context.render();
+            assert_eq!(panel.target, Some(8));
+            assert!(panel.pending.is_none());
+            assert!(commands.ready_actors().any(|slot| slot == 0));
+        }
+        context
+            .io_mut()
+            .add_mouse_button_event(imgui::MouseButton::Left, true);
+        panel.draw_with_actor_idle(
+            context.frame(),
+            &commands,
+            &names,
+            [true; ACTOR_SLOTS],
+            true,
+            Some([false; ACTOR_SLOTS]),
+        );
+        context.render();
+        let id = panel.apply_pending(&mut commands).unwrap().unwrap();
+        commands.advance_to(0.).unwrap();
+        assert_eq!(commands.melee_presentation_slots(id).unwrap(), (0, 8));
+        assert_eq!(commands.battle().actor(8).unwrap().vitals.current.hp, 10000);
+        assert!(!panel.is_open());
     }
 
     #[test]
@@ -717,6 +849,7 @@ mod tests {
                         &names,
                         [true; ACTOR_SLOTS],
                         false,
+                        Some(std::array::from_fn(|slot| slot == 5)),
                     );
                     let draw = context.render();
                     if down {

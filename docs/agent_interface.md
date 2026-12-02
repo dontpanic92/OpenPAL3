@@ -473,14 +473,15 @@ The windowed trial now loads the original standalone `ui/combat` command
 artwork and five party portraits, retaining their sprite handles through the
 live host. The nine command-child rectangles and disabled `*3.tga` mappings
 come from the original executable's `0x5196c0` constructor, exercised with
-controlled widget/graphics leaves. Click a ready portrait, Attack, then a
-target; Escape or right-click backs out one selection stage without spending a
-turn. Canceling target selection returns to the same actor's command wheel.
-Drawing only queues the existing deferred command and the host revalidates it. Defend and
-other unsupported trial actions remain disabled. This is a **partial native
-UI**, not complete native UI: command-wheel viewport anchoring
-and target list remain provisional; remaining condition icons, scene pointers,
-submenus and full presentation remain open.
+controlled widget/graphics leaves. Click a ready portrait, Attack, then a scene
+actor (or left-click to confirm the current target); Escape or right-click backs
+out one selection stage without spending a turn. Canceling target selection
+returns to the same actor's command wheel. Drawing only queues the existing
+deferred command and the host revalidates it. Defend and other unsupported trial
+actions remain disabled. This is a **partial native
+UI**, not complete native UI: command-wheel viewport anchoring remains
+provisional; remaining condition icons, actor selection effects, submenus and full
+presentation remain open.
 No native GPU/layout-parity acceptance is implied. CPU fixtures without texture
 services retain the basic controls; a configured artwork-load failure explicitly
 stops combat instead of silently substituting graphics.
@@ -532,10 +533,10 @@ the background's last three native pixels extend beyond the canvas and clip.
 Selection uses the original opaque party-gray/enemy-red pulses and persistent
 raise-to-front order, driven by effective host time, not ImGui time or actor
 animation activity. The current source and persistent selected target supply
-selection intent; this does not implement native scene picking, keyboard target
-cycling or clickable timeline markers. The initiative simulation and core command
-admission are unchanged. Checks replay 20 original
-all-slot position cases, 44 visibility cases, 165 pulse samples and six selection
+selection intent; this does not implement keyboard target cycling or clickable
+timeline markers. The initiative simulation and core command admission are
+unchanged. Checks replay 20 original all-slot position cases, 44 visibility cases,
+165 pulse samples and six selection
 orders. Original-asset draw packets check identities, crop, colors, layering,
 clearing and pause at four viewport sizes. A rebuilt Vulkan-host check visually
 inspected the native track/markers, verified pixel-identical paused combat, and
@@ -552,15 +553,71 @@ Fallback selection precedes final eligibility, so an ineligible fallback winner
 is cleared rather than silently replaced by another target. Player selection
 excludes invulnerable targets and revalidates deferred clicks in both basic and
 live hosts; core/system attacks retain their existing invulnerability handling.
-The default/current target stays highlighted when the pointer leaves the
-provisional target buttons. Original `0x4fd3d0` and its completion handoff return
-target cancellation to the command wheel; Escape uses a press edge, so holding it
-does not cancel both stages. Checks replay 67 original-executable selection cases
+The default/current target stays highlighted when the pointer leaves an actor.
+Original `0x4fd3d0` and its completion handoff return target cancellation to the
+command wheel; Escape uses a press edge, so holding it does not cancel both
+stages. Checks replay 67 original-executable selection cases
 and real ImGui input/draw packets at four viewport sizes. This slice is limited to
 ordinary single-opponent Attack with the trial's existing actor flags; native
-scene ray/actor picking, pointers, alternate target modes and keyboard routing
-remain unimplemented. This is CPU/artwork validation, not new windowed or
-original-game GPU-parity acceptance.
+model selection effects, alternate target modes and keyboard routing remain unimplemented.
+This is CPU/artwork validation, not new windowed or original-game GPU-parity
+acceptance.
+
+With native artwork installed, ordinary Attack now picks scene actors through
+the current camera and each active animation's collision bounds, replacing the
+provisional target-list window. Original `0x41cac0`/`0x50a4b0`/`0x50a560` and
+`gbRay::IsColOBB` supply full-viewport screen rays and yaw-only oriented boxes,
+not triangles, a world AABB, nearest-depth selection or scenery occlusion.
+The ascending native slot scan makes the last eligible overlapping actor win.
+A miss retains the current target; a left press confirms that target even in
+empty space, while entering Attack does not consume the opening click.
+The original unbounded-line and near-parallel-plane behavior are preserved,
+rather than replaced with conventional forward-ray slab rules.
+Checks replay 48 original screen rays and 144 original OBB queries. Real ImGui
+input through the asset-backed live host checks two overlapping MV3 actors at
+different depths, eligibility rejection and deferred admission at four viewport
+sizes. CPU hosts without native artwork retain the basic target buttons.
+This remains limited to the supported ordinary single-opponent mode; native
+model selection effects and other target modes remain open. No original-game
+GPU/pixel parity or new windowed acceptance is implied by these CPU checks.
+
+Selected actors now receive the original bobbing HP/name label, distinct from
+the initiative highlight. Original `0x509c21`/`0x50a9b0` and
+`gbCamera::PointWorldToScr` establish the active-animation box-top anchor,
+role-707 offset, effective-clock bob, full-viewport projection, integer
+baseline clamps and GBK-byte width. Enemies show labels only within 13 units
+of their rest position; party labels do not have that movement gate.
+Ordinary B/b-model enemies conceal HP behind their original localized GDB name
+until HP reaches the truncated quarter-maximum boundary. Model IDs are not
+display names. Confirmation clears the label without spending the turn during
+draw, preserving deferred command admission.
+
+Checks replay 73 original-executable cases and exercise localized labels,
+movement hiding, source/target changes and confirmation through the asset-backed
+host at four viewport sizes. This covers the ordinary context with the special
+slot-10 name override disabled, not alternate target modes. Labels outside the
+camera depth range are omitted: the original leaves their Y coordinate
+uninitialized. The game-font glyph renderer is provisional, not verified original
+rasterization. Unmodeled condition icons and controller `+0x112` remain
+open; that flag drives a pulsing **model render effect**, not an arrow sprite.
+No arrow artwork has been established. These CPU checks are not new windowed
+acceptance or original-game GPU/pixel parity.
+
+Selected-enemy labels also show the six already-modeled condition icons:
+stable(14), mad(19), mirror(20), wall(21), hermit(23) and immunity(26).
+Original `0x50b580` places the active icons at the label baseline, packed
+left-to-right in 20-pixel steps regardless of their individual widths.
+These are full-viewport pixel coordinates and unscaled widget dimensions,
+not the party HUD's overlapping slots or centered 800x600 canvas.
+The row is opaque white: original `0x518e60` pulses only the four packed
+party columns, not enemy slots. Poison and the passive counter bonus do not
+add icons. Clearing flags removes icons immediately; source selection,
+confirmation, cancellation and the enemy label's movement gate cannot leave
+a stale row. No additional condition effects, durations or target modes are
+enabled. Checks replay 398 supported-state original layouts and five native
+pulse write masks; artwork draw packets and source/target/pending/cancel
+transitions are checked at four viewport sizes. This remains CPU/artwork
+validation, not new windowed or original-game GPU/pixel-parity acceptance.
 
 Standalone combat bitmaps use the original `0x540210` source crop and
 half-texel UV bias, not full-texture shrinking. This matters for padded

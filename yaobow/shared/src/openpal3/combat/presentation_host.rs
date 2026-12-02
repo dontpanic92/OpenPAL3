@@ -125,6 +125,203 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original assets via PAL3_ASSET_PATH"]
+    fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap() {
+        use super::super::ui_skin::BattleUiSkin;
+        use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+        use radiance::math::{Mat44, Vec3};
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            if slot == 0 {
+                "101"
+            } else if slot == 4 {
+                "102"
+            } else {
+                "B06"
+            }
+            .to_owned()
+        });
+        for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+            for invulnerable in [false, true] {
+                let mut host = Box::new(live_admission_host(assets.clone(), 0, 0));
+                if invulnerable {
+                    let actors = std::array::from_fn(|slot| {
+                        host.commands
+                            .battle()
+                            .actor(slot)
+                            .cloned()
+                            .map(|mut actor| {
+                                if slot == 10 {
+                                    actor.vitals.invulnerable = true;
+                                }
+                                actor
+                            })
+                    });
+                    host.commands =
+                        BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+                    host.commands.set_running(true);
+                }
+                super::super::camera::configure_projection(
+                    &mut host.arena.scene.camera_mut(),
+                    size[0] / size[1],
+                )
+                .unwrap();
+                let entity = host.arena.actor(5).unwrap();
+                let position = entity.transform().borrow().position();
+                let role = RoleController::get_role_controller(entity.clone()).unwrap();
+                let (min, max) = role.inner::<RoleController>().collision_bounds().unwrap();
+                let center = Vec3::new(
+                    (min.x + max.x) * 0.5 + 2.,
+                    (min.y + max.y) * 0.5 - 1.,
+                    (min.z + max.z) * 0.5,
+                );
+                let world = Vec3::crossed_mat(&center, entity.transform().borrow().matrix());
+                let camera_position = host.arena.scene.camera().transform().position();
+                let direction = Vec3::normalized(&Vec3::sub(&world, &camera_position));
+                let enemy_rest = host
+                    .arena
+                    .actor(10)
+                    .unwrap()
+                    .transform()
+                    .borrow()
+                    .position();
+                host.arena
+                    .actor(10)
+                    .unwrap()
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::new(
+                        position.x + direction.x * 100.,
+                        position.y + direction.y * 100.,
+                        position.z + direction.z * 100.,
+                    ));
+                let mouse = {
+                    let camera = host.arena.scene.camera();
+                    let eye =
+                        Vec3::crossed_mat(&world, &Mat44::inversed(camera.transform().matrix()));
+                    let projection = camera.projection_matrix();
+                    [
+                        (1. + projection[0][0] * eye.x / -eye.z) * size[0] * 0.5,
+                        (1. - projection[1][1] * eye.y / -eye.z) * size[1] * 0.5,
+                    ]
+                };
+                assert!(
+                    mouse[0] > 0. && mouse[0] < size[0] && mouse[1] > 0. && mouse[1] < size[1],
+                    "{mouse:?}"
+                );
+                host.set_ui_skin(skin.clone(), &models).unwrap();
+                assert!(host.select_source(0));
+                let source = host.commands.battle().actor(0).unwrap();
+                let anchor = host.arena.label_anchor(0, source.role_id).unwrap();
+                let source_text = host
+                    .ui
+                    .scene_label(&host.commands, &host.arena.scene.camera(), size, anchor)
+                    .unwrap()
+                    .0;
+                assert_eq!(
+                    source_text,
+                    format!("{}/{}", source.vitals.current.hp, source.vitals.maximum.hp),
+                );
+                assert!(host.ui.begin_attack(&host.commands));
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = size;
+                context.io_mut().add_mouse_pos_event(mouse);
+                context.fonts().build_rgba32_texture();
+                for down in [false, true] {
+                    context
+                        .io_mut()
+                        .add_mouse_button_event(imgui::MouseButton::Left, down);
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    if !down {
+                        let slot = if invulnerable { 5 } else { 10 };
+                        assert_eq!(host.ui.selected_scene_actor(), Some(slot));
+                        let role = host.commands.battle().actor(slot).unwrap().role_id;
+                        if slot == 10 {
+                            assert!(host.arena.label_anchor(slot, role).is_none());
+                        }
+                        let entity = host.arena.actor(slot).unwrap();
+                        let position = entity.transform().borrow().position();
+                        if slot == 10 {
+                            entity.transform().borrow_mut().set_position(&enemy_rest);
+                        }
+                        let anchor = host.arena.label_anchor(slot, role).unwrap();
+                        let label = host
+                            .ui
+                            .scene_label(&host.commands, &host.arena.scene.camera(), size, anchor)
+                            .unwrap();
+                        assert_eq!(label.0, skin.role_name(role.unwrap()).unwrap());
+                        assert_ne!(label.0, models[slot]);
+                        host.ui.advance_party(&host.commands, 0., 0.).unwrap();
+                        assert_eq!(
+                            host.ui
+                                .scene_label(
+                                    &host.commands,
+                                    &host.arena.scene.camera(),
+                                    size,
+                                    anchor,
+                                )
+                                .unwrap(),
+                            label,
+                            "zero effective delta must preserve the label",
+                        );
+                        entity.transform().borrow_mut().set_position(&position);
+                    } else {
+                        assert_eq!(host.ui.selected_scene_actor(), None);
+                    }
+                    assert!(
+                        host.commands.ready_actors().any(|slot| slot == 0),
+                        "drawing must not spend the turn"
+                    );
+                }
+                let step = host.advance(0.).unwrap();
+                let id = step.ui_command.unwrap().unwrap();
+                assert_eq!(
+                    host.commands.melee_presentation_slots(id).unwrap(),
+                    (0, if invulnerable { 5 } else { 10 })
+                );
+                assert_eq!(
+                    host.commands.battle().actor(5).unwrap().vitals.current.hp,
+                    10000
+                );
+                assert_eq!(
+                    host.commands.battle().actor(10).unwrap().vitals.current.hp,
+                    10000
+                );
+                host.arena.scene.unload();
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3_STATUS_ALPHA_ORACLE; controlled alpha backend"]
     fn shipped_defeat_opacity_matches_native_prefix_and_both_ending_admission_paths() {
         let native: serde_json::Value = serde_json::from_slice(
@@ -1552,13 +1749,29 @@ impl BattlePresentationHost {
                 .ui
                 .selected_source()
                 .is_some_and(|source| self.guard_supported(source));
+        let scene_hits = self.ui.selecting_scene_target().then(|| {
+            self.arena
+                .target_hits(ui.io().display_size, ui.io().mouse_pos)
+        });
         self.ui.draw_with_actor_idle(
             ui,
             &self.commands,
             names,
             self.actor_idle(),
             guard_supported,
+            scene_hits,
         );
+        if let Some(slot) = self.ui.selected_scene_actor() {
+            let role = self
+                .commands
+                .battle()
+                .actor(slot)
+                .and_then(|actor| actor.role_id);
+            if let Some(anchor) = self.arena.label_anchor(slot, role) {
+                self.ui
+                    .draw_scene_label(ui, &self.commands, &self.arena.scene.camera(), anchor);
+            }
+        }
     }
 
     pub fn set_turns_allowed(&mut self, allowed: bool) {
