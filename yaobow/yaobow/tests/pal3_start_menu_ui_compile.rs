@@ -1067,7 +1067,8 @@ fn profile_pal3_start_menu_frames() {
         let sum: u64 = elapsed_ns.iter().sum();
         println!(
             "{label}: p50={}us p95={}us avg={}us per-frame; ui={} batch_calls={} atlas={} sprite={} \
-             instructions={} allocations={} gc={} gc_ns={} foreign={} foreign_ns={}",
+             instructions={} [load={} arithmetic={} control={} calls={} locations={}] \
+             intrinsics={} intrinsic_ns={} allocations={} gc={} gc_ns={} foreign={} foreign_ns={}",
             elapsed_ns[FRAMES / 2] / 1_000,
             elapsed_ns[FRAMES * 95 / 100] / 1_000,
             sum / FRAMES as u64 / 1_000,
@@ -1076,6 +1077,13 @@ fn profile_pal3_start_menu_frames() {
             calls.atlas.get() / FRAMES as u64,
             calls.sprite.get() / FRAMES as u64,
             profile.instructions / FRAMES as u64,
+            profile.load_instructions / FRAMES as u64,
+            profile.arithmetic_instructions / FRAMES as u64,
+            profile.control_instructions / FRAMES as u64,
+            profile.call_instructions / FRAMES as u64,
+            profile.location_instructions / FRAMES as u64,
+            profile.intrinsic_calls / FRAMES as u64,
+            profile.intrinsic_ns / FRAMES as u64,
             profile.box_allocations / FRAMES as u64,
             profile.gc_runs as f64 / FRAMES as f64,
             profile.gc_ns / FRAMES as u64,

@@ -647,6 +647,34 @@ impl RuntimeAccess for ScriptHost {
                                 after.instructions - before.instructions,
                             );
                             radiance::perf::count(
+                                "p7.load_instructions",
+                                after.load_instructions - before.load_instructions,
+                            );
+                            radiance::perf::count(
+                                "p7.arithmetic_instructions",
+                                after.arithmetic_instructions - before.arithmetic_instructions,
+                            );
+                            radiance::perf::count(
+                                "p7.control_instructions",
+                                after.control_instructions - before.control_instructions,
+                            );
+                            radiance::perf::count(
+                                "p7.call_instructions",
+                                after.call_instructions - before.call_instructions,
+                            );
+                            radiance::perf::count(
+                                "p7.location_instructions",
+                                after.location_instructions - before.location_instructions,
+                            );
+                            radiance::perf::count(
+                                "p7.intrinsic_calls",
+                                after.intrinsic_calls - before.intrinsic_calls,
+                            );
+                            radiance::perf::count(
+                                "p7.intrinsic_ns",
+                                after.intrinsic_ns - before.intrinsic_ns,
+                            );
+                            radiance::perf::count(
                                 "p7.box_allocations",
                                 after.box_allocations - before.box_allocations,
                             );
