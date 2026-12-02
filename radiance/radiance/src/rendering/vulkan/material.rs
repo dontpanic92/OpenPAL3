@@ -31,7 +31,7 @@ impl std::fmt::Debug for VulkanMaterial {
 }
 
 impl VulkanMaterial {
-    pub(super) fn camera_clip_variant(&self) -> Self {
+    pub(super) fn alpha_blend_variant(&self) -> Self {
         let mut key = self.key;
         key.blend = BlendMode::AlphaBlend;
         key.depth = DepthMode::TestOnly;
@@ -47,7 +47,7 @@ impl VulkanMaterial {
         }
     }
 
-    pub(super) fn update_camera_clip(&self, mut params: MaterialParams, opacity: f32) {
+    pub(super) fn update_opacity(&self, mut params: MaterialParams, opacity: f32) {
         params.tint[3] *= opacity;
         if params != self.params.get() {
             self.params.set(params);

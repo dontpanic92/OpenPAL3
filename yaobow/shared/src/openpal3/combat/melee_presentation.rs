@@ -1,6 +1,10 @@
 use anyhow::{Context, Result, bail};
 use crosscom::ComRc;
-use radiance::{comdef::IEntity, components::mesh::AnimatedMeshComponent, math::Vec3};
+use radiance::{
+    comdef::{IEntity, IEntityExt},
+    components::mesh::AnimatedMeshComponent,
+    math::Vec3,
+};
 
 use crate::openpal3::scene::RoleController;
 
@@ -8,17 +12,23 @@ use super::{
     actor_animation::ActorAnimation,
     actor_tasks::{ActorTaskCallback, ActorTaskMode, ActorTaskQueue},
     battle::{AttackReport, BattleState, PhysicalActor},
+    blink_travel::ActorBlinkTravel,
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
-    movement::{ActorTravel, TravelStep},
+    movement::{ActorTravel, TravelStep, apply_heading},
     reaction_presentation::{HitReaction, ReactionStep, idle_clip},
 };
 
 pub(super) enum Phase {
     Queued,
+    PendingBlinkApproach(ActorBlinkTravel, ActorTravel),
+    BlinkApproach(ActorBlinkTravel),
     Approach(ActorTravel),
+    TravelComplete,
     StartAttack,
     Attack(ActorAnimation),
     StartReturn,
+    BlinkReturn(ActorBlinkTravel),
+    RestoreBlinkRest,
     Return(ActorTravel),
     RestoreRest(ActorTravel),
     Reaction(Option<HitReaction>),
@@ -34,10 +44,49 @@ fn return_callback_finished(owner_matches: bool, idle: bool, cancelled: bool, hp
     !owner_matches || idle || (cancelled && hp == 0)
 }
 
+fn party_attack_clip(source: usize, weapon_subtype: u8) -> &'static str {
+    if matches!((source, weapon_subtype), (2, 7) | (3, 4) | (4, 2)) {
+        "z02"
+    } else {
+        "z01"
+    }
+}
+
+fn party_attack_sound(
+    source: usize,
+    weapon_subtype: u8,
+    magic_sword: bool,
+    frame: i32,
+    markers: AttackMarkers,
+) -> Option<&'static str> {
+    if frame != markers.primary && frame != markers.secondary {
+        return None;
+    }
+    match source {
+        0 => Some(if magic_sword { "wd023" } else { "wd025" }),
+        1 => Some("wd028"),
+        2 if weapon_subtype == 7 => Some("wd030"),
+        2 if frame == markers.secondary => Some("wd024"),
+        3 => Some(if weapon_subtype == 4 {
+            "wd027"
+        } else {
+            "wd026"
+        }),
+        4 => Some(if weapon_subtype == 2 {
+            "wd025"
+        } else {
+            "wd029"
+        }),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub struct MeleeStep {
     pub hits: Vec<AttackReport>,
+    pub attack_sounds: Vec<&'static str>,
     pub travel: Option<TravelStep>,
+    pub travel_particle: Option<(u32, Vec3)>,
     pub footstep_volume: Option<f32>,
     pub stop_sound: Option<&'static str>,
     pub queued_reaction: Option<usize>,
@@ -58,6 +107,9 @@ impl MeleeStep {
         }
         if let Some(name) = self.stop_sound {
             state.stop_combat_sound(name);
+        }
+        for name in &self.attack_sounds {
+            state.play_combat_sound(name)?;
         }
         Ok(())
     }
@@ -86,7 +138,11 @@ impl MeleePresentation {
         if self.source >= 5
             || !matches!(
                 self.active_phase(),
-                Phase::StartReturn | Phase::Return(_) | Phase::RestoreRest(_)
+                Phase::StartReturn
+                    | Phase::Return(_)
+                    | Phase::RestoreRest(_)
+                    | Phase::BlinkReturn(_)
+                    | Phase::RestoreBlinkRest
             )
             || self
                 .tasks
@@ -111,17 +167,25 @@ impl MeleePresentation {
         source: usize,
         actor: &PhysicalActor,
     ) -> Result<(&'static str, &'static str, &'static str)> {
+        if source == 2 {
+            bail!("Long Kui still requires weapon and combat-group alpha bindings");
+        }
+        Self::motion_clips(source, actor)
+    }
+
+    fn motion_clips(
+        source: usize,
+        actor: &PhysicalActor,
+    ) -> Result<(&'static str, &'static str, &'static str)> {
         Ok(match source {
-            0 | 1 => ("z01", "z03", "z04"),
-            4 => (
-                if actor.weapon_subtype == 2 {
-                    "z02"
-                } else {
-                    "z01"
-                },
+            0 | 1 | 4 => (
+                party_attack_clip(source, actor.weapon_subtype),
                 "z03",
                 "z04",
             ),
+            2 if actor.weapon_subtype == 7 && !actor.unsupported_turn_effects => {
+                ("z02", "z03", "z04")
+            }
             5..=10
                 if actor.role_id.is_some() && !matches!(actor.role_id, Some(720 | 738 | 739)) =>
             {
@@ -137,7 +201,17 @@ impl MeleePresentation {
         entity: &ComRc<IEntity>,
     ) -> Result<()> {
         let actor = battle.actor(source).context("Missing melee actor")?;
-        let clips = Self::clips(source, actor)?;
+        Self::clips(source, actor)?;
+        Self::preflight_motion_actor(battle, source, entity)
+    }
+
+    fn preflight_motion_actor(
+        battle: &BattleState,
+        source: usize,
+        entity: &ComRc<IEntity>,
+    ) -> Result<()> {
+        let actor = battle.actor(source).context("Missing melee actor")?;
+        let clips = Self::motion_clips(source, actor)?;
         let controller = RoleController::get_role_controller(entity.clone())
             .context("Missing melee role controller")?;
         let role = controller.inner::<RoleController>();
@@ -203,14 +277,31 @@ impl MeleePresentation {
         contact: Vec3,
         rest: Vec3,
         rest_yaw: f32,
+        tasks: ActorTaskQueue<Phase>,
+    ) -> Result<Self> {
+        Self::preflight_actor(commands.battle(), source, &entity)?;
+        Self::prepare_motion(
+            commands, id, entity, source, target, contact, rest, rest_yaw, tasks,
+        )
+    }
+
+    fn prepare_motion(
+        commands: &BattleCommands,
+        id: ActionId,
+        entity: ComRc<IEntity>,
+        source: usize,
+        target: usize,
+        contact: Vec3,
+        rest: Vec3,
+        rest_yaw: f32,
         mut tasks: ActorTaskQueue<Phase>,
     ) -> Result<Self> {
         if !rest_yaw.is_finite() {
             bail!("Invalid melee rest yaw");
         }
         let actor = commands.battle().actor(source).unwrap();
-        let (attack_clip, _, _) = Self::clips(source, actor)?;
-        Self::preflight_actor(commands.battle(), source, &entity)?;
+        let (attack_clip, _, _) = Self::motion_clips(source, actor)?;
+        Self::preflight_motion_actor(commands.battle(), source, &entity)?;
         if commands
             .battle()
             .actor(target)
@@ -221,25 +312,17 @@ impl MeleePresentation {
         let controller = RoleController::get_role_controller(entity.clone())
             .ok_or_else(|| anyhow::anyhow!("Missing melee role controller"))?;
         let role = controller.inner::<RoleController>();
-        let approach = ActorTravel::new(entity.clone(), source, actor.role_id, contact)?;
+        let phase = Self::approach_phase(entity.clone(), source, actor.role_id, contact, rest_yaw)?;
         // Validate the return destination before the first movement/hit.
-        ActorTravel::new(entity.clone(), source, actor.role_id, rest)?;
+        if source == 2 {
+            ActorBlinkTravel::new(entity.clone(), source, rest, rest_yaw)?;
+        } else {
+            ActorTravel::new(entity.clone(), source, actor.role_id, rest)?;
+        }
         if !tasks.acquire_group(id.task_owner()) {
             bail!("Melee actor queue is already protected");
         }
-        let phase = if tasks.is_idle() {
-            tasks
-                .push(
-                    id.task_owner(),
-                    ActorTaskMode::Append,
-                    Phase::Approach(approach),
-                )
-                .map_err(|error| anyhow::anyhow!("Cannot queue melee approach: {error:?}"))?;
-            Phase::Queued
-        } else {
-            Phase::Approach(approach)
-        };
-        Ok(Self {
+        let mut presentation = Self {
             id,
             source,
             target,
@@ -255,7 +338,56 @@ impl MeleePresentation {
                 .playback_id(),
             phase,
             tasks,
+        };
+        presentation.queue_pending_phase()?;
+        Ok(presentation)
+    }
+
+    fn approach_phase(
+        entity: ComRc<IEntity>,
+        source: usize,
+        enemy_role: Option<u32>,
+        contact: Vec3,
+        rest_yaw: f32,
+    ) -> Result<Phase> {
+        let standard = ActorTravel::new(entity.clone(), source, enemy_role, contact)?;
+        Ok(if source == 2 {
+            Phase::PendingBlinkApproach(
+                ActorBlinkTravel::new(entity, source, contact, rest_yaw)?,
+                standard,
+            )
+        } else {
+            Phase::Approach(standard)
         })
+    }
+
+    fn queue_pending_phase(&mut self) -> Result<()> {
+        if !self.tasks.is_idle() || matches!(self.phase, Phase::Queued) {
+            return Ok(());
+        }
+        // Both native callbacks are allocated together in the shared queue.
+        // Completing the blink must not dispatch its follower in the same scan.
+        let phases = match std::mem::replace(&mut self.phase, Phase::Queued) {
+            Phase::PendingBlinkApproach(blink, standard) => {
+                vec![Phase::BlinkApproach(blink), Phase::Approach(standard)]
+            }
+            Phase::StartReturn if self.source == 2 => vec![
+                Phase::BlinkReturn(ActorBlinkTravel::new(
+                    self.entity.clone(),
+                    self.source,
+                    self.rest,
+                    self.rest_yaw,
+                )?),
+                Phase::RestoreBlinkRest,
+            ],
+            phase => vec![phase],
+        };
+        for phase in phases {
+            self.tasks
+                .push(self.id.task_owner(), ActorTaskMode::Append, phase)
+                .map_err(|error| anyhow::anyhow!("Cannot queue melee phase: {error:?}"))?;
+        }
+        Ok(())
     }
 
     pub fn advance(
@@ -297,19 +429,7 @@ impl MeleePresentation {
                 .tasks
                 .tasks()
                 .iter()
-                .any(|task| {
-                    matches!(
-                        task.payload,
-                        Phase::Approach(_) | Phase::Return(_) | Phase::RestoreRest(_)
-                    )
-                })
-                .then(|| match self.source {
-                    0 => Some("we011"),
-                    1 => Some("we012"),
-                    4 => Some("we011b"),
-                    _ => None,
-                })
-                .flatten();
+                .find_map(|task| self.phase_travel_sound(&task.payload));
             self.tasks
                 .release(self.id.task_owner())
                 .map_err(|error| anyhow::anyhow!("Cannot release dying melee actor: {error:?}"))?;
@@ -391,12 +511,7 @@ impl MeleePresentation {
         mut allocate_theft_notice: impl FnMut() -> bool,
         result: &mut MeleeStep,
     ) -> Result<()> {
-        if self.tasks.is_idle() && !matches!(self.phase, Phase::Queued) {
-            let phase = std::mem::replace(&mut self.phase, Phase::Queued);
-            self.tasks
-                .push(self.id.task_owner(), ActorTaskMode::Append, phase)
-                .map_err(|error| anyhow::anyhow!("Cannot queue melee phase: {error:?}"))?;
-        }
+        self.queue_pending_phase()?;
         let pending = std::mem::replace(&mut self.phase, Phase::Queued);
         let mut tasks = std::mem::take(&mut self.tasks);
         let event = tasks.dispatch_event(|task, initialized| {
@@ -405,6 +520,9 @@ impl MeleePresentation {
                 if !*initialized {
                     match &mut self.phase {
                         Phase::Approach(travel) | Phase::Return(travel) => {
+                            travel.reinitialize()?;
+                        }
+                        Phase::BlinkApproach(travel) | Phase::BlinkReturn(travel) => {
                             travel.reinitialize()?;
                         }
                         Phase::RestoreRest(travel) => {
@@ -424,6 +542,7 @@ impl MeleePresentation {
                     finished: matches!(
                         self.phase,
                         Phase::StartAttack
+                            | Phase::TravelComplete
                             | Phase::StartReturn
                             | Phase::RestoreRest(_)
                             | Phase::Done
@@ -445,7 +564,7 @@ impl MeleePresentation {
             self.capture_playback();
         }
         if let Some(next) = event.completed {
-            if !matches!(next, Phase::Reaction(_)) {
+            if !matches!(next, Phase::Reaction(_) | Phase::TravelComplete) {
                 self.phase = next;
             }
         }
@@ -472,7 +591,25 @@ impl MeleePresentation {
         result: &mut MeleeStep,
     ) -> Result<()> {
         let phase = std::mem::replace(&mut self.phase, Phase::Cancelled);
+        let returning_blink = matches!(&phase, Phase::BlinkReturn(_));
         match phase {
+            Phase::BlinkApproach(mut travel) | Phase::BlinkReturn(mut travel) => {
+                let actor = commands.battle().actor(self.source).unwrap();
+                let enabled = actor.vitals.enabled;
+                let step = travel.advance(delta_sec, enabled, actor.vitals.invulnerable)?;
+                if !enabled {
+                    bail!("Disabled melee blink source");
+                }
+                self.phase = if step.travel.finished {
+                    Phase::TravelComplete
+                } else if returning_blink {
+                    Phase::BlinkReturn(travel)
+                } else {
+                    Phase::BlinkApproach(travel)
+                };
+                result.travel = Some(step.travel);
+                result.travel_particle = step.particle;
+            }
             Phase::Approach(mut travel) => {
                 let enabled = commands.battle().actor(self.source).unwrap().vitals.enabled;
                 let step = travel.advance(delta_sec, enabled)?;
@@ -503,6 +640,16 @@ impl MeleePresentation {
                     .map_err(|error| anyhow::anyhow!("Invalidated melee animation: {error:?}"))?;
                 for event in step.events {
                     if let Some(marker) = AttackMarkers::event_id(&event.name) {
+                        let actor = commands.battle().actor(self.source).unwrap();
+                        if let Some(sound) = party_attack_sound(
+                            self.source,
+                            actor.weapon_subtype,
+                            actor.magic_sword,
+                            marker,
+                            AttackMarkers::NATIVE,
+                        ) {
+                            result.attack_sounds.push(sound);
+                        }
                         result.hits.extend(
                             commands
                                 .hit_frame_with_theft_notice(
@@ -561,6 +708,20 @@ impl MeleePresentation {
                 self.phase = Phase::Done;
                 result.finished = true;
             }
+            Phase::RestoreBlinkRest => {
+                let controller = RoleController::get_role_controller(self.entity.clone()).unwrap();
+                ActorAnimation::start_loop(
+                    controller,
+                    idle_clip(self.source, commands.battle().actor(self.source).unwrap()),
+                )
+                .map_err(|error| anyhow::anyhow!("Cannot restore blink rest: {error:?}"))?;
+                apply_heading(&mut self.entity.transform().borrow_mut(), self.rest_yaw);
+                commands
+                    .complete(self.id)
+                    .map_err(|error| anyhow::anyhow!("Cannot finish melee command: {error:?}"))?;
+                self.phase = Phase::Done;
+                result.finished = true;
+            }
             Phase::Reaction(mut reaction) => {
                 let current = match &mut reaction {
                     Some(current) => current,
@@ -575,6 +736,8 @@ impl MeleePresentation {
                 self.phase = Phase::Reaction(reaction);
             }
             Phase::Queued
+            | Phase::PendingBlinkApproach(_, _)
+            | Phase::TravelComplete
             | Phase::SourceDeath
             | Phase::Done
             | Phase::Cancelled
@@ -639,18 +802,19 @@ impl MeleePresentation {
     }
 
     fn travel_sound(&self) -> Option<&'static str> {
-        if matches!(
-            self.active_phase(),
-            Phase::Approach(_) | Phase::Return(_) | Phase::RestoreRest(_),
-        ) {
-            match self.source {
+        self.phase_travel_sound(self.active_phase())
+    }
+
+    fn phase_travel_sound(&self, phase: &Phase) -> Option<&'static str> {
+        match phase {
+            Phase::BlinkApproach(_) | Phase::BlinkReturn(_) => Some("we014"),
+            Phase::Approach(_) | Phase::Return(_) | Phase::RestoreRest(_) => match self.source {
                 0 => Some("we011"),
                 1 => Some("we012"),
                 4 => Some("we011b"),
                 _ => None,
-            }
-        } else {
-            None
+            },
+            _ => None,
         }
     }
 
@@ -686,17 +850,22 @@ impl MeleePresentation {
     }
 
     pub(super) fn pending_approach(&self) -> Option<(usize, usize)> {
-        (self.tasks.is_idle() && matches!(self.phase, Phase::Approach(_)))
-            .then_some((self.source, self.target))
+        (self.tasks.is_idle()
+            && matches!(
+                self.phase,
+                Phase::Approach(_) | Phase::PendingBlinkApproach(_, _)
+            ))
+        .then_some((self.source, self.target))
     }
 
     pub(super) fn refresh_approach(&mut self, contact: Vec3) -> Result<()> {
-        self.phase = Phase::Approach(ActorTravel::new(
+        self.phase = Self::approach_phase(
             self.entity.clone(),
             self.source,
             self.enemy_role,
             contact,
-        )?);
+            self.rest_yaw,
+        )?;
         Ok(())
     }
 
@@ -728,6 +897,510 @@ impl MeleePresentation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openpal3::{
+        comdef::IRoleController,
+        scene::blink_melee_fixture,
+        states::stats::{Attributes, Resources},
+    };
+
+    fn blink_melee(
+        source: usize,
+        invulnerable: bool,
+    ) -> (
+        BattleCommands,
+        MeleePresentation,
+        ComRc<IEntity>,
+        ComRc<IRoleController>,
+    ) {
+        let (entity, controller) = blink_melee_fixture();
+        blink_melee_on_entity(source, invulnerable, entity, controller)
+    }
+
+    fn blink_melee_on_entity(
+        source: usize,
+        invulnerable: bool,
+        entity: ComRc<IEntity>,
+        controller: ComRc<IRoleController>,
+    ) -> (
+        BattleCommands,
+        MeleePresentation,
+        ComRc<IEntity>,
+        ComRc<IRoleController>,
+    ) {
+        let actor = || {
+            PhysicalActor::new(
+                20,
+                Attributes {
+                    hp: 10000,
+                    attack: 350,
+                    defense: 30,
+                    speed: 3,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: 10000,
+                    ..Default::default()
+                },
+            )
+        };
+        let mut actors = std::array::from_fn(|_| None);
+        let mut attacker = actor();
+        attacker.weapon_subtype = 7;
+        attacker.hit_divisor = 2;
+        attacker.normal_attack = 924;
+        attacker.vitals.invulnerable = invulnerable;
+        actors[source] = Some(attacker);
+        actors[5] = Some(actor());
+        let mut commands = BattleCommands::new(BattleState::new(
+            actors,
+            super::super::timeline::Opening::PartyReady,
+            1,
+            0,
+        ));
+        let id = commands
+            .queue_attack_with_markers(source, 5, AttackMarkers::NATIVE)
+            .unwrap();
+        commands.advance_to(0.).unwrap();
+        // Exercise the staged body/queue binding below the unchanged public
+        // admission gate, without inventing a Long Kui model or weapon.
+        let melee = MeleePresentation::prepare_motion(
+            &commands,
+            id,
+            entity.clone(),
+            source,
+            5,
+            Vec3::new(100., 0., 0.),
+            Vec3::new(0., 0., 0.),
+            37.,
+            ActorTaskQueue::default(),
+        )
+        .unwrap();
+        (commands, melee, entity, controller)
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; controlled alpha backend, not native GPU"]
+    fn shipped_long_kui_body_and_weapons_complete_scythe_blink_attack_and_return() {
+        use std::rc::Rc;
+
+        use mini_fs::StoreExt;
+
+        use crate::openpal3::{
+            asset_manager::AssetManager,
+            scene::{alpha_test_factory, create_mv3_entity},
+        };
+        let assets = Rc::new(AssetManager::new(
+            alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let model = super::super::arena::party_battle_model(2).unwrap();
+        let clip = fileformats::mv3::read_mv3(
+            &mut assets.vfs().open(assets.mv3_path(model, "z02")).unwrap(),
+        )
+        .unwrap();
+        let markers: Vec<_> = clip
+            .action_desc
+            .iter()
+            .filter_map(|event| {
+                let name = event.name.as_str().unwrap();
+                AttackMarkers::event_id(&name).map(|_| name)
+            })
+            .collect();
+        let entity =
+            create_mv3_entity(assets.clone(), model, "z04", "long-kui-body".into(), true).unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        let scene = radiance::scene::CoreScene::create();
+        scene.add_entity(entity.clone());
+        super::super::weapons::attach(
+            &assets,
+            &scene,
+            2,
+            entity.clone(),
+            assets.stats_data().item(82111).unwrap(),
+        )
+        .unwrap();
+        scene.load();
+        let weapons: Vec<_> = entity
+            .children()
+            .into_iter()
+            .filter(|node| node.name().starts_with("battle-weapon-"))
+            .collect();
+        assert_eq!(weapons.len(), 2);
+        let (mut commands, mut melee, _, _) =
+            blink_melee_on_entity(2, false, entity.clone(), controller.clone());
+        assert!(MeleePresentation::preflight_actor(commands.battle(), 2, &entity).is_err());
+        let mut particles = 0;
+        let mut hits = 0;
+        let mut sounds = vec![];
+        let mut finished = false;
+        for _ in 0..1200 {
+            let step = melee
+                .advance(&mut commands, 1. / 60., true, || true)
+                .unwrap();
+            scene.update(1. / 60.);
+            assert!(!step.cancelled, "{:?}", step.failure);
+            assert!(weapons[0].visible());
+            assert!(!weapons[1].visible());
+            assert_eq!(
+                weapons[0].transform().borrow().matrix().floats(),
+                role.attachment_transform("tag_weapon1").unwrap().floats(),
+            );
+            particles += usize::from(step.travel_particle.is_some());
+            hits += step.hits.len();
+            sounds.extend(step.attack_sounds);
+            if step.finished {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished);
+        assert_eq!(particles, 2);
+        assert_eq!(hits, markers.len() * 2, "{markers:?}");
+        assert_eq!(hits, 2);
+        assert_eq!(sounds, ["wd030"]);
+        assert!(commands.battle().actor(5).unwrap().vitals.current.hp < 10000);
+        assert_eq!(melee.tasks.owner(), None);
+        assert!(commands.melee_presentation_slots(melee.id).is_err());
+        assert_eq!(role.active_animation_name(), "z04");
+        assert_eq!(role.model_alpha(), None);
+        let position = entity.transform().borrow().position();
+        assert_eq!((position.x, position.y, position.z), (0., 0., 0.));
+        scene.unload();
+    }
+
+    #[test]
+    fn blink_melee_dispatches_followup_and_rest_on_separate_scans_and_hits_only_at_markers() {
+        let (mut commands, mut melee, entity, controller) = blink_melee(2, false);
+        let role = controller.inner::<RoleController>();
+        assert!(MeleePresentation::preflight_actor(commands.battle(), 2, &entity).is_err());
+        assert_eq!(melee.tasks.tasks().len(), 2);
+        assert!(matches!(
+            melee.tasks.tasks()[0].payload,
+            Phase::BlinkApproach(_)
+        ));
+        assert!(matches!(melee.tasks.tasks()[1].payload, Phase::Approach(_)));
+        assert!(
+            melee
+                .tasks
+                .tasks()
+                .iter()
+                .all(|task| { task.mode == ActorTaskMode::Append && !task.initialized })
+        );
+        let mut particles = 0;
+        for frame in 0..20 {
+            let step = melee.advance(&mut commands, 0.2, true, || true).unwrap();
+            assert!(!step.cancelled, "{:?}", step.failure);
+            assert!(step.hits.is_empty());
+            assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
+            particles += usize::from(step.travel_particle.is_some());
+            if frame == 0 {
+                let (effect, position) = step.travel_particle.unwrap();
+                assert_eq!(effect, 221);
+                assert_eq!((position.x, position.y, position.z), (0., -20., 0.));
+                assert_eq!(step.travel.unwrap().start_sound.unwrap().name, "we014");
+            }
+            if step.travel.unwrap().finished {
+                break;
+            }
+        }
+        assert_eq!(particles, 1);
+        assert_eq!(entity.transform().borrow().position().x, 100.);
+        assert_eq!(role.model_alpha(), None);
+        assert_eq!(melee.tasks.tasks().len(), 1);
+        assert!(matches!(melee.tasks.tasks()[0].payload, Phase::Approach(_)));
+        assert!(!melee.tasks.tasks()[0].initialized);
+        let followup = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(followup.travel.unwrap().finished);
+        assert!(!followup.travel.unwrap().start_animation);
+        assert_eq!(role.active_animation_name(), "z04");
+        assert!(matches!(melee.phase, Phase::StartAttack));
+        let attack = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(attack.hits.is_empty());
+        assert_eq!(role.active_animation_name(), "z02");
+        entity.update(0.1);
+        let hit = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert_eq!(hit.hits.len(), 4);
+        assert_eq!(hit.attack_sounds, ["wd030", "wd030"]);
+        assert!(commands.battle().actor(5).unwrap().vitals.current.hp < 10000);
+        assert!(
+            melee
+                .advance(&mut commands, 0., true, || true)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+        entity.update(0.1);
+        let over = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(over.hits.is_empty() && !over.finished);
+        assert!(matches!(melee.phase, Phase::StartReturn));
+        for _ in 0..20 {
+            assert_eq!(melee.victory_return_slot(&commands), Some(2));
+            let step = melee.advance(&mut commands, 0.2, true, || true).unwrap();
+            assert!(!step.cancelled, "{:?}", step.failure);
+            assert!(step.hits.is_empty() && !step.finished);
+            particles += usize::from(step.travel_particle.is_some());
+            if step.travel.unwrap().finished {
+                break;
+            }
+            assert!(matches!(
+                melee.tasks.tasks()[0].payload,
+                Phase::BlinkReturn(_)
+            ));
+            assert!(matches!(
+                melee.tasks.tasks()[1].payload,
+                Phase::RestoreBlinkRest
+            ));
+            assert!(!melee.tasks.tasks()[1].initialized);
+        }
+        assert_eq!(particles, 2);
+        assert_eq!(entity.transform().borrow().position().x, 0.);
+        assert_eq!(melee.tasks.tasks().len(), 1);
+        assert!(matches!(
+            melee.tasks.tasks()[0].payload,
+            Phase::RestoreBlinkRest
+        ));
+        assert!(commands.melee_presentation_slots(melee.id).is_ok());
+        let rest = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(rest.finished && !rest.cancelled);
+        assert!(rest.travel.is_none() && rest.hits.is_empty());
+        assert_eq!(melee.tasks.owner(), None);
+        assert!(commands.melee_presentation_slots(melee.id).is_err());
+        assert_eq!(role.active_animation_name(), "z04");
+        assert_eq!(role.model_alpha(), None);
+        let transform = entity.transform();
+        let transform = transform.borrow();
+        let yaw = transform.matrix()[0][2]
+            .atan2(transform.matrix()[2][2])
+            .to_degrees();
+        assert!((yaw - 37.).abs() < 0.0001);
+        drop(transform);
+        entity.unload();
+    }
+
+    #[test]
+    fn blink_melee_reaction_reinitializes_only_the_blink_and_cancellation_does_not_reset_alpha() {
+        let (mut commands, mut melee, entity, controller) = blink_melee(2, false);
+        let role = controller.inner::<RoleController>();
+        melee.advance(&mut commands, 0.2, true, || true).unwrap();
+        assert_eq!(role.model_alpha(), Some(0.5));
+        melee.receive_damage(&commands).unwrap();
+        assert_eq!(melee.tasks.tasks().len(), 3);
+        assert!(!melee.tasks.tasks()[1].initialized);
+        let reaction = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert_eq!(reaction.reaction.unwrap().1.sound, Some("we017"));
+        assert_eq!(role.model_alpha(), Some(0.5));
+        entity.update(0.1);
+        entity.update(0.1);
+        let over = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(over.reaction.unwrap().1.finished);
+        assert_eq!(melee.tasks.tasks().len(), 2);
+        assert!(matches!(
+            melee.tasks.tasks()[0].payload,
+            Phase::BlinkApproach(_)
+        ));
+        assert!(matches!(melee.tasks.tasks()[1].payload, Phase::Approach(_)));
+        let resumed = melee.advance(&mut commands, 0.1, true, || true).unwrap();
+        assert_eq!(resumed.travel.unwrap().start_sound.unwrap().name, "we014");
+        assert_eq!(role.model_alpha(), Some(0.25));
+        assert_eq!(entity.transform().borrow().position().x, 0.);
+        assert!(!melee.tasks.tasks()[1].initialized);
+        let cancelled = melee.cancel(&mut commands);
+        assert!(cancelled.finished && cancelled.cancelled);
+        assert_eq!(cancelled.stop_sound, Some("we014"));
+        assert_eq!(role.model_alpha(), Some(0.25));
+        assert_eq!(melee.tasks.owner(), None);
+        assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
+        entity.unload();
+    }
+
+    #[test]
+    fn blink_melee_waits_for_unowned_reaction_and_refreshes_both_approach_tasks() {
+        let (mut commands, mut melee, entity, _) = blink_melee(2, false);
+        melee.tasks.release(melee.id.task_owner()).unwrap();
+        melee
+            .tasks
+            .inject(ActorTaskMode::Interrupt, Phase::Reaction(None))
+            .unwrap();
+        assert!(melee.tasks.acquire_group(melee.id.task_owner()));
+        melee.refresh_approach(Vec3::new(150., 0., 0.)).unwrap();
+        melee.queue_pending_phase().unwrap();
+        assert_eq!(melee.tasks.tasks().len(), 1);
+        assert!(melee.pending_approach().is_none());
+        melee.advance(&mut commands, 0., true, || true).unwrap();
+        entity.update(0.1);
+        entity.update(0.1);
+        melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert_eq!(melee.pending_approach(), Some((2, 5)));
+        melee.refresh_approach(Vec3::new(200., 0., 0.)).unwrap();
+        for _ in 0..20 {
+            let step = melee.advance(&mut commands, 0.2, true, || true).unwrap();
+            assert!(!step.cancelled, "{:?}", step.failure);
+            if step.travel.unwrap().finished {
+                break;
+            }
+        }
+        assert_eq!(entity.transform().borrow().position().x, 200.);
+        assert_eq!(melee.tasks.tasks().len(), 1);
+        let standard = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(standard.travel.unwrap().finished && !standard.travel.unwrap().start_animation);
+        assert_eq!(entity.transform().borrow().position().x, 200.);
+        melee.cancel(&mut commands);
+        entity.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_BLINK_QUEUE_ORACLE from the original executable"]
+    fn blink_composite_queues_match_original_callbacks() {
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_BLINK_QUEUE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in oracle["cases"].as_array().unwrap().iter().filter(|case| {
+            case["subtype"] == 7
+                && case["owner_matches"] == true
+                && case["busy"] == false
+                && (case["source"] == 2 || case["group_callback"] == 0x4FE660u32)
+        }) {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let (mut commands, mut melee, entity, _) = blink_melee(source, false);
+            if case["group_callback"] == 0x4FEFB0u32 {
+                melee.tasks.clear(melee.id.task_owner()).unwrap();
+                melee.phase = Phase::StartReturn;
+                melee.queue_pending_phase().unwrap();
+            }
+            let actual: Vec<_> = melee
+                .tasks
+                .tasks()
+                .iter()
+                .map(|task| {
+                    assert_eq!(task.mode, ActorTaskMode::Append);
+                    assert!(!task.initialized);
+                    match task.payload {
+                        Phase::BlinkApproach(_) | Phase::BlinkReturn(_) => 0x50C970,
+                        Phase::Approach(_) | Phase::StartReturn => 0x50BCD0,
+                        Phase::RestoreBlinkRest => 0x50E0D0,
+                        _ => unreachable!(),
+                    }
+                })
+                .collect();
+            let expected: Vec<_> = case["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| task["callback"].as_u64().unwrap() as u32)
+                .collect();
+            assert_eq!(actual, expected, "{case}");
+            melee.cancel(&mut commands);
+            entity.unload();
+        }
+    }
+
+    #[test]
+    fn blink_melee_uses_condition23_alpha_cap_through_standard_followup_and_attack() {
+        let (mut commands, mut melee, entity, controller) = blink_melee(2, true);
+        let role = controller.inner::<RoleController>();
+        assert!(role.set_model_alpha(Some(0.44)));
+        for _ in 0..20 {
+            let step = melee.advance(&mut commands, 0.2, true, || true).unwrap();
+            assert!(!step.cancelled, "{:?}", step.failure);
+            if step.travel.unwrap().finished {
+                break;
+            }
+        }
+        assert_eq!(entity.transform().borrow().position().x, 100.);
+        assert_eq!(role.model_alpha(), Some(0.44));
+        let followup = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(followup.travel.unwrap().finished);
+        assert_eq!(role.model_alpha(), Some(0.44));
+        melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert_eq!(role.active_animation_name(), "z02");
+        assert_eq!(role.model_alpha(), Some(0.44));
+        melee.cancel(&mut commands);
+        assert_eq!(role.model_alpha(), Some(0.44));
+        entity.unload();
+    }
+
+    #[test]
+    fn attack_cues_follow_weapon_and_markers_without_changing_party_admission() {
+        let markers = AttackMarkers::NATIVE;
+        assert_eq!(party_attack_clip(2, 7), "z02");
+        assert_eq!(party_attack_clip(2, 5), "z01");
+        assert_eq!(
+            party_attack_sound(2, 5, false, markers.primary, markers),
+            None
+        );
+        assert_eq!(
+            party_attack_sound(2, 5, false, markers.secondary, markers),
+            Some("wd024"),
+        );
+        assert_eq!(
+            party_attack_sound(2, 7, false, markers.primary, markers),
+            Some("wd030"),
+        );
+        assert_eq!(
+            party_attack_sound(0, 0, true, markers.primary, markers),
+            Some("wd023"),
+        );
+        assert_eq!(party_attack_sound(1, 0, false, 0, markers), None);
+        let actor = PhysicalActor::new(1, Default::default(), Default::default());
+        assert!(MeleePresentation::clips(2, &actor).is_err());
+        assert!(MeleePresentation::clips(3, &actor).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ATTACK_PRESENTATION_ORACLE from the original executable"]
+    fn attack_cues_match_original_initialization_and_marker_callbacks() {
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ATTACK_PRESENTATION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in oracle["cases"].as_array().unwrap() {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let subtype = case["subtype"].as_u64().unwrap() as u8;
+            let magic_sword = case["magic_sword"].as_bool().unwrap();
+            let markers = AttackMarkers {
+                primary: case["markers"][0].as_i64().unwrap() as i32,
+                secondary: case["markers"][1].as_i64().unwrap() as i32,
+            };
+            let native_animation = case["initialization"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| event[0] == "animation")
+                .unwrap()[1]
+                .as_u64()
+                .unwrap();
+            assert_eq!(
+                party_attack_clip(source, subtype),
+                if native_animation == 30 {
+                    "z02"
+                } else {
+                    assert_eq!(native_animation, 29, "{case}");
+                    "z01"
+                },
+                "{case}",
+            );
+            for step in case["steps"].as_array().unwrap() {
+                let frame = step["frame"].as_i64().unwrap() as i32;
+                let expected: Vec<_> =
+                    party_attack_sound(source, subtype, magic_sword, frame, markers)
+                        .into_iter()
+                        .map(|name| serde_json::json!(["play", name, 1]))
+                        .collect();
+                assert_eq!(
+                    serde_json::json!(expected),
+                    step["events"],
+                    "{case}\n{step}",
+                );
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3_MELEE_CANCEL_ORACLE from the original executable"]

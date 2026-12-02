@@ -749,6 +749,94 @@ mod tests {
                 weak.upgrade().is_none(),
                 "retired submissions release the draw"
             );
+            let actor_def = MaterialDef::builder(ShaderProgram::Pal3Actor)
+                .params(crate::rendering::MaterialParams {
+                    tint: [0.7, 0.8, 0.9, 0.8],
+                    ..Default::default()
+                })
+                .build();
+            let actor_material = Rc::new(VulkanMaterial::new(
+                &actor_def,
+                &device,
+                &allocator,
+                &runner,
+                &mut VulkanTextureStore::new(),
+                &shaders,
+                &descriptors,
+            ));
+            let make_actor = || {
+                Rc::new(
+                    VulkanRenderObject::new(
+                        VertexBuffer::new(VertexComponents::POSITION, 1),
+                        vec![0],
+                        actor_material.clone(),
+                        true,
+                        &allocator,
+                        &runner,
+                        &manager,
+                        &descriptors,
+                    )
+                    .unwrap(),
+                )
+            };
+            let fading = make_actor();
+            let sibling = make_actor();
+            let actor_entity = crate::scene::CoreEntity::create("model alpha".into(), true);
+            let mut component = RenderingComponent::new();
+            component.push_render_object(RenderObjectHandle::from_vulkan(fading.clone()));
+            component.push_render_object(RenderObjectHandle::from_vulkan(sibling.clone()));
+            actor_entity.set_rendering_component(Some(Rc::new(component)));
+            assert!(fading.set_alpha_override(Some(0.5)));
+            assert_eq!(
+                fading.material().key().blend,
+                crate::rendering::BlendMode::AlphaBlend
+            );
+            assert_eq!(
+                fading.material().key().depth,
+                crate::rendering::DepthMode::TestOnly
+            );
+            assert_eq!(fading.material().params().tint, [0.7, 0.8, 0.9, 0.4]);
+            assert!(Rc::ptr_eq(sibling.material_rc(), &actor_material));
+            assert_eq!(sibling.material().params().tint[3], 0.8);
+            frames[0].prepare(&[actor_entity.clone()]);
+            let alpha_key = Rc::as_ptr(fading.material_rc()) as usize;
+            let half_alpha = frames[0]
+                .materials
+                .get_mut(&alpha_key)
+                .unwrap()
+                .buffer
+                .read_into_vec(std::mem::size_of::<MaterialParamsGpu>());
+            assert_eq!(
+                f32::from_ne_bytes(half_alpha[12..16].try_into().unwrap()),
+                0.4
+            );
+            assert!(fading.set_alpha_override(Some(0.25)));
+            assert!(!fading.set_alpha_override(Some(f32::NAN)));
+            actor_material.update_uv_xform([2., 3.], [0.25, 0.5]);
+            frames[1].prepare(&[actor_entity.clone()]);
+            assert_eq!(fading.material().params().tint[3], 0.2);
+            assert_eq!(fading.material().params().uv_scale, [2., 3.]);
+            assert_eq!(
+                frames[0]
+                    .materials
+                    .get_mut(&alpha_key)
+                    .unwrap()
+                    .buffer
+                    .read_into_vec(half_alpha.len()),
+                half_alpha,
+                "changing model alpha must not rewrite a queued frame"
+            );
+            assert!(fading.set_alpha_override(Some(-0.25)));
+            assert_eq!(fading.material().params().tint[3], 0.);
+            assert!(fading.set_alpha_override(None));
+            assert!(Rc::ptr_eq(fading.material_rc(), &actor_material));
+            assert_eq!(fading.material().key(), actor_material.key());
+            assert_eq!(actor_material.params().tint[3], 0.8);
+            assert!(!clipped.set_alpha_override(Some(0.5)));
+            assert!(clipped.set_alpha_override(None));
+            frames[0].prepare(&[actor_entity]);
+            assert!(!frames[0].materials.contains_key(&alpha_key));
+            frames[1].prepare(&[]);
             for id in reserved {
                 manager.deallocate_buffer(id);
             }

@@ -85,7 +85,7 @@ fn sample(track: &msh::Track, time: u32) -> ([f32; 3], Quaternion) {
     )
 }
 
-fn rotation_matrix(q: Quaternion) -> Mat44 {
+pub(super) fn rotation_matrix(q: Quaternion) -> Mat44 {
     let [x, y, z, w] = [q.x, q.y, q.z, q.w].map(f64::from);
     let [xx, yy, zz, xy, xz, yz] = [
         2. * x * x,

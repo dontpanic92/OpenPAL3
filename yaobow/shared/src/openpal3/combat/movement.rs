@@ -43,11 +43,11 @@ impl TravelStep {
     }
 }
 
-fn length(vector: Vec3) -> f64 {
+pub(super) fn length(vector: Vec3) -> f64 {
     (f64::from(vector.x).powi(2) + f64::from(vector.y).powi(2) + f64::from(vector.z).powi(2)).sqrt()
 }
 
-fn normalize(vector: Vec3) -> Vec3 {
+pub(super) fn normalize(vector: Vec3) -> Vec3 {
     let length = length(vector);
     if length < f64::from(0.005f32) {
         // Original gbVec3D::Normalize returns UP for a degenerate vector.
@@ -60,15 +60,15 @@ fn normalize(vector: Vec3) -> Vec3 {
     )
 }
 
-fn finite(vector: Vec3) -> bool {
+pub(super) fn finite(vector: Vec3) -> bool {
     vector.x.is_finite() && vector.y.is_finite() && vector.z.is_finite()
 }
 
-fn reflected(vector: Vec3) -> Vec3 {
+pub(super) fn reflected(vector: Vec3) -> Vec3 {
     Vec3::new(-vector.x, vector.y, -vector.z)
 }
 
-fn heading(direction: Vec3) -> f32 {
+pub(super) fn heading(direction: Vec3) -> f32 {
     let angle = f64::from(direction.z).acos();
     let angle = if direction.x < 0. {
         f64::from(std::f32::consts::TAU) - angle
@@ -188,7 +188,9 @@ impl StandardTravel {
             step.footstep_volume = (self.slot < 5).then_some(0.01);
             step.start_sound = self.sound().map(|name| TravelSound {
                 name,
-                looping: self.destination.x < -700. && self.destination.z < -700.,
+                // Native 0x53e2e0 forwards an AIL loop count: zero repeats,
+                // one plays once. The far rest-position branch requests one.
+                looping: !(self.destination.x < -700. && self.destination.z < -700.),
             });
         }
         let velocity = self.velocity.unwrap();
@@ -300,7 +302,7 @@ impl XueJianTravel {
             step.start_animation = true;
             step.start_sound = Some(TravelSound {
                 name: "we012",
-                looping: true,
+                looping: false,
             });
             step.footstep_volume = Some(0.01);
         }
@@ -396,7 +398,7 @@ impl ActorTravel {
         destination: Vec3,
     ) -> Result<Self> {
         let clip = match slot {
-            0 | 1 | 4 => "z03",
+            0 | 1 | 2 | 4 => "z03",
             5..=10 if enemy_role.is_some() && !matches!(enemy_role, Some(720 | 738 | 739)) => "z3",
             _ => bail!("Unsupported actor travel callback"),
         };
@@ -538,6 +540,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_travel_loop_counts_are_not_looping_booleans() {
+        for slot in [0, 4] {
+            for (destination, looping) in [
+                (Vec3::new(100., 0., 0.), true),
+                (Vec3::new(900., 0., 900.), false),
+                (Vec3::new(700., 0., 900.), true),
+            ] {
+                let mut travel =
+                    StandardTravel::new(slot, Vec3::new(0., 0., 0.), destination).unwrap();
+                let step = travel.advance(0., true).unwrap();
+                assert_eq!(step.start_sound.unwrap().looping, looping);
+            }
+        }
+        let mut travel =
+            XueJianTravel::new(Vec3::new(0., 0., 0.), Vec3::new(100., 0., 0.)).unwrap();
+        assert!(
+            !travel
+                .advance(0., true, None, false)
+                .unwrap()
+                .start_sound
+                .unwrap()
+                .looping
+        );
+    }
+
+    #[test]
     fn xue_jian_travel_waits_for_flyup_and_completes_only_at_the_authored_end() {
         let mut travel =
             XueJianTravel::new(Vec3::new(0., 0., 0.), Vec3::new(100., 0., 0.)).unwrap();
@@ -613,7 +641,11 @@ mod tests {
                     events.push(serde_json::json!(["footstep", f64::from(volume)]));
                 }
                 if let Some(sound) = step.start_sound {
-                    events.push(serde_json::json!(["play", sound.name, sound.looping]));
+                    events.push(serde_json::json!([
+                        "play",
+                        sound.name,
+                        u8::from(!sound.looping)
+                    ]));
                 }
                 if let Some(sound) = step.stop_sound {
                     events.push(serde_json::json!(["stop", sound]));
@@ -717,7 +749,11 @@ mod tests {
                     events.push(serde_json::json!(["footstep", f64::from(volume)]));
                 }
                 if let Some(sound) = step.start_sound {
-                    events.push(serde_json::json!(["play", sound.name, sound.looping]));
+                    events.push(serde_json::json!([
+                        "play",
+                        sound.name,
+                        u8::from(!sound.looping)
+                    ]));
                 }
                 if let Some(sound) = step.stop_sound {
                     events.push(serde_json::json!(["stop", sound]));

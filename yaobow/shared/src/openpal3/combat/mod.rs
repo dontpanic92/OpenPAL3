@@ -4,6 +4,7 @@ pub mod ai;
 pub mod arena;
 pub mod audio_playback;
 pub mod battle;
+pub mod blink_travel;
 pub mod camera;
 pub mod casting;
 pub mod casting_presentation;
@@ -43,10 +44,12 @@ pub mod reaction_presentation;
 pub mod resources;
 pub mod settlement;
 pub mod setup;
+pub(super) mod status_opacity;
 pub mod sword;
 pub mod timeline;
 pub(crate) mod trial;
 pub mod ui;
+mod weapons;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CombatRng {

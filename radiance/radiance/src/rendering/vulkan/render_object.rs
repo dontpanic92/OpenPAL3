@@ -23,6 +23,7 @@ pub struct VulkanRenderObject {
     index_buffer: Buffer,
     material: Rc<VulkanMaterial>,
     camera_clip: OnceCell<CameraClip>,
+    alpha_override: OnceCell<AlphaOverride>,
     per_object_descriptor_set: vk::DescriptorSet,
     dub_index: usize,
     /// Second dynamic-UBO slot holding this object's *shadow* model matrix.
@@ -48,7 +49,31 @@ struct CameraClip {
     material: Rc<VulkanMaterial>,
 }
 
+struct AlphaOverride {
+    alpha: Cell<Option<f32>>,
+    material: Rc<VulkanMaterial>,
+}
+
 impl RenderObject for VulkanRenderObject {
+    fn set_alpha_override(&self, alpha: Option<f32>) -> bool {
+        let Some(value) = alpha else {
+            if let Some(state) = self.alpha_override.get() {
+                state.alpha.set(None);
+            }
+            return true;
+        };
+        // Only the PAL3 actor shader's model-alpha composition is verified.
+        if !value.is_finite() || self.material.key().program != ShaderProgram::Pal3Actor {
+            return false;
+        }
+        let state = self.alpha_override.get_or_init(|| AlphaOverride {
+            alpha: Cell::new(None),
+            material: Rc::new(self.material.alpha_blend_variant()),
+        });
+        state.alpha.set(Some(value));
+        true
+    }
+
     fn set_camera_clip(&self, clip: Option<([f32; 3], f32)>) -> bool {
         let Some((center, distance)) = clip else {
             if let Some(clip) = self.camera_clip.get() {
@@ -74,7 +99,7 @@ impl RenderObject for VulkanRenderObject {
             distance,
             opacity: Cell::new(1.),
             enabled: Cell::new(true),
-            material: Rc::new(self.material.camera_clip_variant()),
+            material: Rc::new(self.material.alpha_blend_variant()),
         });
         if clip.center != center || clip.distance != distance {
             return false;
@@ -154,6 +179,7 @@ impl VulkanRenderObject {
             _indices: indices,
             material,
             camera_clip: OnceCell::new(),
+            alpha_override: OnceCell::new(),
             host_dynamic,
             vertex_revision: Cell::new(0),
             dub_manager: dub_manager.clone(),
@@ -200,6 +226,16 @@ impl VulkanRenderObject {
     }
 
     pub fn material_rc(&self) -> &Rc<VulkanMaterial> {
+        if let Some(state) = self.alpha_override.get()
+            && let Some(alpha) = state.alpha.get()
+        {
+            // Preserve the model property separately from framebuffer-range
+            // opacity: native blink travel reads its negative samples back.
+            state
+                .material
+                .update_opacity(self.material.params(), alpha.clamp(0., 1.));
+            return &state.material;
+        }
         if let Some(clip) = self
             .camera_clip
             .get()
@@ -235,7 +271,7 @@ impl VulkanRenderObject {
         );
         clip.opacity.set(opacity);
         clip.material
-            .update_camera_clip(self.material.params(), opacity);
+            .update_opacity(self.material.params(), opacity);
     }
 
     pub(super) fn camera_clipped(&self) -> bool {

@@ -45,6 +45,12 @@ pub trait RenderObject {
         clip.is_none()
     }
 
+    /// Instance-local model alpha; None restores the authored material.
+    /// Unsupported backends/materials reject an override without mutation.
+    fn set_alpha_override(&self, alpha: Option<f32>) -> bool {
+        alpha.is_none()
+    }
+
     /// Returns the source material's `debug_name`, when available.
     ///
     /// PAL4's water-UV-animation driver uses this to find render objects

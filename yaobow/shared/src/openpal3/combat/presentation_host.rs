@@ -9,6 +9,7 @@ use super::{
     actor_tasks::{ActorTaskCallback, ActorTaskMode, ActorTaskQueue},
     ai::EnemyAiProfile,
     arena::{BattleArena, rest_yaw},
+    audio_playback::{AudioCue, victory_cleanup_cues},
     camera::EntryCamera,
     casting::{CastingAnimation, SpellTiming, enemy_cast_animation},
     casting_presentation::{CastingPresentation, CastingStep},
@@ -23,8 +24,11 @@ use super::{
     lifecycle::{BattleTerminal, TerminalPhase, TerminalSignals},
     melee_presentation::{MeleePresentation, MeleeStep, Phase},
     movement::apply_heading,
-    reaction_presentation::{HitReaction, ReactionStep},
+    reaction_presentation::{
+        HitReaction, ReactionStep, restore_death_opacity, restore_status_opacity,
+    },
     settlement::SettlementReport,
+    status_opacity::ActorOpacityRestore,
     timeline::ACTOR_SLOTS,
     ui::{BattleUi, BattleUiCommand},
 };
@@ -32,6 +36,7 @@ use super::{
 #[derive(Default)]
 pub struct PresentationHostStep {
     pub entry_finished: bool,
+    pub cleanup_audio: Vec<AudioCue>,
     pub melees: Vec<(usize, MeleeStep)>,
     pub guards: Vec<(usize, GuardStep)>,
     pub casts: Vec<(usize, CastingStep)>,
@@ -48,7 +53,7 @@ mod tests {
     use crate::openpal3::{
         asset_manager::AssetManager,
         combat::{battle::BattleState, magic::SpellTargets, timeline::Opening},
-        scene::mechanism_tests::{UnusedFactory, live_admission_host},
+        scene::mechanism_tests::{UnusedFactory, live_admission_host, live_admission_host_with_hp},
     };
     use std::rc::Rc;
 
@@ -70,6 +75,453 @@ mod tests {
         host.commands.set_running(true);
         host.enable_trial_casting(&assets).unwrap();
         host
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_STATUS_ALPHA_ORACLE; controlled alpha backend"]
+    fn shipped_defeat_opacity_matches_native_prefix_and_both_ending_admission_paths() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_STATUS_ALPHA_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            crate::openpal3::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let mut checked = 0;
+        for case in native["terminal_prefixes"].as_array().unwrap() {
+            let actors = case["actors"].as_array().unwrap();
+            if case["phase"] != 2
+                || case["blocking"] != false
+                || (0..ACTOR_SLOTS).any(|slot| {
+                    actors[slot]["present"].as_bool().unwrap() != [0, 4, 5, 10].contains(&slot)
+                })
+            {
+                continue;
+            }
+            let defeat = case["phase_after"] == 7;
+            for manual in [false, true] {
+                if manual && !defeat {
+                    continue;
+                }
+                let mut host = Box::new(live_admission_host(assets.clone(), 0, 0));
+                host.set_turns_allowed(false);
+                let state = std::array::from_fn(|slot| {
+                    host.commands
+                        .battle()
+                        .actor(slot)
+                        .cloned()
+                        .map(|mut actor| {
+                            actor.vitals.enabled = actors[slot]["enabled"].as_bool().unwrap();
+                            actor.vitals.removed = actors[slot]["removed"].as_bool().unwrap();
+                            actor.vitals.invulnerable =
+                                actors[slot]["invulnerable"].as_bool().unwrap();
+                            actor.vitals.current.hp = if actor.vitals.enabled { 100 } else { 0 };
+                            actor
+                        })
+                });
+                host.commands =
+                    BattleCommands::new(BattleState::new(state, Opening::EnemiesReady, 1, 0));
+                for (slot, item) in [(0, 6603), (4, 82001)] {
+                    super::super::weapons::attach(
+                        &assets,
+                        &host.arena.scene,
+                        slot,
+                        host.arena.actor(slot).unwrap(),
+                        assets.stats_data().item(item).unwrap(),
+                    )
+                    .unwrap();
+                }
+                let playbacks = std::array::from_fn::<_, ACTOR_SLOTS, _>(|slot| {
+                    host.arena.actor(slot).map(|entity| {
+                        let controller = RoleController::get_role_controller(entity).unwrap();
+                        let role = controller.inner::<RoleController>();
+                        assert!(role.set_model_alpha(Some(0.2)));
+                        role.playback_id()
+                    })
+                });
+                let mut terminal = BattleTerminal::new(Default::default());
+                if manual {
+                    assert_eq!(
+                        terminal.select(
+                            host.commands.battle(),
+                            TerminalSignals {
+                                rounds: 0,
+                                blocking_hit_group: false,
+                                victory_group_active: false,
+                                active_presentations: 0,
+                            },
+                        ),
+                        Some(TerminalPhase::Defeat)
+                    );
+                    host.begin_ending(&assets, &terminal, None, EndingMusicState::default())
+                        .unwrap();
+                } else {
+                    let step = host.advance_trial(0., &mut terminal).unwrap();
+                    assert!(step.cleanup_audio.is_empty());
+                }
+                assert_eq!(
+                    terminal.phase(),
+                    if defeat {
+                        TerminalPhase::Defeat
+                    } else {
+                        TerminalPhase::Fighting
+                    }
+                );
+                for slot in [0, 4, 5, 10] {
+                    let controller =
+                        RoleController::get_role_controller(host.arena.actor(slot).unwrap())
+                            .unwrap();
+                    let role = controller.inner::<RoleController>();
+                    let request = case["requests"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|request| request["slot"] == slot);
+                    let expected = request.map_or(Some(0.2), |request| {
+                        request["enabled"]
+                            .as_bool()
+                            .unwrap()
+                            .then(|| request["alpha"].as_f64().unwrap() as f32)
+                    });
+                    assert_eq!(role.model_alpha(), expected, "{slot}/{case}");
+                    assert_eq!(Some(role.playback_id()), playbacks[slot]);
+                }
+                if defeat && !manual {
+                    let controller =
+                        RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
+                    let role = controller.inner::<RoleController>();
+                    assert!(role.set_model_alpha(Some(0.12)));
+                    host.begin_ending(&assets, &terminal, None, EndingMusicState::default())
+                        .unwrap();
+                    assert_eq!(role.model_alpha(), Some(0.12), "Cleanup must run only once");
+                }
+                host.arena.scene.unload();
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 12);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; original actors with controlled alpha backend, not native GPU"]
+    fn shipped_fatal_damage_restores_opacity_before_normalization_and_reaction() {
+        let assets = Rc::new(AssetManager::new(
+            crate::openpal3::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        for victim in [0, 4, 5, 10] {
+            let mut host = Box::new(live_admission_host(assets.clone(), victim, 0));
+            let killer = if victim < 5 { 5 } else { 0 };
+            let entity = host.arena.actor(victim).unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            assert!(role.set_model_alpha(Some(0.5)));
+            host.commands
+                .battle_mut_for_test()
+                .resolve_physical(killer, victim)
+                .unwrap();
+            assert!(
+                host.commands
+                    .battle()
+                    .actor(victim)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .hp
+                    > 0
+            );
+            host.receive_damage(victim).unwrap();
+            host.advance(0.).unwrap();
+            assert_eq!(role.model_alpha(), Some(0.5));
+            while host
+                .commands
+                .battle()
+                .actor(victim)
+                .unwrap()
+                .vitals
+                .current
+                .hp
+                > 0
+            {
+                host.commands
+                    .battle_mut_for_test()
+                    .resolve_physical(killer, victim)
+                    .unwrap();
+            }
+
+            assert!(host.commands.battle().actor(victim).unwrap().vitals.enabled);
+            assert_eq!(role.model_alpha(), Some(0.5));
+            let playback = host.actor_playback(victim).unwrap();
+            host.receive_damage(victim).unwrap();
+            assert_eq!(role.model_alpha(), None);
+            assert_eq!(host.actor_playback(victim).unwrap(), playback);
+            assert!(host.commands.battle().actor(victim).unwrap().vitals.enabled);
+            for _ in 0..600 {
+                host.advance(1. / 60.).unwrap();
+                host.arena.scene.update(1. / 60.);
+                assert_eq!(role.model_alpha(), None);
+                if host.actor_tasks[victim].is_idle() && host.idle_reactions[victim].is_none() {
+                    break;
+                }
+            }
+            assert!(host.actor_tasks[victim].is_idle() && host.idle_reactions[victim].is_none());
+            assert_eq!(
+                role.active_animation_name(),
+                if victim < 5 { "z18" } else { "z1" }
+            );
+            host.arena.scene.unload();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_VICTORY_OPACITY_ORACLE; controlled renderer"]
+    fn shipped_victory_opacity_matches_native_and_is_not_restarted_by_ending_admission() {
+        use crate::openpal3::{
+            combat::{
+                lifecycle::{BattleOutcome, BattleSettings},
+                settlement::BattleSettlement,
+            },
+            states::persistent_state::PersistentState,
+        };
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_VICTORY_OPACITY_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            crate::openpal3::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        for slot in [0, 4] {
+            saved.party_mut().set_in_team(slot as i32, true);
+            saved
+                .stats_mut()
+                .apply_battle_progress(slot, data.experience_threshold(20), 20)
+                .unwrap();
+        }
+        let mut checked = 0;
+        for case in native["cases"].as_array().unwrap() {
+            let initial = case["alpha"].as_f64().unwrap() as f32;
+            if ![-0.25, 0.44, 1.].contains(&initial)
+                || case["start"] != 0.
+                || case["cancel"] != true
+            {
+                continue;
+            }
+            for manual in [false, true] {
+                let ending_supported =
+                    !case["removed"].as_bool().unwrap() || !case["enabled"].as_bool().unwrap();
+                if manual && !ending_supported {
+                    continue;
+                }
+                let mut host = Box::new(live_admission_host(assets.clone(), 0, 0));
+                host.set_turns_allowed(false);
+                host.time = 0.;
+                let state = std::array::from_fn(|slot| {
+                    host.commands
+                        .battle()
+                        .actor(slot)
+                        .cloned()
+                        .map(|mut actor| {
+                            actor.vitals.invulnerable =
+                                slot != 0 || case["invulnerable"].as_bool().unwrap();
+                            if slot == 0 {
+                                actor.vitals.enabled = case["enabled"].as_bool().unwrap();
+                                actor.vitals.current.hp =
+                                    if actor.vitals.enabled { 10000 } else { 0 };
+                                actor.vitals.removed = case["removed"].as_bool().unwrap();
+                            }
+                            actor
+                        })
+                });
+                host.commands =
+                    BattleCommands::new(BattleState::new(state, Opening::EnemiesReady, 1, 0));
+                for (slot, item) in [(0, 6603), (4, 82001)] {
+                    super::super::weapons::attach(
+                        &assets,
+                        &host.arena.scene,
+                        slot,
+                        host.arena.actor(slot).unwrap(),
+                        data.item(item).unwrap(),
+                    )
+                    .unwrap();
+                }
+                for slot in [0, 4, 5, 10] {
+                    let controller =
+                        RoleController::get_role_controller(host.arena.actor(slot).unwrap())
+                            .unwrap();
+                    assert!(
+                        controller
+                            .inner::<RoleController>()
+                            .set_model_alpha((initial != 1.).then_some(initial))
+                    );
+                }
+                let mut terminal = BattleTerminal::new(BattleSettings {
+                    max_rounds: 0,
+                    ..Default::default()
+                });
+                if manual {
+                    terminal
+                        .select(
+                            host.commands.battle(),
+                            TerminalSignals {
+                                rounds: 0,
+                                blocking_hit_group: false,
+                                victory_group_active: false,
+                                active_presentations: 0,
+                            },
+                        )
+                        .unwrap();
+                } else {
+                    let step = host.advance_trial(0., &mut terminal).unwrap();
+                    assert_eq!(
+                        step.cleanup_audio,
+                        vec![
+                            AudioCue {
+                                name: "wd020".into()
+                            };
+                            2
+                        ]
+                    );
+                }
+                assert_eq!(terminal.phase(), TerminalPhase::Victory);
+                let settlement = BattleSettlement::prepare(
+                    host.commands.battle(),
+                    &saved,
+                    &data,
+                    BattleOutcome::Victory,
+                    true,
+                )
+                .unwrap();
+                let controller =
+                    RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
+                let role = controller.inner::<RoleController>();
+                for (index, frame) in case["frames"].as_array().unwrap().iter().enumerate() {
+                    if ending_supported && ((manual && index == 0) || (!manual && index == 2)) {
+                        host.begin_ending(
+                            &assets,
+                            &terminal,
+                            Some(settlement.report()),
+                            EndingMusicState::default(),
+                        )
+                        .unwrap();
+                        assert!(host.advance(f64::NAN).is_err());
+                    }
+                    for slot in [0, 4, 5, 10] {
+                        assert_eq!(
+                            host.commands
+                                .battle()
+                                .actor(slot)
+                                .unwrap()
+                                .vitals
+                                .invulnerable,
+                            slot >= 5
+                        );
+                    }
+                    let now = frame["now"].as_f64().unwrap() as f32;
+                    let step = host.advance(f64::from(now) - f64::from(host.time)).unwrap();
+                    assert_eq!(
+                        step.cleanup_audio,
+                        if manual && index == 0 {
+                            vec![
+                                AudioCue {
+                                    name: "wd020".into()
+                                };
+                                2
+                            ]
+                        } else {
+                            Vec::new()
+                        }
+                    );
+                    assert_eq!(
+                        role.model_alpha(),
+                        frame["alpha"].as_f64().map(|v| v as f32),
+                        "{manual}/{case}"
+                    );
+                    assert_eq!(
+                        host.victory_opacity.as_ref().unwrap()[0]
+                            .as_ref()
+                            .is_some_and(ActorOpacityRestore::active),
+                        frame["active"].as_bool().unwrap()
+                    );
+                    for slot in [5, 10] {
+                        let controller =
+                            RoleController::get_role_controller(host.arena.actor(slot).unwrap())
+                                .unwrap();
+                        assert_eq!(
+                            controller.inner::<RoleController>().model_alpha(),
+                            (initial != 1.).then_some(initial)
+                        );
+                    }
+                }
+                host.arena.scene.unload();
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 42);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; original actors with controlled alpha backend, not native GPU"]
+    fn shipped_fatal_marker_resets_body_opacity_in_the_same_host_update() {
+        let assets = Rc::new(AssetManager::new(
+            crate::openpal3::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        for victim in [0, 4, 5, 10] {
+            let mut host = Box::new(live_admission_host_with_hp(assets.clone(), victim, 0, 1));
+            let killer = if victim < 5 { 5 } else { 0 };
+            let entity = host.arena.actor(victim).unwrap();
+            let controller = RoleController::get_role_controller(entity).unwrap();
+            let role = controller.inner::<RoleController>();
+            assert!(role.set_model_alpha(Some(0.5)));
+            let id = host
+                .commands
+                .queue_attack_with_markers(killer, victim, AttackMarkers::NATIVE)
+                .unwrap();
+            host.queued[killer] = Some(id);
+            let mut died = false;
+            for _ in 0..600 {
+                let report = host.advance(1. / 60.).unwrap();
+                if host
+                    .commands
+                    .battle()
+                    .actor(victim)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .hp
+                    == 0
+                {
+                    assert!(report.melees.iter().any(|(_, step)| {
+                        step.hits
+                            .iter()
+                            .any(|hit| hit.recipient == Some(victim) && hit.hp_change < 0)
+                    }));
+                    assert_eq!(role.model_alpha(), None);
+                    died = true;
+                    break;
+                }
+                assert_eq!(role.model_alpha(), Some(0.5));
+                host.arena.scene.update(1. / 60.);
+            }
+            assert!(died, "No actual fatal animation marker for slot {victim}");
+            host.arena.scene.unload();
+        }
     }
 
     #[test]
@@ -552,8 +1004,14 @@ impl PresentationHostStep {
         &self,
         state: &mut crate::openpal3::states::global_state::GlobalState,
     ) -> std::io::Result<()> {
+        for cue in &self.cleanup_audio {
+            cue.play(state)?;
+        }
         for (_, melee) in &self.melees {
             melee.play_motion_audio(state)?;
+        }
+        for (_, reaction) in &self.reactions {
+            reaction.play_audio(state)?;
         }
         Ok(())
     }
@@ -585,6 +1043,9 @@ pub struct BattlePresentationHost {
     ui: BattleUi,
     turns_allowed: bool,
     round_limit_reached: bool,
+    defeat_opacity_restored: bool,
+    victory_opacity: Option<[Option<ActorOpacityRestore>; 5]>,
+    pending_cleanup_audio: Vec<AudioCue>,
 }
 
 impl BattlePresentationHost {
@@ -633,6 +1094,9 @@ impl BattlePresentationHost {
             ui: BattleUi::default(),
             turns_allowed: true,
             round_limit_reached: false,
+            defeat_opacity_restored: false,
+            victory_opacity: None,
+            pending_cleanup_audio: Vec::new(),
         })
     }
 
@@ -912,6 +1376,13 @@ impl BattlePresentationHost {
                             !self.actor_tasks[slot].is_idle() || self.idle_reactions[slot].is_some()
                         })
                         .count() as i32;
+            signals.active_presentations += self
+                .victory_opacity
+                .iter()
+                .flatten()
+                .flatten()
+                .filter(|restore| restore.active())
+                .count() as i32;
             signals
         })
     }
@@ -970,11 +1441,9 @@ impl BattlePresentationHost {
             _ => bail!("Unsupported or unstaged terminal ending"),
         };
         if terminal.phase() == TerminalPhase::Victory {
-            for slot in 0..5 {
-                if let Some(entity) = self.arena.actor(slot) {
-                    apply_heading(&mut entity.transform().borrow_mut(), rest_yaw(slot));
-                }
-            }
+            self.prepare_victory_cleanup()?;
+        } else {
+            self.restore_defeat_opacity()?;
         }
         self.ending = Some(ending);
         self.guard_idle_playback = [None; ACTOR_SLOTS];
@@ -1247,7 +1716,9 @@ impl BattlePresentationHost {
             bail!("Invalid physical presentation clock");
         }
         let result = self.advance_frame(now, delta_sec, input, manage_music, terminal);
-        self.guard_result(result)
+        let mut report = self.guard_result(result)?;
+        report.cleanup_audio = std::mem::take(&mut self.pending_cleanup_audio);
+        Ok(report)
     }
 
     fn guard_result<T>(&mut self, result: Result<T>) -> Result<T> {
@@ -1456,18 +1927,20 @@ impl BattlePresentationHost {
         if let Some(terminal) = terminal {
             // Native context/terminal update precedes group14 timed packets.
             self.accept_rendered_turns(&mut report)?;
-            if terminal
-                .select(
-                    self.commands.battle(),
-                    TerminalSignals {
-                        rounds: self.commands.rounds(),
-                        blocking_hit_group: self.trial_terminal_blocked(),
-                        victory_group_active: false,
-                        active_presentations: 0,
-                    },
-                )
-                .is_some()
-            {
+            if let Some(phase) = terminal.select(
+                self.commands.battle(),
+                TerminalSignals {
+                    rounds: self.commands.rounds(),
+                    blocking_hit_group: self.trial_terminal_blocked(),
+                    victory_group_active: false,
+                    active_presentations: 0,
+                },
+            ) {
+                if phase == TerminalPhase::Defeat {
+                    self.restore_defeat_opacity()?;
+                } else if phase == TerminalPhase::Victory {
+                    self.prepare_victory_cleanup()?;
+                }
                 report.entry_finished = true;
                 return Ok(report);
             }
@@ -1478,6 +1951,55 @@ impl BattlePresentationHost {
         }
         report.entry_finished = true;
         Ok(report)
+    }
+
+    fn prepare_victory_cleanup(&mut self) -> Result<()> {
+        if self.victory_opacity.is_some() {
+            return Ok(());
+        }
+        let mut restores = std::array::from_fn(|_| None);
+        for (slot, restore) in restores.iter_mut().enumerate() {
+            if self
+                .commands
+                .battle()
+                .actor(slot)
+                .is_some_and(|actor| actor.vitals.enabled)
+            {
+                *restore = Some(ActorOpacityRestore::new(
+                    self.arena
+                        .actor(slot)
+                        .context("Missing victory opacity actor")?,
+                    self.time,
+                )?);
+            }
+        }
+        self.pending_cleanup_audio = victory_cleanup_cues(self.commands.battle());
+        // Native 0x4f8af0 clears condition23 even when already absent or disabled.
+        self.commands.clear_victory_invulnerability();
+        for slot in 0..5 {
+            if let Some(entity) = self.arena.actor(slot) {
+                apply_heading(&mut entity.transform().borrow_mut(), rest_yaw(slot));
+            }
+        }
+        self.victory_opacity = Some(restores);
+        Ok(())
+    }
+
+    fn restore_defeat_opacity(&mut self) -> Result<()> {
+        if self.defeat_opacity_restored {
+            return Ok(());
+        }
+        // Native 0x4f7a83 tests presence only, after selecting defeat phase7.
+        for slot in 0..ACTOR_SLOTS {
+            if let Some(actor) = self.commands.battle().actor(slot) {
+                restore_status_opacity(
+                    &self.arena.actor(slot).context("Missing defeat actor")?,
+                    actor.vitals.invulnerable,
+                )?;
+            }
+        }
+        self.defeat_opacity_restored = true;
+        Ok(())
     }
 
     fn accept_rendered_turns(&mut self, report: &mut PresentationHostStep) -> Result<()> {
@@ -1491,6 +2013,7 @@ impl BattlePresentationHost {
                 })
                 .map_err(|error| anyhow::anyhow!("Cannot accept rendered actor turn: {error:?}"))?;
             self.round_limit_reached |= turns.round_limit_reached;
+            self.apply_death_presentations()?;
             let disabled = self.commands.normalize_resources();
             for (slot, disabled) in disabled.into_iter().enumerate() {
                 report.disabled[slot] |= disabled;
@@ -1512,6 +2035,7 @@ impl BattlePresentationHost {
         delta_sec: f64,
         report: &mut PresentationHostStep,
     ) -> Result<()> {
+        self.apply_death_presentations()?;
         for slot in 0..ACTOR_SLOTS {
             if self.melees[slot].is_none()
                 && self.guards[slot].is_none()
@@ -1542,6 +2066,7 @@ impl BattlePresentationHost {
                     self.actor_tasks[slot] = current.take_tasks();
                     self.casts[slot] = None;
                 }
+                self.apply_death_presentations()?;
                 let recipients: Vec<_> = step
                     .callback
                     .as_ref()
@@ -1604,6 +2129,7 @@ impl BattlePresentationHost {
                 self.actor_tasks[slot] = current.take_tasks();
                 self.melees[slot] = None;
             }
+            self.apply_death_presentations()?;
             report.melees.push((slot, step));
             if self.blocked.is_some() {
                 break;
@@ -1628,6 +2154,8 @@ impl BattlePresentationHost {
                 report.reactions.push((
                     *slot,
                     ReactionStep {
+                        sound: reaction.sound,
+                        footstep_volume: reaction.footstep_volume,
                         over: reaction.over,
                         hidden: reaction.hidden,
                         finished: reaction.finished,
@@ -1654,10 +2182,14 @@ impl BattlePresentationHost {
                 self.queue_reaction(slot)?;
             }
         }
+        for restore in self.victory_opacity.iter_mut().flatten().flatten() {
+            restore.advance_to(self.time, false)?;
+        }
         Ok(())
     }
 
     fn receive_damage(&mut self, slot: usize) -> Result<()> {
+        self.apply_death_presentations()?;
         if let Some(recipient) = &mut self.melees[slot] {
             recipient.receive_damage(&self.commands)
         } else if let Some(recipient) = &mut self.guards[slot] {
@@ -1667,6 +2199,15 @@ impl BattlePresentationHost {
         } else {
             self.queue_reaction(slot)
         }
+    }
+
+    fn apply_death_presentations(&mut self) -> Result<()> {
+        for (slot, died) in self.commands.take_deaths().into_iter().enumerate() {
+            if died {
+                restore_death_opacity(&self.arena.actor(slot).context("Missing death actor")?)?;
+            }
+        }
+        Ok(())
     }
 
     fn actor_playback(&self, slot: usize) -> Result<(u64, u64)> {

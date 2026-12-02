@@ -10,6 +10,10 @@ pub trait ComponentFactory {
         false
     }
 
+    fn supports_alpha_override(&self, _material: &MaterialDef) -> bool {
+        false
+    }
+
     fn create_texture(&self, texture_def: &TextureDef) -> Box<dyn Texture>;
 
     fn create_imgui_texture(

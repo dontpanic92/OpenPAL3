@@ -468,9 +468,110 @@ result; it does not claim native cast-to-ending rendering or cancellation parity
 Must-fail encounters with finite round limits remain unsupported.
 
 Jing Tian, Xue Jian and Xu Chang have basic attack presentations; other party
-attack paths still stop explicitly. Xue Jian uses her distinct native movement
+attack paths still stop explicitly. Party bodies now follow the original
+`0x509540` slot mapping (`101`, `104`, `106`, `107`, `102`), rather than copying
+adventure models. In particular, Long Kui's battle body is `106`.
+Xue Jian uses her distinct native movement
 callback: authored `flyup`/`flydown` events gate travel, and `over` completes it.
+Supported party attacks now request native weapon sounds at authored `work`/
+`work1` markers. Travel audio preserves native AIL loop counts: zero repeats,
+one plays once; Xue Jian and blink cues are single plays, not infinite loops.
+Party hit reactions now request their native single-play voices on initialization.
+Repeated hits rewind the selected reaction clip rather than switching it when
+the guard flag changes.
 Elemental equipment flags no longer incorrectly reject supported offensive AI.
+Long Kui's distinct fade/teleport movement is recovered and scalar-tested
+against the original executable. Vulkan has an instance-local alpha override
+with GPU readback coverage. Model alpha now survives cached/new animation clips
+and geometry reloads without fading shadow children. A scene binding
+now drives blink opacity, idle animation, teleport and rest yaw, with playback
+invalidation and callback reinitialization checks. Original traces and controlled
+alpha-backend fixtures cover these transitions, not native rendered parity.
+Long Kui's ordinary reaction callback is also
+bound without resetting blink opacity. Original traces show that fatal HP
+mutation restores opacity before death-reaction admission; ordinary damage-group
+completion does not. The body host now drains those fatal events before later
+actor callbacks or resource normalization, without changing animation playback.
+The staged scythe body path now allocates blink then standard approach,
+and blink then rest-facing return, as separate tasks in the shared actor queue.
+Its tests cover animation-marker damage, reaction interruption/reinitialization
+and delayed rest completion; cancellation does not invent an alpha reset.
+An original-assets CPU fixture now also completes the full staged approach,
+scythe attack and return on body106 with paired scythe weapons and a controlled
+alpha backend. Its shipped
+`z02` marker produces two damage applications with the fixture's hit divisor
+of two, and one `wd030` request; synthetic tests separately exercise clips
+containing both supported markers.
+The original weapon loader (`0x4ee540`) constructs two independent POL nodes
+from the equipped item's model and texture suffix. The draw path binds them to
+`tag_weapon1` and `tag_weapon2`; it does not simply draw both weapons throughout
+every clip. MV3 tag transforms now follow the displayed body pose, including
+finished, replayed, looping, held and cached animations. The sampler preserves
+native per-track wrapping and quaternion interpolation; its POL coordinate
+conversion reflects X/Z on the left, not on both sides. Local original-engine
+execution covers 2,355 shipped samples and 30 quaternion edge cases.
+Original-assets CPU checks cover Long Kui's cached clips and missing tags without
+changing playback or body opacity. The trial now instantiates two independently
+owned POL nodes from the combat `weapon/` assets, not the inventory `Item/`
+previews, using the equipped texture suffix. Scene-level updates apply tag
+transforms after body animation and world transforms, avoiding a frame of lag.
+Normal clip visibility matches 250 original decisions. Another 140 original draw
+cases verify the missing-tag fallback: one identity matrix is reused within each
+actor draw, so a missing second tag retains the first weapon's transform.
+Both nodes, including hidden ones, now share model-opacity changes and fatal
+resets with the body; shadow children remain unaffected. Tests cover partial
+backend rejection and reloads. All 19 bow/scythe variants load their selected
+combat textures, and original-assets fixtures cover both visible weapon nodes,
+cached clips, KO/missing tags, actor transforms and frozen result poses.
+Weapons use the current actor lighting/alpha material; native rendered weapon
+lighting and appearance parity remain unverified. Vulkan readback covers both
+dynamic cutout bodies and static opaque weapons, including queued-frame opacity.
+Tags deliberately follow the existing 4,580-tick/second MV3 body clock; the
+original actor uses 4,800. Correcting body, event and tag timing together remains
+a separate correctness task.
+Defeat selection now restores status-derived body/weapon opacity once for every
+present actor, including disabled, zero-HP and removed actors: condition23 keeps
+the native `.44` override; otherwise the authored material is restored. The same
+boundary is supported when ending admission follows an externally selected
+terminal, without applying the reset twice. This is separate from the
+unconditional fatal-HP reset and does not replace animations or fade shadows.
+Original-executable probes cover 44 status-helper cases and 96 terminal-prefix
+cases; original-assets tests exercise both host admission paths with paired
+weapons. These are CPU/property-leaf checks, not native GPU parity.
+The recovered reset loop belongs specifically to defeat. Victory now clears
+the supported party condition23 flag and schedules native group22 for every
+enabled, present party actor, even if that condition was already absent.
+Disabled party actors lose the flag without a fade; enemy flags/opacity are
+untouched. This unowned group survives actor-slot cancellation. Its first
+dispatch captures current opacity, skips values at or above `.99`, otherwise
+restores opacity over one second using the existing `.98` material policy.
+Exactly one second is not task completion; retirement needs another group scan.
+Explicit cancellation does not short-circuit the callback. Both host admission
+paths preserve the same task rather than restarting a partially completed fade.
+Another 192 original condition-clear/scheduler traces verify these boundaries;
+42 original-assets host scenarios cover admission, disabled/removed actors,
+paired weapons and unchanged enemies. Synthetic renderer tests cover clip
+replacement, hidden weapons, untouched shadows and backend failure/retry.
+Victory condition23 cleanup also requests `wd020` once per present party actor,
+including disabled/removed actors and an already-absent condition. The host
+publishes these requests once, on terminal selection or the first successful
+advance after external ending admission; rejected clock input does not consume
+them. Requests precede motion/reaction audio and retain duplicates, restarting
+the existing cached one-shot voice rather than overlapping new voices.
+Another 384 original-executable cases verify the cue boundary; the original
+WAV plays through the real silent OpenAL backend. These checks do not establish
+audible parity or implement general status audio.
+Existing removed-survivor and guard/return ending-admission gates are unchanged.
+Conditions14/17, general status application/expiry, selected-command UI/audio
+cleanup and other group/cancellation boundaries remain unfinished. The basic
+trial still freezes its result scene rather than playing full native endings;
+no shared victory or per-frame opacity reset is inferred.
+This is not Long Kui trial admission: blink particles, remaining status/ending/
+group cleanup and special weapon visibility overrides remain unfinished.
+The staged blink uses the native condition23 opacity cap;
+the bow-facing approach remains unsupported.
+Her weapon-dependent attack clips, sounds and hit multiplicity are
+recovered, but this does not enable Long Kui in the trial.
 
 The supported trial subset uses the real arena, actor animations,
 enemy AI, Attack controls and settlement. Its basic result screen accepts

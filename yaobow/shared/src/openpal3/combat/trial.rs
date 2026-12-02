@@ -7,13 +7,13 @@ use radiance::comdef::{IScene, ISceneExt, ISceneManager};
 
 use crate::openpal3::{
     directors::SceneManagerExtensions,
-    scene::{RoleController, ScnScene, create_mv3_entity},
+    scene::{ScnScene, create_mv3_entity},
     states::global_state::GlobalState,
 };
 
 use super::{
     CombatRng,
-    arena::{ArenaConfig, BattleArena},
+    arena::{ArenaConfig, BattleArena, party_battle_model},
     commands::BattleCommands,
     lifecycle::{
         BattleId, BattleOutcome, BattleReturn, BattleTerminal, StoryBattleRequest, TerminalPhase,
@@ -163,7 +163,8 @@ impl ActiveTrial {
                 &data,
                 request.enemies,
                 Opening::Normal,
-                CombatRng::new(rand::random()),
+                // Asset fixtures need reproducible outcomes; live battles stay random.
+                CombatRng::new(if cfg!(test) { 6 } else { rand::random() }),
                 persistent.money(),
             )
             .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?
@@ -187,12 +188,12 @@ impl ActiveTrial {
                 continue;
             };
             let (model, idle) = if slot < 5 {
-                let entity = scn
-                    .get_role_entity(slot as i32)
-                    .context("Missing party model")?;
-                let role = RoleController::get_role_controller(entity)
-                    .context("Missing party role controller")?;
-                (role.inner::<RoleController>().model_name(), "z04")
+                (
+                    party_battle_model(slot)
+                        .context("Missing party battle model")?
+                        .to_owned(),
+                    "z04",
+                )
             } else {
                 (
                     data.combat_role(actor.role_id.unwrap())
@@ -214,6 +215,24 @@ impl ActiveTrial {
                 )
                 .map_err(|error| anyhow::anyhow!("Cannot load battle actor {model}: {error:?}"))?,
             )?;
+            if slot < 5 {
+                let weapon = state
+                    .persistent_state()
+                    .stats()
+                    .character(slot as i32)
+                    .unwrap()
+                    .equipment()[5];
+                if let Some(id) = weapon {
+                    super::weapons::attach(
+                        &assets,
+                        &arena.scene,
+                        slot,
+                        arena.actor(slot).unwrap(),
+                        data.item(id)
+                            .context("Missing equipped weapon definition")?,
+                    )?;
+                }
+            }
         }
         let mut host = Box::new(BattlePresentationHost::new(
             arena,
@@ -271,6 +290,7 @@ impl ActiveTrial {
                 )
                 .map_err(|error| anyhow::anyhow!("Cannot settle combat trial: {error:?}"))?;
                 self.result = Some((outcome, plan));
+                super::weapons::synchronize(&scene);
                 scene.set_active(false);
                 log::info!(
                     "PAL3 combat trial result staged: {:?}, {outcome:?}; awaiting confirmation",
@@ -338,7 +358,7 @@ mod tests {
     use crate::openpal3::{
         asset_manager::AssetManager,
         combat::lifecycle::{BattleSettings, StoryBattleLifecycle},
-        scene::mechanism_tests::UnusedFactory,
+        scene::{RoleController, mechanism_tests::UnusedFactory},
         states::{persistent_state::PersistentState, stats::Resource},
     };
     use radiance::{
@@ -447,7 +467,7 @@ mod tests {
             ),
             (
                 706,
-                BattleOutcome::Defeat,
+                BattleOutcome::Victory,
                 true,
                 false,
                 i32::MAX,

@@ -228,6 +228,10 @@ pub struct VulkanComponentFactory {
 }
 
 impl ComponentFactory for VulkanComponentFactory {
+    fn supports_alpha_override(&self, material: &MaterialDef) -> bool {
+        material.program() == crate::rendering::ShaderProgram::Pal3Actor
+    }
+
     fn supports_camera_clip(&self) -> bool {
         true
     }

@@ -8,13 +8,14 @@ use fileformats::mv3::{Mv3Model, read_mv3};
 use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{
     IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IComponentImpl, IEntity,
-    IEntityExt,
+    IEntityExt, IStaticMeshComponent,
 };
 use radiance::components::mesh::event::AnimationEvent;
 use radiance::components::mesh::{
-    AnimatedMeshComponent, Geometry, MorphAnimationState, MorphTarget, TexCoord,
+    AnimatedMeshComponent, Geometry, MorphAnimationState, MorphTarget, StaticMeshComponent,
+    TexCoord,
 };
-use radiance::math::Vec3;
+use radiance::math::{Mat44, Vec3};
 use radiance::rendering::{ComponentFactory, MaterialDef, Pal3ActorMaterialDef};
 use radiance::scene::CoreEntity;
 use std::cell::{Cell, RefCell};
@@ -75,6 +76,8 @@ pub struct RoleController {
     animations: DashMap<String, ComRc<IAnimatedMeshComponent>>,
     active_anim_name: RefCell<String>,
     playback_id: Cell<u64>,
+    model_alpha: Cell<Option<f32>>,
+    weapon_meshes: RefCell<Vec<ComRc<IStaticMeshComponent>>>,
     idle_anim_name: String,
     walking_anim_name: String,
     running_anim_name: String,
@@ -147,6 +150,8 @@ impl RoleController {
             animations,
             active_anim_name: RefCell::new(idle_anim_name.to_string()),
             playback_id: Cell::new(0),
+            model_alpha: Cell::new(None),
+            weapon_meshes: RefCell::new(Vec::new()),
             idle_anim_name: idle_anim_name.to_string(),
             walking_anim_name,
             running_anim_name,
@@ -193,8 +198,91 @@ impl RoleController {
         self.active_anim_name.borrow().clone()
     }
 
+    /// Actor-local transform for unreflected POL attachment geometry.
+    pub fn attachment_transform(&self, name: &str) -> Option<Mat44> {
+        self.active_animation()
+            .inner::<AnimatedMeshComponent>()
+            .attachment_transform(name)
+    }
+
     pub fn playback_id(&self) -> u64 {
         self.playback_id.get()
+    }
+
+    pub fn model_alpha(&self) -> Option<f32> {
+        self.model_alpha.get()
+    }
+
+    pub fn supports_model_alpha(&self) -> bool {
+        self.animations.iter().all(|animation| {
+            animation
+                .inner::<AnimatedMeshComponent>()
+                .supports_alpha_override()
+        }) && self.weapon_meshes.borrow().iter().all(|mesh| {
+            mesh.inner::<StaticMeshComponent>()
+                .supports_alpha_override()
+        })
+    }
+
+    pub(crate) fn bind_weapon_meshes(&self, meshes: Vec<ComRc<IStaticMeshComponent>>) -> bool {
+        if !self.weapon_meshes.borrow().is_empty() {
+            return false;
+        }
+        for mesh in &meshes {
+            if !mesh
+                .inner::<StaticMeshComponent>()
+                .set_alpha_override(self.model_alpha.get())
+            {
+                for previous in &meshes {
+                    previous
+                        .inner::<StaticMeshComponent>()
+                        .set_alpha_override(None);
+                }
+                return false;
+            }
+        }
+        self.weapon_meshes.replace(meshes);
+        true
+    }
+
+    /// Shared by cached body clips and bound weapons, never arbitrary children.
+    pub fn set_model_alpha(&self, alpha: Option<f32>) -> bool {
+        if alpha.is_some_and(|value| !value.is_finite() || !self.supports_model_alpha()) {
+            return false;
+        }
+        for animation in self.animations.iter() {
+            if !animation
+                .inner::<AnimatedMeshComponent>()
+                .set_alpha_override(alpha)
+            {
+                for previous in self.animations.iter() {
+                    previous
+                        .inner::<AnimatedMeshComponent>()
+                        .set_alpha_override(self.model_alpha.get());
+                }
+                return false;
+            }
+        }
+        for mesh in self.weapon_meshes.borrow().iter() {
+            if !mesh
+                .inner::<StaticMeshComponent>()
+                .set_alpha_override(alpha)
+            {
+                for previous in self.weapon_meshes.borrow().iter() {
+                    previous
+                        .inner::<StaticMeshComponent>()
+                        .set_alpha_override(self.model_alpha.get());
+                }
+                for previous in self.animations.iter() {
+                    previous
+                        .inner::<AnimatedMeshComponent>()
+                        .set_alpha_override(self.model_alpha.get());
+                }
+                return false;
+            }
+        }
+        self.model_alpha.set(alpha);
+        true
     }
 
     pub fn set_active(&self, active: bool) {
@@ -244,31 +332,26 @@ impl RoleController {
 
     pub fn try_play_anim(&self, anim_name: &str, repeat_mode: RoleAnimationRepeatMode) -> bool {
         let anim_name = anim_name.to_lowercase();
-        if !anim_name.is_empty() {
-            match self.animations.get(&anim_name) {
-                Some(anim) => {
-                    self.play_anim_mesh_internal(
-                        anim.key().to_string(),
-                        anim.value().clone(),
-                        repeat_mode,
-                    );
-                    return true;
-                }
-                _ => {
-                    let anim = self.asset_mgr.load_role_anim(
-                        self.entity.clone(),
-                        &self.model_name,
-                        &anim_name,
-                    );
-
-                    if let Some(anim) = anim {
-                        self.animations.insert(anim_name.to_string(), anim.clone());
-                        self.play_anim_mesh_internal(anim_name, anim.clone(), repeat_mode);
-                        return true;
-                    }
-                }
+        if anim_name.is_empty() {
+            return false;
+        }
+        let cached = self
+            .animations
+            .get(&anim_name)
+            .map(|anim| anim.value().clone());
+        if let Some(anim) = cached {
+            return self.play_anim_mesh_internal(anim_name, anim, repeat_mode);
+        }
+        let rendering = self.entity.get_rendering_component();
+        if let Some(anim) =
+            self.asset_mgr
+                .load_role_anim(self.entity.clone(), &self.model_name, &anim_name)
+        {
+            if self.play_anim_mesh_internal(anim_name, anim, repeat_mode) {
+                return true;
             }
         }
+        self.entity.set_rendering_component(rendering);
         false
     }
 
@@ -278,8 +361,12 @@ impl RoleController {
         anim: ComRc<IAnimatedMeshComponent>,
         repeat_mode: RoleAnimationRepeatMode,
     ) {
-        self.animations.insert(anim_name.clone(), anim.clone());
-        self.play_anim_mesh_internal(anim_name, anim, repeat_mode);
+        if !self.play_anim_mesh_internal(anim_name, anim, repeat_mode) {
+            if let Some(previous) = self.animations.get(self.active_anim_name.borrow().as_str()) {
+                previous.inner::<AnimatedMeshComponent>().on_loading();
+            }
+            log::warn!("Role animation rejected model alpha");
+        }
     }
 
     fn play_anim_mesh_internal(
@@ -287,7 +374,14 @@ impl RoleController {
         anim_name: String,
         anim: ComRc<IAnimatedMeshComponent>,
         repeat_mode: RoleAnimationRepeatMode,
-    ) {
+    ) -> bool {
+        if !anim
+            .inner::<AnimatedMeshComponent>()
+            .set_alpha_override(self.model_alpha.get())
+        {
+            return false;
+        }
+        self.animations.insert(anim_name.clone(), anim.clone());
         *self.active_anim_name.borrow_mut() = anim_name;
         *self.anim_repeat_mode.borrow_mut() = repeat_mode;
         *self.state.borrow_mut() = RoleState::PlayingAnimation;
@@ -311,6 +405,7 @@ impl RoleController {
             anim.query_interface::<IComponent>().unwrap(),
         );
         self.replay_anim();
+        true
     }
 
     pub fn continue_anim(&self) {
@@ -571,6 +666,16 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
     }
 
     let animated_mesh = AnimatedMeshComponent::new(entity, component_factory.clone());
+    if !mv3file.unknown_data.is_empty() {
+        match super::actor_tags::ActorTags::decode(&mv3file.unknown_data) {
+            Ok(tags) => animated_mesh
+                .set_attachment_sampler(Rc::new(move |name, time| tags.sample(name, time))),
+            Err(error) => log::warn!(
+                "MV3 attachments unavailable in {}: {error:#}",
+                path.as_ref().display()
+            ),
+        }
+    }
     // MV3 bounds are already in world units, unlike its packed frame vertices.
     // Reflect X/Z exactly as the frame parser does.
     if let Some(first) = mv3file.models.first() {
@@ -593,15 +698,938 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
 }
 
 #[cfg(test)]
-mod actor_animation_tests {
+pub(crate) mod actor_animation_tests {
     use super::*;
     use crate::openpal3::combat::{
         actor_animation::{ActorAnimation, ActorAnimationError},
         battle::{BattleState, PhysicalActor},
+        blink_travel::ActorBlinkTravel,
         commands::{AttackMarkers, BattleCommands},
+        reaction_presentation::HitReaction,
         timeline::Opening,
     };
     use crate::openpal3::states::stats::{Attributes, Resources};
+
+    struct AlphaObject(Cell<Option<f32>>, Cell<bool>);
+
+    impl radiance::rendering::RenderObject for AlphaObject {
+        fn update_vertices(
+            &self,
+            _: &dyn Fn(std::cell::RefMut<radiance::rendering::VertexBuffer>),
+        ) {
+        }
+
+        fn set_alpha_override(&self, alpha: Option<f32>) -> bool {
+            if alpha.is_some() && self.1.get() {
+                return false;
+            }
+            self.0.set(alpha);
+            true
+        }
+    }
+
+    #[derive(Default)]
+    struct AlphaFactory(RefCell<Vec<Rc<AlphaObject>>>);
+
+    impl ComponentFactory for AlphaFactory {
+        fn supports_alpha_override(&self, material: &MaterialDef) -> bool {
+            material.program() == radiance::rendering::ShaderProgram::Pal3Actor
+        }
+
+        fn create_texture(
+            &self,
+            _: &radiance::rendering::TextureDef,
+        ) -> Box<dyn radiance::rendering::Texture> {
+            unreachable!()
+        }
+
+        fn create_imgui_texture(
+            &self,
+            _: &[u8],
+            _: u32,
+            _: u32,
+            _: u32,
+            _: Option<imgui::TextureId>,
+        ) -> (Box<dyn radiance::rendering::Texture>, imgui::TextureId) {
+            unreachable!()
+        }
+
+        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
+            unreachable!()
+        }
+
+        fn create_render_object(
+            &self,
+            _: radiance::rendering::VertexBuffer,
+            _: Vec<u32>,
+            _: &MaterialDef,
+            _: bool,
+        ) -> radiance::rendering::RenderObjectHandle {
+            let object = Rc::new(AlphaObject(Cell::new(None), Cell::new(false)));
+            self.0.borrow_mut().push(object.clone());
+            radiance::rendering::RenderObjectHandle::from_dyn(object)
+        }
+
+        fn create_rendering_component(
+            &self,
+            objects: Vec<radiance::rendering::RenderObjectHandle>,
+        ) -> radiance::rendering::RenderingComponent {
+            super::super::mechanism_tests::UnusedFactory.create_rendering_component(objects)
+        }
+
+        fn create_video_player(&self) -> Box<radiance::rendering::VideoPlayer> {
+            unreachable!()
+        }
+
+        fn create_render_target(
+            &self,
+            _: u32,
+            _: u32,
+        ) -> Box<dyn radiance::rendering::RenderTarget> {
+            unreachable!()
+        }
+    }
+
+    fn alpha_clip(
+        entity: ComRc<IEntity>,
+        factory: Rc<dyn ComponentFactory>,
+        program: radiance::rendering::ShaderProgram,
+    ) -> ComRc<IAnimatedMeshComponent> {
+        let component = AnimatedMeshComponent::new(entity, factory.clone());
+        let geometry = Geometry::new(
+            &[Vec3::new(0., 0., 0.)],
+            None,
+            &[],
+            vec![0],
+            MaterialDef::builder(program).build(),
+        );
+        component.set_morph_targets(
+            vec![MorphTarget::new(
+                vec![geometry.clone(), geometry],
+                0.,
+                factory,
+            )],
+            0.,
+        );
+        ComRc::from_object(component)
+    }
+
+    #[test]
+    fn model_alpha_survives_cached_and_new_clips_and_does_not_touch_shadow_children() {
+        use radiance::rendering::ShaderProgram;
+        let factory = Rc::new(AlphaFactory::default());
+        let assets = Rc::new(AssetManager::new(
+            factory.clone(),
+            Rc::new(MiniFs::new(true)),
+        ));
+        let entity = CoreEntity::create("alpha actor".into(), true);
+        let idle = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+        let role = RoleController::new_from_idle_animation(
+            entity.clone(),
+            assets,
+            "test",
+            "idle",
+            idle.clone(),
+        );
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        entity.load();
+        let shadow = CoreEntity::create("shadow".into(), true);
+        let _shadow_clip = alpha_clip(
+            shadow.clone(),
+            factory.clone(),
+            ShaderProgram::TexturedNoLight,
+        );
+        let shadow_objects = factory.0.borrow()[factory.0.borrow().len() - 2..].to_vec();
+        entity.attach(shadow);
+        let first_objects =
+            factory.0.borrow()[factory.0.borrow().len() - 4..factory.0.borrow().len() - 2].to_vec();
+        assert!(role.set_model_alpha(Some(-0.25)));
+        assert_eq!(role.model_alpha(), Some(-0.25));
+        assert!(
+            first_objects
+                .iter()
+                .all(|object| object.0.get() == Some(-0.25))
+        );
+        assert!(shadow_objects.iter().all(|object| object.0.get().is_none()));
+        assert!(!role.set_model_alpha(Some(f32::NAN)));
+        assert_eq!(role.model_alpha(), Some(-0.25));
+        let other = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+        role.play_anim_mesh("other".into(), other.clone(), RoleAnimationRepeatMode::Loop);
+        let check_current = |expected| {
+            let objects = factory.0.borrow();
+            assert!(
+                objects[objects.len() - 2..]
+                    .iter()
+                    .all(|object| object.0.get() == expected)
+            );
+        };
+        check_current(Some(-0.25));
+        assert!(role.set_model_alpha(Some(0.44)));
+        assert!(role.try_play_anim("idle", RoleAnimationRepeatMode::Loop));
+        check_current(Some(0.44));
+        idle.inner::<AnimatedMeshComponent>().on_loading();
+        check_current(Some(0.44));
+        let playback_id = role.playback_id();
+        let unsupported = alpha_clip(
+            entity.clone(),
+            factory.clone(),
+            ShaderProgram::TexturedNoLight,
+        );
+        role.play_anim_mesh(
+            "unsupported".into(),
+            unsupported,
+            RoleAnimationRepeatMode::Loop,
+        );
+        assert_eq!(role.active_animation_name(), "idle");
+        assert_eq!(role.playback_id(), playback_id);
+        check_current(Some(0.44));
+        assert!(role.set_model_alpha(Some(0.44)));
+        assert!(role.set_model_alpha(None));
+        assert!(role.try_play_anim("other", RoleAnimationRepeatMode::Loop));
+        check_current(None);
+        assert!(shadow_objects.iter().all(|object| object.0.get().is_none()));
+        entity.unload();
+    }
+
+    #[test]
+    fn model_alpha_preflight_rejects_mixed_materials_without_partial_updates() {
+        use radiance::rendering::ShaderProgram;
+        let factory = Rc::new(AlphaFactory::default());
+        let entity = CoreEntity::create("unsupported alpha".into(), true);
+        let clip = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+        let component = clip.inner::<AnimatedMeshComponent>();
+        let unsupported = Geometry::new(
+            &[Vec3::new(0., 0., 0.)],
+            None,
+            &[],
+            vec![0],
+            MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+        );
+        component.set_morph_targets(
+            vec![MorphTarget::new(
+                vec![
+                    Geometry::new(
+                        &[Vec3::new(0., 0., 0.)],
+                        None,
+                        &[],
+                        vec![0],
+                        MaterialDef::builder(ShaderProgram::Pal3Actor).build(),
+                    ),
+                    unsupported,
+                ],
+                0.,
+                factory.clone(),
+            )],
+            0.,
+        );
+        assert!(!component.set_alpha_override(Some(0.5)));
+        assert!(
+            factory
+                .0
+                .borrow()
+                .iter()
+                .all(|object| object.0.get().is_none())
+        );
+        assert!(component.set_alpha_override(None));
+    }
+
+    #[test]
+    fn model_alpha_includes_hidden_weapon_nodes_reloads_and_rolls_back_backend_failure() {
+        use radiance::rendering::ShaderProgram;
+        let factory = Rc::new(AlphaFactory::default());
+        let assets = Rc::new(AssetManager::new(
+            factory.clone(),
+            Rc::new(MiniFs::new(true)),
+        ));
+        let entity = CoreEntity::create("weapon alpha".into(), true);
+        let idle = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+        let role =
+            RoleController::new_from_idle_animation(entity.clone(), assets, "test", "idle", idle);
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        entity.load();
+        assert!(role.set_model_alpha(Some(0.44)));
+        let body_objects = factory.0.borrow()[factory.0.borrow().len() - 2..].to_vec();
+        let meshes: Vec<ComRc<IStaticMeshComponent>> = (0..2)
+            .map(|index| {
+                let node = CoreEntity::create(format!("weapon-{index}"), false);
+                let geometry = Geometry::new(
+                    &[Vec3::new(0., 0., 0.)],
+                    None,
+                    &[],
+                    vec![0],
+                    MaterialDef::builder(ShaderProgram::Pal3Actor).build(),
+                );
+                ComRc::from_object(StaticMeshComponent::new(
+                    node,
+                    vec![geometry.clone(), geometry],
+                    factory.clone(),
+                ))
+            })
+            .collect();
+        assert!(role.bind_weapon_meshes(meshes.clone()));
+        for mesh in &meshes {
+            mesh.inner::<StaticMeshComponent>().on_loading();
+        }
+        let weapon_objects = factory.0.borrow()[factory.0.borrow().len() - 4..].to_vec();
+        assert!(
+            body_objects
+                .iter()
+                .chain(&weapon_objects)
+                .all(|object| object.0.get() == Some(0.44))
+        );
+        let playback = role.playback_id();
+        assert!(role.set_model_alpha(Some(0.)));
+        assert!(
+            body_objects
+                .iter()
+                .chain(&weapon_objects)
+                .all(|object| object.0.get() == Some(0.))
+        );
+        meshes[1].inner::<StaticMeshComponent>().on_loading();
+        let current_objects = factory.0.borrow()[factory.0.borrow().len() - 2..].to_vec();
+        let current_weapon = &current_objects[1];
+        assert_eq!(current_weapon.0.get(), Some(0.));
+        current_weapon.1.set(true);
+        assert!(!role.set_model_alpha(Some(0.75)));
+        assert_eq!(role.model_alpha(), Some(0.));
+        assert!(
+            body_objects
+                .iter()
+                .chain(&weapon_objects)
+                .chain(&current_objects)
+                .all(|object| object.0.get() == Some(0.))
+        );
+        current_weapon.1.set(false);
+        assert!(role.set_model_alpha(None));
+        // The retired pre-reload weapon object is deliberately not mutated.
+        assert!(body_objects.iter().all(|object| object.0.get().is_none()));
+        assert!(
+            weapon_objects[..2]
+                .iter()
+                .all(|object| object.0.get().is_none())
+        );
+        assert!(
+            weapon_objects[2..]
+                .iter()
+                .all(|object| object.0.get() == Some(0.))
+        );
+        assert!(
+            current_objects
+                .iter()
+                .all(|object| object.0.get().is_none())
+        );
+        assert_eq!(role.playback_id(), playback);
+        entity.unload();
+    }
+
+    fn blink_actor(
+        program: radiance::rendering::ShaderProgram,
+    ) -> (ComRc<IEntity>, ComRc<IRoleController>, Rc<AlphaFactory>) {
+        let factory = Rc::new(AlphaFactory::default());
+        let assets = Rc::new(AssetManager::new(
+            factory.clone(),
+            Rc::new(MiniFs::new(true)),
+        ));
+        let entity = CoreEntity::create("blink body".into(), true);
+        let idle = alpha_clip(entity.clone(), factory.clone(), program);
+        let controller: ComRc<IRoleController> = ComRc::from_object(
+            RoleController::new_from_idle_animation(entity.clone(), assets, "test", "z04", idle),
+        );
+        entity.add_component(
+            IRoleController::uuid(),
+            controller.query_interface::<IComponent>().unwrap(),
+        );
+        let role = controller.inner::<RoleController>();
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        entity.load();
+        let attack = alpha_clip(entity.clone(), factory.clone(), program);
+        role.play_anim_mesh("attack".into(), attack, RoleAnimationRepeatMode::Repeat(1));
+        (entity, controller, factory)
+    }
+
+    pub(crate) fn blink_melee_fixture() -> (ComRc<IEntity>, ComRc<IRoleController>) {
+        let (entity, controller, factory) =
+            blink_actor(radiance::rendering::ShaderProgram::Pal3Actor);
+        let role = controller.inner::<RoleController>();
+        for name in ["z01", "z02", "z03", "z05", "z17", "z18", "z141", "z142"] {
+            let clip = alpha_clip(
+                entity.clone(),
+                factory.clone(),
+                radiance::rendering::ShaderProgram::Pal3Actor,
+            );
+            if name == "z02" {
+                clip.inner::<AnimatedMeshComponent>()
+                    .set_animation_events(vec![
+                        AnimationEvent::new("work".into(), 0.),
+                        AnimationEvent::new("work1".into(), 0.),
+                    ]);
+            }
+            role.play_anim_mesh(name.into(), clip, RoleAnimationRepeatMode::Loop);
+        }
+        assert!(role.try_play_anim("z04", RoleAnimationRepeatMode::Loop));
+        (entity, controller)
+    }
+
+    pub(crate) fn alpha_test_factory() -> Rc<dyn ComponentFactory> {
+        Rc::new(AlphaFactory::default())
+    }
+
+    struct WeaponAlphaFixture {
+        entity: ComRc<IEntity>,
+        controller: ComRc<IRoleController>,
+        factory: Rc<AlphaFactory>,
+        nodes: Vec<ComRc<IEntity>>,
+        shadow: ComRc<IEntity>,
+    }
+
+    fn weapon_alpha_fixture() -> WeaponAlphaFixture {
+        use radiance::rendering::ShaderProgram;
+        let (entity, controller, factory) = blink_actor(ShaderProgram::Pal3Actor);
+        let role = controller.inner::<RoleController>();
+        assert!(role.set_model_alpha(Some(0.2)));
+        let mut meshes = Vec::new();
+        let mut nodes = Vec::new();
+        for index in 0..2 {
+            let node = CoreEntity::create(format!("status weapon {index}"), index == 0);
+            let geometry = Geometry::new(
+                &[Vec3::new(0., 0., 0.)],
+                None,
+                &[],
+                vec![0],
+                MaterialDef::builder(ShaderProgram::Pal3Actor).build(),
+            );
+            let mesh: ComRc<IStaticMeshComponent> = ComRc::from_object(StaticMeshComponent::new(
+                node.clone(),
+                vec![geometry],
+                factory.clone(),
+            ));
+            node.add_component(
+                IStaticMeshComponent::uuid(),
+                mesh.query_interface::<IComponent>().unwrap(),
+            );
+            node.load();
+            entity.attach(node.clone());
+            nodes.push(node);
+            meshes.push(mesh);
+        }
+        assert!(role.bind_weapon_meshes(meshes));
+        let shadow = CoreEntity::create("status shadow".into(), true);
+        let _shadow_clip = alpha_clip(
+            shadow.clone(),
+            factory.clone(),
+            ShaderProgram::TexturedNoLight,
+        );
+        entity.attach(shadow.clone());
+        WeaponAlphaFixture {
+            entity,
+            controller,
+            factory,
+            nodes,
+            shadow,
+        }
+    }
+
+    impl WeaponAlphaFixture {
+        fn assert_rendered_alpha(&self, expected: Option<f32>) {
+            use radiance::rendering::RenderObject;
+            for node in std::iter::once(&self.entity)
+                .chain(&self.nodes)
+                .chain(std::iter::once(&self.shadow))
+            {
+                let rendering = node.get_rendering_component().unwrap();
+                assert!(!rendering.render_objects().is_empty());
+                for handle in rendering.render_objects() {
+                    let objects = self.factory.0.borrow();
+                    let object = objects
+                        .iter()
+                        .find(|object| {
+                            std::ptr::eq(
+                                Rc::as_ptr(object).cast::<()>(),
+                                (handle.as_dyn() as *const dyn RenderObject).cast::<()>(),
+                            )
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        object.0.get(),
+                        if node.name() == "status shadow" {
+                            None
+                        } else {
+                            expected
+                        }
+                    );
+                }
+            }
+            assert!(self.nodes[0].visible());
+            assert!(!self.nodes[1].visible());
+        }
+    }
+
+    fn assert_status_opacity(invulnerable: bool, active: bool, expected: Option<f32>) {
+        use crate::openpal3::combat::reaction_presentation::restore_status_opacity;
+        let fixture = weapon_alpha_fixture();
+        let role = fixture.controller.inner::<RoleController>();
+        role.set_active(active);
+        let playback = role.playback_id();
+        restore_status_opacity(&fixture.entity, invulnerable).unwrap();
+        assert_eq!(role.model_alpha(), expected);
+        assert_eq!(role.playback_id(), playback);
+        assert_eq!(role.is_active(), active);
+        if !active {
+            role.set_active(true);
+        }
+        fixture.assert_rendered_alpha(expected);
+        fixture.entity.unload();
+    }
+
+    #[test]
+    fn opaque_restore_does_not_require_alpha_backend_or_restart_animation() {
+        use crate::openpal3::combat::status_opacity::ActorOpacityRestore;
+        let (entity, controller, _) =
+            blink_actor(radiance::rendering::ShaderProgram::TexturedNoLight);
+        let role = controller.inner::<RoleController>();
+        assert!(!role.supports_model_alpha());
+        let playback = role.playback_id();
+        let mut restore = ActorOpacityRestore::new(entity.clone(), 0.).unwrap();
+        restore.advance_to(0., false).unwrap();
+        assert!(restore.active());
+        restore.advance_to(0.1, true).unwrap();
+        assert!(!restore.active());
+        assert_eq!(role.model_alpha(), None);
+        assert_eq!(role.playback_id(), playback);
+        entity.unload();
+    }
+
+    #[test]
+    fn opacity_restore_updates_body_and_both_weapons_across_clip_changes_and_backend_retry() {
+        use crate::openpal3::combat::status_opacity::ActorOpacityRestore;
+        let fixture = weapon_alpha_fixture();
+        let role = fixture.controller.inner::<RoleController>();
+        let mut restore = ActorOpacityRestore::new(fixture.entity.clone(), 17.).unwrap();
+        for object in fixture.factory.0.borrow().iter() {
+            object.1.set(true);
+        }
+        assert!(restore.advance_to(17.5, true).is_err());
+        assert_eq!(role.model_alpha(), Some(0.2));
+        fixture.assert_rendered_alpha(Some(0.2));
+        for object in fixture.factory.0.borrow().iter() {
+            object.1.set(false);
+        }
+        // A failed first dispatch must not capture the old starting property.
+        assert!(role.set_model_alpha(Some(0.3)));
+        restore.advance_to(17.5, true).unwrap();
+        assert_eq!(role.model_alpha(), Some(0.65));
+        fixture.assert_rendered_alpha(Some(0.65));
+        assert!(role.try_play_anim("z04", RoleAnimationRepeatMode::Loop));
+        let playback = role.playback_id();
+        for (now, active) in [(18., true), (18.001, true), (18.002, false)] {
+            restore.advance_to(now, true).unwrap();
+            assert_eq!(role.model_alpha(), None);
+            assert_eq!(restore.active(), active);
+            assert_eq!(role.playback_id(), playback);
+            fixture.assert_rendered_alpha(None);
+        }
+        assert!(role.set_model_alpha(Some(0.4)));
+        restore.advance_to(19., false).unwrap();
+        assert_eq!(role.model_alpha(), Some(0.4));
+        fixture.assert_rendered_alpha(Some(0.4));
+        fixture.entity.unload();
+    }
+
+    #[test]
+    fn status_opacity_preserves_condition23_and_updates_hidden_weapons_without_shadow_or_playback_changes()
+     {
+        for invulnerable in [false, true] {
+            for active in [false, true] {
+                assert_status_opacity(invulnerable, active, invulnerable.then_some(0.44));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_STATUS_ALPHA_ORACLE; original status helper, controlled renderer"]
+    fn status_opacity_matches_native_condition23_helper() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_STATUS_ALPHA_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["helpers"].as_array().unwrap() {
+            let request = &case["request"];
+            let expected = request["enabled"]
+                .as_bool()
+                .unwrap()
+                .then(|| request["alpha"].as_f64().unwrap() as f32);
+            assert_status_opacity(
+                case["invulnerable"].as_bool().unwrap(),
+                case["actor_enabled"].as_bool().unwrap(),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn actor_blink_applies_body_fade_teleport_and_rest_yaw_without_fading_shadow() {
+        use radiance::rendering::ShaderProgram;
+        let (entity, controller, factory) = blink_actor(ShaderProgram::Pal3Actor);
+        let shadow = CoreEntity::create("blink shadow".into(), true);
+        let _shadow_clip = alpha_clip(
+            shadow.clone(),
+            factory.clone(),
+            ShaderProgram::TexturedNoLight,
+        );
+        let shadow_objects = factory.0.borrow()[factory.0.borrow().len() - 2..].to_vec();
+        entity.attach(shadow);
+        let role = controller.inner::<RoleController>();
+        let playback = role.playback_id();
+        let target = Vec3::new(100., 0., 0.);
+        let mut travel = ActorBlinkTravel::new(entity.clone(), 2, target, 37.).unwrap();
+        assert_eq!(role.playback_id(), playback);
+        let first = travel.advance(0.2, true, false).unwrap();
+        assert!(first.travel.start_animation);
+        assert_eq!(role.active_animation_name(), "z04");
+        assert_eq!(role.model_alpha(), Some(0.5));
+        assert_eq!(entity.transform().borrow().position().x, 0.);
+        let body_objects = factory.0.borrow()[factory.0.borrow().len() - 2..].to_vec();
+        assert!(
+            body_objects
+                .iter()
+                .all(|object| object.0.get() == Some(0.5))
+        );
+        travel.advance(0.125, true, false).unwrap();
+        assert!(travel.advance(f64::NAN, true, false).is_err());
+        let jumped = travel.advance(0.125, true, false).unwrap();
+        assert!(!jumped.travel.finished);
+        assert_eq!(entity.transform().borrow().position().x, target.x);
+        assert_eq!(role.model_alpha(), Some(-0.125));
+        let transform = entity.transform();
+        let transform = transform.borrow();
+        let yaw = transform.matrix()[0][2]
+            .atan2(transform.matrix()[2][2])
+            .to_degrees();
+        assert!((yaw - 37.).abs() < 0.0002);
+        drop(transform);
+        travel.advance(0.25, true, false).unwrap();
+        let done = travel.advance(0.25, true, false).unwrap();
+        assert!(done.travel.finished);
+        assert_eq!(done.travel.stop_sound, Some("we014"));
+        assert_eq!(role.model_alpha(), None);
+        assert!(body_objects.iter().all(|object| object.0.get().is_none()));
+        assert!(shadow_objects.iter().all(|object| object.0.get().is_none()));
+        entity.unload();
+    }
+
+    #[test]
+    fn actor_blink_rejects_stale_playback_and_reinitializes_from_current_model_state() {
+        use radiance::rendering::ShaderProgram;
+        let (entity, controller, _) = blink_actor(ShaderProgram::Pal3Actor);
+        let role = controller.inner::<RoleController>();
+        let mut travel =
+            ActorBlinkTravel::new(entity.clone(), 2, Vec3::new(100., 0., 0.), 37.).unwrap();
+        // A direct mesh restart does not change the role token.
+        role.active_animation().play(true);
+        assert!(travel.advance(0.2, true, false).is_err());
+        assert_eq!(role.model_alpha(), None);
+        travel.reinitialize().unwrap();
+        travel.advance(0.2, true, false).unwrap();
+        assert!(role.try_play_anim("attack", RoleAnimationRepeatMode::Repeat(1)));
+        assert!(travel.advance(0.1, true, false).is_err());
+        assert_eq!(role.model_alpha(), Some(0.5));
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(80., 0., 0.));
+        travel.reinitialize().unwrap();
+        assert_eq!(role.model_alpha(), Some(0.5));
+        assert!(
+            travel
+                .advance(0.1, true, false)
+                .unwrap()
+                .travel
+                .start_animation
+        );
+        assert_eq!(role.model_alpha(), Some(0.25));
+        assert_eq!(entity.transform().borrow().position().x, 80.);
+        role.set_auto_play_idle(true);
+        assert!(travel.advance(0.1, true, false).is_err());
+        assert_eq!(role.model_alpha(), Some(0.25));
+        role.set_auto_play_idle(false);
+        travel.reinitialize().unwrap();
+        travel.advance(0.2, true, false).unwrap();
+        assert_eq!(entity.transform().borrow().position().x, 100.);
+        assert!(role.model_alpha().unwrap() < 0.);
+        travel.reinitialize().unwrap();
+        let snap = travel.advance(0., true, false).unwrap();
+        assert!(snap.travel.finished);
+        assert!(!snap.travel.start_animation);
+        assert_eq!(role.model_alpha(), None);
+        entity.unload();
+    }
+
+    #[test]
+    fn actor_blink_preflights_alpha_but_near_snap_does_not_require_a_fade_backend() {
+        use radiance::rendering::ShaderProgram;
+        let (entity, controller, _) = blink_actor(ShaderProgram::TexturedNoLight);
+        let role = controller.inner::<RoleController>();
+        let playback = role.playback_id();
+        assert!(ActorBlinkTravel::new(entity.clone(), 2, Vec3::new(100., 0., 0.), 37.,).is_err());
+        assert_eq!(role.playback_id(), playback);
+        assert_eq!(role.active_animation_name(), "attack");
+        assert_eq!(role.model_alpha(), None);
+        let mut near =
+            ActorBlinkTravel::new(entity.clone(), 2, Vec3::new(1.5, 0., 0.), 37.).unwrap();
+        let step = near.advance(0.2, true, true).unwrap();
+        assert!(step.travel.finished);
+        assert!(!step.travel.start_animation);
+        assert!(step.particle.is_none());
+        assert_eq!(entity.transform().borrow().position().x, 1.5);
+        assert_eq!(role.playback_id(), playback);
+        entity.unload();
+    }
+
+    #[test]
+    fn actor_blink_failed_alpha_does_not_advance_phase_and_disabled_cleanup_keeps_status_cap() {
+        use radiance::rendering::ShaderProgram;
+        let (entity, controller, factory) = blink_actor(ShaderProgram::Pal3Actor);
+        let role = controller.inner::<RoleController>();
+        let mut travel =
+            ActorBlinkTravel::new(entity.clone(), 2, Vec3::new(100., 0., 0.), 37.).unwrap();
+        travel.advance(0.2, true, false).unwrap();
+        let body_objects = factory.0.borrow()[factory.0.borrow().len() - 2..].to_vec();
+        body_objects[1].1.set(true);
+        assert!(travel.advance(0.25, true, false).is_err());
+        assert_eq!(role.model_alpha(), Some(0.5));
+        assert_eq!(entity.transform().borrow().position().x, 0.);
+        assert!(
+            body_objects
+                .iter()
+                .all(|object| object.0.get() == Some(0.5))
+        );
+        body_objects[1].1.set(false);
+        travel.advance(0.25, true, false).unwrap();
+        assert_eq!(role.model_alpha(), Some(-0.125));
+        assert_eq!(entity.transform().borrow().position().x, 100.);
+        let step = travel.advance(0., false, true).unwrap();
+        assert!(step.travel.finished);
+        assert_eq!(step.travel.stop_sound, Some("we014"));
+        assert_eq!(role.model_alpha(), Some(0.44));
+        drop(travel);
+        assert_eq!(role.model_alpha(), Some(0.44));
+        entity.unload();
+    }
+
+    #[test]
+    fn long_kui_reaction_callback_preserves_blink_alpha_until_its_group_owner_resets_it() {
+        use radiance::rendering::ShaderProgram;
+        let (entity, controller, factory) = blink_actor(ShaderProgram::Pal3Actor);
+        let role = controller.inner::<RoleController>();
+        for name in ["z05", "z17", "z18", "z141", "z142"] {
+            let clip = alpha_clip(entity.clone(), factory.clone(), ShaderProgram::Pal3Actor);
+            role.play_anim_mesh(name.into(), clip, RoleAnimationRepeatMode::Repeat(1));
+        }
+        for (hp, defending, clip, idle) in [
+            (100, false, "z05", "z04"),
+            (1, false, "z05", "z17"),
+            (100, true, "z142", "z141"),
+            (0, false, "z05", "z18"),
+        ] {
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(0., 0., 0.));
+            assert!(role.try_play_anim("attack", RoleAnimationRepeatMode::Repeat(1)));
+            assert!(role.set_model_alpha(None));
+            let mut blink =
+                ActorBlinkTravel::new(entity.clone(), 2, Vec3::new(100., 0., 0.), 37.).unwrap();
+            blink.advance(0.2, true, false).unwrap();
+            assert_eq!(role.model_alpha(), Some(0.5));
+            let mut actor = PhysicalActor::new(
+                1,
+                Attributes {
+                    hp: 100,
+                    ..Default::default()
+                },
+                Resources {
+                    hp,
+                    ..Default::default()
+                },
+            );
+            actor.vitals.defending = defending;
+            actor.vitals.enabled = hp > 0;
+            let mut actors = std::array::from_fn(|_| None);
+            actors[2] = Some(actor);
+            let battle = BattleState::new(actors, Opening::Normal, 6, 0);
+            let mut reaction = HitReaction::start(&battle, 2, entity.clone()).unwrap();
+            assert_eq!(role.active_animation_name(), clip);
+            assert_eq!(role.model_alpha(), Some(0.5));
+            assert!(blink.advance(0., true, false).is_err());
+            let started = reaction.advance(&battle, true).unwrap();
+            assert_eq!(
+                started.sound,
+                Some(if defending { "we020" } else { "we017" })
+            );
+            assert_eq!(started.footstep_volume, Some(0.25));
+            assert!(!started.over);
+            entity.update(0.1);
+            entity.update(0.1);
+            let over = reaction.advance(&battle, true).unwrap();
+            assert!(over.over);
+            assert!(!over.hidden);
+            assert!(over.sound.is_none());
+            assert_eq!(over.footstep_volume, Some(0.01));
+            assert!(reaction.advance(&battle, true).unwrap().finished);
+            assert_eq!(role.active_animation_name(), idle);
+            assert_eq!(role.model_alpha(), Some(0.5));
+            assert_eq!(entity.transform().borrow().position().x, 0.);
+            if hp > 0 {
+                blink.reinitialize().unwrap();
+                blink.advance(0.1, true, false).unwrap();
+                assert_eq!(role.model_alpha(), Some(0.25));
+            }
+        }
+        entity.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_BLINK_TRAVEL_ORACLE; controlled alpha backend"]
+    fn shipped_actor_blink_binding_matches_original_motion_and_alpha_frames() {
+        let factory = Rc::new(AlphaFactory::default());
+        let assets = Rc::new(AssetManager::new(
+            factory,
+            Rc::new(packfs::init_virtual_fs(
+                Path::new(&std::env::var("PAL3_ASSET_PATH").unwrap()),
+                None,
+            )),
+        ));
+        // Model101 verifies the binding, not Long Kui's still-unverified model/weapon setup.
+        let entity = create_mv3_entity(assets, "101", "c01", "blink asset".into(), true).unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        entity.load();
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_BLINK_TRAVEL_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in oracle["cases"].as_array().unwrap() {
+            let vector = |value: &serde_json::Value| {
+                Vec3::new(
+                    -(value[0].as_f64().unwrap() as f32),
+                    value[1].as_f64().unwrap() as f32,
+                    -(value[2].as_f64().unwrap() as f32),
+                )
+            };
+            assert!(role.try_play_anim("c01", RoleAnimationRepeatMode::Loop));
+            let first_alpha = case["frames"][0]["alpha_before"].as_f64().unwrap() as f32;
+            assert!(role.set_model_alpha((first_alpha != 1.).then_some(first_alpha)));
+            entity
+                .transform()
+                .borrow_mut()
+                .clear_rotation()
+                .set_position(&vector(&case["start"]));
+            let mut travel = ActorBlinkTravel::new(
+                entity.clone(),
+                case["slot"].as_u64().unwrap() as usize,
+                vector(&case["target"]),
+                case["rest_yaw"].as_f64().unwrap() as f32,
+            )
+            .unwrap();
+            for frame in case["frames"].as_array().unwrap() {
+                let delta = frame["delta"].as_f64().unwrap();
+                let step = travel
+                    .advance(
+                        delta,
+                        frame["enabled"].as_bool().unwrap(),
+                        case["condition23"].as_bool().unwrap(),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    step.travel.finished,
+                    frame["done"].as_bool().unwrap(),
+                    "{case}"
+                );
+                assert_eq!(
+                    role.model_alpha().is_some(),
+                    frame["transparent"].as_bool().unwrap(),
+                    "{case}"
+                );
+                assert!(
+                    (role.model_alpha().unwrap_or(1.)
+                        - frame["alpha_after"].as_f64().unwrap() as f32)
+                        .abs()
+                        < 0.000002,
+                    "{case}"
+                );
+                let transform = entity.transform();
+                let transform = transform.borrow();
+                assert!(
+                    Vec3::norm(&Vec3::sub(
+                        &transform.position(),
+                        &vector(&frame["position"])
+                    )) < 0.0002,
+                    "{case}"
+                );
+                let yaw = transform.matrix()[0][2]
+                    .atan2(transform.matrix()[2][2])
+                    .to_degrees();
+                let expected_yaw = frame["yaw"].as_f64().unwrap() as f32;
+                let difference = (yaw - expected_yaw + 180.).rem_euclid(360.) - 180.;
+                assert!(difference.abs() < 0.0002, "{case}: {yaw}/{expected_yaw}");
+                drop(transform);
+                entity.update(delta as f32);
+            }
+        }
+        entity.unload();
+    }
+
+    #[test]
+    #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+    fn shipped_actor_model_alpha_survives_preparation_and_idle_attack_clip_switches() {
+        let factory = Rc::new(AlphaFactory::default());
+        let assets = Rc::new(AssetManager::new(
+            factory.clone(),
+            Rc::new(packfs::init_virtual_fs(
+                Path::new(&std::env::var("PAL3_ASSET_PATH").unwrap()),
+                None,
+            )),
+        ));
+        let entity = create_mv3_entity(assets, "101", "c01", "alpha asset".into(), true).unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        entity.load();
+        assert!(role.set_model_alpha(Some(0.5)));
+        let current = entity.get_rendering_component().unwrap();
+        assert!(role.prepare_anim("z04"));
+        assert!(role.prepare_anim("z01"));
+        assert!(Rc::ptr_eq(
+            &current,
+            &entity.get_rendering_component().unwrap()
+        ));
+        for clip in ["z04", "z01", "z04"] {
+            let first = factory.0.borrow().len();
+            assert!(role.try_play_anim(clip, RoleAnimationRepeatMode::Loop));
+            let objects = factory.0.borrow();
+            assert!(objects.len() > first);
+            assert!(
+                objects[first..]
+                    .iter()
+                    .all(|object| object.0.get() == Some(0.5))
+            );
+        }
+        assert!(role.set_model_alpha(None));
+        let first = factory.0.borrow().len();
+        assert!(role.try_play_anim("c01", RoleAnimationRepeatMode::Loop));
+        assert!(
+            factory.0.borrow()[first..]
+                .iter()
+                .all(|object| object.0.get().is_none())
+        );
+        entity.unload();
+    }
 
     fn fixture() -> (ComRc<IRoleController>, ComRc<IAnimatedMeshComponent>) {
         let factory: Rc<dyn ComponentFactory> =
@@ -629,6 +1657,113 @@ mod actor_animation_tests {
         role.set_active(true);
         role.set_auto_play_idle(false);
         (ComRc::from_object(role), mesh)
+    }
+
+    #[test]
+    fn attachments_follow_the_rendered_pose_through_end_restart_loop_and_hold() {
+        let (controller, mesh) = fixture();
+        let role = controller.inner::<RoleController>();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        component.set_attachment_sampler(Rc::new(|name, time| {
+            (name == "tag").then(|| {
+                let mut matrix = Mat44::new_identity();
+                matrix[0][3] = time;
+                matrix
+            })
+        }));
+        assert!(role.try_play_anim("attack", RoleAnimationRepeatMode::Repeat(1)));
+        let time = || role.attachment_transform("tag").unwrap()[0][3];
+        component.on_updating(0.6);
+        assert_eq!(time(), 0.);
+        component.on_updating(0.6);
+        assert_eq!(time(), 0.6);
+        component.on_updating(0.);
+        assert!(component.morph_animation_state() == MorphAnimationState::Finished);
+        assert_eq!(time(), 1.);
+        component.on_updating(0.5);
+        assert_eq!(time(), 1.);
+        let playback = role.playback_id();
+        assert!(role.attachment_transform("absent").is_none());
+        assert_eq!(role.playback_id(), playback);
+        role.replay_anim();
+        assert_eq!(time(), 1.);
+        component.on_updating(0.);
+        assert_eq!(time(), 0.);
+        component.set_loop_playback(true);
+        component.on_updating(0.6);
+        component.on_updating(0.6);
+        component.on_updating(0.);
+        assert!((time() - 0.2).abs() < 0.000001);
+        component.set_loop_playback(false);
+        component.set_hold_enabled(true);
+        mesh.play(true);
+        for _ in 0..3 {
+            component.on_updating(0.3);
+        }
+        assert!(component.morph_animation_state() == MorphAnimationState::Holding);
+        assert_eq!(time(), 0.6);
+        component.on_updating(0.9);
+        assert_eq!(time(), 0.6);
+        component.on_loading();
+        assert_eq!(time(), 0.);
+        component.on_updating(0.);
+        assert_eq!(time(), 0.6);
+    }
+
+    #[test]
+    #[ignore = "requires original assets via PAL3_ASSET_PATH; no attached weapon rendering"]
+    fn shipped_long_kui_tag_queries_follow_cached_clips_without_changing_alpha_or_playback() {
+        let assets = Rc::new(AssetManager::new(
+            alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let entity =
+            create_mv3_entity(assets.clone(), "106", "z04", "tag-body".into(), true).unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        entity.load();
+        assert!(role.set_model_alpha(Some(0.44)));
+        for clip in ["z04", "z03", "z02", "z05", "z18", "z02", "z04"] {
+            let file = read_mv3(&mut Cursor::new(
+                assets
+                    .vfs()
+                    .read_to_end(assets.mv3_path("106", clip))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let tags = super::super::actor_tags::ActorTags::decode(&file.unknown_data).unwrap();
+            assert!(role.try_play_anim(clip, RoleAnimationRepeatMode::Repeat(1)));
+            assert_eq!(
+                role.attachment_transform("tag_weapon1")
+                    .map(|matrix| *matrix.floats()),
+                tags.sample("tag_weapon1", 0.)
+                    .map(|matrix| *matrix.floats()),
+                "{clip} on loading",
+            );
+            let mesh = role.active_animation();
+            let component = mesh.inner::<AnimatedMeshComponent>();
+            for time in [0., 0.1] {
+                component.on_updating(0.1);
+                let playback = role.playback_id();
+                let mesh_playback = component.playback_id();
+                assert_eq!(
+                    role.attachment_transform("tag_weapon1")
+                        .map(|matrix| *matrix.floats()),
+                    tags.sample("tag_weapon1", time)
+                        .map(|matrix| *matrix.floats()),
+                    "{clip} at {time}",
+                );
+                assert_eq!(role.playback_id(), playback);
+                assert_eq!(component.playback_id(), mesh_playback);
+                assert_eq!(role.model_alpha(), Some(0.44));
+            }
+        }
+        entity.unload();
     }
 
     #[test]

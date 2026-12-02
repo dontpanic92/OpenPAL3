@@ -129,6 +129,7 @@ pub struct BattleState {
     rng: CombatRng,
     money: i32,
     must_fail: bool,
+    pending_deaths: [bool; ACTOR_SLOTS],
 }
 
 impl BattleState {
@@ -155,6 +156,7 @@ impl BattleState {
             rng,
             money,
             must_fail: false,
+            pending_deaths: [false; ACTOR_SLOTS],
         }
     }
 
@@ -177,6 +179,16 @@ impl BattleState {
 
     pub fn set_must_fail(&mut self, must_fail: bool) {
         self.must_fail = must_fail;
+    }
+
+    pub(super) fn take_deaths(&mut self) -> [bool; ACTOR_SLOTS] {
+        std::mem::take(&mut self.pending_deaths)
+    }
+
+    pub(super) fn clear_victory_invulnerability(&mut self) {
+        for actor in self.actors[..5].iter_mut().flatten() {
+            actor.vitals.invulnerable = false;
+        }
     }
 
     /// Native 0x4f7880, before terminal selection and presentation updates.
@@ -708,6 +720,7 @@ impl BattleState {
             .mutate_hp(delta, &mut self.money, self.must_fail && slot == 10);
         let after = actor.vitals.current.hp;
         if mutation.applied && after == 0 {
+            self.pending_deaths[slot] = true;
             actor.death_credit = Some(DeathCredit {
                 source,
                 time: self.timeline.time(),
@@ -822,6 +835,7 @@ mod tests {
         let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
         battle.timeline_mut().advance_to(1.0, [true; ACTOR_SLOTS]);
         assert!(battle.resolve_physical(5, 0).unwrap().reflected);
+        assert_eq!(battle.take_deaths(), std::array::from_fn(|slot| slot == 5));
         assert_eq!(
             battle.actor(5).unwrap().death_credit,
             Some(DeathCredit {
@@ -832,6 +846,7 @@ mod tests {
         battle.set_poison(5, 0, true).unwrap();
         battle.timeline_mut().advance_to(2.0, [true; ACTOR_SLOTS]);
         battle.apply_hp(5, 0, -1);
+        assert!(battle.take_deaths()[5]);
         assert_eq!(
             battle.actor(5).unwrap().death_credit,
             Some(DeathCredit {
@@ -851,6 +866,7 @@ mod tests {
         assert!(battle.normalize_resources()[5]);
         battle.set_poison(5, 0, true).unwrap();
         battle.apply_hp(5, 0, 0);
+        assert_eq!(battle.take_deaths(), [false; ACTOR_SLOTS]);
         assert_eq!(
             battle.actor(5).unwrap().death_credit,
             Some(DeathCredit {
@@ -904,6 +920,49 @@ mod tests {
         assert!(!battle.actor(10).unwrap().vitals.enabled);
         assert!(battle.actor(10).unwrap().vitals.removed);
         assert_eq!(battle.normalize_resources(), [false; ACTOR_SLOTS]);
+        assert_eq!(battle.take_deaths(), [false; ACTOR_SLOTS]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_DEATH_ALPHA_ORACLE from the original executable"]
+    fn fatal_presentation_requests_match_original_hp_mutations() {
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_DEATH_ALPHA_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in oracle["mutations"].as_array().unwrap() {
+            let slot = case["source"].as_u64().unwrap() as usize;
+            let mut actor = PhysicalActor::new(
+                1,
+                Attributes {
+                    hp: 100,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: case["hp"].as_i64().unwrap() as i32,
+                    ..Default::default()
+                },
+            );
+            actor.vitals.enabled = case["enabled"].as_bool().unwrap();
+            actor.vitals.removed = case["removed"].as_bool().unwrap();
+            actor.vitals.invulnerable = case["invulnerable"].as_bool().unwrap();
+            let mut actors = std::array::from_fn(|_| None);
+            actors[slot] = Some(actor);
+            let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+            battle.apply_hp(slot, case["delta"].as_i64().unwrap() as i32, -1);
+            assert_eq!(
+                battle.actor(slot).unwrap().vitals.current.hp,
+                case["hp_after"].as_i64().unwrap() as i32,
+                "{case}"
+            );
+            let reset = !case["requests"].as_array().unwrap().is_empty();
+            assert_eq!(
+                battle.take_deaths(),
+                std::array::from_fn(|index| index == slot && reset),
+                "{case}"
+            );
+            assert_eq!(battle.take_deaths(), [false; ACTOR_SLOTS]);
+        }
     }
 
     #[test]

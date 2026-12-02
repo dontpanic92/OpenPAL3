@@ -18,6 +18,7 @@ pub struct StaticMeshComponent {
     model_bounds: Cell<Option<(Vec3, Vec3)>>,
     model_sphere_center: Cell<Option<[f32; 3]>>,
     camera_clip_distance: Cell<Option<f32>>,
+    alpha_override: Cell<Option<f32>>,
     component_factory: Rc<dyn ComponentFactory>,
 }
 
@@ -35,6 +36,7 @@ impl StaticMeshComponent {
             model_bounds: Cell::new(None),
             model_sphere_center: Cell::new(None),
             camera_clip_distance: Cell::new(None),
+            alpha_override: Cell::new(None),
             component_factory,
         }
     }
@@ -48,6 +50,33 @@ impl StaticMeshComponent {
 
     pub fn model_bounds(&self) -> Option<(Vec3, Vec3)> {
         self.model_bounds.get()
+    }
+
+    pub fn supports_alpha_override(&self) -> bool {
+        self.geometries.borrow().iter().all(|geometry| {
+            self.component_factory
+                .supports_alpha_override(&geometry.material)
+        })
+    }
+
+    pub fn set_alpha_override(&self, alpha: Option<f32>) -> bool {
+        if alpha.is_some_and(|value| !value.is_finite() || !self.supports_alpha_override()) {
+            return false;
+        }
+        if let Some(rendering) = self.entity.get_rendering_component() {
+            for (index, object) in rendering.render_objects().iter().enumerate() {
+                if !object.as_dyn().set_alpha_override(alpha) {
+                    for previous in &rendering.render_objects()[..index] {
+                        previous
+                            .as_dyn()
+                            .set_alpha_override(self.alpha_override.get());
+                    }
+                    return false;
+                }
+            }
+        }
+        self.alpha_override.set(alpha);
+        true
     }
 
     pub fn set_model_bounds(&self, bounds: (Vec3, Vec3)) {
@@ -132,6 +161,9 @@ impl IComponentImpl for StaticMeshComponent {
                     &geometry.material,
                     false,
                 );
+                if !ro.as_dyn().set_alpha_override(self.alpha_override.get()) {
+                    log::warn!("Static mesh backend rejected model alpha");
+                }
                 if let Some(distance) = self.camera_clip_distance.get() {
                     ro.as_dyn()
                         .set_camera_clip(Some((self.model_sphere_center.get().unwrap(), distance)));

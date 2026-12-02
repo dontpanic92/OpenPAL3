@@ -6,8 +6,8 @@ use radiance::comdef::{IEntity, IStaticMeshComponent};
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::Vec3;
 use radiance::rendering::{
-    BlendMode, ComponentFactory, LightMapMaterialDef, MaterialDef, Pal3GeomMaterialDef,
-    SimpleMaterialDef,
+    BlendMode, ComponentFactory, LightMapMaterialDef, MaterialDef, Pal3ActorMaterialDef,
+    Pal3GeomMaterialDef, SimpleMaterialDef,
 };
 use radiance::scene::CoreEntity;
 use std::io::BufReader;
@@ -142,6 +142,45 @@ fn load_pol_model<P: AsRef<Path>>(
     }
 
     Ok((geometries, bounds))
+}
+
+pub(crate) fn load_battle_weapon(
+    vfs: &MiniFs,
+    model: &str,
+    texture: &str,
+) -> anyhow::Result<Vec<Geometry>> {
+    let pol = read_pol(&mut BufReader::new(vfs.open(model)?))?;
+    let texture = Path::new(texture);
+    let dds = texture.with_extension("dds");
+    let texture = if vfs.open(&dds).is_ok() {
+        &dds
+    } else {
+        texture
+    };
+    let reader = vfs.open(texture)?;
+    let material = Pal3ActorMaterialDef::create(texture.to_str().unwrap(), |_| Some(reader));
+    let mut geometries = Vec::new();
+    for mesh in &pol.meshes {
+        for info in &mesh.material_info {
+            anyhow::ensure!(
+                info.texture_count == 1,
+                "Unsupported battle weapon material"
+            );
+            let blend = if info.use_alpha == 0 {
+                BlendMode::Opaque
+            } else {
+                BlendMode::AlphaTest
+            };
+            geometries.push(create_geometry(
+                &mesh.vertices,
+                &info.triangles,
+                material.clone().with_blend(blend),
+                true,
+            ));
+        }
+    }
+    anyhow::ensure!(!geometries.is_empty(), "Empty battle weapon model");
+    Ok(geometries)
 }
 
 fn load_material<P: AsRef<Path>>(material: &PolMaterialInfo, vfs: &MiniFs, path: P) -> MaterialDef {

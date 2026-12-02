@@ -8,6 +8,7 @@ use radiance::audio::{AudioMemorySource, Codec};
 use crate::openpal3::states::global_state::GlobalState;
 
 use super::{
+    battle::BattleState,
     effect_playback::{CallbackPlayback, PlaybackError},
     native_integer,
 };
@@ -23,6 +24,16 @@ impl AudioCue {
     pub fn play(&self, state: &mut GlobalState) -> io::Result<()> {
         state.play_combat_sound(&self.name)
     }
+}
+
+/// Native 0x4f8af0 -> clear condition23 with notification, even if already clear.
+pub(super) fn victory_cleanup_cues(battle: &BattleState) -> Vec<AudioCue> {
+    (0..5)
+        .filter(|&slot| battle.actor(slot).is_some())
+        .map(|_| AudioCue {
+            name: "wd020".into(),
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -205,6 +216,58 @@ mod tests {
         fn set_data(&mut self, _data: Vec<u8>, codec: Codec) {
             assert!(codec == Codec::Wav);
             self.0.lock().unwrap().push("data");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_VICTORY_CLEANUP_AUDIO_ORACLE; original condition setter and sound requests"]
+    fn victory_cleanup_cues_match_original_presence_and_condition_boundaries() {
+        use crate::openpal3::{
+            combat::{battle::PhysicalActor, timeline::Opening},
+            states::stats::{Attributes, Resources},
+        };
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_VICTORY_CLEANUP_AUDIO_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["cases"].as_array().unwrap() {
+            let present = case["present"].as_u64().unwrap();
+            let actors = std::array::from_fn(|slot| {
+                if slot < 5 && present & (1 << slot) == 0 || slot > 5 {
+                    return None;
+                }
+                let mut actor = PhysicalActor::new(
+                    20,
+                    Attributes {
+                        hp: 100,
+                        ..Default::default()
+                    },
+                    Resources {
+                        hp: 100,
+                        ..Default::default()
+                    },
+                );
+                actor.vitals.enabled = case["enabled"].as_u64().unwrap() & (1 << slot) != 0;
+                actor.vitals.removed = case["removed"].as_u64().unwrap() & (1 << slot) != 0;
+                actor.vitals.invulnerable =
+                    case["invulnerable"].as_u64().unwrap() & (1 << slot) != 0;
+                actor.unsupported_turn_effects = case["other_conditions"] != 0;
+                Some(actor)
+            });
+            let battle = BattleState::new(actors, Opening::EnemiesReady, 1, 0);
+            let expected: Vec<_> = case["audio"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cue| {
+                    assert_eq!(cue["condition"], 23);
+                    assert_eq!(cue["count"], 1);
+                    AudioCue {
+                        name: cue["name"].as_str().unwrap().into(),
+                    }
+                })
+                .collect();
+            assert_eq!(victory_cleanup_cues(&battle), expected, "{case}");
         }
     }
 
@@ -420,7 +483,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH, OpenAL and silent ALSOFT_DRIVERS=null"]
-    fn original_travel_wavs_play_loop_restart_and_stop_on_real_silent_backend() {
+    fn original_combat_wavs_play_loop_restart_and_stop_on_real_silent_backend() {
         use common::store_ext::StoreExt2;
         use radiance::audio::{AudioEngine, OpenAlAudioEngine};
         assert_eq!(std::env::var("ALSOFT_DRIVERS").unwrap(), "null");
@@ -428,7 +491,11 @@ mod tests {
         let engine = OpenAlAudioEngine::new();
         engine.set_master_volume(0.);
         let mut bank = CombatAudioBank::default();
-        for name in ["we011", "we011b"] {
+        for name in [
+            "we011", "we011b", "we012", "we014", "wd020", "wd023", "wd024", "wd025", "wd026",
+            "wd027", "wd028", "wd029", "wd030", "we015", "we016", "we017", "we018", "we019",
+            "we020",
+        ] {
             let voice = bank
                 .play_with_looping(
                     name,

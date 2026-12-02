@@ -2264,7 +2264,7 @@ pub(crate) fn live_admission_host(
     live_admission_host_with_hp(assets, source, crossings, 10000)
 }
 
-fn live_admission_host_with_hp(
+pub(crate) fn live_admission_host_with_hp(
     assets: Rc<AssetManager>,
     source: usize,
     crossings: usize,
@@ -4929,7 +4929,11 @@ fn shipped_standard_travel_uses_real_looping_clips_and_invalidates_replayed_role
             None,
         )),
     ));
-    for (slot, model, idle, enemy) in [(0, "101", "c01", None), (5, "B06", "z1", Some(706))] {
+    for (slot, model, idle, enemy) in [
+        (0, "101", "c01", None),
+        (2, "106", "z04", None),
+        (5, "B06", "z1", Some(706)),
+    ] {
         let entity =
             super::create_mv3_entity(assets.clone(), model, idle, "travel-actor".into(), true)
                 .unwrap();
@@ -4943,7 +4947,7 @@ fn shipped_standard_travel_uses_real_looping_clips_and_invalidates_replayed_role
         assert!(!travel.advance(0., true).unwrap().finished);
         assert_eq!(
             role.active_animation_name(),
-            if slot == 0 { "z03" } else { "z3" }
+            if slot < 5 { "z03" } else { "z3" }
         );
         assert_eq!(role.repeat_mode(), super::RoleAnimationRepeatMode::Loop);
         let mut finished = false;
@@ -4973,7 +4977,7 @@ fn shipped_standard_travel_uses_real_looping_clips_and_invalidates_replayed_role
         let mut rest = returning.restore_rest_pose(0., rest_clip).unwrap();
         assert_eq!(
             role.active_animation_name(),
-            if slot == 0 { "z04" } else { "z1" }
+            if slot < 5 { "z04" } else { "z1" }
         );
         assert!(!rest.poll().unwrap().finished);
         let mut departing = ActorTravel::new(entity.clone(), slot, enemy, target).unwrap();
@@ -4983,7 +4987,7 @@ fn shipped_standard_travel_uses_real_looping_clips_and_invalidates_replayed_role
         let displaced = Vec3::new(40., 0., -30.);
         entity.transform().borrow_mut().set_position(&displaced);
         role.play_anim(
-            if slot == 0 { "z05" } else { "b" },
+            if slot < 5 { "z05" } else { "b" },
             super::RoleAnimationRepeatMode::Repeat(1),
         );
         departing.reinitialize().unwrap();

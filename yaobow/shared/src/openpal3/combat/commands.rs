@@ -208,6 +208,14 @@ impl BattleCommands {
         self.battle.normalize_resources()
     }
 
+    pub(super) fn clear_victory_invulnerability(&mut self) {
+        self.battle.clear_victory_invulnerability();
+    }
+
+    pub(super) fn take_deaths(&mut self) -> [bool; ACTOR_SLOTS] {
+        self.battle.take_deaths()
+    }
+
     pub(super) fn melee_presentation_slots(
         &self,
         id: ActionId,

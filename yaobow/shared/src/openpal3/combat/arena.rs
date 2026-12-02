@@ -48,6 +48,11 @@ pub(super) fn rest_yaw(slot: usize) -> f32 {
     if slot < 5 { 45. } else { -135. }
 }
 
+/// Native 0x509540 chooses fixed battle bodies, independently of adventure models.
+pub(super) fn party_battle_model(slot: usize) -> Option<&'static str> {
+    ["101", "104", "106", "107", "102"].get(slot).copied()
+}
+
 pub struct ArenaConfig {
     mappings: SceneNames,
     positions: [Vec3; ACTOR_SLOTS],
@@ -360,6 +365,19 @@ impl BattleArena {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires PAL3_PARTY_BODY_ORACLE from the local original executable"]
+    fn party_battle_bodies_match_native_construction() {
+        let path = std::env::var("PAL3_PARTY_BODY_ORACLE").unwrap();
+        let oracle: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for case in oracle["cases"].as_array().unwrap() {
+            let slot = case["slot"].as_i64().unwrap();
+            let expected = case["loads"][0]["model"].as_str();
+            assert_eq!(party_battle_model(slot as usize), expected, "{case}");
+        }
+    }
 
     fn combat() -> String {
         let mut text = "[RolePos]\n".to_owned();

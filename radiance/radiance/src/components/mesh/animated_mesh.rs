@@ -1,14 +1,14 @@
 use std::{
-    cell::{Ref, RefCell, RefMut},
-    rc::Rc,
+    cell::{Cell, Ref, RefCell, RefMut},
+    rc::{Rc, Weak},
 };
 
 use crosscom::ComRc;
 
 use crate::{
     comdef::{IAnimatedMeshComponentImpl, IComponentImpl, IEntity, IEntityExt},
-    math::{Vec2, Vec3},
-    rendering::{ComponentFactory, VertexBuffer, VertexComponents},
+    math::{Mat44, Vec2, Vec3},
+    rendering::{ComponentFactory, RenderingComponent, VertexBuffer, VertexComponents},
 };
 
 use super::{
@@ -18,6 +18,7 @@ use super::{
 };
 
 type VertexSampler = dyn Fn(f32, bool, usize, &mut VertexBuffer);
+type AttachmentSampler = dyn Fn(&str, f32) -> Option<Mat44>;
 
 pub struct AnimatedMeshComponent {
     entity: ComRc<IEntity>,
@@ -25,6 +26,9 @@ pub struct AnimatedMeshComponent {
     props: RefCell<AnimatedMeshComponentProps>,
     animation_events: RefCell<AnimationEventManager>,
     playback_id: std::cell::Cell<u64>,
+    alpha_override: Cell<Option<f32>>,
+    rendering: RefCell<Weak<RenderingComponent>>,
+    rendered_time: Cell<f32>,
 }
 
 #[derive(PartialEq, Copy, Clone)]
@@ -45,6 +49,7 @@ struct AnimatedMeshComponentProps {
     hold_enabled: bool,
     loop_playback: bool,
     vertex_sampler: Option<Rc<VertexSampler>>,
+    attachment_sampler: Option<Rc<AttachmentSampler>>,
 }
 
 ComObject_AnimatedMeshComponent!(super::AnimatedMeshComponent);
@@ -56,6 +61,9 @@ impl AnimatedMeshComponent {
             component_factory,
             animation_events: RefCell::new(AnimationEventManager::new()),
             playback_id: std::cell::Cell::new(0),
+            alpha_override: Cell::new(None),
+            rendering: RefCell::new(Weak::new()),
+            rendered_time: Cell::new(0.),
             props: RefCell::new(AnimatedMeshComponentProps {
                 morph_targets: vec![],
                 model_bounds: None,
@@ -66,6 +74,7 @@ impl AnimatedMeshComponent {
                 hold_enabled: true,
                 loop_playback: false,
                 vertex_sampler: None,
+                attachment_sampler: None,
             }),
         }
     }
@@ -87,6 +96,44 @@ impl AnimatedMeshComponent {
 
     pub fn model_bounds(&self) -> Option<(Vec3, Vec3)> {
         self.props().model_bounds
+    }
+
+    pub fn set_attachment_sampler(&self, sampler: Rc<AttachmentSampler>) {
+        self.props_mut().attachment_sampler = Some(sampler);
+    }
+
+    pub fn attachment_transform(&self, name: &str) -> Option<Mat44> {
+        let sampler = self.props().attachment_sampler.clone()?;
+        sampler(name, self.rendered_time.get())
+    }
+
+    pub fn supports_alpha_override(&self) -> bool {
+        self.props().morph_targets.first().is_some_and(|target| {
+            target.geometries.iter().all(|geometry| {
+                self.component_factory
+                    .supports_alpha_override(&geometry.material)
+            })
+        })
+    }
+
+    pub fn set_alpha_override(&self, alpha: Option<f32>) -> bool {
+        if alpha.is_some_and(|value| !value.is_finite() || !self.supports_alpha_override()) {
+            return false;
+        }
+        if let Some(rendering) = self.rendering.borrow().upgrade() {
+            for (index, object) in rendering.render_objects().iter().enumerate() {
+                if !object.as_dyn().set_alpha_override(alpha) {
+                    for previous in &rendering.render_objects()[..index] {
+                        previous
+                            .as_dyn()
+                            .set_alpha_override(self.alpha_override.get());
+                    }
+                    return false;
+                }
+            }
+        }
+        self.alpha_override.set(alpha);
+        true
     }
 
     pub fn set_animation_events(&self, events: Vec<AnimationEvent>) {
@@ -354,6 +401,7 @@ impl AnimatedMeshComponent {
     }
 
     fn load_geometries(&self, geometries: &[Geometry]) {
+        self.rendered_time.set(0.);
         let mut objects = vec![];
         for geometry in geometries {
             let ro = self.component_factory.create_render_object(
@@ -362,16 +410,20 @@ impl AnimatedMeshComponent {
                 &geometry.material,
                 true,
             );
+            if !ro.as_dyn().set_alpha_override(self.alpha_override.get()) {
+                log::warn!("Animated mesh backend rejected model alpha");
+            }
 
             objects.push(ro);
         }
 
-        let component = self.component_factory.create_rendering_component(objects);
-        self.entity
-            .set_rendering_component(Some(Rc::new(component)));
+        let component = Rc::new(self.component_factory.create_rendering_component(objects));
+        self.rendering.replace(Rc::downgrade(&component));
+        self.entity.set_rendering_component(Some(component));
     }
 
     fn render(&self, timestamp: f32) {
+        self.rendered_time.set(timestamp);
         self.animation_events.borrow_mut().tick_to(timestamp);
         if self.entity.get_rendering_component().is_none() {
             return;

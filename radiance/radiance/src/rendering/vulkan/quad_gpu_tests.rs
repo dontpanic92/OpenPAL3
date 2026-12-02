@@ -1,6 +1,7 @@
 use crate::rendering::{
-    BlendMode, CullMode, DepthMode, MaterialDef, MipmapMode, Pal3QuadDraw, SamplerDef,
-    ShaderProgram, TextureStore, VertexBuffer, VertexComponents,
+    BlendMode, CullMode, DepthMode, MaterialDef, MipmapMode, Pal3QuadDraw, RenderObject,
+    RenderObjectHandle, RenderingComponent, SamplerDef, ShaderProgram, TextureStore, VertexBuffer,
+    VertexComponents,
     vulkan::{
         adhoc_command_runner::AdhocCommandRunner,
         buffer::{Buffer, BufferType},
@@ -13,10 +14,11 @@ use crate::rendering::{
         instance::Instance,
         material::VulkanMaterial,
         pipeline_manager::PipelineManager,
+        render_object::VulkanRenderObject,
         render_pass::RenderPass,
         shader_cache::VulkanShaderCache,
         texture::VulkanTextureStore,
-        uniform_buffers::DynamicUniformBufferManager,
+        uniform_buffers::{DynamicUniformBufferManager, PerFrameUniformBuffer},
     },
 };
 use ash::vk;
@@ -97,7 +99,13 @@ fn expected_pixel(blends: impl IntoIterator<Item = bool>) -> [u8; 4] {
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
 fn native_quad_gpu_preserves_argb_blending_depth_projection_and_linear_wrap_sampling() {
-    check_quad_gpu(None);
+    check_quad_gpu(None, false);
+}
+
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn actor_alpha_gpu_isolates_instances_and_queued_frames_and_restores_cutout() {
+    check_quad_gpu(None, true);
 }
 
 #[test]
@@ -107,10 +115,10 @@ fn original_authored_quad_frames_match_reference_pixels_with_shipped_textures() 
         &std::fs::read(std::env::var("PAL3_QUAD_AUTHORED_FRAMES").unwrap()).unwrap(),
     )
     .unwrap();
-    check_quad_gpu(Some(frames));
+    check_quad_gpu(Some(frames), false);
 }
 
-fn check_quad_gpu(authored: Option<AuthoredQuadFrames>) {
+fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, actor_alpha: bool) {
     let entry = Rc::new(unsafe { ash::Entry::load().unwrap() });
     let instance = Rc::new(Instance::new(entry));
     let physical = creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
@@ -224,7 +232,22 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>) {
                 .unwrap();
         assert!(bounded.try_copy_memory_from(&[9u8; 17]).is_err());
         assert_eq!(bounded.read_into_vec(16), [7u8; 16]);
-        if authored.is_none() {
+        if actor_alpha {
+            for (dynamic, blend) in [(true, BlendMode::AlphaTest), (false, BlendMode::Opaque)] {
+                check_actor_alpha(
+                    &device,
+                    &allocator,
+                    &runner,
+                    &descriptors,
+                    &manager,
+                    &shaders,
+                    &mut textures,
+                    &mut target,
+                    dynamic,
+                    blend,
+                );
+            }
+        } else if authored.is_none() {
             for perspective in [false, true] {
                 for slot in 0..4 {
                     for clear_depth in [0.4f32, 0.5, 0.8] {
@@ -604,6 +627,16 @@ struct QuadReadback<'a> {
 
 impl QuadReadback<'_> {
     fn render(&mut self, frame: &DrawFrame, depth: f32) -> Vec<u8> {
+        self.render_with(depth, |device, cb, pipelines| {
+            frame.record_quads(device, cb, pipelines);
+        })
+    }
+
+    fn render_with(
+        &mut self,
+        depth: f32,
+        mut record: impl FnMut(&Device, vk::CommandBuffer, &mut PipelineManager),
+    ) -> Vec<u8> {
         self.runner
             .run_commands_one_shot(|dev, cb| unsafe {
                 let device = dev.vk_device();
@@ -637,7 +670,7 @@ impl QuadReadback<'_> {
                         .height(self.extent.height as f32)
                         .max_depth(1.)],
                 );
-                frame.record_quads(dev, *cb, self.pipelines);
+                record(dev, *cb, self.pipelines);
                 device.cmd_end_render_pass(*cb);
                 device.cmd_pipeline_barrier(
                     *cb,
@@ -672,6 +705,154 @@ impl QuadReadback<'_> {
         self.readback
             .read_into_vec((self.extent.width * self.extent.height * 4) as usize)
     }
+}
+
+fn check_actor_alpha(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+    dynamic: bool,
+    blend: BlendMode,
+) {
+    use crate::{comdef::IEntityExt, math::Mat44, scene::CoreEntity};
+    let texture = TextureStore::get_or_update("test::model-alpha-white", || {
+        Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
+    });
+    let material = Rc::new(VulkanMaterial::new(
+        &MaterialDef::builder(ShaderProgram::Pal3Actor)
+            .textures(vec![texture])
+            .blend(blend)
+            .cull(CullMode::None)
+            .build(),
+        device,
+        allocator,
+        runner,
+        textures,
+        shaders,
+        descriptors,
+    ));
+    let make_object = |left: f32| {
+        let mut bytes = vec![];
+        for (x, y) in [
+            (0., -1.),
+            (1., -1.),
+            (0., 1.),
+            (0., 1.),
+            (1., -1.),
+            (1., 1.),
+        ] {
+            for value in [left + x, y, 0f32, 0., 0., 1., 0.5, 0.5] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        Rc::new(
+            VulkanRenderObject::new(
+                VertexBuffer::new_with_data_blob(
+                    VertexComponents::POSITION
+                        | VertexComponents::NORMAL
+                        | VertexComponents::TEXCOORD,
+                    bytes,
+                ),
+                (0..6).collect(),
+                material.clone(),
+                dynamic,
+                allocator,
+                runner,
+                manager,
+                descriptors,
+            )
+            .unwrap(),
+        )
+    };
+    let fading = make_object(-1.);
+    let sibling = make_object(0.);
+    let entity = CoreEntity::create("alpha GPU".into(), true);
+    let mut component = RenderingComponent::new();
+    component.push_render_object(RenderObjectHandle::from_vulkan(fading.clone()));
+    component.push_render_object(RenderObjectHandle::from_vulkan(sibling.clone()));
+    entity.set_rendering_component(Some(Rc::new(component)));
+    let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
+    per_frame.set_lighting([1.; 3], &[]);
+    let ubo =
+        Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame]).unwrap();
+    let ubos = [ubo];
+    let frame_sets = descriptors
+        .allocate_per_frame_descriptor_sets(&ubos)
+        .unwrap();
+    let mut frames = [
+        DrawFrame::new(allocator, descriptors, manager),
+        DrawFrame::new(allocator, descriptors, manager),
+    ];
+    assert!(fading.set_alpha_override(Some(0.5)));
+    frames[0].prepare(&[entity.clone()]);
+    let translucent = fading.material_rc().clone();
+    assert!(fading.set_alpha_override(Some(0.25)));
+    frames[1].prepare(&[entity.clone()]);
+    let mut render = |frame: &DrawFrame, selected: &Rc<VulkanMaterial>, alpha: f32| {
+        let pixels = target.render_with(1., |device, cb, pipelines| {
+            // Drawing the faded half twice also verifies disabled depth writes.
+            for (object, material) in [
+                (&fading, selected),
+                (&fading, selected),
+                (&sibling, &material),
+            ] {
+                let pipeline = pipelines.create_pipeline_if_not_exist(material);
+                device.cmd_bind_pipeline(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.vk_pipeline(),
+                );
+                device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(object)], &[0]);
+                device.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.pipeline_layout().vk_pipeline_layout(),
+                    0,
+                    &[
+                        frame_sets[0],
+                        frame.descriptor_set(),
+                        object.vk_descriptor_set(),
+                        frame.material_descriptor_set(material),
+                    ],
+                    &[frame.get_offset(object.dub_index()) as u32],
+                );
+                unsafe {
+                    device.vk_device().cmd_draw(cb, 6, 1, 0, 0);
+                }
+            }
+        });
+        let coverage = 1. - (1. - alpha).powi(2);
+        let expected = [20., 40., 60., 80.]
+            .map(|background| (255. * coverage + background * (1. - coverage)).round() as u8);
+        for y in 0..4 {
+            for x in 0..4 {
+                let expected = if x < 2 { expected } else { [255; 4] };
+                let actual = &pixels[(y * 4 + x) * 4..(y * 4 + x + 1) * 4];
+                assert!(
+                    actual
+                        .iter()
+                        .zip(expected)
+                        .all(|(&a, b)| a.abs_diff(b) <= 1),
+                    "alpha={alpha} pixel=({x},{y}) actual={actual:?} expected={expected:?}"
+                );
+            }
+        }
+    };
+    render(&frames[0], &translucent, 0.5);
+    render(&frames[1], &translucent, 0.25);
+    assert!(fading.set_alpha_override(Some(-0.25)));
+    frames[1].prepare(&[entity.clone()]);
+    render(&frames[1], &translucent, 0.);
+    assert!(fading.set_alpha_override(None));
+    frames[1].prepare(&[entity]);
+    render(&frames[1], &material, 1.);
+    render(&frames[0], &translucent, 0.5);
+    descriptors.free_per_frame_descriptor_sets(&frame_sets);
 }
 
 #[derive(serde::Deserialize)]

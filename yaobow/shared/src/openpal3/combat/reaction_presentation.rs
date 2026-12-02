@@ -9,13 +9,34 @@ use super::{
     battle::{BattleState, PhysicalActor},
 };
 
-fn reaction_clip(slot: usize, actor: &PhysicalActor) -> &'static str {
+fn reaction_clip(slot: usize, actor: &PhysicalActor, current: &str) -> &'static str {
+    // Native 0x50ebab rewinds an already-selected reaction instead of
+    // choosing a new one, even if the guard flag changed between hits.
+    if matches!(current, "z05" | "z142" | "b") {
+        return match current {
+            "z05" => "z05",
+            "z142" => "z142",
+            _ => "b",
+        };
+    }
     if slot >= 5 {
         "b"
     } else if actor.vitals.defending {
         "z142"
     } else {
         "z05"
+    }
+}
+
+fn party_reaction_sound(slot: usize, defending: bool) -> Option<&'static str> {
+    if slot >= 5 {
+        None
+    } else if defending {
+        Some("we020")
+    } else {
+        ["we015", "we016", "we017", "we018", "we019"]
+            .get(slot)
+            .copied()
     }
 }
 
@@ -33,6 +54,36 @@ pub(super) fn idle_clip(slot: usize, actor: &PhysicalActor) -> &'static str {
     }
 }
 
+/// Native 0x513791, during fatal HP mutation, not reaction completion.
+pub(super) fn restore_death_opacity(entity: &ComRc<IEntity>) -> Result<()> {
+    let controller = RoleController::get_role_controller(entity.clone())
+        .context("Missing death role controller")?;
+    let role = controller.inner::<RoleController>();
+    if !role.is_active() || role.auto_play_idle() {
+        bail!("Death requires a battle-owned active role");
+    }
+    if !role.set_model_alpha(None) {
+        bail!("Cannot restore death model opacity");
+    }
+    Ok(())
+}
+
+/// Native 0x50a1b0 recomputes condition23 opacity, unlike the fatal reset.
+pub(in crate::openpal3) fn restore_status_opacity(
+    entity: &ComRc<IEntity>,
+    invulnerable: bool,
+) -> Result<()> {
+    let controller = RoleController::get_role_controller(entity.clone())
+        .context("Missing status role controller")?;
+    if !controller
+        .inner::<RoleController>()
+        .set_model_alpha(invulnerable.then_some(0.44))
+    {
+        bail!("Cannot restore status model opacity");
+    }
+    Ok(())
+}
+
 enum Phase {
     Reaction(ActorAnimation),
     RestoreIdle,
@@ -41,9 +92,24 @@ enum Phase {
 
 #[derive(Default)]
 pub struct ReactionStep {
+    pub sound: Option<&'static str>,
+    pub footstep_volume: Option<f32>,
     pub over: bool,
     pub hidden: bool,
     pub finished: bool,
+}
+
+impl ReactionStep {
+    pub fn play_audio(
+        &self,
+        state: &mut crate::openpal3::states::global_state::GlobalState,
+    ) -> std::io::Result<()> {
+        if let Some(name) = self.sound {
+            state.play_combat_sound(name)?;
+        }
+        // Gain requests address the actor's walking/weapon handles, not this cue.
+        Ok(())
+    }
 }
 
 /// Ordinary native 0x50eb00 reaction and 0x50bbd0 idle selection.
@@ -54,13 +120,130 @@ pub struct HitReaction {
     entity: ComRc<IEntity>,
     playback_id: u64,
     mesh_playback_id: u64,
+    initializing: bool,
+    sound: Option<&'static str>,
     phase: Phase,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fatal_opacity_restores_cached_body_clips_without_changing_playback_or_inactive_roles() {
+        let (entity, controller) = crate::openpal3::scene::blink_melee_fixture();
+        let role = controller.inner::<RoleController>();
+        for alpha in [0.5, -0.25, 0.44] {
+            assert!(role.set_model_alpha(Some(alpha)));
+            let role_id = role.playback_id();
+            let mesh_id = role
+                .active_animation()
+                .inner::<AnimatedMeshComponent>()
+                .playback_id();
+            restore_death_opacity(&entity).unwrap();
+            assert_eq!(role.model_alpha(), None);
+            assert_eq!(role.playback_id(), role_id);
+            assert_eq!(
+                role.active_animation()
+                    .inner::<AnimatedMeshComponent>()
+                    .playback_id(),
+                mesh_id
+            );
+            assert!(role.try_play_anim("z18", RoleAnimationRepeatMode::Loop));
+            assert_eq!(role.model_alpha(), None);
+        }
+        assert!(role.set_model_alpha(Some(0.5)));
+        role.set_active(false);
+        assert!(restore_death_opacity(&entity).is_err());
+        assert_eq!(role.model_alpha(), Some(0.5));
+        entity.unload();
+    }
+
+    #[test]
+    fn repeated_reaction_rewinds_selected_clip_even_after_guard_changes() {
+        let mut actor = PhysicalActor::new(1, Default::default(), Default::default());
+        actor.vitals.defending = true;
+        assert_eq!(reaction_clip(2, &actor, "z04"), "z142");
+        assert_eq!(reaction_clip(2, &actor, "z05"), "z05");
+        actor.vitals.defending = false;
+        assert_eq!(reaction_clip(2, &actor, "z142"), "z142");
+        assert_eq!(party_reaction_sound(2, false), Some("we017"));
+        assert_eq!(party_reaction_sound(2, true), Some("we020"));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_REACTION_ORACLE from the original executable"]
+    fn party_reaction_and_idle_choices_match_original_callbacks() {
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_REACTION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in oracle["cases"].as_array().unwrap() {
+            let slot = case["slot"].as_u64().unwrap() as usize;
+            let hp = case["hp"].as_i64().unwrap() as i32;
+            let maximum = case["maximum"].as_i64().unwrap() as i32;
+            let mut actor = PhysicalActor::new(
+                1,
+                crate::openpal3::states::stats::Attributes {
+                    hp: maximum,
+                    ..Default::default()
+                },
+                crate::openpal3::states::stats::Resources {
+                    hp,
+                    ..Default::default()
+                },
+            );
+            actor.vitals.defending = case["defending"].as_bool().unwrap();
+            let current = case["current"].as_u64().unwrap();
+            let name = match current {
+                33 => "z05",
+                43 => "z142",
+                _ => "z01",
+            };
+            let suppressed = case["condition14"].as_bool().unwrap();
+            let mut events = vec![serde_json::json!(["gain", 0.25])];
+            if !suppressed {
+                if matches!(current, 33 | 43) {
+                    events.push(serde_json::json!(["restart", 0]));
+                } else {
+                    let animation = match reaction_clip(slot, &actor, name) {
+                        "z05" => 33,
+                        "z142" => 43,
+                        _ => unreachable!(),
+                    };
+                    events.push(serde_json::json!(["animation", animation]));
+                }
+            }
+            events.push(serde_json::json!([
+                "play",
+                party_reaction_sound(slot, actor.vitals.defending).unwrap(),
+                1
+            ]));
+            assert_eq!(
+                serde_json::json!(events),
+                case["steps"][0]["events"],
+                "{case}"
+            );
+            assert_eq!(case["steps"][0]["finished"], false, "{case}");
+            if !suppressed {
+                assert_eq!(case["steps"][1]["finished"], false, "{case}");
+                assert_eq!(case["steps"][2]["finished"], true, "{case}");
+                let expected_idle = match idle_clip(slot, &actor) {
+                    "z04" => 32,
+                    "z17" => 46,
+                    "z18" => 47,
+                    "z141" => 42,
+                    _ => unreachable!(),
+                };
+                assert_eq!(case["idle"].as_u64().unwrap(), expected_idle, "{case}");
+            }
+        }
+    }
+}
 impl HitReaction {
     pub fn preflight(battle: &BattleState, slot: usize, entity: &ComRc<IEntity>) -> Result<()> {
         let actor = battle.actor(slot).context("Missing reaction actor")?;
-        if !matches!(slot, 0 | 1 | 4 | 5..=10)
+        if !matches!(slot, 0 | 1 | 2 | 4 | 5..=10)
             || (slot >= 5
                 && (actor.role_id.is_none() || matches!(actor.role_id, Some(720 | 738 | 739))))
             || actor.unsupported_turn_effects
@@ -74,7 +257,7 @@ impl HitReaction {
         if !role.is_active() || role.auto_play_idle() {
             bail!("Reaction requires a battle-owned active role");
         }
-        let clip = reaction_clip(slot, actor);
+        let clip = reaction_clip(slot, actor, &role.active_animation_name());
         let idle = if slot < 5 {
             &["z04", "z17", "z18", "z141"][..]
         } else {
@@ -92,8 +275,10 @@ impl HitReaction {
         Self::preflight(battle, slot, &entity)?;
         let actor = battle.actor(slot).unwrap();
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
-        let animation = ActorAnimation::start(controller.clone(), reaction_clip(slot, actor))
-            .map_err(|error| anyhow::anyhow!("Cannot start hit reaction: {error:?}"))?;
+        let current = controller.inner::<RoleController>().active_animation_name();
+        let animation =
+            ActorAnimation::start(controller.clone(), reaction_clip(slot, actor, &current))
+                .map_err(|error| anyhow::anyhow!("Cannot start hit reaction: {error:?}"))?;
         Ok(Self {
             slot,
             role_id: actor.role_id,
@@ -104,6 +289,8 @@ impl HitReaction {
                 .inner::<AnimatedMeshComponent>()
                 .playback_id(),
             entity,
+            initializing: true,
+            sound: party_reaction_sound(slot, actor.vitals.defending),
             phase: Phase::Reaction(animation),
         })
     }
@@ -160,6 +347,14 @@ impl HitReaction {
         if !group_valid {
             bail!("Invalidated hit reaction");
         }
+        if self.initializing {
+            self.initializing = false;
+            return Ok(ReactionStep {
+                sound: self.sound,
+                footstep_volume: Some(0.25),
+                ..Default::default()
+            });
+        }
         match &mut self.phase {
             Phase::Reaction(animation) => {
                 let step = animation
@@ -180,6 +375,7 @@ impl HitReaction {
                         Phase::Done
                     };
                     Ok(ReactionStep {
+                        footstep_volume: Some(0.01),
                         over: true,
                         hidden,
                         finished: !restore_idle,
