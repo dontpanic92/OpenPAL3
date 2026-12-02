@@ -1,8 +1,13 @@
+use std::rc::Rc;
+
 use imgui::{Condition, ProgressBar, Ui};
 
 use super::{
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
+    party_hud::PartyHud,
     timeline::{ACTOR_SLOTS, READY_THRESHOLD},
+    timeline_hud::TimelineHud,
+    ui_skin::BattleUiSkin,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,9 +21,43 @@ pub struct BattleUi {
     source: Option<usize>,
     selecting_target: bool,
     pending: Option<BattleUiCommand>,
+    skin: Option<Rc<BattleUiSkin>>,
+    party: Option<PartyHud>,
+    timeline: TimelineHud,
+    models: [String; ACTOR_SLOTS],
+    now: f32,
+    hovered_target: Option<usize>,
 }
 
 impl BattleUi {
+    pub(super) fn set_skin(
+        &mut self,
+        skin: Rc<BattleUiSkin>,
+        commands: &BattleCommands,
+        models: &[String; ACTOR_SLOTS],
+    ) -> anyhow::Result<()> {
+        skin.validate_timeline_models(commands.battle(), models)?;
+        self.party = Some(PartyHud::new(commands.battle())?);
+        self.models.clone_from(models);
+        self.timeline = TimelineHud::default();
+        self.now = 0.;
+        self.skin = Some(skin);
+        Ok(())
+    }
+
+    pub(super) fn advance_party(
+        &mut self,
+        commands: &BattleCommands,
+        delta: f32,
+        now: f32,
+    ) -> anyhow::Result<()> {
+        if let Some(party) = &mut self.party {
+            party.advance(commands.battle(), delta, now)?;
+            self.now = now;
+        }
+        Ok(())
+    }
+
     pub fn is_open(&self) -> bool {
         self.source.is_some()
     }
@@ -135,59 +174,152 @@ impl BattleUi {
         actor_idle: [bool; ACTOR_SLOTS],
         defend_supported: bool,
     ) {
-        if self
-            .source
-            .is_some_and(|source| !commands.ready_actors().any(|actor| actor == source))
-        {
+        self.hovered_target = None;
+        self.draw_controls(ui, commands, names, actor_idle, defend_supported);
+        if let Some(skin) = &self.skin {
+            let mut selected = [false; ACTOR_SLOTS];
+            if self.pending.is_none() {
+                let slot = if self.selecting_target {
+                    self.hovered_target
+                } else {
+                    self.source
+                };
+                if let Some(slot) = slot {
+                    selected[slot] = true;
+                }
+            }
+            let markers = self.timeline.markers(commands.battle(), selected, self.now);
+            skin.timeline(ui, &self.models, &markers);
+        }
+    }
+
+    fn draw_controls(
+        &mut self,
+        ui: &Ui,
+        commands: &BattleCommands,
+        names: &[String; ACTOR_SLOTS],
+        actor_idle: [bool; ACTOR_SLOTS],
+        defend_supported: bool,
+    ) {
+        if self.source.is_some_and(|source| {
+            !actor_idle[source] || !commands.ready_actors().any(|actor| actor == source)
+        }) {
             self.cancel();
         }
-        if ui.is_key_pressed(imgui::Key::Escape) {
+        if ui.is_key_pressed(imgui::Key::Escape) || ui.is_mouse_clicked(imgui::MouseButton::Right) {
             self.cancel();
         }
         let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
         let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
             .map(|font| ui.push_font(font));
-        ui.window("PAL3 battle party")
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .movable(false)
-            .always_auto_resize(true)
-            .position([12., height - 12.], Condition::Always)
-            .position_pivot([0., 1.])
-            .build(|| {
-                for (slot, name) in names.iter().enumerate().take(5) {
-                    let Some(actor) = commands.battle().actor(slot) else {
-                        continue;
-                    };
-                    let current = actor.vitals.current;
-                    ui.text(format!(
-                        "{name}  精 {}  气 {}  神 {}",
-                        current.hp, current.qi, current.mp
-                    ));
-                    if let Some(meter) = commands.battle().timeline().meter(slot) {
-                        ProgressBar::new(
-                            (meter.ready as f32 / READY_THRESHOLD as f32).clamp(0., 1.),
-                        )
-                        .size([240., 8.])
-                        .overlay_text("")
-                        .build(ui);
-                    }
-                    let enabled =
-                        actor_idle[slot] && commands.ready_actors().any(|source| source == slot);
-                    let _disabled = ui.begin_disabled(!enabled || self.pending.is_some());
-                    if ui.button(format!("选择 {name}##battle-role-{slot}")) {
-                        self.select_source(commands, slot);
-                    }
-                }
+        if let Some(skin) = self.skin.clone() {
+            let enabled = std::array::from_fn(|slot| {
+                self.pending.is_none()
+                    && actor_idle[slot]
+                    && commands.ready_actors().any(|source| source == slot)
             });
+            if let Some(role) =
+                skin.party(ui, self.party.as_ref().unwrap(), commands.battle(), enabled)
+            {
+                self.select_source(commands, role);
+            }
+        }
+        if self.skin.is_none() {
+            ui.window("PAL3 battle party")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .movable(false)
+                .always_auto_resize(true)
+                .position([12., height - 12.], Condition::Always)
+                .position_pivot([0., 1.])
+                .build(|| {
+                    for (slot, name) in names.iter().enumerate().take(5) {
+                        let Some(actor) = commands.battle().actor(slot) else {
+                            continue;
+                        };
+                        let enabled = actor_idle[slot]
+                            && commands.ready_actors().any(|source| source == slot);
+                        let _group = ui.begin_group();
+                        let current = actor.vitals.current;
+                        ui.text(format!(
+                            "{name}  精 {}  气 {}  神 {}",
+                            current.hp, current.qi, current.mp
+                        ));
+                        if let Some(meter) = commands.battle().timeline().meter(slot) {
+                            ProgressBar::new(
+                                (meter.ready as f32 / READY_THRESHOLD as f32).clamp(0., 1.),
+                            )
+                            .size([240., 8.])
+                            .overlay_text("")
+                            .build(ui);
+                        }
+                        let _disabled = ui.begin_disabled(!enabled || self.pending.is_some());
+                        if ui.button(format!("选择 {name}##battle-role-{slot}")) {
+                            self.select_source(commands, slot);
+                        }
+                    }
+                });
+        }
+        if let Some(skin) = self.skin.clone() {
+            if self.source.is_none() {
+                return;
+            }
+            if !self.selecting_target {
+                let source = self.source.unwrap();
+                let mut enabled = [false; 9];
+                enabled[0] =
+                    self.pending.is_none() && !Self::attack_targets(commands, source).is_empty();
+                enabled[8] = self.pending.is_none() && defend_supported;
+                let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+                let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+                ui.window("PAL3 native battle commands")
+                    .title_bar(false)
+                    .collapsible(false)
+                    .resizable(false)
+                    .movable(false)
+                    .scroll_bar(false)
+                    .bg_alpha(0.)
+                    .size([256. * scale, 290. * scale], Condition::Always)
+                    .position([width - 12., height - 110. * scale], Condition::Always)
+                    .position_pivot([1., 1.])
+                    .build(|| {
+                        match skin.commands(ui, enabled, scale) {
+                            Some(0) => {
+                                self.begin_attack(commands);
+                            }
+                            Some(8) => {
+                                self.choose_defend();
+                            }
+                            _ => {}
+                        }
+                        ui.set_cursor_pos([12. * scale, 258. * scale]);
+                        if ui.button("取消") {
+                            self.cancel();
+                        }
+                    });
+                return;
+            }
+        }
         ui.window("PAL3 battle commands")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .movable(false)
             .always_auto_resize(true)
-            .position([width - 12., height - 12.], Condition::Always)
+            .position(
+                [
+                    width - 12.,
+                    height
+                        - if self.skin.is_some() {
+                            120. * scale
+                        } else {
+                            12.
+                        },
+                ],
+                Condition::Always,
+            )
             .position_pivot([1., 1.])
             .build(|| {
                 let Some(source) = self.source else {
@@ -201,6 +333,9 @@ impl BattleUi {
                         let _disabled = ui.begin_disabled(self.pending.is_some());
                         if ui.button(format!("{}##battle-target-{target}", names[target])) {
                             self.choose_target(commands, target);
+                        }
+                        if ui.is_item_hovered() {
+                            self.hovered_target = Some(target);
                         }
                     }
                 } else {
@@ -338,21 +473,184 @@ mod tests {
 
     #[test]
     fn drawing_clears_a_pending_click_when_its_actor_has_become_busy() {
-        let mut commands = commands(false);
-        let mut panel = BattleUi::default();
-        assert!(panel.select_source(&commands, 0));
-        assert!(panel.choose_defend());
-        commands
-            .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
-            .unwrap();
-        let mut context = imgui::Context::create();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800., 600.];
-        context.fonts().build_rgba32_texture();
-        let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        panel.draw(context.frame(), &commands, &names);
-        assert!(!panel.is_open());
-        assert_eq!(panel.apply_pending(&mut commands).unwrap(), None);
-        context.render();
+        for idle in [true, false] {
+            let mut commands = commands(false);
+            let mut panel = BattleUi::default();
+            assert!(panel.select_source(&commands, 0));
+            assert!(panel.choose_defend());
+            if idle {
+                commands
+                    .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
+                    .unwrap();
+            }
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = [800., 600.];
+            context.fonts().build_rgba32_texture();
+            let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+            panel.draw_with_actor_idle(
+                context.frame(),
+                &commands,
+                &names,
+                [idle; ACTOR_SLOTS],
+                true,
+            );
+            assert!(!panel.is_open());
+            assert_eq!(panel.apply_pending(&mut commands).unwrap(), None);
+            assert_eq!(commands.ready_actors().any(|slot| slot == 0), !idle);
+            context.render();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original assets via PAL3_ASSET_PATH"]
+    fn shipped_command_wheel_defers_attacks_keeps_unsupported_buttons_disabled_and_cancels() {
+        use crate::openpal3::{asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory};
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
+        let mut missing = models.clone();
+        missing[5] = "missing".into();
+        let mut unconfigured = BattleUi::default();
+        assert!(
+            unconfigured
+                .set_skin(skin.clone(), &commands(false), &missing)
+                .is_err()
+        );
+        assert!(unconfigured.skin.is_none());
+        for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+            let commands = commands(false);
+            let mut panel = BattleUi::default();
+            panel.set_skin(skin.clone(), &commands, &models).unwrap();
+            panel.advance_party(&commands, 1., 1.).unwrap();
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = size;
+            context.fonts().build_rgba32_texture();
+            let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+            let scale = (size[0] / 800.).min(size[1] / 600.);
+            let origin = [size[0] - 12. - 256. * scale, size[1] - 400. * scale];
+            let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
+            context
+                .io_mut()
+                .add_mouse_pos_event([canvas[0] + 75. * scale, canvas[1] + 546. * scale]);
+            for down in [false, true, false] {
+                context
+                    .io_mut()
+                    .add_mouse_button_event(imgui::MouseButton::Left, down);
+                panel.draw(context.frame(), &commands, &names);
+                let draw = context.render();
+                let native = [[43., 505.], [107., 505.], [107., 587.], [43., 587.]];
+                let expected =
+                    native.map(|pos| [canvas[0] + pos[0] * scale, canvas[1] + pos[1] * scale]);
+                assert!(
+                    draw.draw_lists()
+                        .any(|list| list.vtx_buffer().windows(4).any(|vertices| {
+                            vertices.iter().map(|vertex| vertex.pos).eq(expected)
+                                && vertices.iter().all(|vertex| vertex.col == [255; 4])
+                        }))
+                );
+                for (rect, uv) in [
+                    ([119.5, 519., 204.5, 531.], [0., 0.28125, 0.66015625, 1.]),
+                    ([119.5, 521., 195.5, 528.], [0., 0.1875, 0.58984375, 1.]),
+                ] {
+                    let positions = [
+                        [rect[0], rect[1]],
+                        [rect[2], rect[1]],
+                        [rect[2], rect[3]],
+                        [rect[0], rect[3]],
+                    ]
+                    .map(|pos| [canvas[0] + pos[0] * scale, canvas[1] + pos[1] * scale]);
+                    let uvs = [
+                        [uv[0], uv[1]],
+                        [uv[2], uv[1]],
+                        [uv[2], uv[3]],
+                        [uv[0], uv[3]],
+                    ];
+                    assert!(
+                        draw.draw_lists()
+                            .any(|list| list.vtx_buffer().windows(4).any(|vertices| {
+                                vertices.iter().map(|vertex| vertex.pos).eq(positions)
+                                    && vertices.iter().map(|vertex| vertex.uv).eq(uvs)
+                            }))
+                    );
+                }
+            }
+            assert_eq!(panel.source, Some(0));
+            assert!(panel.pending.is_none());
+            for center in [[134., 176.], [76., 179.]] {
+                context.io_mut().add_mouse_pos_event([
+                    origin[0] + center[0] * scale,
+                    origin[1] + center[1] * scale,
+                ]);
+                for down in [false, true, false] {
+                    context
+                        .io_mut()
+                        .add_mouse_button_event(imgui::MouseButton::Left, down);
+                    panel.draw_with_actor_idle(
+                        context.frame(),
+                        &commands,
+                        &names,
+                        [true; ACTOR_SLOTS],
+                        false,
+                    );
+                    let draw = context.render();
+                    if down {
+                        for uv in [
+                            [0., 0.2890625, 0.7109375, 1.],
+                            [0., 0.36328125, 0.9921875, 1.],
+                        ] {
+                            let expected = [
+                                [uv[0], uv[1]],
+                                [uv[2], uv[1]],
+                                [uv[2], uv[3]],
+                                [uv[0], uv[3]],
+                            ];
+                            assert!(draw.draw_lists().any(|list| {
+                                list.vtx_buffer().windows(4).any(|vertices| {
+                                    vertices.iter().map(|vertex| vertex.uv).eq(expected)
+                                })
+                            }));
+                        }
+                    }
+                }
+                assert!(panel.pending.is_none());
+                assert_eq!(panel.selecting_target, center[0] == 76.);
+                assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
+            }
+            context
+                .io_mut()
+                .add_mouse_button_event(imgui::MouseButton::Right, true);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+            assert!(!panel.is_open());
+            assert!(commands.ready_actors().any(|slot| slot == 0));
+        }
     }
 }

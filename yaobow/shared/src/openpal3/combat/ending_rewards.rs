@@ -8,7 +8,7 @@ use radiance_scripting::{
 
 use crate::openpal3::{asset_manager::AssetManager, loaders::stats::StatsData};
 
-use super::ending_ui::{EndingUiInput, EndingUiKind, EndingUiStep, EndingUiTask};
+use super::ending_ui::{EndingUiInput, EndingUiKind, EndingUiStep, EndingUiTask, bitmap_uv};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Reward {
@@ -117,6 +117,7 @@ impl RewardNotice {
     }
 }
 
+#[derive(Clone)]
 pub struct RewardNoticeOverlay {
     sprite: ComRc<ISprite>,
     text: Option<String>,
@@ -161,14 +162,15 @@ impl RewardNoticeOverlay {
         let texture = textures
             .resolve(i64::from(self.sprite.com_id()))
             .context("Reward notice texture is unavailable")?;
+        let uv = bitmap_uv([self.sprite.width(), self.sprite.height()], [358., 90.]);
         ui.get_background_draw_list()
             .add_image(
                 texture,
                 [origin[0] + 221. * scale, origin[1] + 255. * scale],
                 [origin[0] + 579. * scale, origin[1] + 345. * scale],
             )
-            .uv_min([self.sprite.u0(), self.sprite.v0()])
-            .uv_max([self.sprite.u1(), self.sprite.v1()])
+            .uv_min([uv[0], uv[1]])
+            .uv_max([uv[2], uv[3]])
             .build();
         draw_notice_text(ui, text, [221, 255, 579, 345], origin, scale);
         Ok(())

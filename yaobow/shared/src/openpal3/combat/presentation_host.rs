@@ -1443,6 +1443,14 @@ impl BattlePresentationHost {
         self.ui.cancel();
     }
 
+    pub(crate) fn set_ui_skin(
+        &mut self,
+        skin: std::rc::Rc<super::ui_skin::BattleUiSkin>,
+        models: &[String; ACTOR_SLOTS],
+    ) -> Result<()> {
+        self.ui.set_skin(skin, &self.commands, models)
+    }
+
     pub fn draw_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {
         self.draw_controls(ui, names, true);
     }
@@ -1906,8 +1914,14 @@ impl BattlePresentationHost {
         if !now.is_finite() {
             bail!("Invalid physical presentation clock");
         }
+        let update_party = self.entry_finished && self.ending.is_none();
         let result = self.advance_frame(now, delta_sec, input, manage_music, terminal);
         let mut report = self.guard_result(result)?;
+        if self.entry_finished && self.ending.is_none() {
+            let delta = if update_party { delta_sec as f32 } else { 0. };
+            let result = self.ui.advance_party(&self.commands, delta, now);
+            self.guard_result(result)?;
+        }
         report.cleanup_audio = std::mem::take(&mut self.pending_cleanup_audio);
         Ok(report)
     }

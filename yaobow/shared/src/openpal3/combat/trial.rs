@@ -37,6 +37,8 @@ pub(crate) struct StoryBattleTrial {
     active: Option<ActiveTrial>,
     blocked: Option<String>,
     game_over: bool,
+    ui_skin: Option<Rc<super::ui_skin::BattleUiSkin>>,
+    ui_error: Option<String>,
 }
 
 struct ActiveTrial {
@@ -47,9 +49,24 @@ struct ActiveTrial {
     terminal: BattleTerminal,
     names: [String; ACTOR_SLOTS],
     result: Option<(BattleOutcome, BattleSettlement)>,
+    result_ui: Option<super::trial_result::TrialResultUi>,
 }
 
 impl StoryBattleTrial {
+    pub(crate) fn install_ui(
+        &mut self,
+        assets: &crate::openpal3::asset_manager::AssetManager,
+        uploader: &radiance_scripting::services::sprite::SpriteUploader,
+        textures: Rc<std::cell::RefCell<dyn radiance_scripting::TextureResolver>>,
+    ) {
+        self.ui_skin = None;
+        self.ui_error = None;
+        match super::ui_skin::BattleUiSkin::load(assets, uploader, textures) {
+            Ok(skin) => self.ui_skin = Some(Rc::new(skin)),
+            Err(error) => self.ui_error = Some(format!("Cannot load combat UI: {error:#}")),
+        }
+    }
+
     /// True also on the return frame: exploration and SCE resume next frame,
     /// never underneath the final battle UI or its consumed confirmation click.
     pub fn update(
@@ -81,7 +98,15 @@ impl StoryBattleTrial {
             let Some(request) = state.story_battle().current().copied() else {
                 return false;
             };
-            let result = ActiveTrial::prepare(state, scenes, ui, request).and_then(|trial| {
+            if let Some(error) = &self.ui_error {
+                self.stop(state, scenes, anyhow::anyhow!(error.clone()));
+                return true;
+            }
+            let result = ActiveTrial::prepare(state, scenes, ui, request).and_then(|mut trial| {
+                if let Some(skin) = &self.ui_skin {
+                    trial.result_ui = Some(skin.result_presentation());
+                    trial.host.set_ui_skin(skin.clone(), &trial.names)?;
+                }
                 state
                     .story_battle_mut()
                     .begin(request.id)
@@ -249,6 +274,7 @@ impl ActiveTrial {
             terminal: BattleTerminal::new(request.settings),
             names,
             result: None,
+            result_ui: None,
         })
     }
 
@@ -290,12 +316,20 @@ impl ActiveTrial {
                     true,
                 )
                 .map_err(|error| anyhow::anyhow!("Cannot settle combat trial: {error:?}"))?;
+                if let Some(result_ui) = &mut self.result_ui {
+                    result_ui.start(outcome, plan.report(), &state.asset_mgr().stats_data())?;
+                }
                 self.result = Some((outcome, plan));
                 super::weapons::synchronize(&scene);
                 scene.set_active(false);
                 log::info!(
-                    "PAL3 combat trial result staged: {:?}, {outcome:?}; awaiting confirmation",
-                    self.id
+                    "PAL3 combat trial result staged: {:?}, {outcome:?}; {}",
+                    self.id,
+                    if self.result_ui.is_some() {
+                        "native UI presentation"
+                    } else {
+                        "awaiting confirmation"
+                    }
                 );
             } else {
                 self.host
@@ -310,30 +344,36 @@ impl ActiveTrial {
             }
         }
         let (outcome, plan) = self.result.as_ref().unwrap();
-        let mut confirmed = false;
-        ui.window("PAL3 combat trial result")
-            .always_auto_resize(true)
-            .build(|| {
-                ui.text(if *outcome == BattleOutcome::Victory {
-                    "Victory"
-                } else {
-                    "Defeat"
-                });
-                ui.text(format!("Money gained: {}", plan.report().money_gained));
-                for (role, experience) in plan.report().applied_experience.iter().enumerate() {
-                    if self.host.commands().battle().actor(role).is_some() {
-                        ui.text(format!("{}: +{experience} EXP", self.names[role]));
+        let confirmed = if let Some(result_ui) = &mut self.result_ui {
+            result_ui.advance_and_draw(state, ui, delta)?
+        } else {
+            let mut confirmed = false;
+            ui.window("PAL3 combat trial result")
+                .always_auto_resize(true)
+                .build(|| {
+                    ui.text(if *outcome == BattleOutcome::Victory {
+                        "Victory"
+                    } else {
+                        "Defeat"
+                    });
+                    ui.text(format!("Money gained: {}", plan.report().money_gained));
+                    for (role, experience) in plan.report().applied_experience.iter().enumerate() {
+                        if self.host.commands().battle().actor(role).is_some() {
+                            ui.text(format!("{}: +{experience} EXP", self.names[role]));
+                        }
                     }
-                }
-                for (id, count) in &plan.report().items {
-                    ui.text(format!("Item {id}: +{count}"));
-                }
-                confirmed = ui.button("Continue") || ui.is_key_pressed_no_repeat(imgui::Key::Enter);
-            });
+                    for (id, count) in &plan.report().items {
+                        ui.text(format!("Item {id}: +{count}"));
+                    }
+                    confirmed =
+                        ui.button("Continue") || ui.is_key_pressed_no_repeat(imgui::Key::Enter);
+                });
+            confirmed
+        };
         if !confirmed {
             return Ok(None);
         }
-        // The trial owns a basic result screen, not native group23.
+        // This UI completion does not claim native actor/casting ending parity.
         let (outcome, plan) = self.result.take().unwrap();
         state
             .story_battle_mut()
@@ -407,6 +447,16 @@ mod tests {
     #[test]
     #[ignore = "requires original assets via PAL3_ASSET_PATH; CPU scenes, not GPU rendering"]
     fn shipped_trial_fights_settles_once_and_restores_the_original_scene() {
+        run_trials(false);
+    }
+
+    #[test]
+    #[ignore = "requires original assets via PAL3_ASSET_PATH; CPU scenes, not GPU rendering"]
+    fn shipped_native_result_groups_preserve_paused_battle_and_settle_once_on_completion() {
+        run_trials(true);
+    }
+
+    fn run_trials(native_ui: bool) {
         let assets = Rc::new(AssetManager::new(
             Rc::new(UnusedFactory),
             Rc::new(packfs::init_virtual_fs(
@@ -429,6 +479,26 @@ mod tests {
         context.set_ini_filename(None);
         context.io_mut().display_size = [800., 600.];
         context.fonts().build_rgba32_texture();
+
+        struct Textures;
+        impl radiance_scripting::TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let skin = native_ui.then(|| {
+            let cache = radiance_scripting::services::texture_cache::ImguiTextureCache::new(
+                Rc::new(UnusedFactory),
+            );
+            Rc::new(
+                super::super::ui_skin::BattleUiSkin::load(
+                    &assets,
+                    &radiance_scripting::services::sprite::SpriteUploader::new(&cache),
+                    Rc::new(RefCell::new(Textures)),
+                )
+                .unwrap(),
+            )
+        });
 
         // A genuine unsupported authored boss must leave the adventure intact.
         let mut rejected = StoryBattleLifecycle::default();
@@ -535,6 +605,7 @@ mod tests {
                 })
                 .unwrap();
             let mut driver = StoryBattleTrial::default();
+            driver.ui_skin = skin.clone();
             assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
             context.render();
             assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
@@ -824,9 +895,44 @@ mod tests {
                 .1
                 .report()
                 .clone();
+            if native_ui {
+                let result = driver.active.as_mut().unwrap().result_ui.as_mut().unwrap();
+                let clock = result.time_for_test();
+                for _ in 0..3 {
+                    driver.update(&mut state, &scenes, context.frame(), 0.);
+                    context.render();
+                }
+                assert_eq!(
+                    driver
+                        .active
+                        .as_ref()
+                        .unwrap()
+                        .result_ui
+                        .as_ref()
+                        .unwrap()
+                        .time_for_test(),
+                    clock,
+                );
+                assert_eq!(persistent.borrow().battle_fields(), before);
+            }
             context.io_mut().add_key_event(imgui::Key::Enter, true);
             driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
             context.render();
+            if native_ui {
+                assert!(
+                    driver.active.is_some(),
+                    "One press bypassed the result group"
+                );
+                assert_eq!(persistent.borrow().battle_fields(), before);
+                for _ in 0..1000 {
+                    driver.update(&mut state, &scenes, context.frame(), 0.1);
+                    context.render();
+                    if driver.active.is_none() || driver.blocked.is_some() {
+                        break;
+                    }
+                    assert_eq!(persistent.borrow().battle_fields(), before);
+                }
+            }
             assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
             assert!(driver.active.is_none());
             let returned = outcome == BattleOutcome::Victory || !game_over;

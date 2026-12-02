@@ -1,0 +1,198 @@
+use std::{cell::RefCell, rc::Rc};
+
+use anyhow::{Context, Result, bail};
+use radiance_scripting::{TextureResolver, services::sprite::SpriteUploader};
+
+use crate::openpal3::{
+    asset_manager::AssetManager, loaders::stats::StatsData, states::global_state::GlobalState,
+};
+
+use super::{
+    ending_exp::ExpPanelOverlay,
+    ending_gains::{GainLabels, GainNoticeOverlay},
+    ending_group::{DefeatPresentation, EndingEvent, VictoryEvent, VictoryPresentation},
+    ending_music::EndingMusicState,
+    ending_rewards::{RewardLabels, RewardNoticeOverlay},
+    ending_ui::{EndingOverlay, EndingUiInput},
+    lifecycle::BattleOutcome,
+    settlement::SettlementReport,
+};
+
+pub(super) struct ResultArtwork {
+    ending: EndingOverlay,
+    experience: ExpPanelOverlay,
+    gains: GainNoticeOverlay,
+    rewards: RewardNoticeOverlay,
+    gain_labels: GainLabels,
+    reward_labels: RewardLabels,
+    textures: Rc<RefCell<dyn TextureResolver>>,
+}
+
+impl ResultArtwork {
+    pub(super) fn load(
+        assets: &AssetManager,
+        uploader: &SpriteUploader,
+        textures: Rc<RefCell<dyn TextureResolver>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            ending: EndingOverlay::load(assets, uploader)?,
+            experience: ExpPanelOverlay::load(assets, uploader)?,
+            gains: GainNoticeOverlay::load(assets, uploader)?,
+            rewards: RewardNoticeOverlay::load(assets, uploader)?,
+            gain_labels: GainLabels::load(assets)?,
+            reward_labels: RewardLabels::load(assets)?,
+            textures,
+        })
+    }
+
+    pub(super) fn presentation(self: &Rc<Self>) -> TrialResultUi {
+        TrialResultUi {
+            ending: self.ending.clone(),
+            gains: self.gains.clone(),
+            rewards: self.rewards.clone(),
+            artwork: self.clone(),
+            group: None,
+            music: EndingMusicState::default(),
+            time: None,
+        }
+    }
+}
+
+enum ResultGroup {
+    Victory(VictoryPresentation),
+    Defeat(DefeatPresentation),
+}
+
+/// Read-only UI groups on the trial's frozen arena, not the native actor,
+/// camera or in-flight casting handoff. Settlement remains owned by the trial.
+pub(super) struct TrialResultUi {
+    artwork: Rc<ResultArtwork>,
+    ending: EndingOverlay,
+    gains: GainNoticeOverlay,
+    rewards: RewardNoticeOverlay,
+    group: Option<ResultGroup>,
+    music: EndingMusicState,
+    time: Option<f32>,
+}
+
+impl TrialResultUi {
+    #[cfg(test)]
+    pub(super) fn time_for_test(&self) -> Option<f32> {
+        self.time
+    }
+
+    pub(super) fn start(
+        &mut self,
+        outcome: BattleOutcome,
+        report: &SettlementReport,
+        data: &StatsData,
+    ) -> Result<()> {
+        if self.group.is_some() {
+            bail!("Result UI was already started");
+        }
+        self.group = Some(match outcome {
+            BattleOutcome::Victory => ResultGroup::Victory(VictoryPresentation::new(
+                0.,
+                report,
+                &self.artwork.gain_labels,
+                &self.artwork.reward_labels,
+                data,
+            )?),
+            BattleOutcome::Defeat => ResultGroup::Defeat(DefeatPresentation::new(0.)?),
+            BattleOutcome::Other => bail!("Unsupported trial result UI"),
+        });
+        Ok(())
+    }
+
+    pub(super) fn advance_and_draw(
+        &mut self,
+        state: &mut GlobalState,
+        ui: &imgui::Ui,
+        delta: f32,
+    ) -> Result<bool> {
+        if !delta.is_finite() || delta < 0. {
+            bail!("Invalid result UI frame delta");
+        }
+        let now = self.time.map_or(0., |time| time + delta);
+        if !now.is_finite() {
+            bail!("Invalid result UI clock");
+        }
+        let input = EndingUiInput {
+            pressed: ui.is_mouse_clicked(imgui::MouseButton::Left)
+                || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
+                || ui.is_key_pressed_no_repeat(imgui::Key::Space),
+            ..Default::default()
+        };
+        let group = self.group.as_mut().context("Result UI has not started")?;
+        self.time = Some(now);
+        let finished = match group {
+            ResultGroup::Victory(group) => {
+                let step = group.advance_to(now, input, true, true, &mut self.music)?;
+                for event in &step.events {
+                    match event {
+                        VictoryEvent::Ui(step) => {
+                            self.ending.apply(step);
+                            step.play_audio(state)?;
+                        }
+                        VictoryEvent::Music(step) => {
+                            step.apply(&mut [Some(state.bgm_source()), None, None]);
+                        }
+                        VictoryEvent::Gain { index, step } => {
+                            self.gains.apply(
+                                group.gain_notice(*index).context("Missing gain notice")?,
+                                step,
+                            );
+                            step.play_audio(state)?;
+                        }
+                        VictoryEvent::Reward { index, step } => {
+                            self.rewards.apply(
+                                group
+                                    .reward_notice(*index)
+                                    .context("Missing reward notice")?,
+                                step,
+                            );
+                            step.play_audio(state)?;
+                        }
+                    }
+                }
+                group.advance_rows_to(now, true)?;
+                group.advance_gauges(delta, true)?;
+                // Native victory gates group23, not EXP counters or gauges.
+                !step.active
+            }
+            ResultGroup::Defeat(group) => {
+                let step = group.advance_to(now, input, true, true, &mut self.music)?;
+                for event in &step.events {
+                    match event {
+                        EndingEvent::Ui(step) => {
+                            self.ending.apply(step);
+                            step.play_audio(state)?;
+                        }
+                        EndingEvent::Music(step) => {
+                            step.apply(&mut [Some(state.bgm_source()), None, None]);
+                        }
+                    }
+                }
+                !step.active
+            }
+        };
+        let [width, height] = ui.io().display_size;
+        if !width.is_finite() || !height.is_finite() {
+            bail!("Invalid result UI viewport");
+        }
+        let scale = (width / 800.).min(height / 600.);
+        if scale > 0. {
+            let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
+            let mut textures = self.artwork.textures.borrow_mut();
+            self.ending.draw(ui, &mut *textures, origin, scale)?;
+            if let ResultGroup::Victory(group) = group {
+                self.artwork
+                    .experience
+                    .draw(group.panel(), ui, &mut *textures, origin, scale)?;
+                self.gains.draw(ui, &mut *textures, origin, scale)?;
+                self.rewards.draw(ui, &mut *textures, origin, scale)?;
+            }
+        }
+        Ok(finished)
+    }
+}

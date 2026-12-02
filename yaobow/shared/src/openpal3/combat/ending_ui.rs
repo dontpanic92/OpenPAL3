@@ -10,6 +10,17 @@ use crate::openpal3::{asset_manager::AssetManager, states::global_state::GlobalS
 
 use super::{audio_playback::AudioCue, camera::Ending};
 
+/// Native 0x540210 crops standalone bitmaps with a half-texel bias.
+/// Decoding bottom-origin TGAs reverses the native V interval.
+pub(super) fn bitmap_uv(texture: [i32; 2], size: [f32; 2]) -> [f32; 4] {
+    [
+        0.,
+        1. - (size[1] - 0.5) / texture[1] as f32,
+        (size[0] - 0.5) / texture[0] as f32,
+        1.,
+    ]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndingUiKind {
     Banner(Ending),
@@ -174,6 +185,7 @@ impl EndingUiTask {
 
 /// Persistent compositor state across ending callbacks. Reward rows and the
 /// battle's command/party widgets remain owned by their respective UI hosts.
+#[derive(Clone)]
 pub struct EndingOverlay {
     sprites: [ComRc<ISprite>; 2],
     banner: Option<Ending>,
@@ -233,6 +245,7 @@ impl EndingOverlay {
             let texture = textures
                 .resolve(i64::from(sprite.com_id()))
                 .ok_or_else(|| anyhow::anyhow!("Ending banner texture is unavailable"))?;
+            let uv = bitmap_uv([sprite.width(), sprite.height()], [256., 512.]);
             // Native 0x516940: the control's rectangle is not centered by
             // the texture width and deliberately overhangs the canvas top.
             ui.get_background_draw_list()
@@ -241,8 +254,8 @@ impl EndingOverlay {
                     [origin[0] + 150. * scale, origin[1] - 50. * scale],
                     [origin[0] + 406. * scale, origin[1] + 462. * scale],
                 )
-                .uv_min([sprite.u0(), sprite.v0()])
-                .uv_max([sprite.u1(), sprite.v1()])
+                .uv_min([uv[0], uv[1]])
+                .uv_max([uv[2], uv[3]])
                 .build();
         }
         if self.fade[3] != 0 {
@@ -267,6 +280,46 @@ impl EndingOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitmap_crops_padding_without_scaling_and_keeps_native_half_texel_bias() {
+        for (texture, size, expected) in [
+            ([512, 128], [358., 90.], [0., 0.30078125, 0.6982421875, 1.]),
+            ([64, 128], [64., 67.], [0., 0.48046875, 0.9921875, 1.]),
+            ([64, 64], [46., 46.], [0., 0.2890625, 0.7109375, 1.]),
+            (
+                [256, 512],
+                [256., 512.],
+                [0., 0.0009765625, 0.998046875, 1.],
+            ),
+        ] {
+            assert_eq!(bitmap_uv(texture, size), expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_BITMAP_ORACLE from local original 0x540210"]
+    fn bitmap_uvs_match_original_paint_packets() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_BITMAP_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["cases"].as_array().unwrap() {
+            let texture = std::array::from_fn(|i| case["texture"][i].as_i64().unwrap() as i32);
+            let size = std::array::from_fn(|i| case["size"][i].as_f64().unwrap() as f32);
+            let quad = &case["quad"];
+            assert_eq!(
+                bitmap_uv(texture, size),
+                [
+                    quad[4].as_f64().unwrap() as f32,
+                    1. - quad[7].as_f64().unwrap() as f32,
+                    quad[6].as_f64().unwrap() as f32,
+                    1. - quad[5].as_f64().unwrap() as f32,
+                ],
+                "{case}",
+            );
+        }
+    }
 
     #[test]
     fn ending_ui_initializes_before_accepting_input_and_finishes_only_once() {

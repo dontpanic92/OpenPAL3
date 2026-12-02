@@ -32,6 +32,7 @@ pub mod particle_parameters;
 pub mod particle_runtime;
 pub mod particle_shapes;
 pub mod particle_simulation;
+mod party_hud;
 pub mod poison;
 pub mod presentation_host;
 pub mod quad_draw;
@@ -47,8 +48,11 @@ pub mod setup;
 pub(super) mod status_opacity;
 pub mod sword;
 pub mod timeline;
+mod timeline_hud;
 pub(crate) mod trial;
+mod trial_result;
 pub mod ui;
+mod ui_skin;
 mod weapons;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

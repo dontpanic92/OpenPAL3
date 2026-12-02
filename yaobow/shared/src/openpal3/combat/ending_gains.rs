@@ -13,7 +13,7 @@ use crate::openpal3::{
 use super::{
     audio_playback::AudioCue,
     ending_rewards::{draw_notice_text, notice_label},
-    ending_ui::{EndingUiInput, EndingUiKind, EndingUiTask},
+    ending_ui::{EndingUiInput, EndingUiKind, EndingUiTask, bitmap_uv},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +250,7 @@ impl GainNotice {
     }
 }
 
+#[derive(Clone)]
 pub struct GainNoticeOverlay {
     sprites: [ComRc<ISprite>; 7],
     notice: Option<(GainPanel, String)>,
@@ -316,6 +317,10 @@ impl GainNoticeOverlay {
             .resolve(i64::from(sprite.com_id()))
             .context("Gain notice texture is unavailable")?;
         let rect = panel.rect();
+        let uv = bitmap_uv(
+            [sprite.width(), sprite.height()],
+            [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
+        );
         ui.get_background_draw_list()
             .add_image(
                 texture,
@@ -328,8 +333,8 @@ impl GainNoticeOverlay {
                     origin[1] + rect[3] as f32 * scale,
                 ],
             )
-            .uv_min([sprite.u0(), sprite.v0()])
-            .uv_max([sprite.u1(), sprite.v1()])
+            .uv_min([uv[0], uv[1]])
+            .uv_max([uv[2], uv[3]])
             .build();
         draw_notice_text(ui, text, rect, origin, scale);
         Ok(())

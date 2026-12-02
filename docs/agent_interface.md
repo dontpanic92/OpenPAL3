@@ -469,6 +469,111 @@ freezes the arena at that boundary, so pending spells cannot mutate the staged
 result; it does not claim native cast-to-ending rendering or cancellation parity.
 Must-fail encounters with finite round limits remain unsupported.
 
+The windowed trial now loads the original standalone `ui/combat` command
+artwork and five party portraits, retaining their sprite handles through the
+live host. The nine command-child rectangles and disabled `*3.tga` mappings
+come from the original executable's `0x5196c0` constructor, exercised with
+controlled widget/graphics leaves. Click a ready portrait, Attack, then a
+target; Escape or right-click cancels without spending a turn. Drawing only
+queues the existing deferred command and the host revalidates it. Defend and
+other unsupported trial actions remain disabled. This is a **partial native
+UI**, not complete native UI: command-wheel viewport anchoring
+and target list remain provisional; remaining condition icons, scene pointers,
+submenus and full presentation remain open.
+No native GPU/layout-parity acceptance is implied. CPU fixtures without texture
+services retain the basic controls; a configured artwork-load failure explicitly
+stops combat instead of silently substituting graphics.
+
+The party resource HUD now uses the original bottom-panel, portrait/name and
+HP/Qi/MP coordinates on a centered uniform 800x600 canvas. Original `0x516a30`
+construction and `0x4ec910` packing were exercised for all 31 supported roster
+combinations: present characters pack in role order, including disabled/KO
+members; five present characters are rejected. Live bars follow the original
+`0x43fca0`/`0x43fdf0`/`0x440560` retargeting and maximum-change behavior.
+Horizontal bars have 76 fill pixels at 108 pixels/second; Jing Tian's sword
+meter has 75 vertical pixels at 36 pixels/second and uses the actual charge.
+Numbers use the shipped number atlas and interpolated gauge values. Portrait
+poison tint priority and the KO-gray override follow `0x4f8480`; not-ready
+portraits are not artificially grayed. Gauge animation uses the effective host
+delta, continues while command selection holds initiative, and freezes on
+engine pause.
+Controlled original gauge draw packets, all packed layouts and physical
+portrait clicks/draw vertices at four viewport sizes have CPU checks.
+A windowed check used the same isolated level-98 checkpoint with real packed
+portrait/Attack/target inputs and B06 AI. The resource HUD was visually inspected,
+paused combat frames were pixel-identical, and genuine victory ran native
+results before one settlement and the original m08/1a story return. Save/dialog
+requests stayed blocked during results; late input did not repeat settlement.
+This does not establish natural-level balance or original-game GPU parity.
+
+The six condition flags already modeled by the actor now draw their original
+`state/specstate` icons: stable(14), mad(19), mirror(20), wall(21), hermit(23)
+and immunity(26). Visibility follows `0x4f8480`, uses packed party positions,
+and does not independently suppress retained flags for KO/disabled members.
+Icons retain their original overlap and bitmap crop. Original `0x518e60`
+pulses RGB brightness with `200 + round(50*sin(12*time))`, leaving alpha opaque;
+the clock includes combat entry and freezes with engine pause, not with command
+selection or ImGui wall time. Cleared flags remove icons on the next draw.
+Poison still uses portrait tint, and the passive counter bonus is not the
+separate bound(22) condition. This adds presentation only: no new condition
+admission, duration, player actions or unsupported status effects are enabled.
+Status-specific checks replay 108 original visibility/KO/disabled cases and
+161 native pulse timestamps. Original-asset CPU draw packets verify coordinates,
+cropping, tint, clearing and pause at four viewport sizes; this is not a new
+original-game GPU-parity acceptance.
+
+The provisional readiness bars are replaced by the original `AttackSequen`
+background and model-name actor markers. Original `0x517650`, `0x4db9f0`,
+`0x4dbb20` and `0x4dbd40` provide their rectangles, identity paths, separate
+readiness/preparation tracks and enabled/not-removed visibility. Marker positions
+retain native truncation and overshoot rather than clamping a progress-bar ratio;
+the background's last three native pixels extend beyond the canvas and clip.
+Selection uses the original opaque party-gray/enemy-red pulses and persistent
+raise-to-front order, driven by effective host time, not ImGui time or actor
+animation activity. The current source and hovered provisional target supply
+selection intent; this does not implement native scene picking, default target
+selection, keyboard target cycling or clickable timeline markers. The initiative
+simulation and deferred command admission are unchanged. Checks replay 20 original
+all-slot position cases, 44 visibility cases, 165 pulse samples and six selection
+orders. Original-asset draw packets check identities, crop, colors, layering,
+clearing and pause at four viewport sizes. A rebuilt Vulkan-host check visually
+inspected the native track/markers, verified pixel-identical paused combat, and
+used real portrait/Attack/target inputs with B06 AI to reach victory, native
+results, one settlement and the original m08/1a story return. Save/dialog requests
+remained blocked during results and late input did not resettle. This still uses
+the isolated level-98 checkpoint, not natural-level balance or original-game GPU
+parity.
+
+Standalone combat bitmaps use the original `0x540210` source crop and
+half-texel UV bias, not full-texture shrinking. This matters for padded
+command buttons, portraits, EXP-card resource labels and gain/reward frames.
+The crop is computed in native control coordinates before viewport scaling;
+the original text positions and hit rectangles are unchanged. Controlled
+original-executable paint packets and CPU draw vertices verify this mapping,
+not original-game GPU parity.
+
+With texture services installed, the staged result now runs the recovered
+native UI group23/25 on the frozen trial arena: victory/defeat banners,
+animated EXP/resource cards, gain/reward notices, audio/music callbacks and
+the closing fade. These are read-only views of the staged settlement.
+Click, Enter or Space advances eligible notices; their normal timeouts also
+apply. The old single Continue button is replaced by automatic return after
+the UI group retires, and only then is settlement committed once. Pause freezes
+the UI clock, counters and gauges, while press-edge dismissal remains available.
+This does **not** enable native camera/survivor poses or in-flight casting-ending
+handoffs; the arena remains frozen as in the basic trial. CPU fixtures without
+texture services still use the basic confirmation screen.
+
+A windowed native-result check used the same isolated level-98 checkpoint:
+real portrait/Attack/target input and B06 AI produced victory, then the native
+banner, animated EXP/resource cards and 300-money notice appeared. Paused frames
+were pixel-identical and save/dialog requests remained blocked during results.
+Without a result click, normal group retirement committed settlement once and
+the original SCE continuation returned to m08/1a. Late input did not repeat
+settlement. This is a narrow live-host check, not natural-level balance or full
+native presentation acceptance. The check was repeated after the bitmap-crop
+correction, with visual inspection of the result panels on the Vulkan host.
+
 Jing Tian, Xue Jian and Xu Chang have basic attack presentations; other party
 attack paths still stop explicitly. Party bodies now follow the original
 `0x509540` slot mapping (`101`, `104`, `106`, `107`, `102`), rather than copying
@@ -589,8 +694,9 @@ Her weapon-dependent attack clips, sounds and hit multiplicity are
 recovered, but this does not enable Long Kui in the trial.
 
 The supported trial subset uses the real arena, actor animations,
-enemy AI, Attack controls and settlement. Its basic result screen accepts
-Continue or Enter; native ending presentation, in-flight Defend handoff, terrain
+enemy AI, Attack controls and settlement. With texture services it uses the
+native result UI flow described above; the no-texture fallback accepts Continue
+or Enter. Full native ending presentation, in-flight Defend handoff, terrain
 selection and ordinary exploration encounters remain unfinished.
 Spell names and poison status use a basic trial window; spell VFX,
 screen tint and spell audio are **not rendered**. The production effect
@@ -601,8 +707,9 @@ settlement and scene/input restoration, including finite-round results during
 preparation and before/after spell effects. These do not establish live GPU
 effect parity or general SCE/story playability.
 
-A windowed check used an isolated, seeded q01/x checkpoint at plot
-31100, not a natural new-game walkthrough. Original procedure 1005 added
+Before native result UI integration, a windowed check used an isolated, seeded
+q01/x checkpoint at plot 31100, not a natural new-game walkthrough.
+Original procedure 1005 added
 Xue Jian and entered its authored two-B06 formation. Unboosted new-game
 resources produced a genuine defeat; clicking Continue committed GameOver
 without advancing the suspended story. A separate checkpoint advanced Jing
@@ -616,7 +723,7 @@ saving again preserved plot, position, party, resources, inventory and rewards,
 without repeating settlement. This establishes that narrow enter/fight/confirm/
 return path, **not natural-level balance, full story coverage or spell-effect
 rendering**. Dialog/movie fast-forward was enabled during the cutscenes.
-The log records trial start, staged result and confirmed settlement separately.
+The log records trial start, staged result and committed settlement separately.
 
 That continuation required `LK_Ghost`: original opcode 42 targets role 2,
 selects 105 for zero or 106 for any nonzero argument, reloads the body and

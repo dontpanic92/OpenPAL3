@@ -10,7 +10,7 @@ use crate::openpal3::{asset_manager::AssetManager, states::stats::Resources};
 
 use super::{
     ending_gains::GainLabels,
-    ending_ui::{EndingUiInput, EndingUiKind, EndingUiStep, EndingUiTask},
+    ending_ui::{EndingUiInput, EndingUiKind, EndingUiStep, EndingUiTask, bitmap_uv},
     native_integer,
 };
 
@@ -231,6 +231,7 @@ impl ExpPanel {
     }
 }
 
+#[derive(Clone)]
 pub struct ExpPanelOverlay {
     sprites: [ComRc<ISprite>; 12],
 }
@@ -311,11 +312,22 @@ impl ExpPanelOverlay {
                 .col(color)
                 .build();
             };
-            image(0, [0., 0., 256., 256.], [0., 0., 1., 1.], u32::MAX);
-            image(
+            let bitmap = |index: usize, rect: [f32; 4], color| {
+                let sprite = &self.sprites[index];
+                image(
+                    index,
+                    rect,
+                    bitmap_uv(
+                        [sprite.width(), sprite.height()],
+                        [rect[2] - rect[0], rect[3] - rect[1]],
+                    ),
+                    color,
+                );
+            };
+            bitmap(0, [0., 0., 256., 256.], u32::MAX);
+            bitmap(
                 row.role + 1,
                 [15., -15., 79., 113.],
-                [0., 0., 1., 1.],
                 rgba_color(row.portrait_tint),
             );
             for (index, gauge) in row.gauges.iter().enumerate() {
@@ -346,7 +358,7 @@ impl ExpPanelOverlay {
                     );
                 }
             }
-            image(10, [66., 42., 130., 109.], [0., 0., 1., 1.], u32::MAX);
+            bitmap(10, [66., 42., 130., 109.], u32::MAX);
             for (text, rect) in row.spell_use_text.iter().zip(USE_RECTS) {
                 draw_centered_text(ui, text, rect, origin, scale);
             }

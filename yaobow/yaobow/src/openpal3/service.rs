@@ -578,6 +578,9 @@ impl IPal3ServiceImpl for Pal3Service {
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
             adv.set_agent_bridge(bridge.clone());
         }
+        if let Some(uploader) = self.thumbnail_uploader.borrow().as_ref() {
+            adv.install_combat_ui(uploader);
+        }
         #[cfg(not(target_os = "vita"))]
         if let Some(cache) = self.texture_cache.borrow().as_ref() {
             adv.sce_vm().state().install_menu_preview(cache.clone());
@@ -614,6 +617,9 @@ impl IPal3ServiceImpl for Pal3Service {
         )?;
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
             adv.set_agent_bridge(bridge.clone());
+        }
+        if let Some(uploader) = self.thumbnail_uploader.borrow().as_ref() {
+            adv.install_combat_ui(uploader);
         }
         #[cfg(not(target_os = "vita"))]
         if let Some(cache) = self.texture_cache.borrow().as_ref() {

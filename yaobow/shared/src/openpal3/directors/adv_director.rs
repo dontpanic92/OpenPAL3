@@ -265,6 +265,20 @@ impl AdventureDirector {
         self.props.borrow_mut().agent_bridge = Some(bridge);
     }
 
+    pub fn install_combat_ui(
+        &self,
+        uploader: &radiance_scripting::services::sprite::SpriteUploader,
+    ) {
+        let mut props = self.props.borrow_mut();
+        if !props.sce_vm.global_state().story_battle().trial_enabled() {
+            return;
+        }
+        if let Some(textures) = props.ui.texture_resolver() {
+            let assets = props.sce_vm.global_state().asset_mgr().clone();
+            props.combat_trial.install_ui(&assets, uploader, textures);
+        }
+    }
+
     /// Currently-installed bridge, if any. Used by `Pal3Service`'s
     /// agent dispatcher to inspect/replace it when a new director is
     /// pushed onto the scene manager.
