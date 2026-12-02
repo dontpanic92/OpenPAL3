@@ -13,8 +13,7 @@ pub trait SceneManagerExtensions {
 
     fn get_resolved_role(&self, state: &SceState, role_id: i32) -> Option<ComRc<IEntity>> {
         let resolved = resolve_role_id(state, role_id);
-        self.scn_scene()
-            .unwrap()
+        self.scn_scene()?
             .inner::<crate::openpal3::scene::ScnScene>()
             .get_role_entity(resolved)
     }

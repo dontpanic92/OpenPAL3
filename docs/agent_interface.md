@@ -456,8 +456,10 @@ fall back gracefully.
 ### Experimental PAL3 story combat
 
 `YAOBOW_PAL3_COMBAT_TRIAL=1` opts into the work-in-progress `CombatBoss`
-handoff. It is disabled by default and is **not yet a validated playable
-story trial**. B06 now retains its native offensive AI and spells 207/215:
+handoff. It is disabled by default. A **limited windowed story round trip**
+has been validated using an isolated, overleveled checkpoint, not a natural
+walkthrough or balanced-playability test. B06 retains its native offensive AI
+and spells 207/215:
 actual casting poses, authored effect clocks, MP costs, wind/fire poison
 and accepted-turn poison damage are integrated. Unsupported profiles still
 stop explicitly rather than becoming physical-only enemies.
@@ -561,7 +563,20 @@ the existing cached one-shot voice rather than overlapping new voices.
 Another 384 original-executable cases verify the cue boundary; the original
 WAV plays through the real silent OpenAL backend. These checks do not establish
 audible parity or implement general status audio.
-Existing removed-survivor and guard/return ending-admission gates are unchanged.
+Released guard idles can now hand off to either ending while their scalar defend
+command is still held. The next command update expires it through the native
+mode-change path. Victory takes the owned `z141` directly into `z20`, without an
+invented intermediate idle; defeat restores the HP-derived idle (`z18` at zero
+HP). Role/mesh playback generations remain checked across admission.
+Sixteen original-executable handoff traces cover acquisition, active guard,
+activation and released idle. Victory selection cancels party-owned group19 tasks,
+but defeat selection does not: a pending guard callback can reassert the flag after command
+expiry. In-flight/unstarted guards therefore remain gated until that separate
+cancellation/actor-release composition is implemented. Twenty-four original-
+asset scenarios cover the released-idle path, closed pending gates and stale
+role/mesh ownership before and after admission. Terminal HP/over inputs and
+model/audio/UI leaves are controlled; this is not full native ending/GPU parity.
+Removed-survivor, unsupported physical/casting and source2/3 gates remain.
 Conditions14/17, general status application/expiry, selected-command UI/audio
 cleanup and other group/cancellation boundaries remain unfinished. The basic
 trial still freezes its result scene rather than playing full native endings;
@@ -575,7 +590,7 @@ recovered, but this does not enable Long Kui in the trial.
 
 The supported trial subset uses the real arena, actor animations,
 enemy AI, Attack controls and settlement. Its basic result screen accepts
-Continue or Enter; native ending presentation, Defend handoff, terrain
+Continue or Enter; native ending presentation, in-flight Defend handoff, terrain
 selection and ordinary exploration encounters remain unfinished.
 Spell names and poison status use a basic trial window; spell VFX,
 screen tint and spell audio are **not rendered**. The production effect
@@ -584,21 +599,38 @@ Original-asset CPU tests cover both B06 spells, interrupted casting,
 caster death, poison-turn reactions, victory and defeat, once-only
 settlement and scene/input restoration, including finite-round results during
 preparation and before/after spell effects. These do not establish live GPU
-rendering or genuine SCE/story playability.
+effect parity or general SCE/story playability.
 
-A windowed smoke check used an isolated, seeded q01/x checkpoint at plot
+A windowed check used an isolated, seeded q01/x checkpoint at plot
 31100, not a natural new-game walkthrough. Original procedure 1005 added
 Xue Jian and entered its authored two-B06 formation. Unboosted new-game
 resources produced a genuine defeat; clicking Continue committed GameOver
-without advancing the suspended story. This verifies scene entry, rendering,
-defeat confirmation and game-over handoff, **not live victory/story return or
-spell-effect rendering**. CPU tests additionally exercise Xue Jian's actual
-attack markers against that formation and confirmation-only settlement/return.
+without advancing the suspended story. A separate checkpoint advanced Jing
+Tian to level 98 through canonical progression; the original script raised Xue
+Jian to 99. Actual source/Attack/target mouse input and supported enemy AI produced
+Victory, without forcing a result. One Continue click settled 300 money and
+454/590 EXP respectively; an extra click did not settle again. The original
+SCE resumed through procedure 1012, loaded m08/1a, reached plot 31400 and restored
+exploration. An Up-key test moved the leader 35 units. Saving, reloading and
+saving again preserved plot, position, party, resources, inventory and rewards,
+without repeating settlement. This establishes that narrow enter/fight/confirm/
+return path, **not natural-level balance, full story coverage or spell-effect
+rendering**. Dialog/movie fast-forward was enabled during the cutscenes.
 The log records trial start, staged result and confirmed settlement separately.
+
+That continuation required `LK_Ghost`: original opcode 42 targets role 2,
+selects 105 for zero or 106 for any nonzero argument, reloads the body and
+refreshes its current state. The supported idle handoff preserves the entity,
+controller identity and visibility, invalidates old-model clips, and loads the
+106-only `j05` action instead of waiting forever on 105. Non-idle handoffs stop
+explicitly pending recovery of their native state-refresh semantics.
 
 While combat owns the adventure, save, teleport, status-menu and dialog
 advance requests return **409**. Load/new-game still rebuild the session
-and can recover from an explicitly stopped unsupported encounter.
+and can recover from an explicitly stopped unsupported encounter. Snapshot
+polling during a combat reload tolerates the old arena having no SCN component.
+Paused combat still draws its UI, but arena animation advances only on the
+effective battle clock; script barriers are not treated as scene loading.
 
 ### Snapshot field semantics (`/v1/state`)
 

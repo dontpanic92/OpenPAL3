@@ -71,7 +71,7 @@ pub fn create_mv3_entity(
 
 pub struct RoleController {
     entity: ComRc<IEntity>,
-    model_name: String,
+    model_name: RefCell<String>,
     asset_mgr: Rc<AssetManager>,
     animations: DashMap<String, ComRc<IAnimatedMeshComponent>>,
     active_anim_name: RefCell<String>,
@@ -145,7 +145,7 @@ impl RoleController {
 
         Self {
             entity,
-            model_name: role_name.to_string(),
+            model_name: RefCell::new(role_name.to_string()),
             asset_mgr: asset_mgr.clone(),
             animations,
             active_anim_name: RefCell::new(idle_anim_name.to_string()),
@@ -319,9 +319,9 @@ impl RoleController {
             return true;
         }
         let rendering = self.entity.get_rendering_component();
-        let animation = self
-            .asset_mgr
-            .load_role_anim(self.entity.clone(), &self.model_name, &name);
+        let animation =
+            self.asset_mgr
+                .load_role_anim(self.entity.clone(), &self.model_name(), &name);
         self.entity.set_rendering_component(rendering);
         let Some(animation) = animation else {
             return false;
@@ -345,7 +345,7 @@ impl RoleController {
         let rendering = self.entity.get_rendering_component();
         if let Some(anim) =
             self.asset_mgr
-                .load_role_anim(self.entity.clone(), &self.model_name, &anim_name)
+                .load_role_anim(self.entity.clone(), &self.model_name(), &anim_name)
         {
             if self.play_anim_mesh_internal(anim_name, anim, repeat_mode) {
                 return true;
@@ -463,7 +463,37 @@ impl RoleController {
     }
 
     pub fn model_name(&self) -> String {
-        (*self.model_name).to_string()
+        self.model_name.borrow().clone()
+    }
+
+    pub fn switch_idle_model(&self, model: &str) -> bool {
+        if self.state() != RoleState::Idle {
+            return false;
+        }
+        let previous = self.entity.get_rendering_component();
+        let Some(animation) =
+            self.asset_mgr
+                .load_role_anim(self.entity.clone(), model, &self.idle_anim_name)
+        else {
+            self.entity.set_rendering_component(previous);
+            return false;
+        };
+        if !self.play_anim_mesh_internal(
+            self.idle_anim_name.clone(),
+            animation,
+            RoleAnimationRepeatMode::Loop,
+        ) {
+            self.entity.set_rendering_component(previous);
+            return false;
+        }
+        self.animations
+            .retain(|name, _| name == &self.idle_anim_name);
+        *self.model_name.borrow_mut() = model.to_string();
+        self.state.replace(RoleState::Idle);
+        if !self.is_active() {
+            self.entity.set_rendering_component(None);
+        }
+        true
     }
 
     pub fn switch_nav_layer(&self) -> usize {
@@ -1833,6 +1863,67 @@ pub(crate) mod actor_animation_tests {
         component.on_updating(0.5);
         component.on_updating(0.5);
         assert_eq!(current.poll().unwrap().events.len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
+    fn shipped_ghost_form_reloads_clips_and_unblocks_the_authored_hold_action() {
+        let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(Path::new(&path), None)),
+        ));
+        let entity = create_mv3_entity(assets, "105", "c01", "ghost-form".into(), true).unwrap();
+        let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = controller.inner::<RoleController>();
+        role.set_active(true);
+        entity.load();
+        role.idle();
+        role.set_nav_layer(1);
+        role.set_proc_id(1234);
+        let old_clip = role.active_anim().clone();
+        let old_playback = role.playback_id();
+        assert!(!role.prepare_anim("j05"));
+        assert!(role.switch_idle_model("106"));
+        assert_eq!(role.model_name(), "106");
+        assert!(role.is_active());
+        assert_eq!(role.state(), RoleState::Idle);
+        assert_ne!(role.playback_id(), old_playback);
+        assert_ne!(old_clip.ptr_value(), role.active_anim().ptr_value());
+        assert_eq!(
+            controller.ptr_value(),
+            RoleController::get_role_controller(entity.clone())
+                .unwrap()
+                .ptr_value()
+        );
+        assert_eq!(role.nav_layer(), 1);
+        assert_eq!(role.proc_id(), 1234);
+        assert!(role.try_play_anim("j05", RoleAnimationRepeatMode::Hold));
+        assert!(!role.switch_idle_model("105"));
+        assert_eq!(role.model_name(), "106");
+        for _ in 0..1800 {
+            entity.update(1. / 60.);
+            if role.state() != RoleState::PlayingAnimation {
+                break;
+            }
+        }
+        assert!(matches!(
+            role.state(),
+            RoleState::Idle | RoleState::AnimationFinished | RoleState::AnimationHolding
+        ));
+        role.idle();
+        let current_clip = role.active_anim().ptr_value();
+        assert!(!role.switch_idle_model("missing-model"));
+        assert_eq!(role.model_name(), "106");
+        assert_eq!(role.active_anim().ptr_value(), current_clip);
+        assert!(role.switch_idle_model("105"));
+        assert!(!role.prepare_anim("j05"));
+        role.set_active(false);
+        assert!(role.switch_idle_model("106"));
+        assert!(!role.is_active());
+        assert!(entity.get_rendering_component().is_none());
+        assert!(role.prepare_anim("j05"));
+        entity.unload();
     }
 
     #[test]

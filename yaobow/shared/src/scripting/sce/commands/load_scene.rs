@@ -21,6 +21,10 @@ impl SceCommand for SceCommandLoadScene {
         true
     }
 
+    fn loads_scene(&self) -> bool {
+        true
+    }
+
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,

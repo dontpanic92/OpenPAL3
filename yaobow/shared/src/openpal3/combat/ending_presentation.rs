@@ -56,12 +56,26 @@ pub struct VictoryPose {
 
 impl VictoryPose {
     pub fn preflight(battle: &BattleState, slot: usize, entity: &ComRc<IEntity>) -> Result<()> {
+        Self::preflight_idle(battle, slot, entity, false)
+    }
+
+    fn preflight_idle(
+        battle: &BattleState,
+        slot: usize,
+        entity: &ComRc<IEntity>,
+        held_guard: bool,
+    ) -> Result<()> {
         Self::preflight_resources(battle, slot, entity)?;
         let actor = battle.actor(slot).unwrap();
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
         let role = controller.inner::<RoleController>();
         if role.repeat_mode() != RoleAnimationRepeatMode::Loop
-            || role.active_animation_name() != idle_clip(slot, actor)
+            || role.active_animation_name()
+                != if held_guard {
+                    "z141"
+                } else {
+                    idle_clip(slot, actor)
+                }
         {
             bail!("Victory pose requires a battle-owned idle survivor");
         }
@@ -104,10 +118,20 @@ impl VictoryPose {
         entity: ComRc<IEntity>,
         rest_yaw: f32,
     ) -> Result<Self> {
+        Self::start_with_guard(battle, slot, entity, rest_yaw, false)
+    }
+
+    fn start_with_guard(
+        battle: &BattleState,
+        slot: usize,
+        entity: ComRc<IEntity>,
+        rest_yaw: f32,
+        held_guard: bool,
+    ) -> Result<Self> {
         if !rest_yaw.is_finite() {
             bail!("Invalid victory rest yaw");
         }
-        Self::preflight(battle, slot, &entity)?;
+        Self::preflight_idle(battle, slot, &entity, held_guard)?;
         let actor = battle.actor(slot).unwrap();
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
         let animation = ActorAnimation::start(controller.clone(), "z20")
@@ -196,6 +220,7 @@ struct SurvivorGroup {
     playback_id: u64,
     mesh_playback_id: u64,
     awaiting_return: bool,
+    held_guard: bool,
     pose: Option<VictoryPose>,
 }
 
@@ -206,11 +231,17 @@ impl SurvivorGroup {
         slot: usize,
         entity: ComRc<IEntity>,
         awaiting_return: bool,
+        held_guard: bool,
     ) -> Result<Self> {
+        if held_guard
+            && (awaiting_return || !battle.actor(slot).is_some_and(|a| a.vitals.defending))
+        {
+            bail!("Invalid held guard handoff");
+        }
         if awaiting_return {
             VictoryPose::preflight_resources(battle, slot, &entity)?;
         } else {
-            VictoryPose::preflight(battle, slot, &entity)?;
+            VictoryPose::preflight_idle(battle, slot, &entity, held_guard)?;
         }
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
         Ok(Self {
@@ -223,6 +254,7 @@ impl SurvivorGroup {
                 .inner::<AnimatedMeshComponent>()
                 .playback_id(),
             awaiting_return,
+            held_guard,
             entity,
             pose: None,
         })
@@ -241,6 +273,7 @@ impl SurvivorGroup {
         let playback_id = &mut self.playback_id;
         let mesh_playback_id = &mut self.mesh_playback_id;
         let awaiting_return = &mut self.awaiting_return;
+        let held_guard = self.held_guard;
         self.group.advance_to(now, false, true, |index, _, _| {
             let controller = RoleController::get_role_controller(entity.clone())
                 .context("Missing ending survivor controller")?;
@@ -271,16 +304,17 @@ impl SurvivorGroup {
             }
             match index {
                 0 => {
-                    VictoryPose::preflight(battle, slot, entity)?;
+                    VictoryPose::preflight_idle(battle, slot, entity, held_guard)?;
                     Ok(true)
                 }
                 1 => {
                     if pose.is_none() {
-                        *pose = Some(VictoryPose::start(
+                        *pose = Some(VictoryPose::start_with_guard(
                             battle,
                             slot,
                             entity.clone(),
                             rest_yaw(slot),
+                            held_guard,
                         )?);
                         *playback_id = role.playback_id();
                         *mesh_playback_id = role
@@ -386,12 +420,12 @@ impl BattleEndingHost {
         start: f32,
         music: EndingMusicState,
     ) -> Result<Self> {
-        Self::new_victory_with_pending_returns(
-            assets, arena, battle, report, start, music, [false; 5],
+        Self::new_victory_with_handoffs(
+            assets, arena, battle, report, start, music, [false; 5], [false; 5],
         )
     }
 
-    pub(super) fn new_victory_with_pending_returns(
+    pub(super) fn new_victory_with_handoffs(
         assets: &AssetManager,
         arena: &BattleArena,
         battle: &BattleState,
@@ -399,6 +433,7 @@ impl BattleEndingHost {
         start: f32,
         music: EndingMusicState,
         pending_returns: [bool; 5],
+        held_guards: [bool; 5],
     ) -> Result<Self> {
         if (0..5).any(|slot| battle.actor(slot).is_some() != report.result_cards[slot].is_some()) {
             bail!("Victory report does not match the ending roster");
@@ -426,6 +461,7 @@ impl BattleEndingHost {
                     slot,
                     entity,
                     pending_returns[slot],
+                    held_guards[slot],
                 )?);
             }
         }

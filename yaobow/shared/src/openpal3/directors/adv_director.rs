@@ -370,8 +370,9 @@ impl IDirectorImpl for AdventureDirector {
         }
         // Honor `/v1/time/pause` + `/v1/time/step`: when an agent
         // bridge is installed and we're paused with no pending steps,
-        // skip the entire SCE tick so movement, animations, and the
-        // VM all freeze in lockstep. Stepped frames use the
+        // skip the SCE tick so movement, animations, and the VM freeze.
+        // Combat still draws its UI with a zero simulation delta.
+        // Stepped frames use the
         // bridge-provided fixed `dt`.
         //
         // The same borrow also reads `/v1/time/fast_forward`, which we
@@ -382,6 +383,7 @@ impl IDirectorImpl for AdventureDirector {
             Some(bridge) if loading => (delta_sec, bridge.fast_forward.get()),
             Some(bridge) => match bridge.effective_dt(delta_sec) {
                 (true, dt) => (dt, bridge.fast_forward.get()),
+                (false, _) if self.is_in_combat() => (0., bridge.fast_forward.get()),
                 (false, _) => return None,
             },
             None => (delta_sec, false),

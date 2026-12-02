@@ -88,7 +88,7 @@ impl StoryBattleTrial {
                     .map_err(|error| anyhow::anyhow!("Cannot begin battle: {error:?}"))?;
                 trial.adventure.set_active(false);
                 scenes.push_scene(trial.host.arena().scene.clone());
-                trial.host.arena().scene.set_active(true);
+                trial.host.arena().scene.set_active(false);
                 Ok(trial)
             });
             match result {
@@ -264,6 +264,7 @@ impl ActiveTrial {
             bail!("Battle scene ownership changed");
         }
         if self.result.is_none() {
+            scene.set_active(true);
             let step = self
                 .host
                 .advance_trial(f64::from(delta), &mut self.terminal)?;
@@ -300,6 +301,11 @@ impl ActiveTrial {
                 self.host
                     .queue_ready_trial_enemies(&state.asset_mgr().stats_data())?;
                 self.host.draw_trial_ui(ui, &self.names);
+                if delta > 0. {
+                    // Arena playback must share the trial clock, not renderer wall time.
+                    scene.update(delta);
+                }
+                scene.set_active(false);
                 return Ok(None);
             }
         }
@@ -563,8 +569,10 @@ mod tests {
             let mut enemy_cast = false;
             let mut cast_queued = false;
             let mut round_armed = false;
+            let mut checked_pause = false;
             for _ in 0..18000 {
                 if let Some(active) = &mut driver.active {
+                    active.host.arena().scene.set_active(true);
                     if let Some(stage) = cast_stage {
                         use crate::openpal3::combat::timeline::READY_THRESHOLD;
                         if active.host.entry_finished() && !cast_queued {
@@ -657,6 +665,29 @@ mod tests {
                 context.render();
                 assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
                 scenes.scene().unwrap().update(1. / 60.);
+                if !checked_pause {
+                    let active = driver.active.as_ref().unwrap();
+                    let role = RoleController::get_role_controller(
+                        active.host.arena().actor(source).unwrap(),
+                    )
+                    .unwrap();
+                    let role = role.inner::<RoleController>();
+                    let animation = role.active_animation();
+                    let mesh =
+                        animation.inner::<radiance::components::mesh::AnimatedMeshComponent>();
+                    if role.active_animation_name() == "z01" && !mesh.is_to_end() {
+                        for _ in 0..3 {
+                            driver.update(&mut state, &scenes, context.frame(), 0.);
+                            context.render();
+                            scenes.scene().unwrap().update(10.);
+                        }
+                        assert!(
+                            !mesh.is_to_end(),
+                            "Paused trial playback advanced on the renderer clock"
+                        );
+                        checked_pause = true;
+                    }
+                }
                 if driver.active.as_ref().unwrap().result.is_some() {
                     break;
                 }
@@ -737,6 +768,7 @@ mod tests {
                 );
             } else if outcome == BattleOutcome::Victory {
                 assert!(attacks > 0);
+                assert!(checked_pause);
                 assert!(
                     !active
                         .host

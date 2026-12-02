@@ -16,6 +16,10 @@ impl SceCommand for SceCommandEntryRow {
         true
     }
 
+    fn loads_scene(&self) -> bool {
+        true
+    }
+
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,

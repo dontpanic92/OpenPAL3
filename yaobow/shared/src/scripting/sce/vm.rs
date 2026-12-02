@@ -194,7 +194,7 @@ impl SceVm {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.active_commands.iter().any(|cmd| cmd.blocks_script())
+        self.active_commands.iter().any(|cmd| cmd.loads_scene())
     }
 
     pub fn state_mut(&mut self) -> &mut SceState {
@@ -538,7 +538,7 @@ impl SceProcContext {
             }
             42 => {
                 // LK_Ghost
-                nop_command!(self, LK_Ghost, i32)
+                command!(self, SceCommandLkGhost, ghost: i32)
             }
             43 => {
                 // FavorAdd
@@ -1073,6 +1073,14 @@ mod gameplay_tests {
             "SceCommandCombatBoss { enemies: [0, 701, 0, 703, 0, 706], waiting: false, error: None }"
         );
         assert!(boss.blocks_script());
+        assert!(!boss.loads_scene());
+        for loader in [
+            Box::new(SceCommandLoadScene::new("q01".into(), "x".into())) as Box<dyn SceCommand>,
+            Box::new(SceCommandEntryRow::new(0, 1000)),
+        ] {
+            assert!(loader.blocks_script());
+            assert!(loader.loads_scene());
+        }
         assert_eq!(
             context.get_next_cmd().unwrap().debug(),
             "SceCommandAddMoney { amount: 25 }"
@@ -1083,6 +1091,10 @@ mod gameplay_tests {
     #[test]
     fn gameplay_commands_decode_reversed_arguments_and_variable_widths() {
         let mut inst = vec![];
+        for value in [42u16, 0] {
+            inst.extend_from_slice(&value.to_le_bytes());
+        }
+        inst.extend_from_slice(&(-7i32).to_le_bytes());
         for value in [202u16, 0] {
             inst.extend_from_slice(&value.to_le_bytes());
         }
@@ -1155,6 +1167,7 @@ mod gameplay_tests {
         });
         let mut context = SceProcContext::new_from_id(sce, 500);
         for expected in [
+            "SceCommandLkGhost { ghost: -7, error: None }",
             "SceCommandInTeam { role_id: 4, enabled: -7 }",
             "SceCommandIfInTeam { role_id: 4 }",
             "SceCommandAddSkill { role_id: 0, skill_id: 4101 }",

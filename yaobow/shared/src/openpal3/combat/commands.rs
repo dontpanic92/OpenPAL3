@@ -1100,11 +1100,11 @@ impl BattleCommands {
         events
     }
 
-    pub(super) fn has_defend_commands(&self) -> bool {
+    pub(super) fn has_pending_defend_presentations(&self) -> bool {
         self.queue
             .iter()
             .flatten()
-            .any(|command| command.kind == CommandKind::Defend)
+            .any(|command| command.kind == CommandKind::Defend && !command.presentation_done)
     }
 
     fn source_busy(&self, source: usize) -> bool {

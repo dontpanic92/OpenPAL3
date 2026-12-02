@@ -45,6 +45,11 @@ pub trait SceCommand: dyn_clone::DynClone + SceCommandDebug {
         false
     }
 
+    /// Only scene loaders may bypass the agent's paused simulation clock.
+    fn loads_scene(&self) -> bool {
+        false
+    }
+
     fn initialize(&mut self, _scene_manager: ComRc<ISceneManager>, _state: &mut SceState) {}
 
     fn update(

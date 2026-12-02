@@ -207,6 +207,187 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_GUARD_ENDING_ORACLE; controlled terminal inputs"]
+    fn shipped_held_guard_handoffs_match_native_without_admitting_inflight_or_stale_owners() {
+        use crate::openpal3::{
+            combat::{
+                lifecycle::{BattleOutcome, BattleSettings},
+                settlement::BattleSettlement,
+            },
+            states::persistent_state::PersistentState,
+        };
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_GUARD_ENDING_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        for slot in [0, 4] {
+            saved.party_mut().set_in_team(slot as i32, true);
+            saved
+                .stats_mut()
+                .apply_battle_progress(slot, data.experience_threshold(20), 20)
+                .unwrap();
+        }
+        for case in native["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["age"] == 12)
+        {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let victory = case["victory"].as_bool().unwrap();
+            for stage in [
+                "held",
+                "unstarted",
+                "pose",
+                "stale_role",
+                "stale_mesh",
+                "stale_after_admission",
+            ] {
+                let mut host = Box::new(live_admission_host(assets.clone(), source, 0));
+                let entity = host.arena.actor(source).unwrap();
+                let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+                let role = controller.inner::<RoleController>();
+                let id = host.queue_defend_command(source).unwrap();
+                if stage != "unstarted" {
+                    host.advance(0.).unwrap();
+                    assert_eq!(role.active_animation_name(), "z14");
+                    if stage != "pose" {
+                        entity.update(10.);
+                        entity.update(0.);
+                        assert!(host.advance(0.).unwrap().guards[0].1.activated);
+                        assert!(host.advance(0.).unwrap().guards[0].1.finished);
+                        assert_eq!(role.active_animation_name(), "z141");
+                        assert_eq!(case["before"]["defending"], true);
+                        assert!(!case["before"]["protected"].as_bool().unwrap());
+                    }
+                }
+                // Match the oracle's synthetic terminal HP/enabled inputs,
+                // preserving the existing command and its released guard idle.
+                let actors = std::array::from_fn(|slot| {
+                    host.commands
+                        .battle()
+                        .actor(slot)
+                        .cloned()
+                        .map(|mut actor| {
+                            if (slot < 5) != victory {
+                                actor.vitals.enabled = false;
+                                actor.vitals.current.hp = 0;
+                            }
+                            actor
+                        })
+                });
+                *host.commands.battle_mut_for_test() =
+                    BattleState::new(actors, Opening::EnemiesReady, 1, 0);
+                let mut terminal = BattleTerminal::new(BattleSettings::default());
+                terminal
+                    .select(
+                        host.commands.battle(),
+                        TerminalSignals {
+                            rounds: 0,
+                            blocking_hit_group: false,
+                            victory_group_active: false,
+                            active_presentations: 0,
+                        },
+                    )
+                    .unwrap();
+                let settlement = BattleSettlement::prepare(
+                    host.commands.battle(),
+                    &saved,
+                    &data,
+                    if victory {
+                        BattleOutcome::Victory
+                    } else {
+                        BattleOutcome::Defeat
+                    },
+                    true,
+                )
+                .unwrap();
+                if stage == "stale_role" {
+                    role.replay_anim();
+                } else if stage == "stale_mesh" {
+                    role.active_animation().play(true);
+                }
+                let playback = role.playback_id();
+                let admitted = host.begin_ending(
+                    &assets,
+                    &terminal,
+                    victory.then_some(settlement.report()),
+                    EndingMusicState::default(),
+                );
+                if matches!(stage, "unstarted" | "pose" | "stale_role" | "stale_mesh") {
+                    assert!(admitted.is_err(), "{source}/{victory}/{stage}");
+                    assert!(host.ending.is_none());
+                    assert_eq!(role.playback_id(), playback);
+                    host.arena.scene.unload();
+                    continue;
+                }
+                admitted.unwrap();
+                assert_eq!(role.playback_id(), playback);
+                if stage == "stale_after_admission" {
+                    role.active_animation().play(true);
+                    assert!(host.advance(0.).is_err());
+                    assert_eq!(role.playback_id(), playback);
+                    assert_eq!(role.active_animation_name(), "z141");
+                    assert!(host.blocked().is_some());
+                    host.arena.scene.unload();
+                    continue;
+                }
+                host.advance(0.).unwrap();
+                assert_eq!(
+                    host.commands
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .defending,
+                    case["frames"][0]["commands"]["defending"]
+                        .as_bool()
+                        .unwrap(),
+                );
+                assert!(
+                    host.commands.cancel(id).is_err(),
+                    "expired command must be gone"
+                );
+                let native_clips: Vec<_> = case["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| {
+                        event[0].as_i64().unwrap() >= case["age"].as_i64().unwrap() + 2
+                            && event[1] == "select"
+                    })
+                    .map(|event| event[2].as_str().unwrap())
+                    .collect();
+                assert_eq!(role.active_animation_name(), native_clips[0]);
+                assert_eq!(
+                    role.playback_id(),
+                    playback + 1,
+                    "no intermediate idle clip"
+                );
+                if victory {
+                    entity.update(10.);
+                    entity.update(0.);
+                    for _ in 0..3 {
+                        host.advance(0.).unwrap();
+                    }
+                    assert_eq!(role.active_animation_name(), *native_clips.last().unwrap());
+                }
+                assert!(host.blocked().is_none());
+                host.arena.scene.unload();
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH; original actors with controlled alpha backend, not native GPU"]
     fn shipped_fatal_damage_restores_opacity_before_normalization_and_reaction() {
         let assets = Rc::new(AssetManager::new(
@@ -1390,6 +1571,8 @@ impl BattlePresentationHost {
     /// The native terminal selector supplies the phase, not a caller-chosen
     /// victory. Verified post-attack party returns and enemy reactions
     /// may overlap victory; other physical/casting ownership must drain first.
+    /// Released guard idles transfer after mode-driven command expiry;
+    /// in-flight group19 ownership remains gated.
     pub fn begin_ending(
         &mut self,
         assets: &crate::openpal3::asset_manager::AssetManager,
@@ -1412,7 +1595,7 @@ impl BattlePresentationHost {
                     }));
         if !self.entry_finished
             || self.blocked.is_some()
-            || self.commands.has_defend_commands()
+            || self.commands.has_pending_defend_presentations()
             || unsupported_pending
             || self.ending.is_some()
             || !self.arena.scene.is_active()
@@ -1424,17 +1607,23 @@ impl BattlePresentationHost {
             self.validate_guard_idle(slot)?;
         }
         let ending = match (terminal.phase(), report) {
-            (TerminalPhase::Victory, Some(report)) => {
-                BattleEndingHost::new_victory_with_pending_returns(
-                    assets,
-                    &self.arena,
-                    self.commands.battle(),
-                    report,
-                    self.time,
-                    music,
-                    pending_returns,
-                )?
-            }
+            (TerminalPhase::Victory, Some(report)) => BattleEndingHost::new_victory_with_handoffs(
+                assets,
+                &self.arena,
+                self.commands.battle(),
+                report,
+                self.time,
+                music,
+                pending_returns,
+                std::array::from_fn(|slot| {
+                    self.guard_idle_playback[slot].is_some()
+                        && self
+                            .commands
+                            .battle()
+                            .actor(slot)
+                            .is_some_and(|a| a.vitals.defending)
+                }),
+            )?,
             (TerminalPhase::Defeat, None) => {
                 BattleEndingHost::new_defeat(assets, &self.arena, self.time, music)?
             }
@@ -1446,7 +1635,9 @@ impl BattlePresentationHost {
             self.restore_defeat_opacity()?;
         }
         self.ending = Some(ending);
-        self.guard_idle_playback = [None; ACTOR_SLOTS];
+        if terminal.phase() == TerminalPhase::Victory {
+            self.guard_idle_playback = [None; ACTOR_SLOTS];
+        }
         self.ui.cancel();
         self.commands.set_active(false);
         self.commands.set_running(false);
@@ -1678,7 +1869,7 @@ impl BattlePresentationHost {
         Ok(at_rest)
     }
 
-    /// Called once by the director, before the engine ticks the arena scene.
+    /// Called once before the owner ticks the arena scene with the same clock.
     /// Never tick the scene here: doing so would advance rendered markers twice.
     pub fn advance(&mut self, delta_sec: f64) -> Result<PresentationHostStep> {
         self.advance_with_ending_input(delta_sec, EndingUiInput::default(), true)
@@ -1753,8 +1944,16 @@ impl BattlePresentationHost {
             let events = self.commands.advance_to(now).map_err(|error| {
                 anyhow::anyhow!("Cannot advance ending battle clock: {error:?}")
             })?;
-            if !events.is_empty() {
+            if events
+                .iter()
+                .any(|event| !matches!(event, CommandEvent::DefendEnded { .. }))
+            {
                 bail!("Unexpected physical command after ending admission");
+            }
+            // Mode change expires the scalar command, not the held model clip.
+            // Victory takes that clip directly; defeat runs the normal idle fallback.
+            for slot in 0..ACTOR_SLOTS {
+                self.restore_expired_guard_idle(slot)?;
             }
             report.entry_finished = true;
             self.advance_presentations(delta_sec, &mut report)?;
@@ -1903,26 +2102,7 @@ impl BattlePresentationHost {
             }
         }
         for source in expired_guards {
-            if self.guard_idle_playback[source].is_some() {
-                self.validate_guard_idle(source)?;
-                let entity = self
-                    .arena
-                    .actor(source)
-                    .context("Missing guard idle actor")?;
-                let controller = RoleController::get_role_controller(entity).unwrap();
-                let role = controller.inner::<RoleController>();
-                let idle = super::reaction_presentation::idle_clip(
-                    source,
-                    self.commands.battle().actor(source).unwrap(),
-                );
-                if role.active_animation_name() != idle
-                    && !role
-                        .try_play_anim(idle, crate::openpal3::scene::RoleAnimationRepeatMode::Loop)
-                {
-                    bail!("Cannot restore expired guard idle");
-                }
-                self.guard_idle_playback[source] = None;
-            }
+            self.restore_expired_guard_idle(source)?;
         }
         if let Some(terminal) = terminal {
             // Native context/terminal update precedes group14 timed packets.
@@ -2231,6 +2411,29 @@ impl BattlePresentationHost {
             if self.actor_playback(slot)? != playback {
                 bail!("Invalidated unowned reaction playback");
             }
+        }
+        Ok(())
+    }
+
+    fn restore_expired_guard_idle(&mut self, source: usize) -> Result<()> {
+        if self.guard_idle_playback[source].is_some() {
+            self.validate_guard_idle(source)?;
+            let entity = self
+                .arena
+                .actor(source)
+                .context("Missing guard idle actor")?;
+            let controller = RoleController::get_role_controller(entity).unwrap();
+            let role = controller.inner::<RoleController>();
+            let idle = super::reaction_presentation::idle_clip(
+                source,
+                self.commands.battle().actor(source).unwrap(),
+            );
+            if role.active_animation_name() != idle
+                && !role.try_play_anim(idle, crate::openpal3::scene::RoleAnimationRepeatMode::Loop)
+            {
+                bail!("Cannot restore expired guard idle");
+            }
+            self.guard_idle_playback[source] = None;
         }
         Ok(())
     }
