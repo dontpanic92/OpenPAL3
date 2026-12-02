@@ -4,6 +4,7 @@
 
 import radiance;
 import scripting_services;
+import yaobow.yaobow_services;
 import shared.openpal3;
 // Declarative widget lib. Aliased to `gui` so it doesn't collide with
 // the `ui: IUiHost` render parameter.
@@ -208,8 +209,7 @@ let WID_BABITONGYOU: int    = 4;
 let WID_ZHIZUOQUN: int      = 5;
 let WID_LIKAIYOUXI: int     = 6;
 pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
-    pub host: &scripting_services.IHostContext,
-    pub service: &openpal3.IPal3Service,
+    pub host: &yaobow_services.IYaobowHostContext,
     pub asset_path: string,
     // Generic UI atlas (name -> ISprite) + menu BGM. Null when the
     // per-launch vfs cannot mount UI_opt.tli; the menu then degrades to
@@ -227,7 +227,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
     pub taiji_t: float,
     // Closing animation flag. When true, `taiji_t` is driven downward
     // each frame (reverse of the open animation, including the wait
-    // segment); on reaching 0 we fire `service.exit_app()`.
+    // segment); on reaching 0 we fire `host.pal3().exit_app()`.
     // Set by clicking 离开游戏 (likaiyouxi); the menu is otherwise
     // inert while closing so further clicks don't queue intents.
     pub closing: bool,
@@ -241,7 +241,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
     pub cloud_speed: box<array<float>>,
     pub cloud_names: box<array<string>>,
     // Intro LOGO.bik handle. Populated from
-    // `service.play_intro_movie(asset_path)` in the factory;
+    // `host.pal3().play_intro_movie(asset_path)` in the factory;
     // null when the menu is re-entered (Pal3Service's intro_played
     // latch is set) or when the movie is missing. While non-null,
     // render paints the video full-canvas, the menu is hidden,
@@ -405,10 +405,10 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
         // Fullscreen imgui window with no background. The cover uses a
         // specialized element so stable atlas data and input state are not
         // re-read through COM for every widget.
-        ui.begin_window_fullscreen("##pal3_start_menu", IMGUI_NO_BACKGROUND);
-        let root = self.build(ui);
-        gui.paint_root(root, ui, self.ctx);
-        ui.end_window_fullscreen();
+        ui.window_fullscreen("##pal3_start_menu", IMGUI_NO_BACKGROUND, () => {
+            let root = self.build(ui);
+            gui.paint_root(root, ui, self.ctx);
+        });
         // Consume the dismissing press, including its later release over a button.
         if credits_was_active || self.credits_dismissing {
             ui.set_press_latch(-1);
@@ -470,7 +470,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
         if wid == WID_XINDEGUSHI { self.intent = Intent.NewGame; return; }
         if wid == WID_LIKAIYOUXI { self.intent = Intent.Exit;     return; }
         if wid == WID_JIUDEHUIYI {
-            self.browser.begin(self.service.save_slots(), false);
+            self.browser.begin(self.host.pal3().save_slots(), false);
             self.load_prev_down = false;
             self.mode = MODE_LOAD;
             return;
@@ -479,7 +479,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
             let atlas = self.atlas!;
             if !atlas.has_sprite(BTN_QIANCHENYIMENG_BASE + "0.tga")
                 || atlas.sprite("ui/menu/qcym/background.tga") == null { return; }
-            let snapshot = self.service.movie_gallery(self.asset_path);
+            let snapshot = self.host.pal3().movie_gallery(self.asset_path);
             if snapshot == null { return; }
             self.gallery.begin(snapshot!);
             self.mode = MODE_DREAM;
@@ -507,7 +507,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
         if self.closing {
             let native = self.atlas != null && self.atlas!.has_sprite(BTN_QIANCHENYIMENG_BASE + "0.tga");
             if (native && self.taiji.angle <= 0.0) || (!native && self.taiji_t <= 0.0) {
-                self.service.exit_app();
+                self.host.pal3().exit_app();
                 // Latch so we don't repeatedly call exit_app while
                 // the engine shuts down across the next few frames.
                 self.closing = false;
@@ -520,14 +520,14 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
         self.intent = Intent.None;
         match code {
             Intent.NewGame => {
-                return self.service.create_adventure_director(self.asset_path);
+                return self.host.pal3().create_adventure_director(self.asset_path);
             },
             Intent.Load => {
-                let director = self.service
+                let director = self.host.pal3()
                     .load_adventure_director(self.asset_path, self.load_slot);
                 if director == null {
                     self.mode = MODE_LOAD;
-                    self.browser.slots = self.service.save_slots();
+                    self.browser.slots = self.host.pal3().save_slots();
                     self.browser.feedback = "读取失败，存档可能已经改变";
                 }
                 return director;
@@ -540,7 +540,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
             },
             Intent.ReplayMovie => {
                 if self.mode == MODE_DREAM && self.gallery.movie == null {
-                    self.gallery.movie = self.service.replay_movie(self.asset_path, self.gallery.selected);
+                    self.gallery.movie = self.host.pal3().replay_movie(self.asset_path, self.gallery.selected);
                     if self.gallery.movie == null { self.gallery.feedback = "无法播放此动画"; }
                 }
             },
@@ -691,7 +691,8 @@ fn paint_cover(
     let held = ui.mouse_down(0);
     menu.image_batch.clear();
 
-    paint_cover_data(art.background, canvas,
+    ui.clip_rect(fitted.x, fitted.y, fitted.right(), fitted.bottom(), () => {
+        paint_cover_data(art.background, canvas,
             if art.pal3a { BEIJING_X } else { 169.0 }, BEIJING_Y,
             art.background.w, art.background.h, 1.0,
             menu.image_batch);
@@ -782,8 +783,8 @@ fn paint_cover(
             if art.pal3a { BTN_LIKAIYOUXI_Y } else { 446.0 },
             canvas, ui, ctx, mouse_x, mouse_y, held,
             menu.image_batch);
-    menu.image_batch.flush_clipped(
-        ui, fitted.x, fitted.y, fitted.right(), fitted.bottom());
+        menu.image_batch.flush(ui);
+    });
 }
 
 // Cheap stdlib-less integer-to-string for the load overlay slot labels.
@@ -836,8 +837,7 @@ fn advance_cloud(x: float, speed: float, dt: float, nat_w: float, sprite_w: floa
 }
 
 pub fn make_pal3_start_menu(
-    host: &scripting_services.IHostContext,
-    service: &openpal3.IPal3Service,
+    host: &yaobow_services.IYaobowHostContext,
     asset_path: string,
 ) -> &radiance.IDirector {
     // `create_ui_atlas` returns null when the texture cache isn't
@@ -845,8 +845,8 @@ pub fn make_pal3_start_menu(
     // a "missing assets" fallback so the user can still Exit.
     // `load_menu_bgm` returns the PI01 menu BGM as a generic audio
     // source the menu drives (play/update/stop); null when missing.
-    let atlas = service.create_ui_atlas(asset_path);
-    let bgm = service.load_menu_bgm(asset_path);
+    let atlas = host.pal3().create_ui_atlas(asset_path);
+    let bgm = host.pal3().load_menu_bgm(asset_path);
 
     // Per-cloud config: parallel arrays of length YUN_COUNT. Authoring
     // here keeps the (initial_x, y, speed, sprite name) layout in a
@@ -884,7 +884,7 @@ pub fn make_pal3_start_menu(
         cover_art = load_cover_art(atlas!, cloud_names);
     }
     return &Pal3StartMenuDirector(
-        host, service, asset_path, atlas, bgm,
+        host, asset_path, atlas, bgm,
         Intent.None, MODE_MAIN, NO_SLOT,
         0.0,
         // taiji_t (animation progress); also reset on every activate.
@@ -896,7 +896,7 @@ pub fn make_pal3_start_menu(
         // process (Pal3Service.play_intro_movie's once-per-process
         // latch). When non-null, render paints it full-canvas
         // until Esc or end-of-stream.
-        service.play_intro_movie(asset_path),
+        host.pal3().play_intro_movie(asset_path),
         false,
         // Press latch for the declarative widget tree.
         gui.make_ctx(),

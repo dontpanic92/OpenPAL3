@@ -150,38 +150,6 @@ fn image_batch_hides_packed_payload_behind_drawing_methods() {
     assert_eq!(recorder.calls.borrow().len(), 2);
 }
 
-#[test]
-fn fullscreen_explicit_scope_does_not_reenter_script_callback() {
-    let host = ScriptHost::new();
-    host.load_source(
-        r#"
-        import radiance;
-        pub fn entry(ui: &radiance.IUiHost) {
-            ui.begin_window_fullscreen("test", 128);
-            ui.end_window_fullscreen();
-        }
-    "#,
-    )
-    .unwrap();
-    let (recorder, ui) = RecordingUiHost::create();
-    let id = host.intern(ui);
-    host.call_void(
-        "entry",
-        vec![host.foreign_box("radiance.comdef.IUiHost", id).unwrap()],
-    )
-    .unwrap();
-    assert_eq!(
-        *recorder.calls.borrow(),
-        vec![
-            UiCall::WindowFullscreenBegin {
-                title: "test".into(),
-                flags: 128,
-            },
-            UiCall::WindowFullscreenEnd,
-        ]
-    );
-}
-
 const WITH_CAPTURE_SOURCE: &str = r#"
 import radiance;
 
