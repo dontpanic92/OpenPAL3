@@ -878,6 +878,9 @@ interface IUiHost: IUnknown {
     // Rect commands ignore the final three fields. Invalid lengths are
     // rejected rather than partially submitted.
     void image_batch(int[] kinds, int[] texture_com_ids, float[] commands);
+    void image_batch_clipped(
+        float clip_x0, float clip_y0, float clip_x1, float clip_y1,
+        int[] kinds, int[] texture_com_ids, float[] commands);
 
     // Vulkan foreground, viewport-clipped SRC_ALPHA/ONE overlay, after ordinary UI.
     // Other rendering backends omit these overlays.

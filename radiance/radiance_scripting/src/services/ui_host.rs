@@ -53,6 +53,59 @@ pub struct ImguiFrameState<'a> {
     list_clipped_index: Cell<i32>,
 }
 
+fn submit_image_batch(
+    f: &ImguiFrameState<'_>,
+    kinds: &[i32],
+    texture_com_ids: &[i32],
+    commands: &[f32],
+) {
+    let scale = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
+    let alpha = unsafe { (*imgui::sys::igGetStyle()).Alpha };
+    for (index, (&kind, &texture_com_id)) in kinds.iter().zip(texture_com_ids).enumerate() {
+        let c = &commands[index * 12..index * 12 + 12];
+        let texture_id = f
+            .textures
+            .borrow_mut()
+            .resolve(texture_com_id as i64)
+            .or_else(|| {
+                (texture_com_id >= 0).then(|| imgui::TextureId::new(texture_com_id as usize))
+            });
+        let Some(texture_id) = texture_id else {
+            continue;
+        };
+        if kind == 0 {
+            f.ui.get_background_draw_list()
+                .add_image(
+                    texture_id,
+                    [c[0] * scale, c[1] * scale],
+                    [c[2] * scale, c[3] * scale],
+                )
+                .uv_min([c[4], c[5]])
+                .uv_max([c[6], c[7]])
+                .col([1.0, 1.0, 1.0, alpha * c[11]])
+                .build();
+        } else {
+            let (sin, cos) = c[10].sin_cos();
+            let point = |x: f32, y: f32| {
+                [
+                    (c[8] + (x - c[8]) * cos - (y - c[9]) * sin) * scale,
+                    (c[9] + (x - c[8]) * sin + (y - c[9]) * cos) * scale,
+                ]
+            };
+            f.ui.get_background_draw_list()
+                .add_image_quad(
+                    texture_id,
+                    point(c[0], c[1]),
+                    point(c[2], c[1]),
+                    point(c[2], c[3]),
+                    point(c[0], c[3]),
+                )
+                .uv([c[4], c[5]], [c[6], c[5]], [c[6], c[7]], [c[4], c[7]])
+                .build();
+        }
+    }
+}
+
 impl<'a> ImguiFrameState<'a> {
     pub fn new(
         ui: &'a imgui::Ui,
@@ -1164,50 +1217,46 @@ impl IUiHostImpl for ImguiUiHost {
             return;
         }
         let _ = with_frame("image_batch", |f| {
+            submit_image_batch(f, kinds, texture_com_ids, commands);
+        });
+    }
+
+    fn image_batch_clipped(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        kinds: &[i32],
+        texture_com_ids: &[i32],
+        commands: &[f32],
+    ) {
+        if kinds.len() != texture_com_ids.len() || commands.len() != kinds.len() * 12 {
+            log::warn!("IUiHost::image_batch_clipped rejected mismatched lengths");
+            return;
+        }
+        if kinds.iter().any(|kind| !matches!(kind, 0 | 1)) {
+            log::warn!("IUiHost::image_batch_clipped rejected an unknown command kind");
+            return;
+        }
+        let _ = with_frame("image_batch_clipped", |f| {
             let scale = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
-            let alpha = unsafe { (*imgui::sys::igGetStyle()).Alpha };
-            for (index, (&kind, &texture_com_id)) in kinds.iter().zip(texture_com_ids).enumerate() {
-                let c = &commands[index * 12..index * 12 + 12];
-                let texture_id = f
-                    .textures
-                    .borrow_mut()
-                    .resolve(texture_com_id as i64)
-                    .or_else(|| {
-                        (texture_com_id >= 0)
-                            .then(|| imgui::TextureId::new(texture_com_id as usize))
-                    });
-                let Some(texture_id) = texture_id else {
-                    continue;
-                };
-                if kind == 0 {
-                    f.ui.get_background_draw_list()
-                        .add_image(
-                            texture_id,
-                            [c[0] * scale, c[1] * scale],
-                            [c[2] * scale, c[3] * scale],
-                        )
-                        .uv_min([c[4], c[5]])
-                        .uv_max([c[6], c[7]])
-                        .col([1.0, 1.0, 1.0, alpha * c[11]])
-                        .build();
-                } else {
-                    let (sin, cos) = c[10].sin_cos();
-                    let point = |x: f32, y: f32| {
-                        [
-                            (c[8] + (x - c[8]) * cos - (y - c[9]) * sin) * scale,
-                            (c[9] + (x - c[8]) * sin + (y - c[9]) * cos) * scale,
-                        ]
-                    };
-                    f.ui.get_background_draw_list()
-                        .add_image_quad(
-                            texture_id,
-                            point(c[0], c[1]),
-                            point(c[2], c[1]),
-                            point(c[2], c[3]),
-                            point(c[0], c[3]),
-                        )
-                        .uv([c[4], c[5]], [c[6], c[5]], [c[6], c[7]], [c[4], c[7]])
-                        .build();
+            let min = imgui::sys::ImVec2 {
+                x: x0 * scale,
+                y: y0 * scale,
+            };
+            let max = imgui::sys::ImVec2 {
+                x: x1 * scale,
+                y: y1 * scale,
+            };
+            unsafe {
+                let bg = imgui::sys::igGetBackgroundDrawList_Nil();
+                if !bg.is_null() {
+                    imgui::sys::ImDrawList_PushClipRect(bg, min, max, true);
+                }
+                submit_image_batch(f, kinds, texture_com_ids, commands);
+                if !bg.is_null() {
+                    imgui::sys::ImDrawList_PopClipRect(bg);
                 }
             }
         });

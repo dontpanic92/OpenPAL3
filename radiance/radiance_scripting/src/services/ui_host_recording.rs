@@ -800,6 +800,19 @@ impl IUiHostImpl for HostFacade {
             }
         }
     }
+    fn image_batch_clipped(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        kinds: &[i32],
+        texture_com_ids: &[i32],
+        commands: &[f32],
+    ) {
+        self.inner.record(UiCall::ClipRect { x0, y0, x1, y1 });
+        self.image_batch(kinds, texture_com_ids, commands);
+    }
     fn image_rect_additive(
         &self,
         texture_com_id: i32,

@@ -691,8 +691,7 @@ fn paint_cover(
     let held = ui.mouse_down(0);
     menu.image_batch.clear();
 
-    ui.clip_rect(fitted.x, fitted.y, fitted.right(), fitted.bottom(), () => {
-        paint_cover_data(art.background, canvas,
+    paint_cover_data(art.background, canvas,
             if art.pal3a { BEIJING_X } else { 169.0 }, BEIJING_Y,
             art.background.w, art.background.h, 1.0,
             menu.image_batch);
@@ -783,8 +782,8 @@ fn paint_cover(
             if art.pal3a { BTN_LIKAIYOUXI_Y } else { 446.0 },
             canvas, ui, ctx, mouse_x, mouse_y, held,
             menu.image_batch);
-        menu.image_batch.flush(ui);
-    });
+    menu.image_batch.flush_clipped(
+        ui, fitted.x, fitted.y, fitted.right(), fitted.bottom());
 }
 
 // Cheap stdlib-less integer-to-string for the load overlay slot labels.
