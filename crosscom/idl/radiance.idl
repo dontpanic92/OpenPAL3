@@ -870,15 +870,6 @@ interface IUiHost: IUnknown {
                     float pivot_x, float pivot_y, float radians,
                     float u0, float v0, float u1, float v1);
 
-    // Submit a packed sequence of absolute background-list images in one
-    // script-to-host call. `kinds` is one entry per command (0=rect,
-    // 1=rotated rect), `texture_com_ids` identifies each command's texture,
-    // and `commands` contains a fixed 12-float stride:
-    // x0,y0,x1,y1,u0,v0,u1,v1,pivot_x,pivot_y,radians,alpha.
-    // Rect commands ignore the final three fields. Invalid lengths are
-    // rejected rather than partially submitted.
-    void image_batch(int[] kinds, int[] texture_com_ids, float[] commands);
-
     // Vulkan foreground, viewport-clipped SRC_ALPHA/ONE overlay, after ordinary UI.
     // Other rendering backends omit these overlays.
     void image_rect_additive(int texture_com_id,

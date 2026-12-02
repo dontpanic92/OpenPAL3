@@ -265,7 +265,6 @@ pub struct RecordingUiHost {
     pub mouse_wheel_delta: Cell<f32>,
     pub mouse_clicked_buttons: RefCell<[bool; 5]>,
     pub time_milliseconds: Cell<i32>,
-    pub image_batch_calls: Cell<usize>,
     /// Optional scripted `mouse_down(_)` results, consumed front-to-back
     /// (one per call). When non-empty it takes precedence over
     /// `mouse_is_down`; when exhausted it falls back to `mouse_is_down`.
@@ -762,43 +761,6 @@ impl IUiHostImpl for HostFacade {
             radians,
             uv: [u0, v0, u1, v1],
         });
-    }
-    fn image_batch(&self, kinds: &[i32], texture_com_ids: &[i32], commands: &[f32]) {
-        if kinds.len() != texture_com_ids.len() || commands.len() != kinds.len() * 12 {
-            log::warn!("recording image batch has mismatched lengths");
-            return;
-        }
-        if kinds.iter().any(|kind| !matches!(kind, 0 | 1)) {
-            log::warn!("recording image batch has an unknown command kind");
-            return;
-        }
-        self.inner
-            .image_batch_calls
-            .set(self.inner.image_batch_calls.get() + 1);
-        for (index, (&kind, &texture_com_id)) in kinds.iter().zip(texture_com_ids).enumerate() {
-            let c = &commands[index * 12..index * 12 + 12];
-            match kind {
-                0 => self.inner.record(UiCall::ImageRect {
-                    texture_com_id,
-                    x0: c[0],
-                    y0: c[1],
-                    x1: c[2],
-                    y1: c[3],
-                    u0: c[4],
-                    v0: c[5],
-                    u1: c[6],
-                    v1: c[7],
-                }),
-                1 => self.inner.record(UiCall::RotatedImage {
-                    texture_com_id,
-                    rect: [c[0], c[1], c[2], c[3]],
-                    pivot: [c[8], c[9]],
-                    radians: c[10],
-                    uv: [c[4], c[5], c[6], c[7]],
-                }),
-                _ => unreachable!(),
-            }
-        }
     }
     fn image_rect_additive(
         &self,

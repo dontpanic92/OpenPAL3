@@ -254,7 +254,6 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal3StartMenuDirector(
     pub browser: &save_load.Browser,
     pub load_prev_down: bool,
     pub cover_art: ?&CoverArt,
-    pub image_batch: box<gui.ImageBatch>,
     pub taiji: &TaijiMotion = &TaijiMotion(),
     pub credits: &CreditsRoll = &CreditsRoll(),
     pub credits_dismissing: bool = false,
@@ -613,16 +612,14 @@ fn paint_cover_data(
     ny: float,
     nw: float,
     nh: float,
-    alpha: float,
-    batch: box<gui.ImageBatch>,
+    ui: &radiance.IUiHost,
 ) {
     if !data.valid || nw <= 0.0 || nh <= 0.0 { return; }
     let scale = canvas.w / NATIVE_CANVAS_W;
     let x = canvas.x + nx * scale;
     let y = canvas.y + ny * scale;
-    batch.image_rect(
-        data.texture, x, y, x + nw * scale, y + nh * scale,
-        data.u0, data.v0, data.u1, data.v1, alpha);
+    ui.image_rect(data.texture, x, y, x + nw * scale, y + nh * scale,
+        data.u0, data.v0, data.u1, data.v1);
 }
 
 fn paint_cover_button(
@@ -637,7 +634,6 @@ fn paint_cover_button(
     mouse_x: float,
     mouse_y: float,
     held: bool,
-    batch: box<gui.ImageBatch>,
 ) {
     if !art.normal.valid { return; }
     let scale = canvas.w / NATIVE_CANVAS_W;
@@ -655,7 +651,8 @@ fn paint_cover_button(
     } else if hovered && art.hover.valid {
         image = art.hover;
     }
-    paint_cover_data(image, canvas, nx, ny, art.normal.w, art.normal.h, 1.0, batch);
+    ui.image_rect(image.texture, rect.x, rect.y, rect.right(), rect.bottom(),
+        image.u0, image.v0, image.u1, image.v1);
     if hovered && held && press == gui.NO_PRESS {
         ctx.set_pressed(ui, wid);
         return;
@@ -689,24 +686,20 @@ fn paint_cover(
     let mouse_x = ui.mouse_pos_x();
     let mouse_y = ui.mouse_pos_y();
     let held = ui.mouse_down(0);
-    menu.image_batch.clear();
 
     ui.clip_rect(fitted.x, fitted.y, fitted.right(), fitted.bottom(), () => {
         paint_cover_data(art.background, canvas,
             if art.pal3a { BEIJING_X } else { 169.0 }, BEIJING_Y,
-            art.background.w, art.background.h, 1.0,
-            menu.image_batch);
+            art.background.w, art.background.h, ui);
         if art.pal3a {
             paint_cover_data(art.taiji_a, canvas, taiji_ax, TAIJI_A_Y,
-                art.taiji_a.w, art.taiji_a.h, 1.0,
-                menu.image_batch);
+                art.taiji_a.w, art.taiji_a.h, ui);
             paint_cover_data(art.taiji_b, canvas, taiji_bx, TAIJI_B_Y,
-                art.taiji_b.w, art.taiji_b.h, 1.0,
-                menu.image_batch);
+                art.taiji_b.w, art.taiji_b.h, ui);
         } else {
             let scale = canvas.w / NATIVE_CANVAS_W;
             if art.taiji_a.valid {
-                menu.image_batch.image_rotated(
+                ui.image_rotated(
                     art.taiji_a.texture,
                     canvas.x + 170.0 * scale, canvas.y + 83.0 * scale,
                     canvas.x + 502.0 * scale, canvas.y + 519.0 * scale,
@@ -715,7 +708,7 @@ fn paint_cover(
                     art.taiji_a.u0, art.taiji_a.v0, art.taiji_a.u1, art.taiji_a.v1);
             }
             if art.taiji_b.valid {
-                menu.image_batch.image_rotated(
+                ui.image_rotated(
                     art.taiji_b.texture,
                     canvas.x + 278.0 * scale, canvas.y + 86.0 * scale,
                     canvas.x + 610.0 * scale, canvas.y + 522.0 * scale,
@@ -727,63 +720,52 @@ fn paint_cover(
         for i in Range(0, YUN_COUNT) {
             let cloud = art.clouds[i];
             paint_cover_data(cloud, canvas, menu.cloud_x[i], menu.cloud_y[i],
-                cloud.w, cloud.h, 1.0,
-                menu.image_batch);
+                cloud.w, cloud.h, ui);
         }
         if !art.pal3a {
             paint_cover_data(art.mountain_a, canvas, 79.0, 192.0,
-                art.mountain_a.w, art.mountain_a.h, 1.0,
-                menu.image_batch);
+                art.mountain_a.w, art.mountain_a.h, ui);
             paint_cover_data(art.mountain_b, canvas, 556.0, 203.0,
-                art.mountain_b.w, art.mountain_b.h, 1.0,
-                menu.image_batch);
+                art.mountain_b.w, art.mountain_b.h, ui);
         }
         paint_cover_data(art.plate, canvas, DITU_X, DITU_Y,
-            art.plate.w, art.plate.h, 1.0,
-            menu.image_batch);
+            art.plate.w, art.plate.h, ui);
         if !art.pal3a && menu.credits.active {
             paint_cover_data(art.credits, canvas, 220.0, menu.credits.y,
-                366.0, 1024.0, 1.0,
-                menu.image_batch);
+                366.0, 1024.0, ui);
         }
-        paint_cover_data(
-            art.logo, canvas,
-            if art.pal3a { LOG0_X } else { 200.0 },
-            if art.pal3a { LOG0_Y } else { 223.0 },
-            art.logo.w, art.logo.h, menu.credits.logo_alpha,
-            menu.image_batch);
+        ui.style_alpha(menu.credits.logo_alpha, () => {
+            paint_cover_data(
+                art.logo, canvas,
+                if art.pal3a { LOG0_X } else { 200.0 },
+                if art.pal3a { LOG0_Y } else { 223.0 },
+                art.logo.w, art.logo.h, ui);
+        });
 
         paint_cover_button(menu, art.buttons[0], WID_QIANCHENYIMENG,
             if art.pal3a { BTN_QIANCHENYIMENG_X } else { 59.0 },
             if art.pal3a { BTN_QIANCHENYIMENG_Y } else { 175.0 },
-            canvas, ui, ctx, mouse_x, mouse_y, held,
-            menu.image_batch);
+            canvas, ui, ctx, mouse_x, mouse_y, held);
         paint_cover_button(menu, art.buttons[1], WID_BABITONGYOU,
             if art.pal3a { BTN_BABITONGYOU_X } else { 585.0 },
             if art.pal3a { BTN_BABITONGYOU_Y } else { 179.0 },
-            canvas, ui, ctx, mouse_x, mouse_y, held,
-            menu.image_batch);
+            canvas, ui, ctx, mouse_x, mouse_y, held);
         paint_cover_button(menu, art.buttons[2], WID_XINDEGUSHI,
             if art.pal3a { BTN_XINDEGUSHI_X } else { 152.0 },
             if art.pal3a { BTN_XINDEGUSHI_Y } else { 0.0 },
-            canvas, ui, ctx, mouse_x, mouse_y, held,
-            menu.image_batch);
+            canvas, ui, ctx, mouse_x, mouse_y, held);
         paint_cover_button(menu, art.buttons[3], WID_JIUDEHUIYI,
             if art.pal3a { BTN_JIUDEHUIYI_X } else { 416.0 },
             if art.pal3a { BTN_JIUDEHUIYI_Y } else { 0.0 },
-            canvas, ui, ctx, mouse_x, mouse_y, held,
-            menu.image_batch);
+            canvas, ui, ctx, mouse_x, mouse_y, held);
         paint_cover_button(menu, art.buttons[4], WID_ZHIZUOQUN,
             if art.pal3a { BTN_ZHIZUOQUN_X } else { 142.0 },
             if art.pal3a { BTN_ZHIZUOQUN_Y } else { 446.0 },
-            canvas, ui, ctx, mouse_x, mouse_y, held,
-            menu.image_batch);
+            canvas, ui, ctx, mouse_x, mouse_y, held);
         paint_cover_button(menu, art.buttons[5], WID_LIKAIYOUXI,
             if art.pal3a { BTN_LIKAIYOUXI_X } else { 410.0 },
             if art.pal3a { BTN_LIKAIYOUXI_Y } else { 446.0 },
-            canvas, ui, ctx, mouse_x, mouse_y, held,
-            menu.image_batch);
-        menu.image_batch.flush(ui);
+            canvas, ui, ctx, mouse_x, mouse_y, held);
     });
 }
 
@@ -903,6 +885,5 @@ pub fn make_pal3_start_menu(
         save_load.make_browser(),
         false,
         cover_art,
-        gui.make_image_batch(),
     ) as &radiance.IDirector;
 }
