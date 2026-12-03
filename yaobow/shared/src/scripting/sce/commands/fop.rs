@@ -2,14 +2,18 @@ use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
 
-use crate::{
-    openpal3::states::global_state::Fop,
-    scripting::sce::{SceCommand, SceState},
-};
+use crate::scripting::sce::{SceCommand, SceState};
+
+#[derive(Debug, Clone, Copy)]
+enum ConditionAction {
+    SetOperator(i32),
+    Clear,
+    Not,
+}
 
 #[derive(Debug, Clone)]
 pub struct SceCommandFop {
-    op: i32,
+    action: ConditionAction,
 }
 
 impl SceCommand for SceCommandFop {
@@ -20,11 +24,11 @@ impl SceCommand for SceCommandFop {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        match self.op {
-            0 => state.global_state_mut().fop_state_mut().reset(),
-            1 => state.global_state_mut().fop_state_mut().set_op(Fop::And),
-            2 => state.global_state_mut().fop_state_mut().set_op(Fop::Or),
-            _ => panic!("Fop {} not supported", self.op),
+        let condition = state.fop_state_mut();
+        match self.action {
+            ConditionAction::SetOperator(op) => condition.set_operation(op),
+            ConditionAction::Clear => condition.clear_value(),
+            ConditionAction::Not => condition.negate_value(),
         }
 
         true
@@ -33,6 +37,20 @@ impl SceCommand for SceCommandFop {
 
 impl SceCommandFop {
     pub fn new(op: i32) -> Self {
-        Self { op }
+        Self {
+            action: ConditionAction::SetOperator(op),
+        }
+    }
+
+    pub(crate) fn clear() -> Self {
+        Self {
+            action: ConditionAction::Clear,
+        }
+    }
+
+    pub(crate) fn negate() -> Self {
+        Self {
+            action: ConditionAction::Not,
+        }
     }
 }

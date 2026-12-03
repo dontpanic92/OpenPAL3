@@ -25,7 +25,7 @@ impl SceCommand for SceCommandIfInTeam {
                 .persistent_state()
                 .party()
                 .contains(self.role_id);
-        state.global_state_mut().fop_state_mut().push_value(in_team);
+        state.fop_state_mut().push_value(in_team);
         true
     }
 }

@@ -23,6 +23,31 @@ impl EncounterApproach {
     }
 }
 
+/// Native 0x42c1c0 snapshot; state/pending are raw object+50/+368 values.
+/// Mapping owned mechanism playback/tasks to these fields remains separate.
+#[derive(Debug, Clone, Copy)]
+pub struct NodeWaitState {
+    pub active: bool,
+    pub kind: u16,
+    pub state: u8,
+    pub pending: i32,
+}
+
+impl NodeWaitState {
+    pub fn complete(self) -> bool {
+        if !self.active {
+            return true;
+        }
+        match self.kind as u8 {
+            5 => self.pending == 0 && matches!(self.state, 0 | 3),
+            22 => self.pending == 0 && matches!(self.state, 0 | 2),
+            26 => matches!(self.state, 0 | 1),
+            36 => self.pending == 0,
+            _ => self.pending == 0 && self.state == 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ContactActor {
     pub position: [f32; 3],
@@ -44,7 +69,7 @@ impl ContactActor {
 
 /// Contact-stage inputs to native 0x417420, after its AI/movement update.
 /// Gates retain native values, including the signed, nested RoleInput counter;
-/// the blocker-list owners and natural FPU profile remain unresolved.
+/// node/script wait-list bindings and the natural FPU profile remain unresolved.
 /// Arithmetic matches CW037f.
 #[derive(Debug, Clone, Copy)]
 pub struct EncounterContact {
@@ -54,6 +79,7 @@ pub struct EncounterContact {
     pub role_input_counter: i32,
     pub player_action: i32,
     pub game_mode: i32,
+    /// Tracked SCN-node waits, then tracked registered-script instances.
     pub blocking_counts: [i32; 2],
 }
 
@@ -145,6 +171,58 @@ fn facing(actor: ContactActor, target: [f32; 3]) -> Option<bool> {
 mod tests {
     use super::*;
     use serde::Deserialize;
+
+    #[test]
+    fn node_waits_distinguish_inactive_chest_and_pending_only_completion() {
+        let mut node = NodeWaitState {
+            active: false,
+            kind: 5,
+            state: 7,
+            pending: -1,
+        };
+        assert!(node.complete());
+        node.active = true;
+        assert!(!node.complete());
+        node.kind = 26;
+        node.state = 1;
+        assert!(node.complete());
+        node.kind = 36;
+        assert!(!node.complete());
+        node.pending = 0;
+        node.state = 7;
+        assert!(node.complete());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ENCOUNTER_BLOCKERS_ORACLE"]
+    fn original_node_wait_completion_states_match() {
+        #[derive(Deserialize)]
+        struct Case {
+            kind: u16,
+            active: bool,
+            animation: u8,
+            pending: i32,
+            complete: bool,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            completion: Vec<Case>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ENCOUNTER_BLOCKERS_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.completion.is_empty());
+        for (index, case) in oracle.completion.iter().enumerate() {
+            let node = NodeWaitState {
+                active: case.active,
+                kind: case.kind,
+                state: case.animation,
+                pending: case.pending,
+            };
+            assert_eq!(node.complete(), case.complete, "node wait {index}");
+        }
+    }
 
     fn actor(position: [f32; 3], forward: [f32; 3]) -> ContactActor {
         ContactActor {

@@ -16,7 +16,7 @@ impl SceCommand for SceCommandTestGoto {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if !state.global_state_mut().fop_state_mut().value().unwrap() {
+        if !state.fop_state_mut().value().unwrap() {
             state.context_mut().jump_to(self.addr);
         }
         true

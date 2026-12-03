@@ -1,6 +1,6 @@
 use crate::openpal3::asset_manager::AssetManager;
 use crate::openpal3::loaders::sce_loader::SceFile;
-use crate::openpal3::states::global_state::GlobalState;
+use crate::openpal3::states::global_state::{FopState, GlobalState};
 use crate::scripting::sce::SceCommandDebug;
 
 use super::{SceCommand, SceState, commands::*};
@@ -260,6 +260,8 @@ pub struct SceProcContext {
     program_counter: usize,
     local_vars: HashMap<i16, i32>,
     dlgsel: i32,
+    native_pal3: bool,
+    fop_state: FopState,
 }
 
 #[cfg(test)]
@@ -329,15 +331,43 @@ impl SceProcContext {
             program_counter: 0,
             local_vars: HashMap::new(),
             dlgsel: 0,
+            native_pal3: false,
+            fop_state: FopState::new(),
         }
+    }
+
+    pub(super) fn enable_native_pal3(&mut self) {
+        self.native_pal3 = true;
+        self.fop_state = FopState::new_native();
+        // Native 433dc0 copies scalar payload bits, including float defaults.
+        self.local_vars = self.sce.procs[&self.proc_id]
+            .local_vars
+            .iter()
+            .enumerate()
+            .filter_map(|(index, local)| {
+                if !matches!(local.unknown, 1 | 2 | 4) {
+                    return None;
+                }
+                let value = if local.unknown_vec.is_empty() {
+                    0
+                } else {
+                    i32::from_le_bytes(local.unknown_vec.get(..4)?.try_into().unwrap())
+                };
+                Some((index as i16, value))
+            })
+            .collect();
     }
 
     pub fn set_local(&mut self, var: i16, value: i32) {
         self.local_vars.insert(var, value);
     }
 
-    pub fn get_local(&mut self, var: i16) -> Option<i32> {
+    pub fn get_local(&self, var: i16) -> Option<i32> {
         self.local_vars.get(&var).and_then(|v| Some(*v))
+    }
+
+    pub(super) fn fop_state_mut(&mut self) -> &mut FopState {
+        &mut self.fop_state
     }
 
     pub fn set_dlgsel(&mut self, value: i32) {
@@ -374,6 +404,7 @@ impl SceProcContext {
                 // Goto
                 command!(self, SceCommandGoto, offset: u32)
             }
+            4 if self.native_pal3 => Some(Box::new(SceCommandFop::clear())),
             5 => {
                 // FOP
                 command!(self, SceCommandFop, op: i32)
@@ -410,6 +441,30 @@ impl SceProcContext {
                 // TestGoto
                 command!(self, SceCommandTestGoto, offset: u32)
             }
+            13 if self.native_pal3 => {
+                let flags = access_local_var as u16;
+                let source = if flags & 2 != 0 {
+                    Some(data_read::i16(self))
+                } else {
+                    None
+                };
+                let value = if source.is_none() {
+                    data_read::i32(self)
+                } else {
+                    0
+                };
+                if flags & 1 != 0 {
+                    let var = data_read::i16(self);
+                    Some(Box::new(match source {
+                        Some(source) => SceCommandLet::from_variable(var, source),
+                        None => SceCommandLet::new(var, value),
+                    }))
+                } else {
+                    // A literal destination writes only the native argument temporary.
+                    let _ = data_read::i32(self);
+                    Some(Box::new(SceCommandNop::new()))
+                }
+            }
             13 => {
                 // Let
                 command!(self, SceCommandLet, var: i16, value: i32)
@@ -422,6 +477,7 @@ impl SceProcContext {
                 // Rnd
                 command!(self, SceCommandRnd, var: i16, value: i32)
             }
+            18 if self.native_pal3 => Some(Box::new(SceCommandFop::negate())),
             19 => {
                 // Between
                 command!(self, SceCommandBetween, var: i16, lb: i32, rh: i32)
@@ -986,6 +1042,80 @@ impl SceProcContext {
     }
 }
 
+#[cfg(test)]
+mod assignment_tests {
+    use super::*;
+    use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn native_assignment_and_condition_widths_preserve_following_commands() {
+        let mut inst = Vec::new();
+        for flags in 0u16..4 {
+            inst.extend_from_slice(&13u16.to_le_bytes());
+            inst.extend_from_slice(&flags.to_le_bytes());
+            if flags & 2 != 0 {
+                inst.extend_from_slice(&(-32768i16).to_le_bytes());
+            } else {
+                inst.extend_from_slice(&7i32.to_le_bytes());
+            }
+            if flags & 1 != 0 {
+                inst.extend_from_slice(&1i16.to_le_bytes());
+            } else {
+                inst.extend_from_slice(&99i32.to_le_bytes());
+            }
+        }
+        inst.extend_from_slice(&[4, 0, 0, 0, 18, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0]);
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id: 1701,
+                offset: 0,
+                name: "test".into(),
+            }],
+            procs: HashMap::from([(
+                1701,
+                SceProc {
+                    id: 1701,
+                    name: "test".into(),
+                    local_vars: vec![],
+                    inst,
+                },
+            )]),
+        });
+        let mut context = SceProcContext::new_from_id(sce, 1701);
+        context.enable_native_pal3();
+        for (index, end) in [12, 22, 32, 40].into_iter().enumerate() {
+            let command = context.get_next_cmd().unwrap();
+            if index == 1 {
+                assert_eq!(
+                    command.debug(),
+                    "SceCommandLet { var: 1, value: Literal(7) }"
+                );
+            } else if index == 3 {
+                assert_eq!(
+                    command.debug(),
+                    "SceCommandLet { var: 1, value: Variable(-32768) }"
+                );
+            }
+            assert_eq!(context.program_counter, end);
+        }
+        assert_eq!(
+            context.get_next_cmd().unwrap().debug(),
+            "SceCommandFop { action: Clear }"
+        );
+        assert_eq!(
+            context.get_next_cmd().unwrap().debug(),
+            "SceCommandFop { action: Not }"
+        );
+        assert_eq!(context.program_counter, 48);
+        assert_eq!(
+            context.get_next_cmd().unwrap().debug(),
+            "SceCommandScriptRunMode { mode: 1 }"
+        );
+        assert!(context.get_next_cmd().is_none());
+    }
+}
+
 mod data_read {
     use byteorder::{LittleEndian, ReadBytesExt};
 
@@ -1239,15 +1369,22 @@ pub struct SceExecutionContext {
     sce_name: String,
     proc_stack: Vec<SceProcContext>,
     options: Option<SceExecutionOptions>,
+    native_pal3: bool,
 }
 
 impl SceExecutionContext {
-    pub fn new(sce: Rc<SceFile>, sce_name: String, options: Option<SceExecutionOptions>) -> Self {
+    pub fn new(
+        sce: Rc<SceFile>,
+        sce_name: String,
+        options: Option<SceExecutionOptions>,
+        native_pal3: bool,
+    ) -> Self {
         Self {
             sce,
             sce_name,
             proc_stack: vec![],
             options,
+            native_pal3,
         }
     }
 
@@ -1276,14 +1413,20 @@ impl SceExecutionContext {
     }
 
     pub fn call_proc(&mut self, proc_id: u32, global_state: &mut GlobalState) {
-        self.proc_stack
-            .push(SceProcContext::new_from_id(self.sce.clone(), proc_id));
+        let mut context = SceProcContext::new_from_id(self.sce.clone(), proc_id);
+        if self.native_pal3 {
+            context.enable_native_pal3();
+        }
+        self.proc_stack.push(context);
         self.proc_begin(proc_id, global_state);
     }
 
     pub fn try_call_proc_by_name(&mut self, proc_name: &str, global_state: &mut GlobalState) {
         let context = SceProcContext::new_from_name(self.sce.clone(), proc_name);
-        if let Some(c) = context {
+        if let Some(mut c) = context {
+            if self.native_pal3 {
+                c.enable_native_pal3();
+            }
             self.proc_begin(c.proc_id, global_state);
             self.proc_stack.push(c);
         }
@@ -1297,12 +1440,16 @@ impl SceExecutionContext {
         self.proc_stack.last_mut().unwrap().set_local(var, value);
     }
 
-    pub fn get_local(&mut self, var: i16) -> Option<i32> {
-        self.proc_stack.last_mut().unwrap().get_local(var)
+    pub fn get_local(&self, var: i16) -> Option<i32> {
+        self.proc_stack.last().unwrap().get_local(var)
     }
 
     pub fn current_proc_context_mut(&mut self) -> &mut SceProcContext {
         self.proc_stack.last_mut().unwrap()
+    }
+
+    pub(super) fn try_current_proc_context_mut(&mut self) -> Option<&mut SceProcContext> {
+        self.proc_stack.last_mut()
     }
 
     /// Whether any SCE procedure is currently executing (the proc stack is

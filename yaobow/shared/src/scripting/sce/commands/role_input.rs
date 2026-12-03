@@ -16,9 +16,7 @@ impl SceCommand for SceCommandRoleInput {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        state
-            .global_state_mut()
-            .set_adv_input_enabled(self.enable_input != 0);
+        state.global_state_mut().apply_role_input(self.enable_input);
 
         // don't draw curtain when enable player's input
         if self.enable_input != 0 {

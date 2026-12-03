@@ -1261,11 +1261,136 @@ decrement it, nonzero arguments increment it, and only positive counts enable
 the contact path. Seventeen original handler steps cover nested disables/enables,
 missing arguments, signed wrapping, five saved-party notifications and the
 player action3-to2 transition. Notification callbacks are recording leaves.
-Native script entry/exit also balance this counter (`4229ca`/`422be7`, statically
-traced); the current host adventure-input boolean must not be substituted for it.
-Host counter/script ownership, blocker-list lifecycle, full NPC AI, logical-height
-binding, world enemy death/escape/cooldown/respawn, CRT stream seeding/lifetime,
-exploration helper effects and ordinary battle admission remain gated.
+The host now preserves this PAL3 counter independently of transient movie,
+dialog and battle input overrides: releasing a command or reaching script EOF
+cannot erase nested disables. Command27 uses wrapping counter arithmetic, while
+PAL3A retains its previous boolean behavior. Existing curtain behavior is
+unchanged. This is input accounting, not native notification/playback parity.
+
+The paired calls at `4229ca`/`422be7` belong to **scene transition `422950`**,
+not procedure entry/return. Its paths load `scene/%s.scn` and `scene/%s.sce`.
+Scene-entry helper `432500` resolves `_%s_%s`, then `432170` creates and registers
+an execution context; it does not run the script body synchronously. Twelve
+original complete registration controls cover successful, missing-name and
+missing-body paths with positive/zero/negative counters. Original context
+creation, constructors and vector insertion execute; definition lookup and
+allocation are controlled, with minimal metadata/no locals and a fixture SEH
+head. The counter remains unchanged and registered contexts retain their initial
+bytecode PC. Twenty original command27 steps also agree with the host through
+`PAL3_INPUT_OWNERSHIP_ORACLE`. No artificial per-procedure counter balancing is
+added. Full scene-transition notifications, wait-list host bindings, full NPC
+AI, logical-height binding, world enemy death/escape/cooldown/respawn, CRT stream
+seeding/lifetime, exploration helper effects and ordinary battle admission remain
+gated.
+
+The two native blocker counts belong to **tracked SCN-node waits** and **tracked
+registered-script instances**, not every running script or animation.
+`53d1a0` appends nonnull owners without deduplicating them. `53d1e0` prunes
+script handles absent from the `432170` registry, then nodes complete according
+to `42c1c0`, preserving survivor order and duplicates. `53d2d0` only reads the
+two counts; it does not prune implicitly. `53d1d0` clears the node list **only**.
+A registered but untracked script does not prevent this manager from being idle.
+
+For inactive nodes, `42c1c0` returns complete immediately. Active-node completion
+depends on the low node-type byte at runtime+f4 (SCN+48) and raw fields +50/+368:
+
+| Node type | Native completion condition |
+| --- | --- |
+| 5 | +368 equals0 and +50 is0 or3 |
+| 22 | +368 equals0 and +50 is0 or2 |
+| 26 | +50 is0 or1, regardless of +368 |
+| 36 | +368 equals0, regardless of +50 |
+| Other types | +368 equals0 and +50 equals0 |
+
+Original instructions pass 7,830 node predicate controls and 60 composed
+append/prune/selective-clear lifecycles, including empty results, duplicate
+owners, stale handles, packed high-byte type controls and original deferred
+script registration. The host `NodeWaitState::complete` agrees through
+`PAL3_ENCOUNTER_BLOCKERS_ORACLE`. It accepts raw snapshots; owned mechanism
+phase/pending-field bindings remain unresolved. Only fixture vector heap frees
+are recording leaves in these lifecycle controls; registry deletion there is a
+controlled membership change, not original script destruction.
+
+A separate 16-case original-instruction audit identifies `436a60` as opcode16
+**Call**, not EntryRow. It creates a separate registered child instance through
+`432170`, resolves the current instance from execution context `d8e468`, and
+adds the child to script waits only if that parent instance is already tracked.
+Missing arguments, unresolved parents and missing child bodies do not add waits.
+Duplicate parent waits add the child only once per Call; a three-generation
+control confirms inherited tracking. These controls also execute full registry
+destruction `432550 -> 431cd0 -> 431d20 -> 433cd0`: instance/context registries
+empty and each owned instance, context, definition and code allocation is freed
+once, while tracked handles persist until explicit `53d1e0` pruning. Definition
+lookup, argument retrieval and heap operations are controlled; contexts have no
+locals or active tasks. RoleInput is unchanged. These 16 controls establish
+ownership and destruction without executing bytecode bodies.
+
+Separate controls execute real Call16/ScriptRunMode2 fixture bytecode through
+original registry initialization `4329b0`, scheduler `4323c0`, instance tick
+`4322c0`, step `4341e0`, decoder `433f90/434130` and argument retrieval `434c00`.
+All 80 three-frame schedules pass: the parent continues after Call and may
+finish/destruct that frame; new children first tick **next frame**, in insertion
+order. Controls cover every three-generation mode0/1 combination, one/two roots,
+mixed tracking and duplicate waits. Only definition lookup and heap operations
+are controlled. They do not execute active tasks.
+
+Another 212 complete schedules add native **Idle1** allocation/attachment
+`434ce0/434c40`, predicate `434d20`, update `434d40`, destruction `434d50` and
+task-vector insertion/removal. Mode1 stops issuing on task attachment; mode0
+issues both Idle tasks before awaiting their parallel task list. Newly attached
+tasks do not advance on the issue frame. Later ticks update only while
+elapsed is strictly below duration; equality retires the task, with bytecode
+resuming on the following tick rather than in that removal pass. Controls
+include negative/zero/tiny durations, adjacent-f32 boundaries and nonbinary
+0.1 accumulation in 0.3/1.0 waits. Children run while parents await their tasks;
+tracked parents remain blockers until actual task retirement and destruction.
+The host now matches this PAL3 Idle timing through `PAL3_SCRIPT_TASKS_ORACLE`;
+PAL3A retains its previous immediate accumulation/strict-greater completion.
+The host's procedure stack is not yet replaced with native parallel instances.
+Other task classes, cancellation, string-local ownership, script generations
+and mechanism bindings, and ordinary encounter admission, remain gated.
+
+Scalar-local ownership is now checked separately: 972 original-instruction
+controls execute `433dc0` initialization, actual bytecode decoding/argument
+retrieval, variable lookup `4343b0`, Let13 `436360` and full destruction.
+Kinds1/2/4 copy raw 32-bit defaults into each context, including float bits
+without numeric conversion. Two instances of the same procedure retain
+independent local storage and do not mutate definition defaults; globals are
+shared. Only definition lookup/heap operations are controlled, with a supplied
+global table. Every owned allocation is freed once. String locals and float
+arithmetic are outside these controls.
+
+The host now initializes those PAL3 scalar defaults and fixes Let's local/global
+destination routing. Let mask bit0 marks its destination as a variable reference;
+bit1 marks its source as a variable reference. References occupy 16 bits and
+use bit15 to select globals; literals occupy 32 bits. Variable sources now
+resolve from the current local context or shared globals, while literal
+destinations only affect native argument temporaries and are consumed as no-ops.
+This prevents both local writes leaking into persistent globals and reference
+operands desynchronizing the following instruction. These changes are PAL3-only;
+PAL3A retains its previous initialization, decoding and assignment behavior.
+`PAL3_SCRIPT_LOCALS_ORACLE` checks the owned defaults/assignment snapshots.
+Generic operand-reference support in other opcodes and native multi-instance
+scheduling remain separate prerequisites, not implied by this Let-specific port.
+
+Branch-condition ownership is independently verified by 144 interleaved
+two-context traces through actual FOP5 `436760`, EQ8 `4367e0`, accumulator
+`4366c0`, clear4 `436730`, NOT18 `436740` and TestGoto12 `436910`. Each context
+starts with operator0/value0 at +10/+18. FOP changes the operator **without
+clearing the value**: 0 replaces on comparison, 1 ANDs, 2 ORs, and other raw
+operators leave the value unchanged. Clear and NOT affect only the value;
+TestGoto jumps on zero, including in a fresh context. Both contexts' operator,
+value and PC are checked after every interleaved instruction, then full
+destruction executes. Only definition lookup/heap operations are controlled.
+
+PAL3 host condition state is now owned by each procedure context instead of
+shared globally; comparison/query updates and TestGoto use that owner. Clear4
+and NOT18 are implemented, and FOP0 no longer erases an existing result.
+PAL3A retains its previous shared accumulator and reset behavior.
+`PAL3_SCRIPT_CONDITIONS_ORACLE` checks the owned accumulator traces. These
+controls use equality of literal 0/1 values, not ordered-comparison signedness
+or generic reference-operand parity; full native instance scheduling is still
+not enabled.
 
 Spell names and poison status use a basic trial window; spell VFX,
 screen tint and spell audio are **not rendered**. The production effect

@@ -28,11 +28,44 @@ use radiance::{
 };
 use regex::Regex;
 
+struct AdventureInput {
+    enabled: bool,
+    role_input_counter: Option<i32>,
+}
+
+impl AdventureInput {
+    fn new(native_pal3: bool) -> Self {
+        Self {
+            enabled: true,
+            role_input_counter: native_pal3.then_some(1),
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled && self.role_input_counter.is_none_or(|count| count > 0)
+    }
+
+    fn role_input(&mut self, value: i32) {
+        if let Some(count) = &mut self.role_input_counter {
+            *count = if value != 0 {
+                count.wrapping_add(1)
+            } else {
+                count.wrapping_sub(1)
+            };
+            // RoleInput supersedes the legacy command override, not the
+            // counter. EOF/movie/dialog releases must not reset that counter.
+            self.enabled = true;
+        } else {
+            self.enabled = value != 0;
+        }
+    }
+}
+
 pub struct GlobalState {
     audio_engine: Rc<dyn AudioEngine>,
     persistent_state: Rc<RefCell<PersistentState>>,
     fop_state: FopState,
-    adv_input_enabled: bool,
+    adv_input: AdventureInput,
     role_controlled: i32,
 
     asset_mgr: Rc<AssetManager>,
@@ -75,7 +108,7 @@ impl GlobalState {
             persistent_state,
             audio_engine,
             fop_state: FopState::new(),
-            adv_input_enabled: true,
+            adv_input: AdventureInput::new(asset_mgr.game() == crate::GameType::PAL3),
             role_controlled,
             asset_mgr,
             bgm_source,
@@ -91,7 +124,11 @@ impl GlobalState {
     }
 
     pub fn adv_input_enabled(&self) -> bool {
-        self.adv_input_enabled
+        self.adv_input.enabled()
+    }
+
+    pub fn apply_role_input(&mut self, value: i32) {
+        self.adv_input.role_input(value);
     }
 
     pub fn story_battle(&self) -> &StoryBattleLifecycle {
@@ -102,8 +139,9 @@ impl GlobalState {
     }
 
     pub fn request_story_battle(&mut self, enemies: [i32; 6]) -> Result<BattleId, LifecycleError> {
-        let id = self.story_battle.request(enemies, self.adv_input_enabled)?;
-        self.adv_input_enabled = false;
+        let restore_input = self.adv_input_enabled();
+        let id = self.story_battle.request(enemies, restore_input)?;
+        self.adv_input.enabled = false;
         Ok(id)
     }
 
@@ -116,7 +154,7 @@ impl GlobalState {
             self.stop_combat_travel_sounds();
         }
         if let Some(BattleReturn::ContinueStory { restore_input }) = action {
-            self.adv_input_enabled = restore_input;
+            self.adv_input.enabled = restore_input;
         }
         Ok(action)
     }
@@ -154,7 +192,7 @@ impl GlobalState {
     }
 
     pub fn set_adv_input_enabled(&mut self, adv_input_enabled: bool) {
-        self.adv_input_enabled = adv_input_enabled
+        self.adv_input.enabled = adv_input_enabled
     }
 
     pub fn role_controlled(&self) -> i32 {
@@ -387,11 +425,13 @@ impl GlobalState {
 pub enum Fop {
     And,
     Or,
+    Keep,
 }
 
 pub struct FopState {
     lhs: Option<bool>,
     op: Option<Fop>,
+    native_pal3: bool,
 }
 
 impl FopState {
@@ -399,6 +439,15 @@ impl FopState {
         Self {
             lhs: None,
             op: None,
+            native_pal3: false,
+        }
+    }
+
+    pub(crate) fn new_native() -> Self {
+        Self {
+            lhs: Some(false),
+            op: None,
+            native_pal3: true,
         }
     }
 
@@ -406,6 +455,7 @@ impl FopState {
         self.lhs = match (&self.lhs, &self.op) {
             (Some(lhs), Some(Fop::And)) => Some(*lhs && value),
             (Some(lhs), Some(Fop::Or)) => Some(*lhs || value),
+            (_, Some(Fop::Keep)) => self.lhs,
             (_, _) => Some(value),
         }
     }
@@ -415,8 +465,28 @@ impl FopState {
     }
 
     pub fn reset(&mut self) {
-        self.lhs = None;
+        if !self.native_pal3 {
+            self.lhs = None;
+        }
         self.op = None;
+    }
+
+    pub(crate) fn set_operation(&mut self, op: i32) {
+        match op {
+            0 => self.reset(),
+            1 => self.set_op(Fop::And),
+            2 => self.set_op(Fop::Or),
+            _ if self.native_pal3 => self.set_op(Fop::Keep),
+            _ => panic!("Fop {} not supported", op),
+        }
+    }
+
+    pub(crate) fn clear_value(&mut self) {
+        self.lhs = Some(false);
+    }
+
+    pub(crate) fn negate_value(&mut self) {
+        self.lhs = Some(!self.lhs.unwrap_or(false));
     }
 
     pub fn value(&self) -> Option<bool> {
@@ -452,4 +522,167 @@ fn parse_music_mapping(mapping: String) -> HashMap<String, String> {
     }
 
     scene_mapping
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+
+    #[test]
+    fn native_fop_preserves_accumulator_across_operator_changes() {
+        let mut first = FopState::new_native();
+        let mut second = FopState::new_native();
+        assert_eq!(first.value(), Some(false));
+        first.set_operation(2);
+        first.push_value(true);
+        second.set_operation(1);
+        second.push_value(true);
+        assert_eq!(second.value(), Some(false));
+        first.set_operation(0);
+        assert_eq!(first.value(), Some(true));
+        first.set_operation(-1);
+        first.push_value(false);
+        assert_eq!(first.value(), Some(true));
+        first.clear_value();
+        first.negate_value();
+        first.push_value(false);
+        assert_eq!(first.value(), Some(true));
+        assert_eq!(second.value(), Some(false));
+    }
+
+    #[test]
+    fn legacy_fop_keeps_unset_initial_value_and_reset() {
+        let mut condition = FopState::new();
+        assert_eq!(condition.value(), None);
+        condition.set_operation(1);
+        condition.push_value(true);
+        assert_eq!(condition.value(), Some(true));
+        condition.set_operation(0);
+        assert_eq!(condition.value(), None);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_CONDITIONS_ORACLE from local original executable"]
+    fn original_context_conditions_match() {
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            steps: Vec<Step>,
+        }
+        #[derive(Deserialize)]
+        struct Step {
+            owner: usize,
+            action: Action,
+            snapshot: Vec<Snapshot>,
+        }
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Action {
+            Operator { value: i32 },
+            Push { value: bool },
+            Clear,
+            Not,
+            Branch,
+        }
+        #[derive(Deserialize)]
+        struct Snapshot {
+            value: bool,
+        }
+
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_CONDITIONS_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty());
+        for case in oracle.cases {
+            let mut contexts = [FopState::new_native(), FopState::new_native()];
+            for step in case.steps {
+                let context = &mut contexts[step.owner];
+                match step.action {
+                    Action::Operator { value } => context.set_operation(value),
+                    Action::Push { value } => context.push_value(value),
+                    Action::Clear => context.clear_value(),
+                    Action::Not => context.negate_value(),
+                    Action::Branch => {}
+                }
+                assert_eq!(step.snapshot.len(), contexts.len());
+                for (context, expected) in contexts.iter().zip(step.snapshot) {
+                    assert_eq!(context.value(), Some(expected.value));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn role_input_nesting_survives_transient_command_releases() {
+        let mut input = AdventureInput::new(true);
+        for (value, expected) in [(0, false), (0, false), (1, false), (1, true)] {
+            input.role_input(value);
+            assert_eq!(input.enabled(), expected);
+            input.enabled = false;
+            assert!(!input.enabled());
+            input.enabled = true;
+            assert_eq!(input.enabled(), expected);
+        }
+        input.role_input(1);
+        input.enabled = false;
+        input.role_input(0);
+        assert!(input.enabled());
+    }
+
+    #[test]
+    fn role_input_keeps_legacy_boolean_behavior_outside_pal3() {
+        let mut input = AdventureInput::new(false);
+        for (value, expected) in [(0, false), (0, false), (1, true), (0, false)] {
+            input.role_input(value);
+            assert_eq!(input.enabled(), expected);
+        }
+        input.enabled = true;
+        assert!(input.enabled());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_INPUT_OWNERSHIP_ORACLE from local original executable"]
+    fn original_role_input_counter_sequences_match() {
+        #[derive(Deserialize)]
+        struct Step {
+            argument: Option<i32>,
+            count: i32,
+        }
+        #[derive(Deserialize)]
+        struct Counter {
+            initial: i32,
+            steps: Vec<Step>,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            counters: Vec<Counter>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_INPUT_OWNERSHIP_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.counters.is_empty());
+        for (index, case) in oracle.counters.iter().enumerate() {
+            let mut input = AdventureInput {
+                enabled: true,
+                role_input_counter: Some(case.initial),
+            };
+            for step in &case.steps {
+                if let Some(value) = step.argument {
+                    input.role_input(value);
+                }
+                assert_eq!(
+                    input.role_input_counter,
+                    Some(step.count),
+                    "counter {index}"
+                );
+                assert_eq!(input.enabled(), step.count > 0, "input {index}");
+            }
+        }
+    }
 }

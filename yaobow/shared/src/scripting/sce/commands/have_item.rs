@@ -23,10 +23,7 @@ impl SceCommand for SceCommandHaveItem {
                 .persistent_state()
                 .inventory()
                 .contains(self.item_id as u32);
-        state
-            .global_state_mut()
-            .fop_state_mut()
-            .push_value(has_item);
+        state.fop_state_mut().push_value(has_item);
         true
     }
 }

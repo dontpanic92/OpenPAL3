@@ -29,7 +29,7 @@ impl SceCommand for SceCommandBetween {
         };
 
         let value = (lhs >= self.lb) && (lhs <= self.hb);
-        state.global_state_mut().fop_state_mut().push_value(value);
+        state.fop_state_mut().push_value(value);
         true
     }
 }

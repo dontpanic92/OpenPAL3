@@ -21,7 +21,7 @@ use crate::openpal3::{
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
     loaders::sce_loader::SceFile,
-    states::global_state::GlobalState,
+    states::global_state::{FopState, GlobalState},
 };
 
 use self::vm::{SceExecutionContext, SceExecutionOptions};
@@ -204,7 +204,12 @@ impl SceState {
         Self {
             asset_mgr: asset_mgr.clone(),
             global_state,
-            context: SceExecutionContext::new(sce, sce_name, options),
+            context: SceExecutionContext::new(
+                sce,
+                sce_name,
+                options,
+                asset_mgr.game() == crate::GameType::PAL3,
+            ),
             run_mode: 1,
             curtain: 1.,
             fast_forward: false,
@@ -235,6 +240,14 @@ impl SceState {
 
     pub fn context(&self) -> &SceExecutionContext {
         &self.context
+    }
+
+    pub(super) fn fop_state_mut(&mut self) -> &mut FopState {
+        if self.asset_mgr.game() == crate::GameType::PAL3 {
+            self.context.current_proc_context_mut().fop_state_mut()
+        } else {
+            self.global_state.fop_state_mut()
+        }
     }
 
     pub fn input(&self) -> Ref<'_, dyn InputEngine> {

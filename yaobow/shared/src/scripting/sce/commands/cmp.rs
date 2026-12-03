@@ -40,7 +40,7 @@ impl<FCmp: Clone + for<'a, 'b> Fn(&'a i32, &'b i32) -> bool> SceCommand for SceC
         };
 
         let value = (self.cmp)(&lhs, &self.value);
-        state.global_state_mut().fop_state_mut().push_value(value);
+        state.fop_state_mut().push_value(value);
 
         true
     }
