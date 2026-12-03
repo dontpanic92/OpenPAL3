@@ -48,6 +48,11 @@ pub enum UiCall {
         title: String,
         flags: i32,
     },
+    WindowFullscreenBegin {
+        title: String,
+        flags: i32,
+    },
+    WindowFullscreenEnd,
     ChildWindow {
         id: String,
         w: f32,
@@ -383,6 +388,15 @@ impl IUiHostImpl for HostFacade {
             flags,
         });
         invoke_body("window_fullscreen", &self.inner, body);
+    }
+    fn begin_window_fullscreen(&self, title: &str, flags: i32) {
+        self.inner.record(UiCall::WindowFullscreenBegin {
+            title: title.into(),
+            flags,
+        });
+    }
+    fn end_window_fullscreen(&self) {
+        self.inner.record(UiCall::WindowFullscreenEnd);
     }
 
     fn child_window(&self, id: &str, w: f32, h: f32, body: ComRc<IAction>) {
@@ -799,6 +813,19 @@ impl IUiHostImpl for HostFacade {
                 _ => unreachable!(),
             }
         }
+    }
+    fn image_batch_clipped(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        kinds: &[i32],
+        texture_com_ids: &[i32],
+        commands: &[f32],
+    ) {
+        self.inner.record(UiCall::ClipRect { x0, y0, x1, y1 });
+        self.image_batch(kinds, texture_com_ids, commands);
     }
     fn image_rect_additive(
         &self,

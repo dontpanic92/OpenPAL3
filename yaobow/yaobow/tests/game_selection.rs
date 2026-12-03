@@ -5,8 +5,10 @@ use yaobow_lib::script_source::{install_script_assets, precompiled_artifact};
 #[test]
 fn embedded_scripts_exclude_disabled_games_and_launcher() {
     let artifact = p7::artifact::decode_flat(precompiled_artifact()).unwrap();
-    let modules: Vec<_> = (0..artifact.modules.len())
-        .map(|index| artifact.module_path(index).unwrap())
+    let modules: Vec<_> = artifact
+        .modules
+        .iter()
+        .map(|module| module.module_path.as_str())
         .collect();
     let provider = ScriptVfsProvider::new(install_script_assets());
     for (enabled, binding, factory) in [

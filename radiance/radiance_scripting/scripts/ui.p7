@@ -444,6 +444,16 @@ pub struct ImageBatch(
     pub fn flush(self: &Self, ui: &radiance.IUiHost) {
         ui.image_batch(self.kinds, self.textures, self.commands);
     }
+
+    pub fn flush_clipped(
+        self: &Self,
+        ui: &radiance.IUiHost,
+        x0: float, y0: float, x1: float, y1: float,
+    ) {
+        ui.image_batch_clipped(
+            x0, y0, x1, y1,
+            self.kinds, self.textures, self.commands);
+    }
 }
 
 pub fn make_image_batch() -> box<ImageBatch> {

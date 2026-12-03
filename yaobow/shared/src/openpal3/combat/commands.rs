@@ -171,6 +171,11 @@ struct PendingCommand {
     spell: Option<PendingSpell>,
 }
 
+#[cfg_attr(target_os = "ps2", inline(never))]
+fn copy_pending_command(command: &PendingCommand) -> PendingCommand {
+    *command
+}
+
 /// Command flow driven by native meter phases and explicit presentation signals.
 pub struct BattleCommands {
     battle: BattleState,
@@ -564,9 +569,10 @@ impl BattleCommands {
         self.processed_turns = processed_turns;
         let mut events = vec![];
         for slot in 0..self.queue.len() {
-            let Some(mut command) = self.queue[slot] else {
+            let Some(command) = self.queue[slot].as_ref() else {
                 continue;
             };
+            let mut command = copy_pending_command(command);
             if command.kind == CommandKind::Spell {
                 self.advance_spell_preparation(
                     slot,

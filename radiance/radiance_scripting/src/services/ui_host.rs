@@ -27,6 +27,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
 
 use crosscom::{ComRc, IAction};
 
@@ -42,6 +43,7 @@ pub struct ImguiFrameState<'a> {
     pub textures: RefCell<&'a mut dyn TextureResolver>,
     pub fonts: &'a [imgui::FontId],
     pub dpi_scale: f32,
+    fullscreen_window_depth: Cell<u32>,
     table_counter: Cell<u32>,
     multiline_counter: Cell<u32>,
     /// Current row index inside an active `list_clipped(...)` body,
@@ -51,6 +53,59 @@ pub struct ImguiFrameState<'a> {
     /// renderer); if a body invokes `list_clipped` recursively the
     /// outer index would be clobbered, which we treat as a misuse.
     list_clipped_index: Cell<i32>,
+}
+
+fn submit_image_batch(
+    f: &ImguiFrameState<'_>,
+    kinds: &[i32],
+    texture_com_ids: &[i32],
+    commands: &[f32],
+) {
+    let scale = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
+    let alpha = unsafe { (*imgui::sys::igGetStyle()).Alpha };
+    for (index, (&kind, &texture_com_id)) in kinds.iter().zip(texture_com_ids).enumerate() {
+        let c = &commands[index * 12..index * 12 + 12];
+        let texture_id = f
+            .textures
+            .borrow_mut()
+            .resolve(texture_com_id as i64)
+            .or_else(|| {
+                (texture_com_id >= 0).then(|| imgui::TextureId::new(texture_com_id as usize))
+            });
+        let Some(texture_id) = texture_id else {
+            continue;
+        };
+        if kind == 0 {
+            f.ui.get_background_draw_list()
+                .add_image(
+                    texture_id,
+                    [c[0] * scale, c[1] * scale],
+                    [c[2] * scale, c[3] * scale],
+                )
+                .uv_min([c[4], c[5]])
+                .uv_max([c[6], c[7]])
+                .col([1.0, 1.0, 1.0, alpha * c[11]])
+                .build();
+        } else {
+            let (sin, cos) = c[10].sin_cos();
+            let point = |x: f32, y: f32| {
+                [
+                    (c[8] + (x - c[8]) * cos - (y - c[9]) * sin) * scale,
+                    (c[9] + (x - c[8]) * sin + (y - c[9]) * cos) * scale,
+                ]
+            };
+            f.ui.get_background_draw_list()
+                .add_image_quad(
+                    texture_id,
+                    point(c[0], c[1]),
+                    point(c[2], c[1]),
+                    point(c[2], c[3]),
+                    point(c[0], c[3]),
+                )
+                .uv([c[4], c[5]], [c[6], c[5]], [c[6], c[7]], [c[4], c[7]])
+                .build();
+        }
+    }
 }
 
 impl<'a> ImguiFrameState<'a> {
@@ -65,6 +120,7 @@ impl<'a> ImguiFrameState<'a> {
             textures: RefCell::new(textures),
             fonts,
             dpi_scale,
+            fullscreen_window_depth: Cell::new(0),
             table_counter: Cell::new(0),
             multiline_counter: Cell::new(0),
             list_clipped_index: Cell::new(-1),
@@ -149,13 +205,26 @@ pub fn with_imgui_frame<'a, R>(frame: &mut ImguiFrameState<'a>, body: impl FnOnc
     let prev = FRAME.with(|cell| cell.replace(raw));
     struct Guard {
         prev: *mut ImguiFrameState<'static>,
+        frame: *mut ImguiFrameState<'static>,
     }
     impl Drop for Guard {
         fn drop(&mut self) {
+            // Recover from a script error/panic between explicit begin/end
+            // calls so the next frame never inherits an unclosed ImGui window.
+            let frame = unsafe { &*self.frame };
+            while frame.fullscreen_window_depth.get() > 0 {
+                unsafe {
+                    imgui::sys::igEnd();
+                    imgui::sys::igPopStyleVar(3);
+                }
+                frame
+                    .fullscreen_window_depth
+                    .set(frame.fullscreen_window_depth.get() - 1);
+            }
             FRAME.with(|cell| cell.set(self.prev));
         }
     }
-    let _guard = Guard { prev };
+    let _guard = Guard { prev, frame: raw };
     body()
 }
 
@@ -448,6 +517,70 @@ impl IUiHostImpl for ImguiUiHost {
             border_token.pop();
             rounding_token.pop();
             pad_token.pop();
+        });
+    }
+
+    fn begin_window_fullscreen(&self, title: &str, flags: i32) {
+        with_frame("begin_window_fullscreen", |f| {
+            let display = f.ui.io().display_size;
+            let chrome = imgui::WindowFlags::NO_TITLE_BAR
+                | imgui::WindowFlags::NO_RESIZE
+                | imgui::WindowFlags::NO_MOVE
+                | imgui::WindowFlags::NO_COLLAPSE
+                | imgui::WindowFlags::NO_BRING_TO_FRONT_ON_FOCUS
+                | imgui::WindowFlags::NO_NAV_FOCUS
+                | imgui::WindowFlags::NO_SCROLLBAR
+                | imgui::WindowFlags::NO_SCROLL_WITH_MOUSE;
+            let extra = imgui::WindowFlags::from_bits_truncate(flags as u32);
+            let title = CString::new(title).expect("window title cannot contain NUL");
+            unsafe {
+                imgui::sys::igPushStyleVar_Vec2(
+                    imgui::sys::ImGuiStyleVar_WindowPadding as i32,
+                    imgui::sys::ImVec2 { x: 0.0, y: 0.0 },
+                );
+                imgui::sys::igPushStyleVar_Float(
+                    imgui::sys::ImGuiStyleVar_WindowRounding as i32,
+                    0.0,
+                );
+                imgui::sys::igPushStyleVar_Float(
+                    imgui::sys::ImGuiStyleVar_WindowBorderSize as i32,
+                    0.0,
+                );
+                imgui::sys::igSetNextWindowPos(
+                    imgui::sys::ImVec2 { x: 0.0, y: 0.0 },
+                    imgui::sys::ImGuiCond_Always as i32,
+                    imgui::sys::ImVec2 { x: 0.0, y: 0.0 },
+                );
+                imgui::sys::igSetNextWindowSize(
+                    imgui::sys::ImVec2 {
+                        x: display[0],
+                        y: display[1],
+                    },
+                    imgui::sys::ImGuiCond_Always as i32,
+                );
+                imgui::sys::igBegin(
+                    title.as_ptr(),
+                    std::ptr::null_mut(),
+                    (chrome | extra).bits() as imgui::sys::ImGuiWindowFlags,
+                );
+            }
+            f.fullscreen_window_depth
+                .set(f.fullscreen_window_depth.get() + 1);
+        });
+    }
+
+    fn end_window_fullscreen(&self) {
+        with_frame("end_window_fullscreen", |f| {
+            if f.fullscreen_window_depth.get() == 0 {
+                log::error!("end_window_fullscreen called without a matching begin");
+                return;
+            }
+            unsafe {
+                imgui::sys::igEnd();
+                imgui::sys::igPopStyleVar(3);
+            }
+            f.fullscreen_window_depth
+                .set(f.fullscreen_window_depth.get() - 1);
         });
     }
 
@@ -1164,50 +1297,46 @@ impl IUiHostImpl for ImguiUiHost {
             return;
         }
         let _ = with_frame("image_batch", |f| {
+            submit_image_batch(f, kinds, texture_com_ids, commands);
+        });
+    }
+
+    fn image_batch_clipped(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        kinds: &[i32],
+        texture_com_ids: &[i32],
+        commands: &[f32],
+    ) {
+        if kinds.len() != texture_com_ids.len() || commands.len() != kinds.len() * 12 {
+            log::warn!("IUiHost::image_batch_clipped rejected mismatched lengths");
+            return;
+        }
+        if kinds.iter().any(|kind| !matches!(kind, 0 | 1)) {
+            log::warn!("IUiHost::image_batch_clipped rejected an unknown command kind");
+            return;
+        }
+        let _ = with_frame("image_batch_clipped", |f| {
             let scale = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
-            let alpha = unsafe { (*imgui::sys::igGetStyle()).Alpha };
-            for (index, (&kind, &texture_com_id)) in kinds.iter().zip(texture_com_ids).enumerate() {
-                let c = &commands[index * 12..index * 12 + 12];
-                let texture_id = f
-                    .textures
-                    .borrow_mut()
-                    .resolve(texture_com_id as i64)
-                    .or_else(|| {
-                        (texture_com_id >= 0)
-                            .then(|| imgui::TextureId::new(texture_com_id as usize))
-                    });
-                let Some(texture_id) = texture_id else {
-                    continue;
-                };
-                if kind == 0 {
-                    f.ui.get_background_draw_list()
-                        .add_image(
-                            texture_id,
-                            [c[0] * scale, c[1] * scale],
-                            [c[2] * scale, c[3] * scale],
-                        )
-                        .uv_min([c[4], c[5]])
-                        .uv_max([c[6], c[7]])
-                        .col([1.0, 1.0, 1.0, alpha * c[11]])
-                        .build();
-                } else {
-                    let (sin, cos) = c[10].sin_cos();
-                    let point = |x: f32, y: f32| {
-                        [
-                            (c[8] + (x - c[8]) * cos - (y - c[9]) * sin) * scale,
-                            (c[9] + (x - c[8]) * sin + (y - c[9]) * cos) * scale,
-                        ]
-                    };
-                    f.ui.get_background_draw_list()
-                        .add_image_quad(
-                            texture_id,
-                            point(c[0], c[1]),
-                            point(c[2], c[1]),
-                            point(c[2], c[3]),
-                            point(c[0], c[3]),
-                        )
-                        .uv([c[4], c[5]], [c[6], c[5]], [c[6], c[7]], [c[4], c[7]])
-                        .build();
+            let min = imgui::sys::ImVec2 {
+                x: x0 * scale,
+                y: y0 * scale,
+            };
+            let max = imgui::sys::ImVec2 {
+                x: x1 * scale,
+                y: y1 * scale,
+            };
+            unsafe {
+                let bg = imgui::sys::igGetBackgroundDrawList_Nil();
+                if !bg.is_null() {
+                    imgui::sys::ImDrawList_PushClipRect(bg, min, max, true);
+                }
+                submit_image_batch(f, kinds, texture_com_ids, commands);
+                if !bg.is_null() {
+                    imgui::sys::ImDrawList_PopClipRect(bg);
                 }
             }
         });
