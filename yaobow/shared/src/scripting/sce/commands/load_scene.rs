@@ -83,9 +83,12 @@ impl SceCommand for SceCommandLoadScene {
                 .inner::<crate::openpal3::scene::ScnScene>()
                 .restore_mechanisms(&state.global_state().persistent_state());
         }
-        let e = scene_manager.get_resolved_role(state, -1).unwrap();
-        let r = RoleController::get_role_controller(e.clone()).unwrap();
-        r.inner::<RoleController>().set_active(true);
+        #[cfg(not(target_os = "ps2"))]
+        {
+            let e = scene_manager.get_resolved_role(state, -1).unwrap();
+            let r = RoleController::get_role_controller(e.clone()).unwrap();
+            r.inner::<RoleController>().set_active(true);
+        }
 
         state
             .global_state_mut()

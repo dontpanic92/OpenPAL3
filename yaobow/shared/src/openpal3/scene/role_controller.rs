@@ -128,20 +128,24 @@ impl RoleController {
             animations.insert(idle_anim_name.to_string(), idle_anim);
         }
 
-        let walking_anim =
-            asset_mgr.load_role_anim_first(entity.clone(), role_name, &["c02", "z3"]);
-        let running_anim =
-            asset_mgr.load_role_anim_first(entity.clone(), role_name, &["c03", "c02", "z3"]);
-
-        let walking_anim_name = walking_anim
-            .map(|(name, _)| name)
-            .unwrap_or(idle_anim_name)
-            .to_string();
-
-        let running_anim_name = running_anim
-            .map(|(name, _)| name)
-            .unwrap_or(walking_anim_name.as_str())
-            .to_string();
+        #[cfg(target_os = "ps2")]
+        let (walking_anim_name, running_anim_name) = ("c02".to_string(), "c03".to_string());
+        #[cfg(not(target_os = "ps2"))]
+        let (walking_anim_name, running_anim_name) = {
+            let walking_anim =
+                asset_mgr.load_role_anim_first(entity.clone(), role_name, &["c02", "z3"]);
+            let running_anim =
+                asset_mgr.load_role_anim_first(entity.clone(), role_name, &["c03", "c02", "z3"]);
+            let walking_anim_name = walking_anim
+                .map(|(name, _)| name)
+                .unwrap_or(idle_anim_name)
+                .to_string();
+            let running_anim_name = running_anim
+                .map(|(name, _)| name)
+                .unwrap_or(walking_anim_name.as_str())
+                .to_string();
+            (walking_anim_name, running_anim_name)
+        };
 
         Self {
             entity,
@@ -318,12 +322,16 @@ impl RoleController {
         if self.animations.contains_key(&name) {
             return true;
         }
+        #[cfg(target_os = "ps2")]
+        self.release_cached_animations();
         let rendering = self.entity.get_rendering_component();
         let animation =
             self.asset_mgr
                 .load_role_anim(self.entity.clone(), &self.model_name(), &name);
         self.entity.set_rendering_component(rendering);
         let Some(animation) = animation else {
+            #[cfg(target_os = "ps2")]
+            self.set_active(false);
             return false;
         };
         self.animations.insert(name, animation);
@@ -342,6 +350,8 @@ impl RoleController {
         if let Some(anim) = cached {
             return self.play_anim_mesh_internal(anim_name, anim, repeat_mode);
         }
+        #[cfg(target_os = "ps2")]
+        self.release_cached_animations();
         let rendering = self.entity.get_rendering_component();
         if let Some(anim) =
             self.asset_mgr
@@ -352,7 +362,16 @@ impl RoleController {
             }
         }
         self.entity.set_rendering_component(rendering);
+        #[cfg(target_os = "ps2")]
+        self.set_active(false);
         false
+    }
+
+    #[cfg(target_os = "ps2")]
+    fn release_cached_animations(&self) {
+        self.entity.remove_component(IAnimatedMeshComponent::uuid());
+        self.entity.set_rendering_component(None);
+        self.animations.clear();
     }
 
     pub fn play_anim_mesh(
@@ -420,8 +439,19 @@ impl RoleController {
 
     pub fn run(&self) {
         if *self.state.borrow() != RoleState::Running {
-            let name = self.running_anim_name.clone();
-            self.play_anim(&name, RoleAnimationRepeatMode::Loop);
+            #[cfg(target_os = "ps2")]
+            {
+                for name in ["c03", "c02", "z3", &self.running_anim_name] {
+                    if self.try_play_anim(name, RoleAnimationRepeatMode::Loop) {
+                        break;
+                    }
+                }
+            }
+            #[cfg(not(target_os = "ps2"))]
+            {
+                let name = self.running_anim_name.clone();
+                self.play_anim(&name, RoleAnimationRepeatMode::Loop);
+            }
             *self.state.borrow_mut() = RoleState::Running;
         }
     }
@@ -436,8 +466,19 @@ impl RoleController {
 
     pub fn walk(&self) {
         if *self.state.borrow() != RoleState::Walking {
-            let name = self.walking_anim_name.clone();
-            self.play_anim(&name, RoleAnimationRepeatMode::Loop);
+            #[cfg(target_os = "ps2")]
+            {
+                for name in ["c02", "z3", &self.walking_anim_name] {
+                    if self.try_play_anim(name, RoleAnimationRepeatMode::Loop) {
+                        break;
+                    }
+                }
+            }
+            #[cfg(not(target_os = "ps2"))]
+            {
+                let name = self.walking_anim_name.clone();
+                self.play_anim(&name, RoleAnimationRepeatMode::Loop);
+            }
             *self.state.borrow_mut() = RoleState::Walking;
         }
     }
@@ -631,8 +672,9 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
     vfs: &MiniFs,
     path: P,
 ) -> anyhow::Result<ComRc<IAnimatedMeshComponent>> {
-    let mv3file = read_mv3(&mut Cursor::new(vfs.read_to_end(&path)?))?;
-    let mut frames = vec![];
+    let mut file = vfs.open(path.as_ref())?;
+    let mv3file = read_mv3(&mut file)?;
+    let mut geometry_templates = vec![];
 
     for model_index in 0..mv3file.models.len() {
         let model = &mv3file.models[model_index];
@@ -658,7 +700,10 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
             vfs.open(name).ok()
         });
         for mesh_index in 0..model.mesh_count as usize {
-            frames.push(create_geometry_frames(model, mesh_index, &material))
+            geometry_templates.push((
+                model_index,
+                create_geometry_template(model, mesh_index, material.clone()),
+            ));
         }
     }
 
@@ -668,11 +713,15 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
         .map(|f| f.timestamp)
         .collect();
 
-    let mut morph_targets: Vec<MorphTarget> = Vec::<MorphTarget>::with_capacity(frames.len());
-    for frame_index in 0..mv3file.models[0].frame_count as usize {
-        let mut geometries = vec![];
-        for mesh_index in 0..frames.len() {
-            geometries.push(frames[mesh_index][frame_index].clone());
+    let mut morph_targets = Vec::with_capacity(mv3file.models[0].frame_count as usize);
+    for frame_index in 0..anim_timestamps.len() {
+        let mut geometries = Vec::with_capacity(geometry_templates.len());
+        for (model_index, template) in &geometry_templates {
+            geometries.push(create_geometry_frame(
+                &mv3file.models[*model_index],
+                template,
+                frame_index,
+            ));
         }
 
         morph_targets.push(MorphTarget::new(
@@ -2061,30 +2110,22 @@ pub(crate) mod actor_animation_tests {
     }
 }
 
-fn create_geometry_frames(
+struct Mv3GeometryTemplate {
+    vertices: Vec<(u16, u16)>,
+    indices: Vec<u32>,
+    mesh_index: usize,
+    material: MaterialDef,
+}
+
+fn create_geometry_template(
     model: &Mv3Model,
     mesh_index: usize,
-    material: &MaterialDef,
-) -> Vec<Geometry> {
+    material: MaterialDef,
+) -> Mv3GeometryTemplate {
     let mesh = &model.meshes[mesh_index];
     let hash = |index, texcoord_index| index as u32 * model.texcoord_count + texcoord_index as u32;
-
-    // Smooth normals are computed per frame over the ORIGINAL (un-split) MV3
-    // vertices using the original triangle connectivity, then shared across the
-    // texcoord-split copies below. Computing them after the split would give
-    // each UV-seam copy only its own chart's faces, producing faceted, frame-
-    // varying seam normals that make the actor's lighting shimmer/"swim" during
-    // animation. MV3 winding is consistent (verified), so geometric smooth
-    // normals are reliable. (The MV3's own packed `normal_phi`/`normal_theta`
-    // are an alternative, but recomputing avoids that encoding entirely.)
-    let frame_normals: Vec<Vec<Vec3>> = (0..model.frame_count as usize)
-        .map(|k| compute_mv3_frame_normals(&model.frames[k].vertices, mesh))
-        .collect();
-
-    let mut indices: Vec<u32> = Vec::<u32>::with_capacity(model.vertex_per_frame as usize);
-    let mut vertices = vec![vec![]; model.frame_count as usize];
-    let mut normals = vec![vec![]; model.frame_count as usize];
-    let mut texcoord = vec![vec![]; model.frame_count as usize];
+    let mut indices = Vec::<u32>::with_capacity(mesh.triangles.len() * 3);
+    let mut vertices = vec![];
     let mut index_map = HashMap::new();
 
     for t in &mesh.triangles {
@@ -2092,28 +2133,8 @@ fn create_geometry_frames(
             let h = hash(i, j);
             let index = match index_map.get(&h) {
                 None => {
-                    let index = index_map.len();
-                    for k in 0..model.frame_count as usize {
-                        let frame = &model.frames[k];
-                        vertices[k].push(Vec3::new(
-                            frame.vertices[i as usize].x as f32 * 0.01562,
-                            frame.vertices[i as usize].y as f32 * 0.01562,
-                            frame.vertices[i as usize].z as f32 * 0.01562,
-                        ));
-
-                        // Share the original vertex's smooth normal across every
-                        // texcoord-split copy so UV seams stay seamless.
-                        normals[k].push(frame_normals[k][i as usize]);
-
-                        if (j as u32) < model.texcoord_count {
-                            texcoord[k].push(TexCoord::new(
-                                model.texcoords[j as usize].u,
-                                -model.texcoords[j as usize].v,
-                            ));
-                        } else {
-                            texcoord[k].push(TexCoord::new(0., 0.));
-                        }
-                    }
+                    let index = vertices.len();
+                    vertices.push((i, j));
                     index_map.insert(h, index as u32);
                     index as u32
                 }
@@ -2124,18 +2145,49 @@ fn create_geometry_frames(
         }
     }
 
-    let mut geometries = vec![];
-    for i in 0..model.frame_count as usize {
-        geometries.push(Geometry::new(
-            &vertices[i],
-            Some(&normals[i]),
-            &vec![texcoord[i].clone()],
-            indices.clone(),
-            material.clone(),
-        ))
+    Mv3GeometryTemplate {
+        vertices,
+        indices,
+        mesh_index,
+        material,
+    }
+}
+
+fn create_geometry_frame(
+    model: &Mv3Model,
+    template: &Mv3GeometryTemplate,
+    frame_index: usize,
+) -> Geometry {
+    let mesh = &model.meshes[template.mesh_index];
+    let frame_normals = compute_mv3_frame_normals(&model.frames[frame_index].vertices, mesh);
+    let frame = &model.frames[frame_index];
+    let mut vertices = Vec::with_capacity(template.vertices.len());
+    let mut normals = Vec::with_capacity(template.vertices.len());
+    let mut texcoord = Vec::with_capacity(template.vertices.len());
+
+    for &(vertex_index, texcoord_index) in &template.vertices {
+        let vertex = &frame.vertices[vertex_index as usize];
+        vertices.push(Vec3::new(
+            vertex.x as f32 * 0.01562,
+            vertex.y as f32 * 0.01562,
+            vertex.z as f32 * 0.01562,
+        ));
+        normals.push(frame_normals[vertex_index as usize]);
+        if (texcoord_index as u32) < model.texcoord_count {
+            let uv = &model.texcoords[texcoord_index as usize];
+            texcoord.push(TexCoord::new(uv.u, -uv.v));
+        } else {
+            texcoord.push(TexCoord::new(0., 0.));
+        }
     }
 
-    geometries
+    Geometry::new(
+        &vertices,
+        Some(&normals),
+        &[texcoord],
+        template.indices.clone(),
+        template.material.clone(),
+    )
 }
 
 /// Compute per-vertex smooth normals for one MV3 mesh of a single frame, indexed

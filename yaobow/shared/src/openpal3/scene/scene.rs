@@ -62,6 +62,7 @@ impl IComponentImpl for ScnScene {
     fn on_loading(&self) {
         if self.loading_cursor.get().is_none() {
             self.load_objects();
+            #[cfg(not(target_os = "ps2"))]
             self.load_roles();
         }
     }
@@ -146,9 +147,23 @@ impl ScnScene {
             } else if cursor < objects_end {
                 self.load_object(&self.scn_file.nodes[cursor - 2])
             } else if cursor < objects_end + 6 {
-                Some(self.load_player((cursor - objects_end) as i32))
+                #[cfg(target_os = "ps2")]
+                {
+                    None
+                }
+                #[cfg(not(target_os = "ps2"))]
+                {
+                    Some(self.load_player((cursor - objects_end) as i32))
+                }
             } else {
-                self.load_role(&self.scn_file.roles[cursor - objects_end - 6])
+                #[cfg(target_os = "ps2")]
+                {
+                    None
+                }
+                #[cfg(not(target_os = "ps2"))]
+                {
+                    self.load_role(&self.scn_file.roles[cursor - objects_end - 6])
+                }
             };
             if let Some(entity) = entity {
                 self.scene.add_entity(entity);
@@ -2167,17 +2182,34 @@ impl ScnScene {
     }
 
     pub fn get_role_entity(&self, id: i32) -> Option<ComRc<IEntity>> {
+        if let Some(entity) = self.get_loaded_role_entity(id) {
+            return Some(entity);
+        }
+        if cfg!(target_os = "ps2") {
+            let entity = if (0..6).contains(&id) {
+                Some(self.load_player(id))
+            } else {
+                self.scn_file
+                    .roles
+                    .iter()
+                    .find(|role| i32::from(role.index) == id)
+                    .and_then(|role| self.load_role(role))
+            }?;
+            self.scene.add_entity(entity.clone());
+            Some(entity)
+        } else {
+            None
+        }
+    }
+
+    pub fn get_loaded_role_entity(&self, id: i32) -> Option<ComRc<IEntity>> {
         let pos = self
             .scene
             .entities()
             .iter()
             .position(|e| e.name() == format!("ROLE_{}", id));
 
-        if let Some(pos) = pos {
-            self.scene.entities().get(pos).cloned()
-        } else {
-            None
-        }
+        pos.and_then(|pos| self.scene.entities().get(pos).cloned())
     }
 
     /// All role entities currently in the scene (named `ROLE_<n>`).

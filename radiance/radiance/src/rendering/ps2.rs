@@ -21,6 +21,16 @@ use crate::{
     scene::Viewport,
 };
 
+fn gl_column_major(matrix: &Mat44) -> Mat44 {
+    let mut result = Mat44::new_zero();
+    for row in 0..4 {
+        for column in 0..4 {
+            result[row][column] = matrix[column][row];
+        }
+    }
+    result
+}
+
 pub struct Ps2RenderingEngine {
     display: EGLDisplay,
     surface: EGLSurface,
@@ -57,19 +67,31 @@ impl Ps2RenderingEngine {
 impl RenderingEngine for Ps2RenderingEngine {
     fn begin_frame(&mut self) {
         unsafe {
+            glDepthMask(GL_TRUE);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         }
     }
 
     fn end_frame(&mut self) {}
 
-    fn render(&mut self, scene: Option<ComRc<IScene>>, _viewport: Viewport, ui_frame: ImguiFrame) {
+    fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, ui_frame: ImguiFrame) {
         unsafe {
             if let Some(scene) = scene {
+                match viewport {
+                    Viewport::FullExtent(rect) | Viewport::CustomViewport(rect) => {
+                        glViewport(
+                            rect.x as i32,
+                            rect.y as i32,
+                            rect.width as i32,
+                            rect.height as i32,
+                        );
+                    }
+                }
+                glDisable(GL_SCISSOR_TEST);
                 let camera = scene.camera();
                 let view = Mat44::inversed(camera.transform().matrix());
-                let projection = Mat44::transposed(camera.projection_matrix());
-                let view = Mat44::transposed(&view);
+                let projection = gl_column_major(camera.projection_matrix());
+                let view = gl_column_major(&view);
                 glMatrixMode(GL_PROJECTION);
                 glLoadMatrixf(projection.floats().as_ptr().cast());
                 glMatrixMode(GL_MODELVIEW);
@@ -80,7 +102,7 @@ impl RenderingEngine for Ps2RenderingEngine {
                     };
                     let model = *entity.world_transform().matrix();
                     for object in component.ps2_render_objects() {
-                        object.draw(&view, &model, &self.factory);
+                        object.draw(view, &model, &self.factory);
                     }
                 }
             }
@@ -141,7 +163,7 @@ impl ComponentFactory for Ps2ComponentFactory {
         height: u32,
         texture_id: Option<TextureId>,
     ) -> (Box<dyn Texture>, TextureId) {
-        let texture = Ps2Texture::upload_rgba(buffer, row_length, width, height);
+        let texture = Ps2Texture::upload_rgba(buffer, row_length, width, height, 256);
         let id = texture_id.unwrap_or_else(|| TextureId::new(texture.id as usize));
         (Box::new(texture), id)
     }
@@ -162,6 +184,18 @@ impl ComponentFactory for Ps2ComponentFactory {
         material_def: &MaterialDef,
         _host_dynamic: bool,
     ) -> RenderObjectHandle {
+        if material_def.program() == super::ShaderProgram::TexturedLightmap {
+            if let Some(lightmap) = material_def.textures().first() {
+                self.scaled_texture(lightmap, material_def.params().intensity * 1.5);
+            }
+            for texture in material_def.textures().iter().skip(1) {
+                self.texture(texture);
+            }
+        } else {
+            for texture in material_def.textures() {
+                self.texture(texture);
+            }
+        }
         RenderObjectHandle::from_ps2(Rc::new(Ps2RenderObject::new(
             vertices,
             indices,
@@ -197,6 +231,18 @@ impl Ps2ComponentFactory {
             .insert(def.cache_key().to_string(), texture.clone());
         texture
     }
+
+    fn scaled_texture(&self, def: &TextureDef, scale: f32) -> Rc<Ps2Texture> {
+        let cache_key = format!("{}:{}", def.cache_key(), scale.to_bits());
+        if let Some(texture) = self.textures.borrow().get(&cache_key).cloned() {
+            return texture;
+        }
+        let texture = Rc::new(Ps2Texture::from_def_scaled(def, scale));
+        self.textures
+            .borrow_mut()
+            .insert(cache_key, texture.clone());
+        texture
+    }
 }
 
 impl Ps2RenderingEngine {
@@ -230,8 +276,10 @@ impl Ps2RenderingEngine {
         glLoadIdentity();
         glDisable(GL_DEPTH_TEST);
         glDepthMask(false as GLboolean);
+        glDisable(GL_ALPHA_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(1.0, 1.0, 1.0, 1.0);
         glEnable(GL_SCISSOR_TEST);
         glEnable(GL_TEXTURE_2D);
         glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE as f32);
@@ -315,19 +363,49 @@ impl Ps2Texture {
         let Some(image) = def.take_image() else {
             return Self::default();
         };
-        Self::upload_rgba(image.as_raw(), image.width(), image.width(), image.height())
+        Self::upload_rgba(
+            image.as_raw(),
+            image.width(),
+            image.width(),
+            image.height(),
+            64,
+        )
     }
 
-    fn upload_rgba(buffer: &[u8], row_length: u32, width: u32, height: u32) -> Self {
+    fn from_def_scaled(def: &TextureDef, scale: f32) -> Self {
+        let Some(mut image) = def.take_image() else {
+            return Self::default();
+        };
+        for pixel in image.pixels_mut() {
+            for channel in 0..3 {
+                pixel.0[channel] = (f32::from(pixel.0[channel]) * scale).min(255.0) as u8;
+            }
+        }
+        Self::upload_rgba(
+            image.as_raw(),
+            image.width(),
+            image.width(),
+            image.height(),
+            64,
+        )
+    }
+
+    fn upload_rgba(
+        buffer: &[u8],
+        row_length: u32,
+        width: u32,
+        height: u32,
+        max_extent: u32,
+    ) -> Self {
         let mut id = 0;
         let row_length = if row_length == 0 { width } else { row_length };
         unsafe {
             glGenTextures(1, &mut id);
             glBindTexture(GL_TEXTURE_2D, id);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            if width > 256 || height > 256 {
+            if width > max_extent || height > max_extent {
                 let (upload_width, upload_height, rgba) =
-                    reduce_rgba(buffer, row_length, width, height);
+                    reduce_rgba(buffer, row_length, width, height, max_extent);
                 glTexImage2D(
                     GL_TEXTURE_2D,
                     0,
@@ -379,9 +457,15 @@ impl Ps2Texture {
     }
 }
 
-fn reduce_rgba(buffer: &[u8], row_length: u32, width: u32, height: u32) -> (u32, u32, Vec<u8>) {
+fn reduce_rgba(
+    buffer: &[u8],
+    row_length: u32,
+    width: u32,
+    height: u32,
+    max_extent: u32,
+) -> (u32, u32, Vec<u8>) {
     let (mut upload_width, mut upload_height) = (width, height);
-    while upload_width > 256 || upload_height > 256 {
+    while upload_width > max_extent || upload_height > max_extent {
         upload_width = (upload_width / 2).max(1);
         upload_height = (upload_height / 2).max(1);
     }
@@ -446,20 +530,27 @@ impl Ps2RenderObject {
         }
     }
 
-    unsafe fn draw(&self, view: &Mat44, model: &Mat44, factory: &Ps2ComponentFactory) {
+    unsafe fn draw(&self, view: Mat44, model: &Mat44, factory: &Ps2ComponentFactory) {
         configure_material(&self.material);
-        if let Some(texture_def) = self.material.textures().first() {
+        let is_lightmapped = self.material.program() == super::ShaderProgram::TexturedLightmap;
+        let texture_def = if is_lightmapped {
+            self.material.textures().get(1)
+        } else {
+            self.material.textures().first()
+        };
+        if let Some(texture_def) = texture_def {
             let texture = factory.texture(texture_def);
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, texture.id);
+            glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE as f32);
         } else {
             glDisable(GL_TEXTURE_2D);
         }
-
+        glColor4f(1.0, 1.0, 1.0, 1.0);
         let vertices = self.vertices.borrow();
         let stride = vertices.layout().size() as GLsizei;
         glMatrixMode(GL_MODELVIEW);
-        let model = Mat44::transposed(model);
+        let model = gl_column_major(model);
         glLoadMatrixf(view.floats().as_ptr().cast());
         glMultMatrixf(model.floats().as_ptr().cast());
         glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -489,6 +580,7 @@ impl Ps2RenderObject {
         } else {
             glDisableClientState(GL_NORMAL_ARRAY);
         }
+
         if let Some(offset) = vertices.layout().get_offset(VertexComponents::TEXCOORD) {
             glEnableClientState(GL_TEXTURE_COORD_ARRAY);
             glTexCoordPointer(
@@ -508,6 +600,40 @@ impl Ps2RenderObject {
             GL_UNSIGNED_SHORT,
             self.indices.as_ptr().cast(),
         );
+
+        if is_lightmapped
+            && self.material.blend() == BlendMode::Opaque
+            && self.material.textures().len() > 1
+        {
+            let lightmap = factory.scaled_texture(
+                &self.material.textures()[0],
+                self.material.params().intensity * 1.5,
+            );
+            let Some(lightmap_uv_offset) =
+                vertices.layout().get_offset(VertexComponents::TEXCOORD2)
+            else {
+                return;
+            };
+            glBindTexture(GL_TEXTURE_2D, lightmap.id);
+            glTexCoordPointer(
+                2,
+                GL_FLOAT,
+                stride,
+                vertices.data().as_ptr().add(lightmap_uv_offset).cast(),
+            );
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+            glDisable(GL_ALPHA_TEST);
+            glDepthMask(GL_FALSE);
+            glDepthFunc(GL_LEQUAL);
+            glDrawElements(
+                GL_TRIANGLES,
+                self.indices.len() as GLsizei,
+                GL_UNSIGNED_SHORT,
+                self.indices.as_ptr().cast(),
+            );
+            glDepthFunc(GL_LESS);
+        }
     }
 }
 
@@ -563,7 +689,7 @@ unsafe fn configure_material(material: &MaterialDef) {
         BlendMode::AlphaBlend => {
             glDisable(GL_ALPHA_TEST);
             glEnable(GL_BLEND);
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         }
         BlendMode::Additive => {
             glDisable(GL_ALPHA_TEST);

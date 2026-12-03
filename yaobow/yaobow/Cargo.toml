@@ -6,9 +6,6 @@ edition = "2024"
 default-run = "yaobow"
 build = "build.rs"
 
-[features]
-ps2-rust-only-probe = []
-
 [[bin]]
 name = "yaobow"
 path = "src/main.rs"
