@@ -1,3 +1,5 @@
+#![cfg(feature = "pal4")]
+
 //! Compile-only smoke for `actor_controller.p7`.
 //!
 //! Asserts the script source parses against the auto-generated

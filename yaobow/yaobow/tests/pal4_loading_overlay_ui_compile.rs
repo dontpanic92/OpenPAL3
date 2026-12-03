@@ -1,3 +1,5 @@
+#![cfg(feature = "pal4")]
+
 //! Compile-only smoke for the declarative `openpal4/loading_overlay.p7`,
 //! migrated onto the `radiance_scripting.ui` widget framework (its
 //! bespoke per-draw compositing lives in a screen-local

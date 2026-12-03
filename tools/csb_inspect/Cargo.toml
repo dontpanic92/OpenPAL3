@@ -8,5 +8,5 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 common = { path = "../../yaobow/common" }
 mini-fs = { workspace = true }
-packfs = { path = "../../yaobow/packfs" }
-shared = { path = "../../yaobow/shared" }
+packfs = { path = "../../yaobow/packfs", default-features = false, features = ["all-formats"] }
+shared = { path = "../../yaobow/shared", default-features = false, features = ["all-games", "tools", "agent"] }

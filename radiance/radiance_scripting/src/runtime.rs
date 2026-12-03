@@ -319,6 +319,19 @@ impl ScriptHost {
         self.with_inner(|inner| inner.host.services.com_table_mut().intern(rc))
     }
 
+    /// Transfer an interface into a foreign box without retaining an extra
+    /// native COM-table reference beside the box's GC-managed reference.
+    pub fn foreign_object<I: ComInterface + 'static>(
+        &self,
+        type_tag: &str,
+        rc: ComRc<I>,
+    ) -> Result<Data, HostError> {
+        let handle = self.intern(rc);
+        let result = self.foreign_box(type_tag, handle);
+        self.with_inner(|inner| inner.host.services.com_table_mut().release(handle));
+        result
+    }
+
     /// Returns a clone of the [`RuntimeHandle`] cached on this host.
     ///
     /// The handle is installed exactly once by [`Self::new`] /

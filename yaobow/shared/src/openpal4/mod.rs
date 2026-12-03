@@ -14,10 +14,12 @@ pub mod comdef {
     }
 }
 pub mod actor;
+#[cfg(feature = "agent")]
 pub mod agent;
 pub mod director;
 pub mod game_context;
 pub mod gameplay;
+#[cfg(feature = "agent")]
 pub mod launch;
 mod mechanisms;
 mod menu_preview;

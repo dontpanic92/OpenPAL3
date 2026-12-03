@@ -5,6 +5,7 @@
 //! ([`context`]), the Lua bridge ([`commands`]), and the per-frame
 //! director ([`director`]) that runs the game scripts.
 
+#[cfg(feature = "agent")]
 pub mod agent;
 pub mod commands;
 pub mod context;
@@ -22,6 +23,7 @@ use radiance::comdef::{IApplication, IApplicationExt, IDirector};
 use radiance::scene::CoreScene;
 
 use shared::GameType;
+#[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
 use shared::openpal5::asset_loader::AssetLoader;
 use shared::openpal5::script::ScriptIndex;
@@ -46,7 +48,7 @@ pub fn create_story_director(
     app: ComRc<IApplication>,
     asset_path: &str,
     game: GameType,
-    agent_bridge: Option<Rc<AgentBridge>>,
+    #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
 ) -> Option<ComRc<IDirector>> {
     let engine_rc = app.engine();
     let engine = engine_rc.borrow();
@@ -59,11 +61,14 @@ pub fn create_story_director(
     // Synthetic-input overlay when the agent server is enabled,
     // otherwise the real engine input. `Rc<RefCell<SyntheticInputBridge>>`
     // coerces to `Rc<RefCell<dyn InputEngine>>` at the binding site.
+    #[cfg(feature = "agent")]
     let input_engine: Rc<std::cell::RefCell<dyn radiance::input::InputEngine>> =
         match agent_bridge.as_ref() {
             Some(bridge) => bridge.input_bridge.clone(),
             None => app.engine().borrow().input_engine(),
         };
+    #[cfg(not(feature = "agent"))]
+    let input_engine = app.engine().borrow().input_engine();
 
     let vfs = Rc::new(init_virtual_fs(asset_path, game.pkg_key()));
     let script_index = match ScriptIndex::load(&vfs) {
@@ -95,6 +100,7 @@ pub fn create_story_director(
 
     match Pal5StoryDirector::with_agent_bridge(
         context,
+        #[cfg(feature = "agent")]
         agent_bridge,
         input_engine,
         scene_manager,

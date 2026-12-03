@@ -1,3 +1,5 @@
+#![cfg(feature = "pal4")]
+
 //! Compile-only smoke for the declarative `openpal4/start_menu.p7`, which
 //! is migrated onto the `radiance_scripting.ui` widget framework. Mounts
 //! the real script asset bundle (engine bindings + radiance_scripting +

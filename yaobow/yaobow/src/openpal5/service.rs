@@ -1,16 +1,9 @@
 //! PAL5 launch service — host-side singleton that builds the PAL5
 //! story director and hosts the agent-server bridge.
 //!
-//! `IPal5Service` lives in `shared::openpal5::comdef` (from
-//! `crosscom/idl/openpal5.idl`) so it can be exposed symmetrically via
-//! `IYaobowHostContext.pal5()`. The conforming `class Pal5Service` is
-//! declared in `yaobow_services.idl` so the `ComObject_Pal5Service!`
-//! macro generates here in `yaobow_lib`, where the PAL5 story runtime
-//! (`Pal5StoryDirector`, `Pal5ScriptContext`, agent dispatch) lives.
-//! This mirrors `Pal3Service` and `Swd5Service`.
-//!
-//! Both the title-selector launch (`title.p7` → `host.pal5()
-//! .create_director`) and the CLI direct-boot (`--pal5`) go through
+//! `IPal5Service` lives in `shared::openpal5::comdef`; the local COM
+//! class lives in `yaobow_pal5.idl` beside the story-runtime director.
+//! Both the generic title-selector dispatch and CLI direct boot go through
 //! `create_director`, so there is a single source of truth for PAL5
 //! director construction.
 //!
@@ -24,17 +17,22 @@
 //! fast-forward take effect, and (3) drains the agent command queue
 //! once per frame via [`Pal5Service::pump_agent`].
 
-use std::cell::RefCell;
-use std::rc::Rc;
+#[cfg(feature = "agent")]
+use std::{cell::RefCell, rc::Rc};
 
 use crosscom::ComRc;
-use radiance::comdef::{IApplication, IApplicationExt, IDirector};
+#[cfg(feature = "agent")]
+use radiance::comdef::IApplicationExt;
+use radiance::comdef::{IApplication, IDirector};
 
 use shared::GameType;
+#[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
 use shared::openpal5::comdef::{IPal5Service, IPal5ServiceImpl};
 
+#[cfg(feature = "agent")]
 use super::agent::{Pal5DispatchCtx, dispatch_pal5_command};
+#[cfg(feature = "agent")]
 use super::director::Pal5StoryDirector;
 
 pub struct Pal5Service {
@@ -43,6 +41,7 @@ pub struct Pal5Service {
     /// passed; `Some(_)` enables [`Self::pump_agent`] and makes every
     /// constructed `Pal5StoryDirector` honour pause/step + see
     /// synthetic input.
+    #[cfg(feature = "agent")]
     agent_bridge: RefCell<Option<Rc<AgentBridge>>>,
 }
 
@@ -52,6 +51,7 @@ impl Pal5Service {
     pub fn create(app: ComRc<IApplication>) -> ComRc<IPal5Service> {
         ComRc::from_object(Self {
             app,
+            #[cfg(feature = "agent")]
             agent_bridge: RefCell::new(None),
         })
     }
@@ -60,6 +60,7 @@ impl Pal5Service {
     /// synthetic input + pause/step gating into the new director.
     /// Called once at boot by `YaobowApplicationLoader` when
     /// `--pal5 --agent-port` is in effect.
+    #[cfg(feature = "agent")]
     pub fn set_agent_bridge(&self, bridge: Rc<AgentBridge>) {
         *self.agent_bridge.borrow_mut() = Some(bridge);
     }
@@ -71,6 +72,7 @@ impl Pal5Service {
     /// tick), so commands land before the active director runs.
     ///
     /// No-op unless a bridge was installed (`--pal5 --agent-port`).
+    #[cfg(feature = "agent")]
     pub fn pump_agent(&self, delta_sec: f32) {
         let bridge = match self.agent_bridge.borrow().as_ref() {
             Some(b) => b.clone(),
@@ -134,7 +136,12 @@ impl IPal5ServiceImpl for Pal5Service {
                 .and_then(GameType::from_config_key)
                 .unwrap_or(GameType::PAL5);
 
-        let bridge = self.agent_bridge.borrow().clone();
-        super::create_story_director(self.app.clone(), asset_path, game, bridge)
+        super::create_story_director(
+            self.app.clone(),
+            asset_path,
+            game,
+            #[cfg(feature = "agent")]
+            self.agent_bridge.borrow().clone(),
+        )
     }
 }

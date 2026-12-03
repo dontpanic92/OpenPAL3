@@ -1,16 +1,23 @@
 #![cfg_attr(target_os = "vita", feature(stdarch_arm_neon_intrinsics))]
 
 pub mod catalog;
+#[cfg(feature = "cpk")]
 pub mod cpk;
+#[cfg(feature = "fmb")]
 pub mod fmb;
+#[cfg(feature = "imd")]
 pub mod imd;
 pub mod memory_file;
+#[cfg(feature = "pkg")]
 pub mod pkg;
 pub mod plain_fs;
+#[cfg(feature = "sfb")]
 pub mod sfb;
 pub mod streaming_file;
 pub mod ypk;
+#[cfg(feature = "zpk")]
 pub mod zpk;
+#[cfg(feature = "zpkg")]
 pub mod zpkg;
 
 use std::{
@@ -23,10 +30,20 @@ use mini_fs::{LocalFs, MiniFs, ZipFs};
 
 pub use catalog::{AssetCatalog, MountedPackage, PackageType};
 
-use crate::{
-    cpk::CpkFs, fmb::fmb_fs::FmbFs, imd::imd_fs::ImdFs, pkg::pkg_fs::PkgFs, sfb::sfb_fs::SfbFs,
-    zpk::zpk_fs::ZpkFs, zpkg::zpkg_fs::ZpkgFs,
-};
+#[cfg(feature = "cpk")]
+use crate::cpk::CpkFs;
+#[cfg(feature = "fmb")]
+use crate::fmb::fmb_fs::FmbFs;
+#[cfg(feature = "imd")]
+use crate::imd::imd_fs::ImdFs;
+#[cfg(feature = "pkg")]
+use crate::pkg::pkg_fs::PkgFs;
+#[cfg(feature = "sfb")]
+use crate::sfb::sfb_fs::SfbFs;
+#[cfg(feature = "zpk")]
+use crate::zpk::zpk_fs::ZpkFs;
+#[cfg(feature = "zpkg")]
+use crate::zpkg::zpkg_fs::ZpkgFs;
 
 pub fn init_virtual_fs<P: AsRef<Path>>(local_asset_path: P, pkg_key: Option<&str>) -> MiniFs {
     init_virtual_fs_with_catalog(local_asset_path, pkg_key).0
@@ -89,6 +106,7 @@ fn mount_packages_recursive(
             .to_path_buf();
 
         match path.extension().and_then(|ext| ext.to_str()) {
+            #[cfg(feature = "cpk")]
             Some("cpk") => {
                 log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
                 match CpkFs::new(&path) {
@@ -101,23 +119,27 @@ fn mount_packages_recursive(
                     }
                 }
             }
+            #[cfg(feature = "fmb")]
             Some("fmb") => {
                 let vfs_path = vfs_path.parent().unwrap().join("Model");
                 log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
                 vfs = vfs.mount(vfs_path.clone(), FmbFs::create(path).unwrap());
                 catalog.record(physical_relative_path, vfs_path, PackageType::Fmb);
             }
+            #[cfg(feature = "imd")]
             Some("imd") => {
                 let vfs_path = vfs_path.parent().unwrap().join("Texture");
                 log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
                 vfs = vfs.mount(vfs_path.clone(), ImdFs::create(path).unwrap());
                 catalog.record(physical_relative_path, vfs_path, PackageType::Imd);
             }
+            #[cfg(feature = "sfb")]
             Some("sfb") => {
                 log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
                 vfs = vfs.mount(vfs_path.clone(), SfbFs::create(path).unwrap());
                 catalog.record(physical_relative_path, vfs_path, PackageType::Sfb);
             }
+            #[cfg(feature = "pkg")]
             Some("pkg") => match pkg_key {
                 None => log::debug!("Didn't mount {:?} as pkg key is not provided", &path),
                 Some(key) => {
@@ -126,11 +148,13 @@ fn mount_packages_recursive(
                     catalog.record(physical_relative_path, vfs_path, PackageType::Pkg);
                 }
             },
+            #[cfg(feature = "zpk")]
             Some("zpk") => {
                 log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
                 vfs = vfs.mount(vfs_path.clone(), ZpkFs::create(path).unwrap());
                 catalog.record(physical_relative_path, vfs_path, PackageType::Zpk);
             }
+            #[cfg(feature = "zpkg")]
             Some("zpkg") => {
                 log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
                 vfs = vfs.mount(vfs_path.clone(), ZpkgFs::create(path).unwrap());

@@ -1,3 +1,5 @@
+#![cfg(feature = "cpk")]
+
 //! Synthetic PAL3 `.cpk` fixtures + `CpkRebuilder` round-trip tests.
 //!
 //! The fixture writer below is deliberately independent of

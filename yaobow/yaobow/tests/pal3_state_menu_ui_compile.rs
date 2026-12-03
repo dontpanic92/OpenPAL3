@@ -1,3 +1,5 @@
+#![cfg(feature = "pal3-runtime")]
+
 //! Compile and interaction regressions for the PAL3 status HUD and
 //! character-status (状态) menu it delegates to. Loading `status_ui.p7`
 //! transitively imports `state_menu.p7`, so this one load exercises both

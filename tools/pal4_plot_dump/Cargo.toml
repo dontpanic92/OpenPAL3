@@ -7,9 +7,9 @@ edition = "2024"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 common = { path = "../../yaobow/common" }
-fileformats = { path = "../../yaobow/fileformats" }
+fileformats = { path = "../../yaobow/fileformats", default-features = false, features = ["all-formats"] }
 mini-fs = { workspace = true }
-packfs = { path = "../../yaobow/packfs" }
+packfs = { path = "../../yaobow/packfs", default-features = false, features = ["all-formats"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-shared = { path = "../../yaobow/shared" }
+shared = { path = "../../yaobow/shared", default-features = false, features = ["all-games", "tools", "agent"] }

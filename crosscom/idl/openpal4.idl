@@ -258,11 +258,10 @@ class Pal4GameContext: IPal4GameContext {}
 
 // PAL4 launch service — phase-2 single-source-of-truth for PAL4
 // director construction. Singleton-per-app installed by
-// `YaobowApplicationLoader` and exposed via
-// `IYaobowHostContext.pal4()`.
+// `YaobowApplicationLoader` and injected into the PAL4 script factory.
 //
 // `create_director(asset_path)` now returns the **start-menu**
-// director (script-built via the `IYaobowScriptApp.make_pal4_start_menu`
+// director (script-built via the `IPal4ScriptFactory.make_pal4_start_menu`
 // hook). The menu's "New Game" handler swaps itself for the full
 // story director via `enter_new_game(asset_path)`, which
 // holds the old construction body (asset loader, AS VM, agent

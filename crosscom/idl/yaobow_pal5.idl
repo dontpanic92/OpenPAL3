@@ -1,0 +1,12 @@
+module(rust) yaobow::comdef::pal5;
+
+import openpal5.idl;
+
+[uuid(23cec375-5ad3-42e9-8f0e-7147c5329804)]
+class Pal5Service: IPal5Service {}
+
+[uuid(2b9f7d1a-4c6e-4a2b-9f3d-7e1c0a5b8d42)]
+interface IPal5StoryDirector: IDirector {}
+
+[uuid(7c4e9a05-3b1d-4f8a-8c2e-6d9b0f1a2e34)]
+class Pal5StoryDirector: IPal5StoryDirector {}

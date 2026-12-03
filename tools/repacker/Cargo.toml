@@ -7,6 +7,6 @@ edition = "2024"
 anyhow = "1.0"
 indicatif = "0.17"
 image = "0.23.0"
-packfs ={ path = "../../yaobow/packfs" }
+packfs ={ path = "../../yaobow/packfs", default-features = false, features = ["all-formats"] }
 regex = "1.10"
 zip = "9.0.5"

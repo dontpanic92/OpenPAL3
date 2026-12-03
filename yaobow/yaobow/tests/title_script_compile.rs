@@ -1,3 +1,5 @@
+#![cfg(feature = "launcher")]
+
 //! Verifies the yaobow title-page p7 scripts parse and compile
 //! against the same module-provider production uses. The first test
 //! is a pure compile check; the second drives the script through
@@ -238,6 +240,7 @@ fn title_script_init_loads_with_imported_bindings() {
 }
 
 #[test]
+#[cfg(feature = "pal4")]
 fn app_script_creates_title_then_pal4_debug_in_one_runtime() {
     let open_calls = Rc::new(RefCell::new(Vec::new()));
     let app = ComRc::<IAppService>::from_object(RecordingAppService {
@@ -248,25 +251,31 @@ fn app_script_creates_title_then_pal4_debug_in_one_runtime() {
         config: make_test_config(),
     });
 
-    let runtime = fresh_runtime_with_yaobow_loaded();
-    let app_ctx_id = runtime.intern(app_ctx);
-    let app_ctx_box = runtime
-        .foreign_box(
-            "radiance_scripting.comdef.services.IHostContext",
-            app_ctx_id,
+    let runtime = ScriptHost::new();
+    runtime.set_script_assets(install_script_assets());
+    runtime
+        .load_source(
+            r#"
+        import scripting_services;
+        import shared.pal4_debug;
+        import yaobow.yaobow_services;
+        import yaobow.app;
+        import yaobow.openpal4.debug_overlay;
+        pub fn init(ctx: &scripting_services.IHostContext) -> &yaobow_services.IYaobowScriptApp {
+            return app.init(ctx);
+        }
+        pub fn make_debug(ctx: &pal4_debug.IPal4DebugContext) -> &pal4_debug.IPal4DebugOverlay {
+            return debug_overlay.make_overlay(ctx);
+        }
+    "#,
         )
-        .expect("IHostContext foreign box must construct");
+        .unwrap();
+    let app_ctx_box = runtime
+        .foreign_object("radiance_scripting.comdef.services.IHostContext", app_ctx)
+        .unwrap();
     let app_data = runtime
-        .call_returning_data("init", vec![app_ctx_box])
+        .call_returning_data("init", vec![app_ctx_box.clone()])
         .expect("yaobow app init should succeed");
-    // One reverse-wrapped factory drives both make_* calls through the
-    // COM vtable. The `IPal4DebugContext` arg is passed as a plain
-    // `ComRc` — the proto-CCW marshals it into a foreign box per the
-    // registered ProtoSpec, so no manual intern/foreign_box is needed.
-    // Register the shared PAL4 factory proto so the fat CCW exposes a QI
-    // slot for it (the app struct conforms to it in addition to
-    // `IYaobowScriptApp`).
-    shared::script_bridges::openpal4::register_pal4_script_factory_proto();
     let handle = host_runtime_handle(&runtime);
     let factory: ComRc<IYaobowScriptApp> =
         wrap_yaobow_script_app(&handle, app_data).expect("wrap_yaobow_script_app should succeed");
@@ -274,9 +283,21 @@ fn app_script_creates_title_then_pal4_debug_in_one_runtime() {
     let title_director: ComRc<IDirector> = factory.make_title_director();
     drop(title_director);
 
-    let pal4_factory = factory
-        .query_interface::<shared::openpal4::comdef::IPal4ScriptFactory>()
-        .expect("app struct must conform to IPal4ScriptFactory");
+    assert!(
+        factory
+            .query_interface::<shared::openpal4::comdef::IPal4ScriptFactory>()
+            .is_none()
+    );
     let session = shared::openpal4::pal4_debug::create_debug_session();
-    let _overlay = pal4_factory.make_pal4_debug_overlay(session.context);
+    let context = runtime
+        .foreign_object(
+            "shared.openpal4.comdef.pal4_debug.IPal4DebugContext",
+            session.context,
+        )
+        .unwrap();
+    let data = runtime
+        .call_returning_data("make_debug", vec![context])
+        .unwrap();
+    let _overlay =
+        shared::script_bridges::pal4_debug::wrap_pal4_debug_overlay(&handle, data).unwrap();
 }

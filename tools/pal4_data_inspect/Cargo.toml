@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-fileformats = { path = "../../yaobow/fileformats" }
+fileformats = { path = "../../yaobow/fileformats", default-features = false, features = ["all-formats"] }
 md5 = "0.7"
-packfs = { path = "../../yaobow/packfs" }
+packfs = { path = "../../yaobow/packfs", default-features = false, features = ["all-formats"] }
 serde_json = "1"

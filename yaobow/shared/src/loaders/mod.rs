@@ -1,16 +1,23 @@
-use std::{
-    ffi::OsStr,
-    io::Read,
-    path::{Path, PathBuf},
-};
-
+#[cfg(any(feature = "pal4", feature = "pal5-runtime", feature = "swd5-runtime"))]
 use common::store_ext::StoreExt2;
 use mini_fs::MiniFs;
+#[cfg(feature = "pal5-runtime")]
+use std::ffi::OsStr;
+#[cfg(any(feature = "pal4", feature = "pal5-runtime", feature = "swd5-runtime"))]
+use std::io::Read;
+use std::path::Path;
+#[cfg(any(feature = "pal5-runtime", feature = "swd5-runtime"))]
+use std::path::PathBuf;
 
+#[cfg(feature = "renderware")]
 pub mod anm;
+#[cfg(feature = "renderware")]
 pub mod bsp;
+#[cfg(feature = "cegui")]
 pub mod cegui;
+#[cfg(feature = "renderware")]
 pub mod dff;
+#[cfg(feature = "pal4")]
 pub mod smp;
 pub mod video_handle;
 
@@ -41,7 +48,9 @@ pub trait FoliageResolver: Send + Sync {
     fn resolve_card(&self, id: u32) -> Option<FoliageCard>;
 }
 
+#[cfg(feature = "pal4")]
 pub struct Pal4TextureResolver;
+#[cfg(feature = "pal4")]
 impl TextureResolver for Pal4TextureResolver {
     fn resolve_texture(
         &self,
@@ -65,7 +74,9 @@ impl TextureResolver for Pal4TextureResolver {
     }
 }
 
+#[cfg(feature = "pal5-runtime")]
 pub struct Pal5TextureResolver;
+#[cfg(feature = "pal5-runtime")]
 impl TextureResolver for Pal5TextureResolver {
     fn resolve_texture(
         &self,
@@ -114,6 +125,7 @@ impl TextureResolver for Pal5TextureResolver {
 /// Pkg lookups are slash-agnostic (`pkg_archive::open` re-normalises
 /// `/` → `\`), so the returned forward-slash paths work uniformly
 /// against both `LocalFs` and `PkgFs` mounts.
+#[cfg(feature = "pal5-runtime")]
 fn pal5_texture_candidates(model_path: &Path, texture_name: &str) -> Vec<PathBuf> {
     // Foliage cards (`uvlist.tb`) reference their atlas by a full
     // `Texture`-root-relative path (e.g. `BuildingP5\zhiwu\tree_yinxingqiu`)
@@ -171,7 +183,9 @@ fn pal5_texture_candidates(model_path: &Path, texture_name: &str) -> Vec<PathBuf
     paths
 }
 
+#[cfg(feature = "swd5-runtime")]
 pub struct Swd5TextureResolver;
+#[cfg(feature = "swd5-runtime")]
 impl TextureResolver for Swd5TextureResolver {
     fn resolve_texture(&self, vfs: &MiniFs, _: &Path, texture_name: &str) -> Option<Vec<u8>> {
         let tex_path = PathBuf::from("/Texture/texture").join(texture_name.to_string() + ".png");
@@ -187,7 +201,7 @@ impl TextureResolver for Swd5TextureResolver {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pal5-runtime"))]
 mod pal5_texture_tests {
     use super::pal5_texture_candidates;
     use std::path::{Path, PathBuf};

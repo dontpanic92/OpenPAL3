@@ -1,3 +1,5 @@
+#![cfg(feature = "pal4")]
+
 //! Lists every file inside the Steam-PAL4 `ui.cpk` so we can see what
 //! folder layout the previewer needs to support. Skips when the file
 //! is not present.

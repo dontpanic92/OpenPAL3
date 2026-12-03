@@ -26,6 +26,7 @@ use radiance::{
     radiance::UiManager,
 };
 
+#[cfg(feature = "agent")]
 use crate::agent_common::AgentBridge;
 
 pub struct AdventureDirector {
@@ -154,6 +155,7 @@ impl AdventureDirector {
                 layer_switch_triggered: false,
                 hazard_cooldown: 0.,
                 pending_load: None,
+                #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
         }
@@ -237,6 +239,7 @@ impl AdventureDirector {
                 layer_switch_triggered: false,
                 hazard_cooldown: 0.,
                 pending_load: show_loading.then_some(SaveLoadPhase::Paint),
+                #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
         };
@@ -261,6 +264,7 @@ impl AdventureDirector {
     /// `Pal3Service::set_agent_bridge` after the agent server is
     /// booted (so menus exit and a fresh `AdventureDirector` gets the
     /// bridge before its first tick).
+    #[cfg(feature = "agent")]
     pub fn set_agent_bridge(&self, bridge: Rc<AgentBridge>) {
         self.props.borrow_mut().agent_bridge = Some(bridge);
     }
@@ -282,6 +286,7 @@ impl AdventureDirector {
     /// Currently-installed bridge, if any. Used by `Pal3Service`'s
     /// agent dispatcher to inspect/replace it when a new director is
     /// pushed onto the scene manager.
+    #[cfg(feature = "agent")]
     pub fn agent_bridge(&self) -> Option<Rc<AgentBridge>> {
         self.props.borrow().agent_bridge.clone()
     }
@@ -392,7 +397,9 @@ impl IDirectorImpl for AdventureDirector {
         // The same borrow also reads `/v1/time/fast_forward`, which we
         // push onto the SCE state so commands can skip input-blocked
         // waits (dialog / movie) and collapse timed tweens this frame.
+        #[cfg(feature = "agent")]
         let loading = self.props.borrow().sce_vm.is_loading();
+        #[cfg(feature = "agent")]
         let (effective_dt, fast_forward) = match self.props.borrow().agent_bridge.as_ref() {
             Some(bridge) if loading => (delta_sec, bridge.fast_forward.get()),
             Some(bridge) => match bridge.effective_dt(delta_sec) {
@@ -402,6 +409,8 @@ impl IDirectorImpl for AdventureDirector {
             },
             None => (delta_sec, false),
         };
+        #[cfg(not(feature = "agent"))]
+        let (effective_dt, fast_forward) = (delta_sec, false);
         let mut props = self.props_mut();
         if props.sce_vm.global_state().asset_mgr().game() == crate::GameType::PAL3 {
             props
@@ -436,6 +445,7 @@ struct AdventureDirectorProps {
     /// Agent-server bridge. `None` when the embedded HTTP listener
     /// is not running; `Some(_)` gates pause/step + provides the
     /// synthetic-input overlay backing `/v1/input/*`.
+    #[cfg(feature = "agent")]
     agent_bridge: Option<Rc<AgentBridge>>,
 }
 

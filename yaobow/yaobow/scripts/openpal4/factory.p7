@@ -1,0 +1,75 @@
+import radiance;
+import scripting_services;
+import shared.openpal4;
+import shared.pal4_debug;
+import yaobow.openpal4.debug_overlay;
+import yaobow.openpal4.loading_overlay;
+import yaobow.openpal4.game_menu;
+import yaobow.openpal4.start_menu;
+import yaobow.openpal4.actor_controller;
+
+pub struct[openpal4.IPal4ScriptFactory] Pal4ScriptFactory(
+    pub ctx: &scripting_services.IHostContext,
+    pub service: &openpal4.IPal4Service,
+) {
+    pub fn make_pal4_debug_overlay(
+        self: &Self,
+        ctx: &pal4_debug.IPal4DebugContext,
+    ) -> &pal4_debug.IPal4DebugOverlay {
+        return debug_overlay.make_overlay(ctx);
+    }
+
+    pub fn make_pal4_loading_overlay(self: &Self) -> &openpal4.IPal4LoadingOverlay {
+        return loading_overlay.make_loading_overlay(self.service);
+    }
+
+    pub fn make_pal4_game_menu(
+        self: &Self,
+        game: &openpal4.IPal4MenuState,
+        input: &scripting_services.IInputService,
+    ) -> &openpal4.IPal4GameMenu {
+        let menu = game_menu.make(game, input,
+            self.service.open_layout("/gamedata/ui/layouts/RoleStateWindow.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/PropertyWindow.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/EquipmentWindow.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/portrait.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/sysToolBar.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/frameToolbar.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/gameInfo.xml"));
+        menu.install_system(
+            self.service.open_layout("/gamedata/ui/layouts/SystemSetting.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/CommonDialog.xml"));
+        return menu;
+    }
+
+    pub fn make_actor_controller(
+        self: &Self,
+        game_ctx: &openpal4.IPal4GameContext,
+        input: &scripting_services.IInputService,
+        entity_0: &radiance.IEntity,
+        entity_1: &radiance.IEntity,
+        entity_2: &radiance.IEntity,
+        entity_3: &radiance.IEntity,
+        anim_0: &openpal4.IPal4ActorAnimationController,
+        anim_1: &openpal4.IPal4ActorAnimationController,
+        anim_2: &openpal4.IPal4ActorAnimationController,
+        anim_3: &openpal4.IPal4ActorAnimationController,
+        camera: &radiance.ICameraControl,
+        ray_caster: &radiance.IRayCaster,
+    ) -> &openpal4.IPal4ActorController {
+        return actor_controller.make_actor_controller(
+            game_ctx, input, entity_0, entity_1, entity_2, entity_3,
+            anim_0, anim_1, anim_2, anim_3, camera, ray_caster);
+    }
+
+    pub fn make_pal4_start_menu(self: &Self, asset_path: string) -> &radiance.IDirector {
+        return start_menu.make_pal4_start_menu(self.ctx, self.service, asset_path);
+    }
+}
+
+pub fn init(
+    ctx: &scripting_services.IHostContext,
+    service: &openpal4.IPal4Service,
+) -> &openpal4.IPal4ScriptFactory {
+    return &Pal4ScriptFactory(ctx, service);
+}

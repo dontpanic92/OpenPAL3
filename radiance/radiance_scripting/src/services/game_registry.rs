@@ -73,23 +73,34 @@ const GAMES: &[GameInfo] = &[
     },
 ];
 
-pub struct GameRegistry;
+pub struct GameRegistry {
+    ordinals: Vec<i32>,
+}
 
 ComObject_GameRegistry!(super::GameRegistry);
 
 impl GameRegistry {
     pub fn create() -> ComRc<IGameRegistry> {
-        ComRc::from_object(Self)
+        Self::for_config_keys(GAMES.iter().map(|game| game.config_key))
+    }
+
+    pub fn for_config_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> ComRc<IGameRegistry> {
+        let ordinals = keys
+            .into_iter()
+            .filter_map(|key| GAMES.iter().find(|game| game.config_key == key))
+            .map(|game| game.ordinal)
+            .collect();
+        ComRc::from_object(Self { ordinals })
     }
 }
 
 impl IGameRegistryImpl for GameRegistry {
     fn count(&self) -> i32 {
-        GAMES.len() as i32
+        self.ordinals.len() as i32
     }
 
     fn game_at(&self, index: i32) -> i32 {
-        GAMES.get(index as usize).map(|g| g.ordinal).unwrap_or(-1)
+        self.ordinals.get(index as usize).copied().unwrap_or(-1)
     }
 
     fn full_name(&self, game: i32) -> &str {
@@ -125,4 +136,19 @@ pub fn default_asset_path_for_config_key(config_key: &str) -> Option<&'static st
         .iter()
         .find(|game| game.config_key == config_key)
         .map(|g| g.default_asset_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filtering_preserves_canonical_ordinals() {
+        let games = GameRegistry::for_config_keys(["pal4", "swdcf"]);
+        assert_eq!(games.count(), 2);
+        assert_eq!(games.game_at(0), 2);
+        assert_eq!(games.game_at(1), 7);
+        assert_eq!(games.game_at(2), -1);
+        assert_eq!(games.config_key(games.game_at(1)), "swdcf");
+    }
 }

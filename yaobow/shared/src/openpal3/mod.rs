@@ -1,3 +1,4 @@
+#[cfg(feature = "agent")]
 pub mod agent;
 pub mod asset_manager;
 pub mod audio_mix;

@@ -12,13 +12,11 @@ import radiance.idl;
 //
 // Not marked `[protosept(scriptable)]` — the script only calls into it.
 //
-// The conforming `class Pal5Service` lives in `yaobow_services.idl`
+// The conforming `class Pal5Service` lives in `yaobow_pal5.idl`
 // (and is implemented in `yaobow_lib`), not here, because the PAL5 story
 // runtime (`Pal5StoryDirector`, `Pal5ScriptContext`, agent dispatch)
 // lives in `yaobow_lib::openpal5` and pulling it into `shared` would
-// invert the crate dependency. The interface itself lives here so
-// `IPal5Service` can be referenced symmetrically from
-// `IYaobowHostContext.pal5()`.
+// invert the crate dependency.
 //
 // `game_ordinal` discriminates PAL5 vs PAL5Q because they ship different
 // `.pkg` decryption keys (see `GameType::pkg_key`). Returns `null` when

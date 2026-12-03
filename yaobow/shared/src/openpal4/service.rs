@@ -1,7 +1,7 @@
 //! PAL4 launch service — phase-2 replacement for `Pal4LaunchContext`.
 //!
 //! App-lifetime singleton installed by `YaobowApplicationLoader` and
-//! exposed via `IYaobowHostContext.pal4()`. `create_director(path)`
+//! injected directly into the PAL4 script factory. `create_director(path)`
 //! returns a fully-wired `IDirector` (= `OpenPAL4Director`) with:
 //!  * its AssetLoader bound to the per-launch vfs
 //!  * the agent bridge attached (if the loader pre-stocked one via
@@ -12,12 +12,9 @@
 //!
 //! ## Ownership graph
 //!
-//! `Pal4Service` is held by `YaobowHostContext`, which is interned into
-//! the script via `foreign_box`. The single `script_factory`
-//! (`ComRc<IPal4ScriptFactory>`, QI'd from the reverse-wrapped app
-//! root) is the script's PAL4 factory surface. Holding it forms a
-//! strong cycle (`Pal4Service` → script CCW → script box → host context
-//! → `Pal4Service`); `YaobowApplicationLoader::on_unloading` calls
+//! The independently wrapped `IPal4ScriptFactory` holds this service.
+//! Holding the factory forms a strong cycle (`Pal4Service` → script
+//! CCW → script box → `Pal4Service`); `on_unloading` calls
 //! [`Pal4Service::clear_script_factory`] to break it at teardown.
 //!
 //! ## Agent server lifetime
@@ -32,6 +29,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[cfg(feature = "agent")]
 use agent_server::protocol::{
     AgentCommand, AgentError, AgentResponse, AxisInputParams, KeyAction, KeyInputParams,
     PerfMetric, PerfMetricsResponse, ScreenshotResponse, SlotParams, StateSnapshot, StepTimeParams,
@@ -40,6 +38,7 @@ use crosscom::ComRc;
 use packfs::init_virtual_fs;
 use radiance::audio::Codec;
 use radiance::comdef::{IApplication, IApplicationExt, IDirector, IScene};
+#[cfg(feature = "agent")]
 use radiance::input::{Axis, InputEngine, Key, SyntheticInputBridge};
 use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle};
 use radiance_scripting::services::ImguiTextureCache;
@@ -47,6 +46,7 @@ use radiance_scripting::services::audio::AudioSource as ScriptAudioSource;
 
 use crate::loaders::cegui::layout as cegui_layout;
 use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+#[cfg(feature = "agent")]
 use crate::openpal4::agent::Pal4AgentBridge;
 use crate::openpal4::asset_loader::AssetLoader;
 use crate::openpal4::comdef::{
@@ -67,6 +67,7 @@ use common::store_ext::StoreExt2;
 
 pub struct Pal4Service {
     app: ComRc<IApplication>,
+    #[cfg(feature = "agent")]
     agent_bridge: RefCell<Option<Rc<Pal4AgentBridge>>>,
     /// The script app's PAL4 factory (`make_actor_controller`,
     /// `make_pal4_start_menu`, `make_pal4_debug_overlay`). Set after
@@ -140,6 +141,10 @@ pub struct Pal4Service {
 ComObject_Pal4Service!(super::Pal4Service);
 
 impl Pal4Service {
+    pub fn pump_pre_update(&self) {
+        self.pump_system_menu();
+    }
+
     /// App-lifetime install. All slots are late-bound via setters
     /// because their construction depends on the host context (which
     /// holds this service) existing first, or on the imgui pump
@@ -147,6 +152,7 @@ impl Pal4Service {
     pub fn create(app: ComRc<IApplication>) -> ComRc<IPal4Service> {
         ComRc::from_object(Self {
             app,
+            #[cfg(feature = "agent")]
             agent_bridge: RefCell::new(None),
             script_factory: RefCell::new(None),
             launch_loader: RefCell::new(None),
@@ -191,6 +197,7 @@ impl Pal4Service {
     /// `--pal4 --agent-port`. Idempotent — re-installation replaces
     /// the previous bridge; a warn is logged when this happens since
     /// double-install would indicate a sequencing bug.
+    #[cfg(feature = "agent")]
     pub fn set_agent_bridge(&self, bridge: Rc<Pal4AgentBridge>) {
         let mut slot = self.agent_bridge.borrow_mut();
         if slot.is_some() {
@@ -290,10 +297,14 @@ impl Pal4Service {
         let real_input = engine.input_engine();
         drop(engine);
 
+        #[cfg(feature = "agent")]
         let input_engine: Rc<RefCell<dyn InputEngine>> = match self.agent_bridge.borrow().as_ref() {
             Some(bridge) => bridge.input_bridge.clone(),
             None => real_input,
         };
+
+        #[cfg(not(feature = "agent"))]
+        let input_engine = real_input;
 
         let vfs = init_virtual_fs(asset_path, None);
         let loader = AssetLoader::new(component_factory, audio_engine, input_engine, vfs);
@@ -327,8 +338,8 @@ impl Pal4Service {
     /// this method retires the *previous* frame's edges up front so
     /// non-story modes (which have no such post-update hook) still
     /// observe taps injected during the drain below.
+    #[cfg(feature = "agent")]
     pub fn pump_agent(&self, delta_sec: f32) {
-        self.pump_system_menu();
         let bridge = match self.agent_bridge.borrow().as_ref() {
             Some(b) => b.clone(),
             None => return,
@@ -497,6 +508,7 @@ impl Pal4Service {
     /// `pump_agent` auto-routes it to the fresh-boot mode-control path
     /// (translating to `EnterLoadGame`) instead of trying an in-place
     /// restore on a director that doesn't exist.
+    #[cfg(feature = "agent")]
     fn is_menu_load_command(
         command: &AgentCommand,
         scene_manager: &ComRc<radiance::comdef::ISceneManager>,
@@ -507,6 +519,7 @@ impl Pal4Service {
 
     /// Whether `command` drives a mode transition (handled by the
     /// dispatcher via the `SceneManager`, in any mode).
+    #[cfg(feature = "agent")]
     fn is_mode_control_command(command: &AgentCommand) -> bool {
         matches!(
             command,
@@ -519,6 +532,7 @@ impl Pal4Service {
     /// supplies no path. `set_director` runs the outgoing director's
     /// `deactivate` synchronously; the dispatcher holds no engine borrow
     /// here (the `scene_manager` handle was cloned out earlier).
+    #[cfg(feature = "agent")]
     fn dispatch_mode_control(
         &self,
         scene_manager: &ComRc<radiance::comdef::ISceneManager>,
@@ -559,6 +573,7 @@ impl Pal4Service {
     /// Commands that need only the app-lifetime [`Pal4AgentBridge`] (or
     /// global state) and never the VM / scene — handled by the
     /// dispatcher itself in every mode.
+    #[cfg(feature = "agent")]
     fn is_bridge_command(command: &AgentCommand) -> bool {
         matches!(
             command,
@@ -577,6 +592,7 @@ impl Pal4Service {
     /// Commands that write into the shared playthrough session
     /// (`Pal4SessionTransient`) via interior mutability — no VM or
     /// director needed.
+    #[cfg(feature = "agent")]
     fn is_session_command(command: &AgentCommand) -> bool {
         matches!(
             command,
@@ -587,6 +603,7 @@ impl Pal4Service {
     /// Switchboard for [`Self::is_session_command`]. Writes go
     /// directly to `self.session` (shared `Rc<RefCell>`); the next
     /// active story director observes them through the same handle.
+    #[cfg(feature = "agent")]
     fn dispatch_session_command(&self, command: AgentCommand) -> AgentResponse {
         match command {
             AgentCommand::ChooseDialog(params) => {
@@ -607,6 +624,7 @@ impl Pal4Service {
     /// operate purely on the agent bridge (synthetic input, pause/step
     /// cells, rendering engine) or global `radiance::perf`, so they live
     /// here rather than in the story director.
+    #[cfg(feature = "agent")]
     fn dispatch_bridge_command(
         &self,
         bridge: &Pal4AgentBridge,
@@ -635,6 +653,7 @@ impl Pal4Service {
     /// Menu / non-story switchboard for VM-needing commands: answers the
     /// mode-agnostic `GetState` with a minimal "no active playthrough"
     /// snapshot and rejects everything else.
+    #[cfg(feature = "agent")]
     fn dispatch_menu_command(bridge: &Pal4AgentBridge, command: AgentCommand) -> AgentResponse {
         match command {
             AgentCommand::GetState => AgentResponse::State(StateSnapshot {
@@ -652,6 +671,7 @@ impl Pal4Service {
         }
     }
 
+    #[cfg(feature = "agent")]
     fn handle_key_input(bridge: &Pal4AgentBridge, params: KeyInputParams) -> AgentResponse {
         let Some(key) = Key::from_name(&params.key) else {
             return AgentResponse::err(AgentError::bad_request(format!(
@@ -668,6 +688,7 @@ impl Pal4Service {
         AgentResponse::Ok
     }
 
+    #[cfg(feature = "agent")]
     fn handle_axis_input(bridge: &Pal4AgentBridge, params: AxisInputParams) -> AgentResponse {
         let Some(axis) = Axis::from_name(&params.axis) else {
             return AgentResponse::err(AgentError::bad_request(format!(
@@ -679,6 +700,7 @@ impl Pal4Service {
         AgentResponse::Ok
     }
 
+    #[cfg(feature = "agent")]
     fn handle_pause(bridge: &Pal4AgentBridge, paused: bool) -> AgentResponse {
         bridge.paused.set(paused);
         if !paused {
@@ -689,6 +711,7 @@ impl Pal4Service {
         AgentResponse::Ok
     }
 
+    #[cfg(feature = "agent")]
     fn handle_step(bridge: &Pal4AgentBridge, params: StepTimeParams) -> AgentResponse {
         if !bridge.paused.get() {
             return AgentResponse::err(AgentError::conflict(
@@ -705,6 +728,7 @@ impl Pal4Service {
         AgentResponse::Ok
     }
 
+    #[cfg(feature = "agent")]
     fn handle_get_perf_metrics() -> AgentResponse {
         // `radiance::perf::snapshot()` reads the thread_local metrics
         // registry, so this must run on the game thread — which is where
@@ -743,6 +767,7 @@ impl Pal4Service {
         })
     }
 
+    #[cfg(feature = "agent")]
     fn dispatch_screenshot(bridge: &Pal4AgentBridge) -> AgentResponse {
         let engine = match bridge.rendering_engine.borrow().clone() {
             Some(e) => e,
@@ -1004,6 +1029,7 @@ impl Pal4Service {
         let rendering_engine = engine.rendering_engine();
         drop(engine);
 
+        #[cfg(feature = "agent")]
         let agent_bridge = self.agent_bridge.borrow().clone();
 
         // Agent mode wraps the engine input so commands posted via
@@ -1011,6 +1037,7 @@ impl Pal4Service {
         // actor controllers, the director's own polls). Without an
         // agent, the real input handle is used unchanged. This mirrors
         // the choice `loader_for` makes for the AssetLoader below.
+        #[cfg(feature = "agent")]
         let input_engine: Rc<RefCell<dyn InputEngine>> = match &agent_bridge {
             Some(bridge) => {
                 let synth: Rc<RefCell<SyntheticInputBridge>> = bridge.input_bridge.clone();
@@ -1018,6 +1045,9 @@ impl Pal4Service {
             }
             None => real_input,
         };
+
+        #[cfg(not(feature = "agent"))]
+        let input_engine = real_input;
 
         // Reuse the single app-lifetime AssetLoader the start menu (or
         // our own `create_director`) already mounted — the director and
@@ -1064,6 +1094,7 @@ impl Pal4Service {
             director.set_loading_overlay(overlay);
         }
 
+        #[cfg(feature = "agent")]
         if let Some(bridge) = agent_bridge {
             bridge.set_rendering_engine(rendering_engine);
             director.set_agent_bridge(bridge);

@@ -1,0 +1,37 @@
+import radiance;
+import scripting_services;
+import shared.openpal3;
+import yaobow.openpal3.start_menu;
+import yaobow.openpal3.dlg_box;
+import yaobow.openpal3.status_ui;
+
+pub struct[openpal3.IPal3ScriptFactory] Pal3ScriptFactory(
+    pub ctx: &scripting_services.IHostContext,
+    pub service: &openpal3.IPal3Service,
+) {
+    pub fn make_pal3_start_menu(self: &Self, asset_path: string) -> &radiance.IDirector {
+        return start_menu.make_pal3_start_menu(self.ctx, self.service, asset_path);
+    }
+
+    pub fn make_pal3_dialog_renderer(
+        self: &Self,
+        sprites: &scripting_services.ISpriteService,
+    ) -> &openpal3.IPal3DialogRenderer {
+        return dlg_box.make_pal3_dialog_renderer(sprites);
+    }
+
+    pub fn make_pal3_status_renderer(
+        self: &Self,
+        sprites: &scripting_services.ISpriteService,
+        atlas: &openpal3.IPal3UiAtlas,
+    ) -> &openpal3.IPal3StatusRenderer {
+        return status_ui.make_pal3_status_renderer(sprites, atlas);
+    }
+}
+
+pub fn init(
+    ctx: &scripting_services.IHostContext,
+    service: &openpal3.IPal3Service,
+) -> &openpal3.IPal3ScriptFactory {
+    return &Pal3ScriptFactory(ctx, service);
+}

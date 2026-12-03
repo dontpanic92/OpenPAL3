@@ -1,6 +1,6 @@
 //! SWD5-family launch service — phase-2 replacement for
 //! `Swd5LaunchContext`. Mirrors the `Pal4Service` shape exactly: an
-//! app-lifetime singleton exposed via `IYaobowHostContext.swd5()` that
+//! app-lifetime singleton reached through the Rust launch dispatcher that
 //! returns a fully-wired `IDirector` for the requested game.
 //!
 //! `create_director(asset_path, game_ordinal)` accepts the per-game
@@ -25,11 +25,15 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use packfs::init_virtual_fs;
 use radiance::comdef::{IApplication, IApplicationExt, IDirector};
-use radiance::input::{InputEngine, SyntheticInputBridge};
+use radiance::input::InputEngine;
+#[cfg(feature = "agent")]
+use radiance::input::SyntheticInputBridge;
 use radiance::scene::CoreScene;
 
 use crate::GameType;
+#[cfg(feature = "agent")]
 use crate::agent_common::AgentBridge;
+#[cfg(feature = "agent")]
 use crate::openswd5::agent::{Swd5DispatchCtx, dispatch_swd5_command};
 use crate::openswd5::asset_loader::AssetLoader;
 use crate::openswd5::comdef::{ISwd5Service, ISwd5ServiceImpl};
@@ -41,6 +45,7 @@ pub struct Swd5Service {
     /// passed; `Some(_)` enables [`Self::pump_agent`] and makes every
     /// constructed `OpenSWD5Director` honour pause/step + see
     /// synthetic input.
+    #[cfg(feature = "agent")]
     agent_bridge: RefCell<Option<Rc<AgentBridge>>>,
 }
 
@@ -50,6 +55,7 @@ impl Swd5Service {
     pub fn create(app: ComRc<IApplication>) -> ComRc<ISwd5Service> {
         ComRc::from_object(Self {
             app,
+            #[cfg(feature = "agent")]
             agent_bridge: RefCell::new(None),
         })
     }
@@ -58,6 +64,7 @@ impl Swd5Service {
     /// synthetic input + pause/step gating into the new director.
     /// Called once at boot by `YaobowApplicationLoader` when
     /// `--swd5 --agent-port` is in effect.
+    #[cfg(feature = "agent")]
     pub fn set_agent_bridge(&self, bridge: Rc<AgentBridge>) {
         *self.agent_bridge.borrow_mut() = Some(bridge);
     }
@@ -67,6 +74,7 @@ impl Swd5Service {
     /// `/v1/input/*` reaches the Lua VM), otherwise the real engine
     /// input.
     fn input_engine_for_director(&self) -> Rc<RefCell<dyn InputEngine>> {
+        #[cfg(feature = "agent")]
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
             // Rc<RefCell<SyntheticInputBridge>> coerces to
             // Rc<RefCell<dyn InputEngine>> at the binding site.
@@ -83,6 +91,7 @@ impl Swd5Service {
     /// tick), so commands land before the active director runs.
     ///
     /// No-op unless a bridge was installed (`--swd5 --agent-port`).
+    #[cfg(feature = "agent")]
     pub fn pump_agent(&self, delta_sec: f32) {
         let bridge = match self.agent_bridge.borrow().as_ref() {
             Some(b) => b.clone(),
@@ -174,6 +183,7 @@ impl ISwd5ServiceImpl for Swd5Service {
             audio_engine,
             component_factory,
             ui,
+            #[cfg(feature = "agent")]
             self.agent_bridge.borrow().clone(),
         );
 

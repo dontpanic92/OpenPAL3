@@ -7,13 +7,12 @@
 // `/gamedata/ui/layouts/loadWindow.xml` and lists the existing JSON
 // save slots (1-100, ten per page). Picking a populated slot boots the story director
 // with that save pre-loaded via
-// `host.pal4().enter_load_game(asset_path, slot)`; a
+// `service.enter_load_game(asset_path, slot)`; a
 // Back/Cancel control returns to the main menu. Other buttons
 // (Options, Movie, About, ...) render but are no-ops.
 
 import radiance;
 import scripting_services;
-import yaobow.yaobow_services;
 import radiance_scripting.freeview;
 // Declarative ("Flutter-like") widget lib. Aliased to `gui` so it doesn't
 // collide with the `ui: IUiHost` render parameter. The menu is described
@@ -71,7 +70,7 @@ let MENU_CAM_FOV: float = 60.0;
 let IMGUI_NO_BACKGROUND: int = 128;
 
 // PAL4 start-menu BGM. PAL4 ships music as encrypted SMP files in
-// `/gamedata/Music/`; `host.pal4().load_music(name)` handles the
+// `/gamedata/Music/`; `service.load_music(name)` handles the
 // CPK-unwrap + XXTEA-decrypt + MP3-decode pipeline and returns an
 // IAudioSource ready to play. "p01-1" is PAL4 OST track 1 (the
 // title theme variant); edit to taste.
@@ -93,7 +92,8 @@ fn is_back_name(name: string) -> bool {
 }
 
 pub struct[radiance.IUiLayer, radiance.IDirector] Pal4StartMenuDirector(
-    pub host: &yaobow_services.IYaobowHostContext,
+    pub host: &scripting_services.IHostContext,
+    pub service: &openpal4.IPal4Service,
     pub asset_path: string,
     pub layout: ?&scripting_services.IUiLayoutHandle,
     // loadWindow.xml, rendered while `mode == MODE_LOAD`. Null when
@@ -127,7 +127,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal4StartMenuDirector(
         if self.bgm != null {
             self.bgm!.play(true);
         }
-        let menu_scene = self.host.pal4().load_menu_scene();
+        let menu_scene = self.service.load_menu_scene();
         if menu_scene != null {
             self.host.scene_manager().push_scene(menu_scene!);
             // Position the active scene camera now that the menu
@@ -236,7 +236,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal4StartMenuDirector(
             // otherwise the button is inert.
             if self.load_layout != null {
                 self.mode = MODE_LOAD;
-                self.slots = self.host.pal4().save_slots();
+                self.slots = self.service.save_slots();
                 self.load_selected = -1; self.load_first = 0;
             }
             return;
@@ -274,12 +274,12 @@ pub struct[radiance.IUiLayer, radiance.IDirector] Pal4StartMenuDirector(
                 // Hand the engine the story director; the engine swaps us out
                 // and our `deactivate()` releases the BGM + layout (the latter
                 // unrefs its imageset atlases on drop).
-                return self.host.pal4().enter_new_game(self.asset_path);
+                return self.service.enter_new_game(self.asset_path);
             },
             Intent.Load => {
                 // Boot the story director with the chosen save queued; it
                 // applies the load on its first advancing update.
-                return self.host.pal4().enter_load_game(
+                return self.service.enter_load_game(
                     self.asset_path, self.load_slot,
                 );
             },
@@ -363,7 +363,8 @@ struct[gui.Element] SlotList(menu: &Pal4StartMenuDirector) {
 }
 
 pub fn make_pal4_start_menu(
-    host: &yaobow_services.IYaobowHostContext,
+    host: &scripting_services.IHostContext,
+    service: &openpal4.IPal4Service,
     asset_path: string,
 ) -> &radiance.IDirector {
     // `open_layout` may return null when PAL4 assets aren't installed
@@ -372,13 +373,13 @@ pub fn make_pal4_start_menu(
     // story wired so the user can recover. The load layout is opened
     // up front (cheap; just parses + uploads its atlases) so "Load
     // Game" can switch to it without a per-click load.
-    let layout = host.pal4().open_layout(MENU_LAYOUT_PATH);
-    let load_layout = host.pal4().open_layout(LOAD_LAYOUT_PATH);
+    let layout = service.open_layout(MENU_LAYOUT_PATH);
+    let load_layout = service.open_layout(LOAD_LAYOUT_PATH);
     let rows = save_rows.make();
     rows.install(load_layout,"ImgSelectMask");
-    let bgm = host.pal4().load_music(MENU_BGM_NAME);
+    let bgm = service.load_music(MENU_BGM_NAME);
     return &Pal4StartMenuDirector(
-        host, asset_path, layout, load_layout, bgm,
+        host, service, asset_path, layout, load_layout, bgm,
         Intent.None, false, MODE_MAIN, NO_SLOT, 0, -1, 0, null, native.make(load_layout), rows, gui.make_ctx(),
     ) as &radiance.IDirector;
 }

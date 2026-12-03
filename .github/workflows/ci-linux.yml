@@ -39,6 +39,16 @@ jobs:
           vcpkg install --triplet=x64-linux
       - name: Build
         run: cargo build --workspace --release --verbose
+      - name: Check isolated game builds
+        run: |
+          cargo check -p shared --no-default-features --all-targets
+          for features in pal3 pal3a pal4 pal5 pal5q swd5 swdhc swdcf pal3,pal4 pal3,launcher pal3,agent; do
+            cargo check -p yaobow --no-default-features --features "$features" --all-targets
+          done
+          for features in pal3 pal4 pal5 swd5 pal3,pal4,launcher; do
+            cargo test -p yaobow --no-default-features --features "$features" --test game_selection
+          done
+          cargo test -p yaobow --no-default-features --features pal3 --tests
       - name: AppImage Packaging
         run: |
           cd target

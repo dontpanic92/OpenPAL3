@@ -1,3 +1,5 @@
+#![cfg(feature = "pal4")]
+
 //! Live Steam PAL4 smoke for the UI layout previewer pipeline.
 //!
 //! Mounts the production CPK-backed vfs and verifies that a known

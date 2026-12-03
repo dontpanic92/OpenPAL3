@@ -1,3 +1,5 @@
+#![cfg(feature = "pal3-runtime")]
+
 //! Compile-only smoke for the declarative `openpal3/dlg_box.p7`, migrated
 //! onto the `radiance_scripting.ui` widget framework (the 9-slice chrome,
 //! wrapped CJK text grid and fade curtain are screen-local `gui.Element`

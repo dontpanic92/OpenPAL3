@@ -8,10 +8,10 @@ edition = "2021"
 [dependencies]
 anyhow = "1.0"
 common = { path = "../../yaobow/common" }
-shared = { path = "../../yaobow/shared" }
+shared = { path = "../../yaobow/shared", default-features = false, features = ["all-games", "tools", "agent"] }
 eframe = "0.26.2"
 egui_extras = "0.26.2"
 env_logger = "0.10"
 roxmltree = "0.19.0"
 serde_json = "1.0.114"
-packfs = { path = "../../yaobow/packfs" }
+packfs = { path = "../../yaobow/packfs", default-features = false, features = ["all-formats"] }

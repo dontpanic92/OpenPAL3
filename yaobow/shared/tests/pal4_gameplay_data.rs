@@ -1,3 +1,5 @@
+#![cfg(feature = "pal4")]
+
 use std::{cell::RefCell, rc::Rc};
 
 use packfs::init_virtual_fs;

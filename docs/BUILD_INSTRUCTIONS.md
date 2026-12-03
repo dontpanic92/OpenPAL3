@@ -2,6 +2,54 @@
 
 本文档介绍如何在 Windows、Linux、macOS 以及 PlayStation Vita 平台上构建本项目。
 
+## 选择游戏与可选组件
+
+默认构建的 `yaobow` 包含所有现有游戏、游戏选择界面（`launcher`）和
+HTTP 自动化接口（`agent`）。如需构建仅支持《仙剑奇侠传三》的可执行文件：
+
+```sh
+cargo build -p yaobow --bin yaobow --release --no-default-features --features pal3
+```
+
+未启用 `launcher` 时，仅包含一款游戏的构建会直接启动该游戏；
+包含多款游戏的构建则需要通过 `--pal3` 等参数明确选择。
+尝试启动未启用的游戏时，程序会明确报错。
+
+游戏功能开关（Cargo feature）包括 `pal3`、`pal3a`、`pal4`、`pal5`、`pal5q`、
+`swd5`、`swdhc`、`swdcf`、`gujian` 和 `gujian2`；`all-games` 会启用全部游戏。
+《古剑奇谭》相关支持仍处于实验性、未完成状态。相关作品可以共享运行时实现，
+但是否允许启动各款游戏由各自的开关独立控制。可选组件也需显式启用，例如：
+
+```sh
+cargo build -p yaobow --bin yaobow --release --no-default-features \
+  --features pal3,pal4,launcher,agent
+cargo test -p yaobow --no-default-features --features pal3 --tests
+```
+
+按需构建会排除未启用游戏的 Rust 模块、生成的 IDL 桥接代码、内嵌脚本源码及字节码模块，
+以及不再需要的游戏专用原生依赖。PAL3 的界面仍使用 protosept，视频播放仍使用 FFmpeg。
+这不代表已经完成 PS2 移植；平台后端适配及其内存需求仍需单独处理。
+
+**面向资源受限的平台时，只构建应用程序包。** 不要使用 `--workspace`：
+Cargo 会合并依赖的功能开关，因此在同一次构建中包含桌面编辑器和工具，
+可能会重新启用其他游戏及文件格式支持。
+
+可复用的 `shared`、`fileformats` 和 `packfs` crate 默认仅启用最小功能。
+使用这些库时，需要显式选择所需的游戏或功能；编辑器和工具已经声明了各自所需的功能。
+运行完整的共享逻辑测试集：
+
+```sh
+cargo test -p shared --features all-games,tools,agent
+```
+
+每个游戏的 p7 工厂只接收通用的 `IHostContext` 和该游戏对应的强类型服务，
+不再依赖包含所有游戏的宿主接口。添加游戏时，需要同步更新 Cargo 功能开关的传递关系
+和构建脚本的输入。应用构建脚本只生成用于组合已选模块的导入代码，
+工厂实现仍是普通的手写 p7 脚本。不要手动修改 `OUT_DIR` 中生成的绑定。
+
+评估体积缩减效果时，应比较 Release 构建的各段大小和内嵌脚本包大小；
+可执行文件大小不能直接代表运行时内存占用。不要使用 Debug 构建作为体积比较基准。
+
 ## 通用前置条件
 
 1.  **Rust Toolchain**: 

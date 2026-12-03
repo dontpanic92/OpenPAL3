@@ -13,6 +13,7 @@ use radiance::math::Vec3;
 use radiance::radiance::UiManager;
 use radiance::utils::free_view::FreeViewController;
 
+#[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
 use shared::scripting::lua50_32::Lua5032Vm;
 
@@ -28,6 +29,7 @@ pub struct Pal5StoryDirector {
     /// Agent-server bridge. `None` for a normal windowed launch;
     /// `Some(_)` when `--pal5 --agent-port` was passed, in which case
     /// `update` honours pause / fixed-step and fast-forward.
+    #[cfg(feature = "agent")]
     agent_bridge: Option<Rc<AgentBridge>>,
 
     /// Free-fly debug camera, toggled with the `` ` ``/tilde key. While
@@ -53,12 +55,19 @@ impl Pal5StoryDirector {
         scene_manager: ComRc<ISceneManager>,
         ui: Rc<UiManager>,
     ) -> anyhow::Result<Self> {
-        Self::with_agent_bridge(context, None, input, scene_manager, ui)
+        Self::with_agent_bridge(
+            context,
+            #[cfg(feature = "agent")]
+            None,
+            input,
+            scene_manager,
+            ui,
+        )
     }
 
     pub fn with_agent_bridge(
         context: Pal5ScriptContext,
-        agent_bridge: Option<Rc<AgentBridge>>,
+        #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
         input: Rc<RefCell<dyn InputEngine>>,
         scene_manager: ComRc<ISceneManager>,
         ui: Rc<UiManager>,
@@ -82,6 +91,7 @@ impl Pal5StoryDirector {
         Ok(Self {
             vm,
             context,
+            #[cfg(feature = "agent")]
             agent_bridge,
             debug_cam: Cell::new(false),
             free_view,
@@ -158,11 +168,14 @@ impl Pal5StoryDirector {
     /// either the keyboard toggle (`` ` ``) or the agent server
     /// (`/v1/camera/debug` → `AgentBridge::debug_cam`).
     fn debug_cam_active(&self) -> bool {
-        self.debug_cam.get()
-            || self
-                .agent_bridge
-                .as_ref()
-                .map_or(false, |b| b.debug_cam.get())
+        #[cfg(feature = "agent")]
+        let remote = self
+            .agent_bridge
+            .as_ref()
+            .map_or(false, |b| b.debug_cam.get());
+        #[cfg(not(feature = "agent"))]
+        let remote = false;
+        self.debug_cam.get() || remote
     }
 }
 
@@ -186,10 +199,13 @@ impl IDirectorImpl for Pal5StoryDirector {
         // Pause / fixed-step gating: when an agent bridge is present
         // and paused, `advance` is false and `effective_dt` is 0, so
         // the script clock freezes until a `/v1/time/step` is queued.
+        #[cfg(feature = "agent")]
         let (advance, effective_dt) = self
             .agent_bridge
             .as_ref()
             .map_or((true, delta_sec), |b| b.effective_dt(delta_sec));
+        #[cfg(not(feature = "agent"))]
+        let (advance, effective_dt) = (true, delta_sec);
 
         // Per-frame visuals (camera lerp, fades, dialog, audio) always
         // advance, even while the script is sleeping or finished.
@@ -201,10 +217,13 @@ impl IDirectorImpl for Pal5StoryDirector {
 
         // Fast-forward: collapse any pending Wait / dialog so the VM
         // resumes this frame.
+        #[cfg(feature = "agent")]
         let fast_forward = self
             .agent_bridge
             .as_ref()
             .map_or(false, |b| b.fast_forward.get());
+        #[cfg(not(feature = "agent"))]
+        let fast_forward = false;
         if fast_forward {
             self.context.borrow_mut().fast_forward_skip();
         }

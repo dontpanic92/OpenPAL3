@@ -1,3 +1,5 @@
+#![cfg(feature = "pal4")]
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -853,7 +855,8 @@ fn native_inventory_rows_use_items_only_after_a_completed_double_click() {
 fn app_factory_and_actor_controller_compile_with_menu_contracts() {
     let host = ScriptHost::new();
     host.set_script_assets(install_script_assets());
-    host.load_source_from_path("/yaobow/app.p7").unwrap();
+    host.load_source_from_path("/yaobow/openpal4/factory.p7")
+        .unwrap();
 }
 
 #[test]

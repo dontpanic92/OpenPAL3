@@ -8,7 +8,7 @@ anyhow = "1"
 byteorder = "1"
 encoding = "0.2"
 mini-fs = { workspace = true }
-packfs = { path = "../../yaobow/packfs" }
+packfs = { path = "../../yaobow/packfs", default-features = false, features = ["all-formats"] }
 common = { path = "../../yaobow/common" }
-fileformats = { path = "../../yaobow/fileformats" }
+fileformats = { path = "../../yaobow/fileformats", default-features = false, features = ["all-formats"] }
 image = "0.25"

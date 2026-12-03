@@ -1,19 +1,17 @@
-use std::{
-    collections::HashMap,
-    io::{Cursor, Read},
-    path::Path,
-};
+use std::{collections::HashMap, io::Read, path::Path};
 
-use fileformats::{
-    binrw::BinRead,
-    pal4::amf::AmfFile,
-    rwbs::{anm::AnmAction, read_anm},
-};
+#[cfg(feature = "pal4")]
+use fileformats::binrw::BinRead;
+use fileformats::rwbs::{anm::AnmAction, read_anm};
 use mini_fs::{MiniFs, StoreExt};
+#[cfg(feature = "pal4")]
+use radiance::components::mesh::event::AnimationEvent;
 use radiance::{
-    components::mesh::{event::AnimationEvent, skinned_mesh::AnimKeyFrame},
+    components::mesh::skinned_mesh::AnimKeyFrame,
     math::{Quaternion, Vec3},
 };
+#[cfg(feature = "pal4")]
+use std::io::Cursor;
 
 pub fn load_anm<P: AsRef<Path>>(vfs: &MiniFs, path: P) -> anyhow::Result<Vec<Vec<AnimKeyFrame>>> {
     let mut data = vec![];
@@ -27,7 +25,9 @@ pub fn load_anm<P: AsRef<Path>>(vfs: &MiniFs, path: P) -> anyhow::Result<Vec<Vec
     }
 }
 
+#[cfg(feature = "pal4")]
 pub fn load_amf<P: AsRef<Path>>(vfs: &MiniFs, path: P) -> anyhow::Result<Vec<AnimationEvent>> {
+    use fileformats::pal4::amf::AmfFile;
     let mut data = vec![];
     let _ = vfs.open(&path)?.read_to_end(&mut data)?;
 

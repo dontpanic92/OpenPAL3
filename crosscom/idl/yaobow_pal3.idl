@@ -1,0 +1,9 @@
+module(rust) yaobow::comdef::pal3;
+
+import openpal3.idl;
+
+[uuid(8e9d29c2-e60b-4a03-b816-27f1f6a02d63)]
+class Pal3Service: IPal3Service {}
+
+[uuid(4b39dcfa-842e-44f4-8e1a-294ab230cede)]
+class OpenPal3DebugLayer: IUiLayer {}

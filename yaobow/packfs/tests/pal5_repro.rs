@@ -1,3 +1,5 @@
+#![cfg(feature = "pkg")]
+
 use std::path::Path;
 
 use packfs::pkg::pkg_archive::PkgArchive;

@@ -31,7 +31,7 @@ log = "0.4"
 uuid = { version = "0.8", features = ["v4", "serde"] }
 
 asset_project = { path = "../asset_project" }
-packfs = { path = "../packfs" }
+packfs = { path = "../packfs", default-features = false, features = ["all-formats"] }
 p7 = { path = "../../radiance/protosept/p7" }
 
 # p7-lcl v0.1.0 has an open-file dialog but no directory chooser.

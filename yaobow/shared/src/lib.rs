@@ -1,7 +1,4 @@
-use loaders::{Pal4TextureResolver, dff::DffLoaderConfig};
-
-use crate::loaders::{Pal5TextureResolver, Swd5TextureResolver};
-
+#[cfg(feature = "agent")]
 pub mod agent_common;
 pub mod audio_mix;
 pub mod config;
@@ -10,29 +7,40 @@ pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/shared_services_comdef.rs"));
 }
 pub mod config_service;
+#[cfg(feature = "tools")]
 pub mod exporters;
+#[cfg(feature = "tools")]
 pub mod importers;
 pub mod loaders;
+#[cfg(feature = "pal3-runtime")]
 pub mod openpal3;
+#[cfg(feature = "pal4")]
 pub mod openpal4;
+#[cfg(feature = "pal5-runtime")]
 pub mod openpal5;
+#[cfg(feature = "swd5-runtime")]
 pub mod openswd5;
 pub mod scripting;
 pub mod theme_runtime;
 /// Auto-generated script bridges from `[protosept(scriptable)]` IDLs.
 pub mod script_bridges {
+    #[cfg(feature = "pal4")]
     pub mod pal4_debug {
         include!(concat!(env!("OUT_DIR"), "/shared_pal4_debug_bridge.rs"));
     }
+    #[cfg(feature = "pal4")]
     pub mod openpal4 {
         include!(concat!(env!("OUT_DIR"), "/shared_openpal4_bridge.rs"));
     }
+    #[cfg(feature = "pal3-runtime")]
     pub mod openpal3 {
         include!(concat!(env!("OUT_DIR"), "/shared_openpal3_bridge.rs"));
     }
+    #[cfg(feature = "pal5-runtime")]
     pub mod openpal5 {
         include!(concat!(env!("OUT_DIR"), "/shared_openpal5_bridge.rs"));
     }
+    #[cfg(feature = "swd5-runtime")]
     pub mod openswd5 {
         include!(concat!(env!("OUT_DIR"), "/shared_openswd5_bridge.rs"));
     }
@@ -79,6 +87,25 @@ pub enum GameType {
 }
 
 impl GameType {
+    pub fn is_enabled(self) -> bool {
+        match self {
+            Self::PAL3 => cfg!(feature = "pal3"),
+            Self::PAL3A => cfg!(feature = "pal3a"),
+            Self::PAL4 => cfg!(feature = "pal4"),
+            Self::PAL5 => cfg!(feature = "pal5"),
+            Self::PAL5Q => cfg!(feature = "pal5q"),
+            Self::SWD5 => cfg!(feature = "swd5"),
+            Self::SWDHC => cfg!(feature = "swdhc"),
+            Self::SWDCF => cfg!(feature = "swdcf"),
+            Self::Gujian => cfg!(feature = "gujian"),
+            Self::Gujian2 => cfg!(feature = "gujian2"),
+        }
+    }
+
+    pub fn enabled() -> impl Iterator<Item = GameType> {
+        Self::all().iter().copied().filter(|game| game.is_enabled())
+    }
+
     pub fn app_name(&self) -> &'static str {
         match self {
             GameType::PAL3 => "OpenPAL3",
@@ -143,18 +170,16 @@ impl GameType {
         }
     }
 
-    pub fn dff_loader_config(&self) -> Option<&DffLoaderConfig<'_>> {
+    #[cfg(feature = "renderware")]
+    pub fn dff_loader_config(&self) -> Option<&loaders::dff::DffLoaderConfig<'_>> {
         match self {
-            GameType::PAL3 => None,
-            GameType::PAL3A => None,
+            #[cfg(feature = "pal4")]
             GameType::PAL4 => Some(&PAL4_DFF_LOADER_CONFIG),
-            GameType::PAL5 => Some(&PAL5_DFF_LOADER_CONFIG),
-            GameType::PAL5Q => Some(&PAL5_DFF_LOADER_CONFIG),
-            GameType::SWD5 => Some(&SWD5_DFF_LOADER_CONFIG),
-            GameType::SWDHC => Some(&SWD5_DFF_LOADER_CONFIG),
-            GameType::SWDCF => Some(&SWD5_DFF_LOADER_CONFIG),
-            GameType::Gujian => None,
-            GameType::Gujian2 => None,
+            #[cfg(feature = "pal5-runtime")]
+            GameType::PAL5 | GameType::PAL5Q => Some(&PAL5_DFF_LOADER_CONFIG),
+            #[cfg(feature = "swd5-runtime")]
+            GameType::SWD5 | GameType::SWDHC | GameType::SWDCF => Some(&SWD5_DFF_LOADER_CONFIG),
+            _ => None,
         }
     }
 
@@ -242,9 +267,10 @@ pub fn load_game_font(game: GameType, asset_path: &str) -> Option<Vec<u8>> {
     None
 }
 
-lazy_static::lazy_static! {
-    static ref PAL4_DFF_LOADER_CONFIG: DffLoaderConfig::<'static> = DffLoaderConfig {
-        texture_resolver: &Pal4TextureResolver {},
+#[cfg(feature = "pal4")]
+static PAL4_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
+    loaders::dff::DffLoaderConfig {
+        texture_resolver: &loaders::Pal4TextureResolver {},
         keep_right_to_render_only: true,
         force_unique_materials: false,
         ignore_root_frame_translation: false,
@@ -255,8 +281,10 @@ lazy_static::lazy_static! {
         foliage_resolver: None,
     };
 
-    static ref PAL5_DFF_LOADER_CONFIG: DffLoaderConfig::<'static> = DffLoaderConfig {
-        texture_resolver: &Pal5TextureResolver {},
+#[cfg(feature = "pal5-runtime")]
+static PAL5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
+    loaders::dff::DffLoaderConfig {
+        texture_resolver: &loaders::Pal5TextureResolver {},
         keep_right_to_render_only: false,
         force_unique_materials: false,
         ignore_root_frame_translation: false,
@@ -267,8 +295,10 @@ lazy_static::lazy_static! {
         foliage_resolver: None,
     };
 
-    static ref SWD5_DFF_LOADER_CONFIG: DffLoaderConfig::<'static> = DffLoaderConfig {
-        texture_resolver: &Swd5TextureResolver {},
+#[cfg(feature = "swd5-runtime")]
+static SWD5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
+    loaders::dff::DffLoaderConfig {
+        texture_resolver: &loaders::Swd5TextureResolver {},
         keep_right_to_render_only: false,
         force_unique_materials: false,
         ignore_root_frame_translation: false,
@@ -278,4 +308,3 @@ lazy_static::lazy_static! {
         fog_exempt: false,
         foliage_resolver: None,
     };
-}

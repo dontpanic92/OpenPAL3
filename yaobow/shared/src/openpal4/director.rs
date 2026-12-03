@@ -3,6 +3,7 @@ use std::{
     rc::Rc,
 };
 
+#[cfg(feature = "agent")]
 use agent_server::protocol::{
     AgentCommand, AgentError, AgentResponse, DialogSnapshot, FastForwardParams, FireTriggerParams,
     NameParams, NpcEntry, ObjectEntry, PartyMember, SceneObjectsResponse, SceneTriggersResponse,
@@ -10,6 +11,7 @@ use agent_server::protocol::{
     TriggerEntry,
 };
 use crosscom::ComRc;
+#[cfg(feature = "agent")]
 use fileformats::pal4::gob::GobObjectType;
 use radiance::comdef::{IEntityExt, ISceneExt, IUiHost, IUiLayerImpl};
 use radiance::math::Vec3;
@@ -26,22 +28,24 @@ use radiance::{
 use crate::scripting::angelscript::ScriptVm;
 
 use super::{
-    agent::Pal4AgentBridge,
     asset_loader::AssetLoader,
     comdef::IPal4LoadingOverlay,
     comdef::pal4_debug::{IPal4DebugContext, IPal4DebugOverlay},
-    object_component::Pal4ObjectComponent,
     pal4_debug::Pal4DebugState,
     scene::Pal4Scene,
-    scene::object_component,
     scripting::create_script_vm,
     session::{Pal4Session, RuntimeSnapshot},
     vm_context::{
-        ActorId, DialogAvatarSide, MOTION_FAST_FORWARD_SCALE, MovingEntity, Pal4VmContext,
-        RotatingEntity, wrap_deg,
+        ActorId, MOTION_FAST_FORWARD_SCALE, MovingEntity, Pal4VmContext, RotatingEntity, wrap_deg,
     },
 };
+#[cfg(feature = "agent")]
+use super::{
+    object_component::Pal4ObjectComponent, scene::object_component, vm_context::DialogAvatarSide,
+};
 
+#[cfg(feature = "agent")]
+use super::agent::Pal4AgentBridge;
 use std::collections::HashMap;
 
 /// Bundle of script-side handles the director uses to drive the
@@ -90,6 +94,7 @@ pub struct OpenPAL4Director {
     /// once per `update`, honours pause / step requests, ticks the
     /// synthetic input overlay, and mirrors fps / dt into the bridge
     /// for `GET /v1/state`.
+    #[cfg(feature = "agent")]
     agent: RefCell<Option<Rc<Pal4AgentBridge>>>,
 
     /// In-flight `fire_trigger { wait_until_idle: true }` requests
@@ -97,6 +102,7 @@ pub struct OpenPAL4Director {
     /// will reply once the VM settles (or the configured timeout
     /// elapses). Polled once per `update` after the VM has ticked.
     /// Always empty when no agent bridge is installed.
+    #[cfg(feature = "agent")]
     pending_fires: RefCell<Vec<PendingFire>>,
 
     /// Set when `update` hands control to an in-game
@@ -151,11 +157,13 @@ const DEBUG_METRIC_INTERVAL_SEC: f32 = 0.5;
 /// before the dispatcher declares it "settled". Rides out the
 /// momentary blip between two scripted continuations (e.g. talk →
 /// camera pan → NPC walk) so the planner sees a truly quiescent VM.
+#[cfg(feature = "agent")]
 const IDLE_SETTLE_FRAMES: u32 = 2;
 
 /// One in-flight `fire_trigger { wait_until_idle: true }` request.
 /// Held in [`OpenPAL4Director::pending_fires`] until the VM settles
 /// or the deadline expires.
+#[cfg(feature = "agent")]
 struct PendingFire {
     env: agent_server::AgentEnvelope,
     name: String,
@@ -219,7 +227,9 @@ impl OpenPAL4Director {
             debug_metric_accum: Cell::new(0.0),
             fps_display: Cell::new(0.0),
             dt_display: Cell::new(0.0),
+            #[cfg(feature = "agent")]
             agent: RefCell::new(None),
+            #[cfg(feature = "agent")]
             pending_fires: RefCell::new(Vec::new()),
             transition_handoff: Cell::new(false),
             loading_overlay: RefCell::new(None),
@@ -234,6 +244,7 @@ impl OpenPAL4Director {
     /// bridge replaces the previous one. Must be called *before* the
     /// engine starts pumping `update` for the per-frame drain to
     /// pick up any commands the HTTP listener has queued.
+    #[cfg(feature = "agent")]
     pub fn set_agent_bridge(&self, bridge: Rc<Pal4AgentBridge>) {
         *self.agent.borrow_mut() = Some(bridge);
     }
@@ -277,6 +288,7 @@ impl OpenPAL4Director {
     }
 
     /// Borrow the installed agent bridge for read-only inspection.
+    #[cfg(feature = "agent")]
     pub fn agent_bridge(&self) -> Option<Rc<Pal4AgentBridge>> {
         self.agent.borrow().clone()
     }
@@ -807,7 +819,10 @@ impl IDirectorImpl for OpenPAL4Director {
 
     fn update(&self, delta_sec: f32) -> Option<crosscom::ComRc<radiance::comdef::IDirector>> {
         let _timer = radiance::perf::timer("pal4.director.update_total_ns");
+        #[cfg(feature = "agent")]
         let (advance, effective_dt) = self.compute_effective_dt(delta_sec);
+        #[cfg(not(feature = "agent"))]
+        let (advance, effective_dt) = (true, delta_sec);
         {
             let session = self.vm.borrow().vm_context.session_handle();
             let mut session = session.borrow_mut();
@@ -856,11 +871,13 @@ impl IDirectorImpl for OpenPAL4Director {
                 .update_preview(session.borrow().menu_tab());
             if session.borrow().menu_tab().is_some() {
                 self.vm.borrow_mut().vm_context_mut().update(delta_sec);
+                #[cfg(feature = "agent")]
                 self.end_agent_frame();
                 return None;
             }
             // Do not feed the closing input into scene interaction or periodic scripts.
             if session.borrow().menu_input_blocked() {
+                #[cfg(feature = "agent")]
                 self.end_agent_frame();
                 return None;
             }
@@ -877,6 +894,7 @@ impl IDirectorImpl for OpenPAL4Director {
         // (input bridge still ticks so a held key set just before
         // pause stays sensible; that's handled below).
         if !advance {
+            #[cfg(feature = "agent")]
             self.end_agent_frame();
             return None;
         }
@@ -956,6 +974,7 @@ impl IDirectorImpl for OpenPAL4Director {
         // calls now that the VM has had its tick this frame. Done
         // after `execute` so the settle observation sees the latest
         // VM state.
+        #[cfg(feature = "agent")]
         self.poll_pending_fires();
 
         /*if !self.vm.borrow().vm_context().player_locked {
@@ -963,6 +982,7 @@ impl IDirectorImpl for OpenPAL4Director {
                 .update(scene_manager.scene().unwrap(), delta_sec)
         }*/
 
+        #[cfg(feature = "agent")]
         self.end_agent_frame();
 
         // Scripted scene transition (`giArenaLoad`, `giShowWorldMap`)
@@ -1010,7 +1030,9 @@ impl IDirectorImpl for OpenPAL4Director {
         // `new_game` / `load`), so their VM will never settle. Reply each
         // with a clear error instead of letting the reply channels drop
         // to a generic "channel disconnected" 500.
+        #[cfg(feature = "agent")]
         let pending = std::mem::take(&mut *self.pending_fires.borrow_mut());
+        #[cfg(feature = "agent")]
         for pf in pending {
             pf.env.reply(AgentResponse::err(AgentError::conflict(
                 "mode changed before trigger settled",
@@ -1105,6 +1127,7 @@ impl IUiLayerImpl for OpenPAL4Director {
 // set at boot. The plain windowed flow ignores the bridge (it stays
 // `None`) and runs exactly as before.
 
+#[cfg(feature = "agent")]
 impl OpenPAL4Director {
     /// Handle one agent command envelope with full story-mode
     /// capabilities (VM, scene, app_context). The app-lifetime
@@ -1773,10 +1796,12 @@ impl OpenPAL4Director {
 /// Tiny `AgentResponse` extension that lets `handle_script_eval` log
 /// without disrupting its `match`-arm composition. Kept local to the
 /// director so it doesn't leak as public API.
+#[cfg(feature = "agent")]
 trait AgentResponseExt {
     fn also_record(self, params: &ScriptEvalParams) -> Self;
 }
 
+#[cfg(feature = "agent")]
 impl AgentResponseExt for AgentResponse {
     fn also_record(self, params: &ScriptEvalParams) -> Self {
         log::debug!("agent: script_eval unsupported for {}", params.function);
@@ -1789,6 +1814,7 @@ impl AgentResponseExt for AgentResponse {
 /// own "skip if not 4 or 8 vertices" rule for ray-caster construction
 /// (the bounds are still returned even for `other` shapes so an agent
 /// can see the raw data — it just won't be collidable).
+#[cfg(feature = "agent")]
 fn trigger_bounds(event: &fileformats::pal4::evf::EvfEvent) -> ([f32; 3], [f32; 3]) {
     if event.vertices.is_empty() {
         return ([0.0; 3], [0.0; 3]);

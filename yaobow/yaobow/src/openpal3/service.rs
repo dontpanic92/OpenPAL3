@@ -1,16 +1,10 @@
 //! PAL3 launch service — replaces the placeholder imgui main-menu
 //! with a script-built sprite-atlas start menu.
 //!
-//! `IPal3Service` interface lives in `shared::openpal3::comdef` (from
-//! `crosscom/idl/openpal3.idl`) so it can be exposed symmetrically via
-//! `IYaobowHostContext.pal3()`. The conforming `class Pal3Service` is
-//! declared in `yaobow_services.idl` so the `ComObject_Pal3Service!`
-//! macro generates here in `yaobow_lib` — keeping
-//! `OpenPal3DebugLayer` + `sce_proc_hooks` (the surrounding
-//! director-construction glue) co-located with the service.
-//!
-//! The PAL3 start menu itself is script-built: `create_director` QIs
-//! `IPal3ScriptFactory` off the host script app and calls
+//! `IPal3Service` lives in `shared::openpal3::comdef`; its local COM
+//! class is declared in `yaobow_pal3.idl`. The PAL3 start menu is
+//! script-built: `create_director` uses the independently initialized
+//! `IPal3ScriptFactory` and calls
 //! `make_pal3_start_menu(asset_path)`. The script menu's button
 //! handlers call back into this service to mint the adventure
 //! director (`create_adventure_director` / `load_adventure_director`)
@@ -21,12 +15,15 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+#[cfg(feature = "agent")]
 use agent_server::{AgentCommand, AgentError, AgentResponse};
 use crosscom::ComRc;
 use packfs::init_virtual_fs;
 use radiance::audio::Codec as AudioCodec;
 use radiance::comdef::{IApplication, IApplicationExt, IDirector, ISceneManager, IUiLayer};
-use radiance::input::{InputEngine, SyntheticInputBridge};
+use radiance::input::InputEngine;
+#[cfg(feature = "agent")]
+use radiance::input::SyntheticInputBridge;
 use radiance::radiance::{UiLayerBand, UiLayerHandle};
 use radiance::video::Codec as VideoCodec;
 use radiance_scripting::comdef::services::IAudioSource;
@@ -36,8 +33,10 @@ use radiance_scripting::services::AudioSource;
 use radiance_scripting::services::ImguiTextureCache;
 use radiance_scripting::services::SpriteService;
 use shared::GameType;
+#[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
 use shared::loaders::video_handle::VideoHandle;
+#[cfg(feature = "agent")]
 use shared::openpal3::agent::{Pal3DispatchCtx, dispatch_pal3_command};
 use shared::openpal3::asset_manager::AssetManager;
 use shared::openpal3::audio_mix::Pal3AudioMix;
@@ -111,6 +110,7 @@ pub struct Pal3Service {
     /// passed; `Some(_)` enables [`Self::pump_agent`] and makes
     /// every fresh `AdventureDirector` honor pause/step + see
     /// synthetic input.
+    #[cfg(feature = "agent")]
     agent_bridge: RefCell<Option<Rc<AgentBridge>>>,
 }
 
@@ -130,6 +130,7 @@ impl Pal3Service {
             debug_layer_installed: Cell::new(false),
             debug_layer_handle: RefCell::new(None),
             intro_played: Cell::new(false),
+            #[cfg(feature = "agent")]
             agent_bridge: RefCell::new(None),
         })
     }
@@ -344,6 +345,7 @@ impl Pal3Service {
     /// gating into the new director. Called once at boot by
     /// `YaobowApplicationLoader` when `--pal3 --agent-port` is in
     /// effect.
+    #[cfg(feature = "agent")]
     pub fn set_agent_bridge(&self, bridge: Rc<AgentBridge>) {
         // Forward to any director already installed so a bridge
         // attached mid-session takes effect immediately.
@@ -359,6 +361,7 @@ impl Pal3Service {
     /// state, then publish frame telemetry. Called once per frame by
     /// `YaobowApplicationLoader::on_updating` (before the engine
     /// tick), so commands land before the active director runs.
+    #[cfg(feature = "agent")]
     pub fn pump_agent(&self, delta_sec: f32) {
         let bridge = match self.agent_bridge.borrow().as_ref() {
             Some(b) => b.clone(),
@@ -413,6 +416,7 @@ impl Pal3Service {
         bridge.publish_frame_telemetry(delta_sec);
     }
 
+    #[cfg(feature = "agent")]
     fn is_mode_control_command(command: &AgentCommand) -> bool {
         matches!(
             command,
@@ -423,6 +427,7 @@ impl Pal3Service {
         )
     }
 
+    #[cfg(feature = "agent")]
     fn dispatch_mode_control(
         &self,
         scene_manager: &ComRc<ISceneManager>,
@@ -487,6 +492,7 @@ impl Pal3Service {
     /// bridge when present (so `/v1/input/*` reaches the director),
     /// otherwise the real engine input.
     fn input_engine_for_director(&self) -> Rc<RefCell<dyn InputEngine>> {
+        #[cfg(feature = "agent")]
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
             // Rc<RefCell<SyntheticInputBridge>> coerces to
             // Rc<RefCell<dyn InputEngine>> at the binding site.
@@ -575,6 +581,7 @@ impl IPal3ServiceImpl for Pal3Service {
             dialog_renderer,
             status_renderer,
         );
+        #[cfg(feature = "agent")]
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
             adv.set_agent_bridge(bridge.clone());
         }
@@ -615,6 +622,7 @@ impl IPal3ServiceImpl for Pal3Service {
             dialog_renderer,
             status_renderer,
         )?;
+        #[cfg(feature = "agent")]
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
             adv.set_agent_bridge(bridge.clone());
         }

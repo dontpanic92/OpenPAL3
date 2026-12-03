@@ -44,12 +44,11 @@ class AdventureDirector: IAdventureDirector {}
 //
 // Not marked `[protosept(scriptable)]` — the script only calls into it.
 //
-// The conforming `class Pal3Service` lives in `yaobow_services.idl`
+// The conforming `class Pal3Service` lives in `yaobow_pal3.idl`
 // (and is implemented in `yaobow_lib`), not here, because the PAL3
 // director construction lives in `yaobow_lib::openpal3` and pulling it
-// into `shared` would require relocating four files. The interface
-// itself lives here so `IPal3Service` can be referenced symmetrically
-// from `IYaobowHostContext.pal3()`.
+// into `shared` would invert the crate dependency. The service is
+// injected directly into the independent PAL3 script factory.
 //
 // `create_director(asset_path)` returns the **start-menu** director
 // (script-built via `IPal3ScriptFactory::make_pal3_start_menu`). The

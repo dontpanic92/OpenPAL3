@@ -8,5 +8,5 @@ edition = "2024"
 
 [dependencies]
 chardet = "0.2.4"
-fileformats = { path = "../../yaobow/fileformats" }
-shared = { path = "../../yaobow/shared" }
+fileformats = { path = "../../yaobow/fileformats", default-features = false, features = ["all-formats"] }
+shared = { path = "../../yaobow/shared", default-features = false, features = ["all-games", "tools", "agent"] }

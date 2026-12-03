@@ -7,6 +7,26 @@ edition = "2024"
 [lib]
 crate-type = [ "rlib" ]
 
+[features]
+default = []
+all-formats = ["c00", "mv3", "nif", "nod", "npc", "pal3", "pal4", "pal5", "pol", "role-bin", "rwbs", "swd5"]
+c00 = []
+mv3 = []
+nif = []
+nod = []
+npc = []
+pal3 = ["rwbs", "mv3", "pol"]
+pal4 = ["rwbs", "npc"]
+pal5 = ["rwbs", "role-bin", "nod"]
+pol = []
+role-bin = []
+rwbs = []
+swd5 = ["rwbs", "role-bin", "c00"]
+
+[[example]]
+name = "ctr_dump"
+required-features = ["pal5"]
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]

@@ -6,206 +6,183 @@ mod features;
 fn main() {
     features::enable_features();
     generate_comdef("yaobow.idl", "yaobow_comdef.rs");
-    generate_triple(
-        "yaobow_services.idl",
-        "yaobow_services_comdef.rs",
-        "yaobow_services.p7",
-        "yaobow_services_bridge.rs",
-    );
-    let _ = EmitBuilder::builder().all_git().emit();
-
-    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
-    match target_os.as_str() {
-        "android" => println!("cargo:rustc-link-lib=OpenSLES"),
-        _ => (),
-    };
-
-    pack_script_bundle();
-    compile_script_bundle();
-}
-
-fn idl_path(idl_file: &str) -> PathBuf {
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
-    workspace_root.join("crosscom").join("idl").join(idl_file)
-}
-
-fn out_path(out_file: &str) -> PathBuf {
-    PathBuf::from(std::env::var("OUT_DIR").unwrap()).join(out_file)
-}
-
-fn generate_comdef(idl_file: &str, out_file: &str) {
-    let idl = idl_path(idl_file);
-    let out = out_path(out_file);
-    let dependencies = crosscom_ccidl::generate_to_file(&idl, &out)
-        .unwrap_or_else(|err| panic!("Failed to generate {}: {}", out_file, err));
-
-    for dependency in dependencies {
-        println!("cargo:rerun-if-changed={}", dependency.display());
+    generate_comdef("yaobow_services.idl", "yaobow_services_comdef.rs");
+    if cfg!(feature = "pal3-runtime") {
+        generate_comdef("yaobow_pal3.idl", "yaobow_pal3_comdef.rs");
     }
-}
-
-fn generate_pair(idl_file: &str, rust_out: &str, p7_out: &str) {
-    generate_comdef(idl_file, rust_out);
-    let idl = idl_path(idl_file);
-    let out = out_path(p7_out);
-    let dependencies = crosscom_ccidl::generate_protosept_to_file(&idl, &out)
-        .unwrap_or_else(|err| panic!("Failed to generate {}: {}", p7_out, err));
-    for dependency in dependencies {
-        println!("cargo:rerun-if-changed={}", dependency.display());
+    if cfg!(feature = "pal5-runtime") {
+        generate_comdef("yaobow_pal5.idl", "yaobow_pal5_comdef.rs");
     }
-}
-
-/// Like [`generate_pair`] but also emits the script bridge
-/// (`*_bridge.rs`) that turns `[protosept(scriptable)]` interfaces into
-/// the `register_<i>_proto` / `wrap_<i>` reverse-wrap helpers. The
-/// bridge is `include!()`d under `crate::script_bridges::yaobow_services`
-/// in `src/lib.rs`.
-fn generate_triple(idl_file: &str, rust_out: &str, p7_out: &str, bridge_out: &str) {
-    generate_pair(idl_file, rust_out, p7_out);
-    let idl = idl_path(idl_file);
-    let out = out_path(bridge_out);
-    let dependencies =
-        crosscom_ccidl::generate_script_bridge_to_file(&idl, &out, "yaobow", "script_bridges")
-            .unwrap_or_else(|err| panic!("Failed to generate bridge {}: {}", bridge_out, err));
-    for dependency in dependencies {
-        println!("cargo:rerun-if-changed={}", dependency.display());
-    }
-}
-
-/// Pack `scripts/*.p7` + the generated `yaobow_services.p7` into
-/// `OUT_DIR/yaobow.ypk`. Mounted at `/yaobow/` on the dedicated
-/// script `AssetManager` by `yaobow_lib::script_source::mount_scripts`.
-///
-/// The IDL codegen emits fully-qualified imports directly, driven by
-/// each IDL's `module(protosept) X;` directive — no build-time
-/// rewrite needed here.
-fn pack_script_bundle() {
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let scripts_dir = manifest_dir.join("scripts");
-    let out = out_path("yaobow.ypk");
-
-    // Track every file under scripts/ so editing or adding a p7
-    // module re-runs `pack` (without this, cargo never re-emits the
-    // ypk after a script-only change and the binary keeps loading
-    // the stale bundle).
-    emit_rerun_if_changed_recursive(&scripts_dir);
-
-    let services_path = out_path("yaobow_services.p7");
-    let extra_files = [script_package::ExtraFile {
-        source_path: services_path.as_path(),
-        virtual_entry: "yaobow_services.p7",
-    }];
-
-    script_package::pack(
-        &script_package::PackInput {
-            scripts_dir: Some(&scripts_dir),
-            extra_files: &extra_files,
-        },
-        &out,
+    let dependencies = crosscom_ccidl::generate_script_bridge_to_file(
+        &idl_path("yaobow_services.idl"),
+        &out_path("yaobow_services_bridge.rs"),
+        "yaobow",
+        "script_bridges",
     )
-    .unwrap_or_else(|err| panic!("Failed to pack yaobow scripts: {err}"));
+    .expect("yaobow services bridge must generate");
+    track_dependencies(dependencies);
+    let _ = EmitBuilder::builder().all_git().emit();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-link-lib=OpenSLES");
+    }
+    build_scripts();
 }
 
-fn compile_script_bundle() {
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
-    let mut modules = Vec::new();
+fn workspace_root() -> PathBuf {
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
 
-    for (idl_file, output_file, module_path) in [
-        ("crosscom.idl", "compile_crosscom.p7", "crosscom"),
+fn idl_path(file: &str) -> PathBuf {
+    workspace_root().join("crosscom/idl").join(file)
+}
+
+fn out_path(file: &str) -> PathBuf {
+    PathBuf::from(std::env::var("OUT_DIR").unwrap()).join(file)
+}
+
+fn track_dependencies(dependencies: impl IntoIterator<Item = PathBuf>) {
+    for path in dependencies {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+}
+
+fn generate_comdef(idl: &str, output: &str) {
+    track_dependencies(
+        crosscom_ccidl::generate_to_file(&idl_path(idl), &out_path(output))
+            .unwrap_or_else(|error| panic!("Failed to generate {output}: {error}")),
+    );
+}
+
+fn generate_p7(idl: &str, output: &Path) {
+    track_dependencies(
+        crosscom_ccidl::generate_protosept_to_file(&idl_path(idl), output)
+            .unwrap_or_else(|error| panic!("Failed to generate {}: {error}", output.display())),
+    );
+}
+
+fn build_scripts() {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let scripts = manifest.join("scripts");
+    let mut modules = Vec::new();
+    for (enabled, stem, module) in [
+        (true, "crosscom", "crosscom"),
+        (true, "scripting_services", "scripting_services"),
+        (true, "radiance", "radiance"),
+        (true, "editor", "editor"),
         (
-            "scripting_services.idl",
-            "compile_scripting_services.p7",
-            "scripting_services",
-        ),
-        ("radiance.idl", "compile_radiance.p7", "radiance"),
-        ("editor.idl", "compile_editor.p7", "editor"),
-        (
-            "openpal3.idl",
-            "compile_shared_openpal3.p7",
+            cfg!(feature = "pal3-runtime"),
+            "openpal3",
             "shared.openpal3",
         ),
+        (cfg!(feature = "pal4"), "openpal4", "shared.openpal4"),
+        (cfg!(feature = "pal4"), "pal4_debug", "shared.pal4_debug"),
         (
-            "openpal4.idl",
-            "compile_shared_openpal4.p7",
-            "shared.openpal4",
-        ),
-        (
-            "openpal5.idl",
-            "compile_shared_openpal5.p7",
+            cfg!(feature = "pal5-runtime"),
+            "openpal5",
             "shared.openpal5",
         ),
         (
-            "openswd5.idl",
-            "compile_shared_openswd5.p7",
+            cfg!(any(feature = "swd5", feature = "swdhc", feature = "swdcf")),
+            "openswd5",
             "shared.openswd5",
         ),
-        (
-            "pal4_debug.idl",
-            "compile_shared_pal4_debug.p7",
-            "shared.pal4_debug",
-        ),
+        (true, "yaobow_services", "yaobow.yaobow_services"),
     ] {
-        let output = out_path(output_file);
-        generate_p7_binding(idl_file, &output);
-        modules.push((output, module_path.to_string()));
+        if enabled {
+            let output = out_path(&format!("{stem}.p7"));
+            generate_p7(&format!("{stem}.idl"), &output);
+            modules.push((output, module.to_owned()));
+        }
     }
 
+    let mut authored = script_package::collect_script_modules(&scripts, "yaobow")
+        .expect("yaobow scripts must collect");
+    authored.retain(|(_, module)| {
+        if module.starts_with("yaobow.openpal3.") {
+            cfg!(feature = "pal3-runtime")
+        } else if module.starts_with("yaobow.openpal4.") {
+            cfg!(feature = "pal4")
+        } else {
+            cfg!(feature = "launcher")
+        }
+    });
+
+    let mut packed = authored.clone();
+    packed.push((
+        out_path("yaobow_services.p7"),
+        "yaobow.yaobow_services".to_owned(),
+    ));
+    let entries: Vec<_> = packed
+        .iter()
+        .map(|(_, module)| {
+            format!(
+                "{}.p7",
+                module.strip_prefix("yaobow.").unwrap().replace('.', "/")
+            )
+        })
+        .collect();
+    let extras: Vec<_> = packed
+        .iter()
+        .zip(&entries)
+        .map(|((source, _), entry)| script_package::ExtraFile {
+            source_path: source,
+            virtual_entry: entry,
+        })
+        .collect();
+    script_package::pack(
+        &script_package::PackInput {
+            scripts_dir: None,
+            extra_files: &extras,
+        },
+        &out_path("yaobow.ypk"),
+    )
+    .expect("yaobow script bundle must pack");
+
+    modules.extend(authored);
     modules.extend(
         script_package::collect_script_modules(
-            &workspace_root.join("radiance/radiance_scripting/scripts"),
+            &workspace_root().join("radiance/radiance_scripting/scripts"),
             "radiance_scripting",
         )
-        .unwrap_or_else(|err| panic!("Failed to collect radiance scripts: {err}")),
+        .expect("radiance scripts must collect"),
     );
-    modules.extend(
-        script_package::collect_script_modules(&manifest_dir.join("scripts"), "yaobow")
-            .unwrap_or_else(|err| panic!("Failed to collect yaobow scripts: {err}")),
-    );
-    modules.push((
-        out_path("yaobow_services.p7"),
-        "yaobow.yaobow_services".to_string(),
-    ));
 
-    let sources = modules
+    // One artifact shares engine modules across all selected factories.
+    let mut root = String::new();
+    if cfg!(feature = "pal3-runtime") {
+        root.push_str("import yaobow.openpal3.factory as pal3_factory;\n");
+    }
+    if cfg!(feature = "pal4") {
+        root.push_str("import yaobow.openpal4.factory as pal4_factory;\n");
+    }
+    if cfg!(feature = "launcher") {
+        root.push_str("import scripting_services;\nimport yaobow.yaobow_services;\nimport yaobow.app;\n\
+            pub fn init(ctx: &scripting_services.IHostContext) -> &yaobow_services.IYaobowScriptApp {\n\
+                return app.init(ctx);\n}\n");
+    } else {
+        root.push_str("pub fn init() -> int { return 0; }\n");
+    }
+    let root_path = out_path("composition.p7");
+    std::fs::write(&root_path, root).expect("composition root must write");
+    let sources: Vec<_> = modules
         .iter()
         .map(|(source_path, module_path)| script_package::SourceModule {
             source_path,
             module_path,
         })
-        .collect::<Vec<_>>();
-    let root = manifest_dir.join("scripts/app.p7");
+        .collect();
     script_package::compile(
         &script_package::CompileInput {
-            root_module_path: "yaobow.app",
-            root_source_path: &root,
+            root_module_path: "yaobow.composition",
+            root_source_path: &root_path,
             modules: &sources,
         },
         &out_path("yaobow.p7bc"),
     )
-    .unwrap_or_else(|err| panic!("Failed to precompile yaobow scripts: {err}"));
-}
-
-fn generate_p7_binding(idl_file: &str, output: &Path) {
-    let dependencies = crosscom_ccidl::generate_protosept_to_file(&idl_path(idl_file), output)
-        .unwrap_or_else(|err| panic!("Failed to generate {}: {err}", output.display()));
-    for dependency in dependencies {
-        println!("cargo:rerun-if-changed={}", dependency.display());
-    }
-}
-
-fn emit_rerun_if_changed_recursive(dir: &std::path::Path) {
-    println!("cargo:rerun-if-changed={}", dir.display());
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            emit_rerun_if_changed_recursive(&path);
-        } else {
-            println!("cargo:rerun-if-changed={}", path.display());
-        }
-    }
+    .expect("yaobow scripts must precompile");
 }

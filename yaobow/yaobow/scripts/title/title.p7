@@ -27,11 +27,6 @@
 
 import radiance;
 import scripting_services;
-import yaobow.yaobow_services;
-import shared.openpal5;
-import shared.openpal3;
-import shared.openpal4;
-import shared.openswd5;
 import yaobow.title.title_consts;
 // Declarative widget lib. Aliased to `gui` so it doesn't collide with
 // the `ui: IUiHost` render parameter.
@@ -67,7 +62,7 @@ let PROMPT_TEXT_B: string = "按下任意键继续_";
 // retained receivers, so callbacks share the director's mutable field storage;
 // the per-frame scratch lives as plain fields on `TitleDirector`.
 pub struct[radiance.IUiLayer, radiance.IDirector] TitleDirector(
-    pub host: &yaobow_services.IYaobowHostContext,
+    pub host: &scripting_services.IHostContext,
     pub bgm: ?&scripting_services.IAudioSource,
     pub logo: ?&scripting_services.ITexture,
     pub logo_w: int,
@@ -204,20 +199,22 @@ pub struct[radiance.IUiLayer, radiance.IDirector] TitleDirector(
     }
 
     pub fn build_game_list(self: &Self, list_w: float) -> box<gui.Element> {
-        let items: array<box<gui.Element>> = [
-            self.game_btn(title_consts.GAME_PAL3, list_w),
-            self.game_btn(title_consts.GAME_PAL3A, list_w),
-            self.game_btn(title_consts.GAME_PAL4, list_w),
-            self.game_btn(title_consts.GAME_PAL5, list_w),
-            self.game_btn(title_consts.GAME_SWDHC, list_w),
-            self.game_btn(title_consts.MENU_SETTINGS, list_w),
-            self.game_btn(title_consts.MENU_EXIT, list_w),
-        ];
+        let mut items: array<box<gui.Element>> = [];
+        let games = self.host.games();
+        for i in Range(0, games.count()) {
+            items.push(self.game_btn(games.game_at(i), list_w));
+        }
+        items.push(self.game_btn(title_consts.MENU_SETTINGS, list_w));
+        items.push(self.game_btn(title_consts.MENU_EXIT, list_w));
         return gui.Column(items, 0.0, gui.ALIGN_CENTER, gui.ALIGN_CENTER);
     }
 
     pub fn game_btn(self: &Self, ordinal: int, w: float) -> box<gui.Element> {
-        let label = game_full_name(ordinal);
+        let label = if ordinal == title_consts.MENU_SETTINGS || ordinal == title_consts.MENU_EXIT {
+            game_full_name(ordinal)
+        } else {
+            self.host.games().full_name(ordinal)
+        };
         let hovered = self.hovered_game == ordinal;
         return title_game_button(
             label, w, LIST_ROW_HEIGHT, ordinal, hovered,
@@ -374,7 +371,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] TitleDirector(
             }
         } else if phase == PROMPT_AWAITING_RELEASE {
             if !ui.any_key_or_mouse_down() {
-                self.hovered_game = title_consts.GAME_PAL3;
+                self.hovered_game = self.host.games().game_at(0);
                 self.prompt_phase = PROMPT_SHOWING_LIST;
             }
         }
@@ -442,25 +439,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] TitleDirector(
                 if path == "" {
                     return make_settings_director(self.host);
                 }
-                // Per-game dispatch — single source of truth for which
-                // service builds which game's director. Rust never sees
-                // the ordinal during the swap (engine just gets the
-                // returned director and installs it once).
-                if arg == title_consts.GAME_PAL3 {
-                    return self.host.pal3().create_director(path, arg);
-                }
-                if arg == title_consts.GAME_PAL3A {
-                    return self.host.pal3().create_director(path, arg);
-                }
-                if arg == title_consts.GAME_PAL4 {
-                    return self.host.pal4().create_director(path);
-                }
-                if arg == title_consts.GAME_PAL5 {
-                    return self.host.pal5().create_director(path, arg);
-                }
-                if arg == title_consts.GAME_SWDHC {
-                    return self.host.swd5().create_director(path, arg);
-                }
+                return self.host.app().open_game(arg);
             },
             title_consts.Intent.OpenSettings => {
                 return make_settings_director(self.host);
@@ -479,7 +458,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] TitleDirector(
 }
 
 pub fn make_title_director(
-    host: &yaobow_services.IYaobowHostContext,
+    host: &scripting_services.IHostContext,
 ) -> &radiance.IDirector {
     let bgm = host.audio().load("/music/Grace.ogg", 1);
     let logo = host.textures().load_png("/images/yaobow.png");
@@ -518,7 +497,7 @@ pub fn make_title_director(
 // ---------------------------------------------------------------------------
 
 pub struct[radiance.IUiLayer, radiance.IDirector] TitleSettingsDirector(
-    pub host: &yaobow_services.IYaobowHostContext,
+    pub host: &scripting_services.IHostContext,
     pub intent: title_consts.Intent,
     pub intent_arg: int,
 ) {
@@ -540,11 +519,10 @@ pub struct[radiance.IUiLayer, radiance.IDirector] TitleSettingsDirector(
                         ui.dummy(0.0, 12.0);
                         ui.with_font(title_consts.FONT_SMALL, () => {
                             ui.table("title.settings.rows", 4, () => {
-                                self.render_row(ui, title_consts.GAME_PAL3);
-                                self.render_row(ui, title_consts.GAME_PAL3A);
-                                self.render_row(ui, title_consts.GAME_PAL4);
-                                self.render_row(ui, title_consts.GAME_PAL5);
-                                self.render_row(ui, title_consts.GAME_SWDHC);
+                                let games = self.host.games();
+                                for i in Range(0, games.count()) {
+                                    self.render_row(ui, games.game_at(i));
+                                }
                             });
                             ui.dummy(0.0, 16.0);
                             self.render_render_settings(ui);
@@ -569,7 +547,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] TitleSettingsDirector(
 
     pub fn render_row(self: &Self, ui: &radiance.IUiHost, ordinal: int) {
         ui.table_next_column();
-        ui.text(settings_game_name(ordinal));
+        ui.text(self.host.games().full_name(ordinal));
         ui.table_next_column();
         let cfg = self.host.config();
         ui.text(path_label(cfg.get_asset_path(self.host.games().config_key(ordinal))));
@@ -648,7 +626,7 @@ pub struct[radiance.IUiLayer, radiance.IDirector] TitleSettingsDirector(
 }
 
 fn make_settings_director(
-    host: &yaobow_services.IYaobowHostContext,
+    host: &scripting_services.IHostContext,
 ) -> &radiance.IDirector {
     return &TitleSettingsDirector(host, title_consts.Intent.None, 0)
         as &radiance.IDirector;
@@ -658,7 +636,7 @@ fn make_settings_director(
 // returned director satisfies `radiance.IDirector`; the engine's UI
 // renderer will QI to `IUiLayer` and call `render`.
 fn make_title_director_as_director(
-    host: &yaobow_services.IYaobowHostContext,
+    host: &scripting_services.IHostContext,
 ) -> ?&radiance.IDirector {
     let bgm = host.audio().load("/music/Grace.ogg", 1);
     let logo = host.textures().load_png("/images/yaobow.png");
@@ -682,7 +660,7 @@ fn make_title_director_as_director(
         0,                                              // outline_frame
         0.0,                                            // outline_frame_time
         title_consts.UNDERLINE_FIRST_TIME_WAITING,      // outline_remaining
-        title_consts.GAME_PAL3,                         // hovered_game
+        host.games().game_at(0),                        // hovered_game
         NO_HOVER,                                       // current_pic_game
         0,                                              // current_pic_index
         PIC_OUTLINE,                                    // pic_state
@@ -691,15 +669,6 @@ fn make_title_director_as_director(
         null,                                           // current_pic
     ) as &radiance.IDirector;
     return d;
-}
-
-fn settings_game_name(ordinal: int) -> string {
-    if ordinal == title_consts.GAME_PAL3 { return "仙剑奇侠传三"; }
-    if ordinal == title_consts.GAME_PAL3A { return "仙剑奇侠传三外传 问情篇"; }
-    if ordinal == title_consts.GAME_PAL4 { return "仙剑奇侠传四"; }
-    if ordinal == title_consts.GAME_PAL5 { return "仙剑奇侠传五"; }
-    if ordinal == title_consts.GAME_SWDHC { return "轩辕剑外传 汉之云"; }
-    return "";
 }
 
 fn path_label(p: string) -> string {
@@ -719,11 +688,6 @@ fn compute_fade_alpha(t: float) -> float {
 }
 
 fn game_full_name(ordinal: int) -> string {
-    if ordinal == title_consts.GAME_PAL3 { return "仙剑奇侠传三"; }
-    if ordinal == title_consts.GAME_PAL3A { return "仙剑奇侠传三外传 问情篇"; }
-    if ordinal == title_consts.GAME_PAL4 { return "仙剑奇侠传四"; }
-    if ordinal == title_consts.GAME_PAL5 { return "仙剑奇侠传五"; }
-    if ordinal == title_consts.GAME_SWDHC { return "轩辕剑外传 汉之云"; }
     if ordinal == title_consts.MENU_SETTINGS { return "设置"; }
     if ordinal == title_consts.MENU_EXIT { return "离开游戏"; }
     return "";

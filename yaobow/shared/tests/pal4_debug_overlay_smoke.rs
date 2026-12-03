@@ -1,3 +1,5 @@
+#![cfg(feature = "pal4")]
+
 //! End-to-end smoke test for the protosept-authored PAL4 debug overlay.
 //!
 //! Verifies that:

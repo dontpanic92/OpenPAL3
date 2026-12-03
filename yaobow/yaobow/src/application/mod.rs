@@ -1,32 +1,39 @@
 pub mod yaobow_host_context;
 
 use std::cell::RefCell;
+#[cfg(feature = "gujian")]
 use std::io::Cursor;
 use std::rc::Rc;
 
+#[cfg(feature = "gujian")]
 use fileformats::{binrw::BinRead, npc::NpcInfoFile};
 
+#[cfg(feature = "agent")]
 use agent_server::AgentServer;
 use crosscom::ComRc;
+#[cfg(feature = "agent")]
+use radiance::input::SyntheticInputBridge;
 use radiance::{
     application::Application,
     comdef::{
-        IApplication, IApplicationExt, IApplicationLoaderComponent, IComponentImpl, IDirector,
-        ISceneManager,
+        IApplication, IApplicationExt, IApplicationLoaderComponent, IComponentImpl, ISceneManager,
     },
-    input::SyntheticInputBridge,
 };
 use radiance_scripting::install_imgui_ui_renderer;
+#[cfg(feature = "agent")]
 use shared::agent_common::{
     AgentBootOptions, AgentBridge, install_global_log_sink, start_agent_server,
 };
+#[cfg(all(feature = "agent", feature = "pal4"))]
 use shared::openpal4::agent::Pal4AgentBridge;
 use shared::{GameType, config::YaobowConfig};
 
+#[cfg(feature = "agent")]
 pub type Pal4AgentBootOptions = AgentBootOptions;
 
-use crate::comdef::yaobow_services::{IYaobowHostContext, IYaobowScriptApp};
+use crate::comdef::yaobow_services::IYaobowScriptApp;
 use crate::script_source::install_script_factory;
+use yaobow_host_context::YaobowHostContext;
 
 /// Single boot-option bundle for the yaobow application. Replaces
 /// the previous family of `create_application_*` / `run_*` variants
@@ -45,6 +52,7 @@ pub struct BootOptions {
     pub asset_path: Option<String>,
     /// PAL4 agent-server boot options. Only meaningful when
     /// `initial_game == Some(GameType::PAL4)`.
+    #[cfg(feature = "agent")]
     pub agent_opts: Option<AgentBootOptions>,
 }
 
@@ -61,6 +69,7 @@ impl BootOptions {
         Self {
             initial_game: Some(game),
             asset_path: None,
+            #[cfg(feature = "agent")]
             agent_opts: None,
         }
     }
@@ -79,6 +88,7 @@ impl BootOptions {
         self
     }
 
+    #[cfg(feature = "agent")]
     pub fn with_agent_opts(mut self, opts: AgentBootOptions) -> Self {
         self.agent_opts = Some(opts);
         self
@@ -86,6 +96,7 @@ impl BootOptions {
 
     /// Variant that accepts `Option<AgentBootOptions>` so call-sites
     /// with optional agent boot don't need a `match`.
+    #[cfg(feature = "agent")]
     pub fn with_agent_opts_opt(mut self, opts: Option<AgentBootOptions>) -> Self {
         if let Some(o) = opts {
             self.agent_opts = Some(o);
@@ -94,28 +105,8 @@ impl BootOptions {
     }
 }
 
-/// The yaobow application loader (phase 2 — direct script handoff).
-///
-/// Responsibilities:
-///  1. Call `install_script_factory` (which builds the per-game
-///     services + `IYaobowHostContext`, bootstraps + reverse-wraps the
-///     script app, and installs the PAL4 `IPal4ScriptFactory` on
-///     `Pal4Service`); the loader holds the returned factory +
-///     host-context handles.
-///  2. Install the imgui UI renderer (so script-side directors that
-///     also implement `IUiLayer` get their `render` driven inside the
-///     imgui frame scope).
-///  3. Configure `Pal4Service` with the agent bridge (if
-///     `--pal4 --agent-port` was passed) and the scripted actor
-///     controller factory.
-///  4. Push the initial director: either the script-side title
-///     director (default) or — for `--palX` CLI direct boot — the
-///     per-game director constructed via `host.palX().create_director()`
-///     directly (no title page flicker).
-///
-/// During normal play, per-game launches are dispatched entirely
-/// from the script side (`title.p7`'s click handler) — no Rust
-/// dispatcher, no `selected_game` slot, no `on_updating` polling.
+/// Installs the selected game services and independent script factories,
+/// then launches a title directly or displays the optional selector.
 pub struct YaobowApplicationLoader {
     app: ComRc<IApplication>,
     config: Rc<RefCell<YaobowConfig>>,
@@ -125,13 +116,15 @@ pub struct YaobowApplicationLoader {
     factory: RefCell<Option<ComRc<IYaobowScriptApp>>>,
     /// The canonical host context, used to reach the per-game services.
     /// Set in `on_loading`.
-    host_context: RefCell<Option<ComRc<IYaobowHostContext>>>,
+    host_context: RefCell<Option<Rc<YaobowHostContext>>>,
     initial_game: Option<GameType>,
     initial_asset_path: RefCell<Option<String>>,
+    #[cfg(feature = "agent")]
     initial_agent_opts: RefCell<Option<AgentBootOptions>>,
     /// Live PAL4 agent-server HTTP listener. Held for the loader
     /// lifetime so the listener thread is joined exactly once at
     /// process exit.
+    #[cfg(feature = "agent")]
     agent_server: RefCell<Option<AgentServer>>,
 }
 
@@ -144,17 +137,21 @@ impl IComponentImpl for YaobowApplicationLoader {
         // Bootstrap the script root. This also QIs the script's PAL4
         // factory surface and installs it on `Pal4Service`.
         let (factory, host_context) = install_script_factory(&self.app, self.config.clone());
-        self.factory.replace(Some(factory.clone()));
+        self.factory.replace(factory.clone());
         self.host_context.replace(Some(host_context.clone()));
 
         // Hook the imgui texture cache into Pal3Service + Pal4Service.
-        let pal3 = host_context.pal3();
-        let pal4 = host_context.pal4();
         let texture_cache = install_imgui_ui_renderer(&self.app);
-        pal3.inner::<crate::openpal3::Pal3Service>()
+        #[cfg(feature = "pal3-runtime")]
+        host_context
+            .pal3()
+            .inner::<crate::openpal3::Pal3Service>()
             .set_texture_cache(texture_cache.clone());
-        pal4.inner::<shared::openpal4::service::Pal4Service>()
-            .set_texture_cache(texture_cache);
+        #[cfg(feature = "pal4")]
+        host_context
+            .pal4()
+            .inner::<shared::openpal4::service::Pal4Service>()
+            .set_texture_cache(texture_cache.clone());
 
         let scene_manager = self.app.engine().borrow().scene_manager().clone();
 
@@ -168,17 +165,13 @@ impl IComponentImpl for YaobowApplicationLoader {
                     .borrow()
                     .clone()
                     .unwrap_or_else(|| self.config.borrow().asset_path_for(game).to_string());
-                if let Err(err) =
-                    self.direct_boot(game, asset_path, &factory, &host_context, &scene_manager)
+                if let Err(err) = self.direct_boot(game, asset_path, &host_context, &scene_manager)
                 {
-                    log::warn!(
-                        "direct-boot launch for {} failed: {err}; falling back to title",
-                        game.app_name()
-                    );
-                    self.install_title_director(&scene_manager, &factory);
+                    log::warn!("direct-boot launch for {} failed: {err}", game.app_name());
+                    self.install_title_director(&scene_manager, factory.as_ref());
                 }
             }
-            None => self.install_title_director(&scene_manager, &factory),
+            None => self.install_title_director(&scene_manager, factory.as_ref()),
         }
     }
 
@@ -187,10 +180,12 @@ impl IComponentImpl for YaobowApplicationLoader {
         // → script box → host context → Pal{3,4}Service) at teardown, then
         // drop the loader's own handles so the whole graph releases.
         if let Some(host_context) = self.host_context.borrow().as_ref() {
+            #[cfg(feature = "pal3-runtime")]
             host_context
                 .pal3()
                 .inner::<crate::openpal3::Pal3Service>()
                 .clear_script_factory();
+            #[cfg(feature = "pal4")]
             host_context
                 .pal4()
                 .inner::<shared::openpal4::service::Pal4Service>()
@@ -209,22 +204,35 @@ impl IComponentImpl for YaobowApplicationLoader {
     /// land before the active director ticks its VM this frame.
     fn on_updating(&self, delta_sec: f32) {
         if let Some(host_context) = self.host_context.borrow().as_ref() {
+            #[cfg(feature = "pal3-runtime")]
             host_context
                 .pal3()
                 .inner::<crate::openpal3::Pal3Service>()
                 .pump_pre_update();
+            #[cfg(all(feature = "pal3-runtime", feature = "agent"))]
             host_context
                 .pal3()
                 .inner::<crate::openpal3::Pal3Service>()
                 .pump_agent(delta_sec);
+            #[cfg(feature = "pal4")]
+            host_context
+                .pal4()
+                .inner::<shared::openpal4::service::Pal4Service>()
+                .pump_pre_update();
+            #[cfg(all(feature = "pal4", feature = "agent"))]
             host_context
                 .pal4()
                 .inner::<shared::openpal4::service::Pal4Service>()
                 .pump_agent(delta_sec);
+            #[cfg(all(
+                feature = "agent",
+                any(feature = "swd5", feature = "swdhc", feature = "swdcf")
+            ))]
             host_context
                 .swd5()
                 .inner::<shared::openswd5::service::Swd5Service>()
                 .pump_agent(delta_sec);
+            #[cfg(all(feature = "pal5-runtime", feature = "agent"))]
             host_context
                 .pal5()
                 .inner::<crate::openpal5::Pal5Service>()
@@ -242,7 +250,9 @@ impl YaobowApplicationLoader {
             host_context: RefCell::new(None),
             initial_game: None,
             initial_asset_path: RefCell::new(None),
+            #[cfg(feature = "agent")]
             initial_agent_opts: RefCell::new(None),
+            #[cfg(feature = "agent")]
             agent_server: RefCell::new(None),
         }
     }
@@ -256,13 +266,27 @@ impl YaobowApplicationLoader {
     fn install_title_director(
         &self,
         scene_manager: &ComRc<ISceneManager>,
-        factory: &ComRc<IYaobowScriptApp>,
+        factory: Option<&ComRc<IYaobowScriptApp>>,
     ) {
-        let director = factory
-            .make_title_director()
-            .query_interface::<IDirector>()
-            .expect("initial script director must be created");
-        scene_manager.set_director(director);
+        if let Some(factory) = factory {
+            scene_manager.set_director(factory.make_title_director());
+        } else if let Some(game) = GameType::enabled()
+            .next()
+            .filter(|_| GameType::enabled().count() == 1 && self.initial_game.is_none())
+        {
+            let path = resolve_asset_path(game)
+                .unwrap_or_else(|| self.config.borrow().asset_path_for(game).to_owned());
+            let services = self.host_context.borrow();
+            if let Err(error) =
+                self.direct_boot(game, path, services.as_ref().unwrap(), scene_manager)
+            {
+                log::error!("{error}");
+                self.app.request_exit();
+            }
+        } else {
+            log::error!("No launcher available; select an enabled game explicitly");
+            self.app.request_exit();
+        }
     }
 
     /// Direct-boot path for CLI flags. Calls into the matching
@@ -273,40 +297,36 @@ impl YaobowApplicationLoader {
         &self,
         game: GameType,
         asset_path: String,
-        factory: &ComRc<IYaobowScriptApp>,
-        host_ctx: &ComRc<IYaobowHostContext>,
+        host_ctx: &Rc<YaobowHostContext>,
         scene_manager: &ComRc<ISceneManager>,
     ) -> Result<(), String> {
-        let director = match game {
+        if !game.is_enabled() {
+            return Err(format!(
+                "{} support is not enabled in this build",
+                game.config_key()
+            ));
+        }
+        #[cfg(feature = "agent")]
+        match game {
+            #[cfg(feature = "pal3-runtime")]
             GameType::PAL3 | GameType::PAL3A => {
                 self.boot_pal3_agent_if_requested(host_ctx)?;
-                let game_ordinal = ordinal_for_game(game);
-                host_ctx.pal3().create_director(&asset_path, game_ordinal)
             }
+            #[cfg(feature = "pal4")]
             GameType::PAL4 => {
                 self.boot_pal4_agent_if_requested(host_ctx)?;
-                host_ctx.pal4().create_director(&asset_path)
             }
+            #[cfg(feature = "pal5-runtime")]
             GameType::PAL5 | GameType::PAL5Q => {
-                let _ = factory; // PAL5 director is Rust-built (yaobow crate).
                 self.boot_pal5_agent_if_requested(host_ctx)?;
-                let game_ordinal = ordinal_for_game(game);
-                host_ctx
-                    .pal5()
-                    .create_director(&asset_path, game_ordinal)
-                    .ok_or_else(|| {
-                        format!(
-                            "PAL5 story director build failed (likely missing PAL5 assets at {asset_path})"
-                        )
-                    })?
             }
+            #[cfg(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))]
             GameType::SWD5 | GameType::SWDHC | GameType::SWDCF => {
                 self.boot_swd5_agent_if_requested(host_ctx, game)?;
-                let game_ordinal = ordinal_for_game(game);
-                host_ctx.swd5().create_director(&asset_path, game_ordinal)
             }
-            _ => return Err(format!("unsupported game type: {}", game.app_name())),
-        };
+            _ => {}
+        }
+        let director = host_ctx.launch(game, &asset_path)?;
 
         scene_manager.set_director(director);
         Ok(())
@@ -318,10 +338,8 @@ impl YaobowApplicationLoader {
     /// bridge on `Pal3Service` so the next
     /// `create_adventure_director` plumbs synthetic input + pause
     /// gating.
-    fn boot_pal3_agent_if_requested(
-        &self,
-        host_ctx: &ComRc<IYaobowHostContext>,
-    ) -> Result<(), String> {
+    #[cfg(all(feature = "agent", feature = "pal3-runtime"))]
+    fn boot_pal3_agent_if_requested(&self, host_ctx: &Rc<YaobowHostContext>) -> Result<(), String> {
         let opts = match self.initial_agent_opts.borrow_mut().take() {
             Some(opts) => opts,
             None => return Ok(()),
@@ -349,9 +367,13 @@ impl YaobowApplicationLoader {
     /// `game` is only used for the listener log line, so `--swdhc` and
     /// `--swdcf` are distinguishable from `--swd5` at a glance; all
     /// three share one service and one dispatcher.
+    #[cfg(all(
+        feature = "agent",
+        any(feature = "swd5", feature = "swdhc", feature = "swdcf")
+    ))]
     fn boot_swd5_agent_if_requested(
         &self,
-        host_ctx: &ComRc<IYaobowHostContext>,
+        host_ctx: &Rc<YaobowHostContext>,
         game: GameType,
     ) -> Result<(), String> {
         let opts = match self.initial_agent_opts.borrow_mut().take() {
@@ -377,10 +399,8 @@ impl YaobowApplicationLoader {
     /// [`Self::boot_pal3_agent_if_requested`]). Installs the bridge on
     /// the yaobow-crate `Pal5Service` so the next `create_director`
     /// plumbs synthetic input + pause gating into the story director.
-    fn boot_pal5_agent_if_requested(
-        &self,
-        host_ctx: &ComRc<IYaobowHostContext>,
-    ) -> Result<(), String> {
+    #[cfg(all(feature = "agent", feature = "pal5-runtime"))]
+    fn boot_pal5_agent_if_requested(&self, host_ctx: &Rc<YaobowHostContext>) -> Result<(), String> {
         let opts = match self.initial_agent_opts.borrow_mut().take() {
             Some(opts) => opts,
             None => return Ok(()),
@@ -403,10 +423,8 @@ impl YaobowApplicationLoader {
     /// Boot the PAL4 agent server (if `initial_agent_opts` is set)
     /// and install the bridge on `Pal4Service`. Called once at
     /// `on_loading` time when `--pal4 --agent-port` is in effect.
-    fn boot_pal4_agent_if_requested(
-        &self,
-        host_ctx: &ComRc<IYaobowHostContext>,
-    ) -> Result<(), String> {
+    #[cfg(all(feature = "agent", feature = "pal4"))]
+    fn boot_pal4_agent_if_requested(&self, host_ctx: &Rc<YaobowHostContext>) -> Result<(), String> {
         let opts = match self.initial_agent_opts.borrow_mut().take() {
             Some(opts) => opts,
             None => return Ok(()),
@@ -444,6 +462,7 @@ impl YaobowApplicationLoader {
     /// stash the listener handle in `self.agent_server`. Returns
     /// the bridge so the caller can install it on the per-game
     /// service. Used by [`Self::boot_pal3_agent_if_requested`].
+    #[cfg(feature = "agent")]
     fn build_agent_bridge_and_start(
         app: &ComRc<IApplication>,
         opts: &AgentBootOptions,
@@ -519,6 +538,7 @@ pub fn create_application(opts: BootOptions) -> ComRc<IApplication> {
     if let Some(p) = opts.asset_path {
         loader.initial_asset_path = RefCell::new(Some(p));
     }
+    #[cfg(feature = "agent")]
     if let Some(a) = opts.agent_opts {
         loader.initial_agent_opts = RefCell::new(Some(a));
     }
@@ -628,58 +648,72 @@ pub fn boot_for(game: GameType) -> BootOptions {
     BootOptions::for_game(game).with_asset_path_opt(resolve_asset_path(game))
 }
 
+#[cfg(feature = "launcher")]
 pub fn run_title_selection() {
     run_app(BootOptions::title_page());
 }
 
+#[cfg(feature = "pal5")]
 pub fn run_openpal5() {
-    run_openpal5_with_agent(None);
+    run_app(boot_for(GameType::PAL5));
 }
 
+#[cfg(all(feature = "pal5", feature = "agent"))]
 pub fn run_openpal5_with_agent(agent: Option<AgentBootOptions>) {
     run_app(boot_for(GameType::PAL5).with_agent_opts_opt(agent));
 }
 
+#[cfg(feature = "pal5q")]
 pub fn run_openpal5q() {
-    run_openpal5q_with_agent(None);
+    run_app(boot_for(GameType::PAL5Q));
 }
 
+#[cfg(all(feature = "pal5q", feature = "agent"))]
 pub fn run_openpal5q_with_agent(agent: Option<AgentBootOptions>) {
     run_app(boot_for(GameType::PAL5Q).with_agent_opts_opt(agent));
 }
 
+#[cfg(feature = "pal4")]
 pub fn run_openpal4() {
-    run_openpal4_with_agent(None);
+    run_app(boot_for(GameType::PAL4));
 }
 
+#[cfg(all(feature = "pal4", feature = "agent"))]
 pub fn run_openpal4_with_agent(agent: Option<AgentBootOptions>) {
     run_app(boot_for(GameType::PAL4).with_agent_opts_opt(agent));
 }
 
+#[cfg(feature = "swd5")]
 pub fn run_openswd5() {
-    run_openswd5_with_agent(None);
+    run_app(boot_for(GameType::SWD5));
 }
 
+#[cfg(all(feature = "swd5", feature = "agent"))]
 pub fn run_openswd5_with_agent(agent: Option<AgentBootOptions>) {
     run_app(boot_for(GameType::SWD5).with_agent_opts_opt(agent));
 }
 
+#[cfg(feature = "swdhc")]
 pub fn run_openswdhc() {
-    run_openswdhc_with_agent(None);
+    run_app(boot_for(GameType::SWDHC));
 }
 
+#[cfg(all(feature = "swdhc", feature = "agent"))]
 pub fn run_openswdhc_with_agent(agent: Option<AgentBootOptions>) {
     run_app(boot_for(GameType::SWDHC).with_agent_opts_opt(agent));
 }
 
+#[cfg(feature = "swdcf")]
 pub fn run_openswdcf() {
-    run_openswdcf_with_agent(None);
+    run_app(boot_for(GameType::SWDCF));
 }
 
+#[cfg(all(feature = "swdcf", feature = "agent"))]
 pub fn run_openswdcf_with_agent(agent: Option<AgentBootOptions>) {
     run_app(boot_for(GameType::SWDCF).with_agent_opts_opt(agent));
 }
 
+#[cfg(feature = "gujian")]
 pub fn run_opengujian() {
     let data = std::fs::read("F:\\PAL4\\gamedata\\scenedata\\scenedata\\q01\\N01\\npcInfo.npc")
         .expect("Gujian NPC info path must exist on this machine");

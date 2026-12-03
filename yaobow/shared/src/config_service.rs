@@ -160,7 +160,10 @@ impl IConfigServiceImpl for ConfigService {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(all(
+    feature = "desktop-dialogs",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
 fn pick_folder_native(initial: &str) -> String {
     use native_dialog::FileDialogBuilder;
     let mut dialog = FileDialogBuilder::default();
@@ -177,12 +180,18 @@ fn pick_folder_native(initial: &str) -> String {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(all(
+    feature = "desktop-dialogs",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+)))]
 fn pick_folder_native(_initial: &str) -> String {
     String::new()
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(all(
+    feature = "desktop-dialogs",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
 fn pick_save_file_native(initial: &str, default_name: &str, ext_filter: &str) -> String {
     use native_dialog::FileDialogBuilder;
     let mut dialog = FileDialogBuilder::default();
@@ -222,12 +231,18 @@ fn pick_save_file_native(initial: &str, default_name: &str, ext_filter: &str) ->
     result
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(all(
+    feature = "desktop-dialogs",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+)))]
 fn pick_save_file_native(_initial: &str, _default_name: &str, _ext_filter: &str) -> String {
     String::new()
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(all(
+    feature = "desktop-dialogs",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
 fn pick_open_file_native(initial: &str, ext_filter: &str) -> String {
     use native_dialog::FileDialogBuilder;
     let mut dialog = FileDialogBuilder::default();
@@ -247,7 +262,10 @@ fn pick_open_file_native(initial: &str, ext_filter: &str) -> String {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(all(
+    feature = "desktop-dialogs",
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+)))]
 fn pick_open_file_native(_initial: &str, _ext_filter: &str) -> String {
     String::new()
 }

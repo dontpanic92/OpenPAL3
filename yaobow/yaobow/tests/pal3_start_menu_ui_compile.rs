@@ -1,3 +1,5 @@
+#![cfg(feature = "pal3-runtime")]
+
 //! Compile-only smoke for the declarative `openpal3/start_menu.p7`, which
 //! is migrated onto the `radiance_scripting.ui` widget framework. Mounts
 //! the real script asset bundle (engine bindings + radiance_scripting +
@@ -52,13 +54,11 @@ impl IPal3SaveSlotsImpl for TestSlots {
 
 mod comdef {
     pub use radiance_scripting::comdef::*;
+    pub use yaobow_lib::comdef::pal3;
     pub use yaobow_lib::comdef::yaobow_services;
 }
 
-struct TestHost(
-    Option<ComRc<shared::openpal3::comdef::IPal3Service>>,
-    std::rc::Rc<std::cell::Cell<bool>>,
-);
+struct TestHost(std::rc::Rc<std::cell::Cell<bool>>);
 struct TestInput(std::rc::Rc<std::cell::Cell<bool>>);
 radiance_scripting::ComObject_InputService!(crate::TestInput);
 impl radiance_scripting::comdef::services::IInputServiceImpl for TestInput {
@@ -93,7 +93,7 @@ impl radiance_scripting::comdef::services::IInputServiceImpl for TestInput {
         0.
     }
 }
-yaobow_lib::ComObject_YaobowHostContext!(crate::TestHost);
+yaobow_lib::ComObject_YaobowAppContext!(crate::TestHost);
 impl radiance_scripting::comdef::services::IHostContextImpl for TestHost {
     fn scene_manager(&self) -> ComRc<radiance::comdef::ISceneManager> {
         unimplemented!()
@@ -108,7 +108,7 @@ impl radiance_scripting::comdef::services::IHostContextImpl for TestHost {
         unimplemented!()
     }
     fn input(&self) -> ComRc<radiance_scripting::comdef::services::IInputService> {
-        ComRc::from_object(TestInput(self.1.clone()))
+        ComRc::from_object(TestInput(self.0.clone()))
     }
     fn games(&self) -> ComRc<radiance_scripting::comdef::services::IGameRegistry> {
         unimplemented!()
@@ -123,21 +123,6 @@ impl radiance_scripting::comdef::services::IHostContextImpl for TestHost {
         unimplemented!()
     }
 }
-impl yaobow_lib::comdef::yaobow_services::IYaobowHostContextImpl for TestHost {
-    fn pal3(&self) -> ComRc<shared::openpal3::comdef::IPal3Service> {
-        self.0.as_ref().unwrap().clone()
-    }
-    fn pal4(&self) -> ComRc<shared::openpal4::comdef::IPal4Service> {
-        unimplemented!()
-    }
-    fn pal5(&self) -> ComRc<shared::openpal5::comdef::IPal5Service> {
-        unimplemented!()
-    }
-    fn swd5(&self) -> ComRc<shared::openswd5::comdef::ISwd5Service> {
-        unimplemented!()
-    }
-}
-
 struct CreditsAtlas {
     native: bool,
     credits: bool,
@@ -407,16 +392,16 @@ fn native_credits_route_scroll_fade_and_dismiss_without_click_through() {
     host.set_script_assets(install_script_assets());
     host.load_source(r#"
         import radiance;
-        import yaobow.yaobow_services;
+        import scripting_services;
         import shared.openpal3;
         import radiance_scripting.ui as gui;
         import yaobow.openpal3.start_menu;
         import yaobow.openpal3.save_load;
-        pub fn make(host: &yaobow_services.IYaobowHostContext, atlas: &openpal3.IPal3UiAtlas)
+        pub fn make(host: &scripting_services.IHostContext, service: &openpal3.IPal3Service, atlas: &openpal3.IPal3UiAtlas)
             -> &start_menu.Pal3StartMenuDirector {
             let xs: array<float> = [];
             let names: array<string> = [];
-            &start_menu.Pal3StartMenuDirector(host, "", atlas, null,
+            &start_menu.Pal3StartMenuDirector(host, service, "", atlas, null,
                 start_menu.Intent.None, 0, -1, 0.0, 0.4, false,
                 box(xs), box(xs), box(xs), box(names), null, false,
                 gui.make_ctx(), save_load.make_browser(), false, null,
@@ -436,11 +421,13 @@ fn native_credits_route_scroll_fade_and_dismiss_without_click_through() {
             d.render(ui, 0.0);
         }
     "#).unwrap();
-    let host_id = host.intern(ComRc::<
-        yaobow_lib::comdef::yaobow_services::IYaobowHostContext,
-    >::from_object(TestHost(None, Default::default())));
+    let host_id = host.intern(
+        ComRc::<radiance_scripting::comdef::services::IHostContext>::from_object(TestHost(
+            Default::default(),
+        )),
+    );
     let host_box = host
-        .foreign_box("yaobow.comdef.yaobow_services.IYaobowHostContext", host_id)
+        .foreign_box("radiance_scripting.comdef.services.IHostContext", host_id)
         .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(1600, 600);
@@ -448,6 +435,14 @@ fn native_credits_route_scroll_fade_and_dismiss_without_click_through() {
     let ui_box = host.foreign_box("radiance.comdef.IUiHost", ui_id).unwrap();
     let roots =
         std::cell::RefCell::new(vec![host.root(host_box.clone()), host.root(ui_box.clone())]);
+    let service = host
+        .foreign_object(
+            "shared.openpal3.comdef.IPal3Service",
+            ComRc::<shared::openpal3::comdef::IPal3Service>::from_object(TestPal3Service(
+                Default::default(),
+            )),
+        )
+        .unwrap();
     let make = |native, credits| {
         let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(CreditsAtlas {
             native,
@@ -457,7 +452,7 @@ fn native_credits_route_scroll_fade_and_dismiss_without_click_through() {
             .foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
             .unwrap();
         let data = host
-            .call_returning_data("make", vec![host_box.clone(), atlas])
+            .call_returning_data("make", vec![host_box.clone(), service.clone(), atlas])
             .unwrap();
         roots.borrow_mut().push(host.root(data.clone()));
         data
@@ -670,7 +665,7 @@ impl shared::openpal3::comdef::IPal3ServiceImpl for TestPal3Service {
         &self,
         _: &str,
     ) -> Option<ComRc<radiance_scripting::comdef::services::IAudioSource>> {
-        unimplemented!()
+        None
     }
     fn exit_app(&self) {
         unimplemented!()
@@ -693,23 +688,67 @@ impl shared::openpal3::comdef::IPal3ServiceImpl for TestPal3Service {
 }
 
 #[test]
+fn pal3_factory_initializes_without_other_game_services_and_releases_its_context() {
+    let host = ScriptHost::new();
+    host.load_artifact(yaobow_lib::script_source::precompiled_artifact())
+        .unwrap();
+    let context = host
+        .foreign_object(
+            "radiance_scripting.comdef.services.IHostContext",
+            ComRc::<radiance_scripting::comdef::services::IHostContext>::from_object(TestHost(
+                Default::default(),
+            )),
+        )
+        .unwrap();
+    let service = host
+        .foreign_object(
+            "shared.openpal3.comdef.IPal3Service",
+            ComRc::<shared::openpal3::comdef::IPal3Service>::from_object(TestPal3Service(
+                Default::default(),
+            )),
+        )
+        .unwrap();
+    let data = host
+        .call_module_returning_data("yaobow.openpal3.factory", "init", vec![context, service])
+        .unwrap();
+    let factory =
+        shared::script_bridges::openpal3::wrap_pal3_script_factory(&host.runtime_handle(), data)
+            .unwrap();
+    let director = factory.make_pal3_start_menu("");
+    assert!(
+        director
+            .query_interface::<radiance::comdef::IUiLayer>()
+            .is_some()
+    );
+    drop(director);
+    drop(factory);
+    <ScriptHost as radiance_scripting::RuntimeAccess>::with_ctx(&host, &mut |ctx| {
+        ctx.collect_garbage().unwrap();
+        assert_eq!(ctx.box_heap.live_count(), 0);
+        assert_eq!(
+            radiance_scripting::with_services(|s| s.com_table_mut().live()).unwrap(),
+            0
+        );
+    });
+}
+
+#[test]
 fn dream_routes_unlocked_movies_defers_player_creation_and_restores_cover_audio() {
     let host = ScriptHost::new();
     host.set_script_assets(install_script_assets());
     host.load_source(r#"
         import radiance;
-        import yaobow.yaobow_services;
         import scripting_services;
         import shared.openpal3;
         import radiance_scripting.ui as gui;
         import yaobow.openpal3.start_menu;
         import yaobow.openpal3.save_load;
         import yaobow.openpal3.dream;
-        pub fn make(host: &yaobow_services.IYaobowHostContext, atlas: &openpal3.IPal3UiAtlas,
+        pub fn make(host: &scripting_services.IHostContext, service: &openpal3.IPal3Service, atlas: &openpal3.IPal3UiAtlas,
             bgm: &scripting_services.IAudioSource) -> &start_menu.Pal3StartMenuDirector {
             let xs: array<float> = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0];
             let names: array<string> = ["","","","","","","","","","","","","","","","","",""];
-            &start_menu.Pal3StartMenuDirector(host, "", atlas, bgm,
+            &start_menu.Pal3StartMenuDirector(host, service, "", atlas, bgm,
                 start_menu.Intent.None, 0, -1, 0.0, 0.4, false,
                 box(xs), box(xs), box(xs), box(names), null, false,
                 gui.make_ctx(), save_load.make_browser(), false, null,
@@ -726,14 +765,13 @@ fn dream_routes_unlocked_movies_defers_player_creation_and_restores_cover_audio(
     "#).unwrap();
     let calls = std::rc::Rc::new(MovieCalls::default());
     let escape = std::rc::Rc::new(std::cell::Cell::new(false));
-    let host_id = host.intern(ComRc::<
-        yaobow_lib::comdef::yaobow_services::IYaobowHostContext,
-    >::from_object(TestHost(
-        Some(ComRc::from_object(TestPal3Service(calls.clone()))),
-        escape.clone(),
-    )));
+    let host_id = host.intern(
+        ComRc::<radiance_scripting::comdef::services::IHostContext>::from_object(TestHost(
+            escape.clone(),
+        )),
+    );
     let host_box = host
-        .foreign_box("yaobow.comdef.yaobow_services.IYaobowHostContext", host_id)
+        .foreign_box("radiance_scripting.comdef.services.IHostContext", host_id)
         .unwrap();
     let bgm_id = host.intern(
         ComRc::<radiance_scripting::comdef::services::IAudioSource>::from_object(TestBgm(
@@ -752,6 +790,14 @@ fn dream_routes_unlocked_movies_defers_player_creation_and_restores_cover_audio(
         host.root(bgm.clone()),
         host.root(ui_box.clone()),
     ];
+    let service = host
+        .foreign_object(
+            "shared.openpal3.comdef.IPal3Service",
+            ComRc::<shared::openpal3::comdef::IPal3Service>::from_object(TestPal3Service(
+                calls.clone(),
+            )),
+        )
+        .unwrap();
     let mut make = |native, available| {
         let atlas_id = host.intern(ComRc::<IPal3UiAtlas>::from_object(CreditsAtlas {
             native,
@@ -761,7 +807,10 @@ fn dream_routes_unlocked_movies_defers_player_creation_and_restores_cover_audio(
             .foreign_box("shared.openpal3.comdef.IPal3UiAtlas", atlas_id)
             .unwrap();
         let d = host
-            .call_returning_data("make", vec![host_box.clone(), atlas, bgm.clone()])
+            .call_returning_data(
+                "make",
+                vec![host_box.clone(), service.clone(), atlas, bgm.clone()],
+            )
             .unwrap();
         roots.push(host.root(d.clone()));
         d
@@ -1099,12 +1148,12 @@ fn profile_pal3_start_menu_frames() {
         import radiance;
         import radiance_scripting.ui as gui;
         import shared.openpal3;
-        import yaobow.yaobow_services;
+        import scripting_services;
         import yaobow.openpal3.start_menu;
         import yaobow.openpal3.save_load;
 
         pub fn make(
-            host: &yaobow_services.IYaobowHostContext,
+            host: &scripting_services.IHostContext, service: &openpal3.IPal3Service,
             atlas: &openpal3.IPal3UiAtlas,
         ) -> &start_menu.Pal3StartMenuDirector {
             let x: array<float> = [
@@ -1128,7 +1177,7 @@ fn profile_pal3_start_menu_frames() {
                 "ui/menu/yun15.tga","ui/menu/yun16.tga","ui/menu/yun17.tga",
             ];
             &start_menu.Pal3StartMenuDirector(
-                host, "", atlas, null, start_menu.Intent.None, 0, -1, 0.0, 0.4,
+                host, service, "", atlas, null, start_menu.Intent.None, 0, -1, 0.0, 0.4,
                 false, box(x), box(y), box(speed), box(names), null, false,
                 gui.make_ctx(), save_load.make_browser(), false, null,
                 gui.make_image_batch())
@@ -1155,13 +1204,20 @@ fn profile_pal3_start_menu_frames() {
 
     let host_object = host
         .foreign_box(
-            "yaobow.comdef.yaobow_services.IYaobowHostContext",
-            host.intern(ComRc::<
-                yaobow_lib::comdef::yaobow_services::IYaobowHostContext,
-            >::from_object(TestHost(
-                None,
+            "radiance_scripting.comdef.services.IHostContext",
+            host.intern(
+                ComRc::<radiance_scripting::comdef::services::IHostContext>::from_object(TestHost(
+                    Default::default(),
+                )),
+            ),
+        )
+        .unwrap();
+    let service = host
+        .foreign_object(
+            "shared.openpal3.comdef.IPal3Service",
+            ComRc::<shared::openpal3::comdef::IPal3Service>::from_object(TestPal3Service(
                 Default::default(),
-            ))),
+            )),
         )
         .unwrap();
     let profile_calls = std::rc::Rc::new(ProfileCalls::default());
@@ -1174,7 +1230,7 @@ fn profile_pal3_start_menu_frames() {
         )
         .unwrap();
     let director = host
-        .call_returning_data("make", vec![host_object.clone(), atlas])
+        .call_returning_data("make", vec![host_object.clone(), service.clone(), atlas])
         .unwrap();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);

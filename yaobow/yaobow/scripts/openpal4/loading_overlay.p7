@@ -31,7 +31,6 @@
 
 import radiance;
 import scripting_services;
-import yaobow.yaobow_services;
 import shared.openpal4;
 // Declarative widget lib. Aliased to `gui` so it doesn't collide with
 // the `ui: IUiHost` render parameter.
@@ -91,7 +90,7 @@ let FAIRY_FPS: float = 8.0;
 let PAINT_TIMEOUT_SECS: float = 0.1;
 
 pub struct[openpal4.IPal4LoadingOverlay] Pal4LoadingOverlayImpl(
-    pub host: &yaobow_services.IYaobowHostContext,
+    pub service: &openpal4.IPal4Service,
     pub layout: ?&scripting_services.IUiLayoutHandle,
     pub phase: int,
     pub hold_remaining: float,
@@ -113,7 +112,7 @@ pub struct[openpal4.IPal4LoadingOverlay] Pal4LoadingOverlayImpl(
             // with broken/missing PAL4 assets can still construct the
             // overlay (the director's `is_active` check then keeps
             // the no-overlay synchronous path alive).
-            self.layout = self.host.pal4().open_layout(LOADING_LAYOUT_PATH);
+            self.layout = self.service.open_layout(LOADING_LAYOUT_PATH);
         }
         self.pending_scene = scene_name;
         self.pending_block = block_name;
@@ -487,10 +486,10 @@ pub struct[gui.Element] Pal4LoadingLayout(
 }
 
 pub fn make_loading_overlay(
-    host: &yaobow_services.IYaobowHostContext,
+    service: &openpal4.IPal4Service,
 ) -> &openpal4.IPal4LoadingOverlay {
     return &Pal4LoadingOverlayImpl(
-        host,
+        service,
         null,
         LOAD_IDLE,
         0.0,

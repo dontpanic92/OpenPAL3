@@ -1,14 +1,26 @@
+#[cfg(feature = "c00")]
 pub mod c00;
+#[cfg(feature = "mv3")]
 pub mod mv3;
+#[cfg(feature = "nif")]
 pub mod nif;
+#[cfg(feature = "nod")]
 pub mod nod;
+#[cfg(feature = "npc")]
 pub mod npc;
+#[cfg(feature = "pal3")]
 pub mod pal3;
+#[cfg(feature = "pal4")]
 pub mod pal4;
+#[cfg(feature = "pal5")]
 pub mod pal5;
+#[cfg(feature = "pol")]
 pub mod pol;
+#[cfg(feature = "role-bin")]
 pub mod role_bin;
+#[cfg(feature = "rwbs")]
 pub mod rwbs;
+#[cfg(feature = "swd5")]
 pub mod swd5;
 pub mod utils;
 

@@ -8,10 +8,34 @@ build = "build.rs"
 [lib]
 crate-type = [ "rlib" ]
 
+[features]
+default = []
+all-games = ["pal3", "pal3a", "pal4", "pal5", "pal5q", "swd5", "swdhc", "swdcf", "gujian", "gujian2"]
+pal3 = ["pal3-runtime"]
+pal3a = ["pal3-runtime"]
+pal4 = ["fileformats/pal4", "packfs/cpk", "renderware", "cegui", "angelscript"]
+pal5 = ["pal5-runtime"]
+pal5q = ["pal5-runtime"]
+swd5 = ["swd5-runtime"]
+swdhc = ["swd5-runtime"]
+swdcf = ["swd5-runtime"]
+gujian = ["fileformats/nif", "fileformats/npc", "fileformats/nod", "packfs/zpk"]
+gujian2 = ["packfs/zpkg"]
+pal3-runtime = ["fileformats/pal3", "packfs/cpk"]
+pal5-runtime = ["fileformats/pal5", "packfs/pkg", "renderware", "lua"]
+swd5-runtime = ["fileformats/swd5", "packfs/fmb", "packfs/imd", "packfs/sfb", "renderware", "lua"]
+renderware = ["fileformats/rwbs"]
+cegui = ["dep:roxmltree"]
+angelscript = ["dep:interprocess"]
+lua = ["dep:lua50-32-sys"]
+agent = ["dep:agent_server"]
+tools = ["pal3-runtime", "desktop-dialogs", "dep:gltf", "dep:gltf-json", "dep:wavefront_obj"]
+desktop-dialogs = ["dep:native-dialog"]
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-agent_server = { path = "../agent_server" }
+agent_server = { path = "../agent_server", optional = true }
 anyhow = "1.0"
 base64 = "0.22"
 binrw = "0.11"
@@ -25,32 +49,32 @@ p7 = { path = "../../radiance/protosept/p7" }
 dashmap = "5.1.0"
 dyn-clone = "1.0.1"
 encoding = "0.2.33"
-fileformats = { path = "../fileformats" }
-gltf = { version = "1.4", default-features = false, features = ["utils", "extras", "KHR_materials_pbrSpecularGlossiness"] }
-gltf-json = { version = "1.4", features = ["extras"] }
+fileformats = { path = "../fileformats", default-features = false }
+gltf = { version = "1.4", default-features = false, features = ["utils", "extras", "KHR_materials_pbrSpecularGlossiness"], optional = true }
+gltf-json = { version = "1.4", features = ["extras"], optional = true }
 image = "0.23.0"
 imgui = { workspace = true }
 itertools = "0"
 lazy_static = "1.2.0"
-lua50-32-sys = { git = "https://github.com/dontpanic92/lua50-32-sys" }
+lua50-32-sys = { git = "https://github.com/dontpanic92/lua50-32-sys", optional = true }
 log = { version = "0.4.13" }
 md5 = "0.7"
 mini-fs = { workspace = true }
 minilzo-rs = { git = "https://github.com/dontpanic92/minilzo-rs/" }
-packfs = { path = "../packfs" }
+packfs = { path = "../packfs", default-features = false }
 paste = "1.0"
 rand = "0.8.3"
 radiance = { path = "../../radiance/radiance" }
 radiance_scripting = { path = "../../radiance/radiance_scripting" }
 regex = "1.4.5"
-roxmltree = "0.18.0"
+roxmltree = { version = "0.18.0", optional = true }
 rust-ini = "0.16.1"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 thiserror = "1.0"
 toml = "0.5"
 uuid = "0.8"
-wavefront_obj = "5.1.0"
+wavefront_obj = { version = "5.1.0", optional = true }
 xxtea = "0.2.0"
 shellexpand = "3.1"
 
@@ -71,10 +95,10 @@ branch = "yaobow2"
 features = ["static"]
 
 [target.'cfg(not(target_os = "vita"))'.dependencies]
-interprocess = "1.2"
+interprocess = { version = "1.2", optional = true }
 memmap = "0.7.0"
 dirs = "3.0.1"
-native-dialog = "0.9"
+native-dialog = { version = "0.9", optional = true }
 
 [build-dependencies]
 cfg_aliases = "0.2"

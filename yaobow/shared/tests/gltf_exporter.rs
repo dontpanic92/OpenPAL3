@@ -1,3 +1,5 @@
+#![cfg(feature = "tools")]
+
 //! Round-trip tests for the PAL3 glTF exporter.
 //!
 //! Builds tiny synthetic Mv3File / PolFile structs in memory, runs them

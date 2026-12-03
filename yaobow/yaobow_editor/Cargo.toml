@@ -15,7 +15,7 @@ chardet = "0.2.4"
 common = { path = "../common" }
 crosscom = { path = "../../crosscom/runtime/rust" }
 encoding = "0.2.33"
-fileformats = { path = "../fileformats" }
+fileformats = { path = "../fileformats", default-features = false, features = ["all-formats"] }
 image = "0.23.0"
 imgui = { workspace = true }
 lazy_static = "1.2.0"
@@ -26,11 +26,11 @@ p7 = { path = "../../radiance/protosept/p7" }
 radiance = { path = "../../radiance/radiance" }
 radiance_editor = { path = "../../radiance/radiance_editor" }
 radiance_scripting = { path = "../../radiance/radiance_scripting" }
-packfs = { path = "../packfs" }
+packfs = { path = "../packfs", default-features = false, features = ["all-formats"] }
 serde = "1.0"
 serde_json = "1.0"
 simple_logger = "4"
-shared = { path = "../shared" }
+shared = { path = "../shared", default-features = false, features = ["all-games", "tools", "agent"] }
 uuid = "0.8"
 wavefront_obj = "5.1.0"
 xxtea = "0.2.0"

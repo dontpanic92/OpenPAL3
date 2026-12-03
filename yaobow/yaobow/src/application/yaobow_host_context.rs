@@ -1,194 +1,140 @@
-//! Yaobow-specific extension of the canonical `IHostContext`.
-//!
-//! This module is the single home for everything related to the host
-//! context the script side receives at `app.p7::init(ctx)`:
-//!
-//!   * [`YaobowHostContext`] — the real ComObject implementing
-//!     `IYaobowHostContext` (and, via inheritance, `IHostContext`).
-//!     Holds an inner `ComRc<IHostContext>` for the generic engine
-//!     services and four per-game service handles
-//!     (`pal3 / pal4 / pal5 / swd5`).
-//!   * [`build_inner_host_context`] — private factory that constructs
-//!     the generic inner `IHostContext` (audio / textures / vfs /
-//!     input / app / config) from engine handles. Used only by
-//!     `script_source::install`.
-//!   * [`YaobowAppService`] — vestigial `IAppService` impl. After
-//!     phase 2, only its `exit()` method is reached (from
-//!     `title.p7`'s exit-button handler). `open_game` is a no-op:
-//!     the title page now dispatches per-game launches via
-//!     `host.palX().create_director()` directly. Kept because
-//!     `IAppService` is required by `IHostContext::app()` and the
-//!     editor's `AppService` shares the same interface.
-//!   * [`YAOBOW_HOST_CONTEXT_TYPE_TAG`] — the IDL-derived type tag
-//!     `bootstrap_script_root` uses to foreign-box the context for
-//!     the script.
-
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crosscom::ComRc;
 use mini_fs::{LocalFs, MiniFs, ZipFs};
-use radiance::comdef::{IApplication, IApplicationExt, IDirector, ISceneManager};
-use radiance_scripting::comdef::services::{
-    IAppService, IAppServiceImpl, IAudioService, IConfigService, IGameRegistry, IHostContext,
-    IHostContextImpl, IInputService, IRandomService, ITextureService, IVfsService,
+use radiance::comdef::{IApplication, IApplicationExt, IDirector};
+use radiance_scripting::comdef::services::{IAppServiceImpl, IHostContext};
+use radiance_scripting::services::{
+    AudioService, GameRegistry, HostContext, InputService, TextureService, VfsService,
 };
-use radiance_scripting::services::HostContext;
+use shared::GameType;
 use shared::config::YaobowConfig;
 use shared::config_service::ConfigService;
-use shared::openpal3::comdef::IPal3Service;
-use shared::openpal4::comdef::IPal4Service;
-use shared::openpal5::comdef::IPal5Service;
-use shared::openswd5::comdef::ISwd5Service;
 
-use crate::comdef::yaobow_services::{IYaobowHostContext, IYaobowHostContextImpl};
-
-/// Type tag the script uses to recognise the host context handed to
-/// `app.p7::init`. Mirrors the structure of the auto-generated tags
-/// produced by `crosscom_protosept::interface_type_tag` from
-/// `module(rust) yaobow::comdef::yaobow_services` + the interface
-/// name `IYaobowHostContext`.
-pub const YAOBOW_HOST_CONTEXT_TYPE_TAG: &str = "yaobow.comdef.yaobow_services.IYaobowHostContext";
-
-// ---------------------------------------------------------------------------
-// YaobowHostContext (the real ComObject)
-// ---------------------------------------------------------------------------
-
+/// Rust-side composition only. Scripts receive the generic host and their
+/// own typed game service, never this collection.
 pub struct YaobowHostContext {
-    inner: ComRc<IHostContext>,
-    pal3: ComRc<IPal3Service>,
-    pal4: ComRc<IPal4Service>,
-    pal5: ComRc<IPal5Service>,
-    swd5: ComRc<ISwd5Service>,
+    pub host: ComRc<IHostContext>,
+    #[cfg(feature = "pal3-runtime")]
+    pal3: ComRc<shared::openpal3::comdef::IPal3Service>,
+    #[cfg(feature = "pal4")]
+    pal4: ComRc<shared::openpal4::comdef::IPal4Service>,
+    #[cfg(feature = "pal5-runtime")]
+    pal5: ComRc<shared::openpal5::comdef::IPal5Service>,
+    #[cfg(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))]
+    swd5: ComRc<shared::openswd5::comdef::ISwd5Service>,
 }
-
-ComObject_YaobowHostContext!(super::YaobowHostContext);
 
 impl YaobowHostContext {
-    /// Build the full yaobow host context. Internally constructs the
-    /// generic inner `IHostContext` from engine handles + the
-    /// `YaobowAppService`, then wraps it with the supplied per-game
-    /// service handles. Called once from `script_source::install`.
-    pub fn create(
-        app: ComRc<IApplication>,
-        config: Rc<RefCell<YaobowConfig>>,
-        pal3: ComRc<IPal3Service>,
-        pal4: ComRc<IPal4Service>,
-        pal5: ComRc<IPal5Service>,
-        swd5: ComRc<ISwd5Service>,
-    ) -> ComRc<IYaobowHostContext> {
-        let app_service = YaobowAppService::create(app.clone());
-        let inner = build_inner_host_context(app, app_service, config);
-        ComRc::from_object(Self {
-            inner,
-            pal3,
-            pal4,
-            pal5,
-            swd5,
+    pub fn create(app: ComRc<IApplication>, config: Rc<RefCell<YaobowConfig>>) -> Rc<Self> {
+        Rc::new_cyclic(|services| {
+            let app_service = ComRc::from_object(YaobowAppService {
+                app: app.clone(),
+                services: services.clone(),
+                config: config.clone(),
+            });
+            let engine_rc = app.engine();
+            let engine = engine_rc.borrow();
+            let vfs = load_app_vfs();
+            let host = HostContext::new(
+                engine.scene_manager(),
+                AudioService::create(engine.audio_engine(), vfs.clone()),
+                TextureService::create(engine.rendering_component_factory(), vfs.clone()),
+                VfsService::create(vfs),
+                InputService::create(engine.input_engine()),
+                GameRegistry::for_config_keys(
+                    GameType::enabled()
+                        .filter(|game| !matches!(game, GameType::Gujian | GameType::Gujian2))
+                        .map(|game| game.config_key()),
+                ),
+                app_service,
+                ConfigService::create_with_imgui(config, Some(engine.ui_manager().imgui_context())),
+            );
+            Self {
+                host,
+                #[cfg(feature = "pal3-runtime")]
+                pal3: crate::openpal3::Pal3Service::create(app.clone()),
+                #[cfg(feature = "pal4")]
+                pal4: shared::openpal4::service::Pal4Service::create(app.clone()),
+                #[cfg(feature = "pal5-runtime")]
+                pal5: crate::openpal5::Pal5Service::create(app.clone()),
+                #[cfg(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))]
+                swd5: shared::openswd5::service::Swd5Service::create(app.clone()),
+            }
         })
     }
-}
 
-impl IHostContextImpl for YaobowHostContext {
-    fn scene_manager(&self) -> ComRc<ISceneManager> {
-        self.inner.scene_manager()
-    }
-    fn audio(&self) -> ComRc<IAudioService> {
-        self.inner.audio()
-    }
-    fn textures(&self) -> ComRc<ITextureService> {
-        self.inner.textures()
-    }
-    fn vfs(&self) -> ComRc<IVfsService> {
-        self.inner.vfs()
-    }
-    fn input(&self) -> ComRc<IInputService> {
-        self.inner.input()
-    }
-    fn games(&self) -> ComRc<IGameRegistry> {
-        self.inner.games()
-    }
-    fn app(&self) -> ComRc<IAppService> {
-        self.inner.app()
-    }
-    fn random(&self) -> ComRc<IRandomService> {
-        self.inner.random()
-    }
-    fn config(&self) -> ComRc<IConfigService> {
-        self.inner.config()
-    }
-}
-
-impl IYaobowHostContextImpl for YaobowHostContext {
-    fn pal3(&self) -> ComRc<IPal3Service> {
+    #[cfg(feature = "pal3-runtime")]
+    pub fn pal3(&self) -> ComRc<shared::openpal3::comdef::IPal3Service> {
         self.pal3.clone()
     }
-    fn pal4(&self) -> ComRc<IPal4Service> {
+
+    #[cfg(feature = "pal4")]
+    pub fn pal4(&self) -> ComRc<shared::openpal4::comdef::IPal4Service> {
         self.pal4.clone()
     }
-    fn pal5(&self) -> ComRc<IPal5Service> {
+
+    #[cfg(feature = "pal5-runtime")]
+    pub fn pal5(&self) -> ComRc<shared::openpal5::comdef::IPal5Service> {
         self.pal5.clone()
     }
-    fn swd5(&self) -> ComRc<ISwd5Service> {
+
+    #[cfg(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))]
+    pub fn swd5(&self) -> ComRc<shared::openswd5::comdef::ISwd5Service> {
         self.swd5.clone()
     }
+
+    pub fn launch(&self, game: GameType, asset_path: &str) -> Result<ComRc<IDirector>, String> {
+        if !game.is_enabled() {
+            return Err(format!(
+                "{} support is not enabled in this build",
+                game.config_key()
+            ));
+        }
+        let ordinal = super::ordinal_for_game(game);
+        match game {
+            #[cfg(feature = "pal3-runtime")]
+            GameType::PAL3 | GameType::PAL3A => Ok(self.pal3.create_director(asset_path, ordinal)),
+            #[cfg(feature = "pal4")]
+            GameType::PAL4 => Ok(self.pal4.create_director(asset_path)),
+            #[cfg(feature = "pal5-runtime")]
+            GameType::PAL5 | GameType::PAL5Q => self
+                .pal5
+                .create_director(asset_path, ordinal)
+                .ok_or_else(|| {
+                    format!("Cannot create {} director at {asset_path}", game.app_name())
+                }),
+            #[cfg(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))]
+            GameType::SWD5 | GameType::SWDHC | GameType::SWDCF => {
+                Ok(self.swd5.create_director(asset_path, ordinal))
+            }
+            _ => Err(format!("Unsupported game type: {}", game.config_key())),
+        }
+    }
 }
-
-// ---------------------------------------------------------------------------
-// Inner host context builder (private)
-// ---------------------------------------------------------------------------
-
-/// Stitch the generic engine services + yaobow's app vfs +
-/// `ConfigService` + `YaobowAppService` into the canonical
-/// `radiance_scripting::HostContext`. Returns the inner
-/// `ComRc<IHostContext>` that [`YaobowHostContext::create`] wraps
-/// with per-game getters.
-fn build_inner_host_context(
-    app: ComRc<IApplication>,
-    app_service: ComRc<IAppService>,
-    config: Rc<RefCell<YaobowConfig>>,
-) -> ComRc<IHostContext> {
-    let engine_rc = app.engine();
-    let engine = engine_rc.borrow();
-    let vfs = load_app_vfs();
-    let imgui_ctx = engine.ui_manager().imgui_context();
-    let config_service = ConfigService::create_with_imgui(config, Some(imgui_ctx));
-
-    HostContext::create(
-        engine.scene_manager(),
-        engine.audio_engine(),
-        engine.rendering_component_factory(),
-        vfs,
-        engine.input_engine(),
-        app_service,
-        config_service,
-    )
-}
-
-// ---------------------------------------------------------------------------
-// YaobowAppService (vestigial; only `exit()` is reached after phase 2)
-// ---------------------------------------------------------------------------
 
 struct YaobowAppService {
     app: ComRc<IApplication>,
+    services: Weak<YaobowHostContext>,
+    config: Rc<RefCell<YaobowConfig>>,
 }
 
 radiance_scripting::ComObject_AppService!(super::YaobowAppService);
 
-impl YaobowAppService {
-    fn create(app: ComRc<IApplication>) -> ComRc<IAppService> {
-        ComRc::from_object(Self { app })
-    }
-}
-
 impl IAppServiceImpl for YaobowAppService {
-    fn open_game(&self, _ordinal: i32) -> Option<ComRc<IDirector>> {
-        log::warn!(
-            "YaobowAppService::open_game called — yaobow no longer dispatches via open_game. \
-             The title page is expected to call host.palX().create_director() directly."
-        );
-        None
+    fn open_game(&self, ordinal: i32) -> Option<ComRc<IDirector>> {
+        let key = radiance_scripting::services::game_registry::ordinal_to_config_key(ordinal)?;
+        let game = GameType::from_config_key(key)?;
+        let path = self.config.borrow().asset_path_for(game).to_owned();
+        match self.services.upgrade()?.launch(game, &path) {
+            Ok(director) => Some(director),
+            Err(error) => {
+                log::error!("{error}");
+                None
+            }
+        }
     }
 
     fn exit(&self) {
@@ -200,14 +146,6 @@ impl IAppServiceImpl for YaobowAppService {
     }
 }
 
-// ---------------------------------------------------------------------------
-// App-vfs probing (yaobow asset zip locations)
-// ---------------------------------------------------------------------------
-
-/// Probes for the yaobow asset zip in the same order as the legacy
-/// title director's `load_vfs`: bundled zip, dev tree, parent dev
-/// tree, then the FHS install location. Returns an empty `MiniFs`
-/// if none match.
 fn load_app_vfs() -> Rc<MiniFs> {
     let mut vfs = MiniFs::new(false);
     let zip = PathBuf::from(ASSET_PATH);
@@ -216,17 +154,13 @@ fn load_app_vfs() -> Rc<MiniFs> {
     let local3 = PathBuf::from("/usr/share/yaobow/yaobow-assets");
 
     if Path::exists(&zip) {
-        let local = ZipFs::new(std::fs::File::open(zip).unwrap());
-        vfs = vfs.mount(PathBuf::from("/"), local);
+        vfs = vfs.mount("/", ZipFs::new(std::fs::File::open(zip).unwrap()));
     } else if Path::exists(&local1) {
-        let local = LocalFs::new(&local1);
-        vfs = vfs.mount(PathBuf::from("/"), local);
+        vfs = vfs.mount("/", LocalFs::new(&local1));
     } else if Path::exists(&local2) {
-        let local = LocalFs::new(&local2);
-        vfs = vfs.mount(PathBuf::from("/"), local);
+        vfs = vfs.mount("/", LocalFs::new(&local2));
     } else if Path::exists(&local3) {
-        let local = LocalFs::new(&local3);
-        vfs = vfs.mount(PathBuf::from("/"), local);
+        vfs = vfs.mount("/", LocalFs::new(&local3));
     }
     Rc::new(vfs)
 }

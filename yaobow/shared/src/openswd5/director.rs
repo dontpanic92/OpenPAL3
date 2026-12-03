@@ -10,6 +10,7 @@ use radiance::{
     utils::free_view::FreeViewController,
 };
 
+#[cfg(feature = "agent")]
 use crate::agent_common::AgentBridge;
 use crate::scripting::lua50_32::{Lua5032Vm, LuaValue};
 
@@ -28,6 +29,7 @@ pub struct OpenSWD5Director {
     /// Agent-server bridge. `None` for a normal windowed launch;
     /// `Some(_)` when `--swd5 --agent-port` was passed, in which case
     /// `update` honours pause / fixed-step and fast-forward.
+    #[cfg(feature = "agent")]
     agent_bridge: Option<Rc<AgentBridge>>,
 }
 
@@ -39,7 +41,7 @@ impl OpenSWD5Director {
         audio_engine: Rc<dyn AudioEngine>,
         component_factory: Rc<dyn ComponentFactory>,
         ui: Rc<UiManager>,
-        agent_bridge: Option<Rc<AgentBridge>>,
+        #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
     ) -> Self {
         let context = Rc::new(RefCell::new(SWD5Context::new(
             asset_loader.clone(),
@@ -55,6 +57,7 @@ impl OpenSWD5Director {
             vm,
             context,
             control: FreeViewController::new(input),
+            #[cfg(feature = "agent")]
             agent_bridge,
         }
     }
@@ -89,19 +92,25 @@ impl IDirectorImpl for OpenSWD5Director {
         // Pause / fixed-step gating: when an agent bridge is present
         // and paused, `advance` is false and `effective_dt` is 0, so
         // the script clock freezes until a `/v1/time/step` is queued.
+        #[cfg(feature = "agent")]
         let (advance, effective_dt) = self
             .agent_bridge
             .as_ref()
             .map_or((true, delta_sec), |b| b.effective_dt(delta_sec));
+        #[cfg(not(feature = "agent"))]
+        let (advance, effective_dt) = (true, delta_sec);
 
         self.context.borrow_mut().update(effective_dt);
 
         // Fast-forward: collapse any pending sleep / message wait so
         // the VM resumes this frame.
+        #[cfg(feature = "agent")]
         let fast_forward = self
             .agent_bridge
             .as_ref()
             .map_or(false, |b| b.fast_forward.get());
+        #[cfg(not(feature = "agent"))]
+        let fast_forward = false;
         if fast_forward {
             self.context.borrow_mut().fast_forward_skip();
         }
