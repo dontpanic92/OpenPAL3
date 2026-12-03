@@ -102,11 +102,13 @@ pub struct ScnRole {
     pub sce_proc_id: u32,
     pub dw60: u32,
     pub action_name: String,
+    // Ordinary encounter palette at 0x74..0x7c; native caller 0x407560.
     pub dw74: u32,
     pub dw78: u32,
     pub dw7c: u32,
     // Offset 0x80: patrol path mode / flags (e.g. loop vs ping-pong in the high
     // byte). Observed values {0..6, 0x101, 0x102, 0x103}.
+    // Ordinary encounters use the low byte as enemy count, not the full DWORD.
     pub path_mode: u32,
     // Offset 0x84: patrol waypoint count (0..14).
     pub waypoint_count: u32,

@@ -347,6 +347,19 @@ mod tests {
                 None => [false; ACTOR_SLOTS],
             };
             assert_eq!(serde_json::json!(mask), case["mask"], "{case}");
+            for flag in ["label", "model"] {
+                assert_eq!(serde_json::json!(mask), case["flags"][0][flag], "{case}");
+                assert_eq!(
+                    serde_json::json!(([false; ACTOR_SLOTS])),
+                    case["flags"][1][flag],
+                    "{case}"
+                );
+            }
+            assert_eq!(
+                case["flags"][0]["count"],
+                mask.iter().filter(|&&value| value).count()
+            );
+            assert_eq!(case["flags"][0]["task_active"], mask.contains(&true));
         }
     }
 

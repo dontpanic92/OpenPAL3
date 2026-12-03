@@ -799,6 +799,7 @@ mod tests {
                     context.frame(),
                     &commands,
                     &camera,
+                    if stage == 0 { 0 } else { 5 },
                     radiance::math::Vec3::new(0., 90., -400.),
                 );
                 let draw = context.render();

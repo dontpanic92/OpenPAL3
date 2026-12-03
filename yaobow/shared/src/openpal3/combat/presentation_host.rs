@@ -87,6 +87,18 @@ mod tests {
             },
             states::persistent_state::PersistentState,
         };
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
         let assets = Rc::new(AssetManager::new(
             Rc::new(UnusedFactory),
             Rc::new(packfs::init_virtual_fs(
@@ -122,7 +134,81 @@ mod tests {
         );
         host.commands.set_running(true);
         host.enable_trial_casting(&assets).unwrap();
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            if slot == 0 {
+                "101"
+            } else if slot == 4 {
+                "102"
+            } else {
+                "B06"
+            }
+            .to_owned()
+        });
+        host.set_ui_skin(skin, &models).unwrap();
         assert!(host.select_source(0));
+        assert!(host.ui.open_spells(&host.commands));
+        assert!(host.ui.begin_spell(&host.commands, 316));
+        assert_eq!(
+            host.ui.selected_scene_actors(&host.commands),
+            std::array::from_fn(|slot| [5, 10].contains(&slot)),
+        );
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.fonts().build_rgba32_texture();
+        for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+            context.io_mut().display_size = size;
+            context
+                .io_mut()
+                .add_mouse_pos_event([size[0] - 1., size[1] - 1.]);
+            super::super::camera::configure_projection(
+                &mut host.arena.scene.camera_mut(),
+                size[0] / size[1],
+            )
+            .unwrap();
+            host.draw_ui(context.frame(), &models);
+            let draw = context.render();
+            let mut labels = Vec::new();
+            for slot in [5, 10] {
+                let actor = host.commands.battle().actor(slot).unwrap();
+                let anchor = host.arena.label_anchor(slot, actor.role_id).unwrap();
+                let (text, baseline) = host
+                    .ui
+                    .scene_label(
+                        &host.commands,
+                        &host.arena.scene.camera(),
+                        size,
+                        slot,
+                        anchor,
+                    )
+                    .unwrap();
+                assert_eq!(text, format!("1/{}", actor.vitals.maximum.hp));
+                assert!(
+                    draw.draw_lists()
+                        .any(|list| list.vtx_buffer().iter().any(|vertex| {
+                            vertex.col == [255; 4]
+                                && vertex.pos[0] >= baseline[0] as f32
+                                && vertex.pos[0] < baseline[0] as f32 + 10. * text.len() as f32
+                                && vertex.pos[1] >= baseline[1] as f32 - 20.
+                                && vertex.pos[1] <= baseline[1] as f32
+                        })),
+                    "group target {slot} label missing at {size:?}"
+                );
+                labels.push(baseline);
+            }
+            assert_ne!(labels[0], labels[1]);
+            assert!(host.ui.take_pending().is_none());
+            assert!(host.commands.ready_actors().any(|slot| slot == 0));
+        }
+        drop(context);
         assert!(host.select_spell_target(316, 5));
         assert!(!host.select_spell_target(316, 5));
         let mp = host.commands.battle().actor(0).unwrap().vitals.current.mp;
@@ -375,7 +461,7 @@ mod tests {
                 let anchor = host.arena.label_anchor(0, source.role_id).unwrap();
                 let source_text = host
                     .ui
-                    .scene_label(&host.commands, &host.arena.scene.camera(), size, anchor)
+                    .scene_label(&host.commands, &host.arena.scene.camera(), size, 0, anchor)
                     .unwrap()
                     .0;
                 assert_eq!(
@@ -396,7 +482,10 @@ mod tests {
                     context.render();
                     if !down {
                         let slot = if invulnerable { 5 } else { 10 };
-                        assert_eq!(host.ui.selected_scene_actor(), Some(slot));
+                        assert_eq!(
+                            host.ui.selected_scene_actors(&host.commands),
+                            std::array::from_fn(|index| index == slot)
+                        );
                         let role = host.commands.battle().actor(slot).unwrap().role_id;
                         if slot == 10 {
                             assert!(host.arena.label_anchor(slot, role).is_none());
@@ -409,7 +498,13 @@ mod tests {
                         let anchor = host.arena.label_anchor(slot, role).unwrap();
                         let label = host
                             .ui
-                            .scene_label(&host.commands, &host.arena.scene.camera(), size, anchor)
+                            .scene_label(
+                                &host.commands,
+                                &host.arena.scene.camera(),
+                                size,
+                                slot,
+                                anchor,
+                            )
                             .unwrap();
                         assert_eq!(label.0, skin.role_name(role.unwrap()).unwrap());
                         assert_ne!(label.0, models[slot]);
@@ -420,6 +515,7 @@ mod tests {
                                     &host.commands,
                                     &host.arena.scene.camera(),
                                     size,
+                                    slot,
                                     anchor,
                                 )
                                 .unwrap(),
@@ -428,7 +524,10 @@ mod tests {
                         );
                         entity.transform().borrow_mut().set_position(&position);
                     } else {
-                        assert_eq!(host.ui.selected_scene_actor(), None);
+                        assert_eq!(
+                            host.ui.selected_scene_actors(&host.commands),
+                            [false; ACTOR_SLOTS]
+                        );
                     }
                     assert!(
                         host.commands.ready_actors().any(|slot| slot == 0),
@@ -1904,15 +2003,28 @@ impl BattlePresentationHost {
             guard_supported,
             scene_hits,
         );
-        if let Some(slot) = self.ui.selected_scene_actor() {
+        for (slot, selected) in self
+            .ui
+            .selected_scene_actors(&self.commands)
+            .into_iter()
+            .enumerate()
+        {
+            if !selected {
+                continue;
+            }
             let role = self
                 .commands
                 .battle()
                 .actor(slot)
                 .and_then(|actor| actor.role_id);
             if let Some(anchor) = self.arena.label_anchor(slot, role) {
-                self.ui
-                    .draw_scene_label(ui, &self.commands, &self.arena.scene.camera(), anchor);
+                self.ui.draw_scene_label(
+                    ui,
+                    &self.commands,
+                    &self.arena.scene.camera(),
+                    slot,
+                    anchor,
+                );
             }
         }
     }

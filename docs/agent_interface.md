@@ -533,6 +533,128 @@ Single spells use initiative priority before the HP fallback; group spells
 skip priority. Group masks are independent of their default anchor's
 eligibility and exclude disabled, removed and invulnerable targets under
 the controlled ordinary-actor flags.
+The trial now carries the whole selection mask into initiative markers,
+scene labels and enemy-status rows instead of displaying only the group's
+anchor. Original `0x4fd657..0x4fd6c3` writes controller flags `0x112` and
+`0x118` for every masked actor; 48 target configurations and their zero-mask
+clearing controls verify these writes with controlled controller storage.
+Four-viewport real-art tests check both group markers, changed eligibility
+independently of the anchor, and confirmation/back cleanup. The real-asset
+CPU host also renders both group targets' labels at four viewport sizes
+before the existing owned-cast/effect/settlement/save round trip.
+This fixes label/initiative routing, not the `0x112` model-material pulse:
+its native lighting-replacement and two-pass transparency backend remains
+unimplemented, as do full native modal/widget ownership and GPU acceptance.
+
+Another 84 original `0x50a0ca..0x50a15d` controls execute the pulse,
+effect selection, `gbRenderEffect::SetVariant` and `0x536fc0` model wrapper.
+They verify equal RGB components, ordinary/two-pass effect dispatch and a
+null effect when selection is clear. The wrapper forwards the effect to
+virtual slot `0x10`, which the original actor vtable identifies as
+`gbActor::Attach` (`0x10003200`), not its later `Render` callback.
+This is not evidence of a delayed persistent material assignment.
+The caller writes only three floats and leaves the
+adjacent fourth stack DWORD unchanged. Both packed effects declare
+`VECTOR specular`; the setter passes byte count `-1`.
+The original effect runtime is embedded in `gbengine.dll`, not an
+unavailable external D3DX DLL. Another 36 controls execute its
+`0x100722a3` setter, handle resolution, typed copy and dirty bookkeeping:
+controlled float4 reflection copies the adjacent stack DWORD as alpha,
+while float3 copies only RGB.
+
+Subsequent research executes the embedded original compiler, serializer,
+reflection and effect runtime on both shipped effects and `default.gbf`.
+Ten original shader-state CRT initializers must run first: omitting them
+misdispatches the shader assignment. Both specular parameters reflect as
+one float4, 16 bytes. Another 36 coupled controls run the original pulse
+and setter against these compiled effects, then verify the exact RGBA
+uploaded to vertex constant `c4`. All three compiled vertex shaders move
+all four components from `c4` to diffuse output `oD0`. The adjacent stack
+canary therefore reaches shader alpha; the probe does not establish its
+natural caller-stack value. Assuming alpha one remains a deliberate
+replacement policy, not recovered native behavior.
+These controls also execute the actual actor `Attach`: visible controls
+forward the actor and selected/null effect to the definition's submission
+method; a culled control returns before submission. Bounds, visibility
+and definition submission are controlled leaves, with shadow attachment
+disabled. Effect passes execute separately against the submitted effect;
+this does not yet reproduce the native render queue and mesh drawing.
+
+Follow-up probes execute concrete MV3/MSH definition submission, original
+render-record allocation and empty-light-list population in 36 controls.
+MV3 `0x10009b20`/`0x10009ea0` forwards the selected effect to every material
+group, retaining each group's texture-array pointer and packed
+frame/mesh/group key. Clearing selection returns to ordinary effect lookup.
+MSH `0x10008df0` ignores the supplied effect: applying the same highlight
+override indiscriminately to both formats would not reproduce this path.
+Another 48 selected MV3 render setups execute the actual actor/definition
+callbacks and per-material parameter preparation. Actor opacity is read
+at draw time, but does not scale the selected shader's specular RGBA.
+These controls use synthetic definition/material/motion records and
+controlled visibility, not native asset loading or vertex generation.
+
+Six original dynamic-buffer draw controls and 12 complete
+`gbSceneGraph::End` (`0x10014f40`) traversals recover pass ownership.
+The draw wrapper uses `Begin` flags **zero**, unlike the isolated
+flags-three controls above. Original effect-runtime calls construct,
+capture and apply saved D3D state blocks; the recording-device model
+verifies restoration of alpha reference/comparison, depth/blend state,
+samplers, shader binding and constants. Both controlled render-record
+partitions are covered. The scene graph sets effect-manager `+0x824`,
+owns one Begin/End per effect batch and loops **passes outside records**:
+three groups using the two-pass effect draw in order `0,0,0,1,1,1`,
+not `0,1,0,1,0,1`. The dynamic-buffer driver suppresses its own pass loop
+while that batch is active. Each recorded draw retains the pulse RGBA
+despite controlled actor opacity; the fourth component remains a canary.
+Two further group controls queue two actors with different transforms and
+opacities into one effect batch. Their six groups retain distinct
+per-actor matrix uploads and unchanged pulse RGBA, with the same
+pass-outside-records order across both actors.
+Queue traversal includes sorting, actor/definition callbacks, material
+setup, the original draw driver and empty blade/shadow cleanup. Buffer
+lookup/lock and D3D state blocks/draws are controlled, and vertex
+decompression is bypassed with a supplied stream. This establishes native
+CPU dispatch and batch/state ownership, not original geometry or pixels.
+
+Original `0x1001d23d` installs `default.gbf` at effect-manager `+0x18`;
+`BeginScene` invokes it through `0x1001d100`. Executing this original
+wrapper confirms `SRCALPHA/INVSRCALPHA`, additive blend operation, enabled
+depth testing/writes with `LESS`, clockwise culling and disabled fog.
+It does not reset alpha reference or comparison. Six inherited-state
+controls verify that the ordinary selection effect preserves both,
+whereas the two-pass effect explicitly uses `>=245` without depth writes,
+then `>0` with depth writes. Both passes use `LESS`. There is no evidence
+for substituting the renderer's generic 0.5 cutoff.
+Allocation, OS synchronization and D3D calls are controlled recording
+leaves; the optional external shader validator is absent. This is native
+compiler/runtime evidence, including saved-state dispatch against the
+owned device model, not original GPU acceptance. The model backend remains
+disabled pending format-aware batch integration, explicit alpha policy
+and instance/frame lifetime checks.
+
+Subsequent controls execute the complete native device-create routine
+`1001a790` through return: 20 mode/vertex-processing/cursor combinations
+make no render-state writes with controlled OS/COM leaves. Another 18
+controls compose full `BeginScene` (`10018cd0`, including parent
+`1001db10` and the compiled default effect) with selected scene-graph
+batches. Supplied alpha-reference/function pairs survive frame setup and
+ordinary selection; the two-pass effect replaces them during drawing
+and restores them afterward. Clear and wireframe branches are exercised.
+This narrows ownership but does not establish natural D3D/driver defaults:
+the ordinary effect's inherited alpha-test policy remains unresolved.
+
+The Vulkan actor-texture prerequisite is now implemented: actor images
+use the separate straight-alpha cache entry, with premultiplication only
+after fragment sampling. This retains the existing shared PMA blend/fog
+and model-opacity behavior while preserving straight RGB during filtering.
+Non-Vulkan actor uploads retain their previous handling. The actual
+Vulkan actor-alpha regression now loads an encoded two-texel image through
+`Pal3ActorMaterialDef` with an existing same-name PMA cache entry. Readback
+checks the opaque texel, transparent texel, their linear midpoint and
+half model opacity; the prior dynamic/static instance-isolation,
+queued-frame and material-restoration checks also pass. These are owned
+renderer reference pixels, not original-game GPU parity or enabled
+selected-model rendering.
 
 The trial now loads the original panel and six two-state tab images,
 displays compact owned rows (including explicitly disabled unsupported
@@ -1083,6 +1205,68 @@ enemy AI, Attack controls and settlement. With texture services it uses the
 native result UI flow described above; the no-texture fallback accepts Continue
 or Enter. Full native ending presentation, in-flight Defend handoff, terrain
 selection and ordinary exploration encounters remain unfinished.
+The ordinary formation-generation prerequisite is implemented separately from
+world activation. Original `407560` reads the three enemy IDs at SCN role
+`74/78/7c` and only the low byte of `80` as the count. Its generator
+`4118d0`/`569020` removes empty palette entries without deduplicating repeated
+IDs, samples with replacement and consumes one EXE CRT random draw per enemy,
+even for a single-entry palette. This uses seed `60ac60`, **not** combat seed
+`5dfdec`; subsequent `4ed170` slot shuffling consumes its separate 200 combat
+draws, including for an empty formation. The implementation accepts an explicit
+caller-owned CRT seed and rejects oversized formations or a positive count with
+an empty palette before mutation; it does not invent RNG seeding/lifetime rules.
+The original executable passes 148 composed generation/shuffle controls and
+216 wrapper controls over all 27 authored M01 encounter records, including the
+native `c10cc1` count-six override. Its helper-item meaning is not assumed.
+The owned generator agrees with both sets through
+`PAL3_ENCOUNTER_FORMATION_ORACLE`.
+
+The contact-stage prerequisite is also implemented, without admitting ordinary
+world encounters. `EncounterContact` preserves native `417420`'s enabled/current-
+player, signed RoleInput counter, player action4, game mode2 and two blocker-list
+count gates. It uses the separate logical/navigation height at actor+a4: the
+height difference must be strictly below24, and the original extended-precision
+3D distance must be strictly below the sum of actor radii. A stored f32 distance
+below12 skips facing classification. Otherwise, `41ba10` considers each actor
+facing the other only when its extended distance is at most500 and either its
+stored distance is below1 or its normalized forward dot product is strictly
+positive. Perpendicular/zero forward vectors do not count as facing at normal
+distances. Explicit native vector stores and x87 intermediate ordering are
+preserved, including tangencies and the different extended/stored thresholds.
+Nonfinite inputs or negative radii are rejected as an owned safety policy.
+
+A rear approach is an intent, **not an automatic ready meter**.
+`BattleSetup::ordinary` composes the native 200-draw slot shuffle, all five
+saved-character weapon-pattern initializations, `4edc60`'s opening roll, then
+timeline initialization. Normal approaches consume no opening draw; rear
+approaches consume one combat draw and grant the corresponding side ready meters
+only when `rand()%1024 <512`. Existing `BattleSetup::new` retains fixed/scripted
+slot order and already-resolved openings unchanged. Formation sampling still
+uses the separate EXE CRT stream.
+
+Local original instructions pass139 contact/opening controls,19 global/list
+gate controls,163 complete facing controls and72 composed ordinary setup/timeline
+controls. Full player stop `4181e0`, including `4142e0`, `412710` and `412940`,
+executes before the authored `407560` formation wrapper; movement/reset metadata,
+cached destination and once-before-request ordering are checked. NPC base tick,
+party model clip/speed playback and downstream battle request remain controlled
+leaves; the NPC phase4 fixture deliberately bypasses patrol/chase transitions.
+Owned contact and complete scalar setup agree through
+`PAL3_WORLD_ENCOUNTER_ORACLE` and `PAL3_SETUP_ORACLE` respectively. These geometry
+controls use explicit x87 CW037f, not a recovered natural Windows FPU profile.
+
+Command27's original registry/handler `4365e0 -> 41e720` identifies global
+`58b230` as the signed, nested RoleInput counter, initially1: zero arguments
+decrement it, nonzero arguments increment it, and only positive counts enable
+the contact path. Seventeen original handler steps cover nested disables/enables,
+missing arguments, signed wrapping, five saved-party notifications and the
+player action3-to2 transition. Notification callbacks are recording leaves.
+Native script entry/exit also balance this counter (`4229ca`/`422be7`, statically
+traced); the current host adventure-input boolean must not be substituted for it.
+Host counter/script ownership, blocker-list lifecycle, full NPC AI, logical-height
+binding, world enemy death/escape/cooldown/respawn, CRT stream seeding/lifetime,
+exploration helper effects and ordinary battle admission remain gated.
+
 Spell names and poison status use a basic trial window; spell VFX,
 screen tint and spell audio are **not rendered**. The production effect
 graph/backend admission gates are unchanged.

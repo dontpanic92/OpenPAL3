@@ -2,6 +2,7 @@ use super::{
     CombatRng,
     ai::EnemyAiProfile,
     battle::{BattleState, PhysicalActor},
+    encounters::EncounterApproach,
     loot::StealPool,
     sword::MagicSwordCharge,
     timeline::{ACTOR_SLOTS, Opening},
@@ -24,12 +25,18 @@ pub enum SetupError {
 }
 
 /// Scalar combat-entry state, before arena/presentation and death-animation setup.
-/// Enemy IDs are already in runtime slot order; encounter selection is separate.
+/// `new` accepts runtime slot order and an already resolved opening. `ordinary`
+/// accepts a generated formation and approach, then shuffles and rolls the opening.
 /// Unsupported equipment remains marked and cannot enter physical execution.
 pub struct BattleSetup {
     pub battle: BattleState,
     pub enemy_profiles: [Option<EnemyAiProfile>; 6],
     pub formation_slots: [Option<u8>; ACTOR_SLOTS],
+}
+
+enum SetupOpening {
+    Fixed(Opening),
+    Ordinary(EncounterApproach),
 }
 
 impl BattleSetup {
@@ -40,6 +47,53 @@ impl BattleSetup {
         data: &StatsData,
         enemies: [Option<u32>; 6],
         opening: Opening,
+        rng: CombatRng,
+        money: i32,
+    ) -> Result<Self, SetupError> {
+        Self::build(
+            party,
+            stats,
+            magic,
+            data,
+            enemies,
+            SetupOpening::Fixed(opening),
+            rng,
+            money,
+        )
+    }
+
+    /// Native ordinary entry: shuffle first, then weapon draws, opening roll,
+    /// and timeline initialization. The EXE CRT formation stream is separate.
+    pub fn ordinary(
+        party: &PartyState,
+        stats: &StatsState,
+        magic: &MagicState,
+        data: &StatsData,
+        mut enemies: [Option<u32>; 6],
+        approach: EncounterApproach,
+        mut rng: CombatRng,
+        money: i32,
+    ) -> Result<Self, SetupError> {
+        shuffle_enemy_slots(&mut enemies, &mut rng);
+        Self::build(
+            party,
+            stats,
+            magic,
+            data,
+            enemies,
+            SetupOpening::Ordinary(approach),
+            rng,
+            money,
+        )
+    }
+
+    fn build(
+        party: &PartyState,
+        stats: &StatsState,
+        magic: &MagicState,
+        data: &StatsData,
+        enemies: [Option<u32>; 6],
+        opening: SetupOpening,
         mut rng: CombatRng,
         money: i32,
     ) -> Result<Self, SetupError> {
@@ -189,6 +243,10 @@ impl BattleSetup {
             actor.formation = i32::from(formation_slots[role].unwrap());
             actors[role] = Some(actor);
         }
+        let opening = match opening {
+            SetupOpening::Fixed(opening) => opening,
+            SetupOpening::Ordinary(approach) => approach.roll(&mut rng),
+        };
         Ok(Self {
             battle: BattleState::with_rng(actors, opening, rng, money)
                 .with_party_magic(magic.clone()),
@@ -196,6 +254,40 @@ impl BattleSetup {
             formation_slots,
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormationError {
+    TooManyEnemies,
+    EmptyPalette,
+}
+
+/// Native 0x4118d0/0x569020 ordinary formation, before combat slot shuffling.
+/// The caller supplies the EXE CRT stream, not the separate combat RNG.
+pub fn generate_ordinary_enemy_slots(
+    count: u8,
+    palette: [u32; 3],
+    crt_seed: &mut u32,
+) -> Result<[Option<u32>; 6], FormationError> {
+    if count > 6 {
+        return Err(FormationError::TooManyEnemies);
+    }
+    let mut choices = [0; 3];
+    let mut choice_count = 0;
+    for id in palette.into_iter().filter(|&id| id != 0) {
+        choices[choice_count] = id;
+        choice_count += 1;
+    }
+    if count != 0 && choice_count == 0 {
+        return Err(FormationError::EmptyPalette);
+    }
+    let mut rng = CombatRng::new(*crt_seed);
+    let mut enemies = [None; 6];
+    for slot in &mut enemies[..usize::from(count)] {
+        *slot = Some(choices[rng.next_u15() as usize % choice_count]);
+    }
+    *crt_seed = rng.state();
+    Ok(enemies)
 }
 
 /// Native 0x4ed170 ordinary-encounter permutation: 100 pairs of slot draws,
@@ -213,6 +305,112 @@ mod tests {
     use super::*;
     use common::store_ext::StoreExt2;
     use serde::Deserialize;
+
+    #[test]
+    fn ordinary_formations_compact_holes_without_deduplicating_palette_weights() {
+        for (palette, expected) in [
+            ([0, 7302, 7303], [7302, 7303, 7303, 7303, 7302, 7303]),
+            ([7301, 7301, 7303], [7301, 7301, 7303, 7301, 7301, 7301]),
+        ] {
+            let mut seed = 6;
+            assert_eq!(
+                generate_ordinary_enemy_slots(6, palette, &mut seed),
+                Ok(expected.map(Some))
+            );
+            assert_eq!(seed, 2317203060);
+        }
+    }
+
+    #[test]
+    fn ordinary_formations_draw_for_single_choices_but_not_empty_formations() {
+        let mut seed = 6;
+        assert_eq!(
+            generate_ordinary_enemy_slots(3, [7301, 0, 0], &mut seed),
+            Ok([Some(7301), Some(7301), Some(7301), None, None, None])
+        );
+        assert_eq!(seed, 1973904051);
+        assert_eq!(
+            generate_ordinary_enemy_slots(0, [0; 3], &mut seed),
+            Ok([None; 6])
+        );
+        assert_eq!(seed, 1973904051);
+        for (count, palette, error) in [
+            (7, [7301, 0, 0], FormationError::TooManyEnemies),
+            (1, [0; 3], FormationError::EmptyPalette),
+        ] {
+            assert_eq!(
+                generate_ordinary_enemy_slots(count, palette, &mut seed),
+                Err(error)
+            );
+            assert_eq!(seed, 1973904051);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ENCOUNTER_FORMATION_ORACLE from local original executable"]
+    fn original_ordinary_formations_and_authored_role_wrappers_match() {
+        #[derive(Deserialize)]
+        struct Case {
+            count: u8,
+            palette: [u32; 3],
+            crt_seed: u32,
+            combat_seed: u32,
+            generated: [Option<u32>; 6],
+            next_crt_seed: u32,
+            shuffled: [Option<u32>; 6],
+            next_combat_seed: u32,
+            combat_draws: u32,
+        }
+        #[derive(Deserialize)]
+        struct Wrapper {
+            palette: [u32; 3],
+            packed_mode: u32,
+            force_six: bool,
+            crt_seed: u32,
+            next_crt_seed: u32,
+            enemies: [Option<u32>; 6],
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+            wrappers: Vec<Wrapper>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ENCOUNTER_FORMATION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty() && !oracle.wrappers.is_empty());
+        for (index, case) in oracle.cases.iter().enumerate() {
+            let mut seed = case.crt_seed;
+            let mut enemies =
+                generate_ordinary_enemy_slots(case.count, case.palette, &mut seed).unwrap();
+            assert_eq!(enemies, case.generated, "formation {index}");
+            assert_eq!(seed, case.next_crt_seed, "CRT RNG {index}");
+            let mut combat_rng = CombatRng::new(case.combat_seed);
+            shuffle_enemy_slots(&mut enemies, &mut combat_rng);
+            assert_eq!(enemies, case.shuffled, "slot shuffle {index}");
+            assert_eq!(
+                (combat_rng.state(), combat_rng.draws()),
+                (case.next_combat_seed, case.combat_draws),
+                "combat RNG {index}"
+            );
+            assert_eq!(seed, case.next_crt_seed);
+        }
+        for (index, case) in oracle.wrappers.iter().enumerate() {
+            let mut seed = case.crt_seed;
+            let count = if case.force_six {
+                6
+            } else {
+                case.packed_mode as u8
+            };
+            assert_eq!(
+                generate_ordinary_enemy_slots(count, case.palette, &mut seed),
+                Ok(case.enemies),
+                "authored role {index}"
+            );
+            assert_eq!(seed, case.next_crt_seed, "authored CRT RNG {index}");
+        }
+    }
 
     #[test]
     fn setup_rejects_unknown_data_and_unsupported_poison_without_changing_world_stats() {
@@ -339,6 +537,8 @@ mod tests {
             seed: u32,
             opening: u8,
             random_patterns: bool,
+            #[serde(default)]
+            ordinary: bool,
             result: ResultState,
         }
         #[derive(Deserialize)]
@@ -377,24 +577,42 @@ mod tests {
         assert!(!oracle.cases.is_empty() && !oracle.shuffle.is_empty());
         for (index, case) in oracle.cases.iter().enumerate() {
             let (party, stats) = states(case.members, &case.characters);
-            let setup = BattleSetup::new(
-                &party,
-                &stats,
-                &MagicState::default(),
-                if case.random_patterns {
-                    &random_data
-                } else {
-                    &data
-                },
-                case.enemies,
-                match case.opening {
-                    1 => Opening::PartyReady,
-                    2 => Opening::EnemiesReady,
-                    _ => Opening::Normal,
-                },
-                CombatRng::new(case.seed),
-                123,
-            )
+            let data = if case.random_patterns {
+                &random_data
+            } else {
+                &data
+            };
+            let setup = if case.ordinary {
+                BattleSetup::ordinary(
+                    &party,
+                    &stats,
+                    &MagicState::default(),
+                    data,
+                    case.enemies,
+                    match case.opening {
+                        1 => EncounterApproach::PartyBehind,
+                        2 => EncounterApproach::EnemiesBehind,
+                        _ => EncounterApproach::Normal,
+                    },
+                    CombatRng::new(case.seed),
+                    123,
+                )
+            } else {
+                BattleSetup::new(
+                    &party,
+                    &stats,
+                    &MagicState::default(),
+                    data,
+                    case.enemies,
+                    match case.opening {
+                        1 => Opening::PartyReady,
+                        2 => Opening::EnemiesReady,
+                        _ => Opening::Normal,
+                    },
+                    CombatRng::new(case.seed),
+                    123,
+                )
+            }
             .unwrap();
             for slot in 0..ACTOR_SLOTS {
                 let expected = &case.result.actors[slot];

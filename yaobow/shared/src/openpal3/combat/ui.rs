@@ -99,15 +99,34 @@ impl BattleUi {
         self.skin.is_some() && self.selecting_target
     }
 
-    pub(super) fn selected_scene_actor(&self) -> Option<usize> {
+    pub(super) fn selected_scene_actors(&self, commands: &BattleCommands) -> [bool; ACTOR_SLOTS] {
+        let empty = [false; ACTOR_SLOTS];
         if self.skin.is_none() || self.pending.is_some() {
-            return None;
+            return empty;
         }
-        if self.selecting_target {
+        let selected = if self.selecting_target {
+            if let Some(spell) = self.spell {
+                let Some(definition) = self.spell_data.as_ref().and_then(|data| data.magic(spell))
+                else {
+                    return empty;
+                };
+                return match self.target.and_then(|anchor| {
+                    spell_selection::targets(commands.battle(), definition.target_mode, anchor)
+                }) {
+                    Some(SpellTargets::Single(target)) => {
+                        std::array::from_fn(|slot| slot == target)
+                    }
+                    Some(SpellTargets::Group(mask)) => mask,
+                    None => empty,
+                };
+            }
             self.target
         } else {
             self.source
-        }
+        };
+        std::array::from_fn(|slot| {
+            selected == Some(slot) && commands.battle().actor(slot).is_some()
+        })
     }
 
     pub(super) fn scene_label(
@@ -115,9 +134,17 @@ impl BattleUi {
         commands: &BattleCommands,
         camera: &radiance::scene::Camera,
         size: [f32; 2],
+        slot: usize,
         anchor: radiance::math::Vec3,
     ) -> Option<(String, [i32; 2])> {
-        let slot = self.selected_scene_actor()?;
+        if !self
+            .selected_scene_actors(commands)
+            .get(slot)
+            .copied()
+            .unwrap_or(false)
+        {
+            return None;
+        }
         let actor = commands.battle().actor(slot)?;
         let skin = self.skin.as_ref()?;
         let name = actor.role_id.and_then(|id| skin.role_name(id));
@@ -138,13 +165,14 @@ impl BattleUi {
         ui: &Ui,
         commands: &BattleCommands,
         camera: &radiance::scene::Camera,
+        slot: usize,
         anchor: radiance::math::Vec3,
     ) {
         if let Some((text, position)) =
-            self.scene_label(commands, camera, ui.io().display_size, anchor)
+            self.scene_label(commands, camera, ui.io().display_size, slot, anchor)
         {
             super::target_label::draw(ui, &text, position);
-            if let Some(slot) = self.selected_scene_actor().filter(|&slot| slot >= 5) {
+            if slot >= 5 {
                 if let Some(actor) = commands.battle().actor(slot) {
                     self.skin
                         .as_ref()
@@ -460,10 +488,7 @@ impl BattleUi {
             scene_hits,
         );
         if let Some(skin) = &self.skin {
-            let mut selected = [false; ACTOR_SLOTS];
-            if let Some(slot) = self.selected_scene_actor() {
-                selected[slot] = true;
-            }
+            let selected = self.selected_scene_actors(commands);
             let markers = self.timeline.markers(commands.battle(), selected, self.now);
             skin.timeline(ui, &self.models, &markers);
         }
@@ -2089,10 +2114,81 @@ mod tests {
             }
             assert_eq!(panel.spell, Some(331), "{size:?}");
             assert!(panel.selecting_target);
+            assert_eq!(
+                panel.selected_scene_actors(&commands),
+                std::array::from_fn(|slot| [5, 8].contains(&slot)),
+                "group targets must not collapse to their anchor"
+            );
+            let ui = context.frame();
+            panel.draw(ui, &commands, &names);
+            let markers = panel.timeline.markers(
+                commands.battle(),
+                panel.selected_scene_actors(&commands),
+                0.,
+            );
+            assert_eq!(
+                markers
+                    .iter()
+                    .filter(|marker| marker.tint != u32::MAX)
+                    .map(|marker| marker.slot)
+                    .collect::<Vec<_>>(),
+                [5, 8],
+            );
+            let draw = context.render();
+            let timeline_rect = [[460., 8.], [524., 8.], [524., 72.], [460., 72.]]
+                .map(|pos| [canvas[0] + pos[0] * scale, canvas[1] + pos[1] * scale]);
+            assert_eq!(
+                draw.draw_lists()
+                    .map(|list| list
+                        .vtx_buffer()
+                        .windows(4)
+                        .filter(|vertices| {
+                            vertices.iter().map(|vertex| vertex.pos).eq(timeline_rect)
+                                && vertices
+                                    .iter()
+                                    .all(|vertex| vertex.col == [255, 126, 126, 255])
+                        })
+                        .count())
+                    .sum::<usize>(),
+                2,
+                "both group initiative markers must pulse at {size:?}"
+            );
+            panel.target = Some(5);
+            for change in ["disabled", "removed", "invulnerable", "empty"] {
+                let actors = std::array::from_fn(|slot| {
+                    commands.battle().actor(slot).cloned().map(|mut actor| {
+                        if slot == 5 {
+                            actor.vitals.enabled = change != "disabled" && change != "empty";
+                            actor.vitals.removed = change == "removed";
+                            actor.vitals.invulnerable = change == "invulnerable";
+                        } else if slot == 8 && change == "empty" {
+                            actor.vitals.enabled = false;
+                        }
+                        actor
+                    })
+                });
+                let changed =
+                    BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 6, 0));
+                assert_eq!(
+                    panel.selected_scene_actors(&changed),
+                    std::array::from_fn(|slot| slot == 8 && change != "empty"),
+                    "group highlight must recheck eligibility independently of its anchor: {change}"
+                );
+            }
+            assert!(panel.choose_target(&commands, 8));
+            assert_eq!(panel.selected_scene_actors(&commands), [false; ACTOR_SLOTS]);
             panel.back();
             assert!(panel.selecting_spell);
+            assert_eq!(
+                panel.selected_scene_actors(&commands),
+                std::array::from_fn(|slot| slot == 0)
+            );
             assert_eq!(panel.spell_tabs[0], 3);
             assert!(panel.begin_spell(&commands, 301));
+            assert_eq!(
+                panel.selected_scene_actors(&commands),
+                std::array::from_fn(|slot| Some(slot) == panel.target)
+            );
             assert!(panel.choose_target(&commands, 5));
             assert!(panel.apply_pending(&mut commands).unwrap().is_some());
             assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);

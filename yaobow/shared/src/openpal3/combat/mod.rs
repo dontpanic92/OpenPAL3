@@ -12,6 +12,7 @@ pub mod commands;
 pub mod effect_instances;
 pub mod effect_playback;
 pub mod effect_world;
+pub mod encounters;
 pub mod ending_exp;
 pub mod ending_gains;
 pub mod ending_group;

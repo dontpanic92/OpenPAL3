@@ -766,6 +766,7 @@ impl LitMaterialDef {
 /// single-texture setup as [`LitMaterialDef`], but bound to the PAL3-specific
 /// skin shader (≤2 nearest lights, hard N·L clamp, flat ambient) that mirrors
 /// the original `gfxscript/skin_lit*.cg`. Used by PAL3 roles/scenery.
+/// Vulkan keeps textures straight until sampling, then premultiplies the output.
 pub struct Pal3ActorMaterialDef;
 impl Pal3ActorMaterialDef {
     pub fn create<R: Read>(
@@ -780,18 +781,21 @@ impl Pal3ActorMaterialDef {
         get_reader: impl FnOnce(&str) -> Option<R>,
         sampler: SamplerDef,
     ) -> MaterialDef {
-        let texture =
-            TextureStore::get_or_update(texture_name, || match get_reader(texture_name) {
-                Some(mut r) => {
-                    let mut buf = Vec::new();
-                    r.read_to_end(&mut buf).unwrap();
-                    image::load_from_memory(&buf)
-                        .or_else(|_| image::load_from_memory_with_format(&buf, ImageFormat::Tga))
-                        .and_then(|img| Ok(img.to_rgba8()))
-                        .ok()
-                }
-                _ => None,
-            });
+        let load = || match get_reader(texture_name) {
+            Some(mut r) => {
+                let mut buf = Vec::new();
+                r.read_to_end(&mut buf).unwrap();
+                image::load_from_memory(&buf)
+                    .or_else(|_| image::load_from_memory_with_format(&buf, ImageFormat::Tga))
+                    .and_then(|img| Ok(img.to_rgba8()))
+                    .ok()
+            }
+            _ => None,
+        };
+        #[cfg(vulkan)]
+        let texture = TextureStore::get_or_update_straight(texture_name, load);
+        #[cfg(not(vulkan))]
+        let texture = TextureStore::get_or_update(texture_name, load);
 
         MaterialDef::builder(ShaderProgram::Pal3Actor)
             .debug_name("pal3_actor_material")

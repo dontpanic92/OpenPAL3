@@ -245,6 +245,16 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, actor_alpha: bool) {
             );
         }
         if actor_alpha {
+            check_actor_sampling(
+                &device,
+                &allocator,
+                &runner,
+                &descriptors,
+                &manager,
+                &shaders,
+                &mut textures,
+                &mut target,
+            );
             for (dynamic, blend) in [(true, BlendMode::AlphaTest), (false, BlendMode::Opaque)] {
                 check_actor_alpha(
                     &device,
@@ -863,6 +873,134 @@ impl QuadReadback<'_> {
         self.readback
             .read_into_vec((self.extent.width * self.extent.height * 4) as usize)
     }
+}
+
+fn check_actor_sampling(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+) {
+    use crate::{
+        comdef::IEntityExt, math::Mat44, rendering::Pal3ActorMaterialDef, scene::CoreEntity,
+    };
+    use std::io::Cursor;
+
+    let name = "test::pal3-actor-straight-filtering";
+    let image = image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).unwrap();
+    let _premultiplied = TextureStore::get_or_update(name, || Some(image.clone()));
+    let mut encoded = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let definition = Pal3ActorMaterialDef::create_with_sampler(
+        name,
+        |_| Some(Cursor::new(encoded.into_inner())),
+        SamplerDef {
+            mipmap_mode: MipmapMode::Disabled,
+            anisotropy: false,
+            ..SamplerDef::DEFAULT
+        },
+    )
+    .with_cull(CullMode::None);
+    let material = Rc::new(VulkanMaterial::new(
+        &definition,
+        device,
+        allocator,
+        runner,
+        textures,
+        shaders,
+        descriptors,
+    ));
+    let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
+    per_frame.set_lighting([1.; 3], &[]);
+    let ubo =
+        Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame]).unwrap();
+    let ubos = [ubo];
+    let frame_sets = descriptors
+        .allocate_per_frame_descriptor_sets(&ubos)
+        .unwrap();
+    for (u, alpha, expected) in [
+        (0.25f32, None, [255, 0, 0, 255]),
+        (0.5, None, [74, 20, 94, 168]),
+        (0.75, None, [20, 40, 60, 80]),
+        (0.5, Some(0.5), [47, 30, 77, 124]),
+    ] {
+        let mut bytes = vec![];
+        for (x, y) in [
+            (-1., -1.),
+            (1., -1.),
+            (-1., 1.),
+            (-1., 1.),
+            (1., -1.),
+            (1., 1.),
+        ] {
+            for value in [x, y, 0f32, 0., 0., 1., u, 0.5] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let object = Rc::new(
+            VulkanRenderObject::new(
+                VertexBuffer::new_with_data_blob(
+                    VertexComponents::POSITION
+                        | VertexComponents::NORMAL
+                        | VertexComponents::TEXCOORD,
+                    bytes,
+                ),
+                (0..6).collect(),
+                material.clone(),
+                false,
+                allocator,
+                runner,
+                manager,
+                descriptors,
+            )
+            .unwrap(),
+        );
+        assert!(object.set_alpha_override(alpha));
+        let entity = CoreEntity::create("actor sampling GPU".into(), true);
+        let mut component = RenderingComponent::new();
+        component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
+        entity.set_rendering_component(Some(Rc::new(component)));
+        let mut frame = DrawFrame::new(allocator, descriptors, manager);
+        frame.prepare(&[entity]);
+        let material = object.material_rc().clone();
+        let pixels = target.render_with(1., |device, cb, pipelines| {
+            let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+            device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
+            device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
+            device.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline_layout().vk_pipeline_layout(),
+                0,
+                &[
+                    frame_sets[0],
+                    frame.descriptor_set(),
+                    object.vk_descriptor_set(),
+                    frame.material_descriptor_set(&material),
+                ],
+                &[frame.get_offset(object.dub_index()) as u32],
+            );
+            unsafe {
+                device.vk_device().cmd_draw(cb, 6, 1, 0, 0);
+            }
+        });
+        for pixel in pixels.chunks_exact(4) {
+            assert!(
+                pixel
+                    .iter()
+                    .zip(expected)
+                    .all(|(&actual, expected)| actual.abs_diff(expected) <= 1),
+                "u={u} alpha={alpha:?} actual={pixel:?} expected={expected:?}"
+            );
+        }
+    }
+    descriptors.free_per_frame_descriptor_sets(&frame_sets);
 }
 
 fn check_actor_alpha(

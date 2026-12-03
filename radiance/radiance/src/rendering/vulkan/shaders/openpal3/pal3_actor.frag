@@ -49,7 +49,8 @@ void main() {
         discard;
     }
 
-    // finalPixel = texture * interpolated vertex color (ColorOp = Modulate).
+    // Filter straight RGB first; the shared blend pipeline expects PMA output.
+    sampled.rgb *= sampled.a;
     vec3 rgb = sampled.rgb * fragColor * mat.tint.rgb * mat.tint.a;
     outColor = vec4(rgb, sampled.a * mat.tint.a);
 
