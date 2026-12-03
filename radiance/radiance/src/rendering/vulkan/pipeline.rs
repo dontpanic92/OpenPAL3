@@ -200,12 +200,15 @@ impl Pipeline {
             ),
         };
         // Native quads sample straight RGB and use SRCALPHA for alpha too.
-        let (src_color, src_alpha) = if key.program == ShaderProgram::Pal3Quad
-            && matches!(key.blend, BlendMode::AlphaBlend | BlendMode::Additive)
-        {
-            (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
-        } else {
-            (src_color, src_alpha)
+        let (src_color, src_alpha) = match (key.program, key.blend) {
+            (ShaderProgram::Pal3Quad, BlendMode::AlphaBlend | BlendMode::Additive)
+            | (ShaderProgram::Pal3Particle, BlendMode::AlphaBlend) => {
+                (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
+            }
+            (ShaderProgram::Pal3Particle, BlendMode::Additive) => {
+                (vk::BlendFactor::ONE, vk::BlendFactor::ONE)
+            }
+            _ => (src_color, src_alpha),
         };
         // PAL3 CVD's opaque coverage pass is a real, non-blended alpha test.
         let blend_enable = blend_enable

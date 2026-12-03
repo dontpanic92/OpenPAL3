@@ -73,6 +73,7 @@ pub struct MaterialParams {
     pub light_colors: [[f32; 4]; 2],
     pub light_ambient: [[f32; 4]; 2],
     pub light_attenuation: [[f32; 4]; 2],
+    /// PAL3 particles use strict GREATER; a negative reference disables testing.
     pub alpha_ref: f32,
     /// Per-material scalar uploaded to the fragment shader as
     /// `MaterialParamsGpu.misc.y`. Currently consumed only by

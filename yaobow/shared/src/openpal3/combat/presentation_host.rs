@@ -78,6 +78,139 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; real actor clips and CPU host, not native GPU"]
+    fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
+        use crate::openpal3::{
+            combat::{
+                lifecycle::{BattleOutcome, BattleSettings},
+                settlement::BattleSettlement,
+            },
+            states::persistent_state::PersistentState,
+        };
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        let mut host = casting_host(assets.clone(), 0);
+        let actors = std::array::from_fn(|slot| {
+            host.commands
+                .battle()
+                .actor(slot)
+                .cloned()
+                .map(|mut actor| {
+                    if slot >= 5 {
+                        actor.vitals.current.hp = 1;
+                    }
+                    actor
+                })
+        });
+        let mut state = PersistentState::new("OpenPAL3".into());
+        for role in 0..5 {
+            state.party_mut().set_in_team(role, [0, 4].contains(&role));
+            while state.stats().character(role).unwrap().level() < 20 {
+                assert!(state.stats_mut().advance_level(role, &data));
+            }
+        }
+        assert!(state.magic_mut().learn(0, 316, &data));
+        host.commands = BattleCommands::new(
+            BattleState::new(actors, Opening::PartyReady, 6, 0)
+                .with_party_magic(state.magic().clone()),
+        );
+        host.commands.set_running(true);
+        host.enable_trial_casting(&assets).unwrap();
+        assert!(host.select_source(0));
+        assert!(host.select_spell_target(316, 5));
+        assert!(!host.select_spell_target(316, 5));
+        let mp = host.commands.battle().actor(0).unwrap().vitals.current.mp;
+        let hp = host.commands.battle().actor(5).unwrap().vitals.current.hp;
+        let mut effects = 0;
+        let mut animated = false;
+        let mut admitted = false;
+        for _ in 0..1800 {
+            let step = host.advance(1. / 60.).unwrap();
+            if let Some(result) = step.ui_command {
+                assert!(result.is_ok(), "{result:?}");
+                admitted = true;
+            }
+            for (source, cast) in step.casts {
+                assert_eq!(source, 0);
+                animated |= cast.animation_started;
+                effects += usize::from(
+                    cast.callback
+                        .is_some_and(|callback| callback.effect.is_some()),
+                );
+                if cast.animation_started {
+                    let controller =
+                        RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
+                    assert_eq!(
+                        controller.inner::<RoleController>().active_animation_name(),
+                        "z06"
+                    );
+                }
+            }
+            host.arena.scene.update(1. / 60.);
+            if admitted && !host.has_pending_presentations() {
+                break;
+            }
+        }
+        assert!(admitted && animated);
+        assert!(!host.has_pending_presentations());
+        assert_eq!(effects, 1);
+        assert_eq!(
+            host.commands.battle().actor(0).unwrap().vitals.current.mp,
+            mp - data.magic(316).unwrap().mp_cost
+        );
+        assert!(host.commands.battle().actor(5).unwrap().vitals.current.hp < hp);
+        assert_eq!(
+            host.commands
+                .battle()
+                .party_magic()
+                .unwrap()
+                .progress(0, 316)
+                .unwrap()
+                .uses,
+            1
+        );
+        assert_eq!(
+            host.commands.battle().actor(10).unwrap().vitals.current.hp,
+            0
+        );
+        assert_eq!(state.magic().progress(0, 316).unwrap().uses, 0);
+        let mut terminal = BattleTerminal::new(BattleSettings::default());
+        assert_eq!(
+            terminal.select(
+                host.commands.battle(),
+                TerminalSignals {
+                    rounds: host.commands.rounds(),
+                    blocking_hit_group: host.trial_terminal_blocked(),
+                    victory_group_active: false,
+                    active_presentations: 0,
+                }
+            ),
+            Some(TerminalPhase::Victory)
+        );
+        BattleSettlement::prepare(
+            host.commands.battle(),
+            &state,
+            &data,
+            BattleOutcome::Victory,
+            true,
+        )
+        .unwrap()
+        .commit(&mut state)
+        .unwrap();
+        let restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(restored.magic(), state.magic());
+        assert_eq!(restored.magic().progress(0, 316).unwrap().uses, 1);
+        host.arena.scene.unload();
+    }
+
+    #[test]
     #[ignore = "requires original assets via PAL3_ASSET_PATH"]
     fn shipped_live_ui_revalidates_target_invulnerability_before_admission() {
         let assets = Rc::new(AssetManager::new(
@@ -1601,6 +1734,9 @@ impl BattlePresentationHost {
                     .map_err(|error| anyhow::anyhow!("Cannot preload trial casting: {error:?}"))?;
             }
         }
+        if self.commands.battle().party_magic().is_some() {
+            self.ui.enable_player_spells(data.clone());
+        }
         self.trial_casting = Some((data, links));
         Ok(())
     }
@@ -1666,6 +1802,13 @@ impl BattlePresentationHost {
             .selected_source()
             .is_some_and(|source| self.guard_supported(source))
             && self.ui.choose_defend()
+    }
+
+    pub fn select_spell_target(&mut self, spell: u32, target: usize) -> bool {
+        self.trial_casting.is_some()
+            && self.ui.open_spells(&self.commands)
+            && self.ui.begin_spell(&self.commands, spell)
+            && self.ui.choose_target(&self.commands, target)
     }
 
     fn guard_supported(&self, source: usize) -> bool {
@@ -2023,6 +2166,58 @@ impl BattlePresentationHost {
         Ok(id)
     }
 
+    fn queue_player_spell_command(
+        &mut self,
+        source: usize,
+        spell: u32,
+        targets: super::magic::SpellTargets,
+    ) -> Result<ActionId, CommandError> {
+        if source >= 5
+            || !self.entry_finished
+            || self.blocked.is_some()
+            || self.ending.is_some()
+            || !self.turns_allowed
+            || self.round_limit_reached
+            || !self.arena.scene.is_active()
+            || !self.actor_idle()[source]
+            || self.queued[source].is_some()
+            || self.melees[source].is_some()
+            || self.guards[source].is_some()
+            || self.casts[source].is_some()
+        {
+            return Err(CommandError::NotReady);
+        }
+        let (data, links) = self
+            .trial_casting
+            .as_ref()
+            .ok_or(CommandError::UnsupportedPresentation)?;
+        BattleUi::validate_spell_selection(&self.commands, source, spell, targets, data)?;
+        let link = links
+            .get(spell)
+            .ok_or(CommandError::UnsupportedPresentation)?;
+        if !(SpellTiming {
+            first_visual: link.stages[0].start_time,
+            second_visual: link.stages[1].start_time,
+            effect: link.effect_time,
+        })
+        .valid()
+        {
+            return Err(CommandError::UnsupportedPresentation);
+        }
+        let controller = self
+            .arena
+            .actor(source)
+            .and_then(RoleController::get_role_controller)
+            .ok_or(CommandError::UnsupportedPresentation)?;
+        CastingAnimation::new(controller, "z06")
+            .map_err(|_| CommandError::UnsupportedPresentation)?;
+        let id = self
+            .commands
+            .queue_player_spell(source, spell, targets, data)?;
+        self.queued[source] = Some(id);
+        Ok(id)
+    }
+
     /// Caller-driven native noncasting decision; no autonomous retry or fallback.
     pub fn queue_enemy_physical(
         &mut self,
@@ -2271,6 +2466,11 @@ impl BattlePresentationHost {
                         .and_then(|_| self.queue_attack_command(source, target))
                 }
                 BattleUiCommand::Defend { source } => self.queue_defend_command(source),
+                BattleUiCommand::Spell {
+                    source,
+                    spell,
+                    targets,
+                } => self.queue_player_spell_command(source, spell, targets),
             });
         }
         self.commands

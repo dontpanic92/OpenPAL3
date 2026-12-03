@@ -9,6 +9,7 @@ use super::{
 use crate::openpal3::{
     loaders::stats::StatsData,
     states::{
+        magic::MagicState,
         party::PartyState,
         stats::{Attributes, Resources, StatsState},
     },
@@ -35,6 +36,7 @@ impl BattleSetup {
     pub fn new(
         party: &PartyState,
         stats: &StatsState,
+        magic: &MagicState,
         data: &StatsData,
         enemies: [Option<u32>; 6],
         opening: Opening,
@@ -183,11 +185,13 @@ impl BattleSetup {
                         || matches!(item.id, 80015 | 84018 | 83012 | 8153 | 8154 | 8110)
                 }
             }
-            actors[role] = Some(actor);
             formation_slots[role] = party.formation_slot(role as i32);
+            actor.formation = i32::from(formation_slots[role].unwrap());
+            actors[role] = Some(actor);
         }
         Ok(Self {
-            battle: BattleState::with_rng(actors, opening, rng, money),
+            battle: BattleState::with_rng(actors, opening, rng, money)
+                .with_party_magic(magic.clone()),
             enemy_profiles,
             formation_slots,
         })
@@ -219,6 +223,7 @@ mod tests {
             BattleSetup::new(
                 &party,
                 stats,
+                &MagicState::default(),
                 &data,
                 enemies,
                 Opening::Normal,
@@ -375,6 +380,7 @@ mod tests {
             let setup = BattleSetup::new(
                 &party,
                 &stats,
+                &MagicState::default(),
                 if case.random_patterns {
                     &random_data
                 } else {
@@ -464,6 +470,9 @@ mod tests {
                     expected.pool
                 );
                 assert_eq!(setup.formation_slots[slot], Some(expected.formation));
+                if slot < 5 {
+                    assert_eq!(actual.formation, i32::from(expected.formation));
+                }
                 assert_eq!(
                     setup.battle.timeline().meter(slot).unwrap().ready,
                     expected.ready,
@@ -494,6 +503,7 @@ mod tests {
             let setup = BattleSetup::new(
                 &party,
                 &StatsState::default(),
+                &MagicState::default(),
                 &data,
                 [Some(7301), None, None, None, None, None],
                 Opening::PartyReady,

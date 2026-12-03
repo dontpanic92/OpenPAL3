@@ -120,6 +120,9 @@ impl BattleSettlement {
                 report,
             });
         }
+        if let Some(magic) = battle.party_magic() {
+            *staged.magic_mut() = magic.clone();
+        }
         let mut definitions = [None; 6];
         let mut total_exp = 0i32;
         let mut base_money = 0i32;
@@ -609,6 +612,198 @@ mod tests {
             Err(SettlementFailure::UnknownItem)
         ));
         assert_eq!(state.battle_fields(), before);
+    }
+
+    #[test]
+    fn dispatched_spell_credit_is_committed_only_on_victory_and_promoted_only_for_live_rewards() {
+        use super::super::magic::SpellTargets;
+        let (mut original, baseline, _) = fixture();
+        let data = test_data_with_combat_items(
+            &[RoleDefinition {
+                id: 706,
+                experience: 100,
+                ..Default::default()
+            }],
+            &[MagicDefinition {
+                id: 301,
+                kind: 2,
+                target_mode: 3,
+                prerequisite: -1,
+                usable_by: [true, false, false, false, false],
+                elements: [false, false, true, false, false],
+                resource_amounts: std::array::from_fn(|index| if index == 0 { -25 } else { 0 }),
+                proficiency_uses: [15, 30, 45],
+                ..Default::default()
+            }],
+            &[ItemDefinition {
+                id: 6603,
+                category: 11,
+                ..Default::default()
+            }],
+        );
+        let mut value = serde_json::to_value(original.magic()).unwrap();
+        value["learned"][0]["301"]["uses"] = serde_json::json!(14);
+        *original.magic_mut() = serde_json::from_value(value).unwrap();
+        let mut battle = baseline.with_party_magic(original.magic().clone());
+        battle
+            .resolve_player_spell(0, 301, SpellTargets::Single(5), [true; 11], &data)
+            .unwrap();
+        assert_eq!(original.magic().progress(0, 301).unwrap().uses, 14);
+        assert_eq!(
+            battle.party_magic().unwrap().progress(0, 301).unwrap().uses,
+            15
+        );
+        assert_eq!(
+            battle
+                .party_magic()
+                .unwrap()
+                .progress(0, 301)
+                .unwrap()
+                .level,
+            0
+        );
+        for (outcome, rewards, dead, expected_rank, expected_uses) in [
+            (BattleOutcome::Victory, true, false, 1, 15),
+            (BattleOutcome::Victory, true, true, 0, 15),
+            (BattleOutcome::Victory, false, false, 0, 15),
+            (BattleOutcome::Defeat, true, false, 0, 14),
+        ] {
+            let mut state = original.clone();
+            let mut actors = std::array::from_fn(|slot| battle.actor(slot).cloned());
+            if dead {
+                let caster = actors[0].as_mut().unwrap();
+                caster.vitals.enabled = false;
+                caster.vitals.current.hp = 0;
+            }
+            let battle = BattleState::new(actors, Opening::PartyReady, 1, battle.money())
+                .with_party_magic(battle.party_magic().unwrap().clone());
+            let before = state.battle_fields();
+            let plan = BattleSettlement::prepare(&battle, &state, &data, outcome, rewards).unwrap();
+            assert_eq!(state.battle_fields(), before);
+            plan.commit(&mut state).unwrap();
+            let progress = state.magic().progress(0, 301).unwrap();
+            assert_eq!(
+                (progress.level, progress.uses),
+                (expected_rank, expected_uses)
+            );
+            let restored: PersistentState =
+                serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+            assert_eq!(restored.magic(), state.magic());
+            assert_eq!(
+                battle
+                    .party_magic()
+                    .unwrap()
+                    .progress(0, 301)
+                    .unwrap()
+                    .level,
+                0
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original assets and PAL3_SPELL_COPYBACK_ORACLE"]
+    fn original_owned_spell_use_and_rank_settlement_copyback_match() {
+        use super::super::magic::SpellTargets;
+        use common::store_ext::StoreExt2;
+        use serde::Deserialize;
+        #[derive(Deserialize)]
+        struct Case {
+            source: usize,
+            spell_id: u32,
+            reward_group: bool,
+            outcome: u8,
+            dead: bool,
+            before: [u8; 2],
+            after_saved: [u8; 2],
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+        }
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let data = StatsData::load(
+            &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+                .unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap(),
+        )
+        .unwrap();
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_COPYBACK_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty());
+        for (index, case) in oracle.cases.iter().enumerate() {
+            let (mut state, baseline, _) = fixture();
+            let mut magic = serde_json::to_value(state.magic()).unwrap();
+            magic["learned"][case.source][case.spell_id.to_string()] = serde_json::json!({
+                "level": case.before[0], "uses": case.before[1],
+            });
+            *state.magic_mut() = serde_json::from_value(magic).unwrap();
+            let mut actors = std::array::from_fn(|slot| baseline.actor(slot).cloned());
+            for role in 0..5 {
+                state.party_mut().set_in_team(role, true);
+                let character = state.stats().character(role).unwrap();
+                let mut maximum = state.stats().attributes(role, &data).unwrap();
+                maximum.mp = 100;
+                actors[role as usize] = Some(PhysicalActor::new(
+                    character.level(),
+                    maximum,
+                    Resources {
+                        hp: 10,
+                        qi: 100,
+                        mp: 100,
+                    },
+                ));
+            }
+            let mut battle = BattleState::new(actors, Opening::PartyReady, 6, 123)
+                .with_party_magic(state.magic().clone());
+            let targets = if data.magic(case.spell_id).unwrap().target_mode == 3 {
+                SpellTargets::Single(5)
+            } else {
+                let mut mask = [false; 11];
+                mask[5] = true;
+                SpellTargets::Group(mask)
+            };
+            battle
+                .resolve_player_spell(case.source, case.spell_id, targets, [true; 11], &data)
+                .unwrap();
+            let mut actors = std::array::from_fn(|slot| battle.actor(slot).cloned());
+            if case.dead {
+                actors[case.source].as_mut().unwrap().vitals.enabled = false;
+                actors[case.source].as_mut().unwrap().vitals.current.hp = 0;
+            }
+            let battle = BattleState::new(actors, Opening::PartyReady, 6, 123)
+                .with_party_magic(battle.party_magic().unwrap().clone());
+            BattleSettlement::prepare(
+                &battle,
+                &state,
+                &data,
+                if case.outcome == 2 {
+                    BattleOutcome::Victory
+                } else {
+                    BattleOutcome::Defeat
+                },
+                case.reward_group,
+            )
+            .unwrap()
+            .commit(&mut state)
+            .unwrap();
+            let progress = state
+                .magic()
+                .progress(case.source as i32, case.spell_id)
+                .unwrap();
+            assert_eq!(
+                [progress.level, progress.uses],
+                case.after_saved,
+                "native spell copyback {index}"
+            );
+        }
+        eprintln!(
+            "Compared {} native spell-use/rank settlement controls",
+            oracle.cases.len()
+        );
     }
 
     #[test]

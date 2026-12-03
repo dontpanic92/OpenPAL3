@@ -232,6 +232,18 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, actor_alpha: bool) {
                 .unwrap();
         assert!(bounded.try_copy_memory_from(&[9u8; 17]).is_err());
         assert_eq!(bounded.read_into_vec(16), [7u8; 16]);
+        if !actor_alpha && authored.is_none() {
+            check_particles(
+                &device,
+                &allocator,
+                &runner,
+                &descriptors,
+                &manager,
+                &shaders,
+                &mut textures,
+                &mut target,
+            );
+        }
         if actor_alpha {
             for (dynamic, blend) in [(true, BlendMode::AlphaTest), (false, BlendMode::Opaque)] {
                 check_actor_alpha(
@@ -623,6 +635,152 @@ struct QuadReadback<'a> {
     color: vk::Image,
     readback: &'a mut Buffer,
     pipelines: &'a mut PipelineManager,
+}
+
+fn check_particles(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+) {
+    use crate::rendering::MaterialParams;
+    let mut cases = 0;
+    for alpha in [0u8, 64, 255] {
+        let texture =
+            TextureStore::get_or_update_straight(&format!("test::native-particle-{alpha}"), || {
+                Some(image::RgbaImage::from_pixel(
+                    1,
+                    1,
+                    image::Rgba([120, 80, 40, alpha]),
+                ))
+            });
+        let source = [120., 80., 40., f64::from(alpha)];
+        let diffuse = [160., 64., 192., 128.];
+        let source = std::array::from_fn::<_, 4, _>(|i| source[i] * diffuse[i] / (255. * 255.));
+        for blend in [BlendMode::Additive, BlendMode::AlphaBlend] {
+            for cull in [CullMode::None, CullMode::Back, CullMode::Front] {
+                for depth in [DepthMode::Disabled, DepthMode::TestOnly] {
+                    for reference in [-1., 0., 127. / 255., 128. / 255., 1.] {
+                        let def = MaterialDef::builder(ShaderProgram::Pal3Particle)
+                            .textures_with_samplers(
+                                vec![texture.clone()],
+                                vec![SamplerDef {
+                                    mipmap_mode: MipmapMode::Disabled,
+                                    anisotropy: false,
+                                    ..SamplerDef::DEFAULT
+                                }],
+                            )
+                            .blend(blend)
+                            .depth(depth)
+                            .cull(cull)
+                            .params(MaterialParams {
+                                alpha_ref: reference,
+                                ..MaterialParams::default()
+                            })
+                            .build();
+                        let material = Rc::new(VulkanMaterial::new(
+                            &def,
+                            device,
+                            allocator,
+                            runner,
+                            textures,
+                            shaders,
+                            descriptors,
+                        ));
+                        for perspective in [false, true] {
+                            let mut native = [[0f32; 4]; 4];
+                            for i in 0..4 {
+                                native[i][i] = 1.;
+                            }
+                            let mut frame = DrawFrame::new(allocator, descriptors, manager);
+                            frame.prepare_with_quads(
+                                &[],
+                                &[
+                                    (
+                                        draw(0.4, def.clone(), native, perspective),
+                                        material.clone(),
+                                    ),
+                                    (
+                                        draw(0.6, def.clone(), native, perspective),
+                                        material.clone(),
+                                    ),
+                                ],
+                            );
+                            for clear_depth in [0.4f32, 0.5, 0.8] {
+                                if cases == 0 {
+                                    let original = material.params();
+                                    let mut changed = original;
+                                    changed.alpha_ref = 1.;
+                                    material.update_opacity(changed, 1.);
+                                    let mut next = DrawFrame::new(allocator, descriptors, manager);
+                                    next.prepare_with_quads(
+                                        &[],
+                                        &[(
+                                            draw(0.4, def.clone(), native, perspective),
+                                            material.clone(),
+                                        )],
+                                    );
+                                    assert!(
+                                        target
+                                            .render(&next, clear_depth)
+                                            .chunks_exact(4)
+                                            .all(|pixel| pixel == [20, 40, 60, 80])
+                                    );
+                                    material.update_opacity(original, 1.);
+                                }
+                                let pixels = target.render(&frame, clear_depth);
+                                let mut expected = [20u8, 40, 60, 80];
+                                let alpha_pass = reference < 0. || source[3] as f32 > reference;
+                                for z in [0.4, 0.6] {
+                                    if cull == CullMode::Front
+                                        || !alpha_pass
+                                        || (depth == DepthMode::TestOnly && z >= clear_depth)
+                                    {
+                                        continue;
+                                    }
+                                    let source_factor = if blend == BlendMode::Additive {
+                                        1.
+                                    } else {
+                                        source[3]
+                                    };
+                                    let destination_factor = if blend == BlendMode::Additive {
+                                        1.
+                                    } else {
+                                        1. - source[3]
+                                    };
+                                    for i in 0..4 {
+                                        expected[i] = (source[i] * source_factor * 255.
+                                            + f64::from(expected[i]) * destination_factor)
+                                            .round()
+                                            .clamp(0., 255.)
+                                            as u8;
+                                    }
+                                }
+                                for y in 1..3 {
+                                    for x in 1..3 {
+                                        let actual = &pixels[(y * 4 + x) * 4..(y * 4 + x + 1) * 4];
+                                        assert!(
+                                            actual
+                                                .iter()
+                                                .zip(expected)
+                                                .all(|(&a, b)| a.abs_diff(b) <= 2),
+                                            "particle alpha={alpha} blend={blend:?} cull={cull:?} depth={depth:?} ref={reference} perspective={perspective} clear={clear_depth} actual={actual:?} expected={expected:?}"
+                                        );
+                                    }
+                                }
+                                cases += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("PASS: {cases} particle Vulkan blend/alpha/depth/cull/projection readbacks");
 }
 
 impl QuadReadback<'_> {

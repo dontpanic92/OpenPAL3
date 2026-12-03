@@ -469,6 +469,94 @@ freezes the arena at that boundary, so pending spells cannot mutate the staged
 result; it does not claim native cast-to-ending rendering or cancellation parity.
 Must-fail encounters with finite round limits remain unsupported.
 
+Player HP-spell arithmetic now matches 756 original-dispatcher actions using
+nine shipped single/dual-element records, all five party source slots, three
+levels, four RNG seeds and seven source formation values. The native case-2
+party branch uses `1 + 0.05f32 * level`, not the enemy branch's
+`0.1f32 + 0.05f32 * level`. Signed formation bonuses and counter-element
+reductions follow variance, with integer truncation at each step.
+The owned party HP-effect path now runs this arithmetic, with battle-entry
+formation and a battle-local copy of learned spells rather than exploration-state
+mutation. Admission rejects unowned/unusable spells, insufficient raw MP,
+unsupported effects/equipment/bosses and wrong-side targets before mutation.
+Another 240 original-dispatcher actions verify that use credit increments once,
+saturates at 255 and does not immediately promote proficiency. Cost is paid
+once even with disabled or invulnerable targets; disabled targets still consume
+damage-variance RNG. Original catalog initializers supply pointer-free spell
+IDs; actor stats, owned/rank/use bytes and presentation leaves are controlled.
+The complete Rust effect path matches all 996 actions for HP/Qi/MP, RNG and
+rank/use credit. These traces use controlled x87 `037f`, not natural
+Windows/device acceptance.
+The dispatcher maps `0x105` to `0x4f1070`, including party use credit, and
+`0x104` to `0x4f1420`. Earlier direct `0x4f1420` effect controls do not establish
+`0x105` dispatch or party proficiency.
+
+Owned party commands now use the shared preparation and authored presentation
+queue. Party proficiency bytes are zero-based; original `0x4f76c0` returns
+rank plus one, making raw rank three immediately ready. Party casts select
+`z06`, not the enemy `x1`/`x2`/`x3` poses. Another 1,000 original preparation
+controls and 960 single-update timed-callback controls match queued commands.
+Only the effect timestamp pays cost and credits a use; interrupted preparation
+does neither. These callback controls count/stub the effect dispatcher, which
+is independently covered by the complete HP-effect traces above. A disabled
+flag alone does not reset preparation; actual death's HP transition resets its
+meters, while preparation observes the native interruption/terminal gates.
+
+Forty original settlement controls verify that victory publishes spell uses
+even for KO'd casters and without a reward group. Rank promotion requires a live
+caster and a reward group; defeat retains exploration magic unchanged.
+Settlement stages and atomically commits the battle-local book, preserving
+save round trips. The controlled saved-record elemental arrays store uses at
+`+0x518` and ranks at `+0x548`; battle-local arrays instead use `+0x3d8` and
+`+0x408`. The player spell menu is enabled only in the opt-in experimental
+combat trial. Unsupported player status/resource/skill spells and fully
+rendered player casting acceptance remain gated.
+
+Spell-selection UI research has also exercised the original panel initializer,
+13 panel/list/tab widgets and six tab-selection states with controlled widget
+leaves. Forty catalog controls cover 446 owned rows across all five roles:
+groups are water, fire, thunder, wind, earth and mixed; ownership holes are
+compacted when mapping a visible row back to its spell. The columns display
+the name, raw MP cost (`%2d`) and one-based rank/use count (`%d/%02d`), not
+proficiency percentage or discounted cost. Original affordability/enabled
+checks run in these neutral-actor controls.
+
+The original root caller `0x517b30` places the 249x206 magic panel at
+`[2,278,251,484]` in the 800x600 canvas. Another 65 original list/selector
+events and 30 target-task handoffs exercise `0x51a930`, `0x4dcf80`,
+`0x4f7500` and `0x4dee80`: event 1006 updates the hover description, while
+1007 activates a row and hands opcode `0x105` plus the owned spell ID to
+target selection. Hover descriptions use the text after the first `$`.
+Forty-eight original target configurations verify single-target mode
+`0x11`, group mode `3`, default selection and the final eligibility mask.
+Single spells use initiative priority before the HP fallback; group spells
+skip priority. Group masks are independent of their default anchor's
+eligibility and exclude disabled, removed and invulnerable targets under
+the controlled ordinary-actor flags.
+
+The trial now loads the original panel and six two-state tab images,
+displays compact owned rows (including explicitly disabled unsupported
+spells), and defers supported single/group selections to the game thread.
+Costs, ownership, readiness and target masks are revalidated before queueing.
+Back returns from targets to the spell list, then to the command wheel,
+without spending the turn. Real-art mouse/layout tests cover four viewport
+sizes. A real-asset CPU-host test exercises player selection, preparation,
+`z06`, one group HP effect/cost/use, genuine enemy defeat and victory
+selection, atomic settlement and a serialized save round trip.
+Font defaults, native scrollbar/hover composition, group highlight fidelity,
+VFX/tint/spell audio and natural windowed/GPU acceptance remain open; the
+experimental UI is not a claim of full native presentation parity.
+
+Rechecking 3,196 enemy HP cases through the real dispatcher changed 768
+results from the direct-handler controls. Runtime magic now skips moving
+targets in group attacks too, honors magic immunity before status/damage RNG,
+and cancels unfinished preparation using the spell's GDB byte `0x2c4`:
+readiness becomes `11500 - 11500 * byte / 8`, action progress becomes zero,
+and preparation ends. Already-complete preparation is preserved. Another 28
+explicit metadata-byte controls verify the interruption arithmetic. Rust
+comparisons now pass 3,224 HP actions and 192 poison/immunity actions through
+the proper dispatcher, in addition to the 756 player scalar comparisons.
+
 The windowed trial now loads the original standalone `ui/combat` command
 artwork and five party portraits, retaining their sprite handles through the
 live host. The nine command-child rectangles and disabled `*3.tga` mappings
@@ -708,9 +796,168 @@ cached clips, KO/missing tags, actor transforms and frozen result poses.
 Weapons use the current actor lighting/alpha material; native rendered weapon
 lighting and appearance parity remain unverified. Vulkan readback covers both
 dynamic cutout bodies and static opaque weapons, including queued-frame opacity.
-Tags deliberately follow the existing 4,580-tick/second MV3 body clock; the
-original actor uses 4,800. Correcting body, event and tag timing together remains
-a separate correctness task.
+Equipment eligibility now preserves the GDB's five consecutive party-role flags:
+the original equipment predicate (`0x469eb0`) indexes `item+0x266+role`
+directly. The former guessed Long Kui/Zi Xuan/Changqing permutation incorrectly
+rejected bows/scythes for Long Kui and reassigned other equipment. Local original
+execution covers all 32 masks across six native slots and all five roles, plus
+226 shipped equipment records; the same catalog is replayed through manual
+equipment eligibility. This correction does not admit unsupported combat actors,
+weapon presentations or actions.
+
+MV3 body-frame timestamps, hold and action markers, attachment sampling, and
+glTF import/export now share the original actor's 4,800-tick/second conversion,
+correcting the former 4,580 rate together rather than moving weapons off the
+displayed body clock. Local original-engine execution checks 36 shipped
+wall-clock tag poses and captures 52 frame-delta/playback-rate conversions.
+This fixes timestamp units, not complete actor-clock parity: native per-frame
+tick truncation, accumulated playback-rate scaling, the timer's long-frame
+clamp, full-action header periods versus bounded ranges, and exact body
+hold/completion boundary scheduling remain separately tracked. MSH timing is
+unchanged.
+
+The actor's time source is now traced independently of the battle clock.
+Ten original main-loop-span controls execute update before draw, bridging to
+the original graphics `BeginScene` and actor update. Actor timing uses the
+**preceding render-begin interval**, not the current game-update delta:
+`BeginScene` replaces the cached timestamps only after that iteration's actor
+updates. One admission-gate control skips both update and draw. The timer's
+`>= 0.5` fallback is `0.1f32` widened to double, not literal double `0.1`;
+a large-rate control distinguishes the resulting integer tick counts.
+OS time, outer game-update/draw bodies and renderer-resource reset are controlled
+leaves in these traces. This does not establish modal extra-draw behavior,
+complete scene scheduling or native device parity.
+
+Clock arithmetic is also precision-profile dependent. Across 162 original
+controls, double `1/60` at rate `1` produces 79 ticks under x87 control word
+`037f`, but 80 under `027f` or `007f`; plain f64 multiplication is not equivalent
+to every profile. Single precision can also round an interval just below `0.5`
+onto the fallback threshold. Ten original device-create-prefix controls recover
+behavior flags `0x20`, `0x80`, `0x40`, `0x50` or `0`, none containing
+`FPU_PRESERVE` (`0x2`). The external device call remains controlled: these flags
+do not establish the actual Windows/driver control word or later FPU writers.
+Earlier `037f` traces must not be mistaken for natural device-state acceptance.
+
+Another 42 original controls recover precision ownership: twelve complete CRT
+initializer-helper calls select 53-bit precision; twelve library-owner and
+twelve execution-context enter/leave controls save and restore precision only.
+Deliberately changed rounding bits survive the leave paths. Six already-marked
+context entries skip saving and selecting precision. Comparisons mask reserved
+control-word bits because the emulator's CRT mapping drops reserved bit 6.
+These bounded calls and instruction spans do not establish full object
+admission/lifetimes, natural process startup or the Windows/device frame state.
+
+Original body rendering now has 459 local executable samples across eight
+shipped clips: each mesh wraps at its last key timestamp, separately from the
+file-header marker period (typically one tick later). Guard and casting instead
+select a bounded marker range: null start/end markers resolve to zero/header
+duration, with completion clamping to `max(begin, end - 4)`. This is not the
+ordinary unbounded default-action mode. Eighteen original guard/casting traces now
+use actual engine queue messages rather than injected completion hashes,
+including guard interruption, reaction acquisition and replay at authored
+clip durations, plus pre/post-initialization B06 casting interruptions with
+the native enemy flag and shipped `b` reaction clip.
+The recovered actor-update block pops at most one message, dispatches the combat
+callback, then advances the model; generated messages wait for a later actor
+update. Separate queue controls preserve duplicate `work` envelopes across
+successive updates and distinguish bounded overshoot from unbounded marker
+crossings. Combat animation polling now delivers at most one captured marker,
+preserving FIFO order and duplicates. A delivered `over` finishes the callback;
+the trial's mesh-finished fallback waits until no marker is pending. Replay
+flushes the old tail without allowing an old binding to disable the new capture.
+Bulk event capture and generic MSH/CVD clock behavior remain unchanged.
+Native marker generation, remaining hold/replay/default-action cases and
+scene/render ordering remain open; the integer-clock rewrite stays gated.
+Complete original actor-update execution adds four guard traces, 72 rate/flag
+controls and three early-return controls. Its base scale is computed before
+callbacks change the action class: `1.3`, or `0.65` for the two idle classes,
+with separate pause, override and multiplier rules.
+Six further guard traces and twelve timed enemy-casting traces now execute the
+native default chooser, default dispatch and same-name comparison, with actual
+engine playback behind resource prebinding. Completed tasks are cleaned up
+before a later update selects the default pose. Repeated default requests do
+not restart the selected clip. Guard `z141` retains base rate `1.3`; enemy `z1`
+uses `0.65` after the transition update, whose rate was already computed.
+The guard cases include early interruption and a reaction after an established
+default loop. Casting includes normal and pre/post-initialization interruptions,
+all dispatching once and retiring without queued actor tasks; four additional
+actor updates verify stable idle playback after each timed callback retires.
+Six persistent multi-action fixtures now execute forty action changes and
+120 actor updates without resetting the actor or rebinding its resources between
+actions. The actual game wrappers select the action **before** draining pending
+messages. Exact-name ordinary repeats preserve playback, tag matrices and the
+queue; bounded repeats reset and flush them. Native tag enumeration resets the
+selected clip's matrices to identity; model update samples the advanced integer
+tick before marker enqueue. Named-tag lookup matches a separate original sampler.
+All eighteen guard/casting default-handoff traces also pass with these persistent
+resources and actual wrappers, without the earlier synthetic pre-selection flush.
+
+Six additional persistent fixtures compose 200 native update/model-queue/body-render
+pairs. Native queue emission packs the resource index into the render item;
+body dispatch reads that byte rather than relying on the model's cached resource.
+Deformed vertices match the separate original body reference at the advanced
+actor tick, including wraps and bounded holds. Rendering preserves actor slots,
+updated tag matrices and pending messages. This is a controlled first-mesh,
+one-LOD triangle profile with original compressed positions, a constant normal
+table, identity view input and external effect; queue allocation, item setup and
+GPU-buffer operations remain CPU leaves. Resources start resident and tag capacity
+is preallocated. Cold loading, eviction, multi-model wrapper search, natural
+effect/camera admission, culling and sorted whole-scene dispatch remain open.
+
+Actor initialization is now partly recovered: two poisoned-storage reset
+controls and eleven activation-prefix controls establish initially clear
+pause/override flags, multiplier `1`, idle class32, and activation of both party
+and enemy slots.
+This does not execute the rest of model loading.
+
+Thirty original scale-fan-out controls establish that the multiplier is shared
+battle-rate state, not just an actor status: all present slots receive it,
+including disabled actors. The first effect world follows that rate, while the
+second stays at `1`. Twenty original frame-clock-prefix controls distinguish
+scaled battle accumulation from unscaled accumulation, including long frames;
+the actor's separate long-frame clamp must not be applied to both clocks.
+Thirty-six controls of the native visual-interval callback establish its freeze
+and restoration ownership. Starting the first visual sets the shared rate to
+zero and enables only the source actor's override. Visual retirement restores
+the global default rate, **not** the previously active rate, clears the override,
+and dispatches the scalar effect only if the source remains enabled.
+Its explicit abort branch restores the global rate but does not clear
+the source override. Twenty further controls run original cancellation,
+three-callback dispatch, wait/release and group deletion: neither group nor
+source cancellation clears that override downstream. Cancellation before the
+first dispatch can still start a visual before the callback observes abort.
+The separate hard-drop helper bypasses both visual-rate restoration and actor
+ownership release; it must not be substituted for ordinary cancellation.
+Caller-specific hard-drop recovery and full action admission remain unverified.
+These controls execute original reset, lookup, rate fan-out and callback code;
+actor-task/visual allocation, visual liveness, scalar dispatch and auxiliary
+freeze/resume leaves remain controlled. They do not establish natural admission
+of those authored effects into a complete rendered action. Full activation,
+pause/status ownership and whole-frame/render scheduling remain open; no
+standalone speed adjustment or blanket animation freeze is enabled.
+
+A bounded particle backend now uploads the recovered 24-byte camera-space
+triangles through fence-owned native draw batches, without applying camera view
+twice. Dedicated blending preserves `p_add` ONE/ONE for RGB **and alpha**, versus
+`p_alpha` SRCALPHA/INVSRCALPHA for both. Inherited depth/cull/sampler state must
+be supplied explicitly; the supported profile rejects fog, non-LESS active
+depth comparisons, unsupported alpha operations and alpha comparisons other
+than ALWAYS/GREATER. It does not guess an additive alpha stage when the frame
+baseline leaves that stage disabled. Local original-engine compilation and
+submission cover 144 contexts/288 particle passes. Vulkan readbacks cover 1,080
+blend/alpha/depth/cull/projection controls and queued-frame cutoff isolation,
+not original-Windows rendered acceptance.
+
+The shared native-effect texture loader now accepts authored JPG fallbacks,
+after preferred DDS, preserving opaque alpha and native bottom-up rows. Local
+execution of the original engine and shipped IJL codec covers all 30 distinct
+particle texture paths: 28 JPEG fallbacks and two preferred DDS resources.
+Portable JPEG decoding is **not byte-identical** to IJL: the shipped flame atlas
+differs by up to 30/255 in a channel (mean error below 1.581/255); the other
+decoded resources differ by at most 5/255. Decoder fidelity remains tracked.
+These renderer/resource prerequisites do not enable public Particle/EffectWorld
+admission, whole-graph casting, or spell VFX in the basic combat trial.
+
 Defeat selection now restores status-derived body/weapon opacity once for every
 present actor, including disabled, zero-HP and removed actors: condition23 keeps
 the native `.44` override; otherwise the authored material is restored. The same

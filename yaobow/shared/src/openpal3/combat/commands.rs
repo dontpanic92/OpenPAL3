@@ -148,7 +148,7 @@ enum CommandKind {
 
 #[derive(Clone, Copy)]
 struct PendingSpell {
-    profile: EnemyAiProfile,
+    profile: Option<EnemyAiProfile>,
     spell_id: u32,
     rank: u8,
     targets: SpellTargets,
@@ -352,6 +352,58 @@ impl BattleCommands {
             .map_err(CommandError::Spell)?;
         let rank =
             enemy_spell_rank(data, profile.role_id, spell_id).map_err(CommandError::Spell)?;
+        self.insert_spell(source, Some(*profile), spell_id, rank, targets)
+    }
+
+    pub fn queue_player_spell(
+        &mut self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<ActionId, CommandError> {
+        self.validate_player_spell_command(source, spell_id, targets, data)?;
+        let rank = self
+            .battle
+            .party_magic()
+            .unwrap()
+            .progress(source as i32, spell_id)
+            .unwrap()
+            .level
+            .saturating_add(1);
+        self.insert_spell(source, None, spell_id, rank, targets)
+    }
+
+    pub(super) fn validate_player_spell_command(
+        &self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<(), CommandError> {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
+        self.battle
+            .validate_player_spell(source, spell_id, targets, data, true)
+            .map_err(CommandError::Spell)?;
+        if self.source_busy(source) {
+            return Err(CommandError::Busy);
+        }
+        if !self.ready_actors().any(|slot| slot == source) {
+            return Err(CommandError::NotReady);
+        }
+        Ok(())
+    }
+
+    fn insert_spell(
+        &mut self,
+        source: usize,
+        profile: Option<EnemyAiProfile>,
+        spell_id: u32,
+        rank: u8,
+        targets: SpellTargets,
+    ) -> Result<ActionId, CommandError> {
         if self.source_busy(source) {
             return Err(CommandError::Busy);
         }
@@ -361,7 +413,7 @@ impl BattleCommands {
         let id = self.insert_command(source, source, CommandKind::Spell)?;
         let slot = self.find(id)?;
         self.queue[slot].as_mut().unwrap().spell = Some(PendingSpell {
-            profile: *profile,
+            profile,
             spell_id,
             rank,
             targets,
@@ -588,20 +640,6 @@ impl BattleCommands {
         if spell.ready {
             return;
         }
-        if !self
-            .battle
-            .actor(command.source)
-            .is_some_and(|actor| actor.vitals.enabled)
-        {
-            self.battle.timeline_mut().reset_progress(command.source);
-            self.battle.timeline_mut().hold_actor(command.source, false);
-            self.queue[slot] = None;
-            events.push(CommandEvent::SpellCancelled {
-                id: command.id,
-                reason: SpellCancelReason::Interrupted,
-            });
-            return;
-        }
         if !command.started {
             let meter = self.battle.timeline().meter(command.source).unwrap();
             if meter.ready < READY_THRESHOLD {
@@ -705,8 +743,12 @@ impl BattleCommands {
         let link = links
             .get(spell.spell_id)
             .ok_or(CommandError::UnknownEffectLink)?;
-        let animation = enemy_cast_animation(data, spell.profile.role_id, spell.spell_id)
-            .map_err(CommandError::Spell)?;
+        let animation = if let Some(profile) = spell.profile {
+            enemy_cast_animation(data, profile.role_id, spell.spell_id)
+                .map_err(CommandError::Spell)?
+        } else {
+            "z06"
+        };
         self.start_spell_presentation(
             id,
             SpellTiming {
@@ -757,18 +799,28 @@ impl BattleCommands {
             )
             .ok_or(CommandError::InvalidClock)?;
         let effect = if step.apply_effect {
-            Some(
+            Some(if let Some(profile) = spell.profile {
                 self.battle
                     .resolve_enemy_spell_packet(
                         command.source,
-                        &spell.profile,
+                        &profile,
                         spell.spell_id,
                         spell.targets,
                         at_rest,
                         data,
                     )
-                    .map_err(CommandError::Spell)?,
-            )
+                    .map_err(CommandError::Spell)?
+            } else {
+                self.battle
+                    .resolve_player_spell_packet(
+                        command.source,
+                        spell.spell_id,
+                        spell.targets,
+                        at_rest,
+                        data,
+                    )
+                    .map_err(CommandError::Spell)?
+            })
         } else {
             None
         };
@@ -1163,7 +1215,10 @@ mod tests {
             battle::{AttackOutcome, PhysicalActor},
             timeline::Opening,
         },
-        states::stats::{Attributes, Resources},
+        states::{
+            magic::MagicState,
+            stats::{Attributes, Resources},
+        },
     };
 
     fn battle() -> BattleState {
@@ -1260,6 +1315,368 @@ mod tests {
             actor_idle: true,
             aborted: false,
         }
+    }
+
+    fn party_caster(source: usize, spell: u32, rank: u8, speed: i32) -> BattleCommands {
+        let baseline = battle();
+        let mut actors = std::array::from_fn(|_| None);
+        actors[source] = baseline.actor(0).cloned();
+        actors[source].as_mut().unwrap().attributes.speed = speed;
+        actors[5] = baseline.actor(5).cloned();
+        let mut magic = serde_json::to_value(MagicState::default()).unwrap();
+        magic["learned"][source][spell.to_string()] =
+            serde_json::json!({ "level": rank, "uses": 0 });
+        BattleCommands::new(
+            BattleState::new(actors, Opening::PartyReady, 6, 200)
+                .with_party_magic(serde_json::from_value(magic).unwrap()),
+        )
+    }
+
+    fn party_spell_data() -> crate::openpal3::loaders::stats::StatsData {
+        use fileformats::pal3::gdb::MagicDefinition;
+        let mut spell = MagicDefinition {
+            id: 301,
+            kind: 2,
+            target_mode: 3,
+            prerequisite: -1,
+            mp_cost: 20,
+            elements: [false, false, true, false, false],
+            usable_by: [true; 5],
+            ..Default::default()
+        };
+        spell.resource_amounts[0] = -25;
+        crate::openpal3::loaders::stats::test_data_with_magic(&[spell])
+    }
+
+    #[test]
+    fn owned_party_command_uses_authored_casting_and_credits_only_one_timed_effect() {
+        use fileformats::pal3::effect_link::EffectLinks;
+        let data = party_spell_data();
+        let mut commands = party_caster(0, 301, 3, 3);
+        let id = commands
+            .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+            .unwrap();
+        assert_eq!(
+            commands.queue_player_spell(0, 301, SpellTargets::Single(5), &data),
+            Err(CommandError::Busy)
+        );
+        assert!(commands.advance_to(0.0).unwrap().iter().any(
+            |event| matches!(event, CommandEvent::SpellReady { id: ready, .. } if *ready == id)
+        ));
+        let mut bytes = vec![0; 384 * 60];
+        bytes[..4].copy_from_slice(&301u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&(-1i32).to_le_bytes());
+        bytes[32..36].copy_from_slice(&(-1i32).to_le_bytes());
+        for (offset, time) in [(24, 0.25f32), (52, 0.75), (28, 1.0)] {
+            bytes[offset..offset + 4].copy_from_slice(&time.to_le_bytes());
+        }
+        let plan = commands
+            .start_authored_spell_presentation(id, &EffectLinks::read(&bytes).unwrap(), &data)
+            .unwrap();
+        assert_eq!(plan.animation, "z06");
+        let signals = spell_signals();
+        for time in [0.0, 0.25, 0.75] {
+            let report = commands
+                .advance_spell_presentation(id, time, signals, [true; ACTOR_SLOTS], &data)
+                .unwrap();
+            assert!(report.effect.is_none());
+            assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+            assert_eq!(
+                commands
+                    .battle()
+                    .party_magic()
+                    .unwrap()
+                    .progress(0, 301)
+                    .unwrap()
+                    .uses,
+                0
+            );
+        }
+        let mut animating = signals;
+        animating.actor_idle = false;
+        let hit = commands
+            .advance_spell_presentation(id, 1.0, animating, [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert!(!hit.presentation.ended);
+        assert_eq!(hit.effect.unwrap().mp_change, -20);
+        assert!(commands.battle().actor(5).unwrap().vitals.current.hp < 10000);
+        let after = *commands.battle().rng();
+        let finish = commands
+            .advance_spell_presentation(id, 1.1, signals, [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert!(finish.presentation.ended);
+        assert!(finish.effect.is_none());
+        commands.complete(id).unwrap();
+        assert_eq!(*commands.battle().rng(), after);
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 80);
+        let progress = commands
+            .battle()
+            .party_magic()
+            .unwrap()
+            .progress(0, 301)
+            .unwrap();
+        assert_eq!((progress.level, progress.uses), (3, 1));
+    }
+
+    #[test]
+    fn interrupted_party_preparation_never_pays_or_credits_and_can_be_reselected() {
+        let data = party_spell_data();
+        let mut commands = party_caster(0, 301, 0, 3);
+        assert_eq!(
+            commands.queue_player_spell(0, 302, SpellTargets::Single(5), &data),
+            Err(CommandError::Spell(SpellError::NotOwned))
+        );
+        assert_eq!(commands.next_id, 0);
+        let id = commands
+            .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+            .unwrap();
+        let before = *commands.battle().rng();
+        commands.advance_to(0.0).unwrap();
+        assert_eq!(
+            commands.start_spell_presentation(id, spell_timing()),
+            Err(CommandError::NotStarted)
+        );
+        commands
+            .battle
+            .timeline_mut()
+            .set_progress(0, 5750, 0, false);
+        assert_eq!(
+            commands.advance_to(0.0).unwrap(),
+            [CommandEvent::SpellCancelled {
+                id,
+                reason: SpellCancelReason::Interrupted
+            }]
+        );
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+        assert_eq!(
+            commands
+                .battle()
+                .party_magic()
+                .unwrap()
+                .progress(0, 301)
+                .unwrap()
+                .uses,
+            0
+        );
+        assert_eq!(*commands.battle().rng(), before);
+        assert_eq!(
+            commands.queue_player_spell(0, 301, SpellTargets::Single(5), &data),
+            Err(CommandError::NotReady)
+        );
+        commands
+            .battle
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+        assert!(
+            commands
+                .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original assets and PAL3_PARTY_CASTING_ORACLE"]
+    fn original_party_preparation_and_timed_dispatch_match_owned_commands() {
+        use common::store_ext::StoreExt2;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let data = crate::openpal3::loaders::stats::StatsData::load(
+            &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+                .unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap(),
+        )
+        .unwrap();
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_PARTY_CASTING_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let preparation = oracle["preparation"].as_array().unwrap();
+        let effects = oracle["effects"].as_array().unwrap();
+        assert!(!preparation.is_empty() && !effects.is_empty());
+        let targets = |spell| {
+            if data.magic(spell).unwrap().target_mode == 3 {
+                SpellTargets::Single(5)
+            } else {
+                let mut mask = [false; ACTOR_SLOTS];
+                mask[5] = true;
+                SpellTargets::Group(mask)
+            }
+        };
+        for case in preparation {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let spell = case["spell_id"].as_u64().unwrap() as u32;
+            let mut commands = party_caster(
+                source,
+                spell,
+                case["rank"].as_u64().unwrap() as u8,
+                case["speed"].as_i64().unwrap() as i32,
+            );
+            commands.battle.timeline_mut().begin_action(source, 35);
+            commands.battle.timeline_mut().set_progress(
+                source,
+                READY_THRESHOLD,
+                case["action"].as_i64().unwrap() as i32,
+                false,
+            );
+            let id = commands
+                .queue_player_spell(source, spell, targets(spell), &data)
+                .unwrap_or_else(|error| panic!("party preparation {case}: {error:?}"));
+            let slot = commands.find(id).unwrap();
+            commands.advance_to(0.0).unwrap();
+            let meter = commands.battle().timeline().meter(source).unwrap();
+            assert_eq!(
+                [
+                    meter.ready,
+                    meter.action,
+                    i32::from(meter.action_rate),
+                    i32::from(meter.preparing)
+                ],
+                ["ready", "action", "rate", "preparing"].map(|name| if name == "preparing" {
+                    i32::from(case["started"][name].as_bool().unwrap())
+                } else {
+                    case["started"][name].as_i64().unwrap() as i32
+                }),
+                "party preparation start {case}"
+            );
+            if !commands.queue[slot].unwrap().spell.unwrap().ready {
+                match case["phase"].as_str().unwrap() {
+                    "ready" => {
+                        commands.battle.timeline_mut().set_progress(
+                            source,
+                            0,
+                            READY_THRESHOLD,
+                            true,
+                        );
+                    }
+                    "interrupted" => {
+                        commands
+                            .battle
+                            .timeline_mut()
+                            .set_progress(source, 5750, 0, false);
+                    }
+                    "defeated" => {
+                        let meter = *commands.battle().timeline().meter(source).unwrap();
+                        let mut actors =
+                            std::array::from_fn(|slot| commands.battle().actor(slot).cloned());
+                        actors[source].as_mut().unwrap().vitals.enabled = false;
+                        commands.battle = BattleState::new(actors, Opening::PartyReady, 6, 200)
+                            .with_party_magic(commands.battle().party_magic().unwrap().clone());
+                        commands
+                            .battle
+                            .timeline_mut()
+                            .begin_action(source, meter.action_rate);
+                        commands.battle.timeline_mut().set_progress(
+                            source,
+                            meter.ready,
+                            meter.action,
+                            meter.preparing,
+                        );
+                    }
+                    _ => {}
+                }
+                let mut silenced = [false; ACTOR_SLOTS];
+                silenced[source] = case["phase"] == "silenced";
+                commands
+                    .advance_to_with_casting_signals(0.0, [0; ACTOR_SLOTS], silenced)
+                    .unwrap();
+            }
+            let meter = commands.battle().timeline().meter(source).unwrap();
+            assert_eq!(
+                (
+                    meter.ready,
+                    meter.action,
+                    meter.action_rate,
+                    meter.preparing,
+                    meter.held()
+                ),
+                (
+                    case["result"]["ready"].as_i64().unwrap() as i32,
+                    case["result"]["action"].as_i64().unwrap() as i32,
+                    case["result"]["rate"].as_u64().unwrap() as u8,
+                    case["result"]["preparing"].as_bool().unwrap(),
+                    case["result"]["held"].as_bool().unwrap()
+                ),
+                "party preparation result {case}"
+            );
+            assert_eq!(
+                commands.queue[slot].is_some_and(|c| !c.spell.unwrap().ready),
+                case["active"].as_bool().unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                commands
+                    .battle()
+                    .party_magic()
+                    .unwrap()
+                    .progress(source as i32, spell)
+                    .unwrap()
+                    .uses,
+                0
+            );
+        }
+        for case in effects {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let spell = case["spell_id"].as_u64().unwrap() as u32;
+            let mut commands = party_caster(source, spell, 3, 3);
+            let id = commands
+                .queue_player_spell(source, spell, targets(spell), &data)
+                .unwrap();
+            commands.advance_to(0.0).unwrap();
+            commands
+                .start_spell_presentation(id, spell_timing())
+                .unwrap();
+            let mut actors = std::array::from_fn(|slot| commands.battle().actor(slot).cloned());
+            actors[source].as_mut().unwrap().vitals.enabled = case["enabled"].as_bool().unwrap();
+            if case["affordable"] == false {
+                actors[source].as_mut().unwrap().vitals.current.mp = 0;
+            }
+            commands.battle = BattleState::new(actors, Opening::PartyReady, 6, 200)
+                .with_party_magic(commands.battle().party_magic().unwrap().clone());
+            let report = commands
+                .advance_spell_presentation(
+                    id,
+                    case["elapsed"].as_f64().unwrap() as f32,
+                    SpellAnimationSignals {
+                        group_valid: case["valid_group"].as_bool().unwrap(),
+                        actor_idle: case["idle"].as_bool().unwrap(),
+                        aborted: case["aborted"].as_bool().unwrap(),
+                    },
+                    [true; ACTOR_SLOTS],
+                    &data,
+                )
+                .unwrap();
+            assert_eq!(report.effect.is_some(), case["dispatches"] == 1, "{case}");
+            assert_eq!(
+                report.presentation.ended,
+                case["ended"].as_bool().unwrap(),
+                "{case}"
+            );
+            let visuals: Vec<_> = [
+                report.presentation.first_visual,
+                report.presentation.second_visual,
+            ]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, value)| value.then_some(i + 1))
+            .collect();
+            assert_eq!(serde_json::json!(visuals), case["visuals"], "{case}");
+            assert_eq!(
+                commands
+                    .battle()
+                    .party_magic()
+                    .unwrap()
+                    .progress(source as i32, spell)
+                    .unwrap()
+                    .uses,
+                u8::from(report.effect.is_some()),
+                "{case}"
+            );
+        }
+        eprintln!(
+            "Compared {} native owned party preparations and {} timed callbacks",
+            preparation.len(),
+            effects.len()
+        );
     }
 
     #[test]

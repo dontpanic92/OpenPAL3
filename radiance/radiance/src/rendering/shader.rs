@@ -50,6 +50,11 @@ pub enum ShaderProgram {
     #[cfg(not(vita))]
     Pal3Quad,
 
+    /// Camera-space PAL3 particle triangles, with independent native blend
+    /// factors and an optional strict GREATER alpha comparison.
+    #[cfg(not(vita))]
+    Pal3Particle,
+
     /// PAL5 terrain multi-layer splat shader. Blends up to four terrain
     /// textures (`texSampler[0..4]`) per-texel by a weight atlas
     /// (`texSampler[4]`, RGBA = the four layers' weights), then applies the

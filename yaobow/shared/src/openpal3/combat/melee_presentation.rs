@@ -1124,9 +1124,12 @@ mod tests {
         assert!(attack.hits.is_empty());
         assert_eq!(role.active_animation_name(), "z02");
         entity.update(0.1);
-        let hit = melee.advance(&mut commands, 0., true, || true).unwrap();
-        assert_eq!(hit.hits.len(), 4);
-        assert_eq!(hit.attack_sounds, ["wd030", "wd030"]);
+        for _ in 0..2 {
+            let hit = melee.advance(&mut commands, 0., true, || true).unwrap();
+            assert_eq!(hit.hits.len(), 2);
+            assert_eq!(hit.attack_sounds, ["wd030"]);
+            assert!(matches!(melee.active_phase(), Phase::Attack(_)));
+        }
         assert!(commands.battle().actor(5).unwrap().vitals.current.hp < 10000);
         assert!(
             melee

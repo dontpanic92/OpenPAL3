@@ -271,7 +271,9 @@ fn mv3_embedded_image_yaobow_extras_round_trip() {
     assert_eq!(mv3_file.models.len(), 1);
     // 1 morph target => 2 frames (base + target).
     assert_eq!(mv3_file.models[0].frame_count, 2);
+    assert_eq!(mv3_file.models[0].frames[1].timestamp, 4800);
     assert_eq!(mv3_file.action_desc.len(), 1);
+    assert_eq!(mv3_file.action_desc[0].tick, 10);
     assert_eq!(mv3_file.action_desc[0].name.as_str().unwrap(), "walk");
     assert_eq!(
         mv3_file.textures[0].names[0].to_string().unwrap(),
@@ -282,6 +284,7 @@ fn mv3_embedded_image_yaobow_extras_round_trip() {
     fileformats::mv3::write_mv3(&mut Cursor::new(&mut bytes), &mv3_file).expect("write");
     let read_back = fileformats::mv3::read_mv3(&mut Cursor::new(&bytes)).expect("read back");
     assert_eq!(read_back.models[0].frame_count, 2);
+    assert_eq!(read_back.models[0].frames[1].timestamp, 4800);
     assert_eq!(
         read_back.textures[0].names[0].to_string().unwrap(),
         "_yaobow_import/embedded_image_0.tga"

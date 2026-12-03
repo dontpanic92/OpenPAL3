@@ -41,7 +41,42 @@ pub struct SpellReport {
 /// FTOL truncation before variance, then restores the base effect's sign.
 /// The original enemy branch does not initialize its formation-element locals.
 pub fn enemy_spell_delta(level: i32, amount: i16, rng: &mut CombatRng) -> i32 {
-    let value = f64::from(amount) * (f64::from(0.1f32) + f64::from(level) * f64::from(0.05f32));
+    level_spell_delta(level, amount, 0.1, rng)
+}
+
+/// Native 0x4f98b0 case 2, party caster branch. Formation modifies the signed
+/// result after variance; the record's first and last elements are considered.
+pub fn player_spell_delta(
+    level: i32,
+    amount: i16,
+    elements: [bool; 5],
+    formation: i32,
+    rng: &mut CombatRng,
+) -> i32 {
+    let mut delta = level_spell_delta(level, amount, 1.0, rng);
+    let mut elements = elements
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, enabled)| enabled.then_some(index));
+    let selected = [elements.next(), elements.next_back()];
+    if selected
+        .iter()
+        .flatten()
+        .any(|&index| formation == index as i32 + 1)
+    {
+        delta = delta.wrapping_add(delta / 2);
+    }
+    let counters = [5, 1, 4, 2, 3];
+    for index in selected.into_iter().flatten() {
+        if counters[index] == formation {
+            delta = delta.wrapping_sub(delta / 2);
+        }
+    }
+    delta
+}
+
+fn level_spell_delta(level: i32, amount: i16, base: f32, rng: &mut CombatRng) -> i32 {
+    let value = f64::from(amount) * (f64::from(base) + f64::from(level) * f64::from(0.05f32));
     let truncated =
         if value.is_finite() && (-9223372036854775808.0..9223372036854775808.0).contains(&value) {
             value.trunc() as i64 as i32
@@ -75,7 +110,10 @@ mod tests {
             timeline::Opening,
         },
         loaders::stats::{StatsData, test_data_with_magic},
-        states::stats::{Attributes, Resources},
+        states::{
+            magic::MagicState,
+            stats::{Attributes, Resources},
+        },
     };
     use fileformats::pal3::gdb::MagicDefinition;
 
@@ -111,6 +149,415 @@ mod tests {
         spell
     }
 
+    fn party_definition(id: u32, mode: u8) -> MagicDefinition {
+        let mut spell = definition(id, mode);
+        spell.usable_by = [true; 5];
+        spell.elements[2] = true;
+        spell.proficiency_uses = [15, 30, 45];
+        spell
+    }
+
+    fn player_battle(magic: MagicState) -> BattleState {
+        let mut actors = std::array::from_fn(|_| None);
+        for slot in [0, 5, 10] {
+            actors[slot] = Some(actor(20));
+        }
+        BattleState::new(actors, Opening::PartyReady, 6, 200).with_party_magic(magic)
+    }
+
+    #[test]
+    fn owned_group_spell_pays_once_and_credits_once_without_promoting_rank() {
+        let mut spell = party_definition(331, 4);
+        spell.elements = [false, true, false, true, false];
+        spell.resource_amounts[0] = -150;
+        spell.qi_cost = 7;
+        let data = test_data_with_magic(&[spell]);
+        let mut magic = MagicState::default();
+        assert!(magic.learn(0, 331, &data));
+        let before = magic.clone();
+        let mut battle = player_battle(magic);
+        // Use the entry formation rather than a target's formation or equipment flags.
+        let mut actors = std::array::from_fn(|slot| battle.actor(slot).cloned());
+        actors[0].as_mut().unwrap().formation = 2;
+        battle = BattleState::new(actors, Opening::PartyReady, 6, 200)
+            .with_party_magic(battle.party_magic().unwrap().clone());
+        let mut mask = [false; ACTOR_SLOTS];
+        mask[5] = true;
+        mask[10] = true;
+        let report = battle
+            .resolve_player_spell(
+                0,
+                331,
+                SpellTargets::Group(mask),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(
+            report
+                .targets
+                .iter()
+                .map(|target| target.hp_change)
+                .collect::<Vec<_>>(),
+            [-246, -203]
+        );
+        assert_eq!((report.qi_change, report.mp_change), (-7, -20));
+        assert_eq!(
+            (battle.rng().state(), battle.rng().draws()),
+            (1031865002, 4)
+        );
+        let progress = battle.party_magic().unwrap().progress(0, 331).unwrap();
+        assert_eq!((progress.level, progress.uses), (0, 1));
+        assert_eq!(before.progress(0, 331).unwrap().uses, 0);
+    }
+
+    #[test]
+    fn all_blocked_group_spells_still_pay_and_saturate_one_use_per_dispatch() {
+        let data = test_data_with_magic(&[party_definition(301, 4)]);
+        let mut value = serde_json::to_value(MagicState::default()).unwrap();
+        value["learned"][0]["301"]["uses"] = serde_json::json!(254);
+        let magic = serde_json::from_value(value).unwrap();
+        let mut battle = player_battle(magic);
+        let mut actors = std::array::from_fn(|slot| battle.actor(slot).cloned());
+        actors[5].as_mut().unwrap().magic_barrier = true;
+        battle = BattleState::new(actors, Opening::PartyReady, 6, 200)
+            .with_party_magic(battle.party_magic().unwrap().clone());
+        let mut mask = [false; ACTOR_SLOTS];
+        mask[5] = true;
+        mask[10] = true;
+        let mut rest = [true; ACTOR_SLOTS];
+        rest[10] = false;
+        let before = *battle.rng();
+        for _ in 0..2 {
+            let report = battle
+                .resolve_player_spell(0, 301, SpellTargets::Group(mask), rest, &data)
+                .unwrap();
+            assert_eq!(report.mp_change, -20);
+            assert!(report.targets.iter().all(|target| target.hp_change == 0));
+            assert!(!report.targets[0].missed);
+            assert!(report.targets[1].missed);
+            let progress = battle.party_magic().unwrap().progress(0, 301).unwrap();
+            assert_eq!((progress.level, progress.uses), (0, 255));
+            assert_eq!(*battle.rng(), before);
+        }
+        assert_eq!(battle.actor(0).unwrap().vitals.current.mp, 60);
+    }
+
+    #[test]
+    fn rejected_party_spells_leave_resources_rng_and_ownership_unchanged() {
+        for (case, expected) in [
+            (0, SpellError::NotOwned),
+            (1, SpellError::InvalidTarget),
+            (2, SpellError::InsufficientMp),
+            (3, SpellError::UnsupportedConditions),
+            (4, SpellError::UnsupportedResources),
+            (5, SpellError::UnsupportedPrerequisite),
+            (6, SpellError::UnsupportedEquipment),
+            (7, SpellError::UnsupportedKind),
+            (8, SpellError::UnsupportedBoss),
+            (9, SpellError::InvalidActor),
+        ] {
+            let mut spell = party_definition(301, 4);
+            let mut actors = std::array::from_fn(|_| None);
+            actors[0] = Some(actor(20));
+            actors[5] = Some(actor(20));
+            let mut mask = [false; ACTOR_SLOTS];
+            mask[5] = true;
+            let mut magic = MagicState::default();
+            match case {
+                0 => {
+                    magic = serde_json::from_value(serde_json::json!({
+                        "learned": [{}, {}, {}, {}, {}]
+                    }))
+                    .unwrap()
+                }
+                1 => mask[0] = true,
+                2 => actors[0].as_mut().unwrap().vitals.current.mp = 19,
+                3 => spell.conditions[0] = 1,
+                4 => spell.resource_amounts[1] = -1,
+                5 => spell.prerequisite = 301,
+                6 => actors[5].as_mut().unwrap().unsupported_equipment = true,
+                7 => spell.kind = 3,
+                8 => actors[5].as_mut().unwrap().role_id = Some(738),
+                9 => actors[0].as_mut().unwrap().vitals.enabled = false,
+                _ => unreachable!(),
+            }
+            let data = test_data_with_magic(&[spell]);
+            let before = [
+                actors[0].as_ref().unwrap().vitals.current,
+                actors[5].as_ref().unwrap().vitals.current,
+            ];
+            let mut battle = BattleState::new(actors, Opening::PartyReady, 6, 200)
+                .with_party_magic(magic.clone());
+            let rng = *battle.rng();
+            assert_eq!(
+                battle.resolve_player_spell(
+                    0,
+                    301,
+                    SpellTargets::Group(mask),
+                    [true; ACTOR_SLOTS],
+                    &data,
+                ),
+                Err(expected),
+                "rejected party spell {case}"
+            );
+            assert_eq!(*battle.rng(), rng);
+            assert_eq!(battle.money(), 200);
+            assert_eq!(battle.party_magic(), Some(&magic));
+            assert_eq!(
+                [
+                    battle.actor(0).unwrap().vitals.current,
+                    battle.actor(5).unwrap().vitals.current
+                ],
+                before
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original assets and PAL3_PLAYER_SPELL_ORACLE"]
+    fn native_party_spell_actions_match_owned_effects_costs_rng_and_use_credit() {
+        use common::store_ext::StoreExt2;
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        struct ActorResult {
+            slot: usize,
+            hp: i32,
+            qi: i32,
+            mp: i32,
+        }
+        #[derive(Deserialize)]
+        struct ResultState {
+            actors: Vec<ActorResult>,
+            seed: u32,
+            draws: u32,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            spell_id: u32,
+            source: usize,
+            level: i32,
+            seed: u32,
+            variant: String,
+            source_formation: i32,
+            mode: u8,
+            rank_before: u8,
+            uses_before: u8,
+            rank_after: u8,
+            uses_after: u8,
+            result: ResultState,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+            usage_cases: Vec<Case>,
+        }
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let data = StatsData::load(
+            &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+                .unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap(),
+        )
+        .unwrap();
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_PLAYER_SPELL_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty() && !oracle.usage_cases.is_empty());
+        for (index, case) in oracle.cases.iter().chain(&oracle.usage_cases).enumerate() {
+            let mut actors = std::array::from_fn(|_| None);
+            for slot in [case.source, 5, 10] {
+                actors[slot] = Some(actor(case.level));
+            }
+            actors[case.source].as_mut().unwrap().formation = case.source_formation;
+            if case.variant == "invulnerable" {
+                actors[5].as_mut().unwrap().vitals.invulnerable = true;
+            } else if case.variant == "all_disabled" {
+                for slot in [5, 10] {
+                    let target = actors[slot].as_mut().unwrap();
+                    target.vitals.current.hp = 0;
+                    target.vitals.enabled = false;
+                }
+            }
+            let mut magic = serde_json::to_value(MagicState::default()).unwrap();
+            magic["learned"][case.source][case.spell_id.to_string()] = serde_json::json!({
+                "level": case.rank_before, "uses": case.uses_before,
+            });
+            let mut battle = BattleState::new(actors, Opening::PartyReady, case.seed, 200)
+                .with_party_magic(serde_json::from_value(magic).unwrap());
+            let targets = if case.mode == 3 {
+                SpellTargets::Single(5)
+            } else {
+                let mut mask = [false; ACTOR_SLOTS];
+                mask[5] = true;
+                mask[10] = true;
+                SpellTargets::Group(mask)
+            };
+            let report = battle
+                .resolve_player_spell(
+                    case.source,
+                    case.spell_id,
+                    targets,
+                    [true; ACTOR_SLOTS],
+                    &data,
+                )
+                .unwrap_or_else(|error| panic!("party spell {index}: {error:?}"));
+            for expected in &case.result.actors {
+                assert_eq!(
+                    battle.actor(expected.slot).unwrap().vitals.current,
+                    Resources {
+                        hp: expected.hp,
+                        qi: expected.qi,
+                        mp: expected.mp
+                    },
+                    "party spell {index}, actor {}",
+                    expected.slot
+                );
+            }
+            let caster = case
+                .result
+                .actors
+                .iter()
+                .find(|a| a.slot == case.source)
+                .unwrap();
+            assert_eq!(
+                (report.qi_change, report.mp_change),
+                (caster.qi - 100, caster.mp - 100)
+            );
+            let progress = battle
+                .party_magic()
+                .unwrap()
+                .progress(case.source as i32, case.spell_id)
+                .unwrap();
+            assert_eq!(
+                (progress.level, progress.uses),
+                (case.rank_after, case.uses_after),
+                "party spell credit {index}"
+            );
+            assert_eq!(
+                (battle.rng().state(), battle.rng().draws()),
+                (case.result.seed, case.result.draws),
+                "party spell RNG {index}"
+            );
+        }
+        eprintln!(
+            "Compared {} complete owned party effects and {} rank/use controls",
+            oracle.cases.len(),
+            oracle.usage_cases.len()
+        );
+    }
+
+    #[test]
+    fn party_spell_level_scaling_differs_from_enemy_scaling() {
+        let mut player_rng = CombatRng::new(6);
+        let mut enemy_rng = player_rng;
+        assert_eq!(
+            player_spell_delta(20, -25, [false; 5], 0, &mut player_rng),
+            -53
+        );
+        assert_eq!(enemy_spell_delta(20, -25, &mut enemy_rng), -28);
+        assert_eq!(player_rng, enemy_rng);
+        assert_eq!((player_rng.state(), player_rng.draws()), (437386928, 2));
+    }
+
+    #[test]
+    fn party_formation_modifies_signed_odd_damage_after_variance() {
+        for (formation, expected) in [-53, -53, -53, -79, -27, -53, -53].into_iter().enumerate() {
+            let mut rng = CombatRng::new(6);
+            assert_eq!(
+                player_spell_delta(
+                    20,
+                    -25,
+                    [false, false, true, false, false],
+                    formation as i32,
+                    &mut rng,
+                ),
+                expected
+            );
+            assert_eq!((rng.state(), rng.draws()), (437386928, 2));
+        }
+    }
+
+    #[test]
+    fn dual_element_formation_boost_precedes_counter_element_reduction() {
+        let mut rng = CombatRng::new(6);
+        let elements = [false, true, false, true, false];
+        assert_eq!(player_spell_delta(20, -150, elements, 2, &mut rng), -246);
+        assert_eq!(player_spell_delta(20, -150, elements, 2, &mut rng), -203);
+        assert_eq!((rng.state(), rng.draws()), (1031865002, 4));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_PLAYER_SPELL_ORACLE"]
+    fn native_party_spell_actions_match_scalar_and_rng() {
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        struct ActorResult {
+            slot: usize,
+            hp: i32,
+        }
+        #[derive(Deserialize)]
+        struct ResultState {
+            actors: Vec<ActorResult>,
+            seed: u32,
+            draws: u32,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            source: usize,
+            level: i32,
+            amount: i16,
+            elements: [bool; 5],
+            seed: u32,
+            source_formation: i32,
+            mode: u8,
+            result: ResultState,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_PLAYER_SPELL_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty());
+        for (index, case) in oracle.cases.iter().enumerate() {
+            let mut rng = CombatRng::new(case.seed);
+            for actor in &case.result.actors {
+                if actor.slot == case.source {
+                    continue;
+                }
+                let delta = if actor.slot == 5 || case.mode == 4 {
+                    player_spell_delta(
+                        case.level,
+                        case.amount,
+                        case.elements,
+                        case.source_formation,
+                        &mut rng,
+                    )
+                } else {
+                    0
+                };
+                assert_eq!(
+                    actor.hp,
+                    (10000 + delta).clamp(0, 10000),
+                    "native party spell {index}, target {}",
+                    actor.slot
+                );
+            }
+            assert_eq!(
+                (rng.state(), rng.draws()),
+                (case.result.seed, case.result.draws),
+                "native party spell RNG {index}"
+            );
+        }
+        eprintln!("Compared {} native party spell actions", oracle.cases.len());
+    }
+
     #[test]
     fn moving_single_target_misses_but_spends_cost_once() {
         let data = test_data_with_magic(&[definition(208, 3)]);
@@ -134,6 +581,104 @@ mod tests {
         assert_eq!(report.mp_change, -20);
         assert_eq!(*state.rng(), before);
         assert_eq!(state.actor(0).unwrap().vitals.current.hp, 10000);
+    }
+
+    #[test]
+    fn moving_group_target_is_skipped_without_consuming_its_variance() {
+        let data = test_data_with_magic(&[definition(210, 4)]);
+        let profile = EnemyAiProfile {
+            role_id: 701,
+            spells: [210, 0, 0, 0],
+            uses_items: false,
+        };
+        let mut actors = std::array::from_fn(|_| None);
+        for slot in [0, 4, 5] {
+            actors[slot] = Some(actor(20));
+        }
+        let mut state = BattleState::new(actors, Opening::EnemiesReady, 6, 200);
+        let mut mask = [false; ACTOR_SLOTS];
+        mask[0] = true;
+        mask[4] = true;
+        let mut rest = [true; ACTOR_SLOTS];
+        rest[0] = false;
+        let report = state
+            .resolve_enemy_spell(5, &profile, 210, SpellTargets::Group(mask), rest, &data)
+            .unwrap();
+        assert!(report.targets[0].missed);
+        assert!(!report.targets[1].missed);
+        assert_eq!(state.actor(0).unwrap().vitals.current.hp, 10000);
+        assert_eq!(state.actor(4).unwrap().vitals.current.hp, 9972);
+        assert_eq!(report.mp_change, -20);
+        assert_eq!((state.rng().state(), state.rng().draws()), (437386928, 2));
+    }
+
+    #[test]
+    fn magic_barrier_blocks_damage_and_poison_without_avoiding_cast_cost() {
+        let mut spell = definition(208, 3);
+        spell.conditions[0] = 1;
+        let data = test_data_with_magic(&[spell]);
+        let profile = EnemyAiProfile {
+            role_id: 701,
+            spells: [208, 0, 0, 0],
+            uses_items: false,
+        };
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor(20));
+        actors[0].as_mut().unwrap().magic_barrier = true;
+        actors[5] = Some(actor(20));
+        let mut state = BattleState::new(actors, Opening::EnemiesReady, 6, 200);
+        let before = *state.rng();
+        let report = state
+            .resolve_enemy_spell(
+                5,
+                &profile,
+                208,
+                SpellTargets::Single(0),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert!(!report.targets[0].missed);
+        assert_eq!(report.targets[0].hp_change, 0);
+        assert!(!report.targets[0].poison_changed);
+        assert_eq!(state.actor(0).unwrap().vitals.current.hp, 10000);
+        assert!(!state.actor(0).unwrap().poison.active.contains(&true));
+        assert_eq!(report.mp_change, -20);
+        assert_eq!(*state.rng(), before);
+    }
+
+    #[test]
+    fn magic_interrupts_preparation_with_authored_readiness_loss() {
+        for (eighths, ready) in [(0, 11500), (3, 7188), (8, 0)] {
+            let mut spell = definition(208, 3);
+            spell.interrupt_eighths = eighths;
+            let data = test_data_with_magic(&[spell]);
+            let profile = EnemyAiProfile {
+                role_id: 701,
+                spells: [208, 0, 0, 0],
+                uses_items: false,
+            };
+            let mut actors = std::array::from_fn(|_| None);
+            actors[0] = Some(actor(20));
+            actors[5] = Some(actor(20));
+            let mut state = BattleState::new(actors, Opening::EnemiesReady, 6, 200);
+            state.timeline_mut().set_progress(0, 1000, 500, true);
+            state
+                .resolve_enemy_spell(
+                    5,
+                    &profile,
+                    208,
+                    SpellTargets::Single(0),
+                    [true; ACTOR_SLOTS],
+                    &data,
+                )
+                .unwrap();
+            let meter = state.timeline().meter(0).unwrap();
+            assert_eq!(
+                (meter.ready, meter.action, meter.preparing),
+                (ready, 0, false)
+            );
+        }
     }
 
     #[test]
@@ -249,6 +794,8 @@ mod tests {
             immune: bool,
             moving: bool,
             hp: i32,
+            #[serde(default)]
+            magic_barrier: bool,
             result: Snapshot,
             mp: i32,
             seed: u32,
@@ -282,6 +829,7 @@ mod tests {
             }
             target.vitals.invulnerable = case.invulnerable;
             target.poison_immune = case.immune;
+            target.magic_barrier = case.magic_barrier;
             let before = target.poison.clone();
             let mut roles = std::array::from_fn(|_| None);
             roles[0] = Some(target);
@@ -383,6 +931,8 @@ mod tests {
             variant: String,
             discount: f32,
             formation: i32,
+            #[serde(default)]
+            interrupt_eighths: Option<u8>,
             mode: u8,
             result: ResultState,
         }
@@ -404,6 +954,11 @@ mod tests {
         .unwrap();
         assert!(!oracle.cases.is_empty());
         for (index, case) in oracle.cases.iter().enumerate() {
+            let mut definition = data.magic(case.spell_id).unwrap().clone();
+            if let Some(eighths) = case.interrupt_eighths {
+                definition.interrupt_eighths = eighths;
+            }
+            let data = test_data_with_magic(&[definition]);
             let mut actors = std::array::from_fn(|_| None);
             for slot in [0, 4, case.source] {
                 actors[slot] = Some(actor(case.level));
@@ -414,6 +969,7 @@ mod tests {
                 "shield" => target.vitals.money_shield = true,
                 "lethal" => target.vitals.current.hp = 1,
                 "invulnerable" => target.vitals.invulnerable = true,
+                "magic_barrier" => target.magic_barrier = true,
                 "disabled" => {
                     target.vitals.current.hp = 0;
                     target.vitals.enabled = false;

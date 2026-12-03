@@ -1,4 +1,5 @@
 use crosscom::ComRc;
+use std::collections::VecDeque;
 
 use crate::comdef::IAnimationEventObserver;
 
@@ -20,7 +21,7 @@ pub struct AnimationEventManager {
     current_tick: f32,
     observers: Vec<ComRc<IAnimationEventObserver>>,
     capture_events: bool,
-    pending_events: Vec<AnimationEvent>,
+    pending_events: VecDeque<AnimationEvent>,
 }
 
 impl AnimationEventManager {
@@ -31,7 +32,7 @@ impl AnimationEventManager {
             current_tick: 0.0,
             observers: Vec::new(),
             capture_events: false,
-            pending_events: Vec::new(),
+            pending_events: VecDeque::new(),
         }
     }
 
@@ -63,7 +64,7 @@ impl AnimationEventManager {
 
                 self.events_fired[i] = true;
                 if self.capture_events {
-                    self.pending_events.push(event.clone());
+                    self.pending_events.push_back(event.clone());
                 }
             }
         }
@@ -82,7 +83,11 @@ impl AnimationEventManager {
     }
 
     pub fn take_events(&mut self) -> Vec<AnimationEvent> {
-        std::mem::take(&mut self.pending_events)
+        self.pending_events.drain(..).collect()
+    }
+
+    pub fn pop_event(&mut self) -> Option<AnimationEvent> {
+        self.pending_events.pop_front()
     }
 
     pub fn restart(&mut self) {

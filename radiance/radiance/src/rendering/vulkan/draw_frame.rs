@@ -9,7 +9,7 @@ use super::uniform_buffers::{
 };
 use crate::comdef::{IEntity, IEntityExt};
 use crate::math::Mat44;
-use crate::rendering::Pal3QuadDraw;
+use crate::rendering::{Pal3QuadDraw, ShaderProgram};
 use ash::vk;
 use crosscom::ComRc;
 use std::collections::{HashMap, HashSet};
@@ -155,8 +155,6 @@ impl DrawFrame {
         }
         self.objects
             .retain(|key, _| self.used_objects.contains(key));
-        self.materials
-            .retain(|key, _| self.used_materials.contains(key));
         let required = self
             .matrices
             .iter()
@@ -173,6 +171,8 @@ impl DrawFrame {
             self.matrices.truncate(scene_matrices);
             log::warn!("Skipping native quad frame after preparation failure: {error}");
         }
+        self.materials
+            .retain(|key, _| self.used_materials.contains(key));
         if self.matrices.is_empty() {
             return count;
         }
@@ -220,6 +220,9 @@ impl DrawFrame {
             self.matrices.push((model_slot, matrix));
             #[cfg(test)]
             self.check_quad_failure(QuadPrepareFailure::Descriptor(index))?;
+            if material.key().program == ShaderProgram::Pal3Particle {
+                self.try_prepare_material(material)?;
+            }
             self.quads.push(FrameQuad {
                 material: material.clone(),
                 descriptor_set: self
@@ -296,6 +299,16 @@ impl DrawFrame {
                 &[self.descriptor_set, quad.descriptor_set],
                 &[self.get_offset(quad.model_slot) as u32],
             );
+            if quad.material.key().program == ShaderProgram::Pal3Particle {
+                device.cmd_bind_descriptor_sets(
+                    command_buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.pipeline_layout().vk_pipeline_layout(),
+                    3,
+                    &[self.material_descriptor_set(&quad.material)],
+                    &[],
+                );
+            }
             unsafe {
                 device.vk_device().cmd_draw(
                     command_buffer,
@@ -360,35 +373,45 @@ impl DrawFrame {
             entry.revision = revision;
         }
         let material = object.material_rc();
+        self.try_prepare_material(material)
+            .expect("prepare frame material");
+    }
+
+    fn try_prepare_material(
+        &mut self,
+        material: &Rc<VulkanMaterial>,
+    ) -> Result<(), Box<dyn Error>> {
         let key = Rc::as_ptr(material) as usize;
         self.used_materials.insert(key);
         let revision = material.revision();
-        let entry = self.materials.entry(key).or_insert_with(|| {
-            let buffer = Buffer::new_dynamic_buffer_with_data(
-                &self.allocator,
-                BufferType::Uniform,
-                &[MaterialParamsGpu::from_params(&material.params())],
-            )
-            .expect("allocate frame material buffer");
-            let descriptor_set = self
-                .descriptor_manager
-                .allocate_material_params_descriptor_set(&self.material_pool, &buffer)
-                .expect("allocate frame material descriptor");
-            FrameMaterial {
-                _material: material.clone(),
-                buffer,
-                descriptor_set,
-                revision,
-                descriptor_manager: self.descriptor_manager.clone(),
-                descriptor_pool: self.material_pool.clone(),
+        let entry = match self.materials.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let buffer = Buffer::new_dynamic_buffer_with_data(
+                    &self.allocator,
+                    BufferType::Uniform,
+                    &[MaterialParamsGpu::from_params(&material.params())],
+                )?;
+                let descriptor_set = self
+                    .descriptor_manager
+                    .allocate_material_params_descriptor_set(&self.material_pool, &buffer)?;
+                entry.insert(FrameMaterial {
+                    _material: material.clone(),
+                    buffer,
+                    descriptor_set,
+                    revision,
+                    descriptor_manager: self.descriptor_manager.clone(),
+                    descriptor_pool: self.material_pool.clone(),
+                })
             }
-        });
+        };
         if entry.revision != revision {
             entry
                 .buffer
-                .copy_memory_from(&[MaterialParamsGpu::from_params(&material.params())]);
+                .try_copy_memory_from(&[MaterialParamsGpu::from_params(&material.params())])?;
             entry.revision = revision;
         }
+        Ok(())
     }
 
     pub fn vertex_buffer(&self, object: &VulkanRenderObject) -> vk::Buffer {

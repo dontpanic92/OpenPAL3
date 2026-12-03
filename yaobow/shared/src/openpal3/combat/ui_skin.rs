@@ -37,6 +37,11 @@ struct TimelineArtwork {
     markers: HashMap<String, ComRc<ISprite>>,
 }
 
+struct SpellArtwork {
+    panel: ComRc<ISprite>,
+    tabs: [[ComRc<ISprite>; 2]; 6],
+}
+
 pub(super) const COMMANDS: [(&str, [f32; 4]); 9] = [
     ("attack", [53., 156., 99., 202.]),
     ("skill", [57., 97., 103., 143.]),
@@ -55,6 +60,7 @@ pub(crate) struct BattleUiSkin {
     portraits: [ComRc<ISprite>; 5],
     hud: HudArtwork,
     timeline: TimelineArtwork,
+    spells: SpellArtwork,
     textures: Rc<RefCell<dyn TextureResolver>>,
     result: Rc<ResultArtwork>,
     stats: Rc<StatsData>,
@@ -123,6 +129,21 @@ impl BattleUiSkin {
             markers,
         };
         Ok(Self {
+            spells: SpellArtwork {
+                panel: load("control/MagicList/MagicPanel")?,
+                tabs: super::spell_selection::TABS
+                    .iter()
+                    .map(|name| {
+                        Ok([
+                            load(&format!("control/MagicList/{name}0"))?,
+                            load(&format!("control/MagicList/{name}1"))?,
+                        ])
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .try_into()
+                    .ok()
+                    .unwrap(),
+            },
             stats: assets.stats_data(),
             timeline,
             hud: HudArtwork {
@@ -164,6 +185,43 @@ impl BattleUiSkin {
 
     pub(super) fn role_name(&self, role: u32) -> Option<&str> {
         self.stats.combat_role(role).map(|role| role.name.as_str())
+    }
+
+    pub(super) fn spell_panel(&self, ui: &imgui::Ui, scale: f32, selected: usize) -> Option<usize> {
+        let origin = ui.window_pos();
+        self.image(
+            ui,
+            &self.spells.panel,
+            [
+                origin[0],
+                origin[1],
+                origin[0] + 249. * scale,
+                origin[1] + 206. * scale,
+            ],
+            [249., 206.],
+            u32::MAX,
+        );
+        let mut clicked = None;
+        for (tab, name) in super::spell_selection::TABS.iter().enumerate() {
+            let x = 40. + tab as f32 * 32.;
+            self.image(
+                ui,
+                &self.spells.tabs[tab][usize::from(tab == selected)],
+                [
+                    origin[0] + x * scale,
+                    origin[1] + 27. * scale,
+                    origin[0] + (x + 32.) * scale,
+                    origin[1] + 59. * scale,
+                ],
+                [32., 32.],
+                u32::MAX,
+            );
+            ui.set_cursor_pos([x * scale, 27. * scale]);
+            if ui.invisible_button(format!("##spell-tab-{name}"), [32. * scale; 2]) {
+                clicked = Some(tab);
+            }
+        }
+        clicked
     }
 
     pub(super) fn validate_timeline_models(

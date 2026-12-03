@@ -2,8 +2,8 @@ use super::{
     BlendMode, CullMode, DepthMode, MaterialDef, ShaderProgram, VertexBuffer, VertexComponents,
 };
 
-/// Owned native quad packet. The main scene pass draws packets in submission
-/// order, after scene transparency and before UI, without sorting or culling.
+/// Owned native quad/particle packet. The main scene pass draws in submission
+/// order, after scene transparency and before UI, without sorting or scene culling.
 pub struct Pal3QuadDraw {
     pub(crate) vertices: VertexBuffer,
     pub(crate) material: MaterialDef,
@@ -46,13 +46,17 @@ impl Pal3QuadDraw {
             return Err("invalid native quad vertex stream");
         }
 
-        if material.program() != ShaderProgram::Pal3Quad
-            || !matches!(
-                material.blend(),
-                BlendMode::AlphaBlend | BlendMode::Additive
-            )
-            || !matches!(material.depth(), DepthMode::TestOnly | DepthMode::Disabled)
-            || material.cull() != CullMode::None
+        if !matches!(
+            material.program(),
+            ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle
+        ) || !matches!(
+            material.blend(),
+            BlendMode::AlphaBlend | BlendMode::Additive
+        ) || !matches!(material.depth(), DepthMode::TestOnly | DepthMode::Disabled)
+            || (material.program() == ShaderProgram::Pal3Quad && material.cull() != CullMode::None)
+            || (material.program() == ShaderProgram::Pal3Particle
+                && (!material.params().alpha_ref.is_finite()
+                    || !(-1.0..=1.0).contains(&material.params().alpha_ref)))
             || material.textures().len() != 1
             || material.samplers().len() != 1
         {
@@ -123,6 +127,21 @@ mod tests {
             MaterialDef::builder(ShaderProgram::Pal3Quad).build(),
         ] {
             assert!(Pal3QuadDraw::new(VertexBuffer::new(components, 6), invalid, matrix).is_err());
+        }
+        for alpha_ref in [-1., 0., 1., f32::NAN, f32::INFINITY, -1.01, 1.01] {
+            let particle = MaterialDef::builder(ShaderProgram::Pal3Particle)
+                .textures(vec![material.textures()[0].clone()])
+                .blend(BlendMode::AlphaBlend)
+                .cull(CullMode::Front)
+                .params(super::super::MaterialParams {
+                    alpha_ref,
+                    ..super::super::MaterialParams::default()
+                })
+                .build();
+            assert_eq!(
+                Pal3QuadDraw::new(VertexBuffer::new(components, 6), particle, matrix).is_ok(),
+                alpha_ref.is_finite() && (-1.0..=1.0).contains(&alpha_ref)
+            );
         }
         matrix[3][0] = f32::INFINITY;
         assert!(Pal3QuadDraw::new(VertexBuffer::new(components, 6), material, matrix).is_err());

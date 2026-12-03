@@ -70,7 +70,7 @@ fn make_mv3(frame_count: u32) -> Mv3File {
     };
     let frames: Vec<Mv3Frame> = (0..frame_count)
         .map(|i| Mv3Frame {
-            timestamp: i * 4580,
+            timestamp: i * 4800,
             vertices: vertices_for_frame(i as i16 * 10),
         })
         .collect();
@@ -146,6 +146,9 @@ fn mv3_exporter_produces_valid_glb_with_morph_targets() {
     assert_eq!(anims.len(), 1);
     assert!(!anims[0]["channels"].as_array().unwrap().is_empty());
     assert!(!anims[0]["samplers"].as_array().unwrap().is_empty());
+    let time_accessor = anims[0]["samplers"][0]["input"].as_u64().unwrap() as usize;
+    assert_eq!(v["accessors"][time_accessor]["min"][0].as_f64(), Some(0.));
+    assert_eq!(v["accessors"][time_accessor]["max"][0].as_f64(), Some(3.));
 }
 
 #[test]

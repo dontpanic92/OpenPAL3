@@ -185,6 +185,7 @@ impl ActiveTrial {
             BattleSetup::new(
                 persistent.party(),
                 persistent.stats(),
+                persistent.magic(),
                 &data,
                 request.enemies,
                 Opening::Normal,

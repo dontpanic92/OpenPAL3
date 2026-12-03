@@ -152,6 +152,10 @@ impl AnimatedMeshComponent {
         self.animation_events.borrow_mut().take_events()
     }
 
+    pub fn pop_animation_event(&self) -> Option<AnimationEvent> {
+        self.animation_events.borrow_mut().pop_event()
+    }
+
     pub fn playback_id(&self) -> u64 {
         self.playback_id.get()
     }

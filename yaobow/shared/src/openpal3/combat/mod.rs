@@ -45,6 +45,7 @@ pub mod reaction_presentation;
 pub mod resources;
 pub mod settlement;
 pub mod setup;
+mod spell_selection;
 pub(super) mod status_opacity;
 pub mod sword;
 mod target_label;

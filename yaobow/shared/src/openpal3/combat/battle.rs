@@ -1,4 +1,7 @@
-use crate::openpal3::states::stats::{Attributes, Resources};
+use crate::openpal3::states::{
+    magic::MagicState,
+    stats::{Attributes, Resources},
+};
 
 use super::{
     CombatRng,
@@ -7,7 +10,10 @@ use super::{
         choose_noncasting_physical_with_rest, choose_offensive_action,
     },
     loot::{StealPool, TheftReport},
-    magic::{SpellError, SpellReport, SpellTargetReport, SpellTargets, enemy_spell_delta},
+    magic::{
+        SpellError, SpellReport, SpellTargetReport, SpellTargets, enemy_spell_delta,
+        player_spell_delta,
+    },
     native_integer, physical_base_delta,
     poison::{PoisonState, PoisonTick},
     resources::CombatVitals,
@@ -39,6 +45,7 @@ pub struct PhysicalActor {
     pub double_damage: bool,
     pub reflect: bool,
     pub physical_barrier: bool,
+    pub magic_barrier: bool,
     pub cannot_evade: bool,
     pub counter: bool,
     pub critical_bonus_percent: f32,
@@ -48,6 +55,7 @@ pub struct PhysicalActor {
     pub steal_pool: StealPool,
     /// Native packed formation/element flags, not the GDB stat affinities.
     pub element_table: [u32; 5],
+    pub formation: i32,
 }
 
 impl PhysicalActor {
@@ -81,6 +89,7 @@ impl PhysicalActor {
             double_damage: false,
             reflect: false,
             physical_barrier: false,
+            magic_barrier: false,
             cannot_evade: false,
             counter: false,
             critical_bonus_percent: 0.0,
@@ -89,6 +98,7 @@ impl PhysicalActor {
             steal_chance_percent: 0,
             steal_pool: StealPool::default(),
             element_table: [0; 5],
+            formation: 0,
         }
     }
 }
@@ -130,6 +140,7 @@ pub struct BattleState {
     money: i32,
     must_fail: bool,
     pending_deaths: [bool; ACTOR_SLOTS],
+    party_magic: Option<MagicState>,
 }
 
 impl BattleState {
@@ -157,7 +168,17 @@ impl BattleState {
             money,
             must_fail: false,
             pending_deaths: [false; ACTOR_SLOTS],
+            party_magic: None,
         }
+    }
+
+    pub fn with_party_magic(mut self, magic: MagicState) -> Self {
+        self.party_magic = Some(magic);
+        self
+    }
+
+    pub fn party_magic(&self) -> Option<&MagicState> {
+        self.party_magic.as_ref()
     }
 
     pub fn actor(&self, slot: usize) -> Option<&PhysicalActor> {
@@ -452,7 +473,7 @@ impl BattleState {
         self.validate_effect_pair(source, target)
     }
 
-    /// HP/poison enemy spell effect stage (native 0x4f1420), not command preparation.
+    /// HP/poison enemy spell effect stage (native 0x4f1070), not command preparation.
     /// Explicit target masks remain stable through death and movement. Costs are
     /// paid once after all targets, including when every single-target hit misses.
     pub fn resolve_enemy_spell(
@@ -491,6 +512,65 @@ impl BattleState {
         }
         if !profile.spells.contains(&spell_id) {
             return Err(SpellError::NotOwned);
+        }
+        self.validate_spell_effect(source, spell_id, targets, data, admission)
+    }
+
+    /// Owned party HP-spell effects, not command selection or preparation.
+    /// Use credit is battle-local until settlement and never promotes rank here.
+    pub fn resolve_player_spell(
+        &mut self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<SpellReport, SpellError> {
+        self.validate_player_spell(source, spell_id, targets, data, true)?;
+        self.resolve_player_spell_packet(source, spell_id, targets, at_rest, data)
+    }
+
+    pub(super) fn validate_player_spell(
+        &self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        admission: bool,
+    ) -> Result<Vec<usize>, SpellError> {
+        if source >= 5 || self.actor(source).is_none() {
+            return Err(SpellError::InvalidActor);
+        }
+        if self
+            .party_magic()
+            .and_then(|magic| magic.progress(source as i32, spell_id))
+            .is_none()
+        {
+            return Err(SpellError::NotOwned);
+        }
+        let spell = data.magic(spell_id).ok_or(SpellError::UnknownSpell)?;
+        if !spell.usable_by[source] || !spell.elements.contains(&true) {
+            return Err(SpellError::NotOwned);
+        }
+        if spell.conditions.iter().any(|&value| value != 0) {
+            return Err(SpellError::UnsupportedConditions);
+        }
+        self.validate_spell_effect(source, spell_id, targets, data, admission)
+    }
+
+    fn validate_spell_effect(
+        &self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        admission: bool,
+    ) -> Result<Vec<usize>, SpellError> {
+        let caster = self.actor(source).ok_or(SpellError::InvalidActor)?;
+        if admission
+            && (!caster.vitals.enabled || caster.vitals.removed || caster.vitals.current.hp <= 0)
+        {
+            return Err(SpellError::InvalidActor);
         }
         let spell = data.magic(spell_id).ok_or(SpellError::UnknownSpell)?;
         if spell.kind != 2 || !matches!(spell.target_mode, 3 | 4) {
@@ -531,8 +611,11 @@ impl BattleState {
         };
         for &target in &selected {
             let actor = self.actor(target).ok_or(SpellError::InvalidTarget)?;
-            if target >= 5 {
+            if (source < 5) == (target < 5) {
                 return Err(SpellError::InvalidTarget);
+            }
+            if source < 5 && matches!(actor.role_id, Some(738 | 739)) {
+                return Err(SpellError::UnsupportedBoss);
             }
             if actor.unsupported_equipment {
                 return Err(SpellError::UnsupportedEquipment);
@@ -554,19 +637,48 @@ impl BattleState {
     ) -> Result<SpellReport, SpellError> {
         let selected =
             self.validate_enemy_spell(source, profile, spell_id, targets, data, false)?;
+        Ok(self.resolve_spell_effects(source, spell_id, selected, at_rest, data))
+    }
+
+    pub(super) fn resolve_player_spell_packet(
+        &mut self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<SpellReport, SpellError> {
+        let selected = self.validate_player_spell(source, spell_id, targets, data, false)?;
+        let report = self.resolve_spell_effects(source, spell_id, selected, at_rest, data);
+        self.party_magic
+            .as_mut()
+            .unwrap()
+            .record_spell_use(source, spell_id);
+        Ok(report)
+    }
+
+    fn resolve_spell_effects(
+        &mut self,
+        source: usize,
+        spell_id: u32,
+        selected: Vec<usize>,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> SpellReport {
         let spell = data.magic(spell_id).unwrap();
         let level = self.actor(source).unwrap().level;
+        let formation = self.actor(source).unwrap().formation;
         let mut report = SpellReport {
             targets: vec![],
             qi_change: 0,
             mp_change: 0,
         };
         for target in selected {
-            let missed = spell.target_mode == 3 && !spell.allow_moving_target && !at_rest[target];
-            if missed {
+            let missed = !spell.allow_moving_target && !at_rest[target];
+            if missed || self.actors[target].as_ref().unwrap().magic_barrier {
                 report.targets.push(SpellTargetReport {
                     target,
-                    missed: true,
+                    missed,
                     hp_change: 0,
                     poison_changed: false,
                 });
@@ -585,7 +697,17 @@ impl BattleState {
                 }
             }
             let hp_change = if spell.resource_amounts[0] != 0 {
-                let delta = enemy_spell_delta(level, spell.resource_amounts[0], &mut self.rng);
+                let delta = if source < 5 {
+                    player_spell_delta(
+                        level,
+                        spell.resource_amounts[0],
+                        spell.elements,
+                        formation,
+                        &mut self.rng,
+                    )
+                } else {
+                    enemy_spell_delta(level, spell.resource_amounts[0], &mut self.rng)
+                };
                 self.apply_hp(target, delta, source as i32)
             } else {
                 0
@@ -596,9 +718,9 @@ impl BattleState {
                     .meter(target)
                     .is_some_and(|meter| meter.preparing && meter.action < READY_THRESHOLD)
             {
-                // Spell interruption clears readiness, unlike physical cancellation
-                // which restores the native half-ready meter.
-                self.timeline.set_progress(target, 0, 0, true);
+                let ready =
+                    READY_THRESHOLD - READY_THRESHOLD * i32::from(spell.interrupt_eighths) / 8;
+                self.timeline.set_progress(target, ready, 0, false);
             }
             report.targets.push(SpellTargetReport {
                 target,
@@ -613,7 +735,7 @@ impl BattleState {
         caster.vitals.change_mp(spell.mp_cost.wrapping_neg());
         report.qi_change = caster.vitals.current.qi.wrapping_sub(before.qi);
         report.mp_change = caster.vitals.current.mp.wrapping_sub(before.mp);
-        Ok(report)
+        report
     }
 
     pub fn set_poison(

@@ -103,6 +103,8 @@ pub struct MagicDefinition {
     pub mp_cost: i32,
     pub prerequisite: i32,
     pub prerequisite_value: i32,
+    /// Readiness lost in eighths when magic interrupts preparation.
+    pub interrupt_eighths: u8,
     pub resource_amounts: [i16; 12],
     pub resource_modes: [u8; 12],
     /// Native set/clear condition requests 1..25.
@@ -112,7 +114,7 @@ pub struct MagicDefinition {
     pub elements: [bool; 5],
     pub name: String,
     pub description: String,
-    /// Unlike the item block, these flags are already in gameplay role order.
+    /// Gameplay party order.
     pub usable_by: [bool; 5],
     /// Cumulative uses required for the three proficiency increases.
     pub proficiency_uses: [u8; 3],
@@ -166,6 +168,7 @@ pub fn read_magic(bytes: &[u8]) -> io::Result<Vec<MagicDefinition>> {
                 mp_cost: i32::from_le_bytes(record[0x2b4..0x2b8].try_into().unwrap()),
                 prerequisite: i32::from_le_bytes(record[0x2b8..0x2bc].try_into().unwrap()),
                 prerequisite_value: i32::from_le_bytes(record[0x2c0..0x2c4].try_into().unwrap()),
+                interrupt_eighths: record[0x2c4],
                 resource_amounts: std::array::from_fn(|i| {
                     i16::from_le_bytes(record[0x250 + i * 2..0x252 + i * 2].try_into().unwrap())
                 }),
@@ -260,8 +263,8 @@ pub fn read_items(bytes: &[u8]) -> io::Result<Vec<ItemDefinition>> {
                 price: i32::from_le_bytes(record[0x260..0x264].try_into().unwrap()),
                 category: record[0x264],
                 subtype: record[0x265],
-                // Disk order puts Changqing before Longkui and Zixuan.
-                usable_by: [0x266, 0x267, 0x269, 0x26a, 0x268].map(|i| record[i] != 0),
+                // Native equipment predicate 0x469eb0 indexes by the party role directly.
+                usable_by: std::array::from_fn(|i| record[0x266 + i] != 0),
                 use_kind: record[0x274],
                 use_scope: record[0x275],
                 use_context: record[0x276],
@@ -396,6 +399,7 @@ mod tests {
         record[0x2b4..0x2b8].copy_from_slice(&20i32.to_le_bytes());
         record[0x2b8..0x2bc].copy_from_slice(&(-1i32).to_le_bytes());
         record[0x2c0..0x2c4].copy_from_slice(&7i32.to_le_bytes());
+        record[0x2c4] = 3;
         record[0x26a..0x26c].copy_from_slice(&1i16.to_le_bytes());
         record[0x29a..0x29c].copy_from_slice(&2i16.to_le_bytes());
         record[0x2c6..0x2cb].copy_from_slice(&[15, 30, 45, 4, 2]);
@@ -422,6 +426,7 @@ mod tests {
             (3, -40, 0, 20, -1, 7)
         );
         assert_eq!(spells[0].resource_amounts[0], -40);
+        assert_eq!(spells[0].interrupt_eighths, 3);
         assert_eq!(spells[0].resource_modes, [0; 12]);
         assert_eq!((spells[0].conditions[0], spells[0].conditions[24]), (1, 2));
         assert!(spells[0].allow_moving_target);
@@ -515,7 +520,7 @@ mod tests {
         assert_eq!(items[0].use_context, 3);
         assert_eq!(items[0].conditions[2], 2);
         assert_eq!(items[0].conditions[30], -1);
-        assert_eq!(items[0].usable_by, [false, false, false, false, true]);
+        assert_eq!(items[0].usable_by, [false, false, true, false, false]);
         assert_eq!(items[0].modes[0], 1);
         assert_eq!(items[0].amounts[3], -7);
         assert_eq!(items[0].elements, [false, false, true, false, false]);
@@ -527,6 +532,28 @@ mod tests {
         );
         assert_eq!(items[1].id, 456);
         assert_eq!(items[1].amounts, [0; 12]);
+    }
+
+    #[test]
+    fn item_role_flags_preserve_all_native_party_masks_and_nonzero_values() {
+        let mut bytes = vec![0; 0xa0 + ITEM_SIZE * 32];
+        bytes[..MAGIC.len()].copy_from_slice(MAGIC);
+        bytes[0x90..0x94].copy_from_slice(&0xa0u32.to_le_bytes());
+        bytes[0x94..0x98].copy_from_slice(&32u32.to_le_bytes());
+        for mask in 0..32 {
+            for (role, value) in [1, 2, 255, 2, 1].into_iter().enumerate() {
+                if mask & (1 << role) != 0 {
+                    bytes[0xa0 + mask * ITEM_SIZE + 0x266 + role] = value;
+                }
+            }
+        }
+        for (mask, item) in read_items(&bytes).unwrap().iter().enumerate() {
+            assert_eq!(
+                item.usable_by,
+                std::array::from_fn(|role| mask & (1 << role) != 0),
+                "native party mask {mask:#x}",
+            );
+        }
     }
 
     #[test]

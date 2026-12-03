@@ -87,9 +87,15 @@ impl ActorAnimation {
         {
             return Err(ActorAnimationError::Invalidated);
         }
+        // Native 0x509afc pops one envelope, not every marker captured this frame.
+        let event = mesh.pop_animation_event();
+        let finished = match &event {
+            Some(event) => event.name == "over",
+            None => mesh.morph_animation_state() == MorphAnimationState::Finished,
+        };
         Ok(ActorAnimationStep {
-            events: mesh.take_animation_events(),
-            finished: mesh.morph_animation_state() == MorphAnimationState::Finished,
+            events: event.into_iter().collect(),
+            finished,
         })
     }
 }

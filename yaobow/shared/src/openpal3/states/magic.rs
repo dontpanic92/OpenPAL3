@@ -47,6 +47,13 @@ impl MagicState {
             .and_then(|spells| spells.get(&id))
     }
 
+    pub(crate) fn record_spell_use(&mut self, role: usize, id: u32) {
+        let progress = self.learned[role]
+            .get_mut(&id)
+            .expect("validated owned spell");
+        progress.uses = progress.uses.saturating_add(1);
+    }
+
     pub fn learn(&mut self, role: i32, id: u32, data: &StatsData) -> bool {
         let Some(definition) = data.magic(id) else {
             return false;

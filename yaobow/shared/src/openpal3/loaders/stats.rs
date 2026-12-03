@@ -241,6 +241,52 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original assets and PAL3_EQUIPMENT_ELIGIBILITY_ORACLE"]
+    fn original_equipment_eligibility_matches_native_party_indices() {
+        use crate::openpal3::states::persistent_state::PersistentState;
+        use common::store_ext::StoreExt2;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let database = vfs
+            .read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+            .unwrap();
+        let combat = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap();
+        let data = StatsData::load(&database, &combat).unwrap();
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_EQUIPMENT_ELIGIBILITY_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut state = PersistentState::new("test".into());
+        for role in 0..5 {
+            state.party_mut().set_in_team(role, true);
+            state.equip_item(role, 5, 0, &data);
+        }
+        for case in oracle["shipped"].as_array().unwrap() {
+            let id = case["id"].as_u64().unwrap() as u32;
+            let item = data.item(id).unwrap();
+            assert!(state.grant_world_item(id as i32, &data));
+            for role in 0..5 {
+                let expected = case["eligible"][role].as_bool().unwrap();
+                assert_eq!(item.usable_by[role], expected, "item {id}, role {role}");
+                for native_slot in case["native_slots"].as_array().unwrap() {
+                    let slot = [0, 5, 3, 1, 2, 4][native_slot.as_u64().unwrap() as usize];
+                    assert_eq!(
+                        state.can_equip_item(role as i32, slot, id as i32, &data),
+                        expected,
+                        "item {id}, role {role}, slot {slot}",
+                    );
+                }
+            }
+        }
+        assert!(state.equip_item(2, 5, 82102, &data));
+        assert_eq!(
+            state.stats().character(2).unwrap().equipment()[5],
+            Some(82102)
+        );
+    }
+
+    #[test]
     fn loads_exp_thresholds_and_preserves_level_100_sentinel() {
         let mut database = vec![0; 0xa0];
         let magic = b"__PAL(Softstar_Ltd: Cool_J)_GameDataBase_OutFile__";

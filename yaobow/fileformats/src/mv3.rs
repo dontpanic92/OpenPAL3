@@ -8,6 +8,9 @@ use crate::{
     utils::{SizedString, StringWithCapacity},
 };
 
+/// Original gbengine actor clock (0x100032e0).
+pub const MV3_TICKS_PER_SECOND: f32 = 4800.;
+
 #[derive(BinRead, BinWrite, Debug, Serialize, Clone)]
 #[brw(little)]
 pub struct Mv3Texture {

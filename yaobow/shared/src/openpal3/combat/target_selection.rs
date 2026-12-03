@@ -3,14 +3,24 @@ use super::{battle::BattleState, timeline::ACTOR_SLOTS};
 /// Original 503680, ordinary Attack mode 0x11. Eligibility is rechecked by
 /// the caller; native fallback can pick a target that the final mask rejects.
 pub(super) fn attack_default(battle: &BattleState, eligible: [bool; ACTOR_SLOTS]) -> Option<usize> {
-    let priority = battle.timeline().soonest_actor(std::array::from_fn(|slot| {
-        slot >= 5
-            && battle
-                .actor(slot)
-                .is_some_and(|actor| !actor.vitals.removed && actor.vitals.current.hp > 0)
-    }));
-    if let Some(slot) = priority.filter(|&slot| eligible[slot]) {
-        return Some(slot);
+    opponent_default(battle, eligible, true)
+}
+
+pub(super) fn opponent_default(
+    battle: &BattleState,
+    eligible: [bool; ACTOR_SLOTS],
+    priority: bool,
+) -> Option<usize> {
+    if priority {
+        let priority = battle.timeline().soonest_actor(std::array::from_fn(|slot| {
+            slot >= 5
+                && battle
+                    .actor(slot)
+                    .is_some_and(|actor| !actor.vitals.removed && actor.vitals.current.hp > 0)
+        }));
+        if let Some(slot) = priority.filter(|&slot| eligible[slot]) {
+            return Some(slot);
+        }
     }
     let mut selected = None;
     let mut best = 1_f32;

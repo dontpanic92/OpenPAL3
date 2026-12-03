@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use fileformats::mv3::Mv3UnknownDataInFile;
+use fileformats::mv3::{MV3_TICKS_PER_SECOND, Mv3UnknownDataInFile};
 use radiance::math::{Mat44, Quaternion};
 
 struct Key {
@@ -52,8 +52,10 @@ impl ActorTags {
         if !seconds.is_finite() || seconds < 0. {
             return None;
         }
-        // Follow the existing MV3 body clock; native actor clock parity is separate.
-        self.sample_tick(name, (f64::from(seconds) * 4580.).round() as u32)
+        self.sample_tick(
+            name,
+            (f64::from(seconds) * f64::from(MV3_TICKS_PER_SECOND)).round() as u32,
+        )
     }
 
     fn sample_tick(&self, name: &str, tick: u32) -> Option<Mat44> {
@@ -179,6 +181,47 @@ mod tests {
                     matrix[row][col],
                 );
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original assets and PAL3_MV3_CLOCK_ORACLE from local gbengine.dll"]
+    fn shipped_attachment_seconds_match_original_actor_clock() {
+        use crate::openpal3::asset_manager::AssetManager;
+        use common::store_ext::StoreExt2;
+        use std::{collections::HashMap, io::Cursor, rc::Rc};
+        let assets = AssetManager::new(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_MV3_CLOCK_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut cache = HashMap::new();
+        for case in oracle["samples"].as_array().unwrap() {
+            let role = case["role"].as_str().unwrap();
+            let action = case["action"].as_str().unwrap();
+            let tags = cache.entry((role, action)).or_insert_with(|| {
+                let file = fileformats::mv3::read_mv3(&mut Cursor::new(
+                    assets
+                        .vfs()
+                        .read_to_end(assets.mv3_path(role, action))
+                        .unwrap(),
+                ))
+                .unwrap();
+                ActorTags::decode(&file.unknown_data).unwrap()
+            });
+            let matrix = tags
+                .sample(
+                    case["tag"].as_str().unwrap(),
+                    case["seconds"].as_f64().unwrap() as f32,
+                )
+                .unwrap();
+            assert_native(matrix, case);
         }
     }
 

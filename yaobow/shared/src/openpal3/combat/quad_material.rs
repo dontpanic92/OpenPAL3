@@ -99,12 +99,12 @@ impl QuadMaterial {
 }
 
 /// Selected encoded resource, before GPU upload or texture-store conversion.
-/// DDS is preferred over the authored TGA fallback. Decoding preserves straight
-/// alpha; the native effects do not premultiply.
+/// DDS is preferred over the authored TGA/JPG fallback. Decoding preserves
+/// straight alpha; the native effects do not premultiply.
 pub struct QuadTexture {
     pub resource_name: String,
     bytes: Vec<u8>,
-    dds: bool,
+    format: ImageFormat,
 }
 
 impl QuadTexture {
@@ -123,17 +123,22 @@ impl QuadTexture {
             Ok(bytes) => Ok(Self {
                 resource_name: preferred,
                 bytes,
-                dds: true,
+                format: ImageFormat::Dds,
             }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if !name[dot + 1..].eq_ignore_ascii_case("tga") {
+                let extension = &name[dot + 1..];
+                let format = if extension.eq_ignore_ascii_case("tga") {
+                    ImageFormat::Tga
+                } else if extension.eq_ignore_ascii_case("jpg") {
+                    ImageFormat::Jpeg
+                } else {
                     return Err(error);
-                }
+                };
                 let bytes = load(name)?;
                 Ok(Self {
                     resource_name: name.to_owned(),
                     bytes,
-                    dds: false,
+                    format,
                 })
             }
             Err(error) => Err(error),
@@ -141,9 +146,7 @@ impl QuadTexture {
     }
 
     pub fn decode(&self) -> io::Result<RgbaImage> {
-        let format = if self.dds {
-            ImageFormat::Dds
-        } else {
+        if self.format == ImageFormat::Tga {
             // Native TGA upload is bottom-up regardless of the file's Y origin.
             if self.bytes.len() < 18
                 || self.bytes[2] != 2
@@ -155,12 +158,11 @@ impl QuadTexture {
                     "unsupported quad TGA layout",
                 ));
             }
-            ImageFormat::Tga
-        };
-        let mut image = image::load_from_memory_with_format(&self.bytes, format)
+        }
+        let mut image = image::load_from_memory_with_format(&self.bytes, self.format)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
             .to_rgba8();
-        if !self.dds {
+        if self.format == ImageFormat::Tga {
             // gbImage2D removes premultiplication with integer truncation,
             // retaining hidden RGB at alpha zero and saturating each channel.
             for pixel in image.pixels_mut() {
@@ -171,6 +173,8 @@ impl QuadTexture {
                     }
                 }
             }
+        }
+        if self.format != ImageFormat::Dds {
             image::imageops::flip_vertical_in_place(&mut image);
         }
         Ok(image)
@@ -523,6 +527,113 @@ mod tests {
             }
             let expected: Vec<u8> = rows.into_iter().flatten().collect();
             assert_eq!(texture.decode().unwrap().into_raw(), expected);
+        }
+    }
+
+    #[test]
+    fn jpg_fallback_keeps_opaque_bottom_up_rows_and_does_not_hide_decode_failures() {
+        use image::{Rgb, RgbImage, codecs::jpeg::JpegEncoder};
+
+        let source = RgbImage::from_fn(8, 16, |_, y| {
+            if y < 8 {
+                Rgb([240, 16, 16])
+            } else {
+                Rgb([16, 16, 240])
+            }
+        });
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 100)
+            .encode_image(&source)
+            .unwrap();
+        let mut requests = Vec::new();
+        let texture = QuadTexture::load("effect\\native.JPG", |name| {
+            requests.push(name.to_owned());
+            if name.ends_with(".dds") {
+                Err(io::ErrorKind::NotFound.into())
+            } else {
+                Ok(bytes.clone())
+            }
+        })
+        .unwrap();
+        assert_eq!(requests, ["effect\\native.dds", "effect\\native.JPG"]);
+        let image = texture.decode().unwrap();
+        assert_eq!(image.dimensions(), (8, 16));
+        let bottom = image.get_pixel(4, 0).0;
+        let top = image.get_pixel(4, 15).0;
+        assert!(bottom[2] > 230 && bottom[0] < 25);
+        assert!(top[0] > 230 && top[2] < 25);
+        assert!(image.pixels().all(|pixel| pixel[3] == 255));
+
+        for preferred_present in [false, true] {
+            let mut requests = Vec::new();
+            let corrupt = QuadTexture::load("effect\\native.jpg", |name| {
+                requests.push(name.to_owned());
+                if name.ends_with(".dds") && !preferred_present {
+                    Err(io::ErrorKind::NotFound.into())
+                } else {
+                    Ok(vec![0; 3])
+                }
+            })
+            .unwrap();
+            let expected = if preferred_present {
+                vec!["effect\\native.dds"]
+            } else {
+                vec!["effect\\native.dds", "effect\\native.jpg"]
+            };
+            assert_eq!(requests, expected);
+            assert_eq!(
+                corrupt.decode().unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_PARTICLE_TEXTURE_ORACLE"]
+    fn original_particle_texture_selection_orientation_and_jpeg_decoder_error_are_bounded() {
+        let native: Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_PARTICLE_TEXTURE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let cases = native["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let mut requests = Vec::new();
+            let texture = QuadTexture::load(name, |requested| {
+                requests.push(requested.to_owned());
+                case["files"]
+                    .get(requested)
+                    .map(unhex)
+                    .ok_or_else(|| io::ErrorKind::NotFound.into())
+            })
+            .unwrap();
+            assert_eq!(serde_json::json!(requests), case["requests"], "{name}");
+            let upload = &case["uploads"][0];
+            let image = texture.decode().unwrap();
+            if upload["kind"] == "dds" {
+                assert_eq!(texture.bytes, unhex(&upload["bytes"]), "{name}");
+                continue;
+            }
+            assert_eq!(image.width() as u64, upload["width"], "{name}");
+            assert_eq!(image.height() as u64, upload["height"], "{name}");
+            assert_eq!(upload["bpp"], 24);
+            assert!(image.pixels().all(|pixel| pixel[3] == 255));
+            let expected = unhex(&upload["bytes"]);
+            let errors: Vec<_> = image
+                .pixels()
+                .zip(expected.chunks_exact(3))
+                .flat_map(|(actual, bgr)| {
+                    [0, 1, 2].map(move |channel| actual[channel].abs_diff(bgr[2 - channel]))
+                })
+                .collect();
+            let max = errors.iter().copied().max().unwrap();
+            let mean =
+                errors.iter().map(|&v| u64::from(v)).sum::<u64>() as f64 / errors.len() as f64;
+            // IJL and the portable decoder differ in IDCT/chroma upsampling.
+            // This guards orientation and bounds known error, not byte parity.
+            assert!(max <= 32 && mean <= 2., "{name}: max={max}, mean={mean}");
+            eprintln!("{name}: JPEG max={max}, mean={mean:.6}");
         }
     }
 

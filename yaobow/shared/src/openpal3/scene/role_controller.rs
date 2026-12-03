@@ -4,7 +4,7 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use dashmap::DashMap;
 use dashmap::mapref::one::Ref;
-use fileformats::mv3::{Mv3Model, read_mv3};
+use fileformats::mv3::{MV3_TICKS_PER_SECOND, Mv3Model, read_mv3};
 use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{
     IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IComponentImpl, IEntity,
@@ -677,7 +677,7 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
 
         morph_targets.push(MorphTarget::new(
             geometries,
-            anim_timestamps[frame_index] as f32 / 4580.,
+            anim_timestamps[frame_index] as f32 / MV3_TICKS_PER_SECOND,
             component_factory.clone(),
         ));
     }
@@ -687,11 +687,11 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
     for anim in mv3file.action_desc {
         let name = anim.name.as_str()?;
         if name.starts_with("hold") {
-            hold_time = anim.tick as f32 / 4580.;
+            hold_time = anim.tick as f32 / MV3_TICKS_PER_SECOND;
         }
         events.push(AnimationEvent::new(
             name.to_owned(),
-            anim.tick as f32 / 4580.,
+            anim.tick as f32 / MV3_TICKS_PER_SECOND,
         ));
     }
 
@@ -1832,10 +1832,12 @@ pub(crate) mod actor_animation_tests {
         assert!(animation.poll().unwrap().events.is_empty());
         assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
         component.on_updating(0.5);
-        let step = animation.poll().unwrap();
-        assert!(!step.finished);
-        assert_eq!(step.events.len(), 2);
-        for event in step.events {
+        for expected in ["work", "work1"] {
+            let step = animation.poll().unwrap();
+            assert!(!step.finished);
+            assert_eq!(step.events.len(), 1);
+            let event = &step.events[0];
+            assert_eq!(event.name, expected);
             let marker = AttackMarkers::event_id(&event.name).unwrap();
             assert_eq!(commands.hit_frame(id, marker).unwrap().len(), 1);
         }
@@ -1856,13 +1858,64 @@ pub(crate) mod actor_animation_tests {
         let component = mesh.inner::<AnimatedMeshComponent>();
         component.on_updating(0.5);
         component.on_updating(0.5);
+        assert_eq!(old.poll().unwrap().events[0].name, "work");
         let mut current = ActorAnimation::start(role, "attack").unwrap();
         assert!(matches!(old.poll(), Err(ActorAnimationError::Invalidated)));
         drop(old);
         assert!(current.poll().unwrap().events.is_empty());
         component.on_updating(0.5);
         component.on_updating(0.5);
-        assert_eq!(current.poll().unwrap().events.len(), 2);
+        assert_eq!(current.poll().unwrap().events[0].name, "work");
+        assert_eq!(current.poll().unwrap().events[0].name, "work1");
+        assert!(current.poll().unwrap().events.is_empty());
+    }
+
+    #[test]
+    fn battle_animation_delivers_duplicate_markers_before_finished_fallback() {
+        let (role, mesh) = fixture();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        component.set_animation_events(vec![
+            AnimationEvent::new("work".into(), 0.25),
+            AnimationEvent::new("work".into(), 0.5),
+        ]);
+        let mut animation = ActorAnimation::start(role, "attack").unwrap();
+        for _ in 0..3 {
+            component.on_updating(1.);
+        }
+        assert!(component.morph_animation_state() == MorphAnimationState::Finished);
+        for _ in 0..2 {
+            let step = animation.poll().unwrap();
+            assert!(!step.finished);
+            assert_eq!(step.events.len(), 1);
+            assert_eq!(step.events[0].name, "work");
+        }
+        let step = animation.poll().unwrap();
+        assert!(step.finished && step.events.is_empty());
+    }
+
+    #[test]
+    fn battle_animation_delivered_over_finishes_and_replay_flushes_the_tail() {
+        let (role, mesh) = fixture();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        component.set_animation_events(vec![
+            AnimationEvent::new("over".into(), 0.25),
+            AnimationEvent::new("work".into(), 0.25),
+            AnimationEvent::new("work".into(), 0.25),
+        ]);
+        let mut animation = ActorAnimation::start(role.clone(), "attack").unwrap();
+        component.on_updating(0.5);
+        component.on_updating(0.);
+        assert!(component.morph_animation_state() == MorphAnimationState::Playing);
+        let step = animation.poll().unwrap();
+        assert!(step.finished);
+        assert_eq!(step.events.len(), 1);
+        assert_eq!(step.events[0].name, "over");
+        let mut replay = ActorAnimation::start(role, "attack").unwrap();
+        drop(animation);
+        assert!(replay.poll().unwrap().events.is_empty());
+        component.on_updating(0.5);
+        component.on_updating(0.);
+        assert_eq!(replay.poll().unwrap().events[0].name, "over");
     }
 
     #[test]
@@ -1954,7 +2007,7 @@ pub(crate) mod actor_animation_tests {
                 .map(|event| {
                     (
                         event.name.as_str().unwrap().to_owned(),
-                        event.tick as f32 / 4580.,
+                        event.tick as f32 / MV3_TICKS_PER_SECOND,
                     )
                 })
                 .collect();
@@ -1966,6 +2019,17 @@ pub(crate) mod actor_animation_tests {
             role.inner::<RoleController>().set_auto_play_idle(false);
             entity.load();
             let mut animation = ActorAnimation::start(role, clip).unwrap();
+            let body = RoleController::get_role_controller(entity.clone())
+                .unwrap()
+                .inner::<RoleController>()
+                .active_animation();
+            assert_eq!(
+                body.inner::<AnimatedMeshComponent>()
+                    .morph_animation_length()
+                    .unwrap(),
+                file.models[0].frames.last().unwrap().timestamp as f32 / 4800.,
+                "{model}/{clip}: final key uses native tick units",
+            );
             let mut observed = vec![];
             let mut finished = false;
             for _ in 0..2000 {

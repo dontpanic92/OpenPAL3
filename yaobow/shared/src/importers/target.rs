@@ -43,7 +43,7 @@ pub struct Mv3Options {
     pub vertex_scale: f32,
     /// Ticks per second used to convert animation keyframe times (in
     /// seconds) back to the engine's integer tick timestamps (matches
-    /// `MV3_TICKS_PER_SECOND` in `exporters::gltf::mv3`).
+    /// `fileformats::mv3::MV3_TICKS_PER_SECOND`).
     pub ticks_per_second: f32,
 }
 
@@ -51,7 +51,7 @@ impl Default for Mv3Options {
     fn default() -> Self {
         Self {
             vertex_scale: 0.01562,
-            ticks_per_second: 4580.0,
+            ticks_per_second: fileformats::mv3::MV3_TICKS_PER_SECOND,
         }
     }
 }

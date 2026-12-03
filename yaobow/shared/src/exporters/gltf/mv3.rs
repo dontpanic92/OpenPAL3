@@ -17,7 +17,7 @@
 //! `weights` animation channel per node cycles a one-hot weight vector
 //! across the frames, so the result snaps to the original per-frame
 //! timing the same way the engine does. (`Animation.sampler.input` is
-//! given in seconds derived from the engine's `4580 ticks/sec`
+//! given in seconds derived from the native `4800 ticks/sec`
 //! constant — see `create_animated_mesh_from_mv3`.)
 //!
 //! Vertex/UV expansion mirrors `create_geometry_frames`: each
@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use fileformats::mv3::{Mv3File, Mv3Mesh, Mv3Model};
+use fileformats::mv3::{MV3_TICKS_PER_SECOND, Mv3File, Mv3Mesh, Mv3Model};
 use gltf_json::accessor::Type as AccType;
 use gltf_json::animation::{Channel, Property, Sampler, Target};
 use gltf_json::material::PbrBaseColorFactor;
@@ -43,9 +43,6 @@ use serde_json::json;
 
 use super::glb::GlbBuilder;
 use super::textures::embed_texture;
-
-/// PAL3 mv3 timeline rate, matching `role_controller.rs` (`/ 4580.`).
-const MV3_TICKS_PER_SECOND: f32 = 4580.0;
 
 /// Engine vertex scale that maps Mv3 i16 coords to world units, matching
 /// `create_geometry_frames`.
