@@ -8,6 +8,7 @@ use super::{
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
     magic::{SpellError, SpellTargets},
     party_hud::PartyHud,
+    spell_scroll::SpellScroll,
     spell_selection,
     target_selection::attack_default,
     timeline::{ACTOR_SLOTS, READY_THRESHOLD},
@@ -46,6 +47,11 @@ pub struct BattleUi {
     selecting_spell: bool,
     spell: Option<u32>,
     spell_tabs: [usize; 5],
+    spell_description: String,
+    spell_scroll: [SpellScroll; 6],
+    spell_first: [usize; 6],
+    spell_hover: [Option<usize>; 6],
+    spell_keys: spell_selection::SpellKeys,
 }
 
 impl BattleUi {
@@ -156,6 +162,10 @@ impl BattleUi {
         self.target = None;
         self.selecting_spell = false;
         self.spell = None;
+        self.spell_description.clear();
+        self.spell_scroll = Default::default();
+        self.spell_first = Default::default();
+        self.spell_hover = Default::default();
     }
 
     fn back(&mut self) {
@@ -164,6 +174,10 @@ impl BattleUi {
             self.target = None;
             self.pending = None;
             self.selecting_spell = self.spell.take().is_some();
+            self.spell_description.clear();
+            self.spell_scroll = Default::default();
+            self.spell_first = Default::default();
+            self.spell_hover = Default::default();
         } else if self.selecting_spell {
             self.selecting_spell = false;
         } else {
@@ -183,6 +197,7 @@ impl BattleUi {
         self.target = None;
         self.selecting_spell = false;
         self.spell = None;
+        self.spell_description.clear();
         true
     }
 
@@ -253,6 +268,10 @@ impl BattleUi {
         self.selecting_target = false;
         self.spell = None;
         self.target = None;
+        self.spell_description.clear();
+        self.spell_scroll = Default::default();
+        self.spell_first = Default::default();
+        self.spell_hover = Default::default();
         true
     }
 
@@ -459,6 +478,11 @@ impl BattleUi {
         defend_supported: bool,
         scene_hits: Option<[bool; ACTOR_SLOTS]>,
     ) {
+        let spell_keys = self.spell_keys.update([
+            ui.is_key_down(imgui::Key::UpArrow),
+            ui.is_key_down(imgui::Key::DownArrow),
+            ui.is_key_down(imgui::Key::Enter),
+        ]);
         if self.source.is_some_and(|source| {
             !actor_idle[source] || !commands.ready_actors().any(|actor| actor == source)
         }) {
@@ -560,7 +584,7 @@ impl BattleUi {
                 });
         }
         if self.selecting_spell {
-            self.draw_spell_menu(ui, commands);
+            self.draw_spell_menu(ui, commands, spell_keys);
             return;
         }
         if let Some(skin) = self.skin.clone() {
@@ -702,7 +726,25 @@ impl BattleUi {
             });
     }
 
-    fn draw_spell_menu(&mut self, ui: &Ui, commands: &BattleCommands) {
+    fn notify_spell_scroll(
+        &mut self,
+        commands: &BattleCommands,
+        rows: &[spell_selection::SpellRow<'_>],
+        tab: usize,
+        first: usize,
+    ) {
+        // Native 43e480 rejects an unselected list's origin change, not the thumb.
+        if let Some(selected) = self.spell_hover[tab] {
+            self.spell_first[tab] = first;
+            if let Some(row) = rows.get(first + selected) {
+                if self.spell_availability(commands, row.definition.id).is_ok() {
+                    self.spell_description = row.description().to_owned();
+                }
+            }
+        }
+    }
+
+    fn draw_spell_menu(&mut self, ui: &Ui, commands: &BattleCommands, keys: [bool; 3]) {
         let source = self.source.unwrap();
         let data = self.spell_data.as_ref().unwrap().clone();
         let Some(magic) = commands.battle().party_magic() else {
@@ -723,6 +765,7 @@ impl BattleUi {
             .resizable(false)
             .movable(false)
             .scroll_bar(false)
+            .scrollable(false)
             .bg_alpha(if self.skin.is_some() { 0. } else { 1. })
             .position(origin, Condition::Always)
             .size(
@@ -733,6 +776,7 @@ impl BattleUi {
                 if let Some(skin) = &self.skin {
                     if let Some(tab) = skin.spell_panel(ui, scale, self.spell_tabs[source]) {
                         self.spell_tabs[source] = tab;
+                        self.spell_description.clear();
                     }
                 } else {
                     for (tab, label) in ["水", "火", "雷", "风", "土", "双"].iter().enumerate()
@@ -740,57 +784,204 @@ impl BattleUi {
                         ui.set_cursor_pos([(40. + tab as f32 * 32.) * scale, 27. * scale]);
                         if ui.button(label) {
                             self.spell_tabs[source] = tab;
+                            self.spell_description.clear();
                         }
                     }
                 }
                 let list = spell_selection::LIST;
-                ui.set_cursor_pos([list[0] * scale, (list[1] + 8.) * scale]);
-                ui.child_window(format!(
-                    "PAL3 spell rows-{source}-{}",
-                    self.spell_tabs[source]
-                ))
-                .size([
-                    (list[2] - list[0]) * scale,
-                    (list[3] - list[1] - 8.) * scale,
-                ])
-                .build(|| {
-                    let _spacing = ui.push_style_var(imgui::StyleVar::ItemSpacing([0., 0.]));
-                    for row in &groups[self.spell_tabs[source]] {
-                        let availability = self.spell_availability(commands, row.definition.id);
-                        let start = ui.cursor_screen_pos();
-                        let _disabled = ui.begin_disabled(availability.is_err());
-                        if ui.invisible_button(
-                            format!("##spell-{}", row.definition.id),
-                            [183. * scale, 19. * scale],
-                        ) {
-                            self.begin_spell(commands, row.definition.id);
+                let root = ui.window_pos();
+                let tab = self.spell_tabs[source];
+                let rows = &groups[tab];
+                let mouse = if ui.is_window_hovered_with_flags(
+                    imgui::WindowHoveredFlags::ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM,
+                ) {
+                    [
+                        ((ui.io().mouse_pos[0] - root[0]) / scale - list[0]).floor() as i32,
+                        ((ui.io().mouse_pos[1] - root[1]) / scale - list[1]).floor() as i32,
+                    ]
+                } else {
+                    [-1, -1]
+                };
+                let scroll_input = self.spell_scroll[tab].update(
+                    rows.len(),
+                    mouse,
+                    (ui.io().mouse_wheel * 120.) as i32,
+                    ui.is_mouse_clicked(imgui::MouseButton::Left),
+                    ui.is_mouse_down(imgui::MouseButton::Left),
+                    ui.io().delta_time,
+                );
+                if let Some(first) = scroll_input.notification {
+                    self.notify_spell_scroll(commands, rows, tab, first);
+                }
+                if !scroll_input.consumed {
+                    let hovered = ((0..186).contains(&mouse[0]) && (4..97).contains(&mouse[1]))
+                        .then(|| ((mouse[1] - 4) / 19) as usize)
+                        .filter(|&row| {
+                            row < rows.len().saturating_sub(self.spell_first[tab]).min(5)
+                        });
+                    if let Some(selected) = hovered {
+                        let row = &rows[self.spell_first[tab] + selected];
+                        if self.spell_availability(commands, row.definition.id).is_ok() {
+                            self.spell_hover[tab] = Some(selected);
+                            self.spell_description = row.description().to_owned();
                         }
-                        let hovered = ui.is_item_hovered_with_flags(
-                            imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
-                        );
-                        let color = if availability.is_err() {
-                            [0.5, 0.5, 0.5, 1.]
-                        } else {
-                            [1.; 4]
-                        };
-                        for (text, offset) in row.columns().iter().zip([0., 96., 133.]) {
-                            ui.get_window_draw_list().add_text(
-                                [start[0] + offset * scale, start[1]],
-                                color,
-                                text,
-                            );
-                        }
-                        if hovered {
-                            ui.tooltip(|| {
-                                ui.text(row.description());
-                                if let Err(reason) = availability {
-                                    ui.text(format!("Unavailable: {reason:?}"));
+                    } else {
+                        self.spell_hover[tab] = None;
+                    }
+                    if ui.is_window_focused() {
+                        if let Some(selected) = self.spell_hover[tab] {
+                            let direction = if keys[0] {
+                                Some(false)
+                            } else if keys[1] {
+                                Some(true)
+                            } else {
+                                None
+                            };
+                            if let Some(down) = direction {
+                                let next = if down {
+                                    selected + 1
+                                } else {
+                                    selected.saturating_sub(1)
+                                };
+                                self.spell_hover[tab] = Some(next.min(4));
+                                if (!down && next == 0) || (down && next >= 4) {
+                                    let first = self.spell_scroll[tab].keyboard_shift(down);
+                                    self.notify_spell_scroll(commands, rows, tab, first);
                                 }
-                            });
+                                let first = self.spell_first[tab];
+                                let selected = (first + self.spell_hover[tab].unwrap())
+                                    .min(rows.len() - 1)
+                                    - first;
+                                self.spell_hover[tab] = Some(selected);
+                                let row = &rows[first + selected];
+                                if self.spell_availability(commands, row.definition.id).is_ok() {
+                                    self.spell_description = row.description().to_owned();
+                                }
+                            }
+                            if keys[2] {
+                                let selected = self.spell_hover[tab].unwrap();
+                                if let Some(row) = rows.get(self.spell_first[tab] + selected) {
+                                    self.begin_spell(commands, row.definition.id);
+                                }
+                            }
                         }
                     }
-                });
+                }
+                let first = self.spell_first[tab];
+                ui.get_window_draw_list().with_clip_rect(
+                    [root[0] + list[0] * scale, root[1] + list[1] * scale],
+                    [root[0] + (list[2] - 16.) * scale, root[1] + list[3] * scale],
+                    || {
+                        for (index, row) in rows.iter().skip(first).take(5).enumerate() {
+                            ui.set_cursor_pos([
+                                list[0] * scale,
+                                (list[1] + 4. + index as f32 * 19.) * scale,
+                            ]);
+                            let availability = self.spell_availability(commands, row.definition.id);
+                            let _disabled = ui.begin_disabled(availability.is_err());
+                            if ui.invisible_button(
+                                format!("##spell-{}", row.definition.id),
+                                [186. * scale, 19. * scale],
+                            ) && (0..186).contains(&mouse[0])
+                                && (4..97).contains(&mouse[1])
+                            {
+                                self.begin_spell(commands, row.definition.id);
+                            }
+                            let hovered = ui.is_item_hovered_with_flags(
+                                imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
+                            ) && (0..186).contains(&mouse[0])
+                                && (4..97).contains(&mouse[1]);
+                            let color = if availability.is_err() {
+                                [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
+                            } else {
+                                [5. / 255., 5. / 255., 0., 1.]
+                            };
+                            for (text, position) in row
+                                .columns()
+                                .iter()
+                                .zip(spell_selection::row_text_positions(index))
+                            {
+                                draw_spell_text(
+                                    text,
+                                    [root[0] + position[0] * scale, root[1] + position[1] * scale],
+                                    scale,
+                                    color,
+                                );
+                            }
+                            if hovered && availability.is_err() {
+                                ui.tooltip(|| {
+                                    ui.text(row.description());
+                                    if let Err(reason) = availability {
+                                        ui.text(format!("Unavailable: {reason:?}"));
+                                    }
+                                });
+                            }
+                        }
+                    },
+                );
+                let pieces = self.spell_scroll[tab].pieces();
+                if let Some(skin) = &self.skin {
+                    if let Some(row) = self.spell_hover[tab].filter(|&row| {
+                        rows.get(first + row).is_some_and(|row| {
+                            self.spell_availability(commands, row.definition.id).is_ok()
+                        })
+                    }) {
+                        skin.spell_selection(ui, scale, row);
+                    }
+                    skin.spell_scroll(ui, scale, &pieces);
+                } else {
+                    for (image, rect) in pieces {
+                        let screen = |point: [i32; 2]| {
+                            [
+                                root[0] + (list[0] + point[0] as f32) * scale,
+                                root[1] + (list[1] + point[1] as f32) * scale,
+                            ]
+                        };
+                        ui.get_window_draw_list()
+                            .add_rect(
+                                screen([rect[0], rect[1]]),
+                                screen([rect[2], rect[3]]),
+                                if image < 4 {
+                                    [0.7, 0.7, 0.7, 1.]
+                                } else {
+                                    [0.3, 0.3, 0.3, 1.]
+                                },
+                            )
+                            .filled(true)
+                            .build();
+                    }
+                }
+                for glyph in spell_selection::description_glyphs(&self.spell_description) {
+                    draw_spell_text(
+                        glyph.ch.encode_utf8(&mut [0; 4]),
+                        [
+                            root[0] + glyph.position[0] * scale,
+                            root[1] + (glyph.position[1] - 16.) * scale,
+                        ],
+                        scale,
+                        [0., 0., 0., 144. / 255.],
+                    );
+                }
             });
+    }
+}
+
+fn draw_spell_text(text: &str, position: [f32; 2], scale: f32, color: [f32; 4]) {
+    unsafe {
+        imgui::sys::ImDrawList_AddText_FontPtr(
+            imgui::sys::igGetWindowDrawList(),
+            imgui::sys::igGetFont(),
+            16. * scale,
+            imgui::sys::ImVec2 {
+                x: position[0],
+                y: position[1],
+            },
+            imgui::ImColor32::from_rgba_f32s(color[0], color[1], color[2], color[3]).to_bits(),
+            text.as_ptr().cast(),
+            text.as_ptr().add(text.len()).cast(),
+            0.,
+            std::ptr::null(),
+        );
     }
 }
 
@@ -848,7 +1039,7 @@ mod tests {
                     usable_by: [true; 5],
                     elements: [false, false, true, false, false],
                     name: format!("spell-{id}"),
-                    description: "heading$effect".into(),
+                    description: format!("heading$effect-{id}"),
                     ..Default::default()
                 };
                 spell.resource_amounts[0] = -25;
@@ -873,6 +1064,655 @@ mod tests {
                 BattleState::new(actors, Opening::PartyReady, 6, 0).with_party_magic(magic),
             ),
         )
+    }
+
+    fn scrolling_spell_commands() -> (Rc<StatsData>, BattleCommands) {
+        use crate::openpal3::{loaders::stats::test_data_with_magic, states::magic::MagicState};
+        let (data, original) = spell_commands();
+        let definitions: Vec<_> = (301..309)
+            .map(|id| {
+                let mut definition = data.magic(301).unwrap().clone();
+                definition.id = id;
+                definition.name = format!("spell-{id}");
+                definition.description = format!("heading$effect-{id}");
+                if id == 308 {
+                    definition.conditions[0] = 1;
+                }
+                definition
+            })
+            .collect();
+        let data = Rc::new(test_data_with_magic(&definitions));
+        let mut magic = MagicState::default();
+        for definition in definitions {
+            assert!(magic.learn(0, definition.id, &data));
+        }
+        let actors = std::array::from_fn(|slot| original.battle().actor(slot).cloned());
+        (
+            data,
+            BattleCommands::new(
+                BattleState::new(actors, Opening::PartyReady, 6, 0).with_party_magic(magic),
+            ),
+        )
+    }
+
+    fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
+        let (data, commands) = scrolling_spell_commands();
+        let mut panel = BattleUi::default();
+        if let Some(skin) = skin {
+            let models =
+                std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
+            panel.set_skin(skin, &commands, &models).unwrap();
+        }
+        panel.enable_player_spells(data);
+        assert!(panel.select_source(&commands, 0));
+        assert!(panel.open_spells(&commands));
+        panel.spell_tabs[0] = 3;
+        let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = size;
+        context.io_mut().config_input_trickle_event_queue = false;
+        context.fonts().build_rgba32_texture();
+        let scale = (size[0] / 800.).min(size[1] / 600.);
+        let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
+        let root = [
+            (canvas[0] + 2. * scale).floor(),
+            (canvas[1] + 278. * scale).floor(),
+        ];
+        let point = |x: f32, y: f32| [root[0] + x * scale, root[1] + y * scale];
+        context.io_mut().add_mouse_pos_event([size[0] - 10., 20.]);
+        for _ in 0..2 {
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+        }
+        context.io_mut().add_mouse_pos_event(point(139., 108.));
+        context.io_mut().add_mouse_wheel_event([0., -1.]);
+        panel.draw(context.frame(), &commands, &names);
+        context.render();
+        assert_eq!(panel.spell_scroll[3].first, 1);
+        assert_eq!(
+            panel.spell_first[3], 0,
+            "unselected origin must reject scroll"
+        );
+        assert_eq!(panel.spell_description, "effect-302");
+        assert!(panel.open_spells(&commands));
+        context.io_mut().add_mouse_pos_event(point(139., 108.));
+        for _ in 0..2 {
+            panel.draw(context.frame(), &commands, &names);
+            let draw = context.render();
+            if panel.skin.is_some() && panel.spell_hover[3].is_some() {
+                for (rect, uv, color) in [
+                    (
+                        [45.5, 101., 223.5, 118.],
+                        [0., 0.484375, 1., 1.],
+                        [168, 168, 168, 200],
+                    ),
+                    (
+                        [220., 92., 246., 122.],
+                        [0., 0.078125, 0.796875, 1.],
+                        [255; 4],
+                    ),
+                ] {
+                    let positions = [
+                        point(rect[0], rect[1]),
+                        point(rect[2], rect[1]),
+                        point(rect[2], rect[3]),
+                        point(rect[0], rect[3]),
+                    ];
+                    let uvs = [
+                        [uv[0], uv[1]],
+                        [uv[2], uv[1]],
+                        [uv[2], uv[3]],
+                        [uv[0], uv[3]],
+                    ];
+                    assert!(
+                        draw.draw_lists()
+                            .any(|list| list.vtx_buffer().windows(4).any(|vertices| {
+                                vertices.iter().zip(positions).zip(uvs).all(
+                                    |((vertex, pos), uv)| {
+                                        vertex.pos == pos && vertex.uv == uv && vertex.col == color
+                                    },
+                                )
+                            })),
+                        "native spell artwork at {size:?}: {rect:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(panel.spell_description, "effect-302");
+        context.io_mut().add_mouse_wheel_event([0., -3.]);
+        panel.draw(context.frame(), &commands, &names);
+        context.render();
+        assert_eq!(panel.spell_scroll[3].first, 3);
+        assert_eq!(panel.spell_description, "effect-305");
+        context.io_mut().add_mouse_pos_event(point(229., 86.));
+        for (down, expected) in [(false, 3), (true, 2), (false, 2)] {
+            context
+                .io_mut()
+                .add_mouse_button_event(imgui::MouseButton::Left, down);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+            assert_eq!(panel.spell_scroll[3].first, expected);
+            assert_eq!(panel.spell_hover[3], Some(1), "scrollbar lost selected row");
+            assert_eq!(
+                panel.spell_description,
+                format!("effect-{}", 302 + expected)
+            );
+            assert!(panel.pending.is_none());
+        }
+        assert_eq!(panel.spell_scroll[3].first, 2);
+        assert_eq!(panel.spell_first[3], 2);
+        context.io_mut().add_mouse_pos_event([size[0] - 10., 20.]);
+        context.io_mut().add_mouse_wheel_event([0., 3.]);
+        panel.draw(context.frame(), &commands, &names);
+        context.render();
+        assert_eq!(panel.spell_scroll[3].first, 2, "wheel outside list");
+        assert_eq!(panel.spell_description, "effect-304");
+        for (x, tab) in [(50., 0), (146., 3)] {
+            context.io_mut().add_mouse_pos_event(point(x, 43.));
+            for down in [false, true, false] {
+                context
+                    .io_mut()
+                    .add_mouse_button_event(imgui::MouseButton::Left, down);
+                panel.draw(context.frame(), &commands, &names);
+                context.render();
+            }
+            assert_eq!(panel.spell_tabs[0], tab);
+        }
+        assert_eq!(panel.spell_scroll[3].first, 2);
+        context.io_mut().add_mouse_pos_event(point(100., 176.));
+        for down in [false, true, false] {
+            context
+                .io_mut()
+                .add_mouse_button_event(imgui::MouseButton::Left, down);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+        }
+        assert!(
+            panel.selecting_spell,
+            "clipped last-row edge accepted a click"
+        );
+        assert!(panel.spell.is_none());
+        context.io_mut().add_mouse_pos_event(point(100., 167.));
+        for down in [false, true, false] {
+            context
+                .io_mut()
+                .add_mouse_button_event(imgui::MouseButton::Left, down);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+        }
+        assert_eq!(panel.spell, Some(307));
+        assert!(panel.selecting_target);
+        assert!(panel.pending.is_none());
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+        panel.back();
+        assert!(panel.selecting_spell);
+        assert_eq!(panel.spell_scroll[3].first, 0, "menu reentry rebuilds rows");
+        assert_eq!(panel.spell_first[3], 0);
+        context.io_mut().add_mouse_pos_event(point(100., 167.));
+        for _ in 0..2 {
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+        }
+        assert_eq!(panel.spell_description, "effect-305");
+        context.io_mut().add_mouse_pos_event(point(229., 166.));
+        for expected in 1..=3 {
+            for down in [false, true, false] {
+                context
+                    .io_mut()
+                    .add_mouse_button_event(imgui::MouseButton::Left, down);
+                panel.draw(context.frame(), &commands, &names);
+                let draw = context.render();
+                if expected == 3 && down && panel.skin.is_some() {
+                    assert!(
+                        !draw.draw_lists().any(|list| list
+                            .vtx_buffer()
+                            .iter()
+                            .any(|vertex| vertex.col == [168, 168, 168, 200])),
+                        "disabled scrolled row retained its enabled selection artwork"
+                    );
+                }
+            }
+            assert_eq!(panel.spell_scroll[3].first, expected);
+            assert_eq!(panel.spell_hover[3], Some(4));
+            assert_eq!(
+                panel.spell_description,
+                format!("effect-{}", (305 + expected).min(307)),
+                "disabled row must retain the last successful description"
+            );
+        }
+        assert!(panel.selecting_spell);
+        assert!(panel.pending.is_none());
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+    }
+
+    #[test]
+    fn spell_list_wheel_arrows_tabs_and_scrolled_activation_preserve_deferred_costs() {
+        check_spell_scrolling(None, [800., 600.]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SPELL_LIST_INPUT_ORACLE from local original executable"]
+    fn original_coupled_spell_list_pointer_sequences_match_owned_ui_feedback() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_LIST_INPUT_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["pointer_sequences"].as_array().unwrap() {
+            let (data, commands) = scrolling_spell_commands();
+            let mut panel = BattleUi::default();
+            panel.enable_player_spells(data);
+            assert!(panel.select_source(&commands, 0));
+            assert!(panel.open_spells(&commands));
+            panel.spell_tabs[0] = 3;
+            let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = [800., 600.];
+            context.io_mut().config_input_trickle_event_queue = false;
+            context.fonts().build_rgba32_texture();
+            context.io_mut().add_mouse_pos_event([790., 20.]);
+            for _ in 0..2 {
+                panel.draw(context.frame(), &commands, &names);
+                context.render();
+            }
+            let hovered = case["initial_hovered"].as_i64().unwrap();
+            panel.spell_hover[3] = usize::try_from(hovered).ok();
+            let mut description = panel.spell_hover[3]
+                .map(|row| format!("effect-{}", 301 + row))
+                .unwrap_or_default();
+            panel.spell_description = description.clone();
+            for step in case["steps"].as_array().unwrap() {
+                context.io_mut().add_mouse_pos_event([
+                    41. + step["mouse"][0].as_f64().unwrap() as f32,
+                    356. + step["mouse"][1].as_f64().unwrap() as f32,
+                ]);
+                context
+                    .io_mut()
+                    .add_mouse_wheel_event([0., step["wheel"].as_f64().unwrap() as f32 / 120.]);
+                context
+                    .io_mut()
+                    .add_mouse_button_event(imgui::MouseButton::Left, step["flags"] == 1);
+                panel.draw(context.frame(), &commands, &names);
+                context.render();
+                for event in step["events"].as_array().unwrap() {
+                    if event[0] == 1006 {
+                        if let Some(row @ 0..=6) = event[2].as_u64() {
+                            description = format!("effect-{}", 301 + row);
+                        }
+                    }
+                }
+                assert_eq!(
+                    panel.spell_first[3],
+                    step["first"].as_u64().unwrap() as usize,
+                    "{case}: {step}"
+                );
+                assert_eq!(
+                    panel.spell_scroll[3].first,
+                    step["scrollbar"]["value"].as_u64().unwrap() as usize,
+                    "{case}: {step}"
+                );
+                assert_eq!(
+                    panel.spell_hover[3],
+                    usize::try_from(step["hovered"].as_i64().unwrap()).ok(),
+                    "{case}: {step}"
+                );
+                assert_eq!(panel.spell_description, description, "{case}: {step}");
+                assert!(panel.selecting_spell);
+                assert!(panel.pending.is_none());
+                assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+            }
+        }
+    }
+
+    #[test]
+    fn spell_keys_delay_navigation_allow_mouse_overwrite_and_defer_casting() {
+        let (data, commands) = scrolling_spell_commands();
+        let mut panel = BattleUi::default();
+        panel.enable_player_spells(data);
+        assert!(panel.select_source(&commands, 0));
+        assert!(panel.open_spells(&commands));
+        panel.spell_tabs[0] = 3;
+        let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800., 600.];
+        context.io_mut().config_input_trickle_event_queue = false;
+        context.fonts().build_rgba32_texture();
+        context.io_mut().add_mouse_pos_event([790., 20.]);
+        for _ in 0..2 {
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+        }
+        context.io_mut().add_mouse_pos_event([141., 366.]);
+        for (down, selected) in [
+            (false, 0),
+            (false, 0),
+            (true, 0),
+            (true, 1),
+            (true, 0),
+            (false, 0),
+            (false, 0),
+        ] {
+            context.io_mut().add_key_event(imgui::Key::DownArrow, down);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+            assert_eq!(panel.spell_hover[3], Some(selected));
+            assert_eq!(
+                panel.spell_description,
+                format!("effect-{}", 301 + selected)
+            );
+            assert!(panel.selecting_spell);
+            assert!(panel.pending.is_none());
+        }
+        for down in [true, false, false] {
+            context.io_mut().add_key_event(imgui::Key::Space, down);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+            assert!(
+                panel.selecting_spell,
+                "Space is not native list confirmation"
+            );
+        }
+        context.io_mut().add_mouse_pos_event([231., 364.]);
+        for down in [true, true, false, false] {
+            context.io_mut().add_key_event(imgui::Key::Enter, down);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+            assert!(panel.selecting_spell, "scrollbar must consume the key edge");
+        }
+        context.io_mut().add_mouse_pos_event([141., 366.]);
+        for down in [true, true, false, false] {
+            context.io_mut().add_key_event(imgui::Key::Enter, down);
+            let ui = context.frame();
+            panel.draw(ui, &commands, &names);
+            ui.window("other keyboard owner")
+                .position([500., 20.], Condition::Always)
+                .size([200., 100.], Condition::Always)
+                .build(|| ui.text("keyboard owner"));
+            context.render();
+            assert!(panel.selecting_spell, "unfocused list must not confirm");
+        }
+        context.io_mut().add_mouse_pos_event([12., 290.]);
+        for down in [false, true, false] {
+            context
+                .io_mut()
+                .add_mouse_button_event(imgui::MouseButton::Left, down);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+        }
+        context.io_mut().add_mouse_pos_event([141., 366.]);
+        context.io_mut().add_key_event(imgui::Key::Enter, true);
+        panel.draw(context.frame(), &commands, &names);
+        context.render();
+        assert!(
+            panel.selecting_spell,
+            "confirmation fired before its native edge"
+        );
+        panel.draw(context.frame(), &commands, &names);
+        context.render();
+        assert_eq!(panel.spell, Some(301));
+        assert!(panel.selecting_target);
+        assert!(panel.pending.is_none());
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SPELL_PHYSICAL_KEYS_ORACLE from local original executable"]
+    fn original_physical_spell_key_sequences_match_owned_menu() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_PHYSICAL_KEYS_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["sequences"].as_array().unwrap() {
+            let (data, commands) = scrolling_spell_commands();
+            let mut panel = BattleUi::default();
+            panel.enable_player_spells(data);
+            assert!(panel.select_source(&commands, 0));
+            assert!(panel.open_spells(&commands));
+            panel.spell_tabs[0] = 3;
+            let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = [800., 600.];
+            context.io_mut().config_input_trickle_event_queue = false;
+            context.fonts().build_rgba32_texture();
+            context.io_mut().add_mouse_pos_event([790., 20.]);
+            for _ in 0..2 {
+                panel.draw(context.frame(), &commands, &names);
+                context.render();
+            }
+            let first = case["initial_first"].as_u64().unwrap() as usize;
+            let selected = case["initial_hovered"].as_u64().unwrap() as usize;
+            panel.spell_scroll[3].update(8, [100, 30], -(first as i32) * 120, false, false, 0.);
+            panel.spell_first[3] = first;
+            panel.spell_hover[3] = Some(selected);
+            let mut description = format!("effect-{}", (301 + first + selected).min(307));
+            panel.spell_description = description.clone();
+            for step in case["steps"].as_array().unwrap() {
+                context.io_mut().add_mouse_pos_event([
+                    41. + step["mouse"][0].as_f64().unwrap() as f32,
+                    356. + step["mouse"][1].as_f64().unwrap() as f32,
+                ]);
+                for (scan, key) in [
+                    (0xc8, imgui::Key::UpArrow),
+                    (0xd0, imgui::Key::DownArrow),
+                    (0x1c, imgui::Key::Enter),
+                ] {
+                    context.io_mut().add_key_event(
+                        key,
+                        step["pressed"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|pressed| *pressed == scan),
+                    );
+                }
+                panel.draw(context.frame(), &commands, &names);
+                context.render();
+                let mut activation = None;
+                for event in step["events"].as_array().unwrap() {
+                    if let Some(row @ 0..=6) = event[2].as_u64() {
+                        if event[0] == 1006 {
+                            description = format!("effect-{}", 301 + row);
+                        }
+                        if event[0] == 1007 {
+                            activation = Some(301 + row as u32);
+                        }
+                    }
+                }
+                assert_eq!(
+                    panel.spell_first[3],
+                    step["first"].as_u64().unwrap() as usize,
+                    "{step}"
+                );
+                assert_eq!(
+                    panel.spell_scroll[3].first,
+                    step["scrollbar"]["value"].as_u64().unwrap() as usize,
+                    "{step}"
+                );
+                let pieces: Vec<_> = step["images"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|image| {
+                        (
+                            image["image"].as_u64().unwrap() as usize,
+                            std::array::from_fn(|i| image["rect"][i].as_i64().unwrap() as i32),
+                        )
+                    })
+                    .collect();
+                assert_eq!(panel.spell_scroll[3].pieces(), pieces, "{step}");
+                assert_eq!(
+                    panel.spell_hover[3],
+                    usize::try_from(step["hovered"].as_i64().unwrap()).ok(),
+                    "{step}"
+                );
+                assert_eq!(panel.spell_description, description, "{step}");
+                assert_eq!(panel.spell, activation, "{step}");
+                assert!(panel.pending.is_none());
+                assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+                if activation.is_some() {
+                    assert!(panel.selecting_target);
+                    break;
+                }
+                assert!(panel.selecting_spell);
+            }
+        }
+    }
+
+    #[test]
+    fn spell_text_renders_at_native_sixteen_pixels_instead_of_the_ui_font_size() {
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800., 600.];
+        context.fonts().build_rgba32_texture();
+        for scale in [1., 1.5, 2.] {
+            let ui = context.frame();
+            let (min, max) = unsafe {
+                let font = imgui::sys::igGetFont();
+                let glyph = &*imgui::sys::ImFont_FindGlyph(font, b'M' as _);
+                let factor = 16. * scale / (*font).FontSize;
+                (
+                    [100. + glyph.X0 * factor, 100. + glyph.Y0 * factor],
+                    [100. + glyph.X1 * factor, 100. + glyph.Y1 * factor],
+                )
+            };
+            ui.window("spell text pixel test")
+                .position([0., 0.], Condition::Always)
+                .size([400., 400.], Condition::Always)
+                .build(|| draw_spell_text("M", [100., 100.], scale, [1., 0., 1., 1.]));
+            let expected = [min, [max[0], min[1]], max, [min[0], max[1]]];
+            assert!(
+                context
+                    .render()
+                    .draw_lists()
+                    .any(|list| list.vtx_buffer().windows(4).any(|vertices| vertices
+                        .iter()
+                        .zip(expected)
+                        .all(|(vertex, point)| vertex.col == [255, 0, 255, 255]
+                            && vertex
+                                .pos
+                                .into_iter()
+                                .zip(point)
+                                .all(|(a, b)| (a - b).abs() < 0.0001)))),
+                "native font scale {scale}",
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SPELL_PALETTE_ORACLE from local original executable"]
+    fn original_spell_row_colors_match_rendered_glyphs_in_both_native_formats() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_PALETTE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let (data, commands) = spell_commands();
+        let mut panel = BattleUi::default();
+        panel.enable_player_spells(data);
+        assert!(panel.select_source(&commands, 0));
+        assert!(panel.open_spells(&commands));
+        panel.spell_tabs[0] = 3;
+        let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800., 600.];
+        context.fonts().build_rgba32_texture();
+        for case in native["cases"].as_array().unwrap() {
+            panel.draw(context.frame(), &commands, &names);
+            let draw = context.render();
+            for glyph in case["draws"].as_array().unwrap() {
+                let argb = u32::from_str_radix(
+                    glyph["color"].as_str().unwrap().trim_start_matches("0x"),
+                    16,
+                )
+                .unwrap();
+                let color = [
+                    (argb >> 16) as u8,
+                    (argb >> 8) as u8,
+                    argb as u8,
+                    (argb >> 24) as u8,
+                ];
+                let x = glyph["baseline"][0].as_f64().unwrap() as f32;
+                let y = glyph["baseline"][1].as_f64().unwrap() as f32;
+                assert!(
+                    draw.draw_lists()
+                        .any(|list| list.vtx_buffer().iter().any(|vertex| {
+                            vertex.col == color
+                                && vertex.pos[0] >= x
+                                && vertex.pos[0] < x + 32.
+                                && vertex.pos[1] >= y - 16.
+                                && vertex.pos[1] <= y
+                        })),
+                    "format {} native glyph {glyph}",
+                    case["mode"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn spell_hover_keeps_description_until_tab_or_menu_reentry_without_charging() {
+        let (data, commands) = spell_commands();
+        let mut panel = BattleUi::default();
+        panel.enable_player_spells(data);
+        assert!(panel.select_source(&commands, 0));
+        assert!(panel.open_spells(&commands));
+        panel.spell_tabs[0] = 3;
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800., 600.];
+        context.fonts().build_rgba32_texture();
+        let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+        for point in [[62., 369.], [62., 407.], [62., 447.], [700., 250.]] {
+            context.io_mut().add_mouse_pos_event(point);
+            for _ in 0..2 {
+                panel.draw(context.frame(), &commands, &names);
+                let draw = context.render();
+                for color in [[5, 5, 0, 255], [64, 64, 60, 200]] {
+                    assert!(
+                        draw.draw_lists()
+                            .any(|list| list.vtx_buffer().iter().any(|vertex| {
+                                vertex.col == color
+                                    && vertex.pos[0] >= 51.
+                                    && vertex.pos[0] < 225.
+                                    && vertex.pos[1] >= 360.
+                                    && vertex.pos[1] < 453.
+                            }))
+                    );
+                }
+            }
+            assert_eq!(panel.spell_description, "effect-301", "{point:?}");
+            assert!(panel.pending.is_none());
+            assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+            assert_eq!(
+                panel.spell_hover[3],
+                if point[0] < 100. && point[1] < 440. {
+                    Some(0)
+                } else {
+                    None
+                },
+            );
+        }
+        context.io_mut().add_mouse_pos_event([50., 314.]);
+        for down in [false, true, false] {
+            context
+                .io_mut()
+                .add_mouse_button_event(imgui::MouseButton::Left, down);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+        }
+        assert_eq!(panel.spell_tabs[0], 0);
+        assert!(panel.spell_description.is_empty());
+        panel.spell_description = "old".into();
+        assert!(panel.begin_spell(&commands, 301));
+        panel.back();
+        assert!(panel.spell_description.is_empty());
+        panel.spell_description = "old".into();
+        panel.back();
+        assert!(panel.open_spells(&commands));
+        assert!(panel.spell_description.is_empty());
     }
 
     #[test]
@@ -1266,6 +2106,8 @@ mod tests {
                     .uses,
                 0
             );
+            drop(context);
+            check_spell_scrolling(Some(skin.clone()), size);
         }
     }
 

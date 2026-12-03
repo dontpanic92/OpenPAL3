@@ -40,6 +40,8 @@ struct TimelineArtwork {
 struct SpellArtwork {
     panel: ComRc<ISprite>,
     tabs: [[ComRc<ISprite>; 2]; 6],
+    scroll: [ComRc<ISprite>; 10],
+    selection: ComRc<ISprite>,
 }
 
 pub(super) const COMMANDS: [(&str, [f32; 4]); 9] = [
@@ -131,6 +133,13 @@ impl BattleUiSkin {
         Ok(Self {
             spells: SpellArtwork {
                 panel: load("control/MagicList/MagicPanel")?,
+                selection: load("control/itemlist/selpic")?,
+                scroll: (0..10)
+                    .map(|index| load(&format!("control/ScrollBar/scrollbar{index}")))
+                    .collect::<Result<Vec<_>>>()?
+                    .try_into()
+                    .ok()
+                    .unwrap(),
                 tabs: super::spell_selection::TABS
                     .iter()
                     .map(|name| {
@@ -222,6 +231,48 @@ impl BattleUiSkin {
             }
         }
         clicked
+    }
+
+    pub(super) fn spell_scroll(&self, ui: &imgui::Ui, scale: f32, pieces: &[(usize, [i32; 4])]) {
+        let origin = ui.window_pos();
+        let list = super::spell_selection::LIST;
+        for &(image, rect) in pieces {
+            self.image(
+                ui,
+                &self.spells.scroll[image],
+                [
+                    origin[0] + (list[0] + rect[0] as f32) * scale,
+                    origin[1] + (list[1] + rect[1] as f32) * scale,
+                    origin[0] + (list[0] + rect[2] as f32) * scale,
+                    origin[1] + (list[1] + rect[3] as f32) * scale,
+                ],
+                [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
+                u32::MAX,
+            );
+        }
+    }
+
+    pub(super) fn spell_selection(&self, ui: &imgui::Ui, scale: f32, row: usize) {
+        let origin = ui.window_pos();
+        let list = super::spell_selection::LIST;
+        let rect = super::spell_selection::selection_rect(row);
+        self.image_uv(
+            ui,
+            &self.spells.selection,
+            [
+                origin[0] + (list[0] + rect[0]) * scale,
+                origin[1] + (list[1] + rect[1]) * scale,
+                origin[0] + (list[0] + rect[2]) * scale,
+                origin[1] + (list[1] + rect[3]) * scale,
+            ],
+            [
+                0.,
+                1. - (rect[3] - rect[1] - 0.5) / self.spells.selection.height() as f32,
+                1.,
+                1.,
+            ],
+            u32::from_le_bytes([168, 168, 168, 200]),
+        );
     }
 
     pub(super) fn validate_timeline_models(

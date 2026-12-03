@@ -7,6 +7,66 @@ pub(super) const PANEL: [f32; 4] = [2., 278., 251., 484.];
 pub(super) const LIST: [f32; 4] = [39., 78., 241., 175.];
 pub(super) const TABS: [&str; 6] = ["water", "fire", "thunder", "wind", "earth", "double"];
 
+#[derive(Default)]
+pub(super) struct SpellKeys {
+    physical: [bool; 3],
+    logical: [bool; 3],
+}
+
+impl SpellKeys {
+    pub fn update(&mut self, down: [bool; 3]) -> [bool; 3] {
+        // Native 4055fe treats held/released, but not newly pressed, physical keys as down.
+        let edges = std::array::from_fn(|i| self.physical[i] && !self.logical[i]);
+        self.logical = self.physical;
+        self.physical = down;
+        edges
+    }
+}
+
+/// Native 43e8a0 adds padding8 to the authored list inset [2,-4].
+pub(super) fn row_text_positions(row: usize) -> [[f32; 2]; 3] {
+    [0., 96., 133.].map(|column| [LIST[0] + 10. + column, LIST[1] + 4. + row as f32 * 19.])
+}
+
+pub(super) fn selection_rect(row: usize) -> [f32; 4] {
+    let top = 4. + row as f32 * 19.;
+    [6.5, top, 184.5, (top + 17.).min(97.)]
+}
+
+/// Native 442890/541210: font1, padding8 after [40,170], baseline coordinates.
+pub(super) fn description_glyphs(text: &str) -> Vec<super::ending_rewards::Glyph> {
+    let mut glyphs = Vec::new();
+    let mut chars = text.chars();
+    let (mut x, mut y) = (48, 194);
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => {
+                    x = 48;
+                    y += 16;
+                }
+                Some('t') => x = 48 + ((x - 48) / 8 + 8) / 8 * 64,
+                _ => {}
+            }
+            continue;
+        }
+        let advance = if ch.is_ascii() { 8 } else { 16 };
+        if x + advance > 241 {
+            x = 48;
+            y += 16;
+        }
+        if y > 198 {
+            break;
+        }
+        glyphs.push(super::ending_rewards::Glyph {
+            ch,
+            position: [x as f32, y as f32],
+        });
+        x += advance;
+    }
+    glyphs
+}
+
 pub(super) struct SpellRow<'a> {
     pub definition: &'a MagicDefinition,
     pub rank: u16,
@@ -109,6 +169,118 @@ mod tests {
         combat::{battle::PhysicalActor, target_selection::opponent_default, timeline::Opening},
         states::stats::{Attributes, Resources},
     };
+
+    #[test]
+    fn physical_spell_key_edges_are_delayed_once_and_do_not_repeat() {
+        let mut keys = SpellKeys::default();
+        for (down, edge) in [
+            (false, false),
+            (true, false),
+            (true, true),
+            (true, false),
+            (false, false),
+            (false, false),
+            (true, false),
+            (false, true),
+            (false, false),
+        ] {
+            assert_eq!(keys.update([down, false, false]), [edge, false, false]);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SPELL_PHYSICAL_KEYS_ORACLE from local original executable"]
+    fn original_physical_spell_key_transitions_match_delayed_logical_edges() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_PHYSICAL_KEYS_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for sequence in native["sequences"].as_array().unwrap() {
+            let mut keys = SpellKeys::default();
+            for step in sequence["steps"].as_array().unwrap() {
+                let down = [0xc8, 0xd0, 0x1c].map(|scan| {
+                    step["pressed"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|key| *key == scan)
+                });
+                let expected =
+                    ["up", "down", "confirm"].map(|key| step["keys"][key]["record"][3] == 1);
+                assert_eq!(keys.update(down), expected, "{step}");
+            }
+        }
+    }
+
+    #[test]
+    fn description_uses_native_halfwidth_tabs_and_clips_wrapped_lines() {
+        let glyphs: Vec<_> = description_glyphs("a\\tb水\\nnot visible")
+            .into_iter()
+            .map(|glyph| (glyph.ch, glyph.position))
+            .collect();
+        assert_eq!(
+            glyphs,
+            [
+                ('a', [48., 194.]),
+                ('b', [112., 194.]),
+                ('水', [120., 194.]),
+            ]
+        );
+        assert_eq!(description_glyphs(&"A".repeat(25)).len(), 24);
+        assert_eq!(description_glyphs(&"水".repeat(13)).len(), 12);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SPELL_TEXT_ORACLE from local original executable"]
+    fn original_spell_row_positions_and_description_glyphs_match() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_TEXT_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["lists"].as_array().unwrap() {
+            let count = case["count"].as_u64().unwrap() as usize;
+            let scroll = case["scroll"].as_u64().unwrap() as usize;
+            let expected_rows = count.saturating_sub(scroll).min(5);
+            assert_eq!(case["text"].as_array().unwrap().len(), expected_rows * 3);
+            for call in case["text"].as_array().unwrap() {
+                let text = call["text"].as_str().unwrap();
+                let column = text.as_bytes()[1] as usize - b'0' as usize;
+                let row = text.as_bytes()[3] as usize - b'0' as usize;
+                let position = row_text_positions(row - scroll)[column];
+                assert_eq!(
+                    position,
+                    [
+                        call["position"][0].as_f64().unwrap() as f32 - PANEL[0],
+                        call["position"][1].as_f64().unwrap() as f32 - PANEL[1],
+                    ],
+                    "{case}",
+                );
+                assert_eq!(call["size"], 16);
+            }
+        }
+        for case in native["descriptions"].as_array().unwrap() {
+            let actual: Vec<_> = description_glyphs(case["text"].as_str().unwrap())
+                .into_iter()
+                .map(|glyph| (glyph.ch.to_string(), glyph.position))
+                .collect();
+            let expected: Vec<_> = case["glyphs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|glyph| {
+                    assert_eq!(glyph["font"], 1);
+                    (
+                        glyph["text"].as_str().unwrap().to_owned(),
+                        [
+                            glyph["baseline"][0].as_f64().unwrap() as f32 - PANEL[0],
+                            glyph["baseline"][1].as_f64().unwrap() as f32 - PANEL[1],
+                        ],
+                    )
+                })
+                .collect();
+            assert_eq!(actual, expected, "{case}");
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3_SPELL_SELECTION_ORACLE from local original executable"]

@@ -543,9 +543,72 @@ without spending the turn. Real-art mouse/layout tests cover four viewport
 sizes. A real-asset CPU-host test exercises player selection, preparation,
 `z06`, one group HP effect/cost/use, genuine enemy defeat and victory
 selection, atomic settlement and a serialized save round trip.
-Font defaults, native scrollbar/hover composition, group highlight fidelity,
-VFX/tint/spell audio and natural windowed/GPU acceptance remain open; the
-experimental UI is not a claim of full native presentation parity.
+Another 36 original list draws and seven description controls execute the
+widget constructors and text paths (`0x43e8a0`, `0x442890`, `0x540fd0`,
+`0x541160`, `0x541210`). Rows use 16px text, 19px spacing and a first-column
+offset of `[10,4]` from the list rectangle, followed by 96px and 37px column
+steps. Description text uses font slot 1 (16px), not the scrollbar's 16px
+dimensions: its native local content rectangle is `[48,178,241,198]`,
+with fixed 8px ASCII/16px GBK advances, escape handling and wrapping.
+The trial now uses these row/text coordinates and the panel footer instead
+of a tooltip for supported spells. Six sequential original hover controls
+confirm that unavailable rows and leaving the list retain the last successful
+description; tab/menu re-entry clears it. Unsupported-row explanations remain
+an explicit non-native tooltip extension.
+
+The spell list now uses the original scrollbar art and integer-row input
+instead of ImGui scrolling: five complete rows, whole-list wheel ownership,
+arrow press/repeat, track clicks and bounded thumb dragging. Original
+`0x441730` takes frame delta first and input-enabled second; held arrows
+repeat every frame strictly after 0.5 seconds, until release or pointer leave.
+The fixed 26x30 thumb has authored offsets `[-5,-2]`, extends beyond the
+16px hit strip, and preserves the native difference between wheel placement
+and incremental arrow/track movement. Drawing clamps the thumb separately
+from its raw input position; it is not a proportional scrollbar.
+Differential checks cover 63 layouts, 1,512 input controls, 16 held-arrow
+steps and five additional sequential repeat/drag/track/range controls,
+including child-consumption returns and every scroll notification.
+Notifications can fire even at a clamped boundary. Consumed scrollbar input
+preserves the relative selected row and refreshes its description after
+scrolling; unavailable rows retain the last successful description without
+an enabled selection overlay. The visible list origin is separate from the
+scrollbar value: original `0x43e480` rejects an origin change when no row is
+selected, without restoring the thumb. The trial preserves that distinction.
+Original coupled list dispatch (`0x43ebe0`, `0x43e480`, `0x43f080`) executes
+for 240 controls and ten sequential steps; another 21 pointer-sequence
+steps compare the actual owned UI's list origin, scrollbar value, relative
+selection and footer against original mailbox callbacks. Bounds-checked
+owned click admission intentionally excludes native out-of-list quirks.
+Three original `0x43e8a0`/`0x540c60` selection-image packets establish the
+row rectangle and full-width texture sampling; the original `selpic.tga`
+overlay now uses its native gray/alpha tint. Four-viewport real-art tests
+check selection/scrollbar vertex UVs, wheel scope, arrow clicks, per-tab
+position retention, scrolled spell activation, and deferred MP costs.
+OS cursor/rectangle and renderer leaves are controlled in these probes.
+Separate physical-key probes execute the original scan map, default action
+bindings, main-frame key-processing prefix and list dispatch for seven
+seven-frame sequences. Up/Down/Return use DirectInput scans `0xc8`/`0xd0`/`0x1c`;
+logical edges arrive one frame after the physical press, and a stationary
+pointer can overwrite keyboard selection on the following frame.
+Four modal controls execute original show/close (`0x4a1530`/`0x4a1620`):
+`0xde5ce4` is a modal-dialog count that blocks list keys, not a pointer/key
+mode selector. The trial now bridges default Up/Down/Return with this
+one-frame edge delay, no held-key repetition, mouse-before-key ordering
+and native keyboard scroll handoff (`0x441d50`/`0x441dc0`). Space is not list
+confirmation. Original logical edges, list origin, relative selection,
+description callbacks, scrollbar image packets, disabled-row rejection
+and supported target-selection handoff match the owned menu.
+Consumed scrollbar input or an unfocused owned menu suppresses key edges
+without replaying them later. Complete native modal/widget ownership is
+still open; these controlled DirectInput bytes, synthetic ImGui input and
+partial main-loop calls are not natural OS or windowed/GPU acceptance.
+Executing the global disabled-color initializer `0x445a60`, widget defaults
+and font color path in both native renderer formats also replaces provisional
+white/gray row text with native RGBA `[5,5,0,255]` for available rows and
+`[64,64,60,200]` for disabled rows. Original font submissions match the owned
+UI's glyph-vertex colors; font-raster fidelity, group highlight fidelity, VFX/tint/spell
+audio and natural windowed/GPU acceptance remain open; the experimental UI
+is not a claim of full native presentation parity.
 
 Rechecking 3,196 enemy HP cases through the real dispatcher changed 768
 results from the direct-handler controls. Runtime magic now skips moving
