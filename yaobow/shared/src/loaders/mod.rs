@@ -121,6 +121,9 @@ impl TextureResolver for Pal5TextureResolver {
 /// 4. For `jianzhu` models adds two sibling-directory fallbacks
 ///    (`ZhuangShi/` and `jianzhu/ssd/`) that real PAL5 building
 ///    assets occasionally reach across.
+/// 5. For actor models adds the matching `ArmsP5` equipment directory;
+///    Tangyurou additionally uses `ArmsP5/tangyurou` from the
+///    `NpcP5/tangyoyo` model.
 ///
 /// Pkg lookups are slash-agnostic (`pkg_archive::open` re-normalises
 /// `/` → `\`), so the returned forward-slash paths work uniformly
@@ -159,6 +162,29 @@ fn pal5_texture_candidates(model_path: &Path, texture_name: &str) -> Vec<PathBuf
         .join(texture_name.to_string() + ".dds");
 
     paths.push(tex_path.clone());
+
+    if normalised
+        .to_str()
+        .map(|s| s.contains("NpcP5/"))
+        .unwrap_or(false)
+    {
+        if let Some(character_folder) = normalised.parent().and_then(Path::file_name) {
+            paths.push(
+                PathBuf::from("/Texture/ArmsP5")
+                    .join(character_folder)
+                    .join(texture_name.to_string() + ".dds"),
+            );
+        }
+        if normalised
+            .to_str()
+            .map(|s| s.contains("NpcP5/tangyoyo/"))
+            .unwrap_or(false)
+        {
+            paths.push(PathBuf::from(format!(
+                "/Texture/ArmsP5/tangyurou/{texture_name}.dds"
+            )));
+        }
+    }
 
     if normalised
         .to_str()
@@ -256,6 +282,25 @@ mod pal5_texture_tests {
             "zw_shugan02",
         );
         assert_eq!(got, vec![p("/Texture/BuildingP5/zhiwu/zw_shugan02.dds")]);
+    }
+
+    #[test]
+    fn character_model_resolves_equipment_texture_sibling() {
+        assert_eq!(
+            pal5_texture_candidates(Path::new("/Model/NpcP5/JYF/JYF.dff"), "TJp5_d",),
+            vec![
+                p("/Texture/NpcP5/JYF/TJp5_d.dds"),
+                p("/Texture/ArmsP5/JYF/TJp5_d.dds"),
+            ]
+        );
+        assert_eq!(
+            pal5_texture_candidates(Path::new("/Model/NpcP5/tangyoyo/tangyurou.dff"), "yyp5_n",),
+            vec![
+                p("/Texture/NpcP5/tangyoyo/yyp5_n.dds"),
+                p("/Texture/ArmsP5/tangyoyo/yyp5_n.dds"),
+                p("/Texture/ArmsP5/tangyurou/yyp5_n.dds"),
+            ]
+        );
     }
 
     #[test]

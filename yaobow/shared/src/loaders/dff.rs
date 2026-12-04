@@ -229,6 +229,10 @@ fn load_clump(
             let bone = if let Some(hanim) = f.hanim_plugin() {
                 let bone =
                     CoreEntity::create(format!("{}_bone", f.name().unwrap_or_default()), false);
+                // Detached skin bones do not receive a scene-graph bind-pose
+                // update. Preserve the authored frame transform so bones not
+                // present in a partial animation track set retain rest pose.
+                bone.transform().borrow_mut().set_matrix(m.clone());
 
                 let bone_component = ComRc::<IComponent>::from_object(HAnimBoneComponent::new(
                     bone.clone(),
