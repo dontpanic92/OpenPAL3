@@ -3103,10 +3103,10 @@ independently; it does not enable these source programs.
 
 Read-only native quake research identifies task20 startup `0x00593890`,
 task21 startup `0x00593c70`, camera configuration `0x005e9240`, enable/stop
-`0x005e9270` and update `0x005e9570`. The update changes camera distance,
-not independent XYZ jitter: it combines a random fraction and a sine
-phase with a decaying envelope. This remains research, not implemented
-quake parity.
+`0x005e9270` and update `0x005e9570`. The initial interpretation of camera
+offset `+0x78` as distance was incorrect: tracing view recomposition
+`0x005e93b0` identifies it as target world-Y; distance is at `+0x48`.
+The verified standalone implementation is described below.
 
 M07/4 `MO004/MO005` also require task20 and actual dust effects.
 M14/3 `ctrl_flat01/02` require actual effect-wall removal, finite sound
@@ -3122,3 +3122,80 @@ with surplus inventory, physical F refusal without consumption, ordinary
 save availability and all nine targets' independent activation/visibility/
 pose restoration. Owned process, discovery credentials and slots96/97 are
 removed; pre-existing user-save hashes are unchanged.
+
+### Standalone native camera-quake controllers
+
+`camera_quake.rs` now admits the complete original M19/2 manual,
+nonstored, unlimited, nonrepeating programs: `MO006` contains only
+task20 (duration1200, amplitude20, frequency1), and `MO009` contains
+only task21. Named interaction, physical F and scripted GOM touch share
+the same preflight and source clock. Mixed, stored, clipped, automatic,
+item-conditioned and collidable source programs remain gated; this does
+not yet admit the M17 lift or the M07 activation programs.
+
+Native task20's constructor `0x00593830` installs vtable `0x00849790`,
+not the preceding word at `0x0084978c`. Startup `0x00593890`
+configures and enables the global camera quake. Task21 startup
+`0x00593c70` disables it. The task-group caller `0x005ec0b0` ignores
+the update methods' return values and checks their separate completion
+slot, `0x00594650` forwarding to `0x005ebef0`. Consequently the source
+tasks settle on their authored `EXPT_TIME` (3 and1 seconds), **not**
+on their first update or after the1200-second quake. Zero expected time
+still requires the first update, and the group settles on the next tick.
+With no predecessor, native wait modes1 and2 both use inclusive
+group-relative readiness; predecessor-relative mode1 remains strict.
+
+Camera manager `+0x74/+0x78/+0x7c` holds the target;
+`+0x68/+0x6c/+0x70` holds the eye. Update `0x005e9570` changes target world-Y:
+
+```
+phase += dt * frequency
+height = base_height
+       + ((rand() % 100) * 0.01 + sin(phase))
+         * (1 - elapsed / duration) * 0.5 * amplitude
+```
+
+Frequency is radians per second, not Hertz. View recomposition
+`0x005e93b0(1)` keeps the distance and orientation and translates the eye
+by the same world-Y delta. This is neither radial zoom nor independent
+XYZ jitter. The runtime preserves orbit parameters, camera mode, per-player
+follow flags and input ownership. The p7 follow-camera target bridge
+reapplies the held sample after ordinary camera composition, without
+advancing phase or drawing another random value.
+
+Natural expiry applies the captured base height on its final sample.
+Explicit stop merely captures the current target height and disables
+the quake: it does not explicitly rewind the view. A fixed camera stays
+there; ordinary following/shot camera updates can subsequently move it.
+Replacement captures the current target height. Source-group completion,
+reset, disable and unload cancel source clocks, not the global quake;
+entering a new block clears it. Quake duration does not own input or
+report a1200-second running script.
+
+Saves retain enabled state, parameters, captured/current heights, elapsed
+time, phase, the held-sample marker and the quake-local random stream.
+The final sample survives p7 composition and paused frames, then releases
+ordinary following on the next advancing simulation tick. The nonstored
+source clocks reset on a fresh scene instance. Snapshot restoration carries
+this record across block initialization and restores it after the exact
+camera pose/target, without replaying task20. Invalid records are not
+installed. Pause and open menus freeze time and random draws. The local
+stream uses the original `0x006751e8` wrapping recurrence
+`state = state * 0x343fd + 0x269ec3`, returning
+`(state >> 16) & 0x7fff`; it does not reproduce the original whole-game
+random-call ordering. Formula evaluation uses f64 with f32 saved fields,
+not an x87 emulator, so pixel/bit-exact native replay is not claimed.
+
+Validation: all222 scoped-feature shared tests pass, including original
+M19 source metadata, physical routing/reset/disable, source clocks,
+formula samples, held follow-camera composition, malformed-record rejection
+and deterministic save continuation. Scoped all-target checks, release,
+formatting and whitespace checks pass. An authenticated owned release
+verifies native vertical translation with unchanged zoom/orbit/control
+state, pause, complete-program rejection, named start/stop, exact saved
+phase/random continuation, replacement, physical-F stop, fixed-camera
+expiry and the following camera's held final sample/release. The M17
+complete-program and nine-target restoration regression also passes.
+Owned processes, discovery credentials and slots96/97 are removed;
+pre-existing user-save hashes are unchanged. The activation milestone
+still requires the complete M17 quake lift and real stored world effects.

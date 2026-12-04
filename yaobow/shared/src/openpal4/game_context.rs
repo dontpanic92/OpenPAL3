@@ -93,10 +93,22 @@ impl IPal4GameContextImpl for Pal4GameContext {
 
     fn set_camera_target(&self, x: f32, y: f32, z: f32) {
         if let Some(session) = self.session.borrow().upgrade() {
-            session
-                .borrow_mut()
-                .state_mut()
-                .set_camera_target(Some(Vec3::new(x, y, z)));
+            let mut session = session.borrow_mut();
+            let target = Vec3::new(x, y, z);
+            if let Some(height) = session
+                .state()
+                .camera_quake()
+                .and_then(|quake| quake.active_height())
+            {
+                super::camera_quake::apply_height(
+                    self.scene.camera_mut().transform_mut(),
+                    session.state_mut(),
+                    target,
+                    height,
+                );
+            } else {
+                session.state_mut().set_camera_target(Some(target));
+            }
         }
     }
 

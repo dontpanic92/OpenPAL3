@@ -345,6 +345,7 @@ impl Pal4VmContext {
         if !self.tick_object_camera(delta_sec) {
             self.tick_camera_run(delta_sec);
         }
+        self.tick_camera_quake(delta_sec);
 
         // Ambient SOUND emitters (GOB tag 3) are now self-driving
         // `AudioSourceComponent`s attached to per-emitter entities in
@@ -421,6 +422,10 @@ impl Pal4VmContext {
         // the timer keeps accumulating so the block script fires on
         // the next idle frame instead of being skipped.
         match from_scene {
+            Some(super::scene::SceneInteraction::Quake(entity)) => {
+                self.start_object_quake(&entity);
+                None
+            }
             Some(super::scene::SceneInteraction::ItemActivation(entity)) => {
                 self.start_item_activation(&entity);
                 None
@@ -1305,6 +1310,7 @@ impl Pal4VmContext {
     /// alone so the upcoming re-evaluation can keep it seamless when it
     /// resolves to the same track.
     pub fn note_block_loaded(&mut self, scene_name: &str) {
+        self.persistent_state_mut().set_camera_quake(None);
         self.cancel_traversal_controller();
         self.object_camera = None;
         self.camera_run = None;

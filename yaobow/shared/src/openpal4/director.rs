@@ -746,6 +746,8 @@ impl OpenPAL4Director {
         // the app-context default (locked), since we cancelled the
         // new-game opening script that would normally unlock it.
         app.lock_player(snapshot.player_locked);
+        app.persistent_state_mut()
+            .set_camera_quake(snapshot.camera_quake.clone());
     }
 
     /// Slot-based save/load via number-key hotkeys (mirrors OpenPAL3's
@@ -981,6 +983,7 @@ impl IDirectorImpl for OpenPAL4Director {
             vm.tick_platform_scripts(motion_dt);
             vm.tick_timer_tasks(motion_dt);
             vm.tick_item_activations(motion_dt);
+            vm.vm_context_mut().tick_object_quakes(effective_dt);
             vm.execute(effective_dt);
             vm.execute_task_scripts(effective_dt);
         });
@@ -1598,6 +1601,7 @@ impl OpenPAL4Director {
                         component.camera.is_some()
                             || component.traversal.is_some()
                             || component.item_activation.is_some()
+                            || component.quake.is_some()
                     })
                 })
         };

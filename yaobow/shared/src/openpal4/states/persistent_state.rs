@@ -136,6 +136,8 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     camera_target: Option<Vec3>,
     #[serde(default)]
+    camera_quake: Option<super::super::camera_quake::CameraQuake>,
+    #[serde(default)]
     players: HashMap<usize, PlayerState>,
     /// Inventory / owned equipment as item-id -> count.
     #[serde(default)]
@@ -204,6 +206,7 @@ impl Pal4PersistentState {
             camera_orbit: default_camera_orbit(),
             camera_mode: None,
             camera_target: None,
+            camera_quake: None,
             direction: None,
             // A fresh playthrough starts control-locked so the new-game
             // opening cutscene runs before the player gets control. The
@@ -902,6 +905,21 @@ impl Pal4PersistentState {
 
     pub fn camera_target(&self) -> Option<Vec3> {
         self.camera_target
+    }
+
+    pub(crate) fn camera_quake(&self) -> Option<&super::super::camera_quake::CameraQuake> {
+        self.camera_quake.as_ref()
+    }
+
+    pub(crate) fn set_camera_quake(
+        &mut self,
+        quake: Option<super::super::camera_quake::CameraQuake>,
+    ) -> bool {
+        if quake.as_ref().is_some_and(|quake| !quake.valid()) {
+            return false;
+        }
+        self.camera_quake = quake;
+        true
     }
 
     pub fn set_camera_target(&mut self, target: Option<Vec3>) {

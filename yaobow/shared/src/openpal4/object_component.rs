@@ -53,6 +53,7 @@ pub struct Pal4ObjectComponent {
     pub(crate) links: Option<std::cell::RefCell<super::mechanisms::ObjectLinks>>,
     pub(crate) timer: Option<std::cell::RefCell<super::mechanisms::ObjectTimer>>,
     pub(crate) camera: Option<super::object_camera::ObjectCamera>,
+    pub(crate) quake: Option<std::cell::RefCell<super::camera_quake::ObjectQuake>>,
     pub(crate) item_activation: Option<std::cell::RefCell<super::item_activation::ItemActivation>>,
     pub(crate) static_activation: std::cell::Cell<bool>,
     pub(crate) traversal:
@@ -77,6 +78,7 @@ impl Pal4ObjectComponent {
         let links = super::mechanisms::ObjectLinks::from_entry(&entry, object_type);
         let timer = super::mechanisms::ObjectTimer::from_entry(&entry, object_type);
         let camera = super::object_camera::ObjectCamera::from_entry(&entry, object_type);
+        let quake = super::camera_quake::ObjectQuake::from_entry(&entry, object_type);
         let item_activation =
             super::item_activation::ItemActivation::from_entry(&entry, object_type);
         let traversal = super::traversal_controller::TraversalController::from_entry(
@@ -102,6 +104,7 @@ impl Pal4ObjectComponent {
             links,
             timer,
             camera,
+            quake,
             item_activation,
             static_activation: std::cell::Cell::new(false),
             traversal,
@@ -150,6 +153,9 @@ impl radiance::comdef::IComponentImpl for Pal4ObjectComponent {
     fn on_loading(&self) -> crosscom::Void {}
     fn on_updating(&self, _delta_sec: f32) -> crosscom::Void {}
     fn on_unloading(&self) {
+        if let Some(quake) = &self.quake {
+            quake.borrow_mut().cancel();
+        }
         if let Some(controller) = &self.item_activation {
             controller.borrow_mut().cancel();
         }

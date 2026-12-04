@@ -105,6 +105,7 @@ pub struct Pal4Scene {
 }
 
 pub(crate) enum SceneInteraction {
+    Quake(ComRc<IEntity>),
     ItemActivation(ComRc<IEntity>),
     Traversal(ComRc<IEntity>),
     Camera(ComRc<IEntity>),
@@ -1307,6 +1308,10 @@ impl Pal4Scene {
                 .as_ref()
                 .is_some_and(|s| s.borrow().available());
             let camera_available = component.camera.as_ref().is_some_and(|c| c.available());
+            let quake_available = component
+                .quake
+                .as_ref()
+                .is_some_and(|quake| quake.borrow().available());
             let item_activation_available = component
                 .item_activation
                 .as_ref()
@@ -1318,12 +1323,17 @@ impl Pal4Scene {
             let active = if component.camera.is_some()
                 || component.traversal.is_some()
                 || component.item_activation.is_some()
+                || component.quake.is_some()
             {
                 component.active.get()
             } else {
                 component.entry().active != 0
             };
-            if (!reward_available && !switch_available && !camera_available && !traversal_available)
+            if (!reward_available
+                && !switch_available
+                && !camera_available
+                && !traversal_available
+                && !quake_available)
                 && !item_activation_available
                 || !active
             {
@@ -1347,7 +1357,9 @@ impl Pal4Scene {
             let candidate = (dx * dx + dz * dz).sqrt();
             if candidate <= component.trigger_distance() && candidate < distance {
                 distance = candidate;
-                interaction = Some(if item_activation_available {
+                interaction = Some(if quake_available {
+                    SceneInteraction::Quake(entity)
+                } else if item_activation_available {
                     SceneInteraction::ItemActivation(entity)
                 } else if traversal_available {
                     SceneInteraction::Traversal(entity)
@@ -1430,6 +1442,9 @@ impl Pal4Scene {
         if let Some(component) = object_component(&entity) {
             let component = component.inner::<Pal4ObjectComponent>();
             component.active.set(enable);
+            if let Some(quake) = &component.quake {
+                quake.borrow_mut().cancel();
+            }
             if let Some(controller) = &component.item_activation {
                 controller.borrow_mut().cancel();
             }
@@ -1585,6 +1600,9 @@ impl Pal4Scene {
         entity.transform().borrow_mut().set_matrix(saved);
         self.clear_platform_rider_for(&entity);
         if let Some(component) = object_component(&entity) {
+            if let Some(quake) = &component.inner::<Pal4ObjectComponent>().quake {
+                quake.borrow_mut().cancel();
+            }
             if let Some(controller) = &component.inner::<Pal4ObjectComponent>().item_activation {
                 controller.borrow_mut().cancel();
             }

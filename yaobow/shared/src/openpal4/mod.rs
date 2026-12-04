@@ -16,6 +16,7 @@ pub mod comdef {
 pub mod actor;
 #[cfg(feature = "agent")]
 pub mod agent;
+mod camera_quake;
 pub mod director;
 pub mod game_context;
 pub mod gameplay;

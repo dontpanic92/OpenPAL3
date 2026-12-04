@@ -51,6 +51,7 @@ pub struct RuntimeSnapshot {
     pub direction: Option<f32>,
     pub camera: Option<Transform>,
     pub camera_target: Option<Vec3>,
+    pub(crate) camera_quake: Option<super::camera_quake::CameraQuake>,
     pub player_locked: bool,
     pub script_globals: Vec<u32>,
 }
@@ -638,6 +639,7 @@ impl Pal4Session {
             direction: state.direction(),
             camera: state.camera().cloned(),
             camera_target: state.camera_target(),
+            camera_quake: state.camera_quake().cloned(),
             player_locked: state.player_locked(),
             script_globals: state.script_globals().to_vec(),
         };

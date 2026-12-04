@@ -2084,6 +2084,9 @@ impl Pal4VmContext {
         if component.item_activation.is_some() {
             return self.start_item_activation(&entity);
         }
+        if component.quake.is_some() {
+            return self.start_object_quake(&entity);
+        }
         if component.traversal.is_some() {
             return self.start_traversal_controller(&entity);
         }
