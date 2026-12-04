@@ -276,9 +276,6 @@ const FADED_MODELS: [&str; 11] = [
     "move1", "move2", "move3", "move4", "move5", "move6", "move7", "move8", "JA01", "JA02", "mark",
 ];
 
-// Callback playback passes, but physical exit traversal has not passed acceptance.
-const EXIT_TRAVERSAL_VERIFIED: bool = false;
-
 pub(crate) fn callback_cameras_ready(
     loader: &super::asset_loader::AssetLoader,
     scene: &str,
@@ -382,7 +379,7 @@ pub(crate) fn admit(
                 component.active.set(target.enabled());
             }
         }
-        controller.ready = cameras_ready && callback_ready(scene) && EXIT_TRAVERSAL_VERIFIED;
+        controller.ready = cameras_ready && callback_ready(scene);
     }
 }
 

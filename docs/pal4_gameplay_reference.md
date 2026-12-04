@@ -3078,8 +3078,8 @@ local pose independently. Validated restore bypasses ordinary enable/reset,
 preserving pose and hidden-active states. It does not broaden admission
 to collidable generics, effects or arbitrary stored objects.
 
-**The M17 sources remain gated pending physical exit traversal.**
-Callback dependency integration and playback acceptance are described below.
+**The bounded M17 sources are admitted with their complete dependencies.**
+Callback integration, reload and physical exit acceptance are described below.
 An earlier release prototype
 successfully exercised item checks, ordered sphere registration, physical
 F and the original waited script, but auditing its final callback exposed
@@ -3101,8 +3101,8 @@ Admission and startup require all sphere/effect/model targets, native model
 color support, the original camera records and an admitted complete `MO002`
 program before any inventory mutation. Missing or unsupported dependencies
 still make named interaction return409 and prevent physical/scripted touches
-from consuming items or partially solving the puzzle. A separate explicit
-exit-acceptance gate remains closed even when these assets qualify.
+from consuming items or partially solving the puzzle. The temporary
+exit-acceptance gate was removed only after the puzzle-to-exit check below.
 
 Read-only native quake research identifies task20 startup `0x00593890`,
 task21 startup `0x00593c70`, camera configuration `0x005e9240`, enable/stop
@@ -3117,7 +3117,8 @@ counts, linked platform completion and a mixed wait-mode program. These
 families remain gated; this work does not mark the activation-controller
 milestone complete.
 
-Validation: all215 scoped-feature shared-library tests pass, including the
+Groundwork validation, before callback admission: all215 scoped-feature
+shared-library tests pass, including the
 original asset fixtures and independent VM task-context regression. Scoped
 all-target checks, release build, formatting and whitespace checks pass.
 The final authenticated release verifies all three complete-program gates
@@ -3408,8 +3409,8 @@ Seven focused playback tests cover label/definition ordering, original
 asset execution, independent color clocks, startup and interval
 boundaries, color precision, bounded world-space trails, invalid-step
 atomicity, stop cleanup and rejection of unsupported graphs. GOB effects
-are still skipped and all dependent M17 item sources remain gated; this
-change does not consume puzzle inventory or claim a rendered effect.
+were still skipped at this task-only stage and dependent M17 item sources
+remained gated; the renderer and complete callback integration follow below.
 
 Validation: all233 PAL4 shared tests pass, including the seven new
 synthetic/original-asset playback cases. The final focused rerun, scoped
@@ -3584,7 +3585,7 @@ Model opacity alone did not remove the whole-program item gate. The
 following integration validates its bounded M17 callback dependencies; M07 dust
 and M14 effect-wall families remain separate prerequisites.
 
-### M17 callback dependency integration, reload and remaining exit gate
+### M17 callback dependency integration, reload and physical exit acceptance
 
 The original M17/5 `blue`, `red` and `yellow` programs now preflight
 all nine real sphere models, three admitted `H_168` hosts,
@@ -3593,8 +3594,9 @@ Effect ownership is not inferred from owner geometry: these effects have
 independent render roots. Camera preflight requires all five named
 `viewDispr` records and both `viewBow` records in their original files,
 with finite supported instant/orbit data. Missing records and unsupported
-renderers/clumps keep the entire source fail-closed. Production admission
-also requires `EXIT_TRAVERSAL_VERIFIED`, which remains false.
+renderers/clumps keep the entire source fail-closed. These complete
+programs are now admitted; the temporary `EXIT_TRAVERSAL_VERIFIED`
+constant has been removed after final-source physical exit acceptance.
 
 Admitted hidden sphere targets start logically inactive, matching their
 unregistered models. The raw GOB entry's `active=1` must not make all nine
@@ -3623,10 +3625,10 @@ The 247 PAL4 shared tests pass, including original-script probes in two
 color orders, initially enabled/disabled marks, exact fade arguments and
 camera order, native-init reconstruction, missing camera records and
 inactive initial spheres. Scoped all-target checks, release build and
-formatting pass. An isolated validation release with source admission
-temporarily enabled uses insufficient
-and surplus inventories, normal-time stepping and actual physical F for
-the final color. It verifies ordered sphere activation, exact three-item
+formatting pass. An isolated final-source release uses insufficient
+and surplus inventories, normal-time stepping and actual physical F from
+valid lower floor beside the yellow source for the final color. It verifies
+ordered sphere activation, exact three-item
 consumption, once-per-visit refusal, both ordinary and forced-save409s
 while busy, all eleven actual fade completions, the full gate motion and
 owned `wc001` start/stop, camera auto-seek and player control restoration.
@@ -3634,20 +3636,24 @@ Repeated completed reloads and hidden-active sphere records preserve the
 solved props without resetting the gate or spending items. Existing save
 hashes are unchanged; owned process, discovery and slots96/97 are removed.
 
-**Physical exit acceptance is not complete.** The completed callback is
-not enough to prove a usable route. A normal-input walking probe from the
-central floor stops near Z-429.48 instead of reaching the upper exit.
-A bounded ten-unit sampled search over the original floor/wall meshes
-also found no route to the exit approach, including a diagnostic with the
-raised `MO002` mesh and a twenty-unit step allowance. This is negative
-evidence, not proof of the native solution or that jumping is required.
-`MO002`'s root Y448.4 must not be assumed to be a rider-deck height:
-walking from that root snaps to the lower floor.
+**Physical exit acceptance passes without a traversal-code change.** The
+earlier straight walk from the central floor approached the dais's walled
+south face near Z-429.48. The negative sampled search stopped at Z-950,
+excluding the authored north-side stair entrance near Z-1021.61.
+The original floor extends north to Z-1224; its staircase lies between
+approximately X-51.82 and X56.59, rising from Y0.4 to the Y110.2 dais.
+Neither a larger step allowance nor a dynamic `MO002` rider collider is
+needed. Its root Y448.4 is not a walkable deck.
 
-The exit EVF `ev_M17_5_11` calls `func2002` and is centered near
-(2.69,152.43,-820.05). The existing actor script uses a ten-unit downward
-floor probe. Native traversal/floor registration and the intended maze
-route still need investigation; no collision geometry or step-height
-change has been guessed into production. Temporary navigation diagnostics
-were removed, and final-source admission remains closed before any item
-consumption.
+Immediately after the final callback returns control, the accepted route
+walks north along the west lower floor to Z below -1060, east to the
+stair center, then south up the stairs and across the exit plane.
+The final-source run starts at the actual physical-F stance, with no
+post-callback teleport or reload before walking. Waypoints are approximately
+(-778.33,0.4,-1095.16), (11.88,0.4,-1106.25) and
+(11.72,110.22,-761.16). VM trace records the original `func2002` dispatched
+by EVF `ev_M17_5_11`, centered near (2.69,152.43,-820.05).
+This proves the controller's usable exit and trigger, not completion of
+that separate, plot-dependent story/battle script. No collision, actor
+step-height or jump behavior was changed. Temporary mesh-export diagnostics
+were removed. M07 dust and M14 effect-wall programs remain unsupported.
