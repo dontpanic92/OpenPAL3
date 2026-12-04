@@ -152,6 +152,7 @@ pub struct Pal4VmContext {
     camera_run: Option<CameraRun>,
     camera_run_generation: u64,
     object_camera: Option<ObjectCameraTask>,
+    traversal_controller: Option<TraversalRun>,
 
     /// Plot fast-forward toggle, driven by the PAL4 debug overlay.
     /// `Cell` so the `&self` script continuations (giWait / giTalk /
@@ -283,6 +284,7 @@ impl Pal4VmContext {
             camera_run: None,
             camera_run_generation: 0,
             object_camera: None,
+            traversal_controller: None,
             scene,
             dialog_box: DialogBox::new(ui),
             fast_forward: Cell::new(false),
@@ -312,6 +314,7 @@ impl Pal4VmContext {
             self.tick_object_motions(notice_dt);
             self.tick_object_switches(notice_dt);
             self.tick_object_links(notice_dt);
+            self.tick_traversal_controller(delta_sec);
             self.scene.borrow().carry_platform_rider();
         }
         if let Some(source) = self.bgm_source.as_mut() {
@@ -415,6 +418,10 @@ impl Pal4VmContext {
         // the timer keeps accumulating so the block script fires on
         // the next idle frame instead of being skipped.
         match from_scene {
+            Some(super::scene::SceneInteraction::Traversal(entity)) => {
+                self.start_traversal_controller(&entity);
+                None
+            }
             Some(super::scene::SceneInteraction::Camera(entity)) => {
                 self.start_object_camera(&entity);
                 None
@@ -584,6 +591,7 @@ impl Pal4VmContext {
         if let Some(object) = object {
             self.persist_object_motion(&object);
             self.persist_fixed_platform(&object);
+            self.persist_traversal_controller(&object);
         }
     }
 
@@ -728,6 +736,33 @@ impl Pal4VmContext {
             .scene()
             .map(|s| s.camera().transform().position())
             .unwrap_or_else(|| Vec3::new(0.0, 0.0, 0.0))
+    }
+
+    fn camera_target(&self) -> Vec3 {
+        self.persistent_state()
+            .camera_target()
+            .unwrap_or_else(|| self.leader_pos())
+    }
+
+    pub fn camera_distance(&self) -> f32 {
+        self.camera_transform()
+            .map(|transform| Vec3::sub(&transform.position(), &self.camera_target()).norm())
+            .unwrap_or(0.)
+    }
+
+    pub fn adjust_camera_distance(&mut self, delta: f32, keep_target: bool) {
+        let Some(scene) = self.scene_manager.scene() else {
+            return;
+        };
+        let leader = self.leader_pos();
+        let mut camera = scene.camera_mut();
+        adjust_camera_distance(
+            camera.transform_mut(),
+            &mut self.persistent_state_mut(),
+            leader,
+            delta,
+            keep_target,
+        );
     }
 
     /// Camera orientation in degrees (`Vec3 { x: pitch, y: yaw, z: roll }`).
@@ -1261,6 +1296,7 @@ impl Pal4VmContext {
     /// alone so the upcoming re-evaluation can keep it seamless when it
     /// resolves to the same track.
     pub fn note_block_loaded(&mut self, scene_name: &str) {
+        self.cancel_traversal_controller();
         self.object_camera = None;
         self.camera_run = None;
         self.camera_data = None;
@@ -1272,6 +1308,7 @@ impl Pal4VmContext {
         self.restore_object_rewards();
         self.restore_object_motions();
         self.restore_fixed_platforms();
+        self.restore_traversal_controllers();
         self.script_music_active = false;
         self.bgm_baseline_track = None;
         self.pending_music_scene = Some(scene_name.to_string());
@@ -1383,9 +1420,254 @@ impl Pal4VmContext {
         self.start_camera_run(name);
     }
 
+    fn prepare_traversal_controller(&self, entity: &ComRc<IEntity>) -> bool {
+        use super::{object_component::Pal4ObjectComponent, scene::object_component};
+        let Some(component) = object_component(entity) else {
+            return false;
+        };
+        let component = component.inner::<Pal4ObjectComponent>();
+        let Some(controller) = &component.traversal else {
+            return false;
+        };
+        let mut controller = controller.borrow_mut();
+        if !controller.render_ready || !component.platform.get() {
+            return false;
+        }
+        let target = self.scene.borrow().get_object(&controller.target_name);
+        if !target
+            .as_ref()
+            .is_some_and(super::mechanisms::activation_target)
+        {
+            return false;
+        }
+        let session = self.session.borrow();
+        let Ok(data) = self.loader.load_camera_data(
+            &controller.camera_name,
+            session.state().scene_name(),
+            session.state().block_name(),
+        ) else {
+            return false;
+        };
+        let Some(spec) = object_camera_target(&data) else {
+            return false;
+        };
+        if self
+            .loader
+            .load_sound(&controller.sound_name, "wav")
+            .is_err()
+        {
+            return false;
+        }
+        controller.bind_camera(spec);
+        true
+    }
+
+    pub(crate) fn start_traversal_controller(&mut self, entity: &ComRc<IEntity>) -> bool {
+        use super::{object_component::Pal4ObjectComponent, scene::object_component};
+        if self.traversal_controller.is_some() && !self.object_camera_running() {
+            self.cancel_traversal_controller();
+        }
+        if self.object_camera_running()
+            || self.camera_running()
+            || !entity.enabled()
+            || !entity.visible()
+            || self.session.borrow().player_input_blocked()
+            || !self.prepare_traversal_controller(entity)
+        {
+            return false;
+        }
+        let component = object_component(entity).unwrap();
+        let component = component.inner::<Pal4ObjectComponent>();
+        if !component.active.get() {
+            return false;
+        }
+        let mut controller = component.traversal.as_ref().unwrap().borrow_mut();
+        let (target, duration) = controller.camera_spec().unwrap();
+        if self.orbit_camera_run(target, duration).is_none() || !controller.start() {
+            return false;
+        }
+        self.session.borrow().bind_camera_input(&controller.input);
+        self.traversal_controller = Some(TraversalRun {
+            owner: entity.clone(),
+            key: self.reward_key(entity),
+        });
+        drop(controller);
+        self.persist_traversal_controller(entity);
+        log::debug!("PAL4 traversal started: {}", entity.name());
+        true
+    }
+
+    fn cancel_traversal_controller(&mut self) {
+        if let Some(run) = self.traversal_controller.take() {
+            if let Some(component) = super::scene::object_component(&run.owner) {
+                let component = component.inner::<super::object_component::Pal4ObjectComponent>();
+                if let Some(controller) = &component.traversal {
+                    let mut controller = controller.borrow_mut();
+                    controller.cancel();
+                    let progress = controller.snapshot(&run.owner, component.active.get());
+                    self.persistent_state_mut()
+                        .set_traversal_controller(run.key.clone(), progress);
+                }
+            }
+        }
+    }
+
+    fn start_traversal_sound(&mut self, entity: &ComRc<IEntity>) {
+        let component = super::scene::object_component(entity).unwrap();
+        let mut controller = component
+            .inner::<super::object_component::Pal4ObjectComponent>()
+            .traversal
+            .as_ref()
+            .unwrap()
+            .borrow_mut();
+        if controller.sound_ready() && controller.sound_source.is_none() {
+            match self.play_sound_internal(
+                &controller.sound_name,
+                radiance::audio::Codec::Wav,
+                true,
+            ) {
+                Ok(source) => controller.sound_source = Some(source),
+                Err(error) => log::warn!("PAL4 traversal sound: {error:#}"),
+            }
+        }
+    }
+
+    fn tick_traversal_controller(&mut self, delta: f32) {
+        use super::{
+            object_component::Pal4ObjectComponent, scene::object_component,
+            traversal_controller::TraversalEvent,
+        };
+        let Some(entity) = self
+            .traversal_controller
+            .as_ref()
+            .map(|run| run.owner.clone())
+        else {
+            return;
+        };
+        let Some(component) = object_component(&entity) else {
+            self.cancel_traversal_controller();
+            return;
+        };
+        let component = component.inner::<Pal4ObjectComponent>();
+        let controller = component.traversal.as_ref().unwrap();
+        if !entity.enabled() || !component.active.get() || !controller.borrow().running() {
+            self.cancel_traversal_controller();
+            self.persist_traversal_controller(&entity);
+            return;
+        }
+        let events = controller.borrow_mut().advance(&entity, delta);
+        for event in events {
+            match event {
+                TraversalEvent::Lock => {
+                    self.persistent_state_mut().set_camera_auto_seek(false);
+                    if let Some(actor) = self.scene.borrow().actor_controller() {
+                        actor.lock_control(true);
+                        if !self.persistent_state().player_locked() {
+                            actor.lock_control(false);
+                        }
+                    }
+                }
+                TraversalEvent::Sound => self.start_traversal_sound(&entity),
+                TraversalEvent::Camera => {
+                    let (target, duration) = controller.borrow().camera_spec().unwrap();
+                    let Some(run) = self.orbit_camera_run(target, duration) else {
+                        self.cancel_traversal_controller();
+                        break;
+                    };
+                    controller.borrow_mut().capture_camera(run.orbit.unwrap());
+                }
+                TraversalEvent::CameraPose(eye, target) => {
+                    if let Some(scene) = self.scene_manager.scene() {
+                        scene
+                            .camera_mut()
+                            .transform_mut()
+                            .set_position(&eye)
+                            .look_at(&target);
+                    }
+                    self.persistent_state_mut().set_camera_target(Some(target));
+                }
+                TraversalEvent::Activate => {
+                    let target = controller.borrow().target_name.clone();
+                    if !self.activate_object(&target, true) {
+                        self.cancel_traversal_controller();
+                        break;
+                    }
+                    log::debug!("PAL4 traversal activated: {} -> {}", entity.name(), target);
+                }
+                TraversalEvent::Seek => {
+                    let mode = self.persistent_state().camera_mode().unwrap_or(0);
+                    self.persistent_state_mut().set_camera_mode(mode);
+                    self.seek_camera_to(self.leader_pos());
+                }
+                TraversalEvent::Unlock => {
+                    self.persistent_state_mut().set_camera_auto_seek(true);
+                }
+            }
+        }
+        self.persist_traversal_controller(&entity);
+        if !controller.borrow().running() {
+            self.traversal_controller = None;
+        }
+    }
+
+    pub(crate) fn persist_traversal_controller(&self, entity: &ComRc<IEntity>) {
+        let Some(component) = super::scene::object_component(entity) else {
+            return;
+        };
+        let component = component.inner::<super::object_component::Pal4ObjectComponent>();
+        let Some(controller) = &component.traversal else {
+            return;
+        };
+        let controller = controller.borrow();
+        if !controller.render_ready || !component.platform.get() {
+            return;
+        }
+        let progress = controller.snapshot(entity, component.active.get());
+        let key = self.reward_key(entity);
+        self.session
+            .borrow_mut()
+            .state_mut()
+            .set_traversal_controller(key, progress);
+    }
+
+    fn restore_traversal_controllers(&mut self) {
+        use super::{object_component::Pal4ObjectComponent, scene::object_component};
+        let entities = self.scene.borrow().object_entities();
+        for entity in entities {
+            let saved = self
+                .persistent_state()
+                .traversal_controller(&self.reward_key(&entity))
+                .cloned();
+            let Some(saved) = saved else { continue };
+            if (saved.running() && self.traversal_controller.is_some())
+                || !self.prepare_traversal_controller(&entity)
+            {
+                continue;
+            }
+            let component = object_component(&entity).unwrap();
+            let component = component.inner::<Pal4ObjectComponent>();
+            let mut controller = component.traversal.as_ref().unwrap().borrow_mut();
+            if !controller.restore(&entity, saved) {
+                continue;
+            }
+            component.active.set(controller.active());
+            self.scene.borrow().clear_platform_rider_for(&entity);
+            if controller.running() {
+                self.session.borrow().bind_camera_input(&controller.input);
+                self.traversal_controller = Some(TraversalRun {
+                    owner: entity.clone(),
+                    key: self.reward_key(&entity),
+                });
+            }
+            drop(controller);
+            self.start_traversal_sound(&entity);
+        }
+    }
+
     pub(crate) fn start_object_camera(&mut self, entity: &ComRc<IEntity>) -> bool {
         use super::{object_component::Pal4ObjectComponent, scene::object_component};
         if self.object_camera.is_some()
+            || self.traversal_controller.is_some()
             || !entity.enabled()
             || self.session.borrow().menu_tab().is_some()
         {
@@ -1438,6 +1720,15 @@ impl Pal4VmContext {
 
     pub(crate) fn object_camera_running(&self) -> bool {
         self.object_camera.is_some()
+            || self.traversal_controller.as_ref().is_some_and(|run| {
+                super::scene::object_component(&run.owner).is_some_and(|component| {
+                    component
+                        .inner::<super::object_component::Pal4ObjectComponent>()
+                        .traversal
+                        .as_ref()
+                        .is_some_and(|controller| controller.borrow().running())
+                })
+            })
     }
 
     fn tick_object_camera(&mut self, delta_sec: f32) -> bool {
@@ -1511,6 +1802,7 @@ impl Pal4VmContext {
     }
 
     fn replace_camera_run(&mut self, run: Option<CameraRun>) {
+        self.cancel_traversal_controller();
         self.object_camera = None;
         self.camera_run_generation = self.camera_run_generation.wrapping_add(1);
         self.camera_run = run;
@@ -1638,6 +1930,15 @@ impl Pal4VmContext {
 
     pub fn camera_running(&self) -> bool {
         self.camera_run.is_some()
+            || self.traversal_controller.as_ref().is_some_and(|run| {
+                super::scene::object_component(&run.owner).is_some_and(|component| {
+                    component
+                        .inner::<super::object_component::Pal4ObjectComponent>()
+                        .traversal
+                        .as_ref()
+                        .is_some_and(|controller| controller.borrow().camera_running())
+                })
+            })
     }
 
     fn tick_camera_run(&mut self, delta_sec: f32) {
@@ -1749,6 +2050,24 @@ fn object_camera_target(
     Some((record.orbit_target()?, record.duration()))
 }
 
+struct TraversalRun {
+    owner: ComRc<IEntity>,
+    key: String,
+}
+
+impl Drop for TraversalRun {
+    fn drop(&mut self) {
+        if let Some(component) = super::scene::object_component(&self.owner) {
+            if let Some(controller) = &component
+                .inner::<super::object_component::Pal4ObjectComponent>()
+                .traversal
+            {
+                controller.borrow_mut().cancel();
+            }
+        }
+    }
+}
+
 struct ObjectCameraTask {
     owner: ComRc<IEntity>,
     active: Rc<Cell<bool>>,
@@ -1816,7 +2135,8 @@ impl CameraRun {
     }
 }
 
-struct CameraOrbit {
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct CameraOrbit {
     start_look_at: Vec3,
     target_look_at: Vec3,
     start_yaw: f32,
@@ -1828,7 +2148,7 @@ struct CameraOrbit {
 }
 
 impl CameraOrbit {
-    fn new(
+    pub(super) fn new(
         eye: Vec3,
         look_at: Vec3,
         target: fileformats::pal4::cam::CameraOrbitTarget,
@@ -1863,7 +2183,30 @@ impl CameraOrbit {
         })
     }
 
-    fn pose(&self, amount: f32) -> (Vec3, Vec3) {
+    pub(super) fn valid(&self) -> bool {
+        [
+            self.start_look_at.x,
+            self.start_look_at.y,
+            self.start_look_at.z,
+            self.target_look_at.x,
+            self.target_look_at.y,
+            self.target_look_at.z,
+            self.start_yaw,
+            self.yaw_delta,
+            self.start_pitch,
+            self.pitch_delta,
+            self.start_distance,
+            self.target_distance,
+        ]
+        .into_iter()
+        .all(f32::is_finite)
+            && self.start_distance > 0.
+            && self.target_distance > 0.
+            && self.yaw_delta.abs() <= 180.
+            && self.pitch_delta.abs() <= 180.
+    }
+
+    pub(super) fn pose(&self, amount: f32) -> (Vec3, Vec3) {
         let lerp = |a: f32, b: f32| a + (b - a) * amount;
         let target = Vec3::new(
             lerp(self.start_look_at.x, self.target_look_at.x),
@@ -1880,6 +2223,59 @@ impl CameraOrbit {
         );
         (eye, target)
     }
+}
+
+fn adjust_camera_distance(
+    transform: &mut Transform,
+    state: &mut Pal4PersistentState,
+    leader: Vec3,
+    delta: f32,
+    keep_target: bool,
+) -> bool {
+    let target = state.camera_target().unwrap_or(leader);
+    let eye = transform.position();
+    let offset = Vec3::sub(&eye, &target);
+    let distance = offset.norm();
+    if !delta.is_finite() || !distance.is_finite() || distance <= Transform::EPS {
+        return false;
+    }
+    let scale = (distance + delta).clamp(5., 45000.) / distance;
+    let offset = Vec3::new(offset.x * scale, offset.y * scale, offset.z * scale);
+    let (eye, target) = if keep_target {
+        (
+            Vec3::new(
+                target.x + offset.x,
+                target.y + offset.y,
+                target.z + offset.z,
+            ),
+            target,
+        )
+    } else {
+        (
+            eye,
+            Vec3::new(eye.x - offset.x, eye.y - offset.y, eye.z - offset.z),
+        )
+    };
+    if ![eye.x, eye.y, eye.z, target.x, target.y, target.z]
+        .into_iter()
+        .all(f32::is_finite)
+    {
+        return false;
+    }
+    let horizontal = offset.x.hypot(offset.z);
+    let rotation = if horizontal > Transform::EPS {
+        offset.x.atan2(offset.z) - std::f32::consts::FRAC_PI_4
+    } else {
+        state.camera_orbit()[0]
+    };
+    transform.set_position(&eye);
+    state.set_camera_target(Some(target));
+    state.set_camera_orbit(
+        rotation.rem_euclid(std::f32::consts::TAU),
+        offset.y,
+        horizontal / std::f32::consts::SQRT_2,
+    );
+    true
 }
 
 pub(super) fn camera_faces_target(transform: &Transform, target: Vec3) -> bool {
@@ -1926,6 +2322,138 @@ fn yaw_from_transform(entity: &ComRc<IEntity>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::normalize_track_name;
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_camera_distance_deltas_preserve_the_selected_anchor_and_saved_orbit() {
+        use super::{Pal4PersistentState, Transform, Vec3, adjust_camera_distance};
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        for block in ["2", "3"] {
+            for name in ["viewfloor", "restoreMode5"] {
+                let file = CameraDataFile::read(&mut std::io::Cursor::new(
+                    vfs.read_to_end(&format!("/gamedata/scenedata/M08/{block}/{name}.cam"))
+                        .unwrap(),
+                ))
+                .unwrap();
+                let original = file.entries()[0].orbit_target().unwrap();
+                let eye = Vec3::from(original.cached_eye);
+                let target = Vec3::from(original.cached_look_at);
+                let distance = Vec3::sub(&eye, &target).norm();
+                for keep_target in [false, true] {
+                    for delta in [123.5, -50., -100000., 100000.] {
+                        let mut transform = Transform::new();
+                        transform.set_position(&eye).look_at(&target);
+                        let before = *transform.matrix();
+                        let mut state = Pal4PersistentState::new("OpenPAL4".into());
+                        state.set_camera_mode(5);
+                        state.set_camera_auto_seek(false);
+                        state.set_camera_target(Some(target));
+                        assert!(adjust_camera_distance(
+                            &mut transform,
+                            &mut state,
+                            Vec3::new(40000., 40000., 40000.),
+                            delta,
+                            keep_target
+                        ));
+                        let after_target = state.camera_target().unwrap();
+                        let after_eye = transform.position();
+                        assert!(
+                            (Vec3::sub(&after_eye, &after_target).norm()
+                                - (distance + delta).clamp(5., 45000.))
+                            .abs()
+                                < 0.02
+                        );
+                        assert!(
+                            Vec3::sub(
+                                &if keep_target { after_target } else { after_eye },
+                                &if keep_target { target } else { eye },
+                            )
+                            .norm()
+                                < 0.001
+                        );
+                        for row in 0..3 {
+                            for col in 0..3 {
+                                assert_eq!(transform.matrix()[row][col], before[row][col]);
+                            }
+                        }
+                        let restored: Pal4PersistentState =
+                            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+                        assert_eq!(restored.camera_mode(), Some(5));
+                        assert!(!restored.camera_follows_player(0));
+                        let [rotation, height, distance] = restored.camera_orbit();
+                        let saved_target = restored.camera_target().unwrap();
+                        let composed_eye = Vec3::new(
+                            saved_target.x + distance * (rotation.cos() + rotation.sin()),
+                            saved_target.y + height,
+                            saved_target.z + distance * (rotation.cos() - rotation.sin()),
+                        );
+                        assert!(Vec3::sub(&composed_eye, &after_eye).norm() < 0.02);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn camera_distance_handles_vertical_views_and_rejects_invalid_changes_atomically() {
+        use super::{Pal4PersistentState, Transform, Vec3, adjust_camera_distance};
+        let target = Vec3::new(10., 20., 30.);
+        let mut transform = Transform::new();
+        transform
+            .set_position(&Vec3::new(10., 120., 30.))
+            .look_at(&target);
+        let mut state = Pal4PersistentState::new("OpenPAL4".into());
+        assert!(adjust_camera_distance(
+            &mut transform,
+            &mut state,
+            target,
+            50.,
+            true
+        ));
+        assert_eq!(transform.position().y, 170.);
+        assert_eq!(state.camera_orbit()[1..], [150., 0.]);
+        let mut state: Pal4PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(adjust_camera_distance(
+            &mut transform,
+            &mut state,
+            target,
+            -50.,
+            false
+        ));
+        assert_eq!(transform.position().y, 170.);
+        assert_eq!(state.camera_target().unwrap().y, 70.);
+        let before = serde_json::to_string(&state).unwrap();
+        let matrix = *transform.matrix();
+        for delta in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!adjust_camera_distance(
+                &mut transform,
+                &mut state,
+                target,
+                delta,
+                true
+            ));
+            assert_eq!(serde_json::to_string(&state).unwrap(), before);
+            for row in 0..4 {
+                for col in 0..4 {
+                    assert_eq!(transform.matrix()[row][col], matrix[row][col]);
+                }
+            }
+        }
+        state.set_camera_orbit(0., 0., 0.);
+        assert_eq!(serde_json::to_string(&state).unwrap(), before);
+        transform.set_position(&state.camera_target().unwrap());
+        assert!(!adjust_camera_distance(
+            &mut transform,
+            &mut state,
+            target,
+            1.,
+            true
+        ));
+        assert_eq!(serde_json::to_string(&state).unwrap(), before);
+    }
 
     #[test]
     fn camera_orbit_moves_target_and_distance_using_cached_direction() {

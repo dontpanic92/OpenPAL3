@@ -105,6 +105,7 @@ pub struct Pal4Scene {
 }
 
 pub(crate) enum SceneInteraction {
+    Traversal(ComRc<IEntity>),
     Camera(ComRc<IEntity>),
     Script(String),
     Reward(ComRc<IEntity>),
@@ -1057,6 +1058,7 @@ impl Pal4SceneLoader {
                     component.entry(),
                     component.object_type(),
                     component.motion.is_some()
+                        || component.traversal.is_some()
                         || component.links.as_ref().is_some_and(|links| {
                             let links = links.borrow();
                             links.render_ready && links.targets_supported(&scene)
@@ -1080,6 +1082,9 @@ impl Pal4SceneLoader {
                     && world.attach_dynamic_collider(&e)
                 {
                     component.platform.set(true);
+                    if let Some(controller) = &component.traversal {
+                        controller.borrow_mut().render_ready = true;
+                    }
                 }
                 let research = component.research_function();
                 if research.is_empty() {
@@ -1300,12 +1305,18 @@ impl Pal4Scene {
                 .as_ref()
                 .is_some_and(|s| s.borrow().available());
             let camera_available = component.camera.as_ref().is_some_and(|c| c.available());
-            let active = if component.camera.is_some() {
+            let traversal_available = component
+                .traversal
+                .as_ref()
+                .is_some_and(|c| c.borrow().available());
+            let active = if component.camera.is_some() || component.traversal.is_some() {
                 component.active.get()
             } else {
                 component.entry().active != 0
             };
-            if (!reward_available && !switch_available && !camera_available) || !active {
+            if (!reward_available && !switch_available && !camera_available && !traversal_available)
+                || !active
+            {
                 continue;
             }
             let origin = entity.world_transform().position();
@@ -1326,7 +1337,9 @@ impl Pal4Scene {
             let candidate = (dx * dx + dz * dz).sqrt();
             if candidate <= component.trigger_distance() && candidate < distance {
                 distance = candidate;
-                interaction = Some(if camera_available {
+                interaction = Some(if traversal_available {
+                    SceneInteraction::Traversal(entity)
+                } else if camera_available {
                     SceneInteraction::Camera(entity)
                 } else if switch_available {
                     SceneInteraction::Switch(entity)
@@ -1405,6 +1418,9 @@ impl Pal4Scene {
         if let Some(component) = object_component(&entity) {
             let component = component.inner::<Pal4ObjectComponent>();
             component.active.set(enable);
+            if let Some(controller) = &component.traversal {
+                controller.borrow_mut().cancel();
+            }
             component.script_motion.borrow_mut().take();
             if let Some(camera) = &component.camera {
                 camera.cancel();
@@ -1554,6 +1570,9 @@ impl Pal4Scene {
         entity.transform().borrow_mut().set_matrix(saved);
         self.clear_platform_rider_for(&entity);
         if let Some(component) = object_component(&entity) {
+            if let Some(controller) = &component.inner::<Pal4ObjectComponent>().traversal {
+                controller.borrow_mut().reset();
+            }
             if let Some(program) = component
                 .inner::<Pal4ObjectComponent>()
                 .platform_script

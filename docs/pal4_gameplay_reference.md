@@ -2812,7 +2812,8 @@ the resulting supported motion state immediately. Hidden-sentinel activation
 still preserves its independent rendering visibility.
 
 Original M14/3 `ctrl_trans02` and `ctrl_trans08` supply the tested task15 target
-names (`trans02` and `trans08`); the complete mixed controllers remain gated.
+names (`trans02` and `trans08`); their complete programs were still gated at
+this stage (implemented below under "M14 transport-button controllers").
 An original M03 timer with its target replaced only in the regression fixture
 checks guarded dispatch and startup completion. Original DFF geometry tests
 verify that target deactivation removes both floating and general floor hits,
@@ -2938,3 +2939,105 @@ movement against active-visible, active-hidden, inactive-visible and
 inactive-hidden floors. PNG readback passes; the owned process, discovery
 credentials and slots96/97 are removed, with user-save hashes unchanged.
 No additional controller or floating-motion programs are admitted.
+
+### Native additive camera-distance control
+
+The original `giCameraCtrlDist` wrapper (`0x005d21e0`) masks its Boolean
+argument to the low byte and delegates to `0x005e9f30`. That operation adds
+the requested delta to camera+0x48; it does not set an absolute distance.
+The setter (`0x005e8ef0`) clamps the resulting distance to 5..45000.
+The Boolean is an anchor selector, not an instant/tween flag:
+`0x005e93b0`, branching at `0x005e94c6`, preserves the look-at point and
+moves the eye when true, or preserves the eye and moves the look-at point
+along the existing view direction when false. Neither branch starts a tween.
+The distance getter (`0x005d2250`) reads camera+0x48 directly.
+
+`giCameraCtrlDist` now performs that additive operation against the owned
+camera target, preserves the orientation matrix, and updates the shared
+target/orbit used by gameplay and saves. `giCameraGetDist` now measures
+distance to that target instead of always measuring distance to the party
+leader, which was incorrect for fixed or detached scripted views. Before
+a target has been established, the existing leader-anchor fallback remains.
+The operation does not cancel a running camera task, change its generation,
+or modify script locks, follow masks or the selected preset. Subsequent
+following/task updates retain their existing ownership.
+
+Vertical views retain their nonzero height and zero horizontal orbit radius
+through JSON and controller composition; a completely zero-length orbit is
+still rejected. Invalid deltas, nonfinite geometry and coincident eye/target
+records are rejected before mutating the camera or persistent state.
+
+The focused regressions exercise both anchors, positive/negative deltas and
+both clamps against all four original M08 `viewfloor` / `restoreMode5`
+camera geometries, using a deliberately distant party leader. They verify
+orientation preservation, saved target/orbit reconstruction, unchanged
+preset/follow state, vertical views and atomic rejection. All 128 PAL4
+tests, scoped all-target checks, release build, formatting and whitespace
+checks pass. This does not claim a new original gameplay callback route:
+the inspected M01-M20 and Q01-Q29 main modules contain no direct call to
+this syscall. No arbitrary script-evaluation endpoint or validation-only
+game script was added.
+
+The YPR/YPRD control syscalls remain unsupported. The complete M14 transport
+controller subset is implemented below; other mixed groups remain gated.
+The native distance trace also distinguishes the separate
+1200/1800 clipping-distance selector (`0x005cc2f0`) from the six camera
+presets: `0x005eab30` does not select that cutoff. That selector and camera
+obstruction/environmental correction remain unfinished.
+
+### M14 transport-button controllers
+
+The complete original M14/3 `ctrl_trans02` and `ctrl_trans08` programs now
+execute their seven authored tasks, `[13,16,0,11,15,12,14]`. This supersedes
+the earlier gating notes for these two controllers only. `ctrl_flat01`,
+`ctrl_flat02` and other effect/script/mixed-wait groups remain unsupported;
+individual recognized tasks never admit a partial program.
+
+The manual FLOAT controllers retain their stored, single-use research
+count. Source mesh registration, the complete registered motion target,
+an available WAV and a supported sole-record camera file are checked
+before consumption. Physical F interaction uses the existing nearest,
+range, height, visibility and activation gates; named interaction and
+scripted GOB touch share the same controller runtime and busy/count guards.
+Duplicate starts cannot consume the other button during a pending group.
+
+All tasks use the existing strict predecessor-completion clocks, with
+separate startup/update ticks and deferred group settlement. The whole
+controller, including its camera, uses real time. Task16 applies only on
+startup: `ctrl_trans08` starts five units above its initial GOB pose before
+its 1.2-second depression. `ctrl_trans02` depresses four units. Task0's
+`we016` loop belongs to the group through camera/return waits and is stopped
+on settlement, global sound-stop, cancellation or destruction.
+
+Task13 idles/clears the current actor's momentum, clears every follow flag
+and acquires scoped player/menu/camera input ownership, without rewriting
+the durable script lock. Task11 uses the three-second original
+`viewTran02`/`viewTran08` orbit and cached direction vectors. Their internal
+record names are `viewTrans02`/`viewTrans08`, not the filenames. Task15
+activates `trans02`/`trans08` once after that shot completes. After the
+strict 1.5-second delay, task12 reselects the current preset and seeks the
+leader; task14 enables following for the then-current leader and releases
+only this group's input lease, not an independent script lock.
+
+Saved progress includes the consumed count, independent activation and
+render flags, full source pose, all seven clocks, captured movement start
+and captured orbit. Restore validates the record before mutation, restores
+the scoped input/sound lifetimes and resumes without replaying task13,
+camera capture or an already-started task15. The normal runtime snapshot
+then restores the exact saved camera/target and script lock. Cancellation,
+reactivation and transform reset do not refund research. VM-owned cleanup
+uses the captured scene key and does not clear a newer input owner or
+invent restoration of the pre-task13 follow mask.
+
+All 132 PAL4 tests pass with original assets. New regressions cover both
+complete GOB arrays (including their repeated task names), every JSON
+cursor, malformed-record atomic rejection, original DFF collision,
+physical interaction gates and input/sound cleanup. Scoped all-target
+checks, release build, formatting and whitespace checks pass. An isolated,
+authenticated ephemeral-port release instance verifies both named programs,
+original camera trajectories, pending/count/busy guards, preset restoration,
+both script-lock values, five forced-save/resume stages per controller and
+current-leader selection after a mid-shot reload. Actual rendered M14 F
+interaction also completes the program after the original music setup
+settles. Owned slots96/97, process and discovery credentials are removed;
+pre-existing user-save hashes are unchanged.

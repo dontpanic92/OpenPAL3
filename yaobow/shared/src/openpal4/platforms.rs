@@ -616,6 +616,165 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m14_transport_buttons_use_real_meshes_and_physical_interaction_gates() {
+        use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
+        use common::store_ext::StoreExt2;
+        use fileformats::{
+            binrw::BinRead,
+            pal4::{cam::CameraDataFile, gob::GobFile},
+        };
+        use radiance::input::{Axis, AxisState, InputEngine, Key, KeyState, SyntheticInputBridge};
+        use std::cell::RefCell;
+        struct Input;
+        impl InputEngine for Input {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                KeyState::default()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                AxisState::default()
+            }
+        }
+        let input = |pressed| {
+            let bridge = SyntheticInputBridge::new(Rc::new(RefCell::new(Input)));
+            if pressed {
+                bridge.tap(Key::F);
+            }
+            Rc::new(RefCell::new(bridge)) as Rc<RefCell<dyn InputEngine>>
+        };
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M14/3/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory(false));
+        let mut config = DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver);
+        config.ignore_root_frame_translation = true;
+        for name in ["ctrl_trans02", "ctrl_trans08"] {
+            let entry = gob
+                .entries
+                .iter()
+                .find(|entry| entry.name.to_string().unwrap() == name)
+                .unwrap();
+            let path = format!(
+                "/{}{}.dff",
+                entry.folder.to_string().unwrap(),
+                entry.file_name.to_string().unwrap()
+            )
+            .replace('\\', "/");
+            let entity =
+                create_entity_from_dff_model(&factory, &vfs, path, name.into(), true, &config)
+                    .unwrap();
+            entity
+                .transform()
+                .borrow_mut()
+                .rotate_axis_angle_local(&Vec3::BACK, entry.rotation[2].to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, entry.rotation[1].to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
+                .set_position(&Vec3::from(entry.position));
+            entity.update_world_transform(&Transform::new());
+            entity.add_tag(super::super::scene::TAG_OBJECT);
+            let component = Pal4ObjectComponent::create(
+                entry.clone(),
+                GobObjectType::FLOAT,
+                *entity.transform().borrow().matrix(),
+            );
+            entity.add_component(
+                super::super::comdef::IPal4ObjectComponent::uuid(),
+                component.query_interface().unwrap(),
+            );
+            let component = component.inner::<Pal4ObjectComponent>();
+            let program = component.traversal.as_ref().unwrap();
+            let mut scene = Pal4Scene::new_empty();
+            scene.player_interaction_diameters[0] = 80.;
+            scene.scene.add_entity(entity.clone());
+            let world = scene.scene.collision_world();
+            let world = world.inner::<CollisionWorldComponent>();
+            assert!(world.attach_dynamic_collider(&entity));
+            let ray = Vec3::new(
+                entry.position[0],
+                entry.position[1] + 1000.,
+                entry.position[2],
+            );
+            let depth = world.dynamic_floor_hit(&ray).unwrap().1;
+            let contact = Vec3::new(ray.x, ray.y - depth + 8., ray.z);
+            scene.players[0]
+                .transform()
+                .borrow_mut()
+                .set_position(&contact);
+            scene.players[0].update_world_transform(&Transform::new());
+            assert!(
+                scene.test_interaction(input(true), 0).is_none(),
+                "unregistered mesh"
+            );
+            component.platform.set(true);
+            program.borrow_mut().render_ready = true;
+            assert!(
+                scene.test_interaction(input(false), 0).is_none(),
+                "no automatic research"
+            );
+            assert!(matches!(
+                scene.test_interaction(input(true), 0),
+                Some(super::super::scene::SceneInteraction::Traversal(_))
+            ));
+            for offset in [Vec3::new(61., 0., 0.), Vec3::new(0., 1000., 0.)] {
+                scene.players[0]
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::add(&contact, &offset));
+                scene.players[0].update_world_transform(&Transform::new());
+                assert!(
+                    scene.test_interaction(input(true), 0).is_none(),
+                    "range/height guard"
+                );
+            }
+            let camera = CameraDataFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!(
+                    "/gamedata/scenedata/M14/3/{}.cam",
+                    program.borrow().camera_name
+                ))
+                .unwrap(),
+            ))
+            .unwrap();
+            let record = &camera.entries()[0];
+            program
+                .borrow_mut()
+                .bind_camera((record.orbit_target().unwrap(), record.duration()));
+            assert!(program.borrow_mut().start());
+            assert!(
+                scene.test_interaction(input(true), 0).is_none(),
+                "running group"
+            );
+            for _ in 0..15 {
+                let events = program.borrow_mut().advance(&entity, 0.25);
+                if events.iter().any(|event| {
+                    matches!(
+                        event,
+                        super::super::traversal_controller::TraversalEvent::Camera
+                    )
+                }) {
+                    break;
+                }
+            }
+            entity.update_world_transform(&Transform::new());
+            let expected = if name == "ctrl_trans02" { -4. } else { 0. };
+            assert!((depth - world.dynamic_floor_hit(&ray).unwrap().1 - expected).abs() < 0.001);
+            assert!(program.borrow().input.get());
+            scene.enable_object(name, false).unwrap();
+            assert!(!program.borrow().input.get());
+            assert!(!program.borrow().running());
+            assert!(world.dynamic_floor_hit(&ray).is_none());
+            scene.enable_object(name, true).unwrap();
+            assert!(scene.reset_object(name));
+            assert!(
+                !program.borrow().available(),
+                "reset/reactivation must not refund research"
+            );
+        }
+    }
+
+    #[test]
     fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation() {
         let scene = Pal4Scene::new_empty();
         let platform = CoreEntity::create("platform".into(), true);

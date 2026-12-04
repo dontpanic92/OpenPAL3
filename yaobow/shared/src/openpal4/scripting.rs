@@ -1087,7 +1087,9 @@ fn camera_ctrl_ypr(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionSta
 }
 
 fn camera_ctrl_dist(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _dist: f32, _is_instant: i32);
+    as_params!(vm, delta: f32, keep_target: i32);
+    vm.vm_context
+        .adjust_camera_distance(delta, keep_target & 0xff != 0);
     Pal4FunctionState::Completed
 }
 
@@ -1097,9 +1099,7 @@ fn camera_ctrl_yprd(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionSt
 }
 
 fn camera_get_dist(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    let cam = vm.vm_context.camera_position();
-    let target = vm.vm_context.leader_pos();
-    let dist = Vec3::sub(&cam, &target).norm();
+    let dist = vm.vm_context.camera_distance();
     vm.set_ret_value(dist);
     Pal4FunctionState::Completed
 }

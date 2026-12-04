@@ -147,6 +147,8 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     fixed_platforms: HashMap<String, super::super::platforms::FixedPlatformProgress>,
     #[serde(default)]
+    traversal_controllers: HashMap<String, super::super::traversal_controller::TraversalProgress>,
+    #[serde(default)]
     recent_properties: Vec<i32>,
     #[serde(default)]
     recent_equipment: Vec<RecentEquipment>,
@@ -211,6 +213,7 @@ impl Pal4PersistentState {
             object_rewards: HashMap::new(),
             object_motions: HashMap::new(),
             fixed_platforms: HashMap::new(),
+            traversal_controllers: HashMap::new(),
             recent_properties: Vec::new(),
             recent_equipment: Vec::new(),
             next_equipment_instance: 0,
@@ -429,6 +432,21 @@ impl Pal4PersistentState {
         key: &str,
     ) -> Option<&super::super::platforms::FixedPlatformProgress> {
         self.fixed_platforms.get(key)
+    }
+
+    pub(crate) fn traversal_controller(
+        &self,
+        key: &str,
+    ) -> Option<&super::super::traversal_controller::TraversalProgress> {
+        self.traversal_controllers.get(key)
+    }
+
+    pub(crate) fn set_traversal_controller(
+        &mut self,
+        key: String,
+        progress: super::super::traversal_controller::TraversalProgress,
+    ) {
+        self.traversal_controllers.insert(key, progress);
     }
 
     pub(crate) fn set_fixed_platform(
@@ -852,7 +870,10 @@ impl Pal4PersistentState {
     }
 
     pub fn set_camera_orbit(&mut self, rotation: f32, height: f32, distance: f32) {
-        if [rotation, height, distance].into_iter().all(f32::is_finite) && distance > 0. {
+        if [rotation, height, distance].into_iter().all(f32::is_finite)
+            && distance >= 0.
+            && (distance > 0. || height != 0.)
+        {
             self.camera_orbit = [rotation, height, distance];
         }
     }
@@ -1019,7 +1040,7 @@ mod tests {
         assert!(!state.set_camera_mode(6));
         state.set_camera_orbit(f32::NAN, 1., 1.);
         state.set_camera_orbit(1., f32::INFINITY, 1.);
-        state.set_camera_orbit(1., 1., 0.);
+        state.set_camera_orbit(1., 0., 0.);
         assert_eq!(state.camera_orbit(), before);
         assert_eq!(state.camera_mode(), Some(5));
     }

@@ -602,6 +602,7 @@ impl OpenPAL4Director {
         {
             app.persist_object_motion(&entity);
             app.persist_fixed_platform(&entity);
+            app.persist_traversal_controller(&entity);
         }
         let position = Some(app.leader_pos());
         let direction = Some(app.leader_direction());
@@ -1575,7 +1576,8 @@ impl OpenPAL4Director {
                 .get_object(&params.name)
                 .filter(|entity| {
                     object_component(entity).is_some_and(|component| {
-                        component.inner::<Pal4ObjectComponent>().camera.is_some()
+                        let component = component.inner::<Pal4ObjectComponent>();
+                        component.camera.is_some() || component.traversal.is_some()
                     })
                 })
         };
@@ -1585,7 +1587,7 @@ impl OpenPAL4Director {
                     .vm
                     .borrow_mut()
                     .vm_context_mut()
-                    .start_object_camera(&entity)
+                    .touch_object_motion(&params.name)
             {
                 AgentResponse::Ok
             } else {

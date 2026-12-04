@@ -2075,6 +2075,9 @@ impl Pal4VmContext {
             return false;
         };
         let component = component.inner::<Pal4ObjectComponent>();
+        if component.traversal.is_some() {
+            return self.start_traversal_controller(&entity);
+        }
         if component.camera.is_some() {
             return self.start_object_camera(&entity);
         }
@@ -2135,6 +2138,9 @@ impl Pal4VmContext {
     pub(crate) fn stop_object_motion_sounds(&self) {
         for entity in self.scene.borrow().scene.find_entities_by_tag(TAG_OBJECT) {
             if let Some(component) = object_component(&entity) {
+                if let Some(controller) = &component.inner::<Pal4ObjectComponent>().traversal {
+                    controller.borrow_mut().stop_sound();
+                }
                 if let Some(motion) = component.inner::<Pal4ObjectComponent>().motion.as_ref() {
                     motion.borrow_mut().stop_sound();
                 }
