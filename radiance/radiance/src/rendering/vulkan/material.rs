@@ -4,10 +4,13 @@ use super::shader_cache::VulkanShaderCache;
 use super::texture::VulkanTextureStore;
 use super::{device::Device, shader::VulkanShader, texture::VulkanTexture};
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
-use crate::rendering::{BlendMode, DepthMode, MaterialDef, MaterialKey, MaterialParams};
+use crate::rendering::{
+    BlendMode, DepthMode, MaterialDef, MaterialKey, MaterialParams, ShaderProgram,
+};
 use std::cell::Cell;
 use std::rc::Rc;
 
+#[derive(Clone)]
 pub struct VulkanMaterial {
     debug_name: String,
     key: MaterialKey,
@@ -31,6 +34,17 @@ impl std::fmt::Debug for VulkanMaterial {
 }
 
 impl VulkanMaterial {
+    pub(super) fn supports_color_override(key: &MaterialKey, params: &MaterialParams) -> bool {
+        // An authored material alpha can itself determine the original blend key.
+        matches!(
+            key.program,
+            ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap
+        ) && matches!(
+            key.blend,
+            BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend
+        ) && params.tint[3] == 1.
+    }
+
     pub(super) fn alpha_blend_variant(&self) -> Self {
         let mut key = self.key;
         key.blend = BlendMode::AlphaBlend;
@@ -49,6 +63,16 @@ impl VulkanMaterial {
 
     pub(super) fn update_opacity(&self, mut params: MaterialParams, opacity: f32) {
         params.tint[3] *= opacity;
+        self.update_params(params);
+    }
+
+    pub(super) fn update_color(&self, mut params: MaterialParams, color: [u8; 4], opacity: f32) {
+        params.tint = color.map(|channel| channel as f32 / 255.);
+        params.tint[3] *= opacity;
+        self.update_params(params);
+    }
+
+    fn update_params(&self, params: MaterialParams) {
         if params != self.params.get() {
             self.params.set(params);
             self.revision.set(self.revision.get().wrapping_add(1));

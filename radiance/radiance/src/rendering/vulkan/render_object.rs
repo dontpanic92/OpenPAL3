@@ -24,6 +24,7 @@ pub struct VulkanRenderObject {
     material: Rc<VulkanMaterial>,
     camera_clip: OnceCell<CameraClip>,
     alpha_override: OnceCell<AlphaOverride>,
+    color_override: OnceCell<ColorOverride>,
     per_object_descriptor_set: vk::DescriptorSet,
     dub_index: usize,
     /// Second dynamic-UBO slot holding this object's *shadow* model matrix.
@@ -54,7 +55,32 @@ struct AlphaOverride {
     material: Rc<VulkanMaterial>,
 }
 
+struct ColorOverride {
+    color: Cell<Option<[u8; 4]>>,
+    material: Rc<VulkanMaterial>,
+    translucent: Rc<VulkanMaterial>,
+}
+
 impl RenderObject for VulkanRenderObject {
+    fn set_color_override(&self, color: Option<[u8; 4]>) -> bool {
+        let Some(color) = color else {
+            if let Some(state) = self.color_override.get() {
+                state.color.set(None);
+            }
+            return true;
+        };
+        if !VulkanMaterial::supports_color_override(self.material.key(), &self.material.params()) {
+            return false;
+        }
+        let state = self.color_override.get_or_init(|| ColorOverride {
+            color: Cell::new(None),
+            material: Rc::new((*self.material).clone()),
+            translucent: Rc::new(self.material.alpha_blend_variant()),
+        });
+        state.color.set(Some(color));
+        true
+    }
+
     fn set_alpha_override(&self, alpha: Option<f32>) -> bool {
         let Some(value) = alpha else {
             if let Some(state) = self.alpha_override.get() {
@@ -180,6 +206,7 @@ impl VulkanRenderObject {
             material,
             camera_clip: OnceCell::new(),
             alpha_override: OnceCell::new(),
+            color_override: OnceCell::new(),
             host_dynamic,
             vertex_revision: Cell::new(0),
             dub_manager: dub_manager.clone(),
@@ -226,6 +253,18 @@ impl VulkanRenderObject {
     }
 
     pub fn material_rc(&self) -> &Rc<VulkanMaterial> {
+        if let Some(state) = self.color_override.get()
+            && let Some(color) = state.color.get()
+        {
+            let opacity = self.camera_clip.get().map_or(1., |clip| clip.opacity.get());
+            let material = if color[3] == 255 && opacity == 1. {
+                &state.material
+            } else {
+                &state.translucent
+            };
+            material.update_color(self.material.params(), color, opacity);
+            return material;
+        }
         if let Some(state) = self.alpha_override.get()
             && let Some(alpha) = state.alpha.get()
         {

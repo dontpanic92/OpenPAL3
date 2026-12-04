@@ -5,7 +5,7 @@ use clap::Parser;
 use packfs::cpk::CpkArchive;
 
 #[derive(Parser)]
-#[command(about = "Read-only inspection of PAL4 database and UI archives")]
+#[command(about = "Read-only inspection of PAL4 database, UI and effect archives")]
 struct Cli {
     /// Path to a shipped CPK archive.
     #[arg(long)]
@@ -15,7 +15,7 @@ struct Cli {
     #[arg(long)]
     entry: Option<String>,
 
-    /// Print 512 bytes at this byte offset instead of decoding a database.
+    /// Print 512 bytes at this byte offset instead of decoding a structured asset.
     #[arg(long, requires = "entry")]
     hex_offset: Option<usize>,
 
@@ -44,6 +44,11 @@ fn main() -> Result<()> {
             is_database || (cli.table.is_none() && cli.enumeration.is_none()),
             "--table and --enumeration require a .db entry"
         );
+        if cli.hex_offset.is_none() && entry.to_ascii_lowercase().ends_with(".eft") {
+            let effect = fileformats::pal4::eft::EftFile::read(&bytes)?;
+            println!("{}", serde_json::to_string_pretty(&effect)?);
+            return Ok(());
+        }
         if cli.hex_offset.is_none() && is_database {
             let database = fileformats::pal4::database::Database::read(&bytes)?;
             let output = if let Some(name) = cli.table {

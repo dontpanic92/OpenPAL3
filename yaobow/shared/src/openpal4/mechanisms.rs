@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     object_component::Pal4ObjectComponent,
     platform_motion::{SequentialMotion, SequentialProgress},
+    quake_motion::{QuakeMotion, QuakeMotionProgress},
     scene::{TAG_OBJECT, object_armature, object_component, play_object_animation},
     vm_context::Pal4VmContext,
 };
@@ -88,6 +89,8 @@ pub(crate) struct MotionProgress {
     rollback: Option<RollbackProgress>,
     #[serde(default)]
     sequential: Option<SequentialProgress>,
+    #[serde(default)]
+    quake: Option<QuakeMotionProgress>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -352,11 +355,42 @@ pub(crate) struct ObjectMotion {
     rollback: Option<RollbackProgram>,
     linear: Option<LinearProgram>,
     sequential: Option<SequentialMotion>,
+    quake: Option<QuakeMotion>,
     pub progress: MotionProgress,
 }
 
 impl ObjectMotion {
+    pub(crate) fn is_quake_motion(&self) -> bool {
+        self.quake.is_some()
+    }
+
     pub fn from_entry(entry: &GobEntry, kind: u32) -> Option<RefCell<Self>> {
+        if let Some(quake) = QuakeMotion::from_entry(entry, kind) {
+            return Some(RefCell::new(Self {
+                initial_transform: quake.initial_transform,
+                render_ready: true,
+                target: quake.target,
+                duration: quake.duration,
+                stored: true,
+                sound: quake.sound.clone(),
+                sound_source: None,
+                rollback: None,
+                linear: None,
+                sequential: None,
+                quake: Some(quake),
+                progress: MotionProgress {
+                    active: entry.active != 0,
+                    visible: !entry.is_initially_hidden(),
+                    remaining: -1,
+                    elapsed: None,
+                    stopped_pose: None,
+                    linear: None,
+                    rollback: None,
+                    sequential: None,
+                    quake: None,
+                },
+            }));
+        }
         if let Some(sequential) = SequentialMotion::from_entry(entry, kind) {
             return Some(RefCell::new(Self {
                 initial_transform: sequential.initial_transform,
@@ -375,6 +409,7 @@ impl ObjectMotion {
                 rollback: None,
                 linear: None,
                 sequential: Some(sequential),
+                quake: None,
                 progress: MotionProgress {
                     active: entry.active != 0,
                     visible: !entry.is_initially_hidden(),
@@ -384,6 +419,7 @@ impl ObjectMotion {
                     linear: None,
                     rollback: None,
                     sequential: None,
+                    quake: None,
                 },
             }));
         }
@@ -670,6 +706,7 @@ impl ObjectMotion {
             rollback,
             linear,
             sequential: None,
+            quake: None,
             progress: MotionProgress {
                 active: entry.active != 0,
                 visible: !entry.is_initially_hidden(),
@@ -683,6 +720,7 @@ impl ObjectMotion {
                 linear: None,
                 rollback: None,
                 sequential: None,
+                quake: None,
             },
         }))
     }
@@ -696,7 +734,9 @@ impl ObjectMotion {
         }
         self.progress.elapsed = Some(0.);
         self.stop_sound();
-        if let Some(sequential) = self.sequential.as_mut() {
+        if let Some(quake) = self.quake.as_mut() {
+            quake.start();
+        } else if let Some(sequential) = self.sequential.as_mut() {
             sequential.start();
         } else if let Some(rollback) = self.rollback.as_mut() {
             rollback.automatic_pending = false;
@@ -737,6 +777,14 @@ impl ObjectMotion {
             }
         }
         if !entity.enabled() {
+            return;
+        }
+        if let Some(quake) = self.quake.as_mut() {
+            quake.advance(entity, delta_sec);
+            self.progress.elapsed = quake.elapsed();
+            if !quake.sound_ready() {
+                self.stop_sound();
+            }
             return;
         }
         if let Some(sequential) = self.sequential.as_mut() {
@@ -1007,6 +1055,7 @@ impl ObjectMotion {
         );
         progress.visible = entity.visible();
         progress.stopped_pose = (self.sequential.is_none()
+            && self.quake.is_none()
             && self.linear.is_none()
             && self.rollback.is_none()
             && progress.elapsed.is_none())
@@ -1015,6 +1064,7 @@ impl ObjectMotion {
             .sequential
             .as_ref()
             .map(|motion| motion.snapshot(entity));
+        progress.quake = self.quake.as_ref().map(|motion| motion.snapshot(entity));
         progress.linear = self.linear.as_ref().map(|linear| LinearProgress {
             tasks: linear.group.as_ref().map(|group| group.tasks),
             start: linear.start,
@@ -1057,6 +1107,7 @@ impl ObjectMotion {
         }
         if progress.stopped_pose.is_some_and(|pose| {
             self.sequential.is_some()
+                || self.quake.is_some()
                 || self.linear.is_some()
                 || self.rollback.is_some()
                 || progress.elapsed.is_some()
@@ -1067,6 +1118,23 @@ impl ObjectMotion {
                     .any(|value| !value.is_finite())
         }) {
             return false;
+        }
+        if let Some(quake) = self.quake.as_mut() {
+            let Some(saved) = progress.quake.take() else {
+                return false;
+            };
+            if progress.remaining != -1
+                || progress.linear.is_some()
+                || progress.rollback.is_some()
+                || progress.sequential.is_some()
+                || progress.elapsed != saved.elapsed()
+                || !quake.restore(entity, saved)
+            {
+                return false;
+            }
+            self.stop_sound();
+            self.progress = progress;
+            return true;
         }
         if let Some(sequential) = self.sequential.as_mut() {
             let Some(saved) = progress.sequential.take() else {
@@ -1213,6 +1281,7 @@ impl ObjectMotion {
 
     fn sound_ready(&self) -> bool {
         self.running()
+            && self.quake.as_ref().is_none_or(QuakeMotion::sound_ready)
             && self
                 .sequential
                 .as_ref()
@@ -1227,6 +1296,9 @@ impl ObjectMotion {
 
     pub(crate) fn cancel(&mut self) {
         self.progress.elapsed = None;
+        if let Some(quake) = self.quake.as_mut() {
+            quake.cancel();
+        }
         if let Some(sequential) = self.sequential.as_mut() {
             sequential.cancel();
         }
@@ -1261,6 +1333,9 @@ impl ObjectMotion {
     fn running(&self) -> bool {
         if !self.render_ready {
             return false;
+        }
+        if let Some(quake) = &self.quake {
+            return quake.running();
         }
         if let Some(sequential) = &self.sequential {
             return sequential.running();
@@ -1474,10 +1549,8 @@ enum TimerAction {
 pub(crate) fn activation_target(entity: &ComRc<IEntity>) -> bool {
     flag_activation_target(entity)
         || object_component(entity).is_some_and(|component| {
-            component
-                .inner::<Pal4ObjectComponent>()
-                .static_activation
-                .get()
+            let component = component.inner::<Pal4ObjectComponent>();
+            component.static_activation.get() || component.effect.borrow().is_some()
         })
         || object_component(entity).is_some_and(|component| {
             let component = component.inner::<Pal4ObjectComponent>();
@@ -2109,6 +2182,9 @@ impl Pal4VmContext {
         let Some(motion) = component.motion.as_ref() else {
             return false;
         };
+        if motion.borrow().quake.is_some() && !self.quake_camera_ready() {
+            return false;
+        }
         if component.entry().active == 0 || !entity.enabled() {
             return false;
         }
@@ -2187,12 +2263,18 @@ impl Pal4VmContext {
             let component = component.inner::<Pal4ObjectComponent>();
             if component.object_type() != GobObjectType::FLOAT || component.platform.get() {
                 if let Some(motion) = component.motion.as_ref() {
-                    let start_sound = {
+                    let (start_sound, quake_action) = {
                         let mut motion = motion.borrow_mut();
                         let was_ready = motion.sound_ready();
                         motion.advance(&entity, delta_sec);
-                        !was_ready && motion.sound_ready()
+                        (
+                            !was_ready && motion.sound_ready(),
+                            motion.quake.as_mut().and_then(QuakeMotion::take_action),
+                        )
                     };
+                    if let Some(action) = quake_action {
+                        self.apply_quake_action(action);
+                    }
                     if start_sound {
                         self.start_object_motion_sound(&entity);
                     }
@@ -3586,6 +3668,118 @@ mod tests {
         assert_eq!(found, 14);
     }
 
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m17_complete_quake_lift_preserves_every_saved_task_boundary() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M17/5/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let entry = gob
+            .entries
+            .iter()
+            .find(|entry| entry.name.to_string().unwrap() == "MO002")
+            .unwrap();
+        let fresh = || {
+            ObjectMotion::from_entry(entry, GobObjectType::MACHINE)
+                .unwrap()
+                .into_inner()
+        };
+        let mut motion = fresh();
+        assert!(motion.is_quake_motion() && motion.stored && motion.render_ready);
+        assert_eq!(motion.duration, 15.);
+        assert_eq!(motion.sound.as_deref(), Some("wc001"));
+        let entity = CoreEntity::create("MO002".into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_matrix(motion.initial_transform);
+        assert!(motion.start(&entity));
+        assert!(!motion.start(&entity));
+        let action_key = |action| match action {
+            None => serde_json::Value::Null,
+            Some(super::super::camera_quake::Action::Start(parameters)) => {
+                serde_json::to_value(parameters).unwrap()
+            }
+            Some(super::super::camera_quake::Action::Stop) => serde_json::json!("stop"),
+        };
+        let mut actions = Vec::new();
+        for tick in 0..80 {
+            let saved =
+                serde_json::from_value(serde_json::to_value(motion.snapshot(&entity)).unwrap())
+                    .unwrap();
+            let mut resumed = fresh();
+            let restored = CoreEntity::create("restored".into(), true);
+            assert!(resumed.restore(&restored, saved));
+            motion.advance(&entity, 0.25);
+            resumed.advance(&restored, 0.25);
+            let action = action_key(motion.quake.as_mut().unwrap().take_action());
+            assert_eq!(
+                action,
+                action_key(resumed.quake.as_mut().unwrap().take_action())
+            );
+            if !action.is_null() {
+                actions.push(action);
+            }
+            assert_eq!(
+                serde_json::to_value(motion.snapshot(&entity)).unwrap(),
+                serde_json::to_value(resumed.snapshot(&restored)).unwrap(),
+                "tick {tick}"
+            );
+            assert_eq!(motion.sound_ready(), resumed.sound_ready());
+            if tick == 10 {
+                entity.set_visible(false);
+            }
+            if tick == 15 {
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .rotate_axis_angle_local(&Vec3::UP, 0.1);
+            }
+        }
+        assert_eq!(
+            actions,
+            [
+                serde_json::json!({"duration":22.,"amplitude":15.,"frequency":55.}),
+                serde_json::json!("stop")
+            ]
+        );
+        assert!(!motion.running() && !motion.sound_ready());
+        assert!(!entity.visible() && entity.enabled());
+        assert!((entity.transform().borrow().position().y - 448.4).abs() < 0.001);
+        assert_eq!(motion.progress.remaining, -1);
+        motion.cancel();
+        assert!(motion.start(&entity));
+        motion.cancel();
+        motion.advance(&entity, 100.);
+        assert!(motion.quake.as_mut().unwrap().take_action().is_none());
+        for (name, value) in [
+            (Fixed::STORE, 0),
+            (Fixed::CLIP, 1),
+            (Machine::AUTO_TOUCH, 1),
+            (Machine::REPEAT, 1),
+            (Fixed::RESEARCH_NUM, 1),
+        ] {
+            let mut unsupported = entry.clone();
+            for property in unsupported
+                .properties
+                .iter_mut()
+                .chain(unsupported.parameters.iter_mut())
+            {
+                if let GobProperty::GobPropertyI32(property) = property {
+                    if property.name == name {
+                        property.value = value;
+                    }
+                }
+            }
+            assert!(QuakeMotion::from_entry(&unsupported, GobObjectType::MACHINE).is_none());
+        }
+    }
+
     fn motion() -> ObjectMotion {
         let mut transform = Transform::new();
         transform
@@ -3603,6 +3797,7 @@ mod tests {
             rollback: None,
             linear: None,
             sequential: None,
+            quake: None,
             progress: MotionProgress {
                 active: true,
                 visible: true,
@@ -3612,6 +3807,7 @@ mod tests {
                 linear: None,
                 rollback: None,
                 sequential: None,
+                quake: None,
             },
         }
     }

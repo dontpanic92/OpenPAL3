@@ -198,6 +198,7 @@ pub struct Pal4VmContext {
     /// every 3 seconds).
     time_script: Option<TimeScript>,
     player_blends: HashMap<usize, PlayerBlend>,
+    pub(super) object_blends: Vec<super::object_blend::ObjectBlend>,
 }
 
 struct PlayerBlend {
@@ -294,6 +295,7 @@ impl Pal4VmContext {
             active_reward: None,
             time_script: None,
             player_blends: HashMap::new(),
+            object_blends: vec![],
         }
     }
 
@@ -307,6 +309,7 @@ impl Pal4VmContext {
         self.session.borrow_mut().advance_reward_notice(notice_dt);
         self.tick_object_reward();
         if self.session.borrow().menu_tab().is_none() {
+            self.tick_object_blends(notice_dt);
             self.player_blends
                 .retain(|_, blend| !blend.advance(notice_dt));
             let leader = self.session.borrow().state().leader();
@@ -346,6 +349,18 @@ impl Pal4VmContext {
             self.tick_camera_run(delta_sec);
         }
         self.tick_camera_quake(delta_sec);
+        for entity in self.scene.borrow().object_entities() {
+            if let Some(component) = super::scene::object_component(&entity) {
+                if let Some(effect) = component
+                    .inner::<super::object_component::Pal4ObjectComponent>()
+                    .effect
+                    .borrow_mut()
+                    .as_mut()
+                {
+                    effect.advance(delta_sec, &entity);
+                }
+            }
+        }
 
         // Ambient SOUND emitters (GOB tag 3) are now self-driving
         // `AudioSourceComponent`s attached to per-emitter entities in
@@ -605,6 +620,8 @@ impl Pal4VmContext {
             self.persist_fixed_platform(&object);
             self.persist_traversal_controller(&object);
             self.persist_static_activation(&object);
+            self.persist_effect_activation(&object);
+            self.persist_model_activation(&object);
         }
     }
 
@@ -615,6 +632,8 @@ impl Pal4VmContext {
         };
         self.persist_object_motion(&entity);
         self.persist_static_activation(&entity);
+        self.persist_effect_activation(&entity);
+        self.persist_model_activation(&entity);
         true
     }
 
@@ -1317,13 +1336,18 @@ impl Pal4VmContext {
         self.camera_data = None;
         self.persistent_state_mut().set_camera_target(None);
         self.player_blends.clear();
+        self.object_blends.clear();
         if self.actdrop.color() == [1.; 3] {
             self.set_actdrop(InterpValue::new(0., 0., 0.));
         }
+        // Ordinary enable resets controllers; restore their saved cursors afterward.
+        self.restore_model_activations();
         self.restore_object_rewards();
         self.restore_object_motions();
         self.restore_fixed_platforms();
         self.restore_static_activations();
+        self.restore_effect_activations();
+        self.restore_item_callback_visibility();
         self.restore_traversal_controllers();
         self.script_music_active = false;
         self.bgm_baseline_track = None;

@@ -199,9 +199,19 @@ static PAL3_QUAD_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_qu
 static PAL3_QUAD_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_quad.frag.spv"));
 static PAL3_PARTICLE_FRAG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_particle.frag.spv"));
+static PAL4_EFFECT_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal4_effect.vert.spv"));
+static PAL4_EFFECT_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal4_effect.frag.spv"));
 
 fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
     match shader {
+        ShaderProgram::Pal4Effect => ShaderProgramData::new(
+            "pal4_effect",
+            PAL4_EFFECT_VERT,
+            PAL4_EFFECT_FRAG,
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+        ),
         ShaderProgram::Pal3Particle => ShaderProgramData::new(
             "pal3_particle",
             PAL3_QUAD_VERT,

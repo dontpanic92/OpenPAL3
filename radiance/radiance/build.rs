@@ -36,6 +36,8 @@ fn main() {
             build_vulkan_shader("openpal3/pal3_quad.vert");
             build_vulkan_shader("openpal3/pal3_quad.frag");
             build_vulkan_shader("openpal3/pal3_particle.frag");
+            build_vulkan_shader("pal4_effect.vert");
+            build_vulkan_shader("pal4_effect.frag");
         }
         _ => {}
     }

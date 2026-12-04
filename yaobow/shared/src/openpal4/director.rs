@@ -585,6 +585,10 @@ impl OpenPAL4Director {
 
     pub(crate) fn try_save_state(&self, slot: i32) -> anyhow::Result<()> {
         anyhow::ensure!(
+            !self.vm.borrow().vm_context.object_blend_running(),
+            "wait for object opacity transitions before saving"
+        );
+        anyhow::ensure!(
             !self.vm.borrow().item_activation_busy(),
             "wait for the item activation controller and its callback before saving"
         );
@@ -608,6 +612,8 @@ impl OpenPAL4Director {
             app.persist_fixed_platform(&entity);
             app.persist_traversal_controller(&entity);
             app.persist_static_activation(&entity);
+            app.persist_effect_activation(&entity);
+            app.persist_model_activation(&entity);
         }
         let position = Some(app.leader_pos());
         let direction = Some(app.leader_direction());
@@ -624,6 +630,7 @@ impl OpenPAL4Director {
         let vm = self.vm.borrow();
         vm.is_idle()
             && !vm.item_activation_busy()
+            && !vm.vm_context.object_blend_running()
             && !vm.vm_context.is_player_locked()
             && !vm.vm_context.movie_playing()
             && vm.vm_context.session().menu_tab() == Some(6)
@@ -1313,6 +1320,11 @@ impl OpenPAL4Director {
             AgentCommand::AdvanceDialog => self.handle_advance_dialog(),
             AgentCommand::FastForward(params) => self.handle_fast_forward(params),
             AgentCommand::SaveSlot(params) => {
+                if self.vm.borrow().vm_context.object_blend_running() {
+                    return AgentResponse::err(AgentError::conflict(
+                        "wait for object opacity transitions before saving",
+                    ));
+                }
                 if self.vm.borrow().item_activation_busy() {
                     return AgentResponse::err(AgentError::conflict(
                         "wait for the item activation controller and its callback before saving",
@@ -1602,6 +1614,10 @@ impl OpenPAL4Director {
                             || component.traversal.is_some()
                             || component.item_activation.is_some()
                             || component.quake.is_some()
+                            || component
+                                .motion
+                                .as_ref()
+                                .is_some_and(|motion| motion.borrow().is_quake_motion())
                     })
                 })
         };
@@ -1820,6 +1836,7 @@ impl OpenPAL4Director {
 
         let current_script_fn = vm.current_function_name();
         let script_running = !vm.is_idle()
+            || app.object_blend_running()
             || app.session().reward_busy()
             || app.object_camera_running()
             || vm.item_activation_busy();

@@ -1,5 +1,6 @@
 pub mod asset_loader;
 pub mod vm_context;
+mod world_effect;
 #[macro_use]
 pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/shared_openpal4_comdef.rs"));
@@ -18,6 +19,7 @@ pub mod actor;
 pub mod agent;
 mod camera_quake;
 pub mod director;
+pub mod effect_tasks;
 pub mod game_context;
 pub mod gameplay;
 mod item_activation;
@@ -28,11 +30,13 @@ mod menu_preview;
 pub mod menu_state;
 pub mod modes;
 mod native_dialog;
+mod object_blend;
 mod object_camera;
 pub mod object_component;
 pub mod pal4_debug;
 mod platform_motion;
 mod platforms;
+mod quake_motion;
 mod rewards;
 mod save_slots;
 pub mod scene;

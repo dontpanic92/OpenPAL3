@@ -99,13 +99,19 @@ fn expected_pixel(blends: impl IntoIterator<Item = bool>) -> [u8; 4] {
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
 fn native_quad_gpu_preserves_argb_blending_depth_projection_and_linear_wrap_sampling() {
-    check_quad_gpu(None, false);
+    check_quad_gpu(None, None);
 }
 
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
 fn actor_alpha_gpu_isolates_instances_and_queued_frames_and_restores_cutout() {
-    check_quad_gpu(None, true);
+    check_quad_gpu(None, Some(ShaderProgram::Pal3Actor));
+}
+
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn pal4_model_color_gpu_composes_clipping_and_preserves_cutouts_and_shared_frames() {
+    check_quad_gpu(None, Some(ShaderProgram::TexturedNoLight));
 }
 
 #[test]
@@ -115,10 +121,10 @@ fn original_authored_quad_frames_match_reference_pixels_with_shipped_textures() 
         &std::fs::read(std::env::var("PAL3_QUAD_AUTHORED_FRAMES").unwrap()).unwrap(),
     )
     .unwrap();
-    check_quad_gpu(Some(frames), false);
+    check_quad_gpu(Some(frames), None);
 }
 
-fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, actor_alpha: bool) {
+fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderProgram>) {
     let entry = Rc::new(unsafe { ash::Entry::load().unwrap() });
     let instance = Rc::new(Instance::new(entry));
     let physical = creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
@@ -232,7 +238,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, actor_alpha: bool) {
                 .unwrap();
         assert!(bounded.try_copy_memory_from(&[9u8; 17]).is_err());
         assert_eq!(bounded.read_into_vec(16), [7u8; 16]);
-        if !actor_alpha && authored.is_none() {
+        if opacity.is_none() && authored.is_none() {
             check_particles(
                 &device,
                 &allocator,
@@ -244,19 +250,9 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, actor_alpha: bool) {
                 &mut target,
             );
         }
-        if actor_alpha {
-            check_actor_sampling(
-                &device,
-                &allocator,
-                &runner,
-                &descriptors,
-                &manager,
-                &shaders,
-                &mut textures,
-                &mut target,
-            );
-            for (dynamic, blend) in [(true, BlendMode::AlphaTest), (false, BlendMode::Opaque)] {
-                check_actor_alpha(
+        if let Some(program) = opacity {
+            if program == ShaderProgram::Pal3Actor {
+                check_actor_sampling(
                     &device,
                     &allocator,
                     &runner,
@@ -265,9 +261,39 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, actor_alpha: bool) {
                     &shaders,
                     &mut textures,
                     &mut target,
-                    dynamic,
-                    blend,
                 );
+            }
+            let programs = if program == ShaderProgram::Pal3Actor {
+                vec![program]
+            } else {
+                vec![
+                    ShaderProgram::TexturedNoLight,
+                    ShaderProgram::TexturedLightmap,
+                ]
+            };
+            for program in programs {
+                for (dynamic, blend) in [
+                    (true, BlendMode::AlphaTest),
+                    (false, BlendMode::Opaque),
+                    (false, BlendMode::AlphaBlend),
+                ] {
+                    if program == ShaderProgram::Pal3Actor && blend == BlendMode::AlphaBlend {
+                        continue;
+                    }
+                    check_actor_alpha(
+                        &device,
+                        &allocator,
+                        &runner,
+                        &descriptors,
+                        &manager,
+                        &shaders,
+                        &mut textures,
+                        &mut target,
+                        dynamic,
+                        blend,
+                        program,
+                    );
+                }
             }
         } else if authored.is_none() {
             for perspective in [false, true] {
@@ -1014,15 +1040,56 @@ fn check_actor_alpha(
     target: &mut QuadReadback<'_>,
     dynamic: bool,
     blend: BlendMode,
+    program: ShaderProgram,
 ) {
-    use crate::{comdef::IEntityExt, math::Mat44, scene::CoreEntity};
-    let texture = TextureStore::get_or_update("test::model-alpha-white", || {
-        Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
-    });
+    use crate::{
+        comdef::IEntityExt,
+        math::{Mat44, Vec3},
+        scene::CoreEntity,
+    };
+    let color_override = program != ShaderProgram::Pal3Actor;
+    let rejected = color_override && blend == BlendMode::AlphaTest;
+    let texture_alpha = if rejected {
+        64
+    } else if color_override && blend == BlendMode::AlphaBlend {
+        128
+    } else {
+        255
+    };
+    let texture = TextureStore::get_or_update(
+        &format!("test::model-alpha-{color_override}-{texture_alpha}"),
+        || {
+            Some(image::RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([255, 255, 255, texture_alpha]),
+            ))
+        },
+    );
+    let authored_tint = if color_override {
+        [0.2, 0.4, 0.6, 1.]
+    } else {
+        [1.; 4]
+    };
+    let mut params = crate::rendering::MaterialParams::default();
+    params.tint = authored_tint;
+    params.intensity = 0.;
+    params.ambient_floor = 1.;
+    params.alpha_ref = if blend == BlendMode::AlphaTest {
+        0.5
+    } else {
+        0.
+    };
+    let bound_textures = if program == ShaderProgram::TexturedLightmap {
+        vec![texture.clone(), texture]
+    } else {
+        vec![texture]
+    };
     let material = Rc::new(VulkanMaterial::new(
-        &MaterialDef::builder(ShaderProgram::Pal3Actor)
-            .textures(vec![texture])
+        &MaterialDef::builder(program)
+            .textures(bound_textures)
             .blend(blend)
+            .params(params)
             .cull(CullMode::None)
             .build(),
         device,
@@ -1042,18 +1109,28 @@ fn check_actor_alpha(
             (1., -1.),
             (1., 1.),
         ] {
-            for value in [left + x, y, 0f32, 0., 0., 1., 0.5, 0.5] {
+            let mut values = vec![left + x, y, 0f32];
+            if program == ShaderProgram::Pal3Actor {
+                values.extend_from_slice(&[0., 0., 1.]);
+            }
+            values.extend_from_slice(&[0.5, 0.5]);
+            if program == ShaderProgram::TexturedLightmap {
+                values.extend_from_slice(&[0.5, 0.5]);
+            }
+            for value in values {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
         }
+        let components = VertexComponents::POSITION
+            | VertexComponents::TEXCOORD
+            | match program {
+                ShaderProgram::Pal3Actor => VertexComponents::NORMAL,
+                ShaderProgram::TexturedLightmap => VertexComponents::TEXCOORD2,
+                _ => VertexComponents::empty(),
+            };
         Rc::new(
             VulkanRenderObject::new(
-                VertexBuffer::new_with_data_blob(
-                    VertexComponents::POSITION
-                        | VertexComponents::NORMAL
-                        | VertexComponents::TEXCOORD,
-                    bytes,
-                ),
+                VertexBuffer::new_with_data_blob(components, bytes),
                 (0..6).collect(),
                 material.clone(),
                 dynamic,
@@ -1084,70 +1161,107 @@ fn check_actor_alpha(
         DrawFrame::new(allocator, descriptors, manager),
         DrawFrame::new(allocator, descriptors, manager),
     ];
-    assert!(fading.set_alpha_override(Some(0.5)));
-    frames[0].prepare(&[entity.clone()]);
-    let translucent = fading.material_rc().clone();
-    assert!(fading.set_alpha_override(Some(0.25)));
-    frames[1].prepare(&[entity.clone()]);
-    let mut render = |frame: &DrawFrame, selected: &Rc<VulkanMaterial>, alpha: f32| {
-        let pixels = target.render_with(1., |device, cb, pipelines| {
-            // Drawing the faded half twice also verifies disabled depth writes.
-            for (object, material) in [
-                (&fading, selected),
-                (&fading, selected),
-                (&sibling, &material),
-            ] {
-                let pipeline = pipelines.create_pipeline_if_not_exist(material);
-                device.cmd_bind_pipeline(
-                    cb,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    pipeline.vk_pipeline(),
-                );
-                device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(object)], &[0]);
-                device.cmd_bind_descriptor_sets(
-                    cb,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    pipeline.pipeline_layout().vk_pipeline_layout(),
-                    0,
-                    &[
-                        frame_sets[0],
-                        frame.descriptor_set(),
-                        object.vk_descriptor_set(),
-                        frame.material_descriptor_set(material),
-                    ],
-                    &[frame.get_offset(object.dub_index()) as u32],
-                );
-                unsafe {
-                    device.vk_device().cmd_draw(cb, 6, 1, 0, 0);
-                }
-            }
-        });
-        let coverage = 1. - (1. - alpha).powi(2);
-        let expected = [20., 40., 60., 80.]
-            .map(|background| (255. * coverage + background * (1. - coverage)).round() as u8);
-        for y in 0..4 {
-            for x in 0..4 {
-                let expected = if x < 2 { expected } else { [255; 4] };
-                let actual = &pixels[(y * 4 + x) * 4..(y * 4 + x + 1) * 4];
-                assert!(
-                    actual
-                        .iter()
-                        .zip(expected)
-                        .all(|(&a, b)| a.abs_diff(b) <= 1),
-                    "alpha={alpha} pixel=({x},{y}) actual={actual:?} expected={expected:?}"
-                );
-            }
+    let set_alpha = |alpha: Option<f32>| {
+        if color_override {
+            fading.set_color_override(
+                alpha.map(|alpha| [255, 255, 255, (alpha * 255.).round().clamp(0., 255.) as u8]),
+            )
+        } else {
+            fading.set_alpha_override(alpha)
         }
     };
-    render(&frames[0], &translucent, 0.5);
-    render(&frames[1], &translucent, 0.25);
-    assert!(fading.set_alpha_override(Some(-0.25)));
+    let half = if color_override { 128. / 255. } else { 0.5 };
+    let quarter = if color_override { 64. / 255. } else { 0.25 };
+    assert!(set_alpha(Some(half)));
+    frames[0].prepare(&[entity.clone()]);
+    let translucent = fading.material_rc().clone();
+    assert!(set_alpha(Some(quarter)));
     frames[1].prepare(&[entity.clone()]);
-    render(&frames[1], &translucent, 0.);
-    assert!(fading.set_alpha_override(None));
+    let mut render =
+        |frame: &DrawFrame, selected: &Rc<VulkanMaterial>, alpha: f32, tint: [f32; 4]| {
+            let pixels = target.render_with(1., |device, cb, pipelines| {
+                // Drawing the faded half twice also verifies disabled depth writes.
+                for (object, material) in [
+                    (&fading, selected),
+                    (&fading, selected),
+                    (&sibling, &material),
+                ] {
+                    let pipeline = pipelines.create_pipeline_if_not_exist(material);
+                    device.cmd_bind_pipeline(
+                        cb,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        pipeline.vk_pipeline(),
+                    );
+                    device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(object)], &[0]);
+                    device.cmd_bind_descriptor_sets(
+                        cb,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        pipeline.pipeline_layout().vk_pipeline_layout(),
+                        0,
+                        &[
+                            frame_sets[0],
+                            frame.descriptor_set(),
+                            object.vk_descriptor_set(),
+                            frame.material_descriptor_set(material),
+                        ],
+                        &[frame.get_offset(object.dub_index()) as u32],
+                    );
+                    unsafe {
+                        device.vk_device().cmd_draw(cb, 6, 1, 0, 0);
+                    }
+                }
+            });
+            let texture_coverage = if rejected {
+                0.
+            } else {
+                texture_alpha as f32 / 255.
+            };
+            let coverage = 1. - (1. - alpha * texture_coverage).powi(2);
+            let expected = |coverage: f32, tint: [f32; 4]| {
+                std::array::from_fn::<_, 4, _>(|i| {
+                    (tint[i] * 255. * coverage + [20., 40., 60., 80.][i] * (1. - coverage)).round()
+                        as u8
+                })
+            };
+            let faded_pixel = expected(coverage, tint);
+            let sibling_pixel = expected(texture_coverage, authored_tint);
+            for y in 0..4 {
+                for x in 0..4 {
+                    let expected = if x < 2 { faded_pixel } else { sibling_pixel };
+                    let actual = &pixels[(y * 4 + x) * 4..(y * 4 + x + 1) * 4];
+                    assert!(
+                        actual
+                            .iter()
+                            .zip(expected)
+                            .all(|(&a, b)| a.abs_diff(b) <= 1),
+                        "alpha={alpha} pixel=({x},{y}) actual={actual:?} expected={expected:?}"
+                    );
+                }
+            }
+        };
+    render(&frames[0], &translucent, half, [1.; 4]);
+    render(&frames[1], &translucent, quarter, [1.; 4]);
+    if program == ShaderProgram::TexturedNoLight {
+        assert!(fading.set_camera_clip(Some(([0.; 3], 0.))));
+        fading.update_camera_clip(&Mat44::new_identity(), &Vec3::new(25., 0., 0.));
+        frames[1].prepare(&[entity.clone()]);
+        render(&frames[1], &translucent, quarter * 128. / 255., [1.; 4]);
+        assert!(fading.set_camera_clip(None));
+    }
+    assert!(set_alpha(Some(-0.25)));
+    frames[1].prepare(&[entity.clone()]);
+    render(&frames[1], &translucent, 0., [1.; 4]);
+    if color_override {
+        assert!(set_alpha(Some(1.)));
+        frames[1].prepare(&[entity.clone()]);
+        let restored = fading.material_rc().clone();
+        assert_eq!(restored.key(), material.key());
+        render(&frames[1], &restored, 1., [1.; 4]);
+    }
+    assert!(set_alpha(None));
     frames[1].prepare(&[entity]);
-    render(&frames[1], &material, 1.);
-    render(&frames[0], &translucent, 0.5);
+    render(&frames[1], &material, 1., authored_tint);
+    render(&frames[0], &translucent, half, [1.; 4]);
     descriptors.free_per_frame_descriptor_sets(&frame_sets);
 }
 

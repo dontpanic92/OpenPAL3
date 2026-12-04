@@ -51,6 +51,11 @@ pub trait RenderObject {
         alpha.is_none()
     }
 
+    /// Instance-local material RGBA, independent of texture and vertex colors.
+    fn set_color_override(&self, color: Option<[u8; 4]>) -> bool {
+        color.is_none()
+    }
+
     /// Returns the source material's `debug_name`, when available.
     ///
     /// PAL4's water-UV-animation driver uses this to find render objects

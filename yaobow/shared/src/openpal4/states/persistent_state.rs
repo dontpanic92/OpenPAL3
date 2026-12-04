@@ -153,6 +153,10 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     static_activations: HashMap<String, super::super::item_activation::StaticActivationProgress>,
     #[serde(default)]
+    effect_activations: HashMap<String, bool>,
+    #[serde(default)]
+    model_activations: HashMap<String, bool>,
+    #[serde(default)]
     recent_properties: Vec<i32>,
     #[serde(default)]
     recent_equipment: Vec<RecentEquipment>,
@@ -220,6 +224,8 @@ impl Pal4PersistentState {
             fixed_platforms: HashMap::new(),
             traversal_controllers: HashMap::new(),
             static_activations: HashMap::new(),
+            effect_activations: HashMap::new(),
+            model_activations: HashMap::new(),
             recent_properties: Vec::new(),
             recent_equipment: Vec::new(),
             next_equipment_instance: 0,
@@ -452,6 +458,22 @@ impl Pal4PersistentState {
         key: &str,
     ) -> Option<&super::super::item_activation::StaticActivationProgress> {
         self.static_activations.get(key)
+    }
+
+    pub(crate) fn effect_activation(&self, key: &str) -> Option<bool> {
+        self.effect_activations.get(key).copied()
+    }
+
+    pub(crate) fn set_effect_activation(&mut self, key: String, active: bool) {
+        self.effect_activations.insert(key, active);
+    }
+
+    pub(crate) fn model_activation(&self, key: &str) -> Option<bool> {
+        self.model_activations.get(key).copied()
+    }
+
+    pub(crate) fn set_model_activation(&mut self, key: String, active: bool) {
+        self.model_activations.insert(key, active);
     }
 
     pub(crate) fn set_static_activation(

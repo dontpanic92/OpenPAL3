@@ -859,11 +859,23 @@ impl Pal4SceneLoader {
                 (Ok(object_name), Ok(folder), Ok(file_name)) => {
                     let entity_name = logical_name.unwrap_or_else(|| object_name.clone());
 
-                    if matches!(object_type, GobObjectType::EFFECT | GobObjectType::SOUND) {
+                    if object_type == GobObjectType::SOUND {
                         continue;
                     }
 
-                    let entity = if object_type == GobObjectType::MARKER {
+                    let mut effect = if object_type == GobObjectType::EFFECT {
+                        let Some(effect) = super::world_effect::ObjectEffect::load(
+                            entry,
+                            object_type,
+                            &self.asset_loader,
+                        ) else {
+                            continue;
+                        };
+                        Some(effect)
+                    } else {
+                        None
+                    };
+                    let entity = if effect.is_some() || object_type == GobObjectType::MARKER {
                         CoreEntity::create(entity_name.clone(), true)
                     } else {
                         self.asset_loader
@@ -888,8 +900,11 @@ impl Pal4SceneLoader {
                     let initially_hidden = object_type == GobObjectType::MARKER
                         || entry.is_initially_hidden()
                         || hidden_cutscene_prop;
-                    entity.set_visible(!initially_hidden);
-                    entity.set_enabled(!hidden_cutscene_prop);
+                    entity
+                        .set_visible(!initially_hidden && (effect.is_none() || entry.active != 0));
+                    entity.set_enabled(
+                        !hidden_cutscene_prop && (effect.is_none() || entry.active != 0),
+                    );
 
                     let scale = entry
                         .get_common_property(GobCommonProperties::Scale)
@@ -942,11 +957,15 @@ impl Pal4SceneLoader {
                     // `objects_gob_indices` / `objects_initial_transforms`
                     // Vecs and the `objects_gob` lookup table).
                     entity.add_tag(TAG_OBJECT);
+                    if let Some(effect) = effect.as_mut() {
+                        effect.set_active(scene, &entity, entry.active != 0);
+                    }
+                    let component =
+                        Pal4ObjectComponent::create(entry.clone(), object_type, initial_matrix);
+                    *component.inner::<Pal4ObjectComponent>().effect.borrow_mut() = effect;
                     entity.add_component(
                         IPal4ObjectComponent::uuid(),
-                        Pal4ObjectComponent::create(entry.clone(), object_type, initial_matrix)
-                            .query_interface::<IComponent>()
-                            .unwrap(),
+                        component.query_interface::<IComponent>().unwrap(),
                     );
                     scene.add_entity(entity);
                 }
@@ -1116,7 +1135,15 @@ impl Pal4SceneLoader {
             }
         }
 
-        super::item_activation::admit(&scene, &module.borrow());
+        super::item_activation::admit(
+            &scene,
+            &module.borrow(),
+            super::item_activation::callback_cameras_ready(
+                &self.asset_loader,
+                &self.scene_name,
+                &self.block_name,
+            ),
+        );
         for entity in scene.find_entities_by_tag(TAG_OBJECT) {
             let Some(component) = object_component(&entity) else {
                 continue;
@@ -1423,8 +1450,8 @@ impl Pal4Scene {
     }
 
     /// All loaded GOB object entities (those tagged `TAG_OBJECT`, each
-    /// carrying a [`Pal4ObjectComponent`]). Entity-less GOB entries
-    /// (EFFECT placeholders, SOUND emitters) are *not* represented —
+    /// carrying a [`Pal4ObjectComponent`]). Unsupported EFFECT entries
+    /// and independently managed SOUND emitters are not represented —
     /// the parsed `GobFile` is no longer retained after load.
     pub fn object_entities(&self) -> Vec<ComRc<IEntity>> {
         self.scene.find_entities_by_tag(TAG_OBJECT)
@@ -1441,6 +1468,9 @@ impl Pal4Scene {
         self.clear_platform_rider_for(&entity);
         if let Some(component) = object_component(&entity) {
             let component = component.inner::<Pal4ObjectComponent>();
+            if let Some(effect) = component.effect.borrow_mut().as_mut() {
+                effect.set_active(&self.scene, &entity, enable);
+            }
             component.active.set(enable);
             if let Some(quake) = &component.quake {
                 quake.borrow_mut().cancel();

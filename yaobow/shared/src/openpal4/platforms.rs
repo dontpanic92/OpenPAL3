@@ -699,7 +699,7 @@ mod tests {
                 scene.scene.add_entity(entity);
             }
         }
-        super::super::item_activation::admit(&scene.scene, &module);
+        super::super::item_activation::admit(&scene.scene, &module, true);
         let blue = scene.get_object("blue").unwrap();
         let component = object_component(&blue).unwrap();
         let controller = component
@@ -719,12 +719,12 @@ mod tests {
         module
             .functions
             .retain(|function| function.name != "func7001");
-        super::super::item_activation::admit(&scene.scene, &module);
+        super::super::item_activation::admit(&scene.scene, &module, true);
         assert!(!controller.borrow().available(), "callback is required");
         module =
             ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M17.csb").unwrap())
                 .unwrap();
-        super::super::item_activation::admit(&scene.scene, &module);
+        super::super::item_activation::admit(&scene.scene, &module, true);
         assert!(
             !controller.borrow().available(),
             "the original callback still needs real effects and its complete lift"
@@ -752,6 +752,10 @@ mod tests {
             for index in 1..=3 {
                 let name = format!("{color}Ball{index:02}");
                 let target = scene.get_object(&name).unwrap();
+                assert!(
+                    !scene.object_active(&name),
+                    "hidden spheres must start inactive"
+                );
                 assert!(super::super::mechanisms::activation_target(&target));
                 assert!(scene.activate_object(&name, true).is_some());
                 assert!(target.visible() && target.enabled());

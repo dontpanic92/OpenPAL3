@@ -3181,29 +3181,31 @@ fn start_jigsaw_game(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionS
     Pal4FunctionState::Completed
 }
 
-/// `giOBJBlendOut(name, seconds, wait)` — fade a GOB out until it is
-/// gone. V1 snaps to hidden: the puzzle logic the scripts build on top
-/// (`giGetVisibleObject`) only observes the end state, and every call
-/// site brackets the blend with `giWait`, so the missing tween reads as
-/// "the prop vanished during the wait". Notably this is how M06's cover
-/// / hole maze opens a route, so treating it as a no-op strands the
-/// player.
 fn obj_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, obj_file_str: i32, _blend_out_time: f32, _blend_out: i32);
-    let name = get_str(vm, obj_file_str as usize).unwrap_or_default();
-    log::debug!("giOBJBlendOut '{}'", name);
-    vm.vm_context.enable_object(&name, false);
-    Pal4FunctionState::Completed
+    obj_blend(vm, true)
 }
 
-/// `giOBJBlendIn(name, seconds, wait)` — the inverse of
-/// [`obj_blend_out`]; fades a hidden GOB back in.
 fn obj_blend_in(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, obj_file_str: i32, _blend_in_time: f32, _blend_in: i32);
+    obj_blend(vm, false)
+}
+
+fn obj_blend(vm: &mut ScriptVm<Pal4VmContext>, out: bool) -> Pal4FunctionState {
+    as_params!(vm, obj_file_str: i32, duration: f32, wait: i32);
     let name = get_str(vm, obj_file_str as usize).unwrap_or_default();
-    log::debug!("giOBJBlendIn '{}'", name);
-    vm.vm_context.enable_object(&name, true);
-    Pal4FunctionState::Completed
+    let completed = vm.vm_context.blend_object(&name, duration, out);
+    if wait != 0
+        && let Some(completed) = completed
+    {
+        Pal4FunctionState::Yield(Box::new(move |_, _| {
+            if completed.get() {
+                ContinuationState::Completed
+            } else {
+                ContinuationState::Loop
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
 }
 
 fn mst_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

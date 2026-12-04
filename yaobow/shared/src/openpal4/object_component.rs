@@ -46,6 +46,7 @@ pub struct Pal4ObjectComponent {
     /// lock — see the historical note in `Pal4Scene`.
     initial_transform: Mat44,
     pub(crate) active: std::cell::Cell<bool>,
+    pub(crate) effect: std::cell::RefCell<Option<super::world_effect::ObjectEffect>>,
     pub(crate) rewards: Option<std::cell::RefCell<super::rewards::ObjectRewards>>,
     pub(crate) continuous_rotation: Option<f32>,
     pub(crate) motion: Option<std::cell::RefCell<super::mechanisms::ObjectMotion>>,
@@ -94,6 +95,7 @@ impl Pal4ObjectComponent {
         });
         ComRc::from_object(Self {
             active: std::cell::Cell::new(entry.active != 0),
+            effect: std::cell::RefCell::new(None),
             entry,
             object_type,
             initial_transform,
@@ -153,6 +155,7 @@ impl radiance::comdef::IComponentImpl for Pal4ObjectComponent {
     fn on_loading(&self) -> crosscom::Void {}
     fn on_updating(&self, _delta_sec: f32) -> crosscom::Void {}
     fn on_unloading(&self) {
+        self.effect.borrow_mut().take();
         if let Some(quake) = &self.quake {
             quake.borrow_mut().cancel();
         }

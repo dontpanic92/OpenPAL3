@@ -201,7 +201,10 @@ impl Pipeline {
         };
         // Native quads sample straight RGB and use SRCALPHA for alpha too.
         let (src_color, src_alpha) = match (key.program, key.blend) {
-            (ShaderProgram::Pal3Quad, BlendMode::AlphaBlend | BlendMode::Additive)
+            (
+                ShaderProgram::Pal3Quad | ShaderProgram::Pal4Effect,
+                BlendMode::AlphaBlend | BlendMode::Additive,
+            )
             | (ShaderProgram::Pal3Particle, BlendMode::AlphaBlend) => {
                 (vk::BlendFactor::SRC_ALPHA, vk::BlendFactor::SRC_ALPHA)
             }

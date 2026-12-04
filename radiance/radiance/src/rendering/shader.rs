@@ -55,6 +55,10 @@ pub enum ShaderProgram {
     #[cfg(not(vita))]
     Pal3Particle,
 
+    /// World-space PAL4 prelit effect strips with straight texture/vertex RGBA.
+    #[cfg(not(vita))]
+    Pal4Effect,
+
     /// PAL5 terrain multi-layer splat shader. Blends up to four terrain
     /// textures (`texSampler[0..4]`) per-texel by a weight atlas
     /// (`texSampler[4]`, RGBA = the four layers' weights), then applies the

@@ -221,7 +221,7 @@ pub struct Pal4NodeSection {
 
 #[binrw]
 #[brw(little)]
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct Pal4Node {
     pub name: SizedString,
     pub property_count: u32,
@@ -250,7 +250,7 @@ impl Pal4Node {
 
 #[binrw]
 #[brw(little)]
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub enum Pal4NodeProperty {
     #[br(magic(1u32))]
     Int(Pal4NodePropertyValue<i32>),
@@ -298,7 +298,7 @@ impl Pal4NodeProperty {
 
 #[binrw]
 #[brw(little)]
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct Pal4NodePropertyValue<
     T: for<'a> BinRead<Args<'a> = ()> + for<'a> BinWrite<Args<'a> = ()>,
 > {

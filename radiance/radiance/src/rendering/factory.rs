@@ -6,11 +6,19 @@ use super::{
 };
 
 pub trait ComponentFactory {
+    fn supports_pal4_effects(&self) -> bool {
+        false
+    }
+
     fn supports_camera_clip(&self) -> bool {
         false
     }
 
     fn supports_alpha_override(&self, _material: &MaterialDef) -> bool {
+        false
+    }
+
+    fn supports_color_override(&self, _material: &MaterialDef) -> bool {
         false
     }
 

@@ -63,6 +63,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() {
+        use crate::rendering::{BlendMode, MaterialParams, ShaderProgram};
+        for program in [
+            ShaderProgram::TexturedNoLight,
+            ShaderProgram::TexturedLightmap,
+            ShaderProgram::Pal3Actor,
+            ShaderProgram::Pal4Effect,
+        ] {
+            for blend in [
+                BlendMode::Opaque,
+                BlendMode::AlphaTest,
+                BlendMode::AlphaBlend,
+                BlendMode::Additive,
+                BlendMode::Multiply,
+            ] {
+                let material = MaterialDef::builder(program).blend(blend).build();
+                assert_eq!(
+                    VulkanMaterial::supports_color_override(&material.key(), material.params()),
+                    matches!(
+                        program,
+                        ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap
+                    ) && !matches!(blend, BlendMode::Additive | BlendMode::Multiply)
+                );
+            }
+        }
+        let material = MaterialDef::builder(ShaderProgram::TexturedNoLight)
+            .params(MaterialParams {
+                tint: [1., 1., 1., 0.5],
+                ..Default::default()
+            })
+            .build();
+        assert!(!VulkanMaterial::supports_color_override(
+            &material.key(),
+            material.params()
+        ));
+    }
+
+    #[test]
     fn material_cache_separates_inherited_quad_sampler_states() {
         use crate::rendering::{MipmapMode, SamplerDef, ShaderProgram, TextureStore};
         let texture = TextureStore::get_or_update_straight("test::quad-sampler-cache", || {
@@ -228,8 +266,16 @@ pub struct VulkanComponentFactory {
 }
 
 impl ComponentFactory for VulkanComponentFactory {
+    fn supports_pal4_effects(&self) -> bool {
+        true
+    }
+
     fn supports_alpha_override(&self, material: &MaterialDef) -> bool {
         material.program() == crate::rendering::ShaderProgram::Pal3Actor
+    }
+
+    fn supports_color_override(&self, material: &MaterialDef) -> bool {
+        VulkanMaterial::supports_color_override(&material.key(), material.params())
     }
 
     fn supports_camera_clip(&self) -> bool {

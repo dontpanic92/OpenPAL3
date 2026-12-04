@@ -19,6 +19,7 @@ pub struct StaticMeshComponent {
     model_sphere_center: Cell<Option<[f32; 3]>>,
     camera_clip_distance: Cell<Option<f32>>,
     alpha_override: Cell<Option<f32>>,
+    color_override: Cell<Option<[u8; 4]>>,
     component_factory: Rc<dyn ComponentFactory>,
 }
 
@@ -37,6 +38,7 @@ impl StaticMeshComponent {
             model_sphere_center: Cell::new(None),
             camera_clip_distance: Cell::new(None),
             alpha_override: Cell::new(None),
+            color_override: Cell::new(None),
             component_factory,
         }
     }
@@ -76,6 +78,37 @@ impl StaticMeshComponent {
             }
         }
         self.alpha_override.set(alpha);
+        true
+    }
+
+    pub fn supports_color_override(&self) -> bool {
+        self.geometries.borrow().iter().all(|geometry| {
+            self.component_factory
+                .supports_color_override(&geometry.material)
+        })
+    }
+
+    pub fn color_override(&self) -> Option<[u8; 4]> {
+        self.color_override.get()
+    }
+
+    pub fn set_color_override(&self, color: Option<[u8; 4]>) -> bool {
+        if color.is_some() && !self.supports_color_override() {
+            return false;
+        }
+        if let Some(rendering) = self.entity.get_rendering_component() {
+            for (index, object) in rendering.render_objects().iter().enumerate() {
+                if !object.as_dyn().set_color_override(color) {
+                    for previous in &rendering.render_objects()[..index] {
+                        previous
+                            .as_dyn()
+                            .set_color_override(self.color_override.get());
+                    }
+                    return false;
+                }
+            }
+        }
+        self.color_override.set(color);
         true
     }
 
@@ -163,6 +196,9 @@ impl IComponentImpl for StaticMeshComponent {
                 );
                 if !ro.as_dyn().set_alpha_override(self.alpha_override.get()) {
                     log::warn!("Static mesh backend rejected model alpha");
+                }
+                if !ro.as_dyn().set_color_override(self.color_override.get()) {
+                    log::warn!("Static mesh backend rejected model color");
                 }
                 if let Some(distance) = self.camera_clip_distance.get() {
                     ro.as_dyn()

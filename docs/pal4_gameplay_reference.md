@@ -3078,28 +3078,31 @@ local pose independently. Validated restore bypasses ordinary enable/reset,
 preserving pose and hidden-active states. It does not broaden admission
 to collidable generics, effects or arbitrary stored objects.
 
-**The M17 sources remain gated as whole programs.** A release prototype
+**The M17 sources remain gated pending physical exit traversal.**
+Callback dependency integration and playback acceptance are described below.
+An earlier release prototype
 successfully exercised item checks, ordered sphere registration, physical
 F and the original waited script, but auditing its final callback exposed
 an unsupported `giGOMTouch("MO002")`. Treating the callback's return as
 proof that the puzzle completed would be incorrect. The full audit found:
 
 - `mark01`, `mark02`, `mark03` are stored EFFECT8 objects using `H_168`,
-  not hidden generic flag sentinels. The current loader skips them.
+  not hidden generic flag sentinels. The bounded world-effect host below
+  now renders them; they were originally skipped.
 - `MO002` is a stored MACHINE with `[16,20,0,21]`: initialize its pose,
   start a22-second quake (amplitude15, frequency55), move upward from
   Y168.4 to448.4 over15 seconds with looping `wc001`, then stop the
   quake after a0.2-second predecessor-relative delay.
 - The callback also hides `move1..8`, `JA01`, `JA02` and `mark` through
   the existing script lifecycle and runs its original camera sequence.
-  Existing `giOBJBlendOut` still snaps rather than interpolating opacity.
+  The bounded object-blend implementation below now interpolates model opacity.
 
-Admission and startup therefore require all sphere/effect/model targets
-and an admitted complete `MO002` program before any inventory mutation.
-Until the real stored effects and quake-driven lift are implemented,
-named interaction returns409 and physical/scripted touches cannot consume
-items or partially solve the puzzle. Target persistence can be used
-independently; it does not enable these source programs.
+Admission and startup require all sphere/effect/model targets, native model
+color support, the original camera records and an admitted complete `MO002`
+program before any inventory mutation. Missing or unsupported dependencies
+still make named interaction return409 and prevent physical/scripted touches
+from consuming items or partially solving the puzzle. A separate explicit
+exit-acceptance gate remains closed even when these assets qualify.
 
 Read-only native quake research identifies task20 startup `0x00593890`,
 task21 startup `0x00593c70`, camera configuration `0x005e9240`, enable/stop
@@ -3130,8 +3133,9 @@ nonstored, unlimited, nonrepeating programs: `MO006` contains only
 task20 (duration1200, amplitude20, frequency1), and `MO009` contains
 only task21. Named interaction, physical F and scripted GOM touch share
 the same preflight and source clock. Mixed, stored, clipped, automatic,
-item-conditioned and collidable source programs remain gated; this does
-not yet admit the M17 lift or the M07 activation programs.
+item-conditioned and collidable source programs remain gated by this
+selector. The complete stored M17 lift is admitted separately below;
+the M07 activation programs remain gated.
 
 Native task20's constructor `0x00593830` installs vtable `0x00849790`,
 not the preceding word at `0x0084978c`. Startup `0x00593890`
@@ -3198,4 +3202,452 @@ expiry and the following camera's held final sample/release. The M17
 complete-program and nine-target restoration regression also passes.
 Owned processes, discovery credentials and slots96/97 are removed;
 pre-existing user-save hashes are unchanged. The activation milestone
-still requires the complete M17 quake lift and real stored world effects.
+still requires real stored world effects; the complete M17 lift is
+implemented below.
+
+### Complete stored M17 quake lift
+
+`quake_motion.rs` admits the entire original M17/5 `MO002` program,
+not a movement-only projection with its quake tasks removed. This is a
+stored, manual, nonrepeating, unlimited MACHINE using model `F`,
+flags `[1,1,0]`, `CLIP=0` and `CAMERA_COLLIDE=1`. The guarded parser
+requires the complete ordered `[16,20,0,21]` task list and rejects
+unsupported metadata, inventory conditions, movement effects and
+non-looping movement sound semantics.
+
+All four tasks use predecessor-relative wait mode1:
+
+| Task | Original behavior |
+| ---- | ----------------- |
+| 16 | Apply the authored initial pose, preserving the current scale. |
+| 20 | Start the global quake: duration22, amplitude15, frequency55. |
+| 0 | Capture the current position, then move from Y168.4 to448.4 over15 seconds with owned looping `wc001`. |
+| 21 | Stop the quake after the movement finishes and its strict0.2-second predecessor delay passes. |
+
+The first task has no predecessor and therefore uses inclusive
+group-relative readiness. Startup and first update remain separate,
+including the zero-duration tasks; group settlement is another tick.
+Movement captures its starting position at its own startup, not at
+source interaction. Audio starts only with movement and stops at
+movement completion, before the delayed quake stop and group settlement.
+Task16 reapplies its pose only on a new run, never when restoring a saved
+cursor; scale extraction uses wider intermediate arithmetic so small or
+large finite scales do not introduce nonfinite components.
+
+The program reuses `ObjectMotion` for scene registration, independent
+activation/rendering state, owned audio, stored progress, enable/reset
+cancellation and unload cleanup. Scripted GOM touch and the named
+automation controller route use the same camera preflight and busy gate.
+This does not add a physical-F interaction for the lift: the original
+puzzle starts it from its callback. It is a MACHINE, not a floating rider
+platform, and takes no player-input or camera-follow lease.
+
+Saves retain all four task clocks/phases/finish times, the movement's
+captured start, current complete pose, unlimited count and independent
+activation/visibility. Invalid saved clocks, captures and poses are
+rejected before mutation. The separately saved global camera quake
+continues its own phase and random stream; restoring the lift does not
+replay task16, task20 or task21. Reset/disable cancel the source and its
+owned sound without inventing a global quake-stop task. An ordinary
+block load still clears the global effect. Group movement follows the
+existing object-motion time scale; camera quake uses effective real time.
+
+Validation: all226 scoped-feature shared tests pass, including the
+original complete M17 program saved/restored before every quarter-second
+update, strict startup/stop/audio windows, malformed cursor rejection,
+cancellation and scale preservation. Scoped all-target checks, release,
+formatting and whitespace checks pass. An authenticated owned release
+verifies all nine task-state transitions, exact save/resume at each
+transition and mid-movement, independent camera continuation, the actual
+`wc001` start/stop logs, hidden-active progression, inactive-visible
+refusal, unlimited retrigger and scene-load clearing. Standalone M19
+quake/follow/physical-F and M17 item-gate/nine-target restoration release
+regressions also pass. Owned processes, discovery credentials and
+slots96/97 are removed; pre-existing user-save hashes are unchanged.
+
+The M17 item sources remain fail-closed before consumption: real stored
+EFFECT8 `mark01..03` using `H_168` are still missing. Named lift execution
+and controller save/resume are not verification of the full original
+`func7001` puzzle exit; that callback remains blocked on those effects.
+
+### Effect definitions: decoded, not yet admitted for playback
+
+`fileformats::pal4::eft::EftFile` now decodes original `.eft` files
+using the existing `Pal4Node` / typed-property representation. The
+supported little-endian header is `[1,1]`, followed by one root tree,
+matching the observed `Pal4NodeSection` variant. Other header pairs
+remain rejected rather than assuming either word counts roots. Each node
+has a sized name, typed-property count/list, then child count/list.
+Properties use tags1/2/3 for signed integer, float32 and sized byte string.
+Strings retain their original bytes; JSON inspection decodes GBK.
+Nested effects, repeated node/property names and list order are preserved.
+The decoder bounds counts and string lengths by remaining input, limits
+nesting, and rejects unsupported headers/tags, truncation and trailing
+bytes. It does not interpret unsupported task or render classes.
+
+`pal4_data_inspect` now prints complete JSON for `.eft` archive entries;
+`--hex-offset` retains its existing raw-byte inspection behavior:
+
+```powershell
+cargo run -p pal4_data_inspect -- --archive "F:\PAL4\gamedata\Effect.cpk" --entry "script\H_168.eft"
+```
+
+In the inspected original assets, all499 scripts decode completely,
+each with header `[1,1]` and a single root; the complete trees contain1919
+nodes named `Effect`, including nested effects. `H_168` has two selected
+objects: `ObjectList` names `tdt` and `tdt2`. Its parallel task bindings
+are `[0,0,0,0,1,1]`, and `TaskParamList` contains, in order:
+`ShowobjTask`, `RotateTask`, `ChangeColorTask`, `RumpShahdowTask`,
+`ShowobjTask`, `ChangeColorTask`. Task IDs are not task-kind opcodes.
+`OxnList` defines an additional, unselected `ClumpObject` labelled `mx`
+before the two selected `StripObject` definitions. Do not draw every
+definition or bind tasks by `OxnList` position. Native metadata reader
+`0x006288f9` through `0x00628ab9` reads the object references, task
+bindings, task parameters and object definitions separately.
+
+Both selected objects use straight-strip geometry, authored vertex
+color/alpha and texture resources. The first has rotation and a
+trail capped at four samples with authored life0.5 and fps14; both have alpha-change
+tasks. The texture names `HY\A.png` and `HY\highlite_32.png` resolve to
+the archive's `tex\HY\A.dds` and `tex\HY\highlite_32.dds`. Registering
+`JDumy`, drawing the unused clump, or displaying a static textured quad
+would not implement this complete effect.
+
+All three original M17 marks have flags `[0,0,0]`, `STORE=1`, scale0.2,
+effect-times=-1 and effect-saver=0. The flags' best-guess save-tracking
+meaning must not override explicit `STORE`. Native effect metadata
+reader `0x0059b980` stores times at `+0x1f0`, effect-saver at `+0x1f4`
+and distance clipping at `+0x1f8`; saver and stored-object state are
+separate. Stored-effect snapshot/restore `0x0059bcc0` / `0x0059bdf0`
+records the enabled value at `+0x184` and restores through the effect's
+activation method, not by serializing its task clocks.
+
+Activation `0x0059bc00` releases an old handle, creates the named effect,
+attaches the object frame and starts playback. Disable calls
+`0x00639b60`, which stops the task group through `0x00629b60(1)`,
+queries the objects' remaining lifetimes, detaches while preserving
+the world frame, and transfers the instance into a retirement map.
+This is not equivalent to hiding a parent node or immediately dropping
+all effect geometry. The actual renderer, task execution and retirement
+lifecycle remain prerequisites; the decoder does not enable GOB effects
+or relax the M17 item gates.
+
+Validation: all40 PAL4-feature fileformat tests pass, including the
+complete extracted effect corpus, ordered nested-effect/duplicate/string
+round-trip, malformed-input handling and original `H_168` bindings.
+Actual packed `H_168` inspection matches an independent original-byte
+decoder for every node, typed property, task binding and unused object.
+The release inspector also decodes all499 packed scripts. All226 shared
+tests, scoped all-target checks, release builds, formatting and whitespace
+checks pass. No original assets or user saves are modified.
+
+### Bounded H_168 task playback: renderer integration still gated
+
+`openpal4::effect_tasks` now compiles and executes the original six-task
+subset independently of the renderer. It resolves selected object labels
+against `OxnList`, validates the parallel task bindings, and rejects
+ambiguous references, duplicate properties, unknown task fields and
+unsupported task modes instead of projecting a partial program. The
+original root also contains a `TargetList` with named points; none of
+these six admitted tasks uses a target point. Geometry, render-state and
+texture admission are deliberately not part of this task-only compiler.
+
+Native task group `0x005ec0b0` separates startup from the first update:
+the first tick shows the two selected objects and captures their current
+colors without also advancing rotation, color or trails. Subsequent
+ticks apply the first object's incremental rotation, alpha update and
+trail sampling in authored order, followed by the second object's alpha
+update. Rotation is delivered through the target's native-increment
+operation; this module does not invent an Euler-to-world-frame mapping.
+Trail snapshots copy the resulting world frame, not a local frame that
+continues following the owner.
+
+Color reader `0x0061c080` maps `Attr_Task_ChangeColor_Alpha` to `+0x88`
+and `Attr_Task_ChangeColor_Rollback` to `+0x90`. Completion
+`0x0061c330` stays false while rollback is set. Startup
+`0x0061c350` captures the current RGBA; alpha-only mode preserves its RGB
+rather than replacing it with the authored white end RGB. Update
+`0x0061c510` alternates between the captured alpha and end alpha50,
+using the authored one-second duration for each leg. Overshoot is
+discarded at a leg boundary, not spent traversing another leg. The alpha
+multiply/add retains a wider intermediate until the native float32
+store; introducing a float32 product store can change a displayed byte.
+Both original strips consequently pulse between alpha100 and50 while
+keeping their authored RGB.
+
+Trail reader `0x006213a0` converts FPS to its reciprocal. Update
+`0x00621910` samples only when its accumulated time is **strictly greater**
+than that interval, emits at most one sample, and resets the sampling
+clock to zero. For the original fps14/life0.5/count4 graph, it recycles the
+oldest of four slots, captures the already-updated source frame/color,
+then ages every sample, including the newly captured sample, on that
+same tick. The alpha expression at `0x00621f25` is truncated to a byte:
+
+```text
+sample_alpha * (1 - rank / maximum_count) * (1 - age / life)
+```
+
+Rank0 is newest; age is clamped to life. The denominator remains the
+authored maximum count even before every slot has received a sample.
+Initial clones have age=life and alpha0 (`0x006215c8` onward), so the
+task-only representation omits those initially invisible samples.
+
+Stopping is not natural task completion. Group stop `0x005ec190`
+destroys tasks rather than calling their normal finish callbacks.
+Trail destructor `0x00621320` invokes cleanup `0x00621800`, removing its
+clones immediately; task stop must not invoke color finish to snap the
+sources to the end color. The two source strips remain owned by the
+effect's separate stop/retirement lifecycle. For these auto-alpha strips,
+`0x00617d00` captures the current-alpha fade rate using the default0.8
+duration returned by `0x00605df0`; `0x00618c80` applies the fade using
+the current byte alpha. This source-strip fade, actual geometry/material
+rendering and detached instance ownership are **not implemented** by the
+task-only runtime.
+
+Seven focused playback tests cover label/definition ordering, original
+asset execution, independent color clocks, startup and interval
+boundaries, color precision, bounded world-space trails, invalid-step
+atomicity, stop cleanup and rejection of unsupported graphs. GOB effects
+are still skipped and all dependent M17 item sources remain gated; this
+change does not consume puzzle inventory or claim a rendered effect.
+
+Validation: all233 PAL4 shared tests pass, including the seven new
+synthetic/original-asset playback cases. The final focused rerun, scoped
+PAL4 all-target check and release build also pass. No original assets or
+user saves are modified; changes remain uncommitted.
+
+### Rendering the bounded H_168 world effect
+
+`world_effect.rs` now loads the actual `H_168` graph and textures through
+the game VFS, registers its three original M17/5 GOB owners, and hosts
+the task runtime above. This is not a general EFT renderer: unsupported
+classes, graphs, strip modes, GOB lifecycle metadata and rendering
+backends remain rejected, without a JDumy or unused `mx` placeholder.
+M07 dust and M14 effect walls are still unsupported.
+
+The selected `tdt` and `tdt2` definitions are centered, straight,
+single-face, nonsequenced strips. Both are64x64; the authored property
+is misspelled `Attr_Strip_Wdith`. Their XY scales are1.6 and approximately
+4.599998, Z scales0.6/2.6, and local positions `[0,0,0]`/`[0,0,-2]`.
+Both start with RGBA `[250,215,122,100]`. The PNG resource names resolve
+to the original `tex/HY/A.dds` and `tex/HY/highlite_32.dds`; channels
+are preserved as straight RGBA through decoding, caching and filtering.
+Unused cylinder/sequence metadata is not another selected mesh.
+
+Native straight geometry helper `0x006476b0` supplies the XY-plane
+vertices `(-w/2,+h/2,0)`, `(-w/2,-h/2,0)`, `(+w/2,+h/2,0)`,
+`(+w/2,-h/2,0)`, UVs `(0,0)/(0,1)/(1,0)/(1,1)`, and indices
+`[0,1,2,1,3,2]`. `Attr_Strip_RS` controls transform order, **not**
+blending: helper `0x00647bb0` with RS1 corresponds to engine-column
+`T*S*Rz*Ry*Rx`. Admission currently requires zero X/Y strip rotations,
+uniform XY scale and planar task rotation, where the source frame is
+unambiguous. The complete GOB owner matrix supplies its separate
+position, scale and XYZ orientation.
+
+`Attr_Auto_AlphaBlend`, stored at strip `+0xa`, selects the native blend
+branch. H_168's value1 uses `SRC_ALPHA/ONE`, including source alpha,
+not the particle renderer's `ONE/ONE`. Straight draw `0x00647a50`
+enables depth testing, disables depth writes, and maps authored cull0
+to no culling through `0x00647680`. These are unlit, prelit-textured
+strips, not lightmapped or dynamically lit scenery.
+
+The outer effect render pass `0x0062f4c0` explicitly saves D3D state28
+(`FOGENABLE`), sets it to0 at `0x0062f532`, draws effects and restores it
+at `0x0062f56b`. Inheriting scene fog would therefore be wrong even
+though the straight helper itself does not change fog. `Render_Last`
+is read through attribute pointer `0x008bf590`, then stored at source
+`+8` by `0x006184f6`. Registration `0x0062f686` routes these sources
+to the final list, drawn at `0x006318d4`. Attribute pointer
+`0x008bf7f4` is **FlipUV**, not Render_Last.
+
+A dedicated world-space `Pal4Effect` shader and Vulkan capability gate
+implement these states, including fog-free rendering after ordinary
+scene transparency. Color is per-instance packed ARGB vertex data;
+updates use frame-owned dynamic vertex snapshots, not shared material
+tint mutation. Unsupported backends do not advertise this capability.
+
+Each instance owns two source draws and its bounded trail draws as
+independent scene roots. Active sources explicitly compose the owner's
+current matrix; trail samples keep their copied world frames. Repeated
+enable force-replaces the active task group with fresh clocks, colors
+and rotation. Disable destroys trails immediately, freezes source world
+frames, and applies the native0.8-second retirement fade even when the
+GOB owner becomes hidden, disabled or moves.
+
+The retirement fade subtracts `rate * double_dt` from the **current
+byte alpha** and truncates on every tick; it is not an interpolation
+from original alpha. For example, alpha100 with0.1-second ticks becomes
+87 then74, not75. Hidden retired draws are pooled until scene unload,
+so repeated activation reuses resources without dropping buffers or
+descriptors referenced by queued frames; live retiring instances are
+never stolen by a new activation.
+Unloading an owner hides all its independent source/trail roots, including
+retiring draws; keeping those resources scene-owned must not leave visible
+orphan effects behind.
+
+`giSetObjectVisible`, native GOB activation and stored-state restoration
+use this lifecycle. `effect_activations` persists only each admitted
+STORE owner's enabled boolean, scoped like other object progress.
+Load restarts enabled effects rather than serializing task clocks,
+colors, trails or detached afterimages. Real-time visual updates do not
+depend on the disabled owner's component updates.
+
+Five focused tests cover original packed EFT/DDS/GOB admission,
+unsupported-shape rejection, native geometry/UVs and independent vertex
+colors, activation/restart integration, copied trail frames, detached
+quantized retirement, host-unload cleanup and overlapping-instance resource
+reuse. All238 PAL4 shared tests and13 renderer tests pass; scoped
+all-target checks and the release build
+also pass. Authenticated owned-release screenshots show the original
+rotating glyph and its glow: the enabled shot differs from the stored-
+disabled baseline by113045 pixels over the comparison threshold.
+Subsequent screenshots verify animation, and repeated scene loads
+verify all three enabled/disabled save records. A rear-side shot is
+correctly occluded by the opaque pillar.
+
+Real decorative effects alone were not proof that original `func7001`
+completed correctly. At this stage the sources still refused surplus
+inventory; the subsequent model-opacity implementation and full callback
+acceptance below validate the bounded callback, but not physical exit traversal.
+No original
+assets or pre-existing saves are modified; owned process, discovery
+credentials and exclusive test slots are cleaned up.
+
+### Native object material fades: bounded static-DFF playback
+
+`giOBJBlendOut` and `giOBJBlendIn` now enqueue timed, optionally waited
+tasks for supported static-DFF clumps instead of snapping their visibility.
+Original local handlers are `0x005e65a0` / `0x005e67c0`; the task vtables
+at `0x0084a610` / `0x0084a61c` identify out update `0x005e6690` and the
+shared in update `0x005e38b0`. Task base startup `0x007dbd00` suspends
+the current script when the third argument is true. Untagged blends
+coexist and write in insertion order rather than replacing an earlier
+fade on the same object.
+
+Native clump helper `0x006618c0` visits every atomic; `0x00661880`
+overwrites each material's RGBA. These are white RGB writes, not an
+alpha multiplier on the authored material tint. Out starts at255;
+in enables the object and starts at0. Updates use linear interpolation
+`0x00661bf0` and truncating conversion `0x0067441c`: quarter-second
+samples of a one-second fade are out191/127/63 and in63/127/191.
+Elapsed is stored as f32, but the native comparison and division use
+the unrounded accumulated value. At normal completion, out restores
+full white RGBA before disabling/removing the GOB; in restores full
+white without another enable.
+
+Nonpositive out duration completes on the first update **without hiding**
+the object. Out also stops without a further color write if the GOB has
+been disabled externally; in continues writing to a disabled clump.
+In with a nonpositive duration restores white on its first update.
+Per-task completion handles keep waited calls distinct from concurrent
+blends and release on scene/task teardown. The object queue clears on
+block replacement; it does not retain a scene or create independent
+render roots. Updates pause with the gameplay menu and use the same
+fast-forwarded time as other GOB motion tasks.
+
+Rendering uses instance-local RGBA variants for `TexturedNoLight` and
+`TexturedLightmap`, with original alpha255 materials and verified
+opaque/cutout/alpha-blend modes. It does not broaden PAL3 actor-alpha
+capabilities. Unsupported shaders, skeletal/morph components, authored
+material-alpha routing and additive/multiply modes retain the previous
+visibility fallback with a warning. A whole clump is preflighted;
+renderer rejection rolls back earlier writes. The eleven original
+M17/5 callback models (`move1..8`, `JA01`, `JA02`, `mark`) all qualify.
+
+Fractional alpha uses depth-tested, non-depth-writing premultiplied
+blending; full alpha returns to the original blend/depth key while
+retaining native white RGB. Camera-distance clipping composes with the
+model alpha. Cutout masks remain active in translucent lightmap variants,
+and live source UV parameters are copied without mutating cached
+materials. Deferred/recreated static meshes retain their color.
+
+Saving is refused while object fades run, including forced agent saves,
+and `/v1/state.script_running` includes non-waited blends. For touched
+STORE objects, `model_activations` records the enabled boolean only.
+Restoration precedes controller/reward snapshot restoration so ordinary
+enable cannot rewind their saved cursors. No blend clock or transient
+material color is serialized.
+
+Validation covers seven focused clock/model tests, including all eleven
+original callback models plus the lift clump, overlapping tasks, teardown
+wakeup, recreation and transactional rejection. All245 PAL4 shared tests and18 renderer tests
+pass; the latter includes actual Vulkan readbacks for both model shaders,
+graded alpha, cutout rejection, camera clipping, white-RGB replacement,
+unmodified siblings, queued frames and original-pipeline restoration,
+plus the existing PAL3 actor/quad regressions. Scoped all-target checks,
+release build, rustfmt and whitespace checks pass. An authenticated owned
+release verifies stored model activation across repeated capture/reload,
+preserves a running lift's exact cursor and hidden-active snapshot, and
+retains the effect/item-source gates; existing save hashes are unchanged.
+
+Model opacity alone did not remove the whole-program item gate. The
+following integration validates its bounded M17 callback dependencies; M07 dust
+and M14 effect-wall families remain separate prerequisites.
+
+### M17 callback dependency integration, reload and remaining exit gate
+
+The original M17/5 `blue`, `red` and `yellow` programs now preflight
+all nine real sphere models, three admitted `H_168` hosts,
+eleven native-color-capable clumps and the complete `MO002` motion.
+Effect ownership is not inferred from owner geometry: these effects have
+independent render roots. Camera preflight requires all five named
+`viewDispr` records and both `viewBow` records in their original files,
+with finite supported instant/orbit data. Missing records and unsupported
+renderers/clumps keep the entire source fail-closed. Production admission
+also requires `EXIT_TRAVERSAL_VERIFIED`, which remains false.
+
+Admitted hidden sphere targets start logically inactive, matching their
+unregistered models. The raw GOB entry's `active=1` must not make all nine
+hidden targets appear solved to `giGetVisibleObject`. This adjustment is
+restricted to admitted sphere targets and precedes stored-state restoration;
+it does not change hidden dummy flags or discard saved hidden-active states.
+
+Original `func7001` is executed unchanged. It considers logical activation,
+not rendering visibility, and requires all nine spheres for the final
+sequence. The three stored effects are enabled/retained, **not shut down**.
+The ordered fades are `move4`, `move3`, `move1`, `move2`, `move8`, `JA02`,
+`JA01`, `move7`, `move5`, `move6` (0.5 seconds each), then the waited
+one-second `mark` fade. The original black flashes, seven camera runs,
+`giGOMTouch("MO002")`, 12-second wait, mode5 auto-seek and player unlock
+all run through their real runtime implementations.
+
+All eleven faded props are non-STORE objects. Native `M17_5_init` first
+reveals them, then hides `move1..8`/`JA01`/`JA02` when all nine spheres
+are active, and hides `mark` when all three effects are active. Save-load
+reconstructs those exact activation-derived hidden states after restoring
+the sphere/effect records. It does not serialize nonstored props across
+visits or replay the rest of init, which also resets `MO002`'s position
+and schedules scripts. Existing lift/controller cursors remain intact.
+
+The 247 PAL4 shared tests pass, including original-script probes in two
+color orders, initially enabled/disabled marks, exact fade arguments and
+camera order, native-init reconstruction, missing camera records and
+inactive initial spheres. Scoped all-target checks, release build and
+formatting pass. An isolated validation release with source admission
+temporarily enabled uses insufficient
+and surplus inventories, normal-time stepping and actual physical F for
+the final color. It verifies ordered sphere activation, exact three-item
+consumption, once-per-visit refusal, both ordinary and forced-save409s
+while busy, all eleven actual fade completions, the full gate motion and
+owned `wc001` start/stop, camera auto-seek and player control restoration.
+Repeated completed reloads and hidden-active sphere records preserve the
+solved props without resetting the gate or spending items. Existing save
+hashes are unchanged; owned process, discovery and slots96/97 are removed.
+
+**Physical exit acceptance is not complete.** The completed callback is
+not enough to prove a usable route. A normal-input walking probe from the
+central floor stops near Z-429.48 instead of reaching the upper exit.
+A bounded ten-unit sampled search over the original floor/wall meshes
+also found no route to the exit approach, including a diagnostic with the
+raised `MO002` mesh and a twenty-unit step allowance. This is negative
+evidence, not proof of the native solution or that jumping is required.
+`MO002`'s root Y448.4 must not be assumed to be a rider-deck height:
+walking from that root snaps to the lower floor.
+
+The exit EVF `ev_M17_5_11` calls `func2002` and is centered near
+(2.69,152.43,-820.05). The existing actor script uses a ten-unit downward
+floor probe. Native traversal/floor registration and the intended maze
+route still need investigation; no collision geometry or step-height
+change has been guessed into production. Temporary navigation diagnostics
+were removed, and final-source admission remains closed before any item
+consumption.

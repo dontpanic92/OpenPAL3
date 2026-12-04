@@ -27,6 +27,19 @@ pub(crate) struct QuakeParameters {
 }
 
 impl QuakeParameters {
+    pub(super) fn from_task(task: &fileformats::pal4::gob::GobObject) -> Option<Self> {
+        let parameters = Self {
+            duration: task.get_property(Task::CAMERA_QUAKE_TIME)?.value_f32()?,
+            amplitude: task
+                .get_property(Task::CAMERA_QUAKE_AMPLITUDE)?
+                .value_f32()?,
+            frequency: task
+                .get_property(Task::CAMERA_QUAKE_FREQUENCY)?
+                .value_f32()?,
+        };
+        parameters.valid().then_some(parameters)
+    }
+
     fn valid(self) -> bool {
         self.duration.is_finite()
             && self.duration > 0.
@@ -102,7 +115,7 @@ impl CameraQuake {
 }
 
 #[derive(Clone, Copy)]
-enum Action {
+pub(super) enum Action {
     Start(QuakeParameters),
     Stop,
 }
@@ -169,21 +182,7 @@ impl ObjectQuake {
             return None;
         };
         let action = match task.get_property(Task::TYPE)?.value_i32()? {
-            20 => {
-                let parameters = QuakeParameters {
-                    duration: task.get_property(Task::CAMERA_QUAKE_TIME)?.value_f32()?,
-                    amplitude: task
-                        .get_property(Task::CAMERA_QUAKE_AMPLITUDE)?
-                        .value_f32()?,
-                    frequency: task
-                        .get_property(Task::CAMERA_QUAKE_FREQUENCY)?
-                        .value_f32()?,
-                };
-                if !parameters.valid() {
-                    return None;
-                }
-                Action::Start(parameters)
-            }
+            20 => Action::Start(QuakeParameters::from_task(task)?),
             21 => Action::Stop,
             _ => return None,
         };
@@ -271,6 +270,42 @@ pub(super) fn apply_height(
 }
 
 impl Pal4VmContext {
+    pub(super) fn quake_camera_ready(&self) -> bool {
+        self.camera_transform().is_some_and(|transform| {
+            valid_camera(
+                &transform,
+                self.persistent_state()
+                    .camera_target()
+                    .unwrap_or_else(|| self.leader_pos()),
+            )
+        })
+    }
+
+    pub(super) fn apply_quake_action(&mut self, action: Action) -> bool {
+        if !self.quake_camera_ready() {
+            return false;
+        }
+        let height = self
+            .persistent_state()
+            .camera_target()
+            .unwrap_or_else(|| self.leader_pos())
+            .y;
+        let previous = self.persistent_state().camera_quake().cloned();
+        let next = match action {
+            Action::Start(parameters) => {
+                CameraQuake::start(parameters, height, previous.map_or(1, |quake| quake.random))
+            }
+            Action::Stop => previous.map(|mut quake| {
+                quake.enabled = false;
+                quake.base_height = height;
+                quake.height = height;
+                quake.held = true;
+                quake
+            }),
+        };
+        self.persistent_state_mut().set_camera_quake(next)
+    }
+
     pub(crate) fn start_object_quake(&mut self, entity: &ComRc<IEntity>) -> bool {
         if !entity.visible()
             || !entity.enabled()
@@ -313,32 +348,7 @@ impl Pal4VmContext {
             let Some(action) = quake.borrow_mut().advance(delta) else {
                 continue;
             };
-            let target = self
-                .persistent_state()
-                .camera_target()
-                .unwrap_or_else(|| self.leader_pos());
-            if self
-                .camera_transform()
-                .is_none_or(|transform| !valid_camera(&transform, target))
-            {
-                continue;
-            }
-            let previous = self.persistent_state().camera_quake().cloned();
-            let next = match action {
-                Action::Start(parameters) => CameraQuake::start(
-                    parameters,
-                    target.y,
-                    previous.map_or(1, |quake| quake.random),
-                ),
-                Action::Stop => previous.map(|mut quake| {
-                    quake.enabled = false;
-                    quake.base_height = target.y;
-                    quake.height = target.y;
-                    quake.held = true;
-                    quake
-                }),
-            };
-            self.persistent_state_mut().set_camera_quake(next);
+            self.apply_quake_action(action);
         }
     }
 

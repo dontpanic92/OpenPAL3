@@ -12,7 +12,7 @@ use super::{
 };
 use crate::comdef::{IEntity, IEntityExt, IScene, ISceneExt};
 use crate::math::{Mat44, Vec3};
-use crate::rendering::{BlendMode, RenderObject, RenderingComponent};
+use crate::rendering::{BlendMode, RenderObject, RenderingComponent, ShaderProgram};
 use crate::scene::{Camera, Viewport};
 use crate::{
     imgui::{ImguiContext, ImguiFrame},
@@ -1466,13 +1466,15 @@ impl VulkanRenderingEngine {
             culled_count,
         );
 
-        // Back-to-front: farthest from the camera first. Tie-break by
+        // Admitted PAL4 strips use Render_Last and follow scene transparency.
+        // Otherwise back-to-front: farthest from the camera first. Tie-break by
         // loader-supplied order (entity index, then render-object index)
         // so equal-distance siblings draw in a deterministic, file-defined
         // sequence rather than a hash-randomized one.
         transparent_out.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            (a.3.material().key().program == ShaderProgram::Pal4Effect)
+                .cmp(&(b.3.material().key().program == ShaderProgram::Pal4Effect))
+                .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
                 .then(a.1.cmp(&b.1))
                 .then(a.2.cmp(&b.2))
         });

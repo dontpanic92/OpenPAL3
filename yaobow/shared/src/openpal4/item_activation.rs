@@ -272,7 +272,78 @@ fn finite_pose(entry: &GobEntry) -> bool {
             .is_none_or(|scale| scale.is_finite() && scale > 0.)
 }
 
-pub(crate) fn admit(scene: &ComRc<radiance::comdef::IScene>, module: &ScriptModule) {
+const FADED_MODELS: [&str; 11] = [
+    "move1", "move2", "move3", "move4", "move5", "move6", "move7", "move8", "JA01", "JA02", "mark",
+];
+
+// Callback playback passes, but physical exit traversal has not passed acceptance.
+const EXIT_TRAVERSAL_VERIFIED: bool = false;
+
+pub(crate) fn callback_cameras_ready(
+    loader: &super::asset_loader::AssetLoader,
+    scene: &str,
+    block: &str,
+) -> bool {
+    scene.eq_ignore_ascii_case("M17")
+        && block == "5"
+        && [
+            (
+                "viewDispr",
+                &[
+                    "viewDispr_1",
+                    "viewDispr_2",
+                    "viewDispr_3",
+                    "viewDispr_4",
+                    "viewDispr_5",
+                ][..],
+            ),
+            ("viewBow", &["viewBow_1", "viewBow_2"][..]),
+        ]
+        .into_iter()
+        .all(|(file, names)| {
+            loader
+                .load_camera_data(file, scene, block)
+                .is_ok_and(|data| cameras_ready(&data, names))
+        })
+}
+
+fn cameras_ready(data: &fileformats::pal4::cam::CameraDataFile, names: &[&str]) -> bool {
+    names.iter().all(|name| {
+        data.get_camera_data(name).is_some_and(|camera| {
+            let points = camera.keyframes();
+            camera.duration().is_finite()
+                && camera.duration() >= 0.
+                && (camera.orbit_target().is_some()
+                    || (camera.is_instant()
+                        && !points.is_empty()
+                        && points
+                            .iter()
+                            .flatten()
+                            .chain(camera.get_look_at().iter())
+                            .all(|value| value.is_finite())))
+        })
+    })
+}
+
+fn restored_hidden_models(active: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    let mut hidden = Vec::new();
+    if ["blue", "red", "yellow"]
+        .into_iter()
+        .all(|color| (1..=3).all(|ball| active(&format!("{color}Ball{ball:02}"))))
+    {
+        hidden.extend(&FADED_MODELS[..10]);
+    }
+    if ["mark01", "mark02", "mark03"].into_iter().all(active) {
+        hidden.push("mark");
+    }
+    hidden
+}
+
+pub(crate) fn admit(
+    scene: &ComRc<radiance::comdef::IScene>,
+    module: &ScriptModule,
+    cameras_ready: bool,
+) {
     let entities = scene.find_entities_by_tag(TAG_OBJECT);
     for source in &entities {
         let Some(component) = object_component(source) else {
@@ -304,13 +375,14 @@ pub(crate) fn admit(scene: &ComRc<radiance::comdef::IScene>, module: &ScriptModu
             continue;
         }
         for target in targets.unwrap() {
-            object_component(&target)
-                .unwrap()
-                .inner::<Pal4ObjectComponent>()
-                .static_activation
-                .set(true);
+            let component = object_component(&target).unwrap();
+            let component = component.inner::<Pal4ObjectComponent>();
+            if !component.static_activation.replace(true) {
+                // Hidden sphere models start unregistered, not logically active.
+                component.active.set(target.enabled());
+            }
         }
-        controller.ready = callback_ready(scene);
+        controller.ready = cameras_ready && callback_ready(scene) && EXIT_TRAVERSAL_VERIFIED;
     }
 }
 
@@ -337,28 +409,24 @@ fn callback_ready(scene: &ComRc<radiance::comdef::IScene>) -> bool {
         let Some(entity) = entities.iter().find(|entity| entity.name() == name) else {
             return false;
         };
-        if !has_geometry(entity)
-            || !object_component(entity).is_some_and(|component| {
-                let component = component.inner::<Pal4ObjectComponent>();
-                component.object_type() == GobObjectType::EFFECT
-                    && component
-                        .entry()
-                        .get_property(Fixed::STORE)
-                        .and_then(GobProperty::value_i32)
-                        == Some(1)
-            })
-        {
+        if !object_component(entity).is_some_and(|component| {
+            let component = component.inner::<Pal4ObjectComponent>();
+            component.object_type() == GobObjectType::EFFECT
+                && component.effect.borrow().is_some()
+                && component
+                    .entry()
+                    .get_property(Fixed::STORE)
+                    .and_then(GobProperty::value_i32)
+                    == Some(1)
+        }) {
             return false;
         }
     }
-    for name in [
-        "move1", "move2", "move3", "move4", "move5", "move6", "move7", "move8", "JA01", "JA02",
-        "mark", "MO002",
-    ] {
+    for name in FADED_MODELS.into_iter().chain(["MO002"]) {
         let Some(entity) = entities.iter().find(|entity| entity.name() == name) else {
             return false;
         };
-        if !has_geometry(entity) {
+        if !has_geometry(entity) || (name != "MO002" && !super::object_blend::supported(entity)) {
             return false;
         }
         if name == "MO002"
@@ -384,6 +452,18 @@ pub(crate) struct StaticActivationProgress {
 }
 
 impl Pal4VmContext {
+    pub(crate) fn restore_item_callback_visibility(&self) {
+        if !self.scene_name().eq_ignore_ascii_case("M17") || &*self.block_name() != "5" {
+            return;
+        }
+        let scene = self.scene.borrow();
+        // M17_5_init derives these non-STORE props from the restored STORE objects.
+        // Do not replay init: it also resets the lift position and schedules scripts.
+        for name in restored_hidden_models(|name| scene.object_active(name)) {
+            scene.enable_object(name, false);
+        }
+    }
+
     pub(crate) fn item_activation_running(&self) -> bool {
         self.scene.borrow().object_entities().iter().any(|entity| {
             object_component(entity).is_some_and(|component| {
@@ -628,6 +708,248 @@ mod tests {
             let mut malformed = saved.clone();
             malformed.pose[3][3] = value;
             assert!(!malformed.valid());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m17_callback_requires_all_camera_records() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        for (file, names) in [
+            (
+                "viewDispr",
+                &[
+                    "viewDispr_1",
+                    "viewDispr_2",
+                    "viewDispr_3",
+                    "viewDispr_4",
+                    "viewDispr_5",
+                ][..],
+            ),
+            ("viewBow", &["viewBow_1", "viewBow_2"][..]),
+        ] {
+            let bytes = vfs
+                .read_to_end(format!("/gamedata/scenedata/M17/5/{file}.cam"))
+                .unwrap();
+            let data = CameraDataFile::read(&mut std::io::Cursor::new(&bytes)).unwrap();
+            assert!(cameras_ready(&data, names), "{file}: {data:?}");
+            assert!(!cameras_ready(&data, &["missing"]));
+            for name in names {
+                let mut missing = bytes.clone();
+                let offset = missing
+                    .windows(name.len())
+                    .position(|slice| slice == name.as_bytes())
+                    .unwrap();
+                missing[offset] = b'?';
+                let missing = CameraDataFile::read(&mut std::io::Cursor::new(missing)).unwrap();
+                assert!(!cameras_ready(&missing, names), "{name} is required");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m17_callback_requires_three_colors_and_init_reconstructs_completed_visibility() {
+        use crate::scripting::angelscript::{
+            GlobalFunctionState, ScriptGlobalContext, ScriptGlobalFunction,
+        };
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use std::{collections::HashMap, rc::Rc};
+        #[derive(Default)]
+        struct Probe {
+            active: HashMap<String, bool>,
+            fades: Vec<(String, f32, bool)>,
+            cameras: Vec<String>,
+            touches: Vec<String>,
+            locked: bool,
+        }
+        fn string(vm: &mut ScriptVm<Probe>) -> String {
+            let value = vm.stack_pop::<u32>();
+            let index = vm.resolve_object_index(value).unwrap();
+            vm.get_object(index).unwrap().clone()
+        }
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M17/5/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let module = Rc::new(RefCell::new(
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M17.csb").unwrap())
+                .unwrap(),
+        ));
+        let native = super::super::scripting::create_context();
+        let mut globals = ScriptGlobalContext::<Probe>::new();
+        for function in native.functions().iter().skip(globals.functions().len()) {
+            globals.register_function(ScriptGlobalFunction::new(
+                &function.name,
+                Box::new(|name, vm: &mut ScriptVm<Probe>| {
+                    match name {
+                        "giGetVisibleObject" => {
+                            let name = string(vm);
+                            let active = vm.vm_context().active[&name];
+                            vm.set_ret_value(i32::from(active));
+                        }
+                        "giSetObjectVisible" => {
+                            let name = string(vm);
+                            let active = vm.stack_pop::<i32>() != 0;
+                            vm.vm_context_mut().active.insert(name, active);
+                        }
+                        "giOBJBlendOut" => {
+                            let name = string(vm);
+                            let duration = vm.stack_pop::<f32>();
+                            let wait = vm.stack_pop::<i32>() != 0;
+                            vm.vm_context_mut()
+                                .fades
+                                .push((name.clone(), duration, wait));
+                            vm.vm_context_mut().active.insert(name, false);
+                        }
+                        "giCameraPrepare" | "giCameraRunSingle" => {
+                            let camera = string(vm);
+                            if name == "giCameraRunSingle" {
+                                vm.stack_pop::<i32>();
+                            }
+                            vm.vm_context_mut().cameras.push(camera);
+                            vm.set_ret_value(1i32);
+                        }
+                        "giWait" => {
+                            vm.stack_pop::<f64>();
+                        }
+                        "giFlashOutBlack" => {
+                            vm.stack_pop::<f32>();
+                            vm.stack_pop::<i32>();
+                            vm.stack_pop::<i32>();
+                        }
+                        "giFlashInBlack" => {
+                            vm.stack_pop::<f32>();
+                            vm.stack_pop::<i32>();
+                        }
+                        "giPlayerLock" => vm.vm_context_mut().locked = true,
+                        "giPlayerUnLock" => vm.vm_context_mut().locked = false,
+                        "giCameraSetCollide" => {
+                            vm.stack_pop::<i32>();
+                        }
+                        "giCameraSetMode" => {
+                            vm.stack_pop::<i32>();
+                            vm.stack_pop::<i32>();
+                        }
+                        "giGOMTouch" => {
+                            let name = string(vm);
+                            vm.vm_context_mut().touches.push(name);
+                        }
+                        "giGOBSetPosition" => {
+                            string(vm);
+                            vm.stack_pop::<f32>();
+                            vm.stack_pop::<f32>();
+                            vm.stack_pop::<f32>();
+                        }
+                        "giTimeScript" => {
+                            vm.stack_pop::<f32>();
+                            string(vm);
+                        }
+                        "giArenaReadyRestore" => {}
+                        _ => panic!("unexpected original callback syscall {name}"),
+                    }
+                    GlobalFunctionState::Completed
+                }),
+            ));
+        }
+        let globals = Rc::new(RefCell::new(globals));
+        for (marks_enabled, colors) in [
+            (true, ["blue", "red", "yellow"]),
+            (false, ["yellow", "blue", "red"]),
+        ] {
+            let mut probe = Probe::default();
+            for (entry, &kind) in gob.entries.iter().zip(&gob.header.object_types) {
+                probe.active.insert(
+                    entry.name.to_string().unwrap(),
+                    !entry.is_initially_hidden()
+                        && !entry.is_hidden_cutscene_prop(kind)
+                        && (kind != GobObjectType::EFFECT || entry.active != 0),
+                );
+            }
+            for name in ["mark01", "mark02", "mark03"] {
+                probe.active.insert(name.to_owned(), marks_enabled);
+            }
+            let mut vm = ScriptVm::new_idle(globals.clone(), probe);
+            let run = |vm: &mut ScriptVm<Probe>, name: &str| {
+                assert!(vm.start_task_script(module.clone(), name));
+                for _ in 0..1000 {
+                    vm.execute_task_scripts(0.1);
+                    if vm.is_idle() {
+                        return;
+                    }
+                }
+                panic!("{name} did not settle");
+            };
+            run(&mut vm, "M17_5_init");
+            for (index, color) in colors.iter().enumerate() {
+                for ball in 1..=3 {
+                    vm.vm_context_mut()
+                        .active
+                        .insert(format!("{color}Ball{ball:02}"), true);
+                }
+                run(&mut vm, "func7001");
+                assert_eq!(vm.vm_context().fades.len(), if index == 2 { 11 } else { 0 });
+                assert!(!vm.vm_context().locked);
+                let hidden = restored_hidden_models(|name| vm.vm_context().active[name]);
+                run(&mut vm, "M17_5_init");
+                for name in FADED_MODELS {
+                    assert_eq!(
+                        vm.vm_context().active[name],
+                        !hidden.contains(&name),
+                        "{color}: {name}"
+                    );
+                }
+            }
+            assert_eq!(vm.vm_context().touches, ["MO002"]);
+            assert_eq!(
+                vm.vm_context()
+                    .fades
+                    .iter()
+                    .map(|fade| (&*fade.0, fade.1, fade.2))
+                    .collect::<Vec<_>>(),
+                [
+                    ("move4", 0.5, false),
+                    ("move3", 0.5, false),
+                    ("move1", 0.5, false),
+                    ("move2", 0.5, false),
+                    ("move8", 0.5, false),
+                    ("JA02", 0.5, false),
+                    ("JA01", 0.5, false),
+                    ("move7", 0.5, false),
+                    ("move5", 0.5, false),
+                    ("move6", 0.5, false),
+                    ("mark", 1., true),
+                ]
+            );
+            assert_eq!(
+                vm.vm_context().cameras,
+                [
+                    "viewDispr",
+                    "viewDispr_1",
+                    "viewDispr_2",
+                    "viewDispr_3",
+                    "viewDispr_4",
+                    "viewDispr_5",
+                    "viewBow",
+                    "viewBow_1",
+                    "viewBow_2"
+                ]
+            );
+            for name in ["mark01", "mark02", "mark03"] {
+                assert!(vm.vm_context().active[name], "{name}");
+            }
+            run(&mut vm, "M17_5_init");
+            for (name, _, _) in &vm.vm_context().fades {
+                assert!(
+                    !vm.vm_context().active[name],
+                    "completed reload must hide {name}"
+                );
+            }
         }
     }
 

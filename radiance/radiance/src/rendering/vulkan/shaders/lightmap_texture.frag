@@ -31,7 +31,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
 layout(set = 2, binding = 0) uniform sampler2D texSampler[2];
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
-    vec4 misc;       // x = alpha_ref (only consulted when ALPHA_TEST is true)
+    vec4 misc;       // x = alpha_ref (also retained by translucent model variants)
                      // y = lightmap intensity (`_ltMap.cfg`)
                      // z = ambient floor (additive term; 0.3 default, 0 for PAL3)
                      // w = fog_exempt
@@ -62,7 +62,7 @@ layout(location = 0) out vec4 outColor;
 void main() {
     vec4 color    = texture(texSampler[1], fragTexCoord);
     vec4 lightMap = texture(texSampler[0], fragTexCoord2);
-    if (ALPHA_TEST && color.a < mat.misc.x) {
+    if ((ALPHA_TEST || mat.misc.x > 0.0) && color.a < mat.misc.x) {
         discard;
     }
 
