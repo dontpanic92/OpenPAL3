@@ -23,7 +23,7 @@ impl SceCommand for SceCommandRoleMoveTo {
             .get_resolved_role(state, self.role_id)
             .and_then(|e| {
                 let r = RoleController::get_role_controller(e.clone()).unwrap();
-                if state.asset_mgr().game() == crate::GameType::PAL3 {
+                if state.asset_mgr().game().is_pal3_family() {
                     r.inner::<RoleController>().cancel_script_movement();
                 }
                 Some(r.inner::<RoleController>().run())

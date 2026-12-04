@@ -26,7 +26,7 @@ impl SceCommand for SceCommandAddSkill {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             let data = state.asset_mgr().stats_data();
             if !state
                 .global_state_mut()
@@ -65,7 +65,7 @@ impl SceCommand for SceCommandInTeam {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             let valid = state
                 .global_state_mut()
                 .persistent_state_mut()
@@ -104,7 +104,7 @@ impl SceCommand for SceCommandFavorAdd {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             state
                 .global_state_mut()
                 .persistent_state_mut()
@@ -128,7 +128,7 @@ impl SceCommand for SceCommandAddMoney {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             state
                 .global_state_mut()
                 .persistent_state_mut()
@@ -258,7 +258,7 @@ impl SceCommand for SceCommandAddItem {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             let data = state.asset_mgr().stats_data();
             if !state.global_state_mut().persistent_state_mut().add_item(
                 self.item_id,
@@ -291,7 +291,7 @@ impl SceCommand for SceCommandRemoveItem {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             let data = state.asset_mgr().stats_data();
             if !state
                 .global_state_mut()

@@ -90,7 +90,7 @@ impl AssetManager {
     pub fn scene_names(&self) -> Rc<SceneNames> {
         self.scene_names
             .get_or_init(|| {
-                let names = if self.game == GameType::PAL3 {
+                let names = if self.game.is_pal3_family() {
                     match self
                         .vfs
                         .read_to_end_from_gbk(self.basedata_path.join("datascript/SceneName.txt"))
@@ -110,18 +110,25 @@ impl AssetManager {
     }
 
     pub fn stats_data(&self) -> Rc<StatsData> {
-        assert!(self.game == GameType::PAL3);
+        assert!(self.game.is_pal3_family());
         self.stats_data
             .get_or_init(|| {
+                let database_name = match self.game {
+                    GameType::PAL3A => "cbdata/PAL3A_Softstar.gdb",
+                    _ => "cbdata/PAL3_Softstar.gdb",
+                };
                 let database = self
                     .vfs
-                    .read_to_end(self.basedata_path.join("cbdata/PAL3_Softstar.gdb"))
+                    .read_to_end(self.basedata_path.join(database_name))
                     .expect("Cannot read PAL3 stat database");
                 let combat = self
                     .vfs
                     .read_to_end_from_gbk(self.basedata_path.join("datascript/combat.ini"))
                     .expect("Cannot read PAL3 EXP table");
-                Rc::new(StatsData::load(&database, &combat).expect("Invalid PAL3 stat data"))
+                Rc::new(
+                    StatsData::load_for_game(&database, &combat, self.game)
+                        .expect("Invalid PAL3-family stat data"),
+                )
             })
             .clone()
     }

@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use super::{CombatRng, particle_runtime::X87, timeline::Opening};
+use super::{CombatRng, lifecycle::BattleReturn, particle_runtime::X87, timeline::Opening};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -19,6 +19,27 @@ impl EncounterApproach {
             Self::Normal => Opening::Normal,
             Self::PartyBehind => Opening::PartyReady,
             Self::EnemiesBehind => Opening::EnemiesReady,
+        }
+    }
+}
+
+/// Supplied native actor+278 state, separate from actor+90's contact enable.
+/// Live role/scene ownership and saved-role binding remain separate.
+#[derive(Debug, Clone, Copy)]
+pub struct EncounterOwnerState {
+    pub presence: u32,
+}
+
+impl EncounterOwnerState {
+    /// Native 411f60 skips the whole actor tick when presence is zero.
+    pub fn approach(self, contact: EncounterContact) -> Option<EncounterApproach> {
+        (self.presence != 0).then(|| contact.approach()).flatten()
+    }
+
+    /// Native 405b06 applies this only to the captured non-null encounter owner.
+    pub fn apply_return(&mut self, action: BattleReturn) {
+        if matches!(action, BattleReturn::ContinueStory { .. }) {
+            self.presence = 0;
         }
     }
 }
@@ -242,6 +263,105 @@ mod tests {
             player_action: 0,
             game_mode: 2,
             blocking_counts: [0; 2],
+        }
+    }
+
+    #[test]
+    fn encounter_owner_stays_present_until_settlement_succeeds() {
+        use super::super::lifecycle::{BattleOutcome, StoryBattleLifecycle};
+
+        let mut lifecycle = StoryBattleLifecycle::default();
+        let mut owner = EncounterOwnerState { presence: 1 };
+        let other = EncounterOwnerState { presence: 1 };
+        let id = lifecycle.request([7301, 0, 0, 0, 0, 0], true).unwrap();
+        lifecycle.begin(id).unwrap();
+        lifecycle
+            .finish_presentation(id, BattleOutcome::Victory)
+            .unwrap();
+        assert!(lifecycle.settle(id, || Err("not committed")).is_err());
+        assert!(owner.approach(contact()).is_some());
+        let action = lifecycle.settle(id, || Ok::<_, ()>(())).unwrap();
+        owner.apply_return(action);
+        assert!(owner.approach(contact()).is_none());
+        assert!(other.approach(contact()).is_some());
+        assert_eq!(lifecycle.take_return(id).unwrap(), Some(action));
+        assert!(lifecycle.settle(id, || Ok::<_, ()>(())).is_err());
+        assert!(owner.approach(contact()).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ENCOUNTER_RETURN_ORACLE from local original world-return execution"]
+    fn original_encounter_return_presence_and_subsequent_ticks_match() {
+        use super::super::lifecycle::{BattleOutcome, BattleSettings, StoryBattleLifecycle};
+
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ENCOUNTER_RETURN_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for (index, case) in native["cases"].as_array().unwrap().iter().enumerate() {
+            let mut owners = [EncounterOwnerState {
+                presence: case["presence"].as_u64().unwrap() as u32,
+            }; 3];
+            assert_eq!(
+                owners[0].approach(contact()).is_some(),
+                case["before_tick"]["requests"].as_u64().unwrap() != 0,
+                "before return {index}"
+            );
+            let mut lifecycle = StoryBattleLifecycle::default();
+            lifecycle
+                .configure(BattleSettings {
+                    game_over_enabled: case["game_over_enabled"].as_bool().unwrap(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let id = lifecycle.request([7301, 0, 0, 0, 0, 0], true).unwrap();
+            lifecycle.begin(id).unwrap();
+            let outcome = match case["result"].as_u64().unwrap() {
+                2 => BattleOutcome::Victory,
+                3 => BattleOutcome::Defeat,
+                4 => BattleOutcome::Other,
+                _ => panic!("Unverified battle result"),
+            };
+            lifecycle.finish_presentation(id, outcome).unwrap();
+            let action = lifecycle.settle(id, || Ok::<_, ()>(())).unwrap();
+            assert_eq!(
+                action == BattleReturn::GameOver,
+                case["game_over"].as_bool().unwrap(),
+                "return action {index}"
+            );
+            assert_eq!(lifecycle.last_result(), case["victory"].as_bool().unwrap());
+            match case["owner_kind"].as_str().unwrap() {
+                "enemy" => owners[0].apply_return(action),
+                "other" => owners[2].apply_return(action),
+                "none" => {}
+                _ => panic!("Unknown supplied owner"),
+            }
+            for (slot, owner) in owners.into_iter().enumerate() {
+                assert_eq!(
+                    u64::from(owner.presence),
+                    case["after"][slot].as_u64().unwrap(),
+                    "owner {slot}, case {index}"
+                );
+                assert_eq!(
+                    u64::from(owner.presence as u8),
+                    case["saved_presence"][slot].as_u64().unwrap(),
+                    "saved presence {slot}, case {index}"
+                );
+                assert_eq!(
+                    owner.presence != 0,
+                    case["draw_admitted"][slot].as_bool().unwrap(),
+                    "draw admission {slot}, case {index}"
+                );
+            }
+            for tick in case["after_ticks"].as_array().unwrap() {
+                assert_eq!(
+                    owners[0].approach(contact()).is_some(),
+                    tick["requests"].as_u64().unwrap() != 0,
+                    "post-return tick {index}"
+                );
+            }
+            assert_eq!(lifecycle.take_return(id).unwrap(), Some(action));
+            assert!(!lifecycle.suspended() || action == BattleReturn::GameOver);
         }
     }
 

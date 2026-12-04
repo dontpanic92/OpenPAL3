@@ -13,7 +13,7 @@ pub struct SceCommandIdle {
 
 impl SceCommand for SceCommandIdle {
     fn initialize(&mut self, _scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
-        self.native_pal3 = state.asset_mgr().game() == crate::GameType::PAL3;
+        self.native_pal3 = state.asset_mgr().game().is_pal3_family();
     }
 
     fn update(

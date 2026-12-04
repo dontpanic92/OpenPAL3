@@ -439,6 +439,239 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_SCRIPT_OBJECT_MODEL_SWITCH_ORACLE"]
+    fn model_switch_matches_original_successful_cached_grid_phases() {
+        check_model_switch_cached_phases("PAL3_SCRIPT_OBJECT_MODEL_SWITCH_ORACLE");
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_OBJECT_MODEL_RESOURCE_ORACLE"]
+    fn model_replacements_match_original_resource_caches_and_grid_phases() {
+        use super::super::{alpha_test_factory, cvd_script_model_box};
+        use crate::openpal3::loaders::pol::{script_model_box, try_create_entity_from_pol_model};
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                for name in ["fixture.pol", "fixture.cvd"] {
+                    let _ = std::fs::remove_file(self.0.join(name));
+                }
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_MODEL_RESOURCE_ORACLE").unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "yaobow-model-replacement-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        std::fs::create_dir(&fixture.0).unwrap();
+        let vfs = mini_fs::MiniFs::new(true).mount("/", mini_fs::LocalFs::new(&fixture.0));
+        let factory = alpha_test_factory();
+        let load = |source: &serde_json::Value, kind: u64| {
+            let bytes: Vec<u8> = source
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect();
+            let name = if kind == 2 {
+                "fixture.pol"
+            } else {
+                "fixture.cvd"
+            };
+            std::fs::write(fixture.0.join(name), bytes).unwrap();
+            let path = format!("/{name}");
+            match kind {
+                2 => try_create_entity_from_pol_model(&factory, &vfs, path, "fixture".into(), true)
+                    .unwrap(),
+                3 => super::super::create_entity_from_cvd_model(
+                    factory.clone(),
+                    &vfs,
+                    path,
+                    "fixture".into(),
+                    true,
+                ),
+                _ => panic!("unsupported native resource fixture"),
+            }
+        };
+        let cache = |entity: &crosscom::ComRc<radiance::comdef::IEntity>, kind| {
+            if kind == 2 {
+                script_model_box(entity)
+            } else {
+                cvd_script_model_box(entity)
+            }
+            .unwrap()
+        };
+        let bits = |model: &ScriptPathBox| {
+            let mut values = vec![];
+            for column in 0..4 {
+                for row in 0..4 {
+                    values.extend_from_slice(&model.transform[row][column].to_le_bytes());
+                }
+            }
+            for size in [model.size.x, model.size.y, model.size.z] {
+                values.extend_from_slice(&size.to_le_bytes());
+            }
+            serde_json::json!(values)
+        };
+        for (index, case) in native["cases"].as_array().unwrap().iter().enumerate() {
+            let old_kind = case["old_kind"].as_u64().unwrap();
+            let new_kind = case["new_kind"].as_u64().unwrap();
+            let old = load(&case["old_model_source"], old_kind);
+            assert_eq!(
+                bits(&cache(&old, old_kind)),
+                case["old_box"],
+                "case {index}"
+            );
+            let new = load(&case["model_source"], new_kind);
+            assert_eq!(
+                bits(&cache(&new, new_kind)),
+                case["new_box"],
+                "case {index}"
+            );
+            drop(new);
+            assert_eq!(
+                bits(&cache(&old, old_kind)),
+                case["old_box"],
+                "case {index}"
+            );
+        }
+        check_model_switch_cached_phases("PAL3_SCRIPT_OBJECT_MODEL_RESOURCE_ORACLE");
+    }
+
+    fn check_model_switch_cached_phases(variable: &str) {
+        use super::super::{ScriptPathCell, ScriptPathObject};
+
+        let native: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(std::env::var(variable).unwrap()).unwrap())
+                .unwrap();
+        let decode_box = |value: &serde_json::Value| {
+            let bytes: Vec<u8> = value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect();
+            let float = |i| f32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+            let mut transform = Mat44::new_zero();
+            for row in 0..4 {
+                for column in 0..4 {
+                    transform[row][column] = float((column * 4 + row) * 4);
+                }
+            }
+            ScriptPathBox {
+                transform,
+                size: Vec3::new(float(64), float(68), float(72)),
+            }
+        };
+        for (case_index, case) in native["cases"].as_array().unwrap().iter().enumerate() {
+            // Kind0 leaves the caller's temporary box untouched; it is not a cached-box case.
+            if case["success"] == 0 {
+                continue;
+            }
+            let bytes: Vec<u8> = case["source"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect();
+            let object = crate::openpal3::loaders::scn_loader::read_script_node_fixture(&bytes);
+            let layer = object.nav_layer as u8 as usize;
+            let initial = &case["initial"];
+            let before_grids = case.get("before_grids").unwrap_or(&initial["grids"]);
+            let mut grids: Vec<_> = (0..2)
+                .map(|layer| {
+                    let mut grid = ScriptPathOccupancy::new(8, 8).unwrap();
+                    for z in 0..8 {
+                        for x in 0..8 {
+                            grid.write_rectangle(
+                                &mut [x, z, x, z],
+                                before_grids[layer][(z * 8 + x) as usize].as_u64().unwrap() as u8,
+                            );
+                        }
+                    }
+                    grid
+                })
+                .collect();
+            let old = decode_box(&case["old_box"]);
+            let new = decode_box(&case["new_box"]);
+            for (step, frame) in case["frames"].as_array().unwrap().iter().enumerate() {
+                let remove = frame["remove"] != 0;
+                let model = if remove { &old } else { &new };
+                let origin = &initial["layers"][layer]["origin"];
+                let mut footprint = model
+                    .at_pose(&object, object.position, object.rotation, 0.)
+                    .unwrap()
+                    .footprint(
+                        &object,
+                        frame["kind"].as_u64().unwrap() as u32,
+                        (
+                            origin[0].as_f64().unwrap() as f32,
+                            origin[1].as_f64().unwrap() as f32,
+                        ),
+                        12.,
+                        ("fixture", "x"),
+                    )
+                    .unwrap()
+                    .unwrap();
+                footprint
+                    .publish(&mut grids[layer], if remove { 255 } else { 42 })
+                    .unwrap();
+                assert_eq!(frame["bounds"], serde_json::json!(footprint.bounds));
+                for layer in 0..2 {
+                    for z in 0..8 {
+                        for x in 0..8 {
+                            assert_eq!(
+                                frame["grids"][layer][(z * 8 + x) as usize],
+                                grids[layer].object_at((x, z)).unwrap_or(255),
+                                "case {case_index}, step {step}, layer {layer}, ({x},{z})"
+                            );
+                        }
+                    }
+                }
+            }
+            for layer in 0..2 {
+                for z in 0..8 {
+                    for x in 0..8 {
+                        let index = (z * 8 + x) as usize;
+                        let owner = grids[layer].object_at((x, z)).map(|slot| {
+                            let node = &initial["nodes"][slot as usize];
+                            ScriptPathObject {
+                                active: node["active"] != 0,
+                                kind: node["kind"].as_u64().unwrap() as u8,
+                                pass_state: if slot == 42 {
+                                    case["final_pass"] != 0
+                                } else {
+                                    initial["final"][slot as usize]["pass_state"]
+                                        .as_bool()
+                                        .unwrap()
+                                },
+                                substate: node["substate"].as_u64().unwrap() as u32,
+                            }
+                        });
+                        let clearance = initial["layers"][layer]["clearances"][index]
+                            .as_u64()
+                            .unwrap() as u8;
+                        assert_eq!(
+                            case["walkable"][layer][index],
+                            ScriptPathCell::from_object(clearance, owner).walkable,
+                            "case {case_index}, layer {layer}, ({x},{z})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn model_box_keeps_one_mesh_frame_but_merges_multiple_transformed_bounds() {
         let mut frame = Mat44::new_identity();
         frame[0][0] = 0.;

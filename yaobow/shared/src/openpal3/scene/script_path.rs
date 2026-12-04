@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use radiance::math::Vec3;
 use std::collections::HashMap;
 
 use super::{ScriptPathBox, ScriptPathFootprint};
@@ -69,6 +70,15 @@ impl ScriptPathRegistration {
 }
 
 impl ScriptPathObject {
+    pub(super) fn restored_for_node(node: &ScnNode) -> Self {
+        Self {
+            active: node.active != 0,
+            kind: node.node_type as u8,
+            pass_state: node.w24 >> 8 != 0,
+            substate: node.ladder_nav_coord1.0 as u32,
+        }
+    }
+
     /// Initial navigation metadata only; native actions can subsequently change pass-state.
     pub fn initial_for_node(node: &ScnNode) -> Result<Self> {
         let kind = node.node_type as u8;
@@ -94,6 +104,180 @@ impl ScriptPathObject {
             kind,
             pass_state,
             substate,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ScriptPathRestorePose {
+    pub position: Vec3,
+    pub yaw: f32,
+}
+
+impl ScriptPathRestorePose {
+    pub(super) fn ensure_finite(self) -> Result<()> {
+        ensure!(
+            [self.position.x, self.position.y, self.position.z, self.yaw]
+                .iter()
+                .all(|v| v.is_finite()),
+            "Invalid PAL3 restoration pose"
+        );
+        Ok(())
+    }
+}
+
+/// Type5/type7/type34 projection of 42b5b0, not a save reader or live owner.
+/// Apply saved metadata, erase, publish, then final_position without rerasterizing.
+#[derive(Debug)]
+pub struct ScriptPathRestoration {
+    pub object: ScriptPathObject,
+    pub erase: ScriptPathRestorePose,
+    pub publish: ScriptPathRestorePose,
+    pub final_position: Vec3,
+}
+
+impl ScriptPathRestoration {
+    pub fn new(
+        initial: &ScnNode,
+        restored: &ScnNode,
+        current_position: Vec3,
+        work_state: u8,
+    ) -> Result<Self> {
+        let kind = restored.node_type as u8;
+        ensure!(
+            matches!(kind, 5 | 7 | 34) && initial.node_type as u8 == kind,
+            "Unverified PAL3 object restoration kind"
+        );
+        ensure!(
+            initial.nav_layer as u8 == restored.nav_layer as u8,
+            "Unverified PAL3 restoration layer change"
+        );
+        let mut erase = ScriptPathRestorePose {
+            position: current_position,
+            yaw: restored.rotation,
+        };
+        let mut publish = erase;
+        if kind == 7 {
+            erase.yaw = initial.rotation;
+        } else {
+            publish.position = if kind == 5 && restored.ladder_nav_coord1.0 != 1 && work_state == 3
+            {
+                ensure!(
+                    (1..=16).contains(&restored.d84),
+                    "Unverified PAL3 restored path endpoint"
+                );
+                let end = restored.d84 as usize * 12;
+                // Restore accepts count1; path_waypoints excludes single-point routes.
+                let point = restored
+                    .b88
+                    .get(end - 12..end)
+                    .context("Missing PAL3 restored path endpoint")?;
+                Vec3::new(
+                    f32::from_le_bytes(point[0..4].try_into().unwrap()),
+                    f32::from_le_bytes(point[4..8].try_into().unwrap()),
+                    f32::from_le_bytes(point[8..12].try_into().unwrap()),
+                )
+            } else {
+                restored.position
+            };
+        }
+        let final_position = if restored.dw184.get(5).copied().unwrap_or(0) != 0 {
+            restored.position
+        } else {
+            publish.position
+        };
+        for pose in [
+            erase,
+            publish,
+            ScriptPathRestorePose {
+                position: final_position,
+                yaw: restored.rotation,
+            },
+        ] {
+            pose.ensure_finite()?;
+        }
+        Ok(Self {
+            object: ScriptPathObject::restored_for_node(restored),
+            erase,
+            publish,
+            final_position,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct ScriptPathLayerTransfer {
+    pub source_layer: usize,
+    pub destination_layer: usize,
+    pub erase: ScriptPathRestorePose,
+    pub publish: ScriptPathRestorePose,
+}
+
+/// Type40 transfers use the old SCN/cache and precede the saved metadata copy.
+#[derive(Debug)]
+pub struct ScriptPathLayerRestoration {
+    pub transfer: Option<ScriptPathLayerTransfer>,
+    pub object: ScriptPathObject,
+    pub final_position: Vec3,
+}
+
+impl ScriptPathLayerRestoration {
+    /// Height must use the destination's native cell-height policy, not renderer terrain.
+    pub fn new(
+        current: &ScnNode,
+        restored: &ScnNode,
+        pose: ScriptPathRestorePose,
+        model_height: f32,
+        height: impl FnOnce(usize, (i32, i32)) -> Result<f32>,
+    ) -> Result<Self> {
+        ensure!(
+            current.node_type as u8 == 40 && restored.node_type as u8 == 40,
+            "Unverified PAL3 layer restoration kind"
+        );
+        let source_layer = current.nav_layer as u8 as usize;
+        let destination_layer = restored.nav_layer as u8 as usize;
+        ensure!(
+            source_layer < 2 && destination_layer < 2,
+            "Unverified PAL3 restoration layer"
+        );
+        pose.ensure_finite()?;
+        let transfer = if source_layer != destination_layer {
+            let coord = if destination_layer == 0 {
+                current.ladder_nav_coord1
+            } else {
+                current.ladder_nav_coord2
+            };
+            ensure!(
+                model_height.is_finite() && model_height >= 0.,
+                "Invalid PAL3 restoration model height"
+            );
+            let mut publish = pose;
+            publish.position.y = height(destination_layer, coord)? + model_height;
+            publish.ensure_finite()?;
+            Some(ScriptPathLayerTransfer {
+                source_layer,
+                destination_layer,
+                erase: pose,
+                publish,
+            })
+        } else {
+            None
+        };
+        let mut final_position = transfer
+            .as_ref()
+            .map_or(pose.position, |t| t.publish.position);
+        if restored.dw184.get(5).copied().unwrap_or(0) != 0 {
+            final_position = restored.position;
+        }
+        ScriptPathRestorePose {
+            position: final_position,
+            yaw: pose.yaw,
+        }
+        .ensure_finite()?;
+        Ok(Self {
+            transfer,
+            object: ScriptPathObject::restored_for_node(restored),
+            final_position,
         })
     }
 }
@@ -872,6 +1056,642 @@ mod tests {
                             assert_eq!(
                                 frame["walkable"][layer][index], cell.walkable,
                                 "case {case_index}, frame {frame_index}, layer {layer}, ({x},{z}) passability"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_OBJECT_RESTORE_ORACLE from local original object restoration"]
+    fn restored_navigation_matches_original_shaped_grids() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_RESTORE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let position_bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        for (case_index, case) in native["cases"].as_array().unwrap().iter().enumerate() {
+            let scene = ("fixture", "x");
+            let (nodes, initial) = native_initial_fixture(&case["initial"], scene);
+            let slot = case["slot"].as_u64().unwrap() as usize;
+            let bytes: Vec<u8> = case["source"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect();
+            let restored = crate::openpal3::loaders::scn_loader::read_script_node_fixture(&bytes);
+            let plan = ScriptPathRestoration::new(
+                &nodes[slot],
+                &restored,
+                nodes[slot].position,
+                case["state"][0x1c].as_u64().unwrap() as u8,
+            )
+            .unwrap();
+            let ScriptInitialNavigation {
+                mut grids,
+                clearances,
+                mut objects,
+            } = initial;
+            objects[slot].as_mut().unwrap().predicate = plan.object;
+            let layer = restored.nav_layer as u8 as usize;
+            let origin = &case["initial"]["layers"][layer]["origin"];
+            let origin = (
+                origin[0].as_f64().unwrap() as f32,
+                origin[1].as_f64().unwrap() as f32,
+            );
+            for (step, pose) in [plan.erase, plan.publish].into_iter().enumerate() {
+                let expected = &case["footprints"][step];
+                assert_eq!(
+                    expected["position"],
+                    serde_json::json!(position_bits(pose.position))
+                );
+                assert_eq!(expected["yaw"], pose.yaw.to_bits());
+                assert_eq!(expected["remove"], u8::from(step == 0));
+                let object = objects[slot].as_mut().unwrap();
+                let mut footprint = object
+                    .model_box
+                    .as_ref()
+                    .unwrap()
+                    .at_pose(&restored, pose.position, pose.yaw, 0.)
+                    .unwrap()
+                    .footprint(&restored, object.model_kind, origin, 12., scene)
+                    .unwrap()
+                    .unwrap();
+                footprint
+                    .publish(&mut grids[layer], if step == 0 { 255 } else { slot as u8 })
+                    .unwrap();
+                assert_eq!(expected["bounds"], serde_json::json!(footprint.bounds));
+                for layer in 0..2 {
+                    for z in 0..8 {
+                        for x in 0..8 {
+                            assert_eq!(
+                                expected["grids"][layer][(z * 8 + x) as usize],
+                                grids[layer].object_at((x, z)).unwrap_or(255),
+                                "case {case_index}, step {step}, layer {layer}, ({x},{z})"
+                            );
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                case["position"],
+                serde_json::json!(position_bits(plan.final_position))
+            );
+            assert_eq!(case["yaw"], plan.publish.yaw.to_bits());
+            for layer in 0..2 {
+                for z in 0..8 {
+                    for x in 0..8 {
+                        let index = (z * 8 + x) as usize;
+                        let owner = grids[layer].object_at((x, z));
+                        assert_eq!(case["grids"][layer][index], owner.unwrap_or(255));
+                        let cell = ScriptPathCell::from_object(
+                            clearances[layer][index],
+                            owner.map(|slot| objects[slot as usize].as_ref().unwrap().predicate),
+                        );
+                        assert_eq!(
+                            case["walkable"][layer][index], cell.walkable,
+                            "case {case_index}, layer {layer}, ({x},{z}) passability"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn restoration_keeps_single_waypoint_and_post_publication_position_separate() {
+        let initial = crate::openpal3::scene::mechanism_tests::node(91, 5, u16::MAX);
+        let mut restored = initial.clone();
+        restored.active = 0;
+        restored.w24 = 0xa5;
+        restored.position = Vec3::new(60., 17., -12.);
+        restored.d84 = 1;
+        restored.b88 = [-24f32, 13., 48.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        assert!(restored.path_waypoints.is_empty());
+        restored.dw184 = vec![0; 6];
+        restored.dw184[5] = 1;
+        let plan = ScriptPathRestoration::new(&initial, &restored, initial.position, 3).unwrap();
+        assert!(!plan.object.active);
+        assert!(!plan.object.pass_state);
+        assert_eq!(plan.publish.position.x, -24.);
+        assert_eq!(plan.final_position.x, 60.);
+        restored.ladder_nav_coord1.0 = 1;
+        let plan = ScriptPathRestoration::new(&initial, &restored, initial.position, 3).unwrap();
+        assert_eq!(plan.publish.position.x, 60.);
+
+        let mut initial = initial;
+        initial.node_type = 7;
+        initial.rotation = 15.;
+        restored.node_type = 7;
+        restored.rotation = -31.;
+        let current = Vec3::new(12., 3., 24.);
+        let plan = ScriptPathRestoration::new(&initial, &restored, current, 0).unwrap();
+        assert_eq!(plan.erase.yaw, 15.);
+        assert_eq!(plan.publish.yaw, -31.);
+        assert_eq!(plan.publish.position.x, 12.);
+        assert_eq!(plan.final_position.x, 60.);
+    }
+
+    #[test]
+    fn restoration_type34_uses_saved_pose_without_path_or_initial_yaw() {
+        let mut initial = crate::openpal3::scene::mechanism_tests::node(91, 34, u16::MAX);
+        initial.rotation = f32::NAN;
+        let mut restored = initial.clone();
+        restored.position = Vec3::new(60., 17., -12.);
+        restored.rotation = -31.;
+        restored.d84 = 0;
+        restored.b88.clear();
+        restored.active = 0;
+        restored.w24 = 0xffa5;
+        let current = Vec3::new(12., 3., 24.);
+        for work in [0, 3, 255] {
+            let plan = ScriptPathRestoration::new(&initial, &restored, current, work).unwrap();
+            assert_eq!(plan.erase.position.x, 12.);
+            assert_eq!(plan.erase.position.y, 3.);
+            assert_eq!(plan.erase.yaw, -31.);
+            assert_eq!(plan.publish.position.x, 60.);
+            assert_eq!(plan.final_position.y, 17.);
+            assert!(!plan.object.active);
+            assert!(plan.object.pass_state);
+        }
+        restored.position.z = f32::NAN;
+        assert!(ScriptPathRestoration::new(&initial, &restored, current, 0).is_err());
+    }
+
+    #[test]
+    fn restoration_rejects_unverified_kinds_layers_and_endpoints() {
+        let initial = crate::openpal3::scene::mechanism_tests::node(91, 5, u16::MAX);
+        let mut restored = initial.clone();
+        for count in [0, 17] {
+            restored.d84 = count;
+            assert!(ScriptPathRestoration::new(&initial, &restored, initial.position, 3).is_err());
+        }
+        restored.d84 = 1;
+        restored.b88.clear();
+        assert!(ScriptPathRestoration::new(&initial, &restored, initial.position, 3).is_err());
+        restored.nav_layer = initial.nav_layer ^ 1;
+        assert!(ScriptPathRestoration::new(&initial, &restored, initial.position, 0).is_err());
+        restored.nav_layer = initial.nav_layer;
+        restored.node_type = 37;
+        assert!(ScriptPathRestoration::new(&initial, &restored, initial.position, 0).is_err());
+        restored.node_type = 5;
+        restored.rotation = f32::NAN;
+        assert!(ScriptPathRestoration::new(&initial, &restored, initial.position, 0).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_OBJECT_RESTORE_LAYER_ORACLE from local original type40 restore"]
+    fn restoration_layer_matches_original_shaped_grids() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_RESTORE_LAYER_ORACLE").unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let float = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
+        let position_bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        for (case_index, case) in native["cases"].as_array().unwrap().iter().enumerate() {
+            let scene = ("fixture", "x");
+            let (nodes, mut state) = native_initial_fixture(&case["initial"], scene);
+            let slot = case["slot"].as_u64().unwrap() as usize;
+            let mut current = nodes[slot].clone();
+            current.w24 = current.w24 & 0xff00 | u16::from(current.script_flags());
+            let coords: [(i32, i32); 2] = std::array::from_fn(|layer| {
+                (
+                    case["coords"][layer][0].as_i64().unwrap() as i32,
+                    case["coords"][layer][1].as_i64().unwrap() as i32,
+                )
+            });
+            current.ladder_nav_coord1 = coords[0];
+            current.ladder_nav_coord2 = coords[1];
+            let bytes: Vec<u8> = case["source"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect();
+            let restored = crate::openpal3::loaders::scn_loader::read_script_node_fixture(&bytes);
+            let destination = restored.nav_layer as u8 as usize;
+            let (x, z) = coords[destination];
+            let owner = case["sample_owner"].as_u64().unwrap() as u8;
+            state.grids[destination].write_rectangle(&mut [x, z, x, z], owner);
+            let model = state.objects[slot]
+                .as_ref()
+                .unwrap()
+                .model_box
+                .clone()
+                .unwrap();
+            let model_kind = state.objects[slot].as_ref().unwrap().model_kind;
+            let mut samples = 0;
+            let plan = ScriptPathLayerRestoration::new(
+                &current,
+                &restored,
+                ScriptPathRestorePose {
+                    position: current.position,
+                    yaw: current.rotation,
+                },
+                model.size.y,
+                |layer, coord| {
+                    samples += 1;
+                    assert_eq!((layer, coord), (destination, coords[destination]));
+                    let height = if owner == 5 {
+                        nodes[5].position.y
+                    } else {
+                        float(&case["raw_height"])
+                    };
+                    assert_eq!(case["sampled_height"], height.to_bits());
+                    assert_eq!(case["box_height"], model.size.y.to_bits());
+                    Ok(height)
+                },
+            )
+            .unwrap();
+            let frames = case["footprints"].as_array().unwrap();
+            if let Some(transfer) = &plan.transfer {
+                assert_eq!(samples, 1);
+                assert_eq!(frames.len(), 2);
+                assert_eq!(case["source_layer"], transfer.source_layer);
+                assert_eq!(case["target_layer"], transfer.destination_layer);
+                for (step, (layer, pose, value)) in [
+                    (transfer.source_layer, transfer.erase, 255),
+                    (transfer.destination_layer, transfer.publish, slot as u8),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let expected = &frames[step];
+                    assert_eq!(expected["before_copy"], true);
+                    assert_eq!(expected["layer"], layer);
+                    assert_eq!(
+                        expected["position"],
+                        serde_json::json!(position_bits(pose.position))
+                    );
+                    assert_eq!(expected["yaw"], pose.yaw.to_bits());
+                    assert_eq!(expected["pitch"], current.pitch().to_bits());
+                    assert_eq!(
+                        expected["flags"],
+                        serde_json::json!([current.w24 as u8, (current.w24 >> 8) as u8])
+                    );
+                    let origin = &case["initial"]["layers"][layer]["origin"];
+                    let mut footprint = model
+                        .at_pose(&current, pose.position, pose.yaw, 0.)
+                        .unwrap()
+                        .footprint(
+                            &current,
+                            model_kind,
+                            (
+                                origin[0].as_f64().unwrap() as f32,
+                                origin[1].as_f64().unwrap() as f32,
+                            ),
+                            12.,
+                            scene,
+                        )
+                        .unwrap()
+                        .unwrap();
+                    footprint.publish(&mut state.grids[layer], value).unwrap();
+                    assert_eq!(expected["bounds"], serde_json::json!(footprint.bounds));
+                    state.objects[slot].as_mut().unwrap().footprint = Some(footprint);
+                    for layer in 0..2 {
+                        for z in 0..8 {
+                            for x in 0..8 {
+                                assert_eq!(
+                                    expected["grids"][layer][(z * 8 + x) as usize],
+                                    state.grids[layer].object_at((x, z)).unwrap_or(255),
+                                    "case {case_index}, step {step}, layer {layer}, ({x},{z})"
+                                );
+                            }
+                        }
+                    }
+                }
+            } else {
+                assert_eq!(samples, 0);
+                assert!(frames.is_empty());
+            }
+            state.objects[slot].as_mut().unwrap().predicate = plan.object;
+            assert_eq!(
+                case["position"],
+                serde_json::json!(position_bits(plan.final_position))
+            );
+            assert_eq!(case["yaw"], restored.rotation.to_bits());
+            assert_eq!(
+                case["bounds"],
+                serde_json::json!(
+                    state.objects[slot]
+                        .as_ref()
+                        .unwrap()
+                        .footprint
+                        .as_ref()
+                        .unwrap()
+                        .bounds
+                )
+            );
+            for layer in 0..2 {
+                for z in 0..8 {
+                    for x in 0..8 {
+                        let index = (z * 8 + x) as usize;
+                        assert_eq!(
+                            case["grids"][layer][index],
+                            state.grids[layer].object_at((x, z)).unwrap_or(255)
+                        );
+                        assert_eq!(
+                            case["walkable"][layer][index],
+                            state.cell(layer, x, z).unwrap().walkable,
+                            "case {case_index}, layer {layer}, ({x},{z}) passability"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn restoration_layer_uses_pre_copy_coords_pose_and_separate_final_position() {
+        let mut current = crate::openpal3::scene::mechanism_tests::node(91, 40, u16::MAX);
+        current.nav_layer = 0x7f00;
+        current.ladder_nav_coord2 = (5, 4);
+        let mut restored = current.clone();
+        restored.nav_layer = 0x2301;
+        restored.ladder_nav_coord2 = (1, 2);
+        restored.position = Vec3::new(60., 17., -12.);
+        restored.rotation = -31.;
+        restored.active = 0;
+        restored.w24 = 0xa5;
+        restored.dw184 = vec![0; 6];
+        let pose = ScriptPathRestorePose {
+            position: Vec3::new(12., 10., 24.),
+            yaw: 37.,
+        };
+        let mut samples = 0;
+        let plan =
+            ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |layer, coord| {
+                samples += 1;
+                assert_eq!((layer, coord), (1, (5, 4)));
+                Ok(100.125)
+            })
+            .unwrap();
+        assert_eq!(samples, 1);
+        let transfer = plan.transfer.unwrap();
+        assert_eq!(transfer.publish.position.x, 12.);
+        assert_eq!(transfer.publish.position.y, 130.125);
+        assert_eq!(transfer.publish.position.z, 24.);
+        assert_eq!(transfer.publish.yaw, 37.);
+        assert_eq!(plan.final_position.y, 130.125);
+        assert!(!plan.object.active);
+        assert!(!plan.object.pass_state);
+        restored.dw184[5] = 1;
+        let plan =
+            ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| Ok(100.125))
+                .unwrap();
+        assert_eq!(plan.transfer.unwrap().publish.position.y, 130.125);
+        assert_eq!(plan.final_position.y, 17.);
+    }
+
+    #[test]
+    fn restoration_layer_skips_unchanged_layers_and_rejects_invalid_inputs() {
+        let current = crate::openpal3::scene::mechanism_tests::node(91, 40, u16::MAX);
+        let mut restored = current.clone();
+        restored.dw184 = vec![0; 6];
+        restored.nav_layer = (current.nav_layer & 255) | 0x2300;
+        restored.position.x = 60.;
+        let pose = ScriptPathRestorePose {
+            position: current.position,
+            yaw: current.rotation,
+        };
+        let plan = ScriptPathLayerRestoration::new(&current, &restored, pose, f32::NAN, |_, _| {
+            panic!("unchanged layer must not sample height")
+        })
+        .unwrap();
+        assert!(plan.transfer.is_none());
+        assert_eq!(plan.final_position.x, current.position.x);
+        restored.nav_layer = 2;
+        assert!(
+            ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| Ok(0.)).is_err()
+        );
+        restored.nav_layer = current.nav_layer ^ 1;
+        assert!(
+            ScriptPathLayerRestoration::new(&current, &restored, pose, f32::NAN, |_, _| Ok(0.))
+                .is_err()
+        );
+        assert!(
+            ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| Ok(
+                f32::INFINITY
+            ))
+            .is_err()
+        );
+        assert!(
+            ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| bail!(
+                "height owner unbound"
+            ))
+            .is_err()
+        );
+        restored.dw184[5] = 1;
+        restored.position.x = f32::NAN;
+        assert!(
+            ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| Ok(0.)).is_err()
+        );
+        restored.node_type = 37;
+        assert!(
+            ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| Ok(0.)).is_err()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_OBJECT_RESTORE_SWITCH_ORACLE and PAL3_SCRIPT_OBJECT_SWITCH_LINKS_ORACLE"]
+    fn restoration_switch_matches_original_grids_and_saved_link_order() {
+        use super::super::{ScriptSwitchNavigation, ScriptSwitchObject};
+        let position_bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        for variable in [
+            "PAL3_SCRIPT_OBJECT_RESTORE_SWITCH_ORACLE",
+            "PAL3_SCRIPT_OBJECT_SWITCH_LINKS_ORACLE",
+        ] {
+            let native: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(std::env::var(variable).unwrap()).unwrap())
+                    .unwrap();
+            for (case_index, case) in native["cases"].as_array().unwrap().iter().enumerate() {
+                let scene = ("fixture", "x");
+                let (mut nodes, mut state) = native_initial_fixture(&case["initial"], scene);
+                for node in &mut nodes {
+                    node.w24 = node.w24 & 0xff00 | u16::from(node.script_flags());
+                }
+                let bytes: Vec<u8> = case["source"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_u64().unwrap() as u8)
+                    .collect();
+                let restored =
+                    crate::openpal3::loaders::scn_loader::read_script_node_fixture(&bytes);
+                let standalone = case["action"] == "sync";
+                let work = if standalone {
+                    case["work"].as_u64().unwrap() as u8
+                } else {
+                    case["state"][0x1c].as_u64().unwrap() as u8
+                };
+                let parent = ScriptSwitchObject {
+                    node: if standalone { &restored } else { &nodes[22] },
+                    source_ordinal: 22,
+                    parent_layer: nodes[22].nav_layer as u8 as usize,
+                    pose: ScriptPathRestorePose {
+                        position: nodes[22].position,
+                        yaw: restored.rotation,
+                    },
+                };
+                let linked = nodes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, n)| n.index == restored.ladder_nav_coord2.0 as u16)
+                    .map(|(slot, node)| ScriptSwitchObject {
+                        node,
+                        source_ordinal: slot as u8,
+                        parent_layer: node.nav_layer as u8 as usize,
+                        pose: ScriptPathRestorePose {
+                            position: node.position,
+                            yaw: node.rotation,
+                        },
+                    });
+                let rider = case.get("rider").is_some_and(|v| !v.is_null());
+                let mut queries = 0;
+                let plan = ScriptSwitchNavigation::new(
+                    parent,
+                    (!standalone).then_some(&restored),
+                    work,
+                    linked,
+                    rider,
+                    |name, id| {
+                        queries += 1;
+                        let catalog = &case["catalog"];
+                        if catalog["map"]
+                            .as_str()
+                            .unwrap()
+                            .eq_ignore_ascii_case("fixture")
+                            && catalog["scene"]
+                                .as_str()
+                                .unwrap()
+                                .as_bytes()
+                                .eq_ignore_ascii_case(name)
+                        {
+                            return Ok(catalog["records"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|r| r["id"] == id)
+                                .is_some_and(|r| r["switched"] != 0));
+                        }
+                        Ok(false)
+                    },
+                );
+                if rider {
+                    assert!(plan.is_err());
+                    assert_eq!(queries, 0);
+                    continue;
+                }
+                let plan = plan.unwrap();
+                assert_eq!(queries, case["lookups"].as_array().map_or(0, |v| v.len()));
+                let frames = case["footprints"].as_array().unwrap();
+                assert_eq!(plan.rasters.len(), frames.len());
+                state.objects[22].as_mut().unwrap().predicate = plan.object;
+                for (step, raster) in plan.rasters.iter().enumerate() {
+                    let expected = &frames[step];
+                    let slot = raster.source_ordinal as usize;
+                    let node = if slot == 22 { &restored } else { &nodes[slot] };
+                    assert_eq!(expected["slot"], slot);
+                    assert_eq!(expected["source_layer"], raster.coordinate_layer);
+                    assert_eq!(expected["layer"], raster.grid_layer);
+                    assert_eq!(expected["remove"], u8::from(raster.remove));
+                    assert_eq!(
+                        expected["position"],
+                        serde_json::json!(position_bits(raster.pose.position))
+                    );
+                    assert_eq!(expected["yaw"], raster.pose.yaw.to_bits());
+                    assert_eq!(expected["pitch"], node.pitch().to_bits());
+                    let origin = &case["initial"]["layers"][raster.coordinate_layer]["origin"];
+                    let object = state.objects[slot].as_mut().unwrap();
+                    let mut footprint = object
+                        .model_box
+                        .as_ref()
+                        .unwrap()
+                        .at_pose(node, raster.pose.position, raster.pose.yaw, 0.)
+                        .unwrap()
+                        .footprint(
+                            node,
+                            object.model_kind,
+                            (
+                                origin[0].as_f64().unwrap() as f32,
+                                origin[1].as_f64().unwrap() as f32,
+                            ),
+                            12.,
+                            scene,
+                        )
+                        .unwrap()
+                        .unwrap();
+                    footprint
+                        .publish(
+                            &mut state.grids[raster.grid_layer],
+                            if raster.remove {
+                                255
+                            } else {
+                                raster.source_ordinal
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(expected["bounds"], serde_json::json!(footprint.bounds));
+                    object.footprint = Some(footprint);
+                    for layer in 0..2 {
+                        for z in 0..8 {
+                            for x in 0..8 {
+                                assert_eq!(
+                                    expected["grids"][layer][(z * 8 + x) as usize],
+                                    state.grids[layer].object_at((x, z)).unwrap_or(255),
+                                    "{variable}, case {case_index}, step {step}, layer {layer}, ({x},{z})"
+                                );
+                            }
+                        }
+                    }
+                }
+                assert_eq!(
+                    case["final"]["22"]["position"],
+                    serde_json::json!(position_bits(plan.position))
+                );
+                assert_eq!(case["final"]["22"]["layer"], plan.layer);
+                assert_eq!(case["final"]["22"]["parent_layer"], plan.parent_layer);
+                assert_eq!(case["final"]["22"]["work"], plan.work_state);
+                if let Some(child) = plan.linked {
+                    assert_eq!(
+                        case["final"]["7"]["position"],
+                        serde_json::json!(position_bits(child.pose.position))
+                    );
+                    assert_eq!(case["final"]["7"]["layer"], child.layer);
+                    assert_eq!(case["final"]["7"]["parent_layer"], child.parent_layer);
+                }
+                for slot in [22, 7] {
+                    let object = state.objects[slot].as_ref().unwrap();
+                    assert_eq!(
+                        case["final"][slot.to_string()]["flags"][1]
+                            .as_u64()
+                            .unwrap()
+                            != 0,
+                        object.predicate.pass_state
+                    );
+                    assert_eq!(
+                        case["final"][slot.to_string()]["bounds"],
+                        serde_json::json!(object.footprint.as_ref().unwrap().bounds)
+                    );
+                }
+                for layer in 0..2 {
+                    for z in 0..8 {
+                        for x in 0..8 {
+                            let index = (z * 8 + x) as usize;
+                            assert_eq!(
+                                case["grids"][layer][index],
+                                state.grids[layer].object_at((x, z)).unwrap_or(255)
+                            );
+                            assert_eq!(
+                                case["walkable"][layer][index],
+                                state.cell(layer, x, z).unwrap().walkable
                             );
                         }
                     }

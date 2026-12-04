@@ -125,6 +125,7 @@ pub struct StoryBattleRequest {
 pub enum LifecycleError {
     Busy,
     InvalidEnemy,
+    UnsupportedEncounterOwner,
     UnknownBattle,
     WrongPhase,
     IdExhausted,
@@ -140,6 +141,16 @@ pub enum SettlementError<E> {
 pub enum BattleReturn {
     ContinueStory { restore_input: bool },
     GameOver,
+}
+
+impl BattleReturn {
+    fn for_outcome(outcome: BattleOutcome, game_over_enabled: bool, restore_input: bool) -> Self {
+        if outcome != BattleOutcome::Victory && game_over_enabled {
+            Self::GameOver
+        } else {
+            Self::ContinueStory { restore_input }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,13 +291,11 @@ impl StoryBattleLifecycle {
         };
         commit().map_err(SettlementError::Commit)?;
         let request = self.request.unwrap();
-        let action = if outcome != BattleOutcome::Victory && request.settings.game_over_enabled {
-            BattleReturn::GameOver
-        } else {
-            BattleReturn::ContinueStory {
-                restore_input: request.restore_input,
-            }
-        };
+        let action = BattleReturn::for_outcome(
+            outcome,
+            request.settings.game_over_enabled,
+            request.restore_input,
+        );
         self.settings = BattleSettings::default();
         self.phase = StoryPhase::Ready {
             action,

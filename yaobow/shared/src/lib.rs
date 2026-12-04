@@ -87,6 +87,10 @@ pub enum GameType {
 }
 
 impl GameType {
+    pub fn is_pal3_family(self) -> bool {
+        matches!(self, Self::PAL3 | Self::PAL3A)
+    }
+
     pub fn is_enabled(self) -> bool {
         match self {
             Self::PAL3 => cfg!(feature = "pal3"),

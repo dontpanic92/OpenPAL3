@@ -1,7 +1,4 @@
-use crate::{
-    GameType,
-    scripting::sce::{SceCommand, SceState},
-};
+use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
@@ -19,7 +16,7 @@ impl SceCommand for SceCommandIfInTeam {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        let in_team = state.asset_mgr().game() != GameType::PAL3
+        let in_team = !state.asset_mgr().game().is_pal3_family()
             || state
                 .global_state()
                 .persistent_state()

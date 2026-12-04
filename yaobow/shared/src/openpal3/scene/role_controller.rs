@@ -25,6 +25,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use super::error::EntityError;
+use super::scene::Nav;
 use super::script_action::{ScriptAction, ScriptActionPhase};
 use super::script_movement::ScriptBackStep;
 
@@ -84,7 +85,7 @@ pub struct RoleController {
     walking_anim_name: String,
     running_anim_name: String,
     anim_repeat_mode: RefCell<RoleAnimationRepeatMode>,
-    is_active: RefCell<bool>,
+    presence: Rc<Cell<u32>>,
     state: RefCell<RoleState>,
     auto_play_idle: RefCell<bool>,
     nav_layer: RefCell<usize>,
@@ -101,6 +102,31 @@ pub struct RoleController {
     // Native role+500 survives RoleStop independently of the current clip.
     script_held: Cell<bool>,
     script_movement: RefCell<Option<ScriptBackStep>>,
+    script_height_navigation: RefCell<Option<Rc<Nav>>>,
+}
+
+/// Captures an actual role instance, never an authored ID to look up after battle.
+pub struct EncounterRoleOwner {
+    controller: ComRc<IRoleController>,
+}
+
+impl EncounterRoleOwner {
+    pub(super) fn new(controller: ComRc<IRoleController>) -> Self {
+        Self { controller }
+    }
+
+    /// Consume only after successful settlement and committed return selection.
+    pub fn finish(self, action: crate::openpal3::combat::lifecycle::BattleReturn) {
+        use crate::openpal3::combat::encounters::EncounterOwnerState;
+
+        let role = self.controller.inner::<RoleController>();
+        let previous = role.presence();
+        let mut state = EncounterOwnerState { presence: previous };
+        state.apply_return(action);
+        if state.presence != previous {
+            role.set_native_presence(state.presence);
+        }
+    }
 }
 
 ComObject_RoleController!(super::RoleController);
@@ -149,7 +175,7 @@ impl RoleController {
             .unwrap_or(walking_anim_name.as_str())
             .to_string();
 
-        Self {
+        let controller = Self {
             entity,
             model_name: RefCell::new(role_name.to_string()),
             asset_mgr: asset_mgr.clone(),
@@ -162,7 +188,7 @@ impl RoleController {
             walking_anim_name,
             running_anim_name,
             anim_repeat_mode: RefCell::new(RoleAnimationRepeatMode::Repeat(1)),
-            is_active: RefCell::new(false),
+            presence: Rc::new(Cell::new(0)),
             state: RefCell::new(RoleState::Idle),
             auto_play_idle: RefCell::new(true),
             nav_layer: RefCell::new(0),
@@ -175,7 +201,14 @@ impl RoleController {
             script_action: RefCell::new(None),
             script_held: Cell::new(false),
             script_movement: RefCell::new(None),
+            script_height_navigation: RefCell::new(None),
+        };
+        if asset_mgr.game().is_pal3_family() {
+            // Native roles bind their initial clip even when authored absent.
+            controller.set_active(true);
+            controller.set_native_presence(0);
         }
+        controller
     }
 
     pub fn get_role_controller(entity: ComRc<IEntity>) -> Option<ComRc<IRoleController>> {
@@ -185,7 +218,15 @@ impl RoleController {
     }
 
     pub fn is_active(&self) -> bool {
-        *self.is_active.borrow()
+        self.presence.get() != 0
+    }
+
+    pub(crate) fn presence(&self) -> u32 {
+        self.presence.get()
+    }
+
+    pub(crate) fn presence_handle(&self) -> Rc<Cell<u32>> {
+        self.presence.clone()
     }
 
     pub fn collision_bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -295,11 +336,15 @@ impl RoleController {
     }
 
     pub fn set_active(&self, active: bool) {
-        *self.is_active.borrow_mut() = active;
+        self.presence.set(u32::from(active));
         if let Some(action) = self.script_action.borrow().as_ref() {
             self.active_anim()
                 .inner::<AnimatedMeshComponent>()
                 .set_playback_paused(!active || action.phase == ScriptActionPhase::Held);
+        } else if active || self.asset_mgr.game().is_pal3_family() {
+            self.active_anim()
+                .inner::<AnimatedMeshComponent>()
+                .set_playback_paused(!active);
         }
         if active {
             if self.script_action.borrow().is_some() {
@@ -315,6 +360,37 @@ impl RoleController {
             self.entity.set_rendering_component(None);
         }
 
+        self.entity.set_visible(active);
+    }
+
+    pub(crate) fn set_script_presence(&self, presence: i32) {
+        if self.asset_mgr.game().is_pal3_family() {
+            self.set_native_presence(presence as u32);
+        } else {
+            self.set_active(presence != 0);
+        }
+    }
+
+    pub(crate) fn set_native_presence(&self, presence: u32) {
+        let was_active = self.is_active();
+        self.presence.set(presence);
+        let active = self.is_active();
+        if active == was_active {
+            return;
+        }
+        let held = self
+            .script_action
+            .borrow()
+            .as_ref()
+            .is_some_and(|action| action.phase == ScriptActionPhase::Held);
+        let animation = self.active_anim();
+        let component = animation.inner::<AnimatedMeshComponent>();
+        component.set_playback_paused(!active || held);
+        if !active {
+            self.entity.set_rendering_component(None);
+        } else if !was_active {
+            component.restore_rendering();
+        }
         self.entity.set_visible(active);
     }
 
@@ -415,6 +491,10 @@ impl RoleController {
         self.script_movement.replace(None);
     }
 
+    pub(super) fn set_script_height_navigation(&self, nav: Rc<Nav>) {
+        self.script_height_navigation.replace(Some(nav));
+    }
+
     pub(crate) fn stop_script_work(&self) {
         self.cancel_script_movement();
         self.idle();
@@ -427,7 +507,25 @@ impl RoleController {
             .borrow_mut()
             .as_mut()
             .and_then(|work| work.advance(position, delta_sec));
-        if let Some(candidate) = candidate {
+        if let Some(mut candidate) = candidate {
+            let height = self
+                .script_height_navigation
+                .borrow()
+                .as_ref()
+                .map(|nav| nav.role_ground_height(self.nav_layer(), &candidate));
+            if let Some(height) = height {
+                let held = self
+                    .script_action
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|action| action.phase == ScriptActionPhase::Held);
+                // Native 412170..4121c8 keeps the old pose and retires non-action work.
+                if !held && (f64::from(height) - f64::from(position.y)).abs() > 45. {
+                    self.stop_script_work();
+                    return;
+                }
+                candidate.y = height;
+            }
             self.entity
                 .transform()
                 .borrow_mut()
@@ -516,6 +614,10 @@ impl RoleController {
             return false;
         }
         self.clear_script_action();
+        if self.asset_mgr.game().is_pal3_family() {
+            anim.inner::<AnimatedMeshComponent>()
+                .set_playback_paused(!self.is_active());
+        }
         self.animations.insert(anim_name.clone(), anim.clone());
         *self.active_anim_name.borrow_mut() = anim_name;
         *self.anim_repeat_mode.borrow_mut() = repeat_mode;
@@ -1850,13 +1952,26 @@ pub(crate) mod actor_animation_tests {
     }
 
     pub(crate) fn fixture() -> (ComRc<IRoleController>, ComRc<IAnimatedMeshComponent>) {
+        fixture_for_entity(CoreEntity::create("battle-test".into(), true))
+    }
+
+    pub(crate) fn fixture_for_entity(
+        entity: ComRc<IEntity>,
+    ) -> (ComRc<IRoleController>, ComRc<IAnimatedMeshComponent>) {
+        fixture_for_game(entity, crate::GameType::PAL3)
+    }
+
+    pub(crate) fn fixture_for_game(
+        entity: ComRc<IEntity>,
+        game: crate::GameType,
+    ) -> (ComRc<IRoleController>, ComRc<IAnimatedMeshComponent>) {
         let factory: Rc<dyn ComponentFactory> =
             Rc::new(super::super::mechanism_tests::UnusedFactory);
-        let assets = Rc::new(AssetManager::new(
+        let assets = Rc::new(AssetManager::new_for_game(
             factory.clone(),
             Rc::new(MiniFs::new(true)),
+            game,
         ));
-        let entity = CoreEntity::create("battle-test".into(), true);
         let clip = AnimatedMeshComponent::new(entity.clone(), factory.clone());
         clip.set_morph_targets(
             vec![
@@ -1875,6 +1990,359 @@ pub(crate) mod actor_animation_tests {
         role.set_active(true);
         role.set_auto_play_idle(false);
         (ComRc::from_object(role), mesh)
+    }
+
+    #[test]
+    fn pal3_role_active_preserves_clip_clock_and_queued_movement() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let (controller, mesh) =
+                fixture_for_game(CoreEntity::create("presence".into(), true), game);
+            let role = controller.inner::<RoleController>();
+            let component = mesh.inner::<AnimatedMeshComponent>();
+            component.set_attachment_sampler(Rc::new(|_, time| {
+                let mut matrix = Mat44::new_identity();
+                matrix[0][3] = time;
+                Some(matrix)
+            }));
+            role.walk();
+            role.start_script_back_step(75.);
+            component.on_updating(0.125);
+            role.on_updating(0.125);
+            let playback = role.playback_id();
+            let position = role.entity.transform().borrow().position();
+            let time = role.attachment_transform("clock").unwrap()[0][3];
+            component.set_playback_paused(true);
+            for presence in [255, 256, -1, i32::MIN] {
+                role.set_script_presence(presence);
+                component.on_updating(10.);
+                assert_eq!(role.presence(), presence as u32);
+                assert_eq!(role.playback_id(), playback);
+                assert_eq!(role.attachment_transform("clock").unwrap()[0][3], time);
+            }
+            component.set_playback_paused(false);
+            role.set_script_presence(0);
+            component.on_updating(10.);
+            role.on_updating(10.);
+            assert_eq!(role.entity.transform().borrow().position().z, position.z);
+            assert_eq!(role.attachment_transform("clock").unwrap()[0][3], time);
+            assert!(!role.entity.visible());
+            role.set_script_presence(256);
+            component.on_updating(0.125);
+            role.on_updating(0.125);
+            assert_eq!(role.playback_id(), playback);
+            assert_eq!(
+                role.attachment_transform("clock").unwrap()[0][3],
+                time + 0.125
+            );
+            assert_eq!(
+                role.entity.transform().borrow().position().z,
+                position.z + 8.75
+            );
+            assert!(role.entity.visible());
+
+            role.set_script_presence(0);
+            role.play_anim("attack", RoleAnimationRepeatMode::Loop);
+            component.on_updating(10.);
+            assert_eq!(
+                role.attachment_transform("clock").unwrap()[0][3],
+                time + 0.125
+            );
+            role.set_active(true);
+            component.on_updating(0.125);
+            component.on_updating(0.);
+            assert_eq!(role.attachment_transform("clock").unwrap()[0][3], 0.125);
+        }
+    }
+
+    #[test]
+    fn pal3_role_active_does_not_release_a_held_action() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let (controller, mesh) =
+                fixture_for_game(CoreEntity::create("held-presence".into(), true), game);
+            let role = controller.inner::<RoleController>();
+            let component = mesh.inner::<AnimatedMeshComponent>();
+            component.set_animation_events(vec![AnimationEvent::new("hold".into(), 0.2)]);
+            role.play_script_action("attack", -2);
+            component.on_updating(0.3);
+            component.on_updating(0.);
+            role.on_updating(0.3);
+            role.on_updating(0.);
+            assert_eq!(
+                role.script_action.borrow().as_ref().unwrap().phase,
+                ScriptActionPhase::Held
+            );
+            let playback = role.playback_id();
+            for presence in [0, 256, -1] {
+                role.set_script_presence(presence);
+                component.on_updating(20.);
+                role.on_updating(20.);
+                assert_eq!(role.playback_id(), playback);
+                assert_eq!(
+                    role.script_action.borrow().as_ref().unwrap().phase,
+                    ScriptActionPhase::Held
+                );
+                assert!(component.pop_animation_event().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn pal3a_role_active_preserves_raw_presence_and_owned_movement() {
+        let (controller, _) = fixture_for_game(
+            CoreEntity::create("pal3a-presence".into(), true),
+            crate::GameType::PAL3A,
+        );
+        let role = controller.inner::<RoleController>();
+        role.start_script_back_step(75.);
+        let playback = role.playback_id();
+        role.set_script_presence(0);
+        assert!(!role.entity.visible());
+        role.set_script_presence(256);
+        assert_eq!(role.presence(), 256);
+        assert_eq!(role.playback_id(), playback);
+        assert!(role.script_task_active());
+        assert!(role.entity.visible());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ROLE_PRESENCE_ORACLE; original SCE RoleActive controls"]
+    fn original_role_active_raw_values_preserve_live_actor_work() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ROLE_PRESENCE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(native["cases"].as_array().unwrap().len(), 120);
+        for case in native["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["present"] == true)
+        {
+            let (controller, _) = fixture();
+            let role = controller.inner::<RoleController>();
+            role.set_native_presence(case["initial"].as_u64().unwrap() as u32);
+            role.set_proc_id(321);
+            role.set_nav_layer(1);
+            if case["work"] == 3 {
+                role.start_script_back_step(75.);
+            }
+            let playback = role.playback_id();
+            let state = role.state();
+            let movement = role.script_movement.borrow().is_some();
+            role.set_script_presence(case["value"].as_i64().unwrap() as i32);
+            assert_eq!(
+                role.presence(),
+                case["after"].as_u64().unwrap() as u32,
+                "{case}"
+            );
+            assert_eq!(role.playback_id(), playback, "{case}");
+            assert_eq!(role.state(), state, "{case}");
+            assert_eq!(role.script_movement.borrow().is_some(), movement, "{case}");
+            assert_eq!(role.proc_id(), 321, "{case}");
+            assert_eq!(role.nav_layer(), 1, "{case}");
+        }
+    }
+
+    fn script_height_navigation(ground: f32) -> Rc<Nav> {
+        use crate::openpal3::loaders::nav_loader::{NavFile, NavMap, NavMapPoint};
+
+        Rc::new(Nav::new(
+            NavFile {
+                version: 1,
+                maps: [999., ground]
+                    .into_iter()
+                    .map(|height| NavMap {
+                        layer_triggers: None,
+                        min_coord: Vec3::new(-1000., 0., -1000.),
+                        max_coord: Vec3::new(1016., 0., 1016.),
+                        width: 167,
+                        height: 167,
+                        map: vec![
+                            vec![
+                                NavMapPoint {
+                                    height,
+                                    distance_to_border: 2
+                                };
+                                167
+                            ];
+                            167
+                        ],
+                    })
+                    .collect(),
+                unknown2: vec![],
+            },
+            true,
+        ))
+    }
+
+    #[test]
+    fn script_back_step_resamples_height_and_retires_only_beyond_native_limit() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let title = game.config_key();
+            for height in [-45.5, 79.24999, 79.25, 124.25, 169.25, 169.25002] {
+                for delta in [0., 0.125] {
+                    let entity = CoreEntity::create("height-step".into(), true);
+                    let (controller, _) = fixture_for_game(entity.clone(), game);
+                    let role = controller.inner::<RoleController>();
+                    let start = Vec3::new(10., height, 30.);
+                    entity.transform().borrow_mut().set_position(&start);
+                    role.set_nav_layer(1);
+                    role.set_script_height_navigation(script_height_navigation(124.25));
+                    role.start_script_back_step(75.);
+                    role.on_updating(delta);
+                    let after = entity.transform().borrow().position();
+                    if (124.25_f32 - height).abs() > 45. {
+                        assert_eq!([after.x, after.y, after.z], [start.x, start.y, start.z]);
+                        assert!(!role.script_task_active());
+                        role.on_updating(10.);
+                        assert_eq!(entity.transform().borrow().position().y, height);
+                    } else {
+                        assert_eq!(after.y, 124.25, "{title} height={height} delta={delta}");
+                        assert!(role.script_task_active());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn script_back_step_samples_zero_ground_outside_bound_navigation() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            for height in [20., 100.] {
+                let entity = CoreEntity::create("outside-height".into(), true);
+                let (controller, _) = fixture_for_game(entity.clone(), game);
+                let role = controller.inner::<RoleController>();
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::new(999., height, 0.))
+                    .look_at(&Vec3::new(998., height, 0.));
+                role.set_nav_layer(1);
+                role.set_script_height_navigation(script_height_navigation(height));
+                role.start_script_back_step(75.);
+                role.on_updating(0.125);
+                let position = entity.transform().borrow().position();
+                if height > 45. {
+                    assert_eq!([position.x, position.y], [999., height]);
+                    assert!(!role.script_task_active());
+                } else {
+                    assert!(position.x > 1000.);
+                    assert_eq!(position.y, 0.);
+                    assert!(role.script_task_active());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn script_back_step_height_sampling_waits_for_presence_but_held_actions_bypass_limit() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let entity = CoreEntity::create("height-held".into(), true);
+            let (controller, mesh) = fixture_for_game(entity.clone(), game);
+            let role = controller.inner::<RoleController>();
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(10., -45.5, 30.));
+            role.set_nav_layer(1);
+            role.set_script_height_navigation(script_height_navigation(124.25));
+            role.start_script_back_step(75.);
+            role.set_native_presence(0);
+            role.on_updating(0.125);
+            assert_eq!(entity.transform().borrow().position().y, -45.5);
+            role.set_native_presence(1);
+            role.stop_script_work();
+            role.on_updating(0.125);
+            assert_eq!(entity.transform().borrow().position().y, -45.5);
+            mesh.inner::<AnimatedMeshComponent>()
+                .set_animation_events(vec![AnimationEvent::new("hold".into(), 0.)]);
+            role.play_script_action("attack", -2);
+            mesh.inner::<AnimatedMeshComponent>().on_updating(0.);
+            role.on_updating(0.);
+            role.start_script_back_step(75.);
+            role.on_updating(0.);
+            assert_eq!(entity.transform().borrow().position().y, 124.25);
+            assert!(role.script_movement.borrow().as_ref().unwrap().active());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ROLE_POSE_TRANSITION_ORACLE from local original pose controls"]
+    fn script_back_step_height_matches_original_pose_transitions() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ROLE_POSE_TRANSITION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let point = |value: &serde_json::Value| {
+            Vec3::new(
+                value[0].as_f64().unwrap() as f32,
+                value[1].as_f64().unwrap() as f32,
+                value[2].as_f64().unwrap() as f32,
+            )
+        };
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let title = game.config_key();
+            for case in native["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|case| {
+                    case["locked"] == false
+                        && case["selected"] == false
+                        && case["accept"] == true
+                        && matches!(case["operation"].as_str(), Some("idle" | "stop" | "back"))
+                })
+                .chain(
+                    native["held"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|case| case["locked"] == false && case["accept"] == true),
+                )
+            {
+                let entity = CoreEntity::create("native-height".into(), true);
+                let (controller, mesh) = fixture_for_game(entity.clone(), game);
+                let role = controller.inner::<RoleController>();
+                let before = point(&case["before"]["state"]["logical"]);
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&before)
+                    .look_at(&Vec3::new(before.x + 1., before.y, before.z + 1.));
+                role.set_nav_layer(1);
+                // This is the matched logical/render height, not a NAV interpolation oracle.
+                role.set_script_height_navigation(script_height_navigation(124.25));
+                let operation = case["operation"].as_str().unwrap();
+                if operation == "held_back" {
+                    mesh.inner::<AnimatedMeshComponent>()
+                        .set_animation_events(vec![AnimationEvent::new("hold".into(), 0.)]);
+                    role.play_script_action("attack", -2);
+                    mesh.inner::<AnimatedMeshComponent>().on_updating(0.);
+                    role.on_updating(0.);
+                }
+                if matches!(operation, "back" | "held_back") {
+                    role.start_script_back_step(75.);
+                } else if operation == "stop" {
+                    role.stop_script_work();
+                }
+                for frame in case["frames"].as_array().unwrap() {
+                    role.on_updating(case["delta"].as_f64().unwrap() as f32);
+                    let actual = entity.transform().borrow().position();
+                    let expected = point(&frame["state"]["logical"]);
+                    assert!((actual.x - expected.x).abs() < 0.00002, "{title}: {case}");
+                    assert_eq!(actual.y, expected.y, "{title}: {case}");
+                    assert!((actual.z - expected.z).abs() < 0.00002, "{title}: {case}");
+                    assert_eq!(
+                        role.script_movement
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|work| work.active()),
+                        frame["state"]["movement"] == 8,
+                        "{title}: {case}",
+                    );
+                }
+            }
+        }
     }
 
     #[test]

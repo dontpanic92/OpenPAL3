@@ -7,6 +7,7 @@ use fileformats::pal3::gdb::{
 use ini::Ini;
 
 pub struct StatsData {
+    game: crate::GameType,
     experience: [i32; 100],
     items: HashMap<u32, ItemDefinition>,
     magic: BTreeMap<u32, MagicDefinition>,
@@ -15,6 +16,10 @@ pub struct StatsData {
 
 impl StatsData {
     pub fn load(database: &[u8], combat_ini: &str) -> Result<Self> {
+        Self::load_for_game(database, combat_ini, crate::GameType::PAL3)
+    }
+
+    pub fn load_for_game(database: &[u8], combat_ini: &str, game: crate::GameType) -> Result<Self> {
         let ini = Ini::load_from_str(combat_ini)?;
         let levels = ini
             .section(Some("Level"))
@@ -45,11 +50,16 @@ impl StatsData {
             combat_roles.entry(definition.id).or_insert(definition);
         }
         Ok(Self {
+            game,
             experience,
             items,
             magic,
             combat_roles,
         })
+    }
+
+    pub fn game(&self) -> crate::GameType {
+        self.game
     }
 
     pub fn experience_threshold(&self, level: i32) -> i32 {
@@ -138,6 +148,7 @@ pub(crate) fn test_data() -> StatsData {
         );
     }
     StatsData {
+        game: crate::GameType::PAL3,
         experience,
         items,
         magic: BTreeMap::new(),
@@ -182,6 +193,27 @@ pub(crate) fn test_data_with_combat_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pal3a_inventory_shares_stacking_without_pal3_story_weapon_and_linked_item_rules() {
+        use crate::openpal3::states::persistent_state::PersistentState;
+        let mut data = test_data();
+        data.game = crate::GameType::PAL3A;
+        let mut state = PersistentState::new("OpenPAL3A".into());
+        let stats = state.stats().clone();
+        assert!(state.add_item(6602, 2, &data));
+        assert_eq!(state.inventory().quantity(6602), 2);
+        assert_eq!(state.stats(), &stats);
+        assert!(state.add_item(6119, 3, &data));
+        assert!(!state.inventory().contains(8146));
+        assert!(state.add_item(8146, 4, &data));
+        assert!(state.remove_item(6119, &data));
+        assert_eq!(state.inventory().quantity(6119), 2);
+        assert_eq!(state.inventory().quantity(8146), 4);
+        assert_eq!(state.stats(), &stats);
+        assert!(!state.add_item(-1, 1, &data));
+        assert!(!state.remove_item(-1, &data));
+    }
 
     #[test]
     #[ignore = "requires original game assets via PAL3_ASSET_PATH"]

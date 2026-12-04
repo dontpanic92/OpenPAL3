@@ -53,7 +53,7 @@ pub struct SceCommandRoleShowAction {
 
 impl SceCommand for SceCommandRoleShowAction {
     fn initialize(&mut self, scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
-        if state.asset_mgr().game() == crate::GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             if self.repeat_mode == 0 {
                 return;
             }
@@ -90,7 +90,7 @@ impl SceCommand for SceCommandRoleShowAction {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == crate::GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             return self.native.poll();
         }
         // A looping action (`-1`) never ends — it wraps continuously instead of

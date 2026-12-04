@@ -26,7 +26,7 @@ impl SceCommand for SceCommandLet {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        let native_pal3 = state.asset_mgr().game() == crate::GameType::PAL3;
+        let native_pal3 = state.asset_mgr().game().is_pal3_family();
         self.apply(
             state.context.try_current_proc_context_mut(),
             &mut state.global_state.persistent_state_mut(),

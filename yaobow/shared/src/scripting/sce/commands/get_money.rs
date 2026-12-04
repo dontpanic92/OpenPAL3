@@ -1,7 +1,4 @@
-use crate::{
-    GameType,
-    scripting::sce::{SceCommand, SceState},
-};
+use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
@@ -19,13 +16,13 @@ impl SceCommand for SceCommandGetMoney {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        let is_pal3 = state.asset_mgr().game() == GameType::PAL3;
-        let money = if is_pal3 {
+        let native = state.asset_mgr().game().is_pal3_family();
+        let money = if native {
             state.global_state().persistent_state().money()
         } else {
             99999
         };
-        if is_pal3 && self.var < 0 {
+        if native && self.var < 0 {
             state
                 .global_state_mut()
                 .persistent_state_mut()

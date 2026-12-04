@@ -87,7 +87,7 @@ impl SceVm {
         if self.state.global_state().story_battle().suspended() {
             return None;
         }
-        if self.state.asset_mgr().game() != crate::GameType::PAL3 {
+        if !self.state.asset_mgr().game().is_pal3_family() {
             self.draw_curtain();
         }
 

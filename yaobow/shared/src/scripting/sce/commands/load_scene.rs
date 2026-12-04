@@ -32,7 +32,7 @@ impl SceCommand for SceCommandLoadScene {
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool {
-        let staged = state.asset_mgr().game() == crate::GameType::PAL3;
+        let staged = state.asset_mgr().game().is_pal3_family();
         if staged && !self.painted {
             self.painted = true;
             state.render_loading(0., 0.);
@@ -91,6 +91,11 @@ impl SceCommand for SceCommandLoadScene {
             .global_state_mut()
             .persistent_state_mut()
             .set_scene_name(self.name.clone(), self.sub_name.clone());
+        if let Some(scene) = scene_manager.scn_scene() {
+            scene
+                .inner::<crate::openpal3::scene::ScnScene>()
+                .bind_role_presence(&mut state.global_state_mut().persistent_state_mut());
+        }
         if self.cpk_changed
             || (staged && !state.context().sce_name().eq_ignore_ascii_case(&self.name))
         {

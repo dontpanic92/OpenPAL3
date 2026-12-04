@@ -132,6 +132,110 @@ impl ScriptStraight {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ScriptMotionPose {
+    pub physical: Vec3,
+    pub ground: Vec3,
+    pub logical: Vec3,
+    pub previous: Vec3,
+}
+
+impl ScriptMotionPose {
+    fn publish(&mut self, sample_ground: &mut impl FnMut(&Vec3) -> f32) {
+        self.ground = self.physical;
+        self.ground.y = sample_ground(&self.physical);
+        self.logical = self.ground;
+        self.logical.y += 1.;
+    }
+}
+
+#[derive(Debug)]
+pub struct ScriptStraightMotion {
+    work: Option<ScriptStraight>,
+    pub velocity: ScriptVelocity,
+    speed: f32,
+    force: f32,
+}
+
+impl ScriptStraightMotion {
+    pub fn new(velocity: ScriptVelocity) -> Self {
+        Self {
+            work: None,
+            velocity,
+            speed: 0.,
+            force: 0.,
+        }
+    }
+
+    pub fn request(&mut self, position: Vec3, target: Vec3, speed: f32, force: f32) -> Result<()> {
+        let work = ScriptStraight::request(position, target)?;
+        if work.is_some() {
+            self.speed = speed;
+            self.force = force;
+        }
+        self.work = work;
+        Ok(())
+    }
+
+    pub fn active(&self) -> bool {
+        self.work.is_some()
+    }
+
+    pub fn stop(&mut self) {
+        self.work = None;
+        self.speed = 0.;
+        self.force = 0.;
+        self.velocity.clear();
+    }
+
+    pub fn advance(
+        &mut self,
+        pose: &mut ScriptMotionPose,
+        mode: ScriptMotionMode,
+        delta_sec: f32,
+        height_locked: bool,
+        mut can_move: impl FnMut(Vec3) -> bool,
+        mut sample_ground: impl FnMut(&Vec3) -> f32,
+    ) {
+        if let Some(work) = &self.work {
+            self.velocity
+                .set_desired(work.desired_velocity(pose.physical, self.speed), self.force);
+            if work.reached(pose.physical) {
+                let target = work.target();
+                self.stop();
+                // Native work4 snaps before the enclosing frame snapshots the height guard.
+                pose.previous = target;
+                if can_move(target) {
+                    pose.physical = target;
+                    if !height_locked {
+                        pose.publish(&mut sample_ground);
+                    }
+                }
+            }
+            if matches!(mode, ScriptMotionMode::Npc) || self.active() {
+                self.velocity.advance(mode, self.speed, delta_sec);
+            }
+        }
+        self.velocity.current.y = 0.;
+        if let Some(candidate) = self.velocity.candidate(pose.physical, delta_sec) {
+            let before = *pose;
+            pose.previous = candidate;
+            if can_move(candidate) {
+                pose.physical = candidate;
+                if !height_locked {
+                    pose.publish(&mut sample_ground);
+                    if (f64::from(pose.logical.y) - f64::from(before.logical.y)).abs() > 45. {
+                        pose.physical = before.physical;
+                        pose.ground = before.ground;
+                        pose.logical = before.logical;
+                        self.stop();
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct ScriptBackStep {
     start: Vec3,
@@ -294,6 +398,276 @@ mod tests {
         assert_eq!(bits(state.desired), [0; 3]);
         assert!(state.acceleration.x.is_nan() && state.acceleration.z.is_nan());
         assert!(state.candidate(work.target(), 0.5).is_none());
+    }
+
+    #[test]
+    fn straight_motion_height_guard_uses_logical_pose_and_retains_rejected_candidate() {
+        for height in [56., 56.00001] {
+            let mut pose = ScriptMotionPose {
+                physical: Vec3::new(10., 0., 30.),
+                ground: Vec3::new_zeros(),
+                logical: Vec3::new(10., height, 30.),
+                previous: Vec3::new_zeros(),
+            };
+            let before = pose;
+            let mut motion = ScriptStraightMotion::new(velocity(Vec3::new_zeros()));
+            motion
+                .request(pose.physical, Vec3::new(80., 999., 150.), 80., 800.)
+                .unwrap();
+            motion.advance(
+                &mut pose,
+                ScriptMotionMode::Npc,
+                0.125,
+                false,
+                |_| true,
+                |_| 10.,
+            );
+            assert_ne!(bits(pose.previous), bits(before.physical));
+            if height == 56. {
+                assert!(motion.active());
+                assert_eq!(pose.physical.y, 0.);
+                assert_eq!(pose.ground.y, 10.);
+                assert_eq!(pose.logical.y, 11.);
+            } else {
+                assert!(!motion.active());
+                assert_eq!(bits(pose.physical), bits(before.physical));
+                assert_eq!(bits(pose.ground), bits(before.ground));
+                assert_eq!(bits(pose.logical), bits(before.logical));
+                assert_eq!(bits(motion.velocity.current), [0; 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn straight_motion_final_snap_publishes_before_the_frame_height_guard() {
+        for accepted in [false, true] {
+            let start = Vec3::new(10., 0., 30.);
+            let target = Vec3::new(80., 0., 150.);
+            let mut motion = ScriptStraightMotion::new(velocity(Vec3::new_zeros()));
+            motion.request(start, target, 80., 800.).unwrap();
+            let mut pose = ScriptMotionPose {
+                physical: Vec3::new(80., 0., 151.),
+                ground: Vec3::new_zeros(),
+                logical: Vec3::new(10., -45.5, 30.),
+                previous: start,
+            };
+            let before = pose;
+            motion.advance(
+                &mut pose,
+                ScriptMotionMode::Npc,
+                0.,
+                false,
+                |_| accepted,
+                |_| 110.,
+            );
+            assert!(!motion.active());
+            assert_eq!(bits(pose.previous), bits(target));
+            assert_eq!(
+                bits(pose.physical),
+                bits(if accepted { target } else { before.physical })
+            );
+            assert_eq!(pose.logical.y, if accepted { 111. } else { -45.5 });
+        }
+    }
+
+    #[test]
+    fn straight_motion_near_requests_retain_drift_and_height_locks_skip_publication() {
+        let mut motion = ScriptStraightMotion::new(velocity(Vec3::new(0., 0., -70.)));
+        let position = Vec3::new(10., 0., 30.);
+        motion
+            .request(position, Vec3::new(10., 999., 31.), 200., 1200.)
+            .unwrap();
+        assert!(!motion.active());
+        let mut pose = ScriptMotionPose {
+            physical: position,
+            ground: Vec3::new_zeros(),
+            logical: Vec3::new(10., -45.5, 30.),
+            previous: position,
+        };
+        let before = pose;
+        motion.advance(
+            &mut pose,
+            ScriptMotionMode::Npc,
+            0.125,
+            true,
+            |_| true,
+            |_| panic!("height-locked movement must not sample ground"),
+        );
+        assert_eq!(pose.physical.z, 21.25);
+        assert_eq!(bits(pose.logical), bits(before.logical));
+        assert_eq!(bits(pose.ground), bits(before.ground));
+        assert_eq!(motion.velocity.current.z, -70.);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_STRAIGHT_GROUND_ORACLE from local original actor/terrain controls"]
+    fn straight_motion_matches_original_terrain_pose_and_retirement_frames() {
+        use crate::openpal3::loaders::nav_loader::{NavFile, NavMap, NavMapPoint};
+        use crate::openpal3::scene::scene::Nav;
+        use serde_json::Value;
+
+        let native: Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_STRAIGHT_GROUND_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let scalar = |v: &Value| v.as_f64().unwrap() as f32;
+        let point = |v: &Value| Vec3::new(scalar(&v[0]), scalar(&v[1]), scalar(&v[2]));
+        let pose_from = |v: &Value| ScriptMotionPose {
+            physical: point(&v["position"]),
+            ground: point(&v["ground"]),
+            logical: point(&v["logical"]),
+            previous: point(&v["previous"]),
+        };
+        let check = |pose: &ScriptMotionPose, motion: &ScriptStraightMotion, expected: &Value| {
+            let state = &expected["state"];
+            for (actual, name) in [
+                (pose.physical, "position"),
+                (pose.ground, "ground"),
+                (pose.logical, "logical"),
+                (pose.previous, "previous"),
+                (motion.velocity.current, "velocity"),
+                (motion.velocity.desired, "desired"),
+                (motion.velocity.acceleration, "acceleration"),
+            ] {
+                assert_eq!(
+                    bits(actual),
+                    bits(point(&state[name])),
+                    "{name}: {expected}"
+                );
+            }
+            assert_eq!(motion.active(), state["movement"] == 4, "{expected}");
+            assert_eq!(motion.speed, scalar(&state["speed"]), "{expected}");
+            assert_eq!(motion.force, scalar(&state["force"]), "{expected}");
+            assert_eq!(
+                bits(pose.physical),
+                bits(point(&expected["saved_position"])),
+                "{expected}"
+            );
+        };
+        for case in native["journeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(native["boundaries"].as_array().unwrap())
+        {
+            let before = &case["before"]["state"];
+            let mut pose = pose_from(before);
+            let mut motion = ScriptStraightMotion::new(ScriptVelocity {
+                current: point(&before["velocity"]),
+                desired: point(&before["desired"]),
+                acceleration: point(&before["acceleration"]),
+            });
+            let party = case["primary"] == 2;
+            let running = case["mode"] == 2;
+            motion
+                .request(
+                    pose.physical,
+                    point(&case["target"]),
+                    if running {
+                        200.
+                    } else if party {
+                        100.
+                    } else {
+                        80.
+                    },
+                    if running { 1200. } else { 800. },
+                )
+                .unwrap();
+            check(&pose, &motion, &case["requested"]);
+            let step = scalar(&case["step"]);
+            let nav = Nav::new(
+                NavFile {
+                    version: 2,
+                    maps: vec![NavMap {
+                        layer_triggers: None,
+                        max_coord: Vec3::new(579.25, 0., 583.75),
+                        min_coord: Vec3::new(-192., 0., -192.),
+                        width: 64,
+                        height: 64,
+                        map: (0..64)
+                            .map(|z| {
+                                vec![
+                                    NavMapPoint {
+                                        height: if z >= 22 { 10. + step } else { 10. },
+                                        distance_to_border: 2,
+                                    };
+                                    64
+                                ]
+                            })
+                            .collect(),
+                    }],
+                    unknown2: vec![],
+                },
+                true,
+            );
+            for frame in case["frames"].as_array().unwrap() {
+                let mut candidates = vec![];
+                motion.advance(
+                    &mut pose,
+                    if party {
+                        ScriptMotionMode::Party
+                    } else {
+                        ScriptMotionMode::Npc
+                    },
+                    scalar(&case["delta"]),
+                    case["locked"] == true,
+                    |candidate| {
+                        candidates.push(bits(candidate));
+                        case["accept"] == true
+                    },
+                    |position| nav.role_ground_height(0, position),
+                );
+                check(&pose, &motion, frame);
+                let expected: Vec<_> = frame["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| bits(point(v)))
+                    .collect();
+                assert_eq!(candidates, expected, "{frame}");
+            }
+        }
+        for case in native["snaps"].as_array().unwrap() {
+            let before = &case["before"]["state"];
+            let mut pose = pose_from(before);
+            let mut motion = ScriptStraightMotion::new(ScriptVelocity {
+                current: point(&before["velocity"]),
+                desired: point(&before["desired"]),
+                acceleration: point(&before["acceleration"]),
+            });
+            motion
+                .request(
+                    Vec3::new(10., 0., 30.),
+                    point(&before["target"]),
+                    if case["primary"] == 2 { 100. } else { 80. },
+                    800.,
+                )
+                .unwrap();
+            let mut candidates = vec![];
+            motion.advance(
+                &mut pose,
+                if case["primary"] == 2 {
+                    ScriptMotionMode::Party
+                } else {
+                    ScriptMotionMode::Npc
+                },
+                0.,
+                false,
+                |candidate| {
+                    candidates.push(bits(candidate));
+                    case["accept"] == true
+                },
+                |_| 110.,
+            );
+            check(&pose, &motion, &case["after"]);
+            let expected: Vec<_> = case["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| bits(point(v)))
+                .collect();
+            assert_eq!(candidates, expected, "{case}");
+        }
     }
 
     #[test]

@@ -1,4 +1,3 @@
-use crate::GameType;
 use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
 use imgui::Ui;
@@ -17,7 +16,7 @@ impl SceCommand for SceCommandHaveItem {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        let has_item = state.asset_mgr().game() != GameType::PAL3
+        let has_item = !state.asset_mgr().game().is_pal3_family()
             || state
                 .global_state_mut()
                 .persistent_state()

@@ -16,7 +16,7 @@ pub struct SceCommandRoleMoveBack {
 
 impl SceCommand for SceCommandRoleMoveBack {
     fn initialize(&mut self, scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
-        if state.asset_mgr().game() == crate::GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             if let Some(entity) = scene_manager.get_resolved_role(state, self.role_id) {
                 if let Some(owner) = RoleController::get_role_controller(entity) {
                     owner
@@ -34,7 +34,7 @@ impl SceCommand for SceCommandRoleMoveBack {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == crate::GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             return true;
         }
         scene_manager.resolve_role_mut_do(state, self.role_id, |e, _r| {

@@ -1,7 +1,9 @@
 use radiance::math::Vec3;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use crate::openpal3::loaders::stats::StatsData;
 use crate::openpal3::scene::MechanismState;
@@ -14,6 +16,37 @@ use super::stats::{Resource, StatsState};
 use crate::openpal3::combat::settlement::{BattleFields, SettlementFailure};
 
 pub const PAL3_APP_NAME: &str = "OpenPAL3";
+
+// Live cells capture retirement at serialization, without another director tick.
+type SceneRolePresence = Vec<Option<Rc<Cell<u32>>>>;
+
+fn serialize_role_presence<S: serde::Serializer>(
+    roles: &Option<SceneRolePresence>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    roles
+        .as_ref()
+        .map(|roles| {
+            roles
+                .iter()
+                .map(|role| role.as_ref().map(|presence| presence.get() as u8))
+                .collect::<Vec<_>>()
+        })
+        .serialize(serializer)
+}
+
+fn deserialize_role_presence<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SceneRolePresence>, D::Error> {
+    Ok(
+        Option::<Vec<Option<u8>>>::deserialize(deserializer)?.map(|roles| {
+            roles
+                .into_iter()
+                .map(|role| role.map(|presence| Rc::new(Cell::new(u32::from(presence)))))
+                .collect()
+        }),
+    )
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PersistentState {
@@ -37,6 +70,13 @@ pub struct PersistentState {
     magic: MagicState,
     scene: Option<String>,
     sub_scene: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_role_presence",
+        deserialize_with = "deserialize_role_presence"
+    )]
+    scene_role_presence: Option<SceneRolePresence>,
     #[serde(default)]
     scene_mechanisms: HashMap<String, HashMap<u16, MechanismState>>,
     #[serde(default)]
@@ -61,6 +101,7 @@ impl PersistentState {
             magic: MagicState::default(),
             scene: None,
             sub_scene: None,
+            scene_role_presence: None,
             scene_mechanisms: HashMap::new(),
             scene_object_visibility: HashMap::new(),
         }
@@ -366,7 +407,7 @@ impl PersistentState {
             return false;
         };
         // Native AddItem auto-equips only weapons usable by Jing Tian.
-        if item.category == 11 && item.usable_by[0] {
+        if data.game() == crate::GameType::PAL3 && item.category == 11 && item.usable_by[0] {
             let current = self.stats.character(0).unwrap().equipment()[5];
             let equipped = match current {
                 Some(6603) => {
@@ -385,8 +426,10 @@ impl PersistentState {
             self.stats.set_jingtian_weapon(equipped, data);
         } else {
             self.inventory.add_stack(id, count);
-            for &linked in linked_items(id) {
-                self.inventory.add_stack(linked, 1);
+            if data.game() == crate::GameType::PAL3 {
+                for &linked in linked_items(id) {
+                    self.inventory.add_stack(linked, 1);
+                }
             }
         }
         true
@@ -399,12 +442,14 @@ impl PersistentState {
         }
         self.stats.remove_equipped_item(id, 0..6);
         self.inventory.remove_one(id);
-        for &linked in linked_items(id) {
-            self.inventory.remove_one(linked);
-        }
-        // The extra earth-pearl consumable (6427) is removed only from the bag.
-        for &linked in linked_items(id).iter().take(1) {
-            self.stats.remove_equipped_item(linked, 3..5);
+        if data.game() == crate::GameType::PAL3 {
+            for &linked in linked_items(id) {
+                self.inventory.remove_one(linked);
+            }
+            // The extra earth-pearl consumable (6427) is removed only from the bag.
+            for &linked in linked_items(id).iter().take(1) {
+                self.stats.remove_equipped_item(linked, 3..5);
+            }
         }
         true
     }
@@ -453,6 +498,8 @@ impl PersistentState {
     }
 
     pub fn set_scene_name(&mut self, scene: String, sub_scene: String) {
+        // Even a same-map cached reentry reconstructs actors from authored defaults.
+        self.scene_role_presence = None;
         self.scene = Some(scene);
         self.sub_scene = Some(sub_scene);
     }
@@ -463,6 +510,14 @@ impl PersistentState {
 
     pub fn sub_scene_name(&self) -> Option<String> {
         self.sub_scene.clone()
+    }
+
+    pub(crate) fn scene_role_presence(&self) -> Option<&[Option<Rc<Cell<u32>>>]> {
+        self.scene_role_presence.as_deref()
+    }
+
+    pub(crate) fn bind_scene_role_presence(&mut self, roles: SceneRolePresence) {
+        self.scene_role_presence = Some(roles);
     }
 
     pub fn mechanism_states(

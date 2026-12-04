@@ -17,6 +17,7 @@ use crate::openpal3::{
         lifecycle::{self, BattleId, BattleReturn, LifecycleError, StoryBattleLifecycle},
         settlement::{BattleSettlement, SettlementFailure},
     },
+    scene::EncounterRoleOwner,
 };
 
 use super::persistent_state::PersistentState;
@@ -74,6 +75,7 @@ pub struct GlobalState {
     combat_audio: CombatAudioBank,
     ending_music: EndingMusicState,
     story_battle: StoryBattleLifecycle,
+    encounter_owner: Option<(BattleId, EncounterRoleOwner)>,
     default_scene_bgm: HashMap<String, String>,
     video_player: Box<VideoPlayer>,
     audio_mix: Arc<Pal3AudioMix>,
@@ -99,7 +101,7 @@ impl GlobalState {
         let default_scene_bgm =
             parse_music_mapping(asset_mgr.vfs().read_to_end_from_gbk(music_path).unwrap());
 
-        let role_controlled = if asset_mgr.game() == crate::GameType::PAL3 {
+        let role_controlled = if asset_mgr.game().is_pal3_family() {
             persistent_state.borrow().role_controlled()
         } else {
             0
@@ -108,7 +110,7 @@ impl GlobalState {
             persistent_state,
             audio_engine,
             fop_state: FopState::new(),
-            adv_input: AdventureInput::new(asset_mgr.game() == crate::GameType::PAL3),
+            adv_input: AdventureInput::new(asset_mgr.game().is_pal3_family()),
             role_controlled,
             asset_mgr,
             bgm_source,
@@ -116,6 +118,7 @@ impl GlobalState {
             combat_audio: CombatAudioBank::default(),
             ending_music: Default::default(),
             story_battle: StoryBattleLifecycle::default(),
+            encounter_owner: None,
             default_scene_bgm,
             video_player,
             audio_mix,
@@ -139,8 +142,21 @@ impl GlobalState {
     }
 
     pub fn request_story_battle(&mut self, enemies: [i32; 6]) -> Result<BattleId, LifecycleError> {
+        self.request_battle(enemies, None)
+    }
+
+    /// Submit an already validated formation. World encounter admission is separate.
+    pub(crate) fn request_battle(
+        &mut self,
+        enemies: [i32; 6],
+        owner: Option<EncounterRoleOwner>,
+    ) -> Result<BattleId, LifecycleError> {
+        if owner.is_some() && !self.asset_mgr.game().is_pal3_family() {
+            return Err(LifecycleError::UnsupportedEncounterOwner);
+        }
         let restore_input = self.adv_input_enabled();
         let id = self.story_battle.request(enemies, restore_input)?;
+        self.encounter_owner = owner.map(|owner| (id, owner));
         self.adv_input.enabled = false;
         Ok(id)
     }
@@ -150,7 +166,12 @@ impl GlobalState {
         id: BattleId,
     ) -> Result<Option<BattleReturn>, LifecycleError> {
         let action = self.story_battle.take_return(id)?;
-        if action.is_some() {
+        if let Some(action) = action {
+            if let Some((owner_id, owner)) = self.encounter_owner.take() {
+                if owner_id == id {
+                    owner.finish(action);
+                }
+            }
             self.stop_combat_travel_sounds();
         }
         if let Some(BattleReturn::ContinueStory { restore_input }) = action {
@@ -201,7 +222,7 @@ impl GlobalState {
 
     pub fn set_role_controlled(&mut self, role_controlled: i32) {
         self.role_controlled = role_controlled;
-        if self.asset_mgr.game() == crate::GameType::PAL3 {
+        if self.asset_mgr.game().is_pal3_family() {
             self.persistent_state
                 .borrow_mut()
                 .set_role_controlled(role_controlled);

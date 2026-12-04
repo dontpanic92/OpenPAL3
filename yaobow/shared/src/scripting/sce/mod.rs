@@ -211,7 +211,7 @@ impl SceState {
                 sce,
                 sce_name,
                 options,
-                asset_mgr.game() == crate::GameType::PAL3,
+                asset_mgr.game().is_pal3_family(),
             ),
             run_mode: 1,
             curtain: 1.,
@@ -247,7 +247,7 @@ impl SceState {
     }
 
     pub(super) fn fop_state_mut(&mut self) -> &mut FopState {
-        if self.asset_mgr.game() == crate::GameType::PAL3 {
+        if self.asset_mgr.game().is_pal3_family() {
             self.context.current_proc_context_mut().fop_state_mut()
         } else {
             self.global_state.fop_state_mut()
@@ -263,7 +263,7 @@ impl SceState {
     }
 
     pub fn run_mode(&self) -> i32 {
-        if self.asset_mgr.game() == crate::GameType::PAL3 {
+        if self.asset_mgr.game().is_pal3_family() {
             self.context.run_mode()
         } else {
             self.run_mode
@@ -271,7 +271,7 @@ impl SceState {
     }
 
     pub fn set_run_mode(&mut self, run_mode: i32) {
-        if self.asset_mgr.game() == crate::GameType::PAL3 {
+        if self.asset_mgr.game().is_pal3_family() {
             self.context.set_run_mode(run_mode);
         } else {
             self.run_mode = run_mode;
@@ -306,12 +306,11 @@ impl SceState {
     }
 
     pub(crate) fn poll_native_fade(&self, wait: &mut fade::FadeWait) -> Option<bool> {
-        (self.asset_mgr.game() == crate::GameType::PAL3)
-            .then(|| wait.poll(&mut self.fades.borrow_mut()))
+        (self.asset_mgr.game().is_pal3_family()).then(|| wait.poll(&mut self.fades.borrow_mut()))
     }
 
     pub(crate) fn finish_native_fades(&self, delta_sec: Option<f32>, draw: bool) {
-        if self.asset_mgr.game() != crate::GameType::PAL3 {
+        if !self.asset_mgr.game().is_pal3_family() {
             return;
         }
         let curtain = self.fades.borrow_mut().frame(

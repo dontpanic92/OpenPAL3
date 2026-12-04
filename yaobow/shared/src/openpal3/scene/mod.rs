@@ -17,6 +17,7 @@ mod script_movement;
 mod script_object_queue;
 mod script_path;
 mod script_route;
+mod script_switch;
 mod shadow;
 mod treasure_mouse;
 
@@ -27,20 +28,29 @@ pub(crate) use msh_actor::create_animation_from_msh;
 #[cfg(test)]
 pub(crate) use role_controller::actor_animation_tests::{
     alpha_test_factory, blink_melee_fixture, fixture as role_action_fixture,
+    fixture_for_game as role_action_fixture_for_game,
 };
 pub use role_controller::{
-    RoleAnimationRepeatMode, RoleController, RoleState, create_animated_mesh_from_mv3,
-    create_mv3_entity,
+    EncounterRoleOwner, RoleAnimationRepeatMode, RoleController, RoleState,
+    create_animated_mesh_from_mv3, create_mv3_entity,
 };
+#[cfg(test)]
+pub(crate) use scene::encounter_owner_tests::fixture as encounter_owner_fixture;
 pub use scene::{LadderTestResult, ScnScene};
 pub use script_footprint::{
     ScriptMeshBounds, ScriptPathBox, ScriptPathFootprint, ScriptPathFootprintShape,
 };
-pub use script_movement::{ScriptMotionMode, ScriptStraight, ScriptVelocity};
+pub use script_movement::{
+    ScriptMotionMode, ScriptMotionPose, ScriptStraight, ScriptStraightMotion, ScriptVelocity,
+};
 pub use script_object_queue::{ScriptObjectEvent, ScriptObjectQueue, ScriptObjectTask};
 pub use script_path::{
-    ScriptInitialNavigation, ScriptInitialObject, ScriptPathCell, ScriptPathObject,
-    ScriptPathOccupancy, ScriptPathRegistration, find_script_path,
+    ScriptInitialNavigation, ScriptInitialObject, ScriptPathCell, ScriptPathLayerRestoration,
+    ScriptPathLayerTransfer, ScriptPathObject, ScriptPathOccupancy, ScriptPathRegistration,
+    ScriptPathRestoration, ScriptPathRestorePose, find_script_path,
 };
 pub use script_route::{ScriptRoute, ScriptRouteProjection, ScriptRouteSteering};
+pub use script_switch::{
+    ScriptSwitchLinked, ScriptSwitchNavigation, ScriptSwitchObject, ScriptSwitchRaster,
+};
 pub use shadow::build_role_shadow;

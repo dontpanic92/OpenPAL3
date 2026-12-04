@@ -404,8 +404,8 @@ mod tests {
     use super::*;
     use crate::openpal3::{
         asset_manager::AssetManager,
-        combat::lifecycle::{BattleSettings, StoryBattleLifecycle},
-        scene::{RoleController, mechanism_tests::UnusedFactory},
+        combat::lifecycle::{BattleSettings, LifecycleError, StoryBattleLifecycle},
+        scene::{RoleController, encounter_owner_fixture, mechanism_tests::UnusedFactory},
         states::{persistent_state::PersistentState, stats::Resource},
     };
     use radiance::{
@@ -443,6 +443,204 @@ mod tests {
 
     impl AudioMemorySource for SilentSource {
         fn set_data(&mut self, _: Vec<u8>, _: Codec) {}
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_ENCOUNTER_RETURN_ORACLE; controlled settlement"]
+    fn original_battle_owner_host_handoffs_match_without_retiring_on_failed_requests_or_commits() {
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let assets = Rc::new(AssetManager::new(Rc::new(UnusedFactory), vfs.clone()));
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ENCOUNTER_RETURN_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let cases = native["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 72);
+        for (index, case) in cases.iter().enumerate() {
+            let mut state = GlobalState::new(
+                assets.clone(),
+                Rc::new(SilentAudio),
+                Rc::new(RefCell::new(PersistentState::new("OpenPAL3".into()))),
+            );
+            let enemies = [7301, 0, 0, 0, 0, 0];
+            let stale = state.request_story_battle(enemies).unwrap();
+            state.story_battle_mut().begin(stale).unwrap();
+            state
+                .story_battle_mut()
+                .finish_presentation(stale, BattleOutcome::Victory)
+                .unwrap();
+            state
+                .story_battle_mut()
+                .settle(stale, || Ok::<_, ()>(()))
+                .unwrap();
+            state.take_battle_return(stale).unwrap();
+
+            let (source, roles) = encounter_owner_fixture(crate::GameType::PAL3);
+            let presence = case["presence"].as_u64().unwrap() as u32;
+            for (_, role) in &roles {
+                role.inner::<RoleController>().set_native_presence(presence);
+            }
+            let restore_input = index % 2 == 0;
+            state.set_adv_input_enabled(restore_input);
+            assert_eq!(
+                state.request_battle([-1, 0, 0, 0, 0, 0], source.capture_encounter_owner(2)),
+                Err(LifecycleError::InvalidEnemy)
+            );
+            assert_eq!(state.adv_input_enabled(), restore_input);
+            state
+                .story_battle_mut()
+                .configure(BattleSettings {
+                    game_over_enabled: case["game_over_enabled"].as_bool().unwrap(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let owner = match case["owner_kind"].as_str().unwrap() {
+                "enemy" => source.capture_encounter_owner(1),
+                "other" => source.capture_encounter_owner(2),
+                "none" => None,
+                _ => panic!("Unknown supplied owner"),
+            };
+            let id = state.request_battle(enemies, owner).unwrap();
+            assert!(!state.adv_input_enabled());
+            assert_eq!(
+                state.request_battle(enemies, source.capture_encounter_owner(2)),
+                Err(LifecycleError::Busy)
+            );
+            assert_eq!(
+                state.take_battle_return(stale),
+                Err(LifecycleError::UnknownBattle)
+            );
+            state.story_battle_mut().begin(id).unwrap();
+            let outcome = match case["result"].as_u64().unwrap() {
+                2 => BattleOutcome::Victory,
+                3 => BattleOutcome::Defeat,
+                4 => BattleOutcome::Other,
+                _ => panic!("Unverified battle result"),
+            };
+            state
+                .story_battle_mut()
+                .finish_presentation(id, outcome)
+                .unwrap();
+            assert!(
+                state
+                    .story_battle_mut()
+                    .settle(id, || Err("failed commit"))
+                    .is_err()
+            );
+            assert_eq!(
+                state.take_battle_return(id),
+                Err(LifecycleError::WrongPhase)
+            );
+            // Result4 still uses a controlled commit, not admitted escape settlement.
+            let action = state
+                .story_battle_mut()
+                .settle(id, || Ok::<_, ()>(()))
+                .unwrap();
+            for (_, role) in &roles {
+                assert_eq!(role.inner::<RoleController>().presence(), presence);
+            }
+            assert_eq!(state.take_battle_return(id).unwrap(), Some(action));
+            let game_over = case["game_over"].as_bool().unwrap();
+            assert_eq!(action == BattleReturn::GameOver, game_over);
+            assert_eq!(state.adv_input_enabled(), restore_input && !game_over);
+            for ((entity, role), native_slot) in roles.iter().zip([0, 2, 1]) {
+                let expected = case["after"][native_slot].as_u64().unwrap() as u32;
+                assert_eq!(
+                    role.inner::<RoleController>().presence(),
+                    expected,
+                    "case {index}, native owner {native_slot}"
+                );
+                assert_eq!(entity.visible(), expected != 0);
+            }
+            if game_over {
+                assert_eq!(state.take_battle_return(id).unwrap(), None);
+            } else {
+                for (_, role) in &roles {
+                    role.inner::<RoleController>().set_active(true);
+                }
+                let next = state.request_story_battle(enemies).unwrap();
+                assert_eq!(
+                    state.take_battle_return(id),
+                    Err(LifecycleError::UnknownBattle)
+                );
+                state.story_battle_mut().begin(next).unwrap();
+                state
+                    .story_battle_mut()
+                    .finish_presentation(next, BattleOutcome::Victory)
+                    .unwrap();
+                state
+                    .story_battle_mut()
+                    .settle(next, || Ok::<_, ()>(()))
+                    .unwrap();
+                state.take_battle_return(next).unwrap();
+                assert!(
+                    roles
+                        .iter()
+                        .all(|(_, role)| role.inner::<RoleController>().is_active())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pal3a_captured_encounter_owner_settles_and_restores_input() {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("music.txt"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let fixture = Fixture(
+            std::env::temp_dir().join(format!("yaobow-pal3a-owner-{}", std::process::id(),)),
+        );
+        std::fs::create_dir(&fixture.0).unwrap();
+        std::fs::write(fixture.0.join("music.txt"), "").unwrap();
+        let vfs = mini_fs::MiniFs::new(true).mount(
+            "/basedata/basedata/datascript",
+            mini_fs::LocalFs::new(&fixture.0),
+        );
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(vfs),
+            crate::GameType::PAL3A,
+        ));
+        let mut state = GlobalState::new(
+            assets,
+            Rc::new(SilentAudio),
+            Rc::new(RefCell::new(PersistentState::new("OpenPAL3A".into()))),
+        );
+        let (source, roles) = encounter_owner_fixture(crate::GameType::PAL3A);
+        let id = state
+            .request_battle(
+                [7301, 0, 0, 0, 0, 0],
+                Some(source.capture_encounter_owner(1).unwrap()),
+            )
+            .unwrap();
+        assert!(!state.adv_input_enabled());
+        assert!(roles[0].1.inner::<RoleController>().is_active());
+        state.story_battle_mut().begin(id).unwrap();
+        state
+            .story_battle_mut()
+            .finish_presentation(id, BattleOutcome::Victory)
+            .unwrap();
+        state
+            .story_battle_mut()
+            .settle(id, || Ok::<_, ()>(()))
+            .unwrap();
+        assert_eq!(
+            state.take_battle_return(id).unwrap(),
+            Some(BattleReturn::ContinueStory {
+                restore_input: true
+            })
+        );
+        assert!(!roles[0].1.inner::<RoleController>().is_active());
+        assert!(roles[1].1.inner::<RoleController>().is_active());
+        assert!(state.adv_input_enabled());
+        assert!(!state.story_battle().suspended());
     }
 
     #[test]
@@ -519,7 +717,7 @@ mod tests {
         );
         assert!(adventure.is_active());
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
-        for (enemy, outcome, restore_input, game_over, max_rounds, cast_stage) in [
+        for (case_index, (enemy, outcome, restore_input, game_over, max_rounds, cast_stage)) in [
             (7301, BattleOutcome::Victory, true, true, i32::MAX, None),
             (7301, BattleOutcome::Victory, false, true, i32::MAX, None),
             (706, BattleOutcome::Defeat, true, false, i32::MAX, None),
@@ -551,7 +749,10 @@ mod tests {
                 Some("xue_jian"),
             ),
             (7301, BattleOutcome::Defeat, false, true, i32::MAX, None),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let xue_trial = cast_stage == Some("xue_jian");
             let cast_stage = cast_stage.filter(|stage| *stage != "xue_jian");
             let enemy_slot = if xue_trial { 8 } else { 5 };
@@ -591,20 +792,26 @@ mod tests {
                 .unwrap();
             state.set_adv_input_enabled(restore_input);
             let before = persistent.borrow().battle_fields();
-            let id = state
-                .request_story_battle(if xue_trial {
-                    [0, 0, 0, 706, 706, 0]
-                } else {
-                    [
-                        enemy as i32,
-                        0,
-                        0,
-                        0,
-                        0,
-                        if cast_stage.is_some() { 7301 } else { 0 },
-                    ]
-                })
-                .unwrap();
+            let (owner_scene, owner_roles) = encounter_owner_fixture(crate::GameType::PAL3);
+            let owned = case_index % 2 == 1;
+            let enemies = if xue_trial {
+                [0, 0, 0, 706, 706, 0]
+            } else {
+                [
+                    enemy as i32,
+                    0,
+                    0,
+                    0,
+                    0,
+                    if cast_stage.is_some() { 7301 } else { 0 },
+                ]
+            };
+            let id = if owned {
+                state.request_battle(enemies, owner_scene.capture_encounter_owner(2))
+            } else {
+                state.request_story_battle(enemies)
+            }
+            .unwrap();
             let mut driver = StoryBattleTrial::default();
             driver.ui_skin = skin.clone();
             assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
@@ -937,6 +1144,13 @@ mod tests {
             assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
             assert!(driver.active.is_none());
             let returned = outcome == BattleOutcome::Victory || !game_over;
+            assert_eq!(
+                owner_roles[1].1.inner::<RoleController>().is_active(),
+                !owned || !returned,
+                "Only a returning battle's captured instance may retire"
+            );
+            assert!(owner_roles[0].1.inner::<RoleController>().is_active());
+            assert!(owner_roles[2].1.inner::<RoleController>().is_active());
             assert_eq!(
                 std::ptr::eq(&*scenes.scene().unwrap(), &*adventure),
                 returned

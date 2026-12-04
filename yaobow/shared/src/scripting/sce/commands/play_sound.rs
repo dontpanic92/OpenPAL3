@@ -27,7 +27,7 @@ impl Debug for SceCommandPlaySound {
 
 impl SceCommand for SceCommandPlaySound {
     fn initialize(&mut self, _scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
-        if state.asset_mgr().game() == crate::GameType::PAL3 {
+        if state.asset_mgr().game().is_pal3_family() {
             if self.times == -1 {
                 state.global_state_mut().stop_combat_sound(&self.name);
             } else if let Err(e) = state
@@ -61,7 +61,7 @@ impl SceCommand for SceCommandPlaySound {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if state.asset_mgr().game() == crate::GameType::PAL3 || self.times <= 1 {
+        if state.asset_mgr().game().is_pal3_family() || self.times <= 1 {
             return true;
         }
 

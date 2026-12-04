@@ -124,7 +124,7 @@ impl AdventureDirector {
         status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
         fades: Rc<RefCell<FadeController>>,
     ) -> Self {
-        if asset_mgr.game() == crate::GameType::PAL3 {
+        if asset_mgr.game().is_pal3_family() {
             fades.borrow_mut().clear();
         }
         let mut p_state = PersistentState::new(app_name.to_string());
@@ -207,7 +207,7 @@ impl AdventureDirector {
             return None;
         }
 
-        let show_loading = asset_mgr.game() == crate::GameType::PAL3;
+        let show_loading = asset_mgr.game().is_pal3_family();
         if show_loading {
             fades.borrow_mut().clear();
         }
@@ -429,7 +429,13 @@ impl IDirectorImpl for AdventureDirector {
             props.sce_vm.state().finish_native_fades(None, true);
             return None;
         }
-        if props.sce_vm.global_state().asset_mgr().game() == crate::GameType::PAL3 {
+        if props
+            .sce_vm
+            .global_state()
+            .asset_mgr()
+            .game()
+            .is_pal3_family()
+        {
             props
                 .sce_vm
                 .global_state_mut()
@@ -509,6 +515,10 @@ impl AdventureDirectorProps {
         let scn = component.inner::<crate::openpal3::scene::ScnScene>();
         let global_state = self.sce_vm.global_state_mut();
         scn.restore_mechanisms(&global_state.persistent_state());
+        if let Err(error) = scn.restore_role_presence(&global_state.persistent_state()) {
+            log::warn!("Cannot restore scene role presence: {error:#}");
+        }
+        scn.bind_role_presence(&mut global_state.persistent_state_mut());
         let role_entity = scn
             .get_role_entity(global_state.role_controlled())
             .unwrap_or_else(|| {
@@ -517,7 +527,7 @@ impl AdventureDirectorProps {
             });
         let role = RoleController::get_role_controller(role_entity.clone()).unwrap();
         role.inner::<RoleController>().set_active(true);
-        if global_state.asset_mgr().game() == crate::GameType::PAL3 {
+        if global_state.asset_mgr().game().is_pal3_family() {
             role.inner::<RoleController>().set_nav_layer(
                 global_state
                     .persistent_state()
@@ -682,8 +692,11 @@ impl AdventureDirectorProps {
             );
             let procs = scene.update_mechanisms(delta_sec);
             scene.update_treasure_mouse(delta_sec);
-            let hazard = scene.update_hazard_damage(delta_sec, &mut self.hazard_cooldown);
-            let native_pal3 = self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3;
+            let game = self.sce_vm.state().asset_mgr().game();
+            // PAL3A character initialization/growth is not PAL3's hard-coded stat model.
+            let hazard = (game == crate::GameType::PAL3)
+                .then(|| scene.update_hazard_damage(delta_sec, &mut self.hazard_cooldown))
+                .flatten();
             let rewards = scene.take_pickup_rewards();
             let chest_rewards = scene.take_chest_rewards();
             let notices = scene.take_mechanism_notices();
@@ -710,7 +723,7 @@ impl AdventureDirectorProps {
                         apply_pickup_rewards(&mut persistent, data, rewards);
                 }
                 for reward in chest_rewards {
-                    if reward.experience != 0 {
+                    if reward.experience != 0 && game == crate::GameType::PAL3 {
                         persistent
                             .stats_mut()
                             .add_experience(reward.role, reward.experience);
@@ -720,7 +733,7 @@ impl AdventureDirectorProps {
                     log::info!("PAL3 chest reward: {reward:?}");
                 }
                 scene.snapshot_mechanisms(&mut persistent);
-                if let Some((entity, _)) = player.filter(|_| native_pal3) {
+                if let Some((entity, _)) = player.filter(|_| game.is_pal3_family()) {
                     persistent.set_position(entity.transform().borrow().position());
                     if let Some(controller) = RoleController::get_role_controller(entity) {
                         persistent.set_nav_layer(controller.inner::<RoleController>().nav_layer());

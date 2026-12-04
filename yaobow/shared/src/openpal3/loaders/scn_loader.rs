@@ -112,11 +112,12 @@ pub struct ScnRole {
     pub nav_layer: u32,
     pub position_x: f32,
     pub position_z: f32,
-    // Offset 0x54: a {0, 1} flag, NOT a world-Y coordinate. Roles carry no
-    // stored Y; their height is derived from the nav map of their layer.
+    // Offset 0x54: authored presence; PAL3 4171f0 zero-extends its low byte.
     pub flag_0x54: u32,
+    // Offset 0x58: authored work mode. NPC mode3 uses a fixed render height.
     pub dw58: u32,
     pub sce_proc_id: u32,
+    // Offset 0x60: float bits for that fixed height (PAL3 417289..4172b3).
     pub dw60: u32,
     pub action_name: String,
     // Ordinary encounter palette at 0x74..0x7c; native caller 0x407560.
@@ -269,6 +270,11 @@ fn read_scn_role(reader: &mut dyn Read) -> ScnRole {
         move_speed,
         dw154,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn read_script_node_fixture(bytes: &[u8]) -> ScnNode {
+    read_scn_node(&mut std::io::Cursor::new(bytes), GameType::PAL3)
 }
 
 fn read_scn_node(reader: &mut dyn Read, game: GameType) -> ScnNode {

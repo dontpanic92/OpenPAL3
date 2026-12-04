@@ -5628,13 +5628,41 @@ fn shipped_chest_uses_real_animation_duration_and_broken_model() {
 #[test]
 #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
 fn shipped_deferred_scene_loading_matches_synchronous_entities_and_finishes_once() {
+    check_deferred_scene_loading(
+        crate::GameType::PAL3,
+        &std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH"),
+        &[("m01", "1"), ("m24", "3")],
+    );
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_deferred_scene_loading_matches_synchronous_entities_and_finishes_once() {
+    check_deferred_scene_loading(
+        crate::GameType::PAL3A,
+        &std::env::var("PAL3A_ASSET_PATH").expect("PAL3A_ASSET_PATH"),
+        &[("m12", "1"), ("m12", "2")],
+    );
+}
+
+fn check_deferred_scene_loading(game: crate::GameType, path: &str, scenes: &[(&str, &str)]) {
     use crate::openpal3::comdef::IScnSceneComponent;
     use radiance::comdef::{IScene, ISceneExt};
-    let path = std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH");
-    let assets = Rc::new(AssetManager::new(
+    let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(UnusedFactory),
-        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(path), None)),
+        game,
     ));
+    let data = assets.stats_data();
+    assert_eq!(
+        (data.items().count(), data.magics().count()),
+        if game == crate::GameType::PAL3A {
+            (501, 159)
+        } else {
+            (408, 187)
+        },
+        "Each title must select its own catalog, even when both databases are present",
+    );
     let entities = |root: &crosscom::ComRc<IScene>| {
         root.root_entities()
             .iter()
@@ -5648,7 +5676,7 @@ fn shipped_deferred_scene_loading_matches_synchronous_entities_and_finishes_once
             })
             .collect::<Vec<_>>()
     };
-    for (name, block) in [("m01", "1"), ("m24", "3")] {
+    for &(name, block) in scenes {
         let synchronous = assets.load_scn(name, block);
         let sync_component = synchronous
             .get_component(IScnSceneComponent::uuid())
@@ -6169,19 +6197,10 @@ fn initial_navigation_layer_normalization_does_not_skip_unsupported_objects() {
 }
 
 #[test]
-fn initial_navigation_snapshot_is_not_enabled_for_pal3a() {
-    let scene = scene_with_nav(
-        vec![],
-        "m17",
-        NavFile {
-            version: 1,
-            maps: vec![],
-            unknown2: vec![],
-        },
-        crate::GameType::PAL3A,
-    );
+fn initial_navigation_snapshot_is_enabled_for_pal3a() {
+    let scene = scene_with_nav(vec![], "m17", gate_nav(), crate::GameType::PAL3A);
     scene.load_objects_for_test();
-    assert!(scene.script_initial_navigation().is_err());
+    assert!(scene.script_initial_navigation().is_ok());
 }
 
 #[test]
@@ -6962,21 +6981,38 @@ fn mechanism_gate_restores_easing_then_opens_only_m09_group_two_and_fires_link_o
 }
 
 #[test]
-fn mechanism_pal3a_retains_navigation_word_and_has_no_new_native_objects() {
+fn mechanism_pal3a_shares_native_objects_and_navigation_without_pal3_map_overrides() {
     let scene = scene_with_nav(
         vec![node(2, 7, u16::MAX), node(33, 31, u16::MAX)],
         "m09",
         gate_nav(),
         crate::GameType::PAL3A,
     );
+    assert_eq!(scene.nav().get(0, 2, 0).unwrap().distance_to_border, 5);
     scene.trigger_mechanism(2);
     scene.trigger_mechanism(33);
     assert!(scene.update_mechanisms(10.).is_empty());
     let mut saved = PersistentState::new("PAL3A".into());
     scene.snapshot_mechanisms(&mut saved);
-    assert!(saved.mechanism_states("m09", "7").unwrap().is_empty());
-    assert_eq!(scene.nav().get(0, 0, 0).unwrap().distance_to_border, 0x0200);
-    assert!(scene.nav().script_path_cell(0, 0, 0, None).is_none());
+    assert_eq!(saved.mechanism_states("m09", "7").unwrap().len(), 2);
+    assert_eq!(scene.nav().get(0, 0, 0).unwrap().distance_to_border, 0);
+    assert_eq!(scene.nav().get(0, 2, 0).unwrap().distance_to_border, 5);
+    assert_eq!(
+        scene
+            .nav()
+            .script_path_cell(0, 2, 0, None)
+            .unwrap()
+            .clearance,
+        5
+    );
+    let restored = scene_with_nav(
+        vec![node(2, 7, u16::MAX), node(33, 31, u16::MAX)],
+        "m09",
+        gate_nav(),
+        crate::GameType::PAL3A,
+    );
+    restored.restore_mechanisms(&saved);
+    assert_eq!(restored.nav().get(0, 2, 0).unwrap().distance_to_border, 5);
 }
 
 #[test]
@@ -7070,13 +7106,62 @@ fn plate_floor_has_inset_native_height_and_lowers_the_grounded_player() {
 }
 
 #[test]
-fn platform_and_mover_floors_never_lower_authored_nav_ground() {
-    for kind in [22, 34] {
-        for ground in [0., 42.] {
-            let scene = floor_scene_with_height(kind, ground);
-            scene.update_mechanisms(0.);
-            assert_eq!(scene.nav().get(0, 7, 7).unwrap().height, ground.max(10.));
+fn platform_and_mover_floors_use_live_clearance_to_select_authored_ground() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        for kind in [22, 34] {
+            for ground in [0., 42.] {
+                let scene = floor_scene_with_height(kind, ground, game);
+                scene.update_mechanisms(0.);
+                assert_eq!(scene.nav().get(0, 7, 7).unwrap().height, 10.);
+                scene.nav().set_script_group_passable(0, true);
+                assert_eq!(scene.nav().get(0, 7, 7).unwrap().height, ground.max(10.));
+                scene.nav().set_script_group_passable(0, false);
+                assert_eq!(scene.nav().get(0, 7, 7).unwrap().height, 10.);
+            }
         }
+    }
+}
+
+#[test]
+fn native_ground_queries_truncate_cells_and_return_zero_outside_navigation() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let scene = floor_scene_with_height(22, 42., game);
+        for cell in [(-0.5, 0.), (0., 0.), (14.999, 0.), (0., -0.5)] {
+            assert_eq!(scene.get_height(0, cell), 42.);
+        }
+        for cell in [(-1., 0.), (0., -1.), (15., 0.), (0., 15.)] {
+            assert_eq!(scene.get_height(0, cell), 0.);
+        }
+    }
+}
+
+#[test]
+fn native_role_ground_uses_fixed_cells_and_keeps_boundary_precision() {
+    let nav = super::scene::Nav::new(
+        NavFile {
+            version: 1,
+            maps: vec![NavMap {
+                layer_triggers: None,
+                min_coord: Vec3::new(-12., 0., -12.),
+                max_coord: Vec3::new(23., 0., 11.),
+                width: 2,
+                height: 1,
+                map: vec![
+                    [10., 20.]
+                        .into_iter()
+                        .map(|height| NavMapPoint {
+                            height,
+                            distance_to_border: 2,
+                        })
+                        .collect(),
+                ],
+            }],
+            unknown2: vec![],
+        },
+        true,
+    );
+    for (x, height) in [(-1e-8, 10.), (0., 20.), (1e-8, 20.)] {
+        assert_eq!(nav.role_ground_height(0, &Vec3::new(x, 999., -6.)), height,);
     }
 }
 
@@ -7098,10 +7183,10 @@ fn plate_approach_cancels_when_controlled_player_is_replaced() {
 }
 
 fn floor_scene(kind: u16) -> ScnScene {
-    floor_scene_with_height(kind, 0.)
+    floor_scene_with_height(kind, 0., crate::GameType::PAL3)
 }
 
-fn floor_scene_with_height(kind: u16, height: f32) -> ScnScene {
+fn floor_scene_with_height(kind: u16, height: f32, game: crate::GameType) -> ScnScene {
     let mut bridge = node(2, kind, u16::MAX);
     bridge.position = Vec3::new(150., 10., 150.);
     let mut nodes = vec![];
@@ -7134,7 +7219,7 @@ fn floor_scene_with_height(kind: u16, height: f32) -> ScnScene {
             .collect(),
         unknown2: vec![],
     };
-    let scene = scene_with_nav(nodes, "m19", nav, crate::GameType::PAL3);
+    let scene = scene_with_nav(nodes, "m19", nav, game);
     let entity = scene.get_root_object(2).unwrap();
     attach_bounds(
         &entity,
@@ -7239,14 +7324,25 @@ fn bind_player(
     layer: usize,
     with_action: bool,
 ) -> Option<crosscom::ComRc<IAnimatedMeshComponent>> {
+    bind_player_for_game(scene, position, layer, with_action, crate::GameType::PAL3)
+}
+
+fn bind_player_for_game(
+    scene: &ScnScene,
+    position: Vec3,
+    layer: usize,
+    with_action: bool,
+    game: crate::GameType,
+) -> Option<crosscom::ComRc<IAnimatedMeshComponent>> {
     use super::{RoleAnimationRepeatMode, RoleController};
     use crate::openpal3::comdef::IRoleController;
     let player = scene.get_role_entity(0).unwrap();
     player.transform().borrow_mut().set_position(&position);
     let factory = Rc::new(UnusedFactory);
-    let assets = Rc::new(AssetManager::new(
+    let assets = Rc::new(AssetManager::new_for_game(
         factory.clone(),
         Rc::new(mini_fs::MiniFs::new(true)),
+        game,
     ));
     let clip = || {
         let clip = AnimatedMeshComponent::new(player.clone(), factory.clone());
@@ -7284,86 +7380,88 @@ fn bind_player(
 #[test]
 fn mechanism_platform_carries_rider_and_switch_across_layers_and_restores_in_flight() {
     use super::RoleController;
-    let scene = floor_scene(22);
-    bind_player(&scene, Vec3::new(150., 10., 150.), 0, false);
-    scene.trigger_mechanism(2);
-    scene.update_mechanisms(0.5);
-    let player = scene.get_role_entity(0).unwrap();
-    assert_eq!(
-        Vec3::sub(
-            &player.transform().borrow().position(),
-            &Vec3::new(150., 25., 150.)
-        )
-        .norm2(),
-        0.
-    );
-    assert_eq!(
-        scene
-            .get_root_object(9)
-            .unwrap()
-            .transform()
-            .borrow()
-            .position()
-            .y,
-        25.
-    );
-    assert_eq!(scene.get_height(0, (7., 7.)), 25.);
-    let mut saved = PersistentState::new("OpenPAL3".into());
-    scene.snapshot_mechanisms(&mut saved);
-    let saved: PersistentState =
-        serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let scene = floor_scene_with_height(22, 0., game);
+        bind_player_for_game(&scene, Vec3::new(150., 10., 150.), 0, false, game);
+        scene.trigger_mechanism(2);
+        scene.update_mechanisms(0.5);
+        let player = scene.get_role_entity(0).unwrap();
+        assert_eq!(
+            Vec3::sub(
+                &player.transform().borrow().position(),
+                &Vec3::new(150., 25., 150.)
+            )
+            .norm2(),
+            0.
+        );
+        assert_eq!(
+            scene
+                .get_root_object(9)
+                .unwrap()
+                .transform()
+                .borrow()
+                .position()
+                .y,
+            25.
+        );
+        assert_eq!(scene.get_height(0, (7., 7.)), 25.);
+        let mut saved = PersistentState::new(game.app_name().into());
+        scene.snapshot_mechanisms(&mut saved);
+        let saved: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
 
-    let restored = floor_scene(22);
-    bind_player(&restored, Vec3::new(150., 25., 150.), 0, false);
-    restored.restore_mechanisms(&saved);
-    restored.update_mechanisms(0.5);
-    let player = restored.get_role_entity(0).unwrap();
-    let controller = RoleController::get_role_controller(player.clone()).unwrap();
-    assert_eq!(
-        Vec3::sub(
-            &player.transform().borrow().position(),
-            &Vec3::new(150., 40., 150.)
-        )
-        .norm2(),
-        0.
-    );
-    assert_eq!(controller.inner::<RoleController>().nav_layer(), 1);
-    assert_eq!(restored.nav().get(0, 7, 7).unwrap().distance_to_border, 0);
-    assert_eq!(restored.get_height(1, (7., 7.)), 40.);
-    let mut upper = PersistentState::new("OpenPAL3".into());
-    restored.snapshot_mechanisms(&mut upper);
-    assert_eq!(
-        upper.mechanism_states("m19", "7").unwrap()[&9].layer,
-        Some(1)
-    );
-    restored.set_mechanism_player(Some((player.clone(), 1)));
-    restored.trigger_mechanism(2);
-    restored.update_mechanisms(1.);
-    assert_eq!(
-        Vec3::sub(
-            &player.transform().borrow().position(),
-            &Vec3::new(150., 10., 150.)
-        )
-        .norm2(),
-        0.
-    );
-    assert_eq!(controller.inner::<RoleController>().nav_layer(), 0);
-    let mut saved = PersistentState::new("OpenPAL3".into());
-    restored.snapshot_mechanisms(&mut saved);
-    let states = saved.mechanism_states("m19", "7").unwrap();
-    assert_eq!(states[&9].layer, Some(0));
-    assert_eq!(
-        restored
-            .get_root_object(9)
-            .unwrap()
-            .transform()
-            .borrow()
-            .position()
-            .y,
-        10.
-    );
-    assert_eq!(restored.get_height(0, (7., 7.)), 10.);
-    assert_eq!(restored.nav().get(1, 7, 7).unwrap().distance_to_border, 0);
+        let restored = floor_scene_with_height(22, 0., game);
+        bind_player_for_game(&restored, Vec3::new(150., 25., 150.), 0, false, game);
+        restored.restore_mechanisms(&saved);
+        restored.update_mechanisms(0.5);
+        let player = restored.get_role_entity(0).unwrap();
+        let controller = RoleController::get_role_controller(player.clone()).unwrap();
+        assert_eq!(
+            Vec3::sub(
+                &player.transform().borrow().position(),
+                &Vec3::new(150., 40., 150.)
+            )
+            .norm2(),
+            0.
+        );
+        assert_eq!(controller.inner::<RoleController>().nav_layer(), 1);
+        assert_eq!(restored.nav().get(0, 7, 7).unwrap().distance_to_border, 0);
+        assert_eq!(restored.get_height(1, (7., 7.)), 40.);
+        let mut upper = PersistentState::new("OpenPAL3".into());
+        restored.snapshot_mechanisms(&mut upper);
+        assert_eq!(
+            upper.mechanism_states("m19", "7").unwrap()[&9].layer,
+            Some(1)
+        );
+        restored.set_mechanism_player(Some((player.clone(), 1)));
+        restored.trigger_mechanism(2);
+        restored.update_mechanisms(1.);
+        assert_eq!(
+            Vec3::sub(
+                &player.transform().borrow().position(),
+                &Vec3::new(150., 10., 150.)
+            )
+            .norm2(),
+            0.
+        );
+        assert_eq!(controller.inner::<RoleController>().nav_layer(), 0);
+        let mut saved = PersistentState::new("OpenPAL3".into());
+        restored.snapshot_mechanisms(&mut saved);
+        let states = saved.mechanism_states("m19", "7").unwrap();
+        assert_eq!(states[&9].layer, Some(0));
+        assert_eq!(
+            restored
+                .get_root_object(9)
+                .unwrap()
+                .transform()
+                .borrow()
+                .position()
+                .y,
+            10.
+        );
+        assert_eq!(restored.get_height(0, (7., 7.)), 10.);
+        assert_eq!(restored.nav().get(1, 7, 7).unwrap().distance_to_border, 0);
+    }
 }
 
 #[test]
