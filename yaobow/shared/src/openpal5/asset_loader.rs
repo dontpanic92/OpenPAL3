@@ -81,6 +81,7 @@ pub struct AssetLoader {
     component_factory: Rc<dyn ComponentFactory>,
     pub index: HashMap<u32, AssetItem>,
     npc_models: HashMap<i32, i32>,
+    npc_names: HashMap<i32, String>,
     map_names: HashMap<i32, String>,
     strings: HashMap<i32, String>,
     music_paths: HashMap<i32, String>,
@@ -95,6 +96,7 @@ impl AssetLoader {
         let index = load_index(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
         let npc_models = load_npc_models(&vfs);
+        let npc_names = load_npc_names(&vfs);
         let map_names = load_map_names(&vfs);
         let strings = load_strings(&vfs);
         let music_paths = load_path_list(&vfs, "/Config/Data/music.lst");
@@ -105,6 +107,7 @@ impl AssetLoader {
             vfs,
             index,
             npc_models,
+            npc_names,
             map_names,
             strings,
             music_paths,
@@ -315,6 +318,10 @@ impl AssetLoader {
         self.npc_models.get(&npc_id).copied()
     }
 
+    pub fn npc_name(&self, npc_id: i32) -> Option<&str> {
+        self.npc_names.get(&npc_id).map(String::as_str)
+    }
+
     pub fn map_name(&self, map_id: i32) -> Option<&str> {
         self.map_names.get(&map_id).map(String::as_str)
     }
@@ -355,6 +362,15 @@ impl AssetLoader {
             .get(&sound_id)
             .ok_or_else(|| anyhow::anyhow!("PAL5 sound id {sound_id} is unknown"))?;
         Ok(self.vfs.read_to_end(format!("/Sound/{path}"))?)
+    }
+
+    pub fn load_ui_image(&self, name: &str) -> anyhow::Result<image::RgbaImage> {
+        let path = format!("/Texture/UI/UIP5/{name}.dds");
+        Ok(image::load_from_memory_with_format(
+            &self.vfs.read_to_end(path)?,
+            image::ImageFormat::Dds,
+        )?
+        .to_rgba8())
     }
 
     /// Decode the map's per-map atmosphere (`Map/<map>/envinfo.env`):
@@ -492,6 +508,21 @@ fn load_npc_models(vfs: &MiniFs) -> HashMap<i32, i32> {
             let id = xml_attr(row, "编号")?.parse().ok()?;
             let model_id = xml_attr(row, "模型id")?.parse().ok()?;
             Some((id, model_id))
+        })
+        .collect()
+}
+
+fn load_npc_names(vfs: &MiniFs) -> HashMap<i32, String> {
+    let Ok(raw) = vfs.read_to_end("/Config/Data/npcdata.xml") else {
+        return HashMap::new();
+    };
+    decode_gbk(raw)
+        .lines()
+        .filter_map(|line| {
+            let row = line.trim();
+            let id = xml_attr(row, "编号")?.parse().ok()?;
+            let name = xml_attr(row, "名称")?;
+            Some((id, name))
         })
         .collect()
 }

@@ -24,7 +24,7 @@ use radiance::comdef::{
 use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
 use radiance::radiance::UiManager;
-use radiance::rendering::{ComponentFactory, VideoPlayer};
+use radiance::rendering::{ComponentFactory, Sprite, VideoPlayer};
 use radiance::utils::act_drop::ActDrop;
 use radiance::utils::interp_value::InterpValue;
 use radiance::video::VideoStreamState;
@@ -48,12 +48,22 @@ struct CameraLerp {
 struct Dialog {
     speaker: Option<i32>,
     text: String,
+    visible_text: String,
     font_size: f32,
+    side: DialogSide,
+    expression: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DialogSide {
+    Left,
+    Right,
 }
 
 struct Npc {
     entity: ComRc<IEntity>,
     model_id: i32,
+    source_id: i32,
     move_target: Option<Vec3>,
     move_speed: f32,
     animation: Option<i32>,
@@ -85,6 +95,8 @@ pub struct Pal5ScriptContext {
     actdrop: ActDrop,
     dialog: Option<Dialog>,
     dialog_font_size: f32,
+    dialog_panel: Option<Sprite>,
+    dialog_portraits: HashMap<String, Sprite>,
     anykey_latch: bool,
 
     bgm: Box<dyn AudioMemorySource>,
@@ -110,6 +122,10 @@ impl Pal5ScriptContext {
     ) -> Self {
         let bgm = audio_engine.create_source();
         let video_player = component_factory.create_video_player();
+        let dialog_panel = asset_loader
+            .load_ui_image("dhk@")
+            .ok()
+            .map(|image| Sprite::load_from_image(image, component_factory.as_ref()));
         Self {
             asset_loader,
             script_index,
@@ -131,6 +147,8 @@ impl Pal5ScriptContext {
             actdrop: ActDrop::new(),
             dialog: None,
             dialog_font_size: 18.0,
+            dialog_panel,
+            dialog_portraits: HashMap::new(),
             anykey_latch: false,
             bgm,
             sounds: Vec::new(),
@@ -237,7 +255,7 @@ impl Pal5ScriptContext {
     pub fn dialog_text(&self) -> Option<(Option<i32>, &str)> {
         self.dialog
             .as_ref()
-            .map(|dialog| (dialog.speaker, dialog.text.as_str()))
+            .map(|dialog| (dialog.speaker, dialog.visible_text.as_str()))
     }
 
     fn update_npcs(&mut self, delta_sec: f32) {
@@ -341,21 +359,89 @@ impl Pal5ScriptContext {
         let ui = self.ui.ui();
         if let Some(dialog) = &self.dialog {
             let [w, h] = ui.io().display_size;
-            ui.window("pal5_dialog")
-                .position([w * 0.5 - 360.0, h - 200.0], imgui::Condition::Always)
-                .size([720.0, -1.0], imgui::Condition::Always)
+            let (scale, ox, oy) = design_canvas([w, h], 1440.0, 900.0);
+            let panel = [0.0, 751.0, 1440.0, 149.0];
+            let name = dialog
+                .speaker
+                .and_then(|handle| self.npcs.get(&handle))
+                .and_then(|npc| self.asset_loader.npc_name(npc.source_id))
+                .unwrap_or("");
+            let portrait = dialog
+                .speaker
+                .and_then(|handle| self.npcs.get(&handle))
+                .and_then(|npc| portrait_sheet_name(npc.model_id));
+
+            if let Some(panel_art) = self.dialog_panel.as_ref() {
+                draw_dialog_panel(
+                    ui,
+                    panel_art,
+                    [canvas_x(ox, scale, panel[0]), canvas_x(oy, scale, panel[1])],
+                    [panel[2] * scale, panel[3] * scale],
+                );
+            } else {
+                ui.window("pal5_dialog_panel_fallback")
+                    .position([ox, oy + 751.0 * scale], imgui::Condition::Always)
+                    .size([1440.0 * scale, 149.0 * scale], imgui::Condition::Always)
+                    .movable(false)
+                    .resizable(false)
+                    .collapsible(false)
+                    .title_bar(false)
+                    .bg_alpha(0.88)
+                    .build(|| {});
+            }
+
+            if let Some(sheet_name) = portrait {
+                if !self.dialog_portraits.contains_key(sheet_name) {
+                    if let Ok(image) = self.asset_loader.load_ui_image(sheet_name) {
+                        self.dialog_portraits.insert(
+                            sheet_name.to_string(),
+                            Sprite::load_from_image(image, self.component_factory.as_ref()),
+                        );
+                    }
+                }
+                if let Some(sprite) = self.dialog_portraits.get(sheet_name) {
+                    let (mut uv0, mut uv1) = portrait_uv(dialog.expression);
+                    if dialog.side == DialogSide::Right {
+                        std::mem::swap(&mut uv0[0], &mut uv1[0]);
+                    }
+                    let x = if dialog.side == DialogSide::Left {
+                        0.0
+                    } else {
+                        1042.0
+                    };
+                    draw_image_window(
+                        ui,
+                        "pal5_dialog_portrait",
+                        sprite,
+                        [canvas_x(ox, scale, x), canvas_x(oy, scale, 402.0)],
+                        [398.0 * scale, 498.0 * scale],
+                        uv0,
+                        uv1,
+                    );
+                }
+            }
+
+            ui.window("pal5_dialog_text")
+                .position(
+                    [canvas_x(ox, scale, 445.0), canvas_x(oy, scale, 760.0)],
+                    imgui::Condition::Always,
+                )
+                .size([550.0 * scale, 140.0 * scale], imgui::Condition::Always)
                 .movable(false)
                 .resizable(false)
                 .collapsible(false)
                 .title_bar(false)
+                .draw_background(false)
                 .build(|| {
-                    if let Some(speaker) = dialog.speaker {
-                        ui.text_colored([1.0, 0.85, 0.4, 1.0], format!("NPC {speaker}"));
-                    }
-                    let size = dialog.font_size;
-                    let font = ui.current_font_size();
-                    ui.set_window_font_scale(size / font);
-                    ui.text_wrapped(dialog.text.as_str());
+                    let _font =
+                        radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
+                    ui.set_window_font_scale(scale * 28.0 / 25.0);
+                    ui.text_colored([0.95, 0.82, 0.58, 1.0], name);
+                    ui.set_window_font_scale(scale * dialog.font_size / 25.0);
+                    ui.set_cursor_pos([0.0, 36.0 * scale]);
+                    let token = ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 8.0 * scale]));
+                    render_pal5_dialog_text(ui, dialog.text.as_str(), 550.0 * scale);
+                    token.pop();
                 });
         }
     }
@@ -598,6 +684,7 @@ impl Pal5ScriptContext {
                 Npc {
                     entity: e,
                     model_id,
+                    source_id: npc_id,
                     move_target: None,
                     move_speed: 90.0,
                     animation: None,
@@ -892,27 +979,40 @@ impl Pal5ScriptContext {
         _sound_id: f64,
         _side: f64,
         speaker: f64,
-        _arg5: f64,
+        expression: f64,
         _arg6: f64,
     ) {
         let string_id = string_id as i32;
         let text = self
             .asset_loader
             .string(string_id)
-            .map(clean_dialog_markup)
+            .map(str::to_string)
             .unwrap_or_else(|| string_id.to_string());
+        let visible_text = clean_dialog_markup(&text);
         self.dialog = Some(Dialog {
             speaker: Some(speaker as i32),
             text,
+            visible_text,
             font_size: self.dialog_font_size,
+            side: if _side != 0.0 {
+                DialogSide::Right
+            } else {
+                DialogSide::Left
+            },
+            expression: expression.max(0.0) as u32,
         });
     }
 
     pub fn ui_message(&mut self, text: *const c_char) {
+        let text = decode_gbk(text);
+        let visible_text = clean_dialog_markup(&text);
         self.dialog = Some(Dialog {
             speaker: None,
-            text: decode_gbk(text),
+            text,
+            visible_text,
             font_size: self.dialog_font_size,
+            side: DialogSide::Left,
+            expression: 0,
         });
     }
 
@@ -949,6 +1049,169 @@ fn actor_look_target(position: &Vec3, forward: &Vec3) -> Vec3 {
     Vec3::new(position.x - forward.x, position.y, position.z - forward.z)
 }
 
+fn design_canvas(display: [f32; 2], width: f32, height: f32) -> (f32, f32, f32) {
+    let scale = (display[0] / width).min(display[1] / height);
+    (
+        scale,
+        (display[0] - width * scale) * 0.5,
+        (display[1] - height * scale) * 0.5,
+    )
+}
+
+fn canvas_x(origin: f32, scale: f32, value: f32) -> f32 {
+    origin + value * scale
+}
+
+fn draw_image_window(
+    ui: &imgui::Ui,
+    name: &str,
+    sprite: &Sprite,
+    position: [f32; 2],
+    size: [f32; 2],
+    uv0: [f32; 2],
+    uv1: [f32; 2],
+) {
+    ui.window(name)
+        .position(position, imgui::Condition::Always)
+        .size(size, imgui::Condition::Always)
+        .movable(false)
+        .resizable(false)
+        .collapsible(false)
+        .title_bar(false)
+        .draw_background(false)
+        .scroll_bar(false)
+        .no_decoration()
+        .build(|| {
+            imgui::Image::new(sprite.imgui_texture_id(), size)
+                .uv0(uv0)
+                .uv1(uv1)
+                .build(ui);
+        });
+}
+
+fn draw_dialog_panel(ui: &imgui::Ui, sprite: &Sprite, position: [f32; 2], size: [f32; 2]) {
+    let border = (size[1] * 0.10).clamp(6.0, 16.0);
+    let source_border = 16.0 / 128.0;
+    let splits = [
+        (0.0, border, 0.0, source_border),
+        (border, size[0] - border, source_border, 1.0 - source_border),
+        (size[0] - border, size[0], 1.0 - source_border, 1.0),
+    ];
+    let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
+    ui.window("pal5_dialog_panel")
+        .position(position, imgui::Condition::Always)
+        .size(size, imgui::Condition::Always)
+        .movable(false)
+        .resizable(false)
+        .collapsible(false)
+        .title_bar(false)
+        .draw_background(false)
+        .scroll_bar(false)
+        .no_decoration()
+        .build(|| {
+            for (y0, y1, v0, v1) in [
+                (0.0, border, 0.0, source_border),
+                (border, size[1] - border, source_border, 1.0 - source_border),
+                (size[1] - border, size[1], 1.0 - source_border, 1.0),
+            ] {
+                for (x0, x1, u0, u1) in splits {
+                    ui.set_cursor_pos([x0, y0]);
+                    imgui::Image::new(sprite.imgui_texture_id(), [x1 - x0, y1 - y0])
+                        .uv0([u0 * 0.5, v0])
+                        .uv1([u1 * 0.5, v1])
+                        .build(ui);
+                }
+            }
+        });
+    padding.pop();
+}
+
+fn portrait_sheet_name(model_id: i32) -> Option<&'static str> {
+    Some(match model_id {
+        1 => "bq-l@",
+        2 => "bq-t@",
+        4 => "bq-l@",
+        8 => "bq-m@",
+        104 => "bq-2NPC2@",
+        106 => "bq-2NPC8@",
+        _ => return None,
+    })
+}
+
+fn portrait_uv(expression: u32) -> ([f32; 2], [f32; 2]) {
+    let columns = 5u32;
+    let index = expression.min(19);
+    let column = index % columns;
+    let row = index / columns;
+    (
+        [column as f32 / columns as f32, row as f32 / 4.0],
+        [(column + 1) as f32 / columns as f32, (row + 1) as f32 / 4.0],
+    )
+}
+
+fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
+    let mut color = [1.0, 1.0, 1.0, 1.0];
+    let mut run = String::new();
+    let mut runs = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        if let Some((command_start, end)) = pal5_markup_command(&chars, index) {
+            let command: String = chars[command_start..end].iter().collect();
+            if !run.is_empty() {
+                runs.push((std::mem::take(&mut run), color));
+            }
+            if let Some(hex) = command.strip_prefix('c') {
+                if let (Some(r), Some(g), Some(b)) = (
+                    parse_hex_pair(hex.get(0..2)),
+                    parse_hex_pair(hex.get(2..4)),
+                    parse_hex_pair(hex.get(4..6)),
+                ) {
+                    color = [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0];
+                }
+            } else if command == "r" {
+                color = [1.0, 1.0, 1.0, 1.0];
+            }
+            index = end + 1;
+            continue;
+        }
+        run.push(chars[index]);
+        index += 1;
+    }
+    if !run.is_empty() {
+        runs.push((run, color));
+    }
+
+    let mut x = 0.0;
+    for (run, color) in runs {
+        for line in run.split_inclusive('\n') {
+            let has_newline = line.ends_with('\n');
+            let visible = line.trim_end_matches('\n');
+            for ch in visible.chars() {
+                let mut glyph = [0; 4];
+                let glyph = ch.encode_utf8(&mut glyph);
+                let glyph_width = ui.calc_text_size(&*glyph)[0];
+                if x + glyph_width > width - 8.0 {
+                    x = 0.0;
+                    ui.new_line();
+                } else if x > 0.0 {
+                    ui.same_line_with_spacing(0.0, 0.0);
+                }
+                ui.text_colored(color, &*glyph);
+                x += glyph_width;
+            }
+            if has_newline {
+                ui.new_line();
+                x = 0.0;
+            }
+        }
+    }
+}
+
+fn parse_hex_pair(value: Option<&str>) -> Option<u8> {
+    u8::from_str_radix(value?, 16).ok()
+}
+
 /// Decode a GBK C string from the Lua side into a Rust `String`.
 pub fn decode_gbk(s: *const c_char) -> String {
     if s.is_null() {
@@ -968,26 +1231,30 @@ fn npc_armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
 
 fn clean_dialog_markup(text: &str) -> String {
     let mut cleaned = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '\u{1}' {
-            cleaned.push(ch);
+    let chars: Vec<char> = text.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        if let Some((_, end)) = pal5_markup_command(&chars, index) {
+            index = end + 1;
             continue;
         }
-        if chars.next() == Some('2') {
-            let mut tag = String::new();
-            for next in chars.by_ref() {
-                if next == '|' {
-                    break;
-                }
-                tag.push(next);
-            }
-            if tag == "r" {
-                continue;
-            }
-        }
+        cleaned.push(chars[index]);
+        index += 1;
     }
     cleaned
+}
+
+fn pal5_markup_command(chars: &[char], index: usize) -> Option<(usize, usize)> {
+    let command_start =
+        if chars.get(index) == Some(&'\u{1}') && chars.get(index + 1) == Some(&'\u{2}') {
+            index + 2
+        } else if chars.get(index..index + 4) == Some(&['\\', '1', '\\', '2']) {
+            index + 4
+        } else {
+            return None;
+        };
+    let end = chars[command_start..].iter().position(|ch| *ch == '|')? + command_start;
+    Some((command_start, end))
 }
 
 #[cfg(test)]
@@ -999,5 +1266,19 @@ mod tests {
         let position = Vec3::new(10.0, 20.0, 30.0);
         let target = actor_look_target(&position, &Vec3::new(1.0, 0.0, -1.0));
         assert_eq!([target.x, target.y, target.z], [9.0, 20.0, 31.0]);
+    }
+
+    #[test]
+    fn pal5_dialog_markup_strips_control_tokens_but_keeps_text() {
+        assert_eq!(
+            clean_dialog_markup("唉，赶紧\\1\\2cff9900|去山口\\1\\2r|吧。"),
+            "唉，赶紧去山口吧。"
+        );
+    }
+
+    #[test]
+    fn pal5_primary_portrait_mapping_matches_authored_assets() {
+        assert_eq!(portrait_sheet_name(1), Some("bq-l@"));
+        assert_eq!(portrait_sheet_name(104), Some("bq-2NPC2@"));
     }
 }

@@ -58,6 +58,10 @@ pub fn create_story_director(
     let ui = engine.ui_manager();
     drop(engine);
 
+    if let Some(font) = shared::load_game_font(game, asset_path) {
+        ui.add_native_game_font(&font, 25.0);
+    }
+
     // Synthetic-input overlay when the agent server is enabled,
     // otherwise the real engine input. `Rc<RefCell<SyntheticInputBridge>>`
     // coerces to `Rc<RefCell<dyn InputEngine>>` at the binding site.

@@ -47,6 +47,11 @@ impl UiManager {
         self.imgui_context.add_game_font(data, extra_scale);
     }
 
+    #[cfg(not(vita))]
+    pub fn add_native_game_font(&self, data: &[u8], pixel_size: f32) {
+        self.imgui_context.add_native_game_font(data, pixel_size);
+    }
+
     /// `FontId` of the registered game font for the given
     /// [`crate::imgui::GameFontSize`] slot, or `None` if none registered.
     pub fn game_font(&self, size: usize) -> Option<imgui::FontId> {

@@ -1672,7 +1672,7 @@ curl -s -XPOST localhost:8765/v1/script/eval \
 | `leader_pos`     | Player-1 entity world position when created  | Always `[0,0,0]` (no role entities)         |
 | `script_running` | `true` while the Lua VM is executing or driving a movie | `true` while not parked in `sleep`        |
 | `movie_playing`  | `true` while `global.PlayCg` is playing a BIK movie | `true` while a bik movie is playing         |
-| `dialog`         | `open` + decoded `str.xml` text; `avatar` is the numeric script speaker/role id | `open` + `text` from the live `storymsg` / `talkmsg` box; `avatar` carries the `talkmsg` speaker name (empty for `storymsg`); `choices` always empty |
+| `dialog`         | `open` + markup-stripped `str.xml` text; `avatar` is the numeric script speaker/role id | `open` + `text` from the live `storymsg` / `talkmsg` box; `avatar` carries the `talkmsg` speaker name (empty for `storymsg`); `choices` always empty |
 | `frame` / `fps` / `dt` / `paused` / `fast_forward` | Driven by the shared bridge | Driven by the shared bridge |
 | `debug_camera`   | Set via `/v1/camera/debug`                   | Always `false` (no free-fly mode)           |
 | `camera_eye` / `camera_target` | Pose reflects the live scene camera | Live `Swd5Scene` camera position / look-at; `[0,0,0]` before the first map load |

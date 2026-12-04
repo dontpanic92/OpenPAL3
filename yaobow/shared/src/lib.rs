@@ -143,13 +143,14 @@ impl GameType {
     /// PAL3 text is decoded as GBK (simplified), so `simsun.ttc` is the
     /// right face; the traditional `mingliu.ttc` is intentionally omitted.
     /// PAL4 prefers the kai face the original uses, falling back to simsun.
-    /// PAL5 ships no font (uses the OS system font), so it falls back to
-    /// the bundled font here.
+    /// PAL5 uses the install-local `Config/Data/DFPGBTL5.TTF`.
     pub fn ui_font_candidates(&self) -> &'static [&'static str] {
         match self {
             GameType::PAL3 => &["simsun.ttc"],
             GameType::PAL3A => &["simsun.ttc"],
             GameType::PAL4 => &["gamedata/ui/fonts/kai.TTF", "gamedata/ui/fonts/simsun.ttc"],
+            GameType::PAL5 => &["Config/Data/DFPGBTL5.TTF"],
+            GameType::PAL5Q => &["Config/Data/DFPGBTL5.TTF"],
             _ => &[],
         }
     }
@@ -245,12 +246,10 @@ impl GameType {
 
 /// Read the first existing game-shipped UI font for `game` from
 /// `asset_path` (see [`GameType::ui_font_candidates`]). Returns the raw
-/// TTF/TTC bytes, or `None` when the game ships no font (PAL5) or none of
-/// the candidate files are present — callers then keep the bundled font.
+/// TTF/TTC bytes, or `None` when no candidate file is present.
 ///
-/// Fonts live as plain files alongside the game install (PAL3 root,
-/// PAL4 `gamedata/ui/fonts/`), so they're read straight from disk rather
-/// than the asset VFS.
+/// Fonts live as plain files alongside the game install, so they're read
+/// straight from disk rather than the asset VFS.
 pub fn load_game_font(game: GameType, asset_path: &str) -> Option<Vec<u8>> {
     for rel in game.ui_font_candidates() {
         let path = std::path::Path::new(asset_path).join(rel);
