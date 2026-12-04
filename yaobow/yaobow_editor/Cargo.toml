@@ -30,7 +30,7 @@ packfs = { path = "../packfs", default-features = false, features = ["all-format
 serde = "1.0"
 serde_json = "1.0"
 simple_logger = "4"
-shared = { path = "../shared", default-features = false, features = ["all-games", "tools", "agent"] }
+shared = { path = "../shared", default-features = false, features = ["all-games", "tools", "agent", "video-ffmpeg"] }
 uuid = "0.8"
 wavefront_obj = "5.1.0"
 xxtea = "0.2.0"

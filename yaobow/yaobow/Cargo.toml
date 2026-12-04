@@ -16,7 +16,7 @@ path = "src/lib.rs"
 crate-type = ["lib", "cdylib"]
 
 [features]
-default = ["all-games", "launcher", "agent"]
+default = ["all-games", "launcher", "agent", "video-ffmpeg"]
 all-games = ["pal3", "pal3a", "pal4", "pal5", "pal5q", "swd5", "swdhc", "swdcf", "gujian", "gujian2"]
 pal3 = ["pal3-runtime", "shared/pal3"]
 pal3a = ["pal3-runtime", "shared/pal3a"]
@@ -32,6 +32,8 @@ pal3-runtime = []
 pal5-runtime = ["dep:lua50-32-sys"]
 launcher = ["shared/desktop-dialogs"]
 agent = ["dep:agent_server", "shared/agent"]
+video-ffmpeg = ["shared/video-ffmpeg"]
+video-bink = ["shared/video-bink"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

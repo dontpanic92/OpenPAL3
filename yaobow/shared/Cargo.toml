@@ -29,6 +29,8 @@ cegui = ["dep:roxmltree"]
 angelscript = ["dep:interprocess"]
 lua = ["dep:lua50-32-sys"]
 agent = ["dep:agent_server"]
+video-ffmpeg = ["dep:ffmpeg"]
+video-bink = ["dep:infinitier_bik_decoder"]
 tools = ["pal3-runtime", "desktop-dialogs", "dep:gltf", "dep:gltf-json", "dep:wavefront_obj"]
 desktop-dialogs = ["dep:native-dialog"]
 
@@ -53,6 +55,7 @@ fileformats = { path = "../fileformats", default-features = false }
 gltf = { version = "1.4", default-features = false, features = ["utils", "extras", "KHR_materials_pbrSpecularGlossiness"], optional = true }
 gltf-json = { version = "1.4", features = ["extras"], optional = true }
 image = "0.23.0"
+infinitier_bik_decoder = { version = "0.1.0", optional = true }
 imgui = { workspace = true }
 itertools = "0"
 lazy_static = "1.2.0"
@@ -88,11 +91,13 @@ ndk-glue = "0.5.0"
 git = "https://github.com/dontpanic92/rust-ffmpeg"
 branch = "yaobow2"
 features = ["static"]
+optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))'.dependencies.ffmpeg]
 git = "https://github.com/dontpanic92/rust-ffmpeg"
 branch = "yaobow2"
 features = ["static"]
+optional = true
 
 [target.'cfg(not(target_os = "vita"))'.dependencies]
 interprocess = { version = "1.2", optional = true }

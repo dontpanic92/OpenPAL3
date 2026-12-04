@@ -76,6 +76,20 @@ cargo test -p shared --features all-games,tools,agent
     - 生成结果写入 Cargo `OUT_DIR`，不需要手动提交 `src\comdef.rs`。
     - 如需调试生成结果，可运行 `cargo run -p crosscom-ccidl -- crosscom\ccidl\idl\radiance.idl`。
 
+### 视频解码后端
+
+默认构建通过 `video-ffmpeg` feature 使用 FFmpeg，因此仍需按照各平台章节安装
+FFmpeg。仓库同时包含实验性的纯 Rust Bink 1 后端：
+
+```bash
+cargo check -p yaobow --no-default-features \
+  --features pal4,video-bink --all-targets
+```
+
+`video-bink` 通过 `infinitier_bik_decoder` 解码 BIK、DCT/RDFT 音频并接入现有
+`VideoStream` 接口，不需要 vcpkg、libclang 或 FFmpeg。该后端目前用于原型验证；
+正式运行仍默认使用 `video-ffmpeg`。两个 features 同时启用时优先选择纯 Rust 后端。
+
 ---
 
 ## Windows 构建
