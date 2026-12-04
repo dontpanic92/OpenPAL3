@@ -587,6 +587,15 @@ impl Pal4VmContext {
         }
     }
 
+    pub(crate) fn activate_object(&self, name: &str, active: bool) -> bool {
+        let entity = self.scene.borrow().activate_object(name, active);
+        let Some(entity) = entity else {
+            return false;
+        };
+        self.persist_object_motion(&entity);
+        true
+    }
+
     pub fn get_player_pos(&mut self, player: i32) -> Vec3 {
         let player = self.map_player(player);
 

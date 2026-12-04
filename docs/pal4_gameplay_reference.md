@@ -2742,3 +2742,164 @@ programs. The narrow hidden-sentinel task15 gate remains unchanged. M14
 controllers still need stored controller state, complete task12-14/input/UI
 lifetimes and, for `ctrl_flat02`, wait-mode2 integration. No incomplete mixed
 program is enabled and the floating census is unchanged.
+
+## Stored motion activation
+
+The original FLOAT store writer (`0x0059cf90`) is gated by `object-store`
+at object offset `0x1a4`. Its type2 record saves active state from `0x184`
+at record offset `0x14`, followed by position, rotation and remaining research
+count. Reader `0x0059d0b0` restores activation through the virtual setter,
+then pose and count. Machine type5 writer `0x005a1e30` and reader `0x005a2090`
+also carry the active field at record offset `0x14`, along with pose, count
+and additional animation/controller state. These records establish stored
+activation, not general support for serializing arbitrary running task groups.
+
+Supported stored motion snapshots now retain native activation and rendering
+visibility independently. Previously only the pose/cursor was saved: disabling
+a stored platform cancelled it correctly, but reload could make it visible and
+collidable again. A hidden-but-active object must also remain distinct from an
+inactive one, as in the existing `giGetVisibleObject` contract.
+
+The established scoped task snapshots still resume their exact supported
+cursors. Restore validates the entire motion before publishing either saved
+activation or rendering state. It writes the resulting state directly rather
+than calling script visibility and thereby cancelling the restored group or
+consuming another research use. Saved progress takes precedence over fresh
+auto-touch startup; rejected records keep the fresh scene state. Successful
+restore clears old rider ownership, and an inactive entity does not acquire a
+replacement movement sound. Nonstored programs remain fresh on scene load.
+The motion-record schema gains required `active` and `visible` booleans; old
+save migration is not provided.
+
+All122 PAL4 library regressions pass with original assets. Extended stored
+reactivation coverage includes legacy translation, rotation doors, linear,
+rollback and sequential programs, persistent-state JSON, finite research,
+inactive and active-hidden states, explicit later activation, and atomic
+rejection without changing activation, pose or cursor. PAL4-only all-target
+check, release build, touched-file formatting and whitespace checks pass.
+
+The final release passes six original cases: M07/6 `dy`, M08/1 `door01`,
+M14/3 `trans01` and `trans02`, M15/1 `JPuzzleA01`, and Q04/Q04H `MO001`.
+Each retains inactive, active-hidden and active-visible cancelled states through
+stepping and repeated save/load, including pose and research count. The M14
+rollback/sequential programs and Q04 automatic machine also resume saved active
+cursors and continue moving. Relocating the original M15 mesh away from static
+floors verifies the real p7 controller can walk on an active saved platform,
+but cannot move using that floor after an inactive reload. This uses an
+authenticated ephemeral-port agent instance verified through `/v1/info`; PNG
+readback passes. User-save hashes remain unchanged, and the owned process,
+discovery credentials and slots96/97 are removed.
+
+Rendered task15 admission and stored mixed-controller state are still separate
+unfinished work. No whole-program gate or floating census changes here.
+
+## Rendered activation target operation
+
+The shared task15 target operation now accepts already-admitted FLOAT motion
+meshes as well as the existing hidden sentinels. Both the motion render gate
+and completed floating collision registration are required, and eligibility
+is rechecked at dispatch. Missing targets, fixed surfaces without an admitted
+motion, obstacle/effect objects and incomplete mixed programs remain rejected.
+Timer dependencies are resolved after all object meshes are registered, so
+eligibility cannot depend on the target's order in the GOB.
+
+Rendered targets use the same unregister/cancel/activate lifecycle established
+for `giSetObjectVisible`: disabling removes floor participation, clears rider
+ownership, releases sound and completes cancelled scripted-movement waiters.
+Enabling, including repeated enabling, cancels old groups without rewinding
+the current pose and starts only authored automatic groups. Dispatch persists
+the resulting supported motion state immediately. Hidden-sentinel activation
+still preserves its independent rendering visibility.
+
+Original M14/3 `ctrl_trans02` and `ctrl_trans08` supply the tested task15 target
+names (`trans02` and `trans08`); the complete mixed controllers remain gated.
+An original M03 timer with its target replaced only in the regression fixture
+checks guarded dispatch and startup completion. Original DFF geometry tests
+verify that target deactivation removes both floating and general floor hits,
+clears the rider, and repeated activation restores the same surface and pose.
+
+All123 PAL4 regressions, scoped all-target checks, release build and touched-file
+formatting pass. The isolated final release repeats the six stored-activation
+cases above, active-cursor continuation, actual p7 floor movement and PNG
+readback. Original M03/3 `calMst` also fires once through the common operation
+and leaves its sentinel active but unrendered. User-save hashes are unchanged;
+the owned process, discovery credentials and slots96/97 are removed.
+
+This completes a target-operation prerequisite, not another native controller
+program. Every remaining task15 source in the surveyed mechanism corpus is a
+mixed program: M07 needs quake/effects; M14 needs camera/control lifetimes or
+finite per-leg audio and rendered wall lifetimes; M17 needs effect targets and
+waiting scripts. General stored controller state and complete source-program
+execution remain unfinished. The floating motion census remains71.
+
+## Group-relative two-leg machines
+
+The complete M20/1 `MO001` / `MO003` and M20/1Y `MO002` / `MO004`
+programs are now admitted. Each pair is the two leaves of an entrance door.
+These are manual, unlimited, nonstored, nonrepeating machines with exactly
+task16 followed by two task0 movements. They are not task6 rollback programs:
+the closing leg is explicitly authored, with its own group-relative delay.
+
+Original readiness `0x005ebea0-0x005ebeee` distinguishes wait modes:
+
+- Mode1 with a predecessor requires predecessor state4 and a delay strictly
+  greater than the authored value (`0x005ebed4`). Existing mode1 scheduling
+  is unchanged.
+- Mode2 instead compares the waiting clock at task+`0x1c` against its authored
+  delay at `0x10`, accepting equality (`0x005ebebc-0x005ebed0`). It neither
+  waits for nor subtracts the predecessor's completion time.
+- Group update `0x005ec0b0` advances each waiting task's clock from the first
+  update after activation. Starting a task and updating its movement remain
+  separate ticks; group settlement and task destruction occur on a later
+  update after all tasks have finished.
+
+Both leaves in block1 reset and begin opening on the first update, taking
+three seconds to reach their authored open positions. Closing starts at
+group time6 seconds, not six seconds after opening finishes. Block1Y instead
+starts reset/opening at group time1 second and closing at time7 seconds.
+The same-tick task16 reset precedes the movement's capture of its actual
+starting pose. Closing captures the actual open pose and takes three seconds.
+
+`MO001` and `MO002` start one owned `WC001` loop when the first movement
+starts, not when the machine is touched or while its initial delay elapses.
+The native movement startup at `0x0059525f` owns its sound handle; movement
+completion `0x00595300` does not stop that handle. Task destruction
+`0x00595010`, reached by group cleanup `0x005ec190`, does. The loop therefore
+survives the open hold and the silent second leg until group cleanup.
+Cancellation/unload stops it, and an already-busy touch cannot restart it.
+`MO003` and `MO004` are silent companion leaves.
+
+Admission remains deliberately bounded: uniform mode2, the complete
+`(16,0,0)` shape, no storage/automatic repeat/clipping/effects, and at most
+one first-leg sound with count`-1`. Finite sound counts, a sounded second
+leg, mixed wait modes and all mixed camera/activation controllers remain
+gated. Existing automatic Q04 mode1 machines and floating programs retain
+their established scheduling and admission.
+
+All126 PAL4 regressions pass with original assets. New tests cover inclusive
+group-relative starts independent of another running task, all four original
+leaf trajectories and open holds, per-tick cursor/pose reconstruction,
+nonautomatic startup, delayed sound ownership, busy-touch suppression,
+pause/resume, settlement/cancellation and unsupported metadata. The scoped
+all-target checks, release build and touched-file formatting pass.
+
+The isolated final release executes original M20 `func1002` and `func1003`
+through their EVF entrance triggers, with both `giGOMTouch` calls verified in
+VM trace. Both leaves open in opposite directions; block1Y preserves its
+one-second initial delay and does not play audio early. Simulation pause
+holds both poses. Saving mid-opening does not store these nonstored
+machines; reload restores their initial poses without replaying the old
+loop, and another original trigger can start them again. Both original
+callbacks subsequently transition to Q06. The full authored closing
+trajectories are verified by the original-asset regressions; these entrance
+scripts leave the scene before closing finishes. Authenticated discovery and
+PNG readback pass, user-save hashes are unchanged, and the owned process,
+discovery credentials and slots96/97 are removed.
+
+This adds four complete nonfloating machine programs and the wait-mode2
+scheduling prerequisite; the floating motion census remains71. M14
+controllers still need complete camera/input/UI/save lifetimes. Inspection
+of the full M14/3 GOB also confirms `wallA` / `wallD` are kind8 effect objects
+using `H_187`, not ordinary missing static meshes or hidden sentinels. Their
+effect lifetimes must be implemented before admitting the flat-platform
+activation programs.

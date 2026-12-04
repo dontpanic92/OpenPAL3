@@ -76,6 +76,8 @@ impl Drop for ScriptObjectMotion {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct MotionProgress {
+    active: bool,
+    visible: bool,
     remaining: i32,
     elapsed: Option<f32>,
     #[serde(default)]
@@ -149,13 +151,33 @@ impl MotionTaskClock {
         duration: Option<f32>,
     ) -> Option<MotionTaskEvent> {
         self.clock += delta;
+        let ready = predecessor.is_none_or(|previous| {
+            previous.phase == TaskPhase::Finished && self.clock - previous.finished_at > wait
+        }) && (predecessor.is_some() || self.clock > wait);
+        self.update(index, delta, duration, ready)
+    }
+
+    pub(super) fn advance_group_relative(
+        &mut self,
+        index: usize,
+        delta: f32,
+        wait: f32,
+        duration: Option<f32>,
+    ) -> Option<MotionTaskEvent> {
+        self.clock += delta;
+        self.update(index, delta, duration, self.clock >= wait)
+    }
+
+    fn update(
+        &mut self,
+        index: usize,
+        delta: f32,
+        duration: Option<f32>,
+        ready: bool,
+    ) -> Option<MotionTaskEvent> {
         match self.phase {
             TaskPhase::Waiting => {
-                let ready = predecessor.is_none_or(|previous| {
-                    previous.phase == TaskPhase::Finished
-                        && self.clock - previous.finished_at > wait
-                });
-                if ready && (predecessor.is_some() || self.clock > wait) {
+                if ready {
                     self.phase = TaskPhase::Running;
                     return Some(MotionTaskEvent::Started(index));
                 }
@@ -348,12 +370,14 @@ impl ObjectMotion {
                 target: Transform::from_matrix(sequential.initial_transform).position(),
                 duration: 1.,
                 stored: sequential.stored,
-                sound: None,
+                sound: sequential.sound.clone(),
                 sound_source: None,
                 rollback: None,
                 linear: None,
                 sequential: Some(sequential),
                 progress: MotionProgress {
+                    active: entry.active != 0,
+                    visible: !entry.is_initially_hidden(),
                     remaining: -1,
                     elapsed: None,
                     stopped_pose: None,
@@ -647,6 +671,8 @@ impl ObjectMotion {
             linear,
             sequential: None,
             progress: MotionProgress {
+                active: entry.active != 0,
+                visible: !entry.is_initially_hidden(),
                 remaining: if floating {
                     -1
                 } else {
@@ -715,6 +741,9 @@ impl ObjectMotion {
         }
         if let Some(sequential) = self.sequential.as_mut() {
             sequential.advance(entity, delta_sec);
+            if !sequential.running() {
+                self.stop_sound();
+            }
             return;
         }
         if self.rollback.is_some() {
@@ -972,6 +1001,11 @@ impl ObjectMotion {
 
     fn snapshot(&self, entity: &ComRc<IEntity>) -> MotionProgress {
         let mut progress = self.progress.clone();
+        progress.active = object_component(entity).map_or_else(
+            || entity.enabled(),
+            |component| component.inner::<Pal4ObjectComponent>().active.get(),
+        );
+        progress.visible = entity.visible();
         progress.stopped_pose = (self.sequential.is_none()
             && self.linear.is_none()
             && self.rollback.is_none()
@@ -1003,7 +1037,21 @@ impl ObjectMotion {
         progress
     }
 
-    fn restore(&mut self, entity: &ComRc<IEntity>, mut progress: MotionProgress) -> bool {
+    fn restore(&mut self, entity: &ComRc<IEntity>, progress: MotionProgress) -> bool {
+        let active = progress.active;
+        let visible = progress.visible;
+        if !self.restore_motion(entity, progress) {
+            return false;
+        }
+        if let Some(component) = object_component(entity) {
+            component.inner::<Pal4ObjectComponent>().active.set(active);
+        }
+        entity.set_enabled(active);
+        entity.set_visible(visible);
+        true
+    }
+
+    fn restore_motion(&mut self, entity: &ComRc<IEntity>, mut progress: MotionProgress) -> bool {
         if !self.render_ready {
             return false;
         }
@@ -1165,6 +1213,10 @@ impl ObjectMotion {
 
     fn sound_ready(&self) -> bool {
         self.running()
+            && self
+                .sequential
+                .as_ref()
+                .is_none_or(SequentialMotion::sound_ready)
             && self.linear.as_ref().is_none_or(|linear| {
                 linear
                     .group
@@ -1419,6 +1471,19 @@ enum TimerAction {
     Activate(String),
 }
 
+pub(crate) fn activation_target(entity: &ComRc<IEntity>) -> bool {
+    flag_activation_target(entity)
+        || object_component(entity).is_some_and(|component| {
+            let component = component.inner::<Pal4ObjectComponent>();
+            component.object_type() == GobObjectType::FLOAT
+                && component.platform.get()
+                && component
+                    .motion
+                    .as_ref()
+                    .is_some_and(|motion| motion.borrow().render_ready)
+        })
+}
+
 pub(crate) fn flag_activation_target(entity: &ComRc<IEntity>) -> bool {
     fn rendered(entity: &ComRc<IEntity>) -> bool {
         use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
@@ -1594,7 +1659,7 @@ impl ObjectTimer {
                     .find_entities_by_tag(TAG_OBJECT)
                     .iter()
                     .find(|entity| entity.name() == *name)
-                    .is_some_and(flag_activation_target);
+                    .is_some_and(activation_target);
             }
             TimerAction::Script(name) => name,
         };
@@ -2049,7 +2114,7 @@ impl Pal4VmContext {
             .unwrap();
         let mut motion = motion.borrow_mut();
         motion.stop_sound();
-        if !motion.sound_ready() {
+        if !entity.enabled() || !motion.sound_ready() {
             return;
         }
         let Some(sound) = motion.sound.as_ref() else {
@@ -2144,39 +2209,33 @@ impl Pal4VmContext {
             if !motion.borrow().render_ready {
                 continue;
             }
-            {
-                let mut motion = motion.borrow_mut();
-                if entity.enabled()
-                    && (motion
-                        .rollback
-                        .as_ref()
-                        .is_some_and(|r| r.automatic_pending)
-                        || motion
-                            .linear
-                            .as_ref()
-                            .is_some_and(|linear| linear.automatic_pending))
-                {
-                    motion.start(&entity);
-                }
-            }
             let restored = self
                 .session_handle()
                 .borrow()
                 .state()
                 .object_motion(&self.reward_key(&entity))
                 .cloned();
-            let Some(restored) = restored else {
-                continue;
-            };
             let mut motion = motion.borrow_mut();
-            if !motion.stored {
-                continue;
+            if let Some(restored) = restored.filter(|_| motion.stored) {
+                if motion.restore(&entity, restored) {
+                    self.scene.borrow().clear_platform_rider_for(&entity);
+                    drop(motion);
+                    self.start_object_motion_sound(&entity);
+                    continue;
+                }
             }
-            if !motion.restore(&entity, restored) {
-                continue;
+            if entity.enabled()
+                && (motion
+                    .rollback
+                    .as_ref()
+                    .is_some_and(|r| r.automatic_pending)
+                    || motion
+                        .linear
+                        .as_ref()
+                        .is_some_and(|linear| linear.automatic_pending))
+            {
+                motion.start(&entity);
             }
-            drop(motion);
-            self.start_object_motion_sound(&entity);
         }
     }
 }
@@ -2211,12 +2270,7 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
                     log::debug!("PAL4 timer script: {} -> {}", entity.name(), script);
                 }
                 Some(TimerAction::Activate(target)) => {
-                    if self
-                        .vm_context()
-                        .scene
-                        .borrow()
-                        .activate_object_flag(&target, true)
-                    {
+                    if self.vm_context().activate_object(&target, true) {
                         log::debug!("PAL4 timer activation: {} -> {}", entity.name(), target);
                     }
                 }
@@ -2629,6 +2683,151 @@ mod tests {
         assert!(source_timer.borrow_mut().start());
         assert!(scene.reset_object("calMst"));
         assert!(source_timer.borrow_mut().advance(1000.).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_rendered_activation_targets_require_complete_registered_motion_programs() {
+        use crate::scripting::angelscript::ScriptModule;
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M14/3/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let timers = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M03/3/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let timer_entry = timers
+            .entries
+            .iter()
+            .find(|e| e.name.to_string().unwrap() == "calMst")
+            .unwrap();
+        let module =
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M03.csb").unwrap())
+                .unwrap();
+        for controller in ["ctrl_trans02", "ctrl_trans08"] {
+            let source = gob
+                .entries
+                .iter()
+                .find(|e| e.name.to_string().unwrap() == controller)
+                .unwrap();
+            let task = source
+                .gom_task_lists()
+                .flat_map(|(_, tasks)| tasks.0.iter())
+                .find(|t| t.get_property(Task::TYPE).and_then(GobProperty::value_i32) == Some(15))
+                .unwrap();
+            let target = task
+                .get_property(Task::ACTIVE_OBJECT_NAME)
+                .unwrap()
+                .value_string()
+                .unwrap();
+            assert_eq!(
+                task.get_property(Task::ACTIVE_OBJECT_CTRL)
+                    .unwrap()
+                    .value_i32(),
+                Some(1)
+            );
+            let source_component = Pal4ObjectComponent::create(
+                source.clone(),
+                GobObjectType::FLOAT,
+                Mat44::new_identity(),
+            );
+            let source_component = source_component.inner::<Pal4ObjectComponent>();
+            assert!(
+                source_component.motion.is_none()
+                    && source_component.camera.is_none()
+                    && source_component.timer.is_none()
+                    && source_component.links.is_none(),
+                "the complete mixed source remains gated"
+            );
+            let mut timer = ObjectTimer::from_entry(timer_entry, GobObjectType::MACHINE)
+                .unwrap()
+                .into_inner();
+            timer.action = TimerAction::Activate(target.into());
+            timer.duration = 0.1;
+            timer.render_ready = true;
+            let scene = Pal4Scene::new_empty();
+            assert!(!timer.action_available(&module, &scene.scene));
+            assert!(scene.activate_object(target, true).is_none());
+            let entry = gob
+                .entries
+                .iter()
+                .find(|e| e.name.to_string().unwrap() == target)
+                .unwrap();
+            let entity = CoreEntity::create(target.into(), false);
+            let component = Pal4ObjectComponent::create(
+                entry.clone(),
+                GobObjectType::FLOAT,
+                Mat44::new_identity(),
+            );
+            let object = component.inner::<Pal4ObjectComponent>();
+            let motion = object.motion.as_ref().unwrap();
+            entity.add_tag(TAG_OBJECT);
+            entity.add_component(
+                IPal4ObjectComponent::uuid(),
+                component.query_interface().unwrap(),
+            );
+            scene.scene.add_entity(entity.clone());
+            let initial = *entity.transform().borrow().matrix();
+            assert!(!activation_target(&entity), "unregistered mesh");
+            assert!(scene.activate_object(target, true).is_none());
+            assert_eq!(
+                entity.transform().borrow().matrix().floats(),
+                initial.floats()
+            );
+            object.platform.set(true);
+            motion.borrow_mut().render_ready = false;
+            assert!(
+                !timer.action_available(&module, &scene.scene),
+                "unsupported renderer"
+            );
+            motion.borrow_mut().render_ready = true;
+            assert!(timer.action_available(&module, &scene.scene));
+            timer.action_ready = true;
+            let action = (0..10).find_map(|_| timer.advance(0.1)).unwrap();
+            assert_eq!(action, TimerAction::Activate(target.into()));
+            assert_eq!(timer.clocks.unwrap()[1].phase, TaskPhase::Finished);
+            scene.activate_object(target, true).unwrap();
+            assert!(entity.enabled() && entity.visible() && scene.object_active(target));
+            assert!(motion.borrow().running());
+            for _ in 0..8 {
+                motion.borrow_mut().advance(&entity, 0.1);
+            }
+            let pose = *entity.transform().borrow().matrix();
+            let sound = attach_test_sound(&mut motion.borrow_mut());
+            let scripted = ScriptObjectMotion::new(&entity, 1., Vec3::new(1., 2., 3.)).unwrap();
+            let finished = scripted.completed.clone();
+            object.script_motion.replace(Some(scripted));
+            scene.activate_object(target, false).unwrap();
+            assert!(!entity.enabled() && !entity.visible() && !scene.object_active(target));
+            assert!(finished.get());
+            assert_eq!(*sound.lock().unwrap(), ["stop"]);
+            motion.borrow_mut().advance(&entity, 100.);
+            assert!(!motion.borrow().running());
+            assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+            scene.activate_object(target, true).unwrap();
+            assert!(motion.borrow().running());
+            assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+            let sound = attach_test_sound(&mut motion.borrow_mut());
+            scene.activate_object(target, true).unwrap();
+            assert!(motion.borrow().running());
+            assert_eq!(
+                *sound.lock().unwrap(),
+                ["stop"],
+                "repeated enable still unregisters"
+            );
+            object.platform.set(false);
+            assert!(
+                scene.activate_object(target, false).is_none(),
+                "eligibility is revalidated"
+            );
+            assert!(entity.enabled() && scene.object_active(target));
+        }
     }
 
     #[test]
@@ -3387,6 +3586,8 @@ mod tests {
             linear: None,
             sequential: None,
             progress: MotionProgress {
+                active: true,
+                visible: true,
                 remaining: 1,
                 elapsed: None,
                 stopped_pose: None,
@@ -3564,11 +3765,13 @@ mod tests {
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
         for (map, block, name) in [
             ("M14", "3", "trans02"),
+            ("M14", "3", "trans01"),
             ("M15", "1", "JPuzzleC03"),
             ("M15", "1", "JPuzzleA01"),
             ("M15", "1", "trans01"),
             ("M15", "2", "trans19"),
             ("M07", "6", "dy"),
+            ("M08", "1", "door01"),
             ("Q04", "Q04H", "MO001"),
         ] {
             let gob = GobFile::read(&mut std::io::Cursor::new(
@@ -3644,7 +3847,8 @@ mod tests {
             if !automatic {
                 motion.borrow_mut().advance(&entity, 100.);
                 assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
-                assert!(motion.borrow_mut().start(&entity));
+                let available = motion.borrow().progress.remaining != 0;
+                assert_eq!(motion.borrow_mut().start(&entity), available, "{name}");
             }
             motion.borrow_mut().advance(&entity, 0.1);
             scene.enable_object(name, true).unwrap();
@@ -3655,16 +3859,79 @@ mod tests {
             );
             scene.enable_object(name, false).unwrap();
             if motion.borrow().stored {
-                let saved = motion.borrow().snapshot(&entity);
-                let restored = CoreEntity::create("restored".into(), true);
-                let fresh = ObjectMotion::from_entry(entry, kind).unwrap();
-                fresh.borrow_mut().render_ready = true;
-                assert!(fresh.borrow_mut().restore(&restored, saved));
-                fresh.borrow_mut().advance(&restored, 100.);
-                assert!(!fresh.borrow().running(), "{name} restored cancellation");
+                let key = format!("{map}\\{block}\\{name}").to_lowercase();
+                let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+                state.set_object_motion(key.clone(), motion.borrow().snapshot(&entity));
+                let state: Pal4PersistentState =
+                    serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+                let saved = state.object_motion(&key).unwrap();
+                assert!(!saved.active && !saved.visible);
+                let restored_scene = Pal4Scene::new_empty();
+                let restored = CoreEntity::create(name.into(), true);
+                let fresh = Pal4ObjectComponent::create(entry.clone(), kind, Mat44::new_identity());
+                let object = fresh.inner::<Pal4ObjectComponent>();
+                object.platform.set(kind == GobObjectType::FLOAT);
+                let fresh_motion = object.motion.as_ref().unwrap();
+                fresh_motion.borrow_mut().render_ready = true;
+                restored.add_tag(TAG_OBJECT);
+                restored.add_component(
+                    IPal4ObjectComponent::uuid(),
+                    fresh.query_interface().unwrap(),
+                );
+                restored_scene.scene.add_entity(restored.clone());
+                assert!(fresh_motion.borrow_mut().restore(&restored, saved.clone()));
+                assert!(!restored.enabled() && !restored.visible());
+                assert!(!restored_scene.object_active(name));
+                fresh_motion.borrow_mut().advance(&restored, 100.);
+                assert!(
+                    !fresh_motion.borrow().running(),
+                    "{name} restored cancellation"
+                );
                 assert_eq!(
                     restored.transform().borrow().matrix().floats(),
                     entity.transform().borrow().matrix().floats()
+                );
+                assert_eq!(
+                    serde_json::to_value(fresh_motion.borrow().snapshot(&restored)).unwrap(),
+                    serde_json::to_value(saved).unwrap(),
+                    "{name} inactive save round-trip"
+                );
+                let mut invalid = saved.clone();
+                invalid.active = true;
+                invalid.visible = true;
+                let mut invalid_pose = Mat44::new_identity();
+                invalid_pose[0][0] = f32::NAN;
+                invalid.stopped_pose = Some(invalid_pose);
+                assert!(!fresh_motion.borrow_mut().restore(&restored, invalid));
+                assert!(
+                    !restored.enabled()
+                        && !restored.visible()
+                        && !restored_scene.object_active(name)
+                );
+                assert_eq!(
+                    serde_json::to_value(fresh_motion.borrow().snapshot(&restored)).unwrap(),
+                    serde_json::to_value(saved).unwrap(),
+                    "{name} invalid record changed activation or cursor"
+                );
+                let mut hidden_active = saved.clone();
+                hidden_active.active = true;
+                assert!(fresh_motion.borrow_mut().restore(&restored, hidden_active));
+                assert!(restored.enabled() && restored_scene.object_active(name));
+                assert!(!restored.visible(), "{name} rendering is independent");
+                fresh_motion.borrow_mut().advance(&restored, 100.);
+                assert!(
+                    !fresh_motion.borrow().running(),
+                    "{name} restore auto-started"
+                );
+                assert_eq!(fresh_motion.borrow().progress.remaining, saved.remaining);
+                restored_scene.enable_object(name, true).unwrap();
+                assert!(
+                    restored.enabled() && restored.visible() && restored_scene.object_active(name)
+                );
+                assert_eq!(
+                    fresh_motion.borrow().running(),
+                    automatic,
+                    "{name} explicit activation"
                 );
             }
         }
@@ -3836,6 +4103,73 @@ mod tests {
         motion.advance(&entity, 0.25);
         assert!(!motion.sound_ready());
         assert_eq!(events.lock().unwrap().last(), Some(&"stop"));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m20_sound_waits_for_movement_and_stops_only_at_group_cleanup_or_cancel() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        for (block, name, first_tick) in [("1", "MO001", 1), ("1Y", "MO002", 4)] {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/M20/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let entry = gob
+                .entries
+                .iter()
+                .find(|e| e.name.to_string().unwrap() == name)
+                .unwrap();
+            let mut motion = ObjectMotion::from_entry(entry, GobObjectType::MACHINE)
+                .unwrap()
+                .into_inner();
+            let entity = CoreEntity::create(name.into(), true);
+            assert!(motion.start(&entity));
+            assert!(!motion.sound_ready());
+            for tick in 1..first_tick {
+                motion.advance(&entity, 0.25);
+                assert!(!motion.sound_ready(), "{name} tick {tick}");
+            }
+            motion.advance(&entity, 0.25);
+            assert!(motion.sound_ready());
+            let events = attach_test_sound(&mut motion);
+            assert!(
+                !motion.start(&entity),
+                "busy touch cannot restart either clock or audio"
+            );
+            for _ in 0..15 {
+                motion.advance(&entity, 0.25);
+            }
+            assert!(
+                motion.sound_ready(),
+                "the first movement's loop survives the open hold"
+            );
+            assert!(events.lock().unwrap().is_empty());
+            let before = serde_json::to_value(motion.snapshot(&entity)).unwrap();
+            entity.set_enabled(false);
+            motion.advance(&entity, 100.);
+            assert_eq!(
+                serde_json::to_value(motion.snapshot(&entity)).unwrap()["sequential"],
+                before["sequential"]
+            );
+            entity.set_enabled(true);
+            for _ in 0..32 {
+                motion.advance(&entity, 0.25);
+            }
+            assert!(!motion.running());
+            assert_eq!(*events.lock().unwrap(), ["pause", "resume", "stop"]);
+            assert!(
+                motion.start(&entity),
+                "manual unlimited program can be touched again"
+            );
+            let events = attach_test_sound(&mut motion);
+            motion.cancel();
+            motion.advance(&entity, 100.);
+            assert!(!motion.running());
+            assert_eq!(*events.lock().unwrap(), ["stop"]);
+        }
     }
 
     #[test]

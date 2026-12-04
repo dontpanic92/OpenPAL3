@@ -809,7 +809,12 @@ mod tests {
             assert!(scene.platform_rider.borrow().is_some(), "{name} boarding");
             let pose = *entity.transform().borrow().matrix();
             for _ in 0..3 {
-                scene.enable_object(name, false).unwrap();
+                if name == "trans02" {
+                    scene.activate_object(name, false).unwrap();
+                } else {
+                    assert!(scene.activate_object(name, false).is_none());
+                    scene.enable_object(name, false).unwrap();
+                }
                 assert!(scene.platform_rider.borrow().is_none());
                 assert!(world.dynamic_floor_hit(&origin).is_none());
                 assert!(
@@ -818,7 +823,11 @@ mod tests {
                         .cast_aa_ny(origin.x, origin.y, origin.z)
                         .is_none()
                 );
-                scene.enable_object(name, true).unwrap();
+                if name == "trans02" {
+                    scene.activate_object(name, true).unwrap();
+                } else {
+                    scene.enable_object(name, true).unwrap();
+                }
                 assert!(scene.platform_rider.borrow().is_none());
                 assert!(world.attach_dynamic_collider(&entity));
                 assert_eq!(world.dynamic_floor_hit(&origin).unwrap().1, depth);

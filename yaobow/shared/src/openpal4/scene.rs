@@ -1050,15 +1050,7 @@ impl Pal4SceneLoader {
                         links.borrow_mut().render_ready = ready;
                     }
                     if let Some(timer) = component.timer.as_ref() {
-                        let mut timer = timer.borrow_mut();
-                        timer.render_ready = ready;
-                        timer.action_ready = timer.action_available(&module.borrow(), &scene);
-                        log::debug!(
-                            "PAL4 timer eligibility: {} render={} action={}",
-                            e.name(),
-                            timer.render_ready,
-                            timer.action_ready
-                        );
+                        timer.borrow_mut().render_ready = ready;
                     }
                 }
                 if super::platforms::supported_platform(
@@ -1114,6 +1106,22 @@ impl Pal4SceneLoader {
                     continue;
                 };
                 world.attach_proximity_trigger(&e, i as i64, function.clone(), NPC_TALK_DISTANCE);
+            }
+        }
+
+        for entity in scene.find_entities_by_tag(TAG_OBJECT) {
+            let Some(component) = object_component(&entity) else {
+                continue;
+            };
+            if let Some(timer) = &component.inner::<Pal4ObjectComponent>().timer {
+                let mut timer = timer.borrow_mut();
+                timer.action_ready = timer.action_available(&module.borrow(), &scene);
+                log::debug!(
+                    "PAL4 timer eligibility: {} render={} action={}",
+                    entity.name(),
+                    timer.render_ready,
+                    timer.action_ready
+                );
             }
         }
 
@@ -1450,6 +1458,17 @@ impl Pal4Scene {
         component.active.set(active);
         entity.set_enabled(active);
         true
+    }
+
+    pub(crate) fn activate_object(&self, name: &str, active: bool) -> Option<ComRc<IEntity>> {
+        let entity = self.get_object(name)?;
+        if super::mechanisms::flag_activation_target(&entity) {
+            return self.activate_object_flag(name, active).then_some(entity);
+        }
+        if !super::mechanisms::activation_target(&entity) {
+            return None;
+        }
+        self.enable_object(name, active)
     }
 
     /// Set an object's local position to `(x, y, z)`. The interactable

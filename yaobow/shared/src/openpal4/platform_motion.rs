@@ -49,6 +49,164 @@ mod tests {
     }
 
     #[test]
+    fn group_relative_clock_starts_at_equality_without_waiting_for_other_tasks() {
+        let mut first = MotionTaskClock::new();
+        let mut second = MotionTaskClock::new();
+        assert!(
+            first
+                .advance_group_relative(0, 0.25, 0., Some(10.))
+                .is_some()
+        );
+        assert!(second.advance_group_relative(1, 0.25, 0.5, None).is_none());
+        assert!(matches!(
+            second.advance_group_relative(1, 0.25, 0.5, None),
+            Some(MotionTaskEvent::Started(1))
+        ));
+        assert_eq!(first.phase, TaskPhase::Running);
+        assert_eq!(second.phase, TaskPhase::Running);
+        assert_eq!(second.elapsed, 0., "startup does not interpolate");
+        second.advance_group_relative(1, 0.25, 0.5, None);
+        assert_eq!(second.phase, TaskPhase::Finished);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m20_manual_motions_use_absolute_delays_and_hold_the_open_pose() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        for (block, name, first_tick, return_tick, sound) in [
+            ("1", "MO001", 1, 24, Some("WC001")),
+            ("1", "MO003", 1, 24, None),
+            ("1Y", "MO002", 4, 28, Some("WC001")),
+            ("1Y", "MO004", 4, 28, None),
+        ] {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/M20/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let entry = gob
+                .entries
+                .iter()
+                .find(|e| e.name.to_string().unwrap() == name)
+                .unwrap();
+            let fresh = || SequentialMotion::from_entry(entry, GobObjectType::MACHINE).unwrap();
+            let mut motion = fresh();
+            assert!(!motion.stored && !motion.repeat && !motion.progress.automatic_pending);
+            assert_eq!(motion.sound.as_deref(), sound);
+            let entity = CoreEntity::create(name.into(), true);
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(1., 2., 3.));
+            motion.advance(&entity, 100.);
+            assert_eq!(
+                entity.transform().borrow().position().x,
+                1.,
+                "no automatic start"
+            );
+            motion.start();
+            let mut starts = Vec::new();
+            for tick in 1..=48 {
+                let saved = motion.snapshot(&entity);
+                let mut restored = fresh();
+                let reloaded = CoreEntity::create("reloaded".into(), true);
+                assert!(restored.restore(&reloaded, saved.clone()));
+                motion.advance(&entity, 0.25);
+                restored.advance(&reloaded, 0.25);
+                assert_eq!(
+                    serde_json::to_value(motion.snapshot(&entity)).unwrap(),
+                    serde_json::to_value(restored.snapshot(&reloaded)).unwrap(),
+                    "{name} tick {tick}"
+                );
+                for (index, clock) in motion.progress.clocks.iter().enumerate() {
+                    if clock.phase == TaskPhase::Running
+                        && saved.clocks[index].phase == TaskPhase::Waiting
+                    {
+                        starts.push((tick, index));
+                    }
+                }
+                if tick >= first_tick + 12 && tick <= return_tick {
+                    assert!(
+                        Vec3::sub(
+                            &entity.transform().borrow().position(),
+                            &motion.legs[0].target
+                        )
+                        .norm()
+                            < 0.001,
+                        "{name} remains open until the absolute return delay"
+                    );
+                }
+                if tick >= return_tick + 12 {
+                    assert!(
+                        Vec3::sub(
+                            &entity.transform().borrow().position(),
+                            &motion.legs[1].target
+                        )
+                        .norm()
+                            < 0.001
+                    );
+                }
+            }
+            assert_eq!(starts, [(first_tick, 0), (first_tick, 1), (return_tick, 2)]);
+            assert!(!motion.running());
+            for case in 0..5 {
+                if case == 2 && sound.is_none() {
+                    continue;
+                }
+                let mut unsupported = entry.clone();
+                if case == 0 {
+                    for property in &mut unsupported.properties {
+                        if let GobProperty::GobPropertyI32(value) = property {
+                            if value.name == Fixed::STORE {
+                                value.value = 1;
+                            }
+                        }
+                    }
+                } else {
+                    let tasks = unsupported
+                        .parameters
+                        .iter_mut()
+                        .filter_map(|p| match p {
+                            GobProperty::GobPropertyObjectArray(a)
+                                if a.0.first().is_some_and(|t| {
+                                    t.name.starts_with(Machine::TASK_LIST_PREFIX)
+                                }) =>
+                            {
+                                Some(&mut a.0)
+                            }
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect::<Vec<_>>();
+                    let (index, key) = match case {
+                        1 => (1, Task::WAIT_MODE),
+                        2 => (1, Task::MOVE_SOUND_TIME),
+                        3 => (2, Task::MOVE_SOUND_NAME),
+                        _ => (1, Task::MOVE_EFFECT_NAME),
+                    };
+                    for property in &mut tasks.into_iter().nth(index).unwrap().properties {
+                        if property.name() == key {
+                            match property {
+                                GobProperty::GobPropertyI32(value) => value.value = 1,
+                                GobProperty::GobPropertyString(value) => {
+                                    value.value = "unsupported".into()
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    SequentialMotion::from_entry(&unsupported, GobObjectType::MACHINE).is_none(),
+                    "{name} unsupported variant {case}"
+                );
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_automatic_forward_machines_repeat_both_legs_and_restore_each_tick() {
         use common::store_ext::StoreExt2;
@@ -425,11 +583,13 @@ pub(super) struct SequentialProgress {
 pub(super) struct SequentialMotion {
     pub initial_transform: Mat44,
     pub stored: bool,
+    pub sound: Option<String>,
     reference: Vec3,
     legs: Vec<Leg>,
     start_wait: f32,
     rollback_wait: Option<f32>,
     repeat: bool,
+    group_relative: bool,
     progress: SequentialProgress,
 }
 
@@ -443,6 +603,11 @@ impl SequentialMotion {
                 .unwrap_or(default)
         };
         let floating = kind == GobObjectType::FLOAT;
+        let group_relative = !floating
+            && integer(Machine::AUTO_TOUCH, 0) == 0
+            && integer(Machine::REPEAT, 0) == 0
+            && integer(Fixed::STORE, 0) == 0
+            && integer(Fixed::CLIP, 0) == 0;
         let supported = if floating {
             super::platforms::supported_motion_metadata(entry)
                 && integer(Float::TOUCH_TYPE, 1) == 1
@@ -455,8 +620,8 @@ impl SequentialMotion {
                     .research_function
                     .to_string()
                     .is_ok_and(|name| name.is_empty())
-                && integer(Machine::AUTO_TOUCH, 0) == 1
-                && integer(Machine::REPEAT, 0) == 1
+                && (group_relative
+                    || (integer(Machine::AUTO_TOUCH, 0) == 1 && integer(Machine::REPEAT, 0) == 1))
                 && integer(Fixed::RESEARCH_NUM, -1) == -1
                 && matches!(integer(Fixed::STORE, 0), 0 | 1)
                 && matches!(integer(Fixed::CLIP, 0), 0 | 1)
@@ -524,7 +689,7 @@ impl SequentialMotion {
             || tasks.iter().any(|t| {
                 t.get_property(Task::WAIT_MODE)
                     .and_then(GobProperty::value_i32)
-                    != Some(1)
+                    != Some(if group_relative { 2 } else { 1 })
                     || !scalar(t, Task::WAIT_TIME).is_some_and(|v| v >= 0.)
             })
         {
@@ -558,6 +723,7 @@ impl SequentialMotion {
                 start_scalar(Task::START_POS_Z)?,
             ));
         let mut legs = Vec::new();
+        let mut movement_sound = None;
         for task in &tasks[1..tasks.len() - usize::from(rollback.is_some())] {
             let combined = ty(task)? == 10;
             if !matches!(ty(task), Some(0 | 10)) || (!floating && combined) {
@@ -584,11 +750,18 @@ impl SequentialMotion {
                     Task::MOVE_SOUND_NAME,
                 )
             };
-            if [effect, sound]
-                .iter()
-                .any(|name| task.get_property(name).and_then(GobProperty::value_string) != Some(""))
-            {
+            if task.get_property(effect)?.value_string()? != "" {
                 return None;
+            }
+            let sound = task.get_property(sound)?.value_string()?;
+            if !sound.is_empty() {
+                if !group_relative
+                    || !legs.is_empty()
+                    || task.get_property(Task::MOVE_SOUND_TIME)?.value_i32()? != -1
+                {
+                    return None;
+                }
+                movement_sound = Some(sound.to_string());
             }
             let yaw = if combined {
                 scalar(task, Task::MOVMENT_ROT_X)?;
@@ -615,16 +788,18 @@ impl SequentialMotion {
         Some(Self {
             initial_transform: *initial.matrix(),
             stored: integer(Fixed::STORE, 0) != 0,
+            sound: movement_sound,
             reference,
             start_wait: scalar(start, Task::WAIT_TIME)?,
             rollback_wait: rollback.and_then(|task| scalar(task, Task::WAIT_TIME)),
             repeat: integer(Machine::REPEAT, 0) != 0,
+            group_relative,
             progress: SequentialProgress {
                 phase: Phase::Idle,
                 clocks: Vec::new(),
                 outbound: vec![None; legs.len()],
                 returning: vec![None; legs.len()],
-                automatic_pending: rollback.is_some() || !floating,
+                automatic_pending: rollback.is_some() || (!floating && !group_relative),
                 pose: *initial.matrix(),
             },
             legs,
@@ -633,6 +808,13 @@ impl SequentialMotion {
 
     pub fn running(&self) -> bool {
         self.progress.phase != Phase::Idle
+    }
+
+    pub fn sound_ready(&self) -> bool {
+        self.progress
+            .clocks
+            .get(1)
+            .is_some_and(|clock| clock.phase != TaskPhase::Waiting)
     }
 
     pub fn start(&mut self) {
@@ -712,7 +894,11 @@ impl SequentialMotion {
             let leg = self.leg_index(index);
             let duration = leg.map(|i| self.legs[i].duration);
             let wait = self.wait(index);
-            let event = self.progress.clocks[index].advance(index, previous, delta, wait, duration);
+            let event = if self.group_relative {
+                self.progress.clocks[index].advance_group_relative(index, delta, wait, duration)
+            } else {
+                self.progress.clocks[index].advance(index, previous, delta, wait, duration)
+            };
             match event {
                 Some(MotionTaskEvent::Started(_)) => {
                     if let Some(i) = leg {
@@ -856,7 +1042,8 @@ impl SequentialMotion {
                 || (clock.phase == TaskPhase::Waiting
                     && (clock.elapsed != 0. || clock.finished_at != 0.))
                 || (clock.phase == TaskPhase::Running && clock.finished_at != 0.)
-                || (index > 0
+                || (!self.group_relative
+                    && index > 0
                     && clock.phase != TaskPhase::Waiting
                     && saved.clocks[index - 1].phase != TaskPhase::Finished)
                 || leg.is_some_and(|i| {
