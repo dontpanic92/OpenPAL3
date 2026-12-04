@@ -277,6 +277,11 @@ pub struct ArmatureComponent {
     /// props (doors, levers, tip markers). Default `false` is the
     /// skinned-actor path.
     frame_driven: bool,
+    /// Source-track index for each retained HAnim bone. PAL5 clips include
+    /// virtual/control nodes that are absent from the skinned DFF frame set;
+    /// compacting the armature without retaining these indices shifts every
+    /// following pose onto the wrong track.
+    animation_slots: Option<Vec<usize>>,
     animation_tick: RefCell<f32>,
     event_manager: RefCell<AnimationEventManager>,
 }
@@ -298,9 +303,21 @@ impl ArmatureComponent {
             animation_looping: RefCell::new(false),
             animation_hold_end: RefCell::new(false),
             frame_driven: false,
+            animation_slots: None,
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
         }
+    }
+
+    pub fn new_with_animation_slots(
+        entity: ComRc<IEntity>,
+        root_bone: ComRc<IEntity>,
+        bones: Vec<ComRc<IEntity>>,
+        animation_slots: Vec<usize>,
+    ) -> Self {
+        let mut armature = Self::new(entity, root_bone, bones);
+        armature.animation_slots = Some(animation_slots);
+        armature
     }
 
     /// Construct a *frame-driven* armature: `bones` are scene-graph frame
@@ -319,6 +336,7 @@ impl ArmatureComponent {
             animation_looping: RefCell::new(false),
             animation_hold_end: RefCell::new(false),
             frame_driven: true,
+            animation_slots: None,
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
         }
@@ -376,16 +394,37 @@ impl IArmatureComponentImpl for ArmatureComponent {
 impl ArmatureComponent {
     /// Inherent counterpart to the formerly-IDL `set_animation`.
     pub fn set_animation(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>) {
-        if keyframes.len() != self.bones.len() {
+        let source_count = self
+            .animation_slots
+            .as_ref()
+            .map_or(keyframes.len(), |slots| {
+                slots.iter().map(|slot| slot + 1).max().unwrap_or(0)
+            });
+        if source_count > keyframes.len() {
             log::debug!(
-                "ArmatureComponent::set_animation: track/bone count mismatch \
-                 (tracks={}, bones={}); trailing bones keep their previous pose",
+                "ArmatureComponent::set_animation: animation has {} tracks, but skeleton \
+                 references through track {}; unmapped bones keep their previous pose",
+                keyframes.len(),
+                source_count - 1,
+            );
+        } else if self.animation_slots.is_none() && keyframes.len() != self.bones.len() {
+            log::debug!(
+                "ArmatureComponent::set_animation: track/bone count mismatch (tracks={}, bones={}); \
+                 trailing bones keep their previous pose",
                 keyframes.len(),
                 self.bones.len(),
             );
         }
         let mut animation_length = 0.;
-        for (bone, kf) in self.bones.iter().zip(keyframes) {
+        for (bone_index, bone) in self.bones.iter().enumerate() {
+            let track_index = self
+                .animation_slots
+                .as_ref()
+                .and_then(|slots| slots.get(bone_index).copied())
+                .unwrap_or(bone_index);
+            let Some(kf) = keyframes.get(track_index) else {
+                continue;
+            };
             let kf_animation_length = kf.last().map(|f| f.timestamp).unwrap_or(0.);
             if kf_animation_length > animation_length {
                 animation_length = kf_animation_length;
@@ -395,7 +434,7 @@ impl ArmatureComponent {
                 .unwrap()
                 .query_interface::<IHAnimBoneComponent>()
                 .unwrap()
-                .set_keyframes(kf);
+                .set_keyframes(kf.clone());
         }
 
         // Restart the clock for the new clip. Without this, every bone keeps

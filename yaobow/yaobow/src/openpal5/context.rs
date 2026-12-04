@@ -736,7 +736,10 @@ impl Pal5ScriptContext {
             npc.entity
                 .transform()
                 .borrow_mut()
-                .look_at(&Vec3::new(x, current.y, z));
+                .look_at(&actor_look_target(
+                    &current,
+                    &Vec3::new(x - current.x, 0.0, z - current.z),
+                ));
             npc.move_target = Some(target);
             if run {
                 npc.move_speed = npc.move_speed.max(150.0);
@@ -757,11 +760,13 @@ impl Pal5ScriptContext {
     pub fn npc_set_at(&mut self, handle: f64, x: f64, z: f64) {
         if let Some(npc) = self.npcs.get(&(handle as i32)) {
             let current = npc.entity.transform().borrow().position();
-            npc.entity.transform().borrow_mut().look_at(&Vec3::new(
-                current.x + x as f32,
-                current.y,
-                current.z + z as f32,
-            ));
+            npc.entity
+                .transform()
+                .borrow_mut()
+                .look_at(&actor_look_target(
+                    &current,
+                    &Vec3::new(x as f32, 0.0, z as f32),
+                ));
         }
     }
 
@@ -806,7 +811,10 @@ impl Pal5ScriptContext {
             npc.entity
                 .transform()
                 .borrow_mut()
-                .look_at(&Vec3::new(x, current.y, z));
+                .look_at(&actor_look_target(
+                    &current,
+                    &Vec3::new(x - current.x, 0.0, z - current.z),
+                ));
         }
     }
 
@@ -937,6 +945,10 @@ fn lerp_vec3(a: &Vec3, b: &Vec3, t: f32) -> Vec3 {
     )
 }
 
+fn actor_look_target(position: &Vec3, forward: &Vec3) -> Vec3 {
+    Vec3::new(position.x - forward.x, position.y, position.z - forward.z)
+}
+
 /// Decode a GBK C string from the Lua side into a Rust `String`.
 pub fn decode_gbk(s: *const c_char) -> String {
     if s.is_null() {
@@ -976,4 +988,16 @@ fn clean_dialog_markup(text: &str) -> String {
         }
     }
     cleaned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actor_look_target_reverses_transform_target_for_forward_axis() {
+        let position = Vec3::new(10.0, 20.0, 30.0);
+        let target = actor_look_target(&position, &Vec3::new(1.0, 0.0, -1.0));
+        assert_eq!([target.x, target.y, target.z], [9.0, 20.0, 31.0]);
+    }
 }

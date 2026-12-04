@@ -578,8 +578,10 @@ fn load_animation_paths(vfs: &MiniFs) -> HashMap<(String, i32), String> {
             if end + 4 > raw.len() || !raw[start..index].contains(&b'\\') {
                 continue;
             }
-            let Ok(path) = encoding::all::GBK.decode(&raw[start..end - 1], DecoderTrap::Strict)
-            else {
+            let path = encoding::all::GBK
+                .decode(&raw[start..end - 1], DecoderTrap::Replace)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&raw[start..end - 1]).into_owned());
+            let Some(path) = trim_animation_path(&path) else {
                 continue;
             };
             let animation_id =
@@ -601,6 +603,22 @@ fn load_animation_paths(vfs: &MiniFs) -> HashMap<(String, i32), String> {
         animations.len()
     );
     animations
+}
+
+fn trim_animation_path(path: &str) -> Option<String> {
+    let offset = [
+        "NpcP5\\",
+        "MonsterP5\\",
+        "Effect\\",
+        "BuildingP5\\",
+        "ArmsP5\\",
+        "BattleP5\\",
+        "UI\\",
+    ]
+    .iter()
+    .filter_map(|root| path.find(root))
+    .min()?;
+    Some(path[offset..].to_string())
 }
 
 fn load_foliage_resolver(vfs: &MiniFs) -> Option<Pal5FoliageResolver> {
@@ -671,6 +689,15 @@ fn load_index_single(
 mod tests {
     use super::*;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
+
+    #[test]
+    fn trims_role_table_prefix_from_animation_paths() {
+        assert_eq!(
+            trim_animation_path("����NpcP5\\JYF\\juqing4.anm").as_deref(),
+            Some("NpcP5\\JYF\\juqing4.anm")
+        );
+        assert!(trim_animation_path("invalid path").is_none());
+    }
 
     fn card(atlas: &str) -> UvListEntry {
         UvListEntry {

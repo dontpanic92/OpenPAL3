@@ -160,6 +160,7 @@ struct HAnimBone {
     // `SkinPlugin.matrix` that holds its inverse-bind matrix, and also the
     // value RW writes into per-vertex `SkinPlugin.bone_indices`.
     slot_to_hanim_index: Vec<u32>,
+    animation_slots: Vec<ArmatureSlot>,
 }
 
 /// How a frame should be wired into the clump's entity hierarchy.
@@ -193,6 +194,11 @@ pub(crate) struct SkinnedMeshInfo {
     armature: ComRc<IArmatureComponent>,
     v_weights: Vec<[f32; 4]>,
     v_bone_indices: Vec<[u8; 4]>,
+}
+
+#[derive(Clone, Copy)]
+struct ArmatureSlot {
+    hierarchy_index: usize,
 }
 
 fn load_clump(
@@ -257,7 +263,8 @@ fn load_clump(
     let hanim_bone = if let Some((root_bone, hanim_bones_list)) = &root_bone {
         let mut bones = vec![];
         let mut slot_to_hanim_index: Vec<u32> = vec![];
-        for b in hanim_bones_list {
+        let mut slots = vec![];
+        for (hierarchy_index, b) in hanim_bones_list.iter().enumerate() {
             let bone_entity = match bone_id_map.get(&b.id) {
                 Some(e) => e.clone(),
                 None => {
@@ -270,12 +277,14 @@ fn load_clump(
             };
             bones.push(bone_entity);
             slot_to_hanim_index.push(b.index);
+            slots.push(ArmatureSlot { hierarchy_index });
         }
 
         Some(HAnimBone {
             bone_root: root_bone.clone(),
             bones,
             slot_to_hanim_index,
+            animation_slots: slots,
         })
     } else {
         None
@@ -323,11 +332,18 @@ fn load_clump(
 
     let armature: Option<ComRc<IArmatureComponent>> = match (&hanim_bone, has_skinned_geometry) {
         (Some(hanim_bone), true) => {
-            let armature = ComRc::<IArmatureComponent>::from_object(ArmatureComponent::new(
-                parent.clone(),
-                hanim_bone.bone_root.clone(),
-                hanim_bone.bones.clone(),
-            ));
+            let armature = ComRc::<IArmatureComponent>::from_object(
+                ArmatureComponent::new_with_animation_slots(
+                    parent.clone(),
+                    hanim_bone.bone_root.clone(),
+                    hanim_bone.bones.clone(),
+                    hanim_bone
+                        .animation_slots
+                        .iter()
+                        .map(|slot| slot.hierarchy_index)
+                        .collect(),
+                ),
+            );
             parent.add_component(
                 IArmatureComponent::uuid(),
                 armature.clone().query_interface::<IComponent>().unwrap(),
