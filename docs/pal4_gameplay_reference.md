@@ -2903,3 +2903,38 @@ of the full M14/3 GOB also confirms `wallA` / `wallD` are kind8 effect objects
 using `H_187`, not ordinary missing static meshes or hidden sentinels. Their
 effect lifetimes must be implemented before admitting the flat-platform
 activation programs.
+
+### Independent activation and rendering for stored fixed landings
+
+Stored empty FLOAT surfaces now preserve native activation and rendering
+visibility independently, matching the supported moving-platform snapshots.
+The earlier fixed-surface record conflated both under `visible`, although
+the native type2 `valVisible` field reads activation. The engine record now
+requires separate `active` and `visible` flags alongside position and Euler
+rotation.
+
+Restore validates the supported registered surface and finite pose before
+publishing any transform or flags. It rebuilds orientation with authored
+scale, restores activation/enabled state separately from rendering, and
+clears stale rider ownership only for that surface. Invalid records leave
+pose, flags and existing rider ownership unchanged. Restoration applies
+state directly rather than invoking script visibility/activation setters.
+
+Activation governs general floor participation: an active-hidden landing
+still supplies a floor, while an inactive-visible landing does not. Floating
+rider selection additionally requires rendering visibility. This preserves
+the existing distinction between general floor queries and rider ownership;
+it does not introduce a new visibility policy.
+
+The original-mesh regression first reproduced the conflation, then passed all
+four flag combinations for all 22 stored M15 landings through full persistent
+JSON, including authored orientation/scale, actual collider contact, stale
+rider cleanup and atomic invalid-pose rejection. All 126 PAL4 tests, scoped
+all-target checks, release build, formatting and whitespace checks pass.
+An authenticated isolated release verifies both M15/1 `JPuzzleA02` and M15/2
+`JPuzzleH_2` across all four combinations, translated poses, stepping and
+repeated save/reload. Relocated H2 also verifies actual p7-controlled actor
+movement against active-visible, active-hidden, inactive-visible and
+inactive-hidden floors. PNG readback passes; the owned process, discovery
+credentials and slots96/97 are removed, with user-save hashes unchanged.
+No additional controller or floating-motion programs are admitted.

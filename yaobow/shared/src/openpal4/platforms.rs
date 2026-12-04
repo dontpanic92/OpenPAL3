@@ -99,6 +99,7 @@ fn supported_fixed_platform(entry: &GobEntry) -> bool {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FixedPlatformProgress {
+    active: bool,
     visible: bool,
     position: Vec3,
     rotation: Vec3,
@@ -146,14 +147,15 @@ impl FixedPlatformProgress {
         let transform = entity.transform();
         let transform = transform.borrow();
         let saved = Self {
-            visible: component.inner::<Pal4ObjectComponent>().active.get(),
+            active: component.inner::<Pal4ObjectComponent>().active.get(),
+            visible: entity.visible(),
             position: transform.position(),
             rotation: super::mechanisms::captured_rotation(transform.matrix(), &reference),
         };
         saved.valid().then_some(saved)
     }
 
-    fn restore(&self, entity: &ComRc<IEntity>) -> bool {
+    fn restore(&self, entity: &ComRc<IEntity>, scene: &Pal4Scene) -> bool {
         let Some(component) = Self::stored_component(entity) else {
             return false;
         };
@@ -182,9 +184,10 @@ impl FixedPlatformProgress {
         component
             .inner::<Pal4ObjectComponent>()
             .active
-            .set(self.visible);
+            .set(self.active);
         entity.set_visible(self.visible);
-        entity.set_enabled(self.visible);
+        entity.set_enabled(self.active);
+        scene.clear_platform_rider_for(entity);
         true
     }
 }
@@ -209,7 +212,7 @@ impl Pal4VmContext {
                 .fixed_platform(&self.reward_key(&entity))
                 .cloned();
             if let Some(saved) = saved {
-                saved.restore(&entity);
+                saved.restore(&entity, &self.scene.borrow());
             }
         }
     }
@@ -986,10 +989,20 @@ mod tests {
                     };
                     stored_count += 1;
                     let current = *entity.transform().borrow().matrix();
-                    for visible in [false, true] {
-                        component.inner::<Pal4ObjectComponent>().active.set(visible);
+                    for (active, visible) in
+                        [(false, false), (false, true), (true, false), (true, true)]
+                    {
+                        component.inner::<Pal4ObjectComponent>().active.set(true);
+                        entity.set_visible(true);
+                        entity.set_enabled(true);
+                        scene.prepare_platform_rider(0);
+                        assert!(
+                            scene.platform_rider.borrow().is_some(),
+                            "{name} prior rider"
+                        );
+                        component.inner::<Pal4ObjectComponent>().active.set(active);
                         entity.set_visible(visible);
-                        entity.set_enabled(visible);
+                        entity.set_enabled(active);
                         entity
                             .transform()
                             .borrow_mut()
@@ -1005,10 +1018,24 @@ mod tests {
                             .borrow_mut()
                             .set_matrix(radiance::math::Mat44::new_identity());
                         entity.set_visible(!visible);
-                        entity.set_enabled(!visible);
-                        assert!(restored.fixed_platform(&key).unwrap().restore(&entity));
+                        entity.set_enabled(!active);
+                        component.inner::<Pal4ObjectComponent>().active.set(!active);
+                        assert!(
+                            restored
+                                .fixed_platform(&key)
+                                .unwrap()
+                                .restore(&entity, &scene)
+                        );
+                        assert!(
+                            scene.platform_rider.borrow().is_none(),
+                            "{name} stale rider"
+                        );
                         assert_eq!(entity.visible(), visible);
-                        assert_eq!(entity.enabled(), visible);
+                        assert_eq!(entity.enabled(), active);
+                        assert_eq!(
+                            component.inner::<Pal4ObjectComponent>().active.get(),
+                            active
+                        );
                         for row in 0..4 {
                             for col in 0..4 {
                                 assert!(
@@ -1023,17 +1050,48 @@ mod tests {
                         scene.prepare_platform_rider(0);
                         assert_eq!(
                             scene.platform_rider.borrow().is_some(),
-                            visible,
+                            active && visible,
                             "{name} restored contact"
+                        );
+                        let origin = Vec3::new(carried.x, carried.y + 1000., carried.z);
+                        assert_eq!(
+                            world.dynamic_floor_hit(&origin).is_some(),
+                            active,
+                            "{name} native activation controls mesh registration"
+                        );
+                        assert_eq!(
+                            world
+                                .floor_ray_caster()
+                                .cast_aa_ny(origin.x, origin.y, origin.z)
+                                .is_some(),
+                            active,
+                            "{name} general floor participation"
                         );
                     }
                     let mut malformed = FixedPlatformProgress::snapshot(&entity).unwrap();
+                    malformed.active = false;
+                    malformed.visible = false;
                     malformed.rotation.x = f32::NAN;
-                    assert!(!malformed.restore(&entity));
+                    assert!(!malformed.restore(&entity, &scene));
                     assert_eq!(entity.visible(), true);
+                    assert!(entity.enabled());
+                    assert!(component.inner::<Pal4ObjectComponent>().active.get());
+                    assert!(
+                        scene.platform_rider.borrow().is_some(),
+                        "{name} invalid restore lost rider"
+                    );
                     malformed = FixedPlatformProgress::snapshot(&entity).unwrap();
+                    malformed.active = false;
+                    malformed.visible = false;
                     malformed.position.y = f32::INFINITY;
-                    assert!(!malformed.restore(&entity));
+                    assert!(!malformed.restore(&entity, &scene));
+                    assert!(entity.visible());
+                    assert!(entity.enabled());
+                    assert!(component.inner::<Pal4ObjectComponent>().active.get());
+                    assert!(
+                        scene.platform_rider.borrow().is_some(),
+                        "{name} invalid restore lost rider"
+                    );
                     for row in 0..4 {
                         for col in 0..4 {
                             assert!(
@@ -1048,7 +1106,7 @@ mod tests {
                     let saved = FixedPlatformProgress::snapshot(&entity).unwrap();
                     component.inner::<Pal4ObjectComponent>().platform.set(false);
                     assert!(FixedPlatformProgress::snapshot(&entity).is_none());
-                    assert!(!saved.restore(&entity));
+                    assert!(!saved.restore(&entity, &scene));
                 } else {
                     assert!(
                         FixedPlatformProgress::snapshot(&entity).is_none(),
