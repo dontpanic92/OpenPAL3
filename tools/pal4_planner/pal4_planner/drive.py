@@ -89,7 +89,14 @@ def _build_common(args: argparse.Namespace) -> tuple[Catalog, Graph, Client]:
     # `Client.fire_trigger_sync` keys off the server's structured
     # error response.
     http_timeout = max(getattr(args, "http_timeout_sec", 0.0), 90.0)
-    client = Client(base_url=args.base_url, token=args.token, timeout=http_timeout)
+    if args.agent_info_file:
+        if args.base_url != "http://127.0.0.1:8765" or args.token:
+            raise ValueError("--agent-info-file cannot be combined with --base-url or --token")
+        client = Client.from_discovery_file(
+            args.agent_info_file, timeout=http_timeout, expected_game="pal4"
+        )
+    else:
+        client = Client(base_url=args.base_url, token=args.token, timeout=http_timeout)
     return catalog, graph, client
 
 
@@ -419,9 +426,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--base-url",
         default="http://127.0.0.1:8765",
-        help="agent server base URL (default: %(default)s)",
+        help="agent server base URL for legacy fixed-port mode (default: %(default)s)",
     )
     p.add_argument("--token", default=None, help="bearer token (if the server requires one)")
+    p.add_argument(
+        "--agent-info-file",
+        default=None,
+        help="Yaobow discovery manifest from --agent-info-file; supplies URL, token, and identity",
+    )
     p.add_argument("--db", default=None, help="SQLite DB path (default: ~/.cache/pal4_planner.sqlite)")
     p.add_argument(
         "--catalog",

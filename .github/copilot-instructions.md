@@ -59,8 +59,8 @@ Two reliable launch patterns:
    ```
    Then launch via an interactive zsh so the var actually reaches the child:
    ```bash
-   nohup zsh -i -c 'cd target/debug; exec ./yaobow --pal4 --agent-port 8765' \
-        > /tmp/pal4.log 2>&1 &
+   nohup zsh -i -c 'cd target/debug; exec ./yaobow --pal4 --agent-port 0 \
+        --agent-info-file /tmp/pal4-agent.json' > /tmp/pal4.log 2>&1 &
    ```
 2. **Symlink the libs next to the binary** (no env vars needed):
    ```bash
@@ -111,6 +111,12 @@ PAL4, PAL3, PAL3A and PAL5 can boot with an embedded HTTP+JSON server for headle
 yaobow --pal4 --agent-port 8765 [--agent-bind 127.0.0.1] [--agent-token <secret>]
 yaobow --pal3 --agent-port 8765    # also: --pal3a, --pal5
 ```
+
+For parallel sessions, launch each process with `--agent-port 0` and its
+own `--agent-info-file <session-path>/agent.json`. Read the discovered
+URL, generated bearer token, and instance ID from that file; verify
+`GET /v1/info` and send both authentication headers. Never assume or
+scan port 8765.
 
 Full PAL4 endpoint reference and Python/curl examples in `docs/agent_interface.md`. Key signals: `/v1/state` exposes `script_running` and `movie_playing` (use these, not `current_script_fn`, as the authoritative "engine busy" flag); `/v1/screenshot` returns a binary PNG of the last presented frame; `/v1/time/fast_forward` skips `giWait`, dialog waits, and movie playback. Commands are drained on the game thread; the transport stays single-threaded.
 

@@ -13,6 +13,7 @@ now polls `/v1/state` for `script_running == false` and synthesises a
 from __future__ import annotations
 
 import sys
+import json
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -116,3 +117,55 @@ def test_fire_trigger_sync_gives_up_if_engine_never_idles():
         assert "engine did not idle" in e.message
     else:
         raise AssertionError("expected AgentError")
+
+
+def test_client_discovers_and_verifies_session_identity(tmp_path, monkeypatch):
+    manifest = {
+        "protocol_version": 1,
+        "instance_id": "session-1",
+        "pid": 1234,
+        "game": "PAL4",
+        "base_url": "http://127.0.0.1:54321",
+        "token": "secret",
+    }
+    path = tmp_path / "agent.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(
+        Client,
+        "_request",
+        lambda self, method, request_path, body=None: manifest,
+    )
+
+    client = Client.from_discovery_file(path, expected_game="pal4")
+    assert client.base_url == manifest["base_url"]
+    assert client.token == manifest["token"]
+    assert client.instance_id == manifest["instance_id"]
+
+
+def test_client_rejects_wrong_live_instance(tmp_path, monkeypatch):
+    manifest = {
+        "protocol_version": 1,
+        "instance_id": "session-1",
+        "pid": 1234,
+        "game": "PAL4",
+        "base_url": "http://127.0.0.1:54321",
+        "token": "secret",
+    }
+    path = tmp_path / "agent.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(
+        Client,
+        "_request",
+        lambda self, method, request_path, body=None: {
+            **manifest,
+            "instance_id": "session-2",
+        },
+    )
+
+    try:
+        Client.from_discovery_file(path, expected_game="pal4")
+    except AgentError as error:
+        assert error.kind == "conflict"
+        assert "identity mismatch" in error.message
+    else:
+        raise AssertionError("expected mismatched identity to fail")

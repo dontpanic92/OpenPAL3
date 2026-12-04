@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+from pathlib import Path
 import time
 import urllib.error
 import urllib.request
@@ -58,11 +60,69 @@ class Client:
         timeout: float = 10.0,
         token: Optional[str] = None,
         retry_409: int = 6,
+        instance_id: Optional[str] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.token = token
         self.retry_409 = max(0, retry_409)
+        self.instance_id = instance_id
+
+    @classmethod
+    def from_discovery_file(
+        cls,
+        path: os.PathLike[str] | str,
+        timeout: float = 10.0,
+        retry_409: int = 6,
+        expected_game: Optional[str] = None,
+    ) -> "Client":
+        manifest_path = Path(path)
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise AgentError(
+                503, "discovery", f"cannot read agent discovery file {manifest_path}: {error}"
+            ) from error
+
+        required = ("protocol_version", "instance_id", "pid", "game", "base_url")
+        missing = [key for key in required if key not in manifest]
+        if missing:
+            raise AgentError(
+                503, "discovery", f"agent discovery file is missing fields: {missing}"
+            )
+        if manifest["protocol_version"] != 1:
+            raise AgentError(
+                503,
+                "discovery",
+                f"unsupported agent protocol version {manifest['protocol_version']!r}",
+            )
+        if expected_game and manifest["game"].lower() != expected_game.lower():
+            raise AgentError(
+                409,
+                "conflict",
+                f"agent is for {manifest['game']!r}, expected {expected_game!r}",
+            )
+
+        client = cls(
+            base_url=manifest["base_url"],
+            timeout=timeout,
+            token=manifest.get("token"),
+            retry_409=retry_409,
+            instance_id=manifest["instance_id"],
+        )
+        client._verify_discovery(manifest)
+        return client
+
+    def _verify_discovery(self, manifest: dict[str, Any]) -> None:
+        info = self._request("GET", "/v1/info")
+        for key in ("protocol_version", "instance_id", "pid", "game", "base_url"):
+            if info.get(key) != manifest[key]:
+                raise AgentError(
+                    409,
+                    "conflict",
+                    f"agent identity mismatch for {key}: expected "
+                    f"{manifest[key]!r}, got {info.get(key)!r}",
+                )
 
     # ---- low-level transport --------------------------------------------
 
@@ -75,6 +135,8 @@ class Client:
             headers["Content-Type"] = "application/json"
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
+        if self.instance_id:
+            headers["X-Yaobow-Instance-ID"] = self.instance_id
         req = urllib.request.Request(url, method=method, data=data, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:

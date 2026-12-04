@@ -38,6 +38,37 @@ yaobow --pal4 --agent-port 8765 --agent-bind 127.0.0.1 --agent-token hunter2
 The listener logs `agent_server: listening on http://127.0.0.1:8765 (PAL4)`
 (or `(PAL3)` / `(PAL5)` / `(SWD5)`) once it's ready to accept requests.
 
+For automation that may run in parallel, use an ephemeral port and a
+session-unique discovery file instead of assuming port 8765:
+
+```bash
+yaobow --pal4 --agent-port 0 \
+  --agent-info-file /tmp/session-42/agent.json
+```
+
+Yaobow atomically writes the discovery file after binding succeeds:
+
+```json
+{
+  "protocol_version": 1,
+  "instance_id": "generated-per-process-identity",
+  "pid": 12345,
+  "game": "PAL4",
+  "base_url": "http://127.0.0.1:49173",
+  "token": "generated-per-process-secret"
+}
+```
+
+Treat the discovery file as a secret and make its directory accessible
+only to the owning session. Read the URL and token from it; do not guess
+the port. Discovery-enabled servers reject requests unless they include
+both `Authorization: Bearer <token>` and
+`X-Yaobow-Instance-ID: <instance_id>`. Clients should verify these values
+against authenticated `GET /v1/info` before issuing control commands.
+The file is removed during normal shutdown; PID and identity verification
+also makes stale files fail safely. Explicit nonzero ports remain
+supported, but a bind failure is fatal in agent mode.
+
 
 ## Endpoints
 
@@ -57,6 +88,7 @@ appropriate HTTP status:
 
 | Method | Path                                | Description |
 | ------ | ----------------------------------- | ----------- |
+| `GET`  | `/v1/info`                          | Listener metadata for discovery verification: protocol version, instance ID, PID, game, and base URL. |
 | `GET`  | `/v1/state`                         | Full snapshot: scene/block, leader pos, party HP/MP, money, dialog (text + open + avatar + `choices[]`), `inventory[]`, fps, pause flag, `script_running`, `movie_playing`, current script function, `debug_camera` flag, and `camera_eye` / `camera_target` (world-space camera pose). |
 | `GET`  | `/v1/log/tail?after_seq=N&n=M`      | Ring-buffered log records since `after_seq`. The `dropped` flag warns when records were evicted before the caller polled. |
 | `GET`  | `/v1/screenshot`                    | **Binary `image/png`** of the most recently presented swapchain frame (includes UI). Response carries `X-Screenshot-Width` / `X-Screenshot-Height` headers. Returns **501** when no frame has been presented yet, when the swapchain format is unsupported, or in headless builds without a presentable surface. |

@@ -160,6 +160,8 @@ impl IComponentImpl for YaobowApplicationLoader {
             // route through the per-game service directly so there's
             // no one-frame title flicker before the swap.
             Some(game) => {
+                #[cfg(feature = "agent")]
+                let agent_requested = self.initial_agent_opts.borrow().is_some();
                 let asset_path = self
                     .initial_asset_path
                     .borrow()
@@ -168,6 +170,14 @@ impl IComponentImpl for YaobowApplicationLoader {
                 if let Err(err) = self.direct_boot(game, asset_path, &host_context, &scene_manager)
                 {
                     log::warn!("direct-boot launch for {} failed: {err}", game.app_name());
+                    #[cfg(feature = "agent")]
+                    if agent_requested {
+                        log::error!(
+                            "agent mode requires a ready listener; refusing to continue in the title selector: {err}"
+                        );
+                        self.app.request_exit();
+                        return;
+                    }
                     self.install_title_director(&scene_manager, factory.as_ref());
                 }
             }
@@ -310,7 +320,7 @@ impl YaobowApplicationLoader {
         match game {
             #[cfg(feature = "pal3-runtime")]
             GameType::PAL3 | GameType::PAL3A => {
-                self.boot_pal3_agent_if_requested(host_ctx)?;
+                self.boot_pal3_agent_if_requested(host_ctx, game)?;
             }
             #[cfg(feature = "pal4")]
             GameType::PAL4 => {
@@ -318,7 +328,7 @@ impl YaobowApplicationLoader {
             }
             #[cfg(feature = "pal5-runtime")]
             GameType::PAL5 | GameType::PAL5Q => {
-                self.boot_pal5_agent_if_requested(host_ctx)?;
+                self.boot_pal5_agent_if_requested(host_ctx, game)?;
             }
             #[cfg(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))]
             GameType::SWD5 | GameType::SWDHC | GameType::SWDCF => {
@@ -339,7 +349,11 @@ impl YaobowApplicationLoader {
     /// `create_adventure_director` plumbs synthetic input + pause
     /// gating.
     #[cfg(all(feature = "agent", feature = "pal3-runtime"))]
-    fn boot_pal3_agent_if_requested(&self, host_ctx: &Rc<YaobowHostContext>) -> Result<(), String> {
+    fn boot_pal3_agent_if_requested(
+        &self,
+        host_ctx: &Rc<YaobowHostContext>,
+        game: GameType,
+    ) -> Result<(), String> {
         let opts = match self.initial_agent_opts.borrow_mut().take() {
             Some(opts) => opts,
             None => return Ok(()),
@@ -349,7 +363,7 @@ impl YaobowApplicationLoader {
             &self.app,
             &opts,
             self.agent_server.borrow_mut(),
-            "PAL3",
+            &game.config_key().to_uppercase(),
         )?;
 
         host_ctx
@@ -400,7 +414,11 @@ impl YaobowApplicationLoader {
     /// the yaobow-crate `Pal5Service` so the next `create_director`
     /// plumbs synthetic input + pause gating into the story director.
     #[cfg(all(feature = "agent", feature = "pal5-runtime"))]
-    fn boot_pal5_agent_if_requested(&self, host_ctx: &Rc<YaobowHostContext>) -> Result<(), String> {
+    fn boot_pal5_agent_if_requested(
+        &self,
+        host_ctx: &Rc<YaobowHostContext>,
+        game: GameType,
+    ) -> Result<(), String> {
         let opts = match self.initial_agent_opts.borrow_mut().take() {
             Some(opts) => opts,
             None => return Ok(()),
@@ -410,7 +428,7 @@ impl YaobowApplicationLoader {
             &self.app,
             &opts,
             self.agent_server.borrow_mut(),
-            "PAL5",
+            &game.config_key().to_uppercase(),
         )?;
 
         host_ctx
@@ -443,7 +461,7 @@ impl YaobowApplicationLoader {
         );
 
         let log_sink = install_global_log_sink();
-        let server = start_agent_server(&opts, &pal4_bridge.inner, log_sink)?;
+        let server = start_agent_server(&opts, &pal4_bridge.inner, log_sink, "PAL4")?;
         log::info!(
             "agent_server: listening on http://{} (PAL4)",
             server.local_addr()
@@ -481,7 +499,7 @@ impl YaobowApplicationLoader {
         );
 
         let log_sink = install_global_log_sink();
-        let server = start_agent_server(opts, &bridge, log_sink)?;
+        let server = start_agent_server(opts, &bridge, log_sink, game_label)?;
         log::info!(
             "agent_server: listening on http://{} ({})",
             server.local_addr(),

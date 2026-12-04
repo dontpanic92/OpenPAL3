@@ -85,14 +85,28 @@ fn http_request_raw(
     path: &str,
     body: &str,
 ) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    http_request_raw_with_headers(addr, method, path, body, &[])
+}
+
+fn http_request_raw_with_headers(
+    addr: &std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+    headers: &[(&str, &str)],
+) -> (u16, Vec<(String, String)>, Vec<u8>) {
     let mut stream =
         TcpStream::connect_timeout(addr, Duration::from_secs(2)).expect("connect to agent server");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
 
+    let extra_headers = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect::<String>();
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {len}\r\nConnection: close\r\n\r\n{body}",
         host = addr,
         len = body.len(),
     );
@@ -308,6 +322,78 @@ fn token_protected_server_rejects_anonymous_requests() {
 
     let (status, body) = http_request(&addr, "GET", "/v1/state", "");
     assert_eq!(status, 401, "body={body}");
+}
+
+#[test]
+fn discovery_file_identifies_and_guards_instance() {
+    use agent_server::AgentServerInfo;
+
+    let path = std::env::temp_dir().join(format!(
+        "yaobow-agent-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (queue, consumer) = AgentCommandQueue::new();
+    let server = AgentServer::start(
+        AgentServerConfig::loopback(0)
+            .with_token("secret")
+            .with_session_identity("PAL4", "instance-42")
+            .with_discovery_file(&path),
+        &queue,
+        None,
+    )
+    .expect("start discovery-enabled server");
+    let addr = server.local_addr();
+    let _worker = spawn_worker(consumer);
+    wait_for_server(&addr);
+
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(manifest["instance_id"], "instance-42");
+    assert_eq!(manifest["token"], "secret");
+    assert_eq!(manifest["game"], "PAL4");
+
+    let (status, _, body) = http_request_raw_with_headers(
+        &addr,
+        "GET",
+        "/v1/info",
+        "",
+        &[("Authorization", "Bearer secret")],
+    );
+    assert_eq!(status, 200, "body={}", String::from_utf8_lossy(&body));
+    let info: AgentServerInfo = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info.instance_id, "instance-42");
+    assert_eq!(info.base_url, format!("http://{addr}"));
+
+    let (status, _, body) = http_request_raw_with_headers(
+        &addr,
+        "GET",
+        "/v1/state",
+        "",
+        &[("Authorization", "Bearer secret")],
+    );
+    assert_eq!(status, 409, "body={}", String::from_utf8_lossy(&body));
+
+    let (status, _, body) = http_request_raw_with_headers(
+        &addr,
+        "GET",
+        "/v1/state",
+        "",
+        &[
+            ("Authorization", "Bearer secret"),
+            ("X-Yaobow-Instance-ID", "instance-42"),
+        ],
+    );
+    assert_eq!(status, 200, "body={}", String::from_utf8_lossy(&body));
+
+    drop(server);
+    assert!(
+        !path.exists(),
+        "discovery file should be removed on shutdown"
+    );
 }
 
 /// Spawn a worker that returns a fixed 2×2 RGBA frame from

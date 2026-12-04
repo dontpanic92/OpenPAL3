@@ -19,7 +19,9 @@
 // which works without the `Read` trait in scope because `tiny_http`
 // exposes the body reader as a concrete `&mut dyn Read` whose inherent
 // methods cover what we need.
+use std::io::Write;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
@@ -50,6 +52,14 @@ pub struct AgentServerConfig {
     /// How long the HTTP worker waits for the game thread to reply
     /// before returning HTTP 504. Defaults to 5 seconds.
     pub reply_timeout: Duration,
+    /// Stable identity for this process's listener. `None` disables
+    /// the identity endpoint and instance-header checks.
+    pub instance_id: Option<String>,
+    /// Human-readable game identifier included in discovery metadata.
+    pub game: Option<String>,
+    /// When set, writes atomically once the listener is ready and
+    /// removes the file when the server is dropped.
+    pub discovery_file: Option<PathBuf>,
 }
 
 impl Default for AgentServerConfig {
@@ -58,6 +68,9 @@ impl Default for AgentServerConfig {
             bind: "127.0.0.1:0".parse().expect("default loopback addr parses"),
             token: None,
             reply_timeout: Duration::from_secs(5),
+            instance_id: None,
+            game: None,
+            discovery_file: None,
         }
     }
 }
@@ -101,6 +114,21 @@ impl AgentServerConfig {
         self
     }
 
+    pub fn with_session_identity(
+        mut self,
+        game: impl Into<String>,
+        instance_id: impl Into<String>,
+    ) -> Self {
+        self.game = Some(game.into());
+        self.instance_id = Some(instance_id.into());
+        self
+    }
+
+    pub fn with_discovery_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.discovery_file = Some(path.into());
+        self
+    }
+
     fn requires_token(&self) -> bool {
         !self.bind.ip().is_loopback() && self.token.is_none()
     }
@@ -111,6 +139,24 @@ pub struct AgentServer {
     addr: SocketAddr,
     shutdown: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
+    discovery_file: Option<PathBuf>,
+    discovery_instance_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AgentServerInfo {
+    pub protocol_version: u32,
+    pub instance_id: String,
+    pub pid: u32,
+    pub game: String,
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct AgentDiscoveryFile {
+    #[serde(flatten)]
+    info: AgentServerInfo,
+    pub token: Option<String>,
 }
 
 impl AgentServer {
@@ -130,6 +176,13 @@ impl AgentServer {
                 "non-loopback binds require a token; set AgentServerConfig::token".to_string(),
             );
         }
+        if config.discovery_file.is_some()
+            && (config.instance_id.is_none()
+                || config.game.is_none()
+                || config.token.as_deref().is_none_or(str::is_empty))
+        {
+            return Err("discovery files require a token, game and instance identity".to_string());
+        }
 
         let server = Server::http(config.bind).map_err(|e| format!("bind {}: {e}", config.bind))?;
         let addr = server
@@ -142,19 +195,63 @@ impl AgentServer {
         let token = config.token.clone();
         let timeout = config.reply_timeout;
         let shutdown_worker = shutdown.clone();
+        let info = match (&config.instance_id, &config.game) {
+            (Some(instance_id), Some(game)) => Some(AgentServerInfo {
+                protocol_version: 1,
+                instance_id: instance_id.clone(),
+                pid: std::process::id(),
+                game: game.clone(),
+                base_url: format!("http://{}", addr),
+            }),
+            _ => None,
+        };
+        let enforce_instance_id = config.discovery_file.is_some();
 
         let join = thread::Builder::new()
             .name("agent-server".to_string())
             .spawn(move || {
-                listener_loop(server, sender, token, timeout, log_sink, shutdown_worker);
+                listener_loop(
+                    server,
+                    sender,
+                    token,
+                    timeout,
+                    log_sink,
+                    shutdown_worker,
+                    info,
+                    enforce_instance_id,
+                );
             })
             .map_err(|e| format!("spawn agent-server thread: {e}"))?;
 
-        Ok(Self {
+        let mut result = Self {
             addr,
             shutdown,
             join: Some(join),
-        })
+            discovery_file: None,
+            discovery_instance_id: config.instance_id.clone(),
+        };
+        if let (Some(path), Some(info)) = (&config.discovery_file, config.instance_id.as_ref()) {
+            let manifest = AgentDiscoveryFile {
+                info: AgentServerInfo {
+                    protocol_version: 1,
+                    instance_id: info.clone(),
+                    pid: std::process::id(),
+                    game: config.game.clone().ok_or_else(|| {
+                        "discovery manifest requires an agent session game".to_string()
+                    })?,
+                    base_url: format!("http://{}", result.addr),
+                },
+                token: config.token.clone(),
+            };
+            if let Err(error) = write_discovery_file(path, &manifest) {
+                return Err(format!(
+                    "write agent discovery file {}: {error}",
+                    path.display()
+                ));
+            }
+            result.discovery_file = Some(path.clone());
+        }
+        Ok(result)
     }
 
     /// Bound address (useful when `port == 0`).
@@ -173,6 +270,18 @@ impl Drop for AgentServer {
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
+        if let Some(path) = self.discovery_file.take() {
+            let owned_by_this_server = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<AgentDiscoveryFile>(&bytes).ok())
+                .is_some_and(|manifest| {
+                    self.discovery_instance_id.as_deref()
+                        == Some(manifest.info.instance_id.as_str())
+                });
+            if owned_by_this_server {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 }
 
@@ -183,6 +292,8 @@ fn listener_loop(
     timeout: Duration,
     log_sink: Option<&'static AgentLogSink>,
     shutdown: Arc<AtomicBool>,
+    info: Option<AgentServerInfo>,
+    enforce_instance_id: bool,
 ) {
     // `recv_timeout` lets the loop notice the shutdown flag without
     // depending on `tiny_http`'s lack of `try_recv`.
@@ -206,7 +317,15 @@ fn listener_loop(
             continue;
         }
 
-        handle_request(req, &sender, token.as_deref(), timeout, log_sink);
+        handle_request(
+            req,
+            &sender,
+            token.as_deref(),
+            timeout,
+            log_sink,
+            info.as_ref(),
+            enforce_instance_id,
+        );
     }
 }
 
@@ -216,6 +335,8 @@ fn handle_request(
     token: Option<&str>,
     timeout: Duration,
     log_sink: Option<&'static AgentLogSink>,
+    info: Option<&AgentServerInfo>,
+    enforce_instance_id: bool,
 ) {
     if let Err(err) = check_auth(&req, token) {
         let _ = respond_error(req, AgentError::unauthorized(err));
@@ -224,6 +345,35 @@ fn handle_request(
 
     let url = req.url().to_string();
     let method = req.method().clone();
+
+    if method == Method::Get && url == "/v1/info" {
+        let response = info
+            .cloned()
+            .ok_or_else(|| "agent session identity is not configured".to_string());
+        match response {
+            Ok(response) => {
+                let _ = respond_json(req, 200, &response);
+            }
+            Err(error) => {
+                let _ = respond_error(req, AgentError::internal(error));
+            }
+        }
+        return;
+    }
+
+    if enforce_instance_id {
+        let Some(expected) = info.map(|info| info.instance_id.as_str()) else {
+            let _ = respond_error(
+                req,
+                AgentError::internal("instance identity enforcement is not configured"),
+            );
+            return;
+        };
+        if let Err(error) = check_instance_id(&req, expected) {
+            let _ = respond_error(req, AgentError::conflict(error));
+            return;
+        }
+    }
 
     // `/v1/log/tail` is served directly from the sink so log polling
     // doesn't have to round-trip through the game thread.
@@ -504,6 +654,62 @@ fn check_auth(req: &Request, token: Option<&str>) -> Result<(), String> {
         Ok(())
     } else {
         Err("missing or invalid Authorization header".to_string())
+    }
+}
+
+fn check_instance_id(req: &Request, expected: &str) -> Result<(), String> {
+    let ok = req.headers().iter().any(|h| {
+        h.field
+            .as_str()
+            .as_str()
+            .eq_ignore_ascii_case("x-yaobow-instance-id")
+            && h.value.as_str() == expected
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err("missing or invalid X-Yaobow-Instance-ID header".to_string())
+    }
+}
+
+fn write_discovery_file(
+    path: &std::path::Path,
+    manifest: &AgentDiscoveryFile,
+) -> std::io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("agent");
+    let temp = path.with_file_name(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        manifest.info.instance_id
+    ));
+    let bytes = serde_json::to_vec_pretty(manifest).map_err(std::io::Error::other)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        std::fs::rename(temp, path)
+    }
+    #[cfg(not(unix))]
+    {
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(temp, path)
     }
 }
 

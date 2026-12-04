@@ -36,13 +36,19 @@ installs with loose `gamedata/script/*.csb`).
 ## Quickstart
 
 ```bash
-# 1. Start yaobow with the agent server.
-yaobow --pal4 --agent-port 8765
+# 1. Start yaobow with a unique discovered endpoint.
+yaobow --pal4 --agent-port 0 --agent-info-file C:\temp\pal4-agent.json
 
 # 2. From a separate shell, drive the plot.
 cd tools/pal4_planner
-python -m pal4_planner.drive explore --catalog ../../generated/pal4_plot.json
+python -m pal4_planner.drive --agent-info-file C:\temp\pal4-agent.json \
+    explore --catalog ../../generated/pal4_plot.json
 ```
+
+The discovery file supplies the generated bearer token and per-process
+instance ID. The planner verifies the live `/v1/info` identity before
+issuing gameplay commands, so parallel sessions cannot accidentally
+target each other's servers.
 
 `explore` reads the static plot catalog, fires every trigger in each
 block (preferring the ones whose static catalog entry exits the

@@ -100,6 +100,7 @@ fn parse_agent_args(args: &[String]) -> Result<Option<AgentBootOptions>, String>
     let mut bind = None;
     let mut token = None;
     let mut reply_timeout = None;
+    let mut discovery_file = None;
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         let value = iter
@@ -123,16 +124,23 @@ fn parse_agent_args(args: &[String]) -> Result<Option<AgentBootOptions>, String>
                         .min(300),
                 ))
             }
+            "--agent-info-file" => discovery_file = Some(std::path::PathBuf::from(value)),
             _ => return Err(format!("Unknown option: {flag}")),
         }
     }
-    Ok(port.map(|port| {
-        let mut opts = AgentBootOptions::loopback(port);
-        opts.bind_ip = bind;
-        opts.token = token;
-        opts.reply_timeout = reply_timeout;
-        opts
-    }))
+    let Some(port) = port else {
+        if bind.is_some() || token.is_some() || reply_timeout.is_some() || discovery_file.is_some()
+        {
+            return Err("agent options require --agent-port".to_string());
+        }
+        return Ok(None);
+    };
+    let mut opts = AgentBootOptions::loopback(port);
+    opts.bind_ip = bind;
+    opts.token = token;
+    opts.reply_timeout = reply_timeout;
+    opts.discovery_file = discovery_file;
+    Ok(Some(opts))
 }
 
 fn init_logger(agent_enabled: bool) {
@@ -224,6 +232,33 @@ mod tests {
             let opts = parse_boot_options(&[format!("--{}", game.config_key())]).unwrap();
             assert!(opts.initial_game == Some(game));
         }
+    }
+
+    #[cfg(feature = "agent")]
+    #[test]
+    fn agent_discovery_file_requires_and_preserves_port_zero() {
+        let game = GameType::enabled().next().unwrap();
+        let opts = parse_boot_options(&[
+            format!("--{}", game.config_key()),
+            "--agent-port".into(),
+            "0".into(),
+            "--agent-info-file".into(),
+            "session-agent.json".into(),
+        ])
+        .unwrap();
+        let agent = opts.agent_opts.unwrap();
+        assert_eq!(agent.port, 0);
+        assert_eq!(
+            agent.discovery_file,
+            Some(std::path::PathBuf::from("session-agent.json"))
+        );
+
+        let missing_port = parse_boot_options(&[
+            format!("--{}", game.config_key()),
+            "--agent-info-file".into(),
+            "session-agent.json".into(),
+        ]);
+        assert!(matches!(missing_port, Err(error) if error.contains("--agent-port")));
     }
 
     #[cfg(not(feature = "agent"))]

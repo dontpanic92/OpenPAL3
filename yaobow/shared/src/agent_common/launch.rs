@@ -7,10 +7,12 @@
 //!
 //! `openpal4::launch` keeps a thin re-export for backward compatibility.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use agent_server::{AgentLogSink, AgentServer, AgentServerConfig};
+use rand::RngCore;
 
 use crate::agent_common::bridge::AgentBridge;
 
@@ -31,6 +33,9 @@ pub struct AgentBootOptions {
     /// game-side handler doesn't reply in time. `None` keeps the
     /// crate default (5 s).
     pub reply_timeout: Option<std::time::Duration>,
+    /// Optional atomic discovery manifest written after bind succeeds.
+    /// Its URL, token and instance identity are scoped to one client.
+    pub discovery_file: Option<PathBuf>,
 }
 
 impl AgentBootOptions {
@@ -40,6 +45,7 @@ impl AgentBootOptions {
             bind_ip: None,
             token: None,
             reply_timeout: None,
+            discovery_file: None,
         }
     }
 }
@@ -77,16 +83,32 @@ pub fn start_agent_server(
     opts: &AgentBootOptions,
     bridge: &Rc<AgentBridge>,
     log_sink: Option<&'static AgentLogSink>,
+    game: &str,
 ) -> Result<AgentServer, String> {
     let mut config = AgentServerConfig::loopback(opts.port);
     if let Some(ip) = opts.bind_ip {
         config = config.with_bind(std::net::SocketAddr::new(ip, opts.port))?;
     }
-    if let Some(token) = opts.token.clone() {
+    let mut token = opts.token.clone();
+    let instance_id = random_hex(16);
+    if opts.discovery_file.is_some() && token.is_none() {
+        token = Some(random_hex(32));
+    }
+    if let Some(token) = token {
         config = config.with_token(token);
+    }
+    config = config.with_session_identity(game, instance_id);
+    if let Some(path) = &opts.discovery_file {
+        config = config.with_discovery_file(path.clone());
     }
     if let Some(reply_timeout) = opts.reply_timeout {
         config = config.with_reply_timeout(reply_timeout);
     }
     AgentServer::start(config, &bridge.queue, log_sink)
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut data = vec![0; bytes];
+    rand::thread_rng().fill_bytes(&mut data);
+    data.iter().map(|byte| format!("{byte:02x}")).collect()
 }

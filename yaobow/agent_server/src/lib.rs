@@ -34,4 +34,4 @@ pub use protocol::{
 pub use queue::{AgentCommandConsumer, AgentCommandQueue, AgentEnvelope};
 pub use session::{AgentSession, NullAgentSession};
 pub use trace_sink::{AgentTraceSink, DEFAULT_TRACE_CAPACITY, TraceDrainResult};
-pub use transport::{AgentServer, AgentServerConfig};
+pub use transport::{AgentServer, AgentServerConfig, AgentServerInfo};
