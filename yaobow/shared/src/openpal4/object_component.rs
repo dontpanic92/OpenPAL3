@@ -52,6 +52,7 @@ pub struct Pal4ObjectComponent {
     pub(crate) switch: Option<std::cell::RefCell<super::mechanisms::ObjectSwitch>>,
     pub(crate) links: Option<std::cell::RefCell<super::mechanisms::ObjectLinks>>,
     pub(crate) timer: Option<std::cell::RefCell<super::mechanisms::ObjectTimer>>,
+    pub(crate) camera: Option<super::object_camera::ObjectCamera>,
     pub(crate) script_motion: std::cell::RefCell<Option<super::mechanisms::ScriptObjectMotion>>,
     pub(crate) platform: std::cell::Cell<bool>,
     pub(crate) platform_script: Option<std::cell::RefCell<super::platforms::ScriptPlatform>>,
@@ -71,6 +72,7 @@ impl Pal4ObjectComponent {
         let switch = super::mechanisms::ObjectSwitch::from_entry(&entry, object_type);
         let links = super::mechanisms::ObjectLinks::from_entry(&entry, object_type);
         let timer = super::mechanisms::ObjectTimer::from_entry(&entry, object_type);
+        let camera = super::object_camera::ObjectCamera::from_entry(&entry, object_type);
         let platform_script = super::platforms::ScriptPlatform::from_entry(&entry, object_type)
             .map(std::cell::RefCell::new);
         let initial_transform = motion.as_ref().map_or(initial_transform, |motion| {
@@ -87,6 +89,7 @@ impl Pal4ObjectComponent {
             switch,
             links,
             timer,
+            camera,
             script_motion: std::cell::RefCell::new(None),
             platform: std::cell::Cell::new(false),
             platform_script,
@@ -132,6 +135,9 @@ impl radiance::comdef::IComponentImpl for Pal4ObjectComponent {
     fn on_loading(&self) -> crosscom::Void {}
     fn on_updating(&self, _delta_sec: f32) -> crosscom::Void {}
     fn on_unloading(&self) {
+        if let Some(camera) = &self.camera {
+            camera.cancel();
+        }
         self.script_motion.borrow_mut().take();
         if let Some(motion) = self.motion.as_ref() {
             motion.borrow_mut().stop_sound();

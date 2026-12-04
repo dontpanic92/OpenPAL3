@@ -150,7 +150,8 @@ pub struct Pal4VmContext {
     voice_source: Option<Box<dyn AudioMemorySource>>,
     camera_data: Option<CameraDataFile>,
     camera_run: Option<CameraRun>,
-    camera_pose: Option<(Vec3, Vec3)>,
+    camera_run_generation: u64,
+    object_camera: Option<ObjectCameraTask>,
 
     /// Plot fast-forward toggle, driven by the PAL4 debug overlay.
     /// `Cell` so the `&self` script continuations (giWait / giTalk /
@@ -280,7 +281,8 @@ impl Pal4VmContext {
             voice_source: None,
             camera_data: None,
             camera_run: None,
-            camera_pose: None,
+            camera_run_generation: 0,
+            object_camera: None,
             scene,
             dialog_box: DialogBox::new(ui),
             fast_forward: Cell::new(false),
@@ -337,7 +339,9 @@ impl Pal4VmContext {
         // visuals don't go pathological if a fast-forwarded scene is
         // paused partway through (the planner can still see the visual
         // state in `/v1/screenshot`).
-        self.tick_camera_run(delta_sec);
+        if !self.tick_object_camera(delta_sec) {
+            self.tick_camera_run(delta_sec);
+        }
 
         // Ambient SOUND emitters (GOB tag 3) are now self-driving
         // `AudioSourceComponent`s attached to per-emitter entities in
@@ -394,7 +398,7 @@ impl Pal4VmContext {
     }
 
     pub fn event_triggered(&mut self, delta_sec: f32) -> Option<String> {
-        if self.active_reward.is_some() {
+        if self.active_reward.is_some() || self.session.borrow().camera_input_blocked() {
             return None;
         }
         let leader = self.session.borrow().state().leader();
@@ -411,6 +415,10 @@ impl Pal4VmContext {
         // the timer keeps accumulating so the block script fires on
         // the next idle frame instead of being skipped.
         match from_scene {
+            Some(super::scene::SceneInteraction::Camera(entity)) => {
+                self.start_object_camera(&entity);
+                None
+            }
             Some(super::scene::SceneInteraction::Script(function)) => Some(function),
             Some(super::scene::SceneInteraction::Reward(entity)) => {
                 self.start_object_reward(entity);
@@ -572,22 +580,9 @@ impl Pal4VmContext {
     }
 
     pub fn enable_object(&mut self, object: &str, enable: bool) {
-        let object = self.scene.borrow().get_object(object);
+        let object = self.scene.borrow().enable_object(object, enable);
         if let Some(object) = object {
-            if let Some(component) = super::scene::object_component(&object) {
-                let component = component.inner::<super::object_component::Pal4ObjectComponent>();
-                component.active.set(enable);
-                if let Some(timer) = component.timer.as_ref() {
-                    timer.borrow_mut().set_active(enable);
-                }
-                if component.object_type() != fileformats::pal4::gob::GobObjectType::FLOAT {
-                    if let Some(motion) = component.motion.as_ref() {
-                        motion.borrow_mut().activate_repeating_sequence(enable);
-                    }
-                }
-            }
-            object.set_visible(enable);
-            object.set_enabled(enable);
+            self.persist_object_motion(&object);
             self.persist_fixed_platform(&object);
         }
     }
@@ -747,8 +742,9 @@ impl Pal4VmContext {
     /// scene is loaded. The gameplay camera is static between cinematic
     /// camera runs, so this faithfully reinstates a saved view.
     pub fn set_camera_transform(&mut self, transform: &Transform) {
+        self.object_camera = None;
         self.camera_run = None;
-        self.camera_pose = None;
+        self.persistent_state_mut().set_camera_target(None);
         if let Some(scene) = self.scene_manager.scene() {
             scene
                 .camera_mut()
@@ -757,33 +753,36 @@ impl Pal4VmContext {
         }
     }
 
-    /// Snap the active camera to the same orbital pose the in-game
-    /// party controller would maintain when the player has control: an
-    /// orbit offset (rotation, height, distance) around the leader,
-    /// then look at the leader. Implements `giCameraSeekToPlayer`
-    /// which scripts call after cinematics so the post-cutscene view
-    /// matches the controllable camera. The orbit constants here
-    /// mirror the defaults seeded in `yaobow/yaobow/scripts/openpal4/actor_controller.p7`
-    /// (`rotation=0`, `height=300`, `distance=300`); when the player
-    /// regains control, the party controller overwrites these on the
-    /// next tick from its own state — so this is essentially a clean
-    /// transition pose for the locked / just-unlocked frame.
+    /// Recenter without discarding the active preset or the player's orbit adjustments.
     pub fn seek_camera_to_leader(&mut self) {
-        // Keep these in sync with the defaults in actor_controller.p7.
-        const ROTATION: f32 = 0.0;
-        const HEIGHT: f32 = 300.0;
-        const DISTANCE: f32 = 300.0;
-
-        let target = self.leader_pos();
-        let cr = ROTATION.cos();
-        let sr = ROTATION.sin();
-        let cam = Vec3::new(
-            DISTANCE * (cr + sr) + target.x,
-            HEIGHT + target.y,
-            DISTANCE * (cr - sr) + target.z,
-        );
+        self.object_camera = None;
         self.camera_run = None;
-        self.camera_pose = Some((cam, target));
+        self.seek_camera_to(self.leader_pos());
+    }
+
+    pub fn set_camera_mode(&mut self, mode: i32, auto_seek: bool) {
+        if !self.persistent_state_mut().set_camera_mode(mode) {
+            return;
+        }
+        let target = if mode == 0 || mode == 5 || auto_seek {
+            self.leader_pos()
+        } else {
+            Vec3::new(0., 0., 0.)
+        };
+        self.seek_camera_to(target);
+        self.persistent_state_mut().set_camera_auto_seek(auto_seek);
+    }
+
+    fn seek_camera_to(&mut self, target: Vec3) {
+        let [rotation, height, distance] = self.persistent_state().camera_orbit();
+        let cr = rotation.cos();
+        let sr = rotation.sin();
+        let cam = Vec3::new(
+            distance * (cr + sr) + target.x,
+            height + target.y,
+            distance * (cr - sr) + target.z,
+        );
+        self.persistent_state_mut().set_camera_target(Some(target));
         if let Some(scene) = self.scene_manager.scene() {
             let mut camera = scene.camera_mut();
             let t = camera.transform_mut();
@@ -1253,9 +1252,10 @@ impl Pal4VmContext {
     /// alone so the upcoming re-evaluation can keep it seamless when it
     /// resolves to the same track.
     pub fn note_block_loaded(&mut self, scene_name: &str) {
+        self.object_camera = None;
         self.camera_run = None;
         self.camera_data = None;
-        self.camera_pose = None;
+        self.persistent_state_mut().set_camera_target(None);
         self.player_blends.clear();
         if self.actdrop.color() == [1.; 3] {
             self.set_actdrop(InterpValue::new(0., 0., 0.));
@@ -1374,6 +1374,147 @@ impl Pal4VmContext {
         self.start_camera_run(name);
     }
 
+    pub(crate) fn start_object_camera(&mut self, entity: &ComRc<IEntity>) -> bool {
+        use super::{object_component::Pal4ObjectComponent, scene::object_component};
+        if self.object_camera.is_some()
+            || !entity.enabled()
+            || self.session.borrow().menu_tab().is_some()
+        {
+            return false;
+        }
+        let Some(component) = object_component(entity) else {
+            return false;
+        };
+        let component = component.inner::<Pal4ObjectComponent>();
+        let Some(program) = &component.camera else {
+            return false;
+        };
+        if !component.active.get() || !program.available() {
+            return false;
+        }
+        let data = {
+            let session = self.session.borrow();
+            self.loader.load_camera_data(
+                &program.filename,
+                session.state().scene_name(),
+                session.state().block_name(),
+            )
+        };
+        let Ok(data) = data else {
+            log::warn!("PAL4 object camera asset unavailable: {}", program.filename);
+            return false;
+        };
+        let Some((target, duration)) = object_camera_target(&data) else {
+            return false;
+        };
+        if self.orbit_camera_run(target, duration).is_none() {
+            return false;
+        }
+        let Some(active) = program.begin() else {
+            return false;
+        };
+        let input = Rc::new(Cell::new(false));
+        self.session.borrow().bind_camera_input(&input);
+        self.object_camera = Some(ObjectCameraTask {
+            owner: entity.clone(),
+            active,
+            input,
+            target,
+            duration,
+            auto_seek: program.auto_seek,
+            generation: None,
+        });
+        true
+    }
+
+    pub(crate) fn object_camera_running(&self) -> bool {
+        self.object_camera.is_some()
+    }
+
+    fn tick_object_camera(&mut self, delta_sec: f32) -> bool {
+        if !delta_sec.is_finite() || delta_sec <= 0. {
+            return false;
+        }
+        let Some(mut task) = self.object_camera.take() else {
+            return false;
+        };
+        let active = super::scene::object_component(&task.owner).is_some_and(|component| {
+            component
+                .inner::<super::object_component::Pal4ObjectComponent>()
+                .active
+                .get()
+        });
+        if !task.active.get() || !active || !task.owner.enabled() {
+            if task.generation == Some(self.camera_run_generation) {
+                self.camera_run = None;
+            }
+            return false;
+        }
+        if let Some(generation) = task.generation {
+            if generation != self.camera_run_generation {
+                return false;
+            }
+            if self.camera_run.is_none() {
+                if task.auto_seek {
+                    let mode = self.persistent_state().camera_mode().unwrap_or(0);
+                    self.persistent_state_mut().set_camera_mode(mode);
+                    self.seek_camera_to(self.leader_pos());
+                }
+                return false;
+            }
+            self.object_camera = Some(task);
+            return false;
+        }
+        let Some(run) = self.orbit_camera_run(task.target, task.duration) else {
+            return false;
+        };
+        self.replace_camera_run(Some(run));
+        task.generation = Some(self.camera_run_generation);
+        task.input.set(true);
+        self.object_camera = Some(task);
+        // Wait-mode 1 starts strictly after zero; interpolation starts next tick.
+        true
+    }
+
+    fn orbit_camera_run(
+        &self,
+        target: fileformats::pal4::cam::CameraOrbitTarget,
+        duration: f32,
+    ) -> Option<CameraRun> {
+        let transform = self.camera_transform()?;
+        let look_at = self
+            .persistent_state()
+            .camera_target()
+            .filter(|target| camera_faces_target(&transform, *target))
+            .or_else(|| {
+                let leader = self.leader_pos();
+                camera_faces_target(&transform, leader).then_some(leader)
+            })?;
+        Some(CameraRun {
+            waypoints: Vec::new(),
+            segment_lengths: Vec::new(),
+            total_length: 0.,
+            look_at,
+            elapsed: 0.,
+            duration,
+            orbit: Some(CameraOrbit::new(transform.position(), look_at, target)?),
+        })
+    }
+
+    fn replace_camera_run(&mut self, run: Option<CameraRun>) {
+        self.object_camera = None;
+        self.camera_run_generation = self.camera_run_generation.wrapping_add(1);
+        self.camera_run = run;
+    }
+
+    pub(crate) fn camera_run_generation(&self) -> u64 {
+        self.camera_run_generation
+    }
+
+    pub(crate) fn camera_generation_running(&self, generation: u64) -> bool {
+        self.camera_run_generation == generation && self.camera_running()
+    }
+
     /// Begin a (possibly multi-frame) camera animation. Returns true if an
     /// async animation is now in flight; false if the camera was snapped
     /// (instant flag, missing data, or fewer than 2 keyframes).
@@ -1390,34 +1531,12 @@ impl Pal4VmContext {
         let look_at_arr = camera_data.get_look_at();
         let look_at = Vec3::new(look_at_arr[0], look_at_arr[1], look_at_arr[2]);
         let raw_duration = camera_data.duration();
-        if let (Some(target), Some(transform)) =
-            (camera_data.orbit_target(), self.camera_transform())
+        if let Some(run) = camera_data
+            .orbit_target()
+            .and_then(|target| self.orbit_camera_run(target, raw_duration))
         {
-            let current_target = self
-                .camera_pose
-                .filter(|(eye, target)| {
-                    Vec3::sub(eye, &transform.position()).norm() <= Transform::EPS
-                        && camera_faces_target(&transform, *target)
-                })
-                .map(|(_, target)| target)
-                .or_else(|| {
-                    let leader = self.leader_pos();
-                    camera_faces_target(&transform, leader).then_some(leader)
-                });
-            if let Some(orbit) = current_target
-                .and_then(|look_at| CameraOrbit::new(transform.position(), look_at, target))
-            {
-                self.camera_run = Some(CameraRun {
-                    waypoints: Vec::new(),
-                    segment_lengths: Vec::new(),
-                    total_length: 0.,
-                    look_at,
-                    elapsed: 0.,
-                    duration: raw_duration,
-                    orbit: Some(orbit),
-                });
-                return true;
-            }
+            self.replace_camera_run(Some(run));
+            return true;
         }
         let mut keyframes: Vec<Vec3> = camera_data
             .keyframes()
@@ -1433,7 +1552,7 @@ impl Pal4VmContext {
                     .set_position(&pos)
                     .look_at(&look_at);
             }
-            ctx.camera_pose = Some((pos, look_at));
+            ctx.persistent_state_mut().set_camera_target(Some(look_at));
         };
 
         if keyframes.is_empty()
@@ -1443,13 +1562,13 @@ impl Pal4VmContext {
                 .chain(keyframes.iter().flat_map(|v| [v.x, v.y, v.z]))
                 .all(f32::is_finite)
         {
-            self.camera_run = None;
+            self.replace_camera_run(None);
             return false;
         }
 
         if camera_data.is_instant() || raw_duration <= 0.0 {
             snap_to(self, *keyframes.last().unwrap());
-            self.camera_run = None;
+            self.replace_camera_run(None);
             return false;
         }
 
@@ -1495,8 +1614,8 @@ impl Pal4VmContext {
                 .look_at(&look_at);
         }
 
-        self.camera_pose = Some((keyframes[0], look_at));
-        self.camera_run = Some(CameraRun {
+        self.persistent_state_mut().set_camera_target(Some(look_at));
+        self.replace_camera_run(Some(CameraRun {
             waypoints: keyframes,
             segment_lengths,
             total_length,
@@ -1504,7 +1623,7 @@ impl Pal4VmContext {
             elapsed: 0.0,
             duration,
             orbit: None,
-        });
+        }));
         true
     }
 
@@ -1527,7 +1646,10 @@ impl Pal4VmContext {
                 .set_position(&position)
                 .look_at(&look_at);
         }
-        self.camera_pose = Some((position, look_at));
+        self.session
+            .borrow_mut()
+            .state_mut()
+            .set_camera_target(Some(look_at));
 
         if run.elapsed >= run.duration {
             self.camera_run = None;
@@ -1607,6 +1729,32 @@ pub struct RotatingEntity {
     pub(crate) entity: ComRc<IEntity>,
     pub(crate) current_deg: f32,
     pub(crate) target_deg: f32,
+}
+
+fn object_camera_target(
+    data: &CameraDataFile,
+) -> Option<(fileformats::pal4::cam::CameraOrbitTarget, f32)> {
+    let [record] = data.entries() else {
+        return None;
+    };
+    Some((record.orbit_target()?, record.duration()))
+}
+
+struct ObjectCameraTask {
+    owner: ComRc<IEntity>,
+    active: Rc<Cell<bool>>,
+    input: Rc<Cell<bool>>,
+    target: fileformats::pal4::cam::CameraOrbitTarget,
+    duration: f32,
+    auto_seek: bool,
+    generation: Option<u64>,
+}
+
+impl Drop for ObjectCameraTask {
+    fn drop(&mut self) {
+        self.active.set(false);
+        self.input.set(false);
+    }
 }
 
 struct CameraRun {
@@ -1725,7 +1873,7 @@ impl CameraOrbit {
     }
 }
 
-fn camera_faces_target(transform: &Transform, target: Vec3) -> bool {
+pub(super) fn camera_faces_target(transform: &Transform, target: Vec3) -> bool {
     if Vec3::sub(&transform.position(), &target).norm() <= Transform::EPS {
         return false;
     }
@@ -1858,6 +2006,7 @@ mod tests {
                     .read_to_end(&format!("/gamedata/scenedata/M08/{block}/{name}.cam"))
                     .unwrap();
                 let file = CameraDataFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+                assert!(super::object_camera_target(&file).is_some());
                 let data = file.get_camera_data(name).unwrap();
                 let target = data.orbit_target().unwrap();
                 let start_target = Vec3::new(-600., 260., 360.);
@@ -1915,6 +2064,72 @@ mod tests {
         }
     }
 
+    #[test]
+    fn object_camera_input_ownership_does_not_clear_script_locks_or_replacement_owners() {
+        use super::{Cell, ObjectCameraTask, Rc};
+        use crate::openpal4::session::Pal4Session;
+        use fileformats::pal4::cam::CameraOrbitTarget;
+        use radiance::scene::CoreEntity;
+        let mut session = Pal4Session::new();
+        session.state_mut().set_player_locked(true);
+        session.state_mut().grant_menu(0, true);
+        session.set_menu_host_available(true);
+        let task = || ObjectCameraTask {
+            owner: CoreEntity::create("camera".into(), true),
+            active: Rc::new(Cell::new(true)),
+            input: Rc::new(Cell::new(true)),
+            target: CameraOrbitTarget {
+                look_at: [0.; 3],
+                cached_eye: [1.; 3],
+                cached_look_at: [0.; 3],
+                distance: 1.,
+            },
+            duration: 2.,
+            auto_seek: true,
+            generation: None,
+        };
+        let first = task();
+        let active = first.active.clone();
+        session.bind_camera_input(&first.input);
+        assert!(session.player_input_blocked());
+        assert!(!session.request_menu(0, true));
+        let second = task();
+        session.bind_camera_input(&second.input);
+        drop(first);
+        assert!(!active.get());
+        assert!(session.player_input_blocked());
+        assert!(session.state().player_locked());
+        let serialized = serde_json::to_string(session.state()).unwrap();
+        assert!(!serialized.contains("camera_input"));
+        drop(second);
+        assert!(!session.player_input_blocked());
+        assert!(session.state().player_locked());
+        assert!(session.request_menu(0, false));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn object_camera_rejects_empty_multiple_and_unsupported_records() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::cam::CameraDataFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let original = vfs
+            .read_to_end("/gamedata/scenedata/M08/2/viewfloor.cam")
+            .unwrap();
+        let mut empty = original.clone();
+        empty[..4].copy_from_slice(&0_u32.to_le_bytes());
+        let mut multiple = original.clone();
+        multiple[..4].copy_from_slice(&2_u32.to_le_bytes());
+        multiple.extend_from_slice(&original[4..]);
+        let mut instant = original;
+        let name_size = u32::from_le_bytes(instant[4..8].try_into().unwrap()) as usize;
+        let offset = 8 + name_size + 44;
+        instant[offset..offset + 4].copy_from_slice(&1_i32.to_le_bytes());
+        for bytes in [empty, multiple, instant] {
+            let file = CameraDataFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+            assert!(super::object_camera_target(&file).is_none());
+        }
+    }
     #[test]
     fn player_blend_keeps_visibility_until_completion_and_cancel_does_not_apply_endpoint() {
         use super::{Cell, PlayerBlend, Rc};

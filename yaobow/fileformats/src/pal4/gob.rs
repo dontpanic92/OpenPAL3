@@ -217,6 +217,8 @@ impl GobGomTaskProperty {
     pub const CAMERA_QUAKE_AMPLITUDE: &'static str = "PAL4_GOMTask_camera_quake_amplitude";
     pub const CAMERA_QUAKE_FREQUENCY: &'static str = "PAL4_GOMTask_camera_quake_frequency";
     pub const CAMERA_QUAKE_TIME: &'static str = "PAL4_GOMTask_camera_quake_time";
+    pub const CAMERA_FILENAME: &'static str = "PAL4_GOMTask_camera_filename";
+    pub const CAMERA_AUTOSEEK: &'static str = "PAL4_GOMTask_camera_autoseek";
     pub const ROTATE_TARGET_X: &'static str = "PAL4_GOMTask_rotate_target_X";
     pub const ROTATE_TARGET_Y: &'static str = "PAL4_GOMTask_rotate_target_Y";
     pub const ROTATE_TARGET_Z: &'static str = "PAL4_GOMTask_rotate_target_Z";

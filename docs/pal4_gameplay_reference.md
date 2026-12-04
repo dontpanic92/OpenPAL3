@@ -2340,9 +2340,10 @@ eye = look_at + (-sin(yaw)*cos(pitch)*distance,
 The camera reader now exposes this bounded mode1/noninstant family with
 auxiliary integer fields `(-1,-1,0)`, positive finite distance/duration and
 finite named vectors. VM camera runs use the orbit interpolation only with
-a known, unrolled current target: either a still-matching previous camera
-pose or the leader when the transform actually faces that point. Pose caches
-are invalidated on block replacement and explicit camera restoration.
+a known, unrolled current target: either the shared current target or the
+leader when the transform actually faces that point. The target is cleared
+on block replacement and explicit camera restoration; saved views restore
+their own target with the transform.
 Unsupported formats, poles, rolled views and unknown targets retain the
 existing legacy fallback; that fallback is not claimed as native parity.
 Zero/invalid simulation deltas cannot advance a camera run, and completion
@@ -2413,7 +2414,331 @@ also passes its disable/restore follow-mask transitions along with all four
 `viewG` trajectories, waits, pause, PNG and active-shot replacement.
 User-save hashes are unchanged; owned test slots are removed.
 
-Standalone M08 task11 execution still requires proximity/retrigger and
-disappearance lifecycle, scoped input ownership, native presets, camera
-distance optimization and completion/cancellation integration. M14 task11-14
-compounds remain gated wholesale; floating motion/surface census is unchanged.
+The standalone M08 task11 lifecycle and native preset work is described in
+the following sections. Camera distance optimization and M14 task11-14
+compounds remain incomplete; floating motion/surface census is unchanged.
+
+### Native preset geometry and durable gameplay orbits
+
+This slice supersedes the earlier missing-preset-geometry and free-orbit-reset
+limitations above. The original manager initializer (`0x005ea5ff-0x005ea6d8`)
+stores six 20-byte profiles at manager+0x44. `0x005eab30` selects a profile,
+applies yaw, pitch, zero roll and distance, and configures distance optimization.
+The unobstructed profile geometry is:
+
+| Mode | Yaw (degrees) | Pitch (degrees) | Distance |
+| --- | --- | --- | --- |
+| 0 | 225 | 26 | 538 |
+| 1 | 180 | 18 | 249.6 |
+| 2 | 240 | 18 | 249.6 |
+| 3 | 120 | 18 | 249.6 |
+| 4 | 180 | 18 | 480 |
+| 5 | 225 | 7 | 293 |
+
+The script wrapper (`0x005d2f80-0x005d3014`) seeks to the player unconditionally
+for modes0/5, even when its second argument disables subsequent following.
+Modes1-4 start from a zero look-at, then seek to the player only when that
+argument is true. The follow-mask setter runs afterward. Preset geometry,
+this target selection and follow-mask sequencing are now implemented.
+Selecting a preset does not cancel an in-flight camera-data task.
+
+The Rust VM and p7 controller now share session-owned orbit settings rather
+than independent guessed offsets. Conversion to the controller's existing
+diagonal-XZ convention is `rotation = radians(yaw-225)`,
+`height = sin(pitch)*distance` and
+`diagonal_distance = cos(pitch)*distance/sqrt(2)`. Explicit seek-to-player
+uses the current shared orbit, not a hardcoded `(0,300,300)` reset.
+Both selected mode and subsequent user adjustments are saved; scene/controller
+replacement and reload retain them. Until a script explicitly selects a
+preset, the pre-existing startup orbit remains unchanged.
+
+The controller no longer clamps an authored height/distance on idle frames.
+In particular, mode5's approximately35.7-unit height is below the existing
+manual pitch clamp and must survive an unlocked update. The existing manual
+limits apply only when the corresponding input actually changes a value.
+The fixed-pivot keyboard section below adds bounded yaw controls.
+Native temporary mouse peeking, collision/distance optimization and
+the additional mode0/5 environmental adjustment (`0x00423be0`) remain
+unimplemented; this is unobstructed preset geometry, not complete camera
+controller parity.
+
+Two new focused regressions exercise all six profile conversions, adjusted
+orbit JSON persistence, invalid input rejection and shared bridge state across
+controller replacement. All eleven PAL4 camera-related tests (including the
+original M08 files), PAL4-only all-target checks, formatting and release build
+pass with the existing prebuilt native dependencies.
+
+Final-release live validation passes the original M15/2 `trans19` / `func7007`
+callback: all four native `viewG` trajectories, wait progression, pause, active
+shot replacement, and mode5's radius293/pitch7 return without a reload/unlock
+snap. Q01 tests pass matching/nonmatching follow masks for leaders0/1,
+ground movement, adjusted-orbit persistence, stable enabled and disabled
+views after reload, and PNG readback. The original C03 callback, both motion
+waypoints, actual-mesh rider transport, pause, no implicit rollback and
+nonstored reload also pass. User-save hashes remain unchanged and owned test
+slots are removed.
+
+The next section adds bounded standalone M08 task11 execution. Distance
+optimization and M14 compounds remain incomplete, and floating coverage
+remains71 motion programs,146 empty surfaces and127 singleton boarding-script
+programs.
+
+## Standalone M08 object-camera tasks (unobstructed)
+
+The four original MACHINE controllers `M08/2/camera1`, `M08/2/camera2`,
+`M08/3/camera1` and `M08/3/camera2` now execute their standalone task11
+programs. `camera1` loads `viewfloor.cam`; `camera2` loads `restoreMode5.cam`.
+This is additional controller support, not additional floating geometry:
+the census remains71 motion programs,146 empty surfaces and127 singleton
+boarding-script programs.
+
+Native evidence from the original executable:
+
+- The nearest-object route (`0x004253ac` through `0x00425408`, nearest search
+  `0x005a6610`) checks the interaction key, horizontal radius and authored
+  height tolerance, then invokes activation slot`0x50`. These are manual
+  interactions, not automatic radius triggers. Both centers can lie inside
+  each other's60-unit radius; only the nearest eligible object is selected.
+- Machine reader `0x005a1720` reads repeat/auto-touch and the task lists.
+  Activation `0x005a1400` rejects busy/exhausted groups and decrements only a
+  positive research count. Update `0x0059f000` checks count zero after group
+  settlement before removal. All four original counts are`-1`, so
+  `camera1`'s authored auto-disappear flag does not remove it.
+- Task11 startup `0x005931d0` resolves the scene/block CAM file, replaces the
+  camera task group and starts its records. It saves the global input/system
+  mode and distance-optimization flag, then selects mode0 and disables
+  optimization. Update `0x00593350` waits for camera completion and restores
+  those saved values. Its optional autoseek reselects the current preset
+  (`0x005eab30`) and seeks the player (`0x005e9e70`); it does **not** call the
+  per-player follow-mask setter.
+
+Admission is deliberately narrower than the native dispatcher: a manual,
+nonrepeating, nonstored, unlimited, unconditional singleton task11 with
+wait-mode1, zero delay/expiry and no floating/collision/activation companions.
+The referenced CAM file must contain exactly one supported noninstant
+coordinate-mode1 orbit, and its starting target must be known and unrolled.
+Missing/unsupported assets fail before consuming an activation or acquiring
+input ownership; script-prepared CAM data is never overwritten.
+
+The task starts on the first positive simulation tick and interpolates on
+subsequent ticks. A weak, transient session input lease blocks manual movement,
+camera adjustments, gameplay menus, save/load hotkeys and new interactions,
+without changing durable script locks or the follow mask. Completion reselects
+the current preset (native default0 if none has been selected), discards
+previous manual orbit adjustments as the native selector does, seeks the
+leader and releases the lease. Unlimited controllers can then be activated
+again. Agent `script_running` includes pending/running object-camera tasks.
+
+Reset, activation changes, disable/unload, explicit seek/transform restoration,
+scene replacement and replacement camera runs cancel ownership without a
+completion autoseek. Cleanup cannot clear a replacement owner's input lease.
+Camera wait continuations capture their run generation instead of waiting on
+an unrelated replacement run. Cancellation uses scoped cleanup rather than
+leaving the native global mode0 latched after a task is destroyed.
+
+Fourteen camera-related shared tests and the PAL4 fileformat camera regression
+pass, including original admission/nearest selection, busy/reset ownership,
+empty/multiple/unsupported CAM rejection and M14 compound rejection.
+PAL4-only all-target checks, formatting and release build pass using the
+existing prebuilt native dependencies.
+
+Final-release live checks pass all four original M08 programs with20
+independently computed trajectory samples each, exact endpoints, pause,
+manual movement/camera/menu suppression, preset autoseek, unchanged durable
+lock/follow flags, unlimited retrigger, interrupted/nonstored reload and
+working camera input after scene cancellation. The original M15/2
+`trans19`/`func7007` four-shot callback, waits, pause, active-shot replacement
+and PNG capture still pass. User-save hashes remain unchanged; owned slots
+and game processes are cleaned up.
+
+This still uses the renderer's unobstructed camera model: native
+collision/distance optimization and mode0/5 environmental adjustment remain
+incomplete; bounded fixed-pivot keyboard controls are added below. Multi-record/instant CAM
+families, simultaneous object-camera owners, finite/stored/conditional
+controllers and M14 mixed task11-14 programs remain gated.
+
+## Fixed-pivot keyboard camera orbit
+
+The existing Q/E bindings can now turn a known, unrolled fixed camera without
+following or recentering on the leader. This is a bounded keyboard-action
+implementation, not a claim that the original physical key mapping or all
+native manual camera controls have been reproduced.
+
+Native evidence from the original executable:
+
+- Player update `0x0043e5c0` checks the per-player follow flag at`+0xb0c`
+  before seeking the leader. The flag does not disable general yaw input.
+- Gameplay input calls keyboard yaw helper `0x00424bb0` at`0x004244c5`,
+  before testing the profile's fifth integer. That integer gates later
+  automatic/environmental correction, not the keyboard helper.
+- The helper changes the current core yaw by`dt * 200` degrees
+  (`float[0x00843624]`) through absolute setter`0x005e8f50`, preserving the
+  existing look-at, pitch and radius. The positive action wins when both
+  actions are held. Neither the helper nor the setter seeks the player or
+  changes the follow mask.
+- Mouse input at`0x004246aa` through`0x004248e0` is separate temporary
+  peeking: it captures base yaw/pitch, clamps accumulated changes to
+  approximately60/20 degrees, then restores the captured angles on release.
+  Some restoration branches also seek the player. It is not equivalent to
+  enabling the current persistent RMB-drag implementation in a fixed view.
+
+Q/E fixed-pivot input uses the verified200-degree/second action rate and
+positive-action precedence. Existing following-camera keyboard, gamepad,
+mouse and wheel bindings are unchanged, including their previous speed.
+Fixed-pivot gamepad/mouse/wheel behavior remains gated pending its own native
+contract.
+
+The session now owns the explicit current camera target as well as orbit
+settings. Following-camera placement, presets, seeks and every script-camera
+update publish the point actually used to compose the view. Fixed yaw rotates
+the actual eye around that point, preserving current height and radius rather
+than applying stale gameplay offsets. It updates the shared orbit so a later
+follow/seek can retain those angles and distance. No manual height clamp is
+applied just because a low-angle authored view is being turned.
+
+Save snapshots restore the target with the exact camera matrix; controller
+replacement keeps the same session state. Ordinary scene replacement clears
+the old target. This replaces the VM's separate transient pose cache, so
+script and party cameras no longer have different target ownership. Unknown,
+nonfacing, rolled and degenerate views do not acquire a guessed pivot.
+Durable script locks, menus/dialogs and task11 input ownership suppress fixed
+yaw without changing their locks or follow flags.
+
+Two focused regressions cover nonleader pivots, actual geometry versus stale
+orbit settings, both yaw directions, JSON/runtime-snapshot restoration,
+controller replacement, invalid/rolled/unknown views and input ownership.
+All16 shared camera-related tests, PAL4-only all-target checks, formatting
+and release build pass using the existing prebuilt native dependencies.
+
+Release live checks pass Q/E direction, positive-action precedence, held and
+released input, low-angle radius preservation, fixed views during leader
+movement, leaders0/1 with nonmatching follow masks, save/load, controller
+replacement, menu suppression, resuming leader following without an orbit
+reset, and conservative unknown-target handling.
+The original M08 four-controller trajectories still pass all20 samples each.
+The original M15 four-shot callback and interrupted-camera replacement also
+pass; an interrupted authored shot's nonleader target survives reload and
+supports manual orbit without snapping to stale gameplay offsets. User-save
+hashes remain unchanged and owned test slots/processes are removed.
+
+Input validation uses actual party-controller updates: the existing agent
+`time/step` delta drives director/VM tasks, not the scene's per-entity controller
+clock. An idle paused view stays fixed, but a held manual input is not a
+director-timed camera task. This slice does not change that pre-existing clock
+boundary.
+
+Native obstruction/distance optimization, mode0/5 environmental correction,
+temporary mouse-peek lifetime and the M14 task11-14 compounds remain incomplete.
+The floating-program census is unchanged.
+
+## Controller control-lifetime prerequisites
+
+The original dispatcher (`0x0059f4a5`, table`0x005a12e8`) identifies the
+parameterless task12-14 operations used by all four M14/3 camera controllers:
+
+- Task12 startup `0x005937b0` reselects the current preset and seeks the
+  player. It resets manually adjusted orbit offsets, like task11's optional
+  completion autoseek. It does not enable input or change camera following.
+- Task13 startup `0x00594e80` selects input/system mode0, dispatches
+  `show_scene_ui(false)` through`0x004bf7a0`, requests the input actor's
+  `C01`, and calls the party follow setter`0x00441260(false)`. This clears
+  all four follow flags.
+- Task14 startup `0x00598e10` selects input/system mode1, dispatches
+  `show_scene_ui(true)` and calls`0x00441260(true)`. Only the leader current
+  at that point gets following enabled; the old mask is not restored.
+- Each operation marks itself finished in startup. Common update
+  `0x00594ee0` reports no remaining work after that flag is set; these are
+  not extra-duration waits.
+
+These are not interchangeable with script locking. Original `giPlayerLock`
+(`0x005d2c60`, registered at`0x0045bfdc`) requests the current party leader's
+`C01`, selects input mode0 and hides scene UI, but does not touch the follow
+mask. `giPlayerUnLock` (`0x005d2cc0`, registration`0x0045c13c`) selects input
+mode1, shows scene UI and updates the input actor's orientation bookkeeping;
+it also leaves following unchanged.
+
+The p7 party controller now implements the shared idle prerequisite when
+explicitly control-locked: it clears residual locomotion speed and the
+cached heading seed, and selects looping idle for the current leader only.
+Previously its locked update simply returned, leaving a running animation
+selected and retaining speed that could coast after unlock. Idle selection
+happens at the lock call, not on every locked frame: a later script-selected
+action must continue playing while control remains locked. Unlock itself
+does not replace that action, and neither lock nor unlock changes the
+camera-follow flags. Existing menu availability still handles the lock's
+input/UI blocking.
+
+The production controller compile test and a behavioral regression through
+real native/p7 bridges pass. The latter covers all four leaders, invalid
+leader indices, current-leader-only animation changes, residual motion,
+locked scripted-animation ownership and unlock. PAL4-only all-target check
+and release build pass with the existing prebuilt native dependencies.
+Changed-file formatting passes; crate-wide formatting reports pre-existing
+CRLF checkout files, which are left untouched.
+
+Final-release checks pass both fixed-pivot leader cases and follow resumption,
+all four leader/follow-mask combinations, all four original M08 camera
+controllers with20 trajectory samples each, and the original M15 four-shot
+callback including interrupted-target restoration. User-save hashes remain
+unchanged; owned slots and processes are removed.
+
+This does not admit a partial M14 program. All four original controller
+programs also need stored controller state and rendered task15 activation;
+`ctrl_flat02` additionally uses wait-mode2 for linked motion. Task12-14
+execution must be integrated with those complete programs, not substituted
+with script locks or enabled by parsing isolated task types. The floating
+program/surface census remains unchanged.
+
+## Object unregister/reactivation prerequisite
+
+Original task15 startup (`0x00592d60`) resolves its named object, calls
+manager unregister `0x0051c4f0`, and, for a nonzero control value, calls the
+object's virtual activation setter at slot `0x9c` before manager registration
+`0x0051c430`. Script `giSetObjectVisible` (`0x005d3790`, registration
+`0x00461b7e`) uses the same unregister/set/register sequence, even when the
+requested visibility already matches. Unregister itself calls the activation
+setter with zero; it is not merely a rendering toggle.
+
+Base activation `0x00599a70` updates the active field and stops owned sound.
+Machine override `0x005a1990` also destroys both task groups and clears
+their cursors. Activation can research a fresh group when the machine
+`auto-touch` property is enabled. FLOAT override `0x0059ceb0` delegates to
+that machine setter and additionally researches on activation for floating
+`auto_touch`. Neither setter rewinds the transform or refunds research uses.
+The machine and floating auto-touch properties are distinct.
+
+The shared script-visibility path now cancels admitted mechanism groups,
+scripted GOB movement and its wait token, linked/switch/boarding clocks,
+owned motion sound and camera tasks. It clears rider ownership, keeps the
+actual transform and remaining research count, and starts only authored
+automatic motion/link programs. Re-enabling a manual program does not resume
+its abandoned cursor. Repeated enable calls perform the same cancellation
+and reactivation rather than silently keeping the old group.
+
+Dynamic mesh registration stays attached once to the scene collision world;
+its enabled-state filter removes hidden platforms from both dynamic contact
+and the live actor floor caster. Re-enabling restores their existing mesh at
+the current pose without stale rider deltas or duplicate collider entries.
+The VM persists cancellation immediately. Legacy two-task motions also now
+serialize an actual stopped pose: without it, cancellation cleared elapsed
+time and a later restore incorrectly snapped the object to its initial pose.
+Nonfinite stopped poses and inconsistent running/stopped records are rejected
+without mutating the recipient.
+
+All122 PAL4 library regressions pass, including original-asset tests for
+manual/automatic linear, sequential and rollback programs, research-use
+ownership, sound stop, scripted-motion wait release, cancelled-pose
+round-trips and linked reactivation. Actual original M14 `trans02` and M15
+fixed-surface meshes verify floor exclusion, reactivation and rider clearing.
+PAL4-only all-target check, release build and touched-file formatting pass.
+The final release also passes both Q04 two-leg automatic-machine cases
+(including saved cursors and render admission), the original M15 C03 callback
+with actual-mesh riding, and all four M08 camera programs with20 trajectory
+samples each. User-save hashes are unchanged; owned saves and the game
+process are removed.
+
+This is the shared lifecycle prerequisite, not admission of rendered task15
+programs. The narrow hidden-sentinel task15 gate remains unchanged. M14
+controllers still need stored controller state, complete task12-14/input/UI
+lifetimes and, for `ctrl_flat02`, wait-mode2 integration. No incomplete mixed
+program is enabled and the floating census is unchanged.

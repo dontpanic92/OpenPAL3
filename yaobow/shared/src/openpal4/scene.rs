@@ -105,6 +105,7 @@ pub struct Pal4Scene {
 }
 
 pub(crate) enum SceneInteraction {
+    Camera(ComRc<IEntity>),
     Script(String),
     Reward(ComRc<IEntity>),
     Switch(ComRc<IEntity>),
@@ -1290,7 +1291,13 @@ impl Pal4Scene {
                 .switch
                 .as_ref()
                 .is_some_and(|s| s.borrow().available());
-            if (!reward_available && !switch_available) || component.entry().active == 0 {
+            let camera_available = component.camera.as_ref().is_some_and(|c| c.available());
+            let active = if component.camera.is_some() {
+                component.active.get()
+            } else {
+                component.entry().active != 0
+            };
+            if (!reward_available && !switch_available && !camera_available) || !active {
                 continue;
             }
             let origin = entity.world_transform().position();
@@ -1311,7 +1318,9 @@ impl Pal4Scene {
             let candidate = (dx * dx + dz * dz).sqrt();
             if candidate <= component.trigger_distance() && candidate < distance {
                 distance = candidate;
-                interaction = Some(if switch_available {
+                interaction = Some(if camera_available {
+                    SceneInteraction::Camera(entity)
+                } else if switch_available {
                     SceneInteraction::Switch(entity)
                 } else {
                     SceneInteraction::Reward(entity)
@@ -1380,6 +1389,52 @@ impl Pal4Scene {
         self.get_object(name)
             .and_then(|entity| object_component(&entity))
             .is_some_and(|component| component.inner::<Pal4ObjectComponent>().active.get())
+    }
+
+    pub(crate) fn enable_object(&self, name: &str, enable: bool) -> Option<ComRc<IEntity>> {
+        let entity = self.get_object(name)?;
+        self.clear_platform_rider_for(&entity);
+        if let Some(component) = object_component(&entity) {
+            let component = component.inner::<Pal4ObjectComponent>();
+            component.active.set(enable);
+            component.script_motion.borrow_mut().take();
+            if let Some(camera) = &component.camera {
+                camera.cancel();
+            }
+            if let Some(program) = &component.platform_script {
+                program.borrow_mut().reset();
+            }
+            if let Some(switch) = &component.switch {
+                switch.borrow_mut().cancel();
+            }
+            if let Some(links) = &component.links {
+                links.borrow_mut().set_active(enable);
+            }
+            if let Some(timer) = &component.timer {
+                timer.borrow_mut().set_active(enable);
+            }
+            if let Some(motion) = &component.motion {
+                use fileformats::pal4::gob::{
+                    GobFloatProperty as Float, GobMachineProperty as Machine,
+                };
+                let automatic = |name| {
+                    component
+                        .entry()
+                        .get_property(name)
+                        .or_else(|| component.entry().get_parameter(name))
+                        .and_then(GobProperty::value_i32)
+                        .is_some_and(|value| value != 0)
+                };
+                let floating = component.object_type() == GobObjectType::FLOAT;
+                let automatic = (!floating || component.platform.get())
+                    && (automatic(Machine::AUTO_TOUCH)
+                        || (floating && automatic(Float::AUTO_TOUCH)));
+                motion.borrow_mut().set_active(&entity, enable, automatic);
+            }
+        }
+        entity.set_visible(enable);
+        entity.set_enabled(enable);
+        Some(entity)
     }
 
     pub(crate) fn activate_object_flag(&self, name: &str, active: bool) -> bool {
@@ -1498,6 +1553,9 @@ impl Pal4Scene {
             }
             if let Some(timer) = component.inner::<Pal4ObjectComponent>().timer.as_ref() {
                 timer.borrow_mut().cancel();
+            }
+            if let Some(camera) = component.inner::<Pal4ObjectComponent>().camera.as_ref() {
+                camera.cancel();
             }
         }
         true

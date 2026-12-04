@@ -15,8 +15,8 @@
 //   - `openpal4.IPal4ActorAnimationController`        per-actor animation
 //   - `openpal4.IPal4GameContext`                     leader index + event triggers
 //
-// Mutable scene-wide state (`locked`, `camera_rotation`, `camera_height`,
-// `camera_distance`) is stored as flat fields on `Pal4PartyController`.
+// Camera orbit settings live in the session so presets and user adjustments
+// survive controller replacement and save/load.
 // Retained `&Self` receivers mutate them directly.
 
 import shared.openpal4;
@@ -44,6 +44,7 @@ let SPEED: float = 200.0;
 let STEP_HEIGHT: float = 10.0;
 let TRIGGER_HEIGHT: float = 10.0;
 let CAMERA_ROTATE_SPEED: float = 1.5;
+let FIXED_CAMERA_YAW_SPEED: float = 200.0;
 let DEADZONE: float = 0.1;
 let TAU: float = 6.283185307179586;
 
@@ -95,9 +96,6 @@ pub struct[openpal4.IPal4ActorController] Pal4PartyController(
     pub camera: &radiance.ICameraControl,
     pub ray_caster: &radiance.IRayCaster,
     pub locked: bool,
-    pub camera_rotation: float,
-    pub camera_height: float,
-    pub camera_distance: float,
     // Smoothed movement state: current heading unit vector the body is turning
     // toward, and current scalar speed (ramped via ACCEL/DECEL). `facing_seeded`
     // becomes true after the first real input so the initial heading snaps once
@@ -117,6 +115,22 @@ pub struct[openpal4.IPal4ActorController] Pal4PartyController(
 
     pub fn lock_control(self: &Self, lock: bool) -> int {
         self.locked = lock;
+        if lock {
+            self.speed = 0.0;
+            self.facing_seeded = false;
+            let leader = self.game_ctx.current_leader();
+            if leader >= 0 && leader < 4 {
+                let anim: &openpal4.IPal4ActorAnimationController = match leader {
+                    0 => self.anim_0,
+                    1 => self.anim_1,
+                    2 => self.anim_2,
+                    _ => self.anim_3,
+                };
+                if anim.current_id() != ANIM_IDLE {
+                    anim.play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
+                }
+            }
+        }
         0
     }
 
@@ -286,11 +300,16 @@ pub struct[openpal4.IPal4ActorController] Pal4PartyController(
         }
 
         if !self.game_ctx.camera_follow_enabled() {
+            if self.input.key_down(KEY_Q) {
+                self.game_ctx.rotate_fixed_camera_yaw(FIXED_CAMERA_YAW_SPEED * delta_sec);
+            } else if self.input.key_down(KEY_E) {
+                self.game_ctx.rotate_fixed_camera_yaw(-FIXED_CAMERA_YAW_SPEED * delta_sec);
+            }
             return 0;
         }
 
         // --- Camera rotation: Q/E keys + RightStickX + RMB-drag X.
-        let mut rotation: float = self.camera_rotation;
+        let mut rotation: float = self.game_ctx.camera_orbit_rotation();
         if self.input.key_down(KEY_Q) {
             rotation = rotation + CAMERA_ROTATE_SPEED * delta_sec;
         }
@@ -316,25 +335,27 @@ pub struct[openpal4.IPal4ActorController] Pal4PartyController(
         if rotation > TAU {
             rotation = rotation - TAU;
         }
-        self.camera_rotation = rotation;
 
         // --- Camera height: RMB-drag Y.
-        let mut height: float = self.camera_height;
+        let mut height: float = self.game_ctx.camera_orbit_height();
         if dragging {
             let dmy: float = self.input.mouse_delta_y();
-            height = height + dmy * MOUSE_PITCH_SENS;
+            if dmy != 0.0 {
+                height = height + dmy * MOUSE_PITCH_SENS;
+                if height < MIN_HEIGHT { height = MIN_HEIGHT; }
+                if height > MAX_HEIGHT { height = MAX_HEIGHT; }
+            }
         }
-        if height < MIN_HEIGHT { height = MIN_HEIGHT; }
-        if height > MAX_HEIGHT { height = MAX_HEIGHT; }
-        self.camera_height = height;
 
         // --- Camera distance: mouse wheel (positive wheel = zoom in).
-        let mut distance: float = self.camera_distance;
+        let mut distance: float = self.game_ctx.camera_orbit_distance();
         let wheel: float = self.input.mouse_wheel();
-        distance = distance - wheel * WHEEL_DISTANCE_STEP;
-        if distance < MIN_DIST { distance = MIN_DIST; }
-        if distance > MAX_DIST { distance = MAX_DIST; }
-        self.camera_distance = distance;
+        if wheel != 0.0 {
+            distance = distance - wheel * WHEEL_DISTANCE_STEP;
+            if distance < MIN_DIST { distance = MIN_DIST; }
+            if distance > MAX_DIST { distance = MAX_DIST; }
+        }
+        self.game_ctx.set_camera_orbit(rotation, height, distance);
 
         // --- Camera composition (see original Rust transform chain).
         let cr: float = cos(rotation);
@@ -344,6 +365,7 @@ pub struct[openpal4.IPal4ActorController] Pal4PartyController(
         let cam_z: float = distance * (cr - sr) + tz;
         self.camera.set_position(cam_x, cam_y, cam_z);
         self.camera.look_at(tx, ty, tz);
+        self.game_ctx.set_camera_target(tx, ty, tz);
 
         0
     }
@@ -370,7 +392,7 @@ pub fn make_actor_controller(
         entity_0, entity_1, entity_2, entity_3,
         anim_0, anim_1, anim_2, anim_3,
         camera, ray_caster,
-        true, 0.0, 300.0, 300.0,
+        true,
         0.0, 1.0, false, 0.0,
     ) as &openpal4.IPal4ActorController
 }

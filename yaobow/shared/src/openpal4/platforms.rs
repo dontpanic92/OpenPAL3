@@ -739,6 +739,98 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_rendered_platform_reactivation_filters_collision_and_clears_the_rider() {
+        use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory(false));
+        let mut config = DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver);
+        config.ignore_root_frame_translation = true;
+        for (map, block, name) in [("M14", "3", "trans02"), ("M15", "2", "JPuzzleI_3")] {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/{map}/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let entry = gob
+                .entries
+                .iter()
+                .find(|e| e.name.to_string().unwrap() == name)
+                .unwrap();
+            let path = format!(
+                "/{}{}.dff",
+                entry.folder.to_string().unwrap(),
+                entry.file_name.to_string().unwrap()
+            )
+            .replace('\\', "/");
+            let entity =
+                create_entity_from_dff_model(&factory, &vfs, path, name.into(), true, &config)
+                    .unwrap();
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::from(entry.position));
+            let component = Pal4ObjectComponent::create(
+                entry.clone(),
+                GobObjectType::FLOAT,
+                *entity.transform().borrow().matrix(),
+            );
+            component.inner::<Pal4ObjectComponent>().platform.set(true);
+            entity.add_component(
+                crate::openpal4::comdef::IPal4ObjectComponent::uuid(),
+                component.query_interface().unwrap(),
+            );
+            entity.add_tag(super::super::scene::TAG_OBJECT);
+            let scene = Pal4Scene::new_empty();
+            scene.scene.add_entity(entity.clone());
+            let world = scene.scene.collision_world();
+            let world = world.inner::<CollisionWorldComponent>();
+            assert!(world.attach_dynamic_collider(&entity), "{name} mesh");
+            let origin = [-40., 0., 40.]
+                .into_iter()
+                .find_map(|x| {
+                    [-40., 0., 40.].into_iter().find_map(|z| {
+                        let origin = Vec3::new(
+                            entry.position[0] + x,
+                            entry.position[1] + 1000.,
+                            entry.position[2] + z,
+                        );
+                        world.dynamic_floor_hit(&origin).map(|_| origin)
+                    })
+                })
+                .unwrap();
+            let (_, depth) = world.dynamic_floor_hit(&origin).unwrap();
+            scene.players[0]
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(origin.x, origin.y - depth + 8., origin.z));
+            scene.prepare_platform_rider(0);
+            assert!(scene.platform_rider.borrow().is_some(), "{name} boarding");
+            let pose = *entity.transform().borrow().matrix();
+            for _ in 0..3 {
+                scene.enable_object(name, false).unwrap();
+                assert!(scene.platform_rider.borrow().is_none());
+                assert!(world.dynamic_floor_hit(&origin).is_none());
+                assert!(
+                    world
+                        .floor_ray_caster()
+                        .cast_aa_ny(origin.x, origin.y, origin.z)
+                        .is_none()
+                );
+                scene.enable_object(name, true).unwrap();
+                assert!(scene.platform_rider.borrow().is_none());
+                assert!(world.attach_dynamic_collider(&entity));
+                assert_eq!(world.dynamic_floor_hit(&origin).unwrap().1, depth);
+                assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+                scene.prepare_platform_rider(0);
+                assert!(scene.platform_rider.borrow().is_some());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
         use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
         use common::store_ext::StoreExt2;

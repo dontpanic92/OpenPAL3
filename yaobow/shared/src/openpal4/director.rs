@@ -731,6 +731,8 @@ impl OpenPAL4Director {
         // no camera snapshot keep the scene default.
         if let Some(camera) = &snapshot.camera {
             app.set_camera_transform(camera);
+            app.persistent_state_mut()
+                .set_camera_target(snapshot.camera_target);
         }
         // Re-apply the saved control-lock state to the new scene's
         // actor controller. Without this the player stays locked at
@@ -743,6 +745,9 @@ impl OpenPAL4Director {
     /// `test_save`): Num1-Num4 load slots 1-4, Num5-Num8 save slots
     /// 1-4. Each `pressed()` is edge-triggered so a held key fires once.
     fn poll_save_load_hotkeys(&self) {
+        if self.vm.borrow().vm_context.session().camera_input_blocked() {
+            return;
+        }
         let (save_slot, load_slot) = {
             let vm = self.vm.borrow();
             let input = vm.vm_context.input.borrow();
@@ -840,7 +845,8 @@ impl IDirectorImpl for OpenPAL4Director {
                     vm.is_idle()
                         && !vm.vm_context.is_player_locked()
                         && !vm.vm_context.movie_playing()
-                        && !vm.vm_context.session().reward_busy(),
+                        && !vm.vm_context.session().reward_busy()
+                        && !vm.vm_context.session().camera_input_blocked(),
                 )
             };
             {
@@ -1502,6 +1508,7 @@ impl OpenPAL4Director {
         }
         if self.vm.borrow().current_function_name().is_some()
             || self.vm.borrow().vm_context.session().reward_busy()
+            || self.vm.borrow().vm_context.object_camera_running()
         {
             return AgentResponse::err(AgentError::conflict(
                 "a script is currently running; wait for it to finish before firing a trigger",
@@ -1558,6 +1565,38 @@ impl OpenPAL4Director {
         if self.vm.borrow().vm_context.session().reward_busy() {
             return AgentResponse::err(AgentError::conflict(
                 "wait for the chest to finish opening",
+            ));
+        }
+        let camera = {
+            let vm = self.vm.borrow();
+            vm.vm_context
+                .scene
+                .borrow()
+                .get_object(&params.name)
+                .filter(|entity| {
+                    object_component(entity).is_some_and(|component| {
+                        component.inner::<Pal4ObjectComponent>().camera.is_some()
+                    })
+                })
+        };
+        if let Some(entity) = camera {
+            return if entity.visible()
+                && self
+                    .vm
+                    .borrow_mut()
+                    .vm_context_mut()
+                    .start_object_camera(&entity)
+            {
+                AgentResponse::Ok
+            } else {
+                AgentResponse::err(AgentError::conflict(
+                    "camera controller busy, unavailable or unsupported",
+                ))
+            };
+        }
+        if self.vm.borrow().vm_context.session().camera_input_blocked() {
+            return AgentResponse::err(AgentError::conflict(
+                "wait for the camera controller to finish",
             ));
         }
         let switch = {
@@ -1754,7 +1793,8 @@ impl OpenPAL4Director {
         let frame = bridge.as_ref().map(|b| b.frame.get()).unwrap_or(0);
 
         let current_script_fn = vm.current_function_name();
-        let script_running = !vm.is_idle() || app.session().reward_busy();
+        let script_running =
+            !vm.is_idle() || app.session().reward_busy() || app.object_camera_running();
         let movie_playing = app.movie_playing();
         let inventory = app
             .inventory_snapshot()

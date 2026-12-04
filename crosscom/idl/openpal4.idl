@@ -244,6 +244,12 @@ interface IPal4GameContext: IUnknown {
     int current_leader();
     bool menu_input_blocked();
     bool camera_follow_enabled();
+    float camera_orbit_rotation();
+    float camera_orbit_height();
+    float camera_orbit_distance();
+    void set_camera_orbit(float rotation, float height, float distance);
+    void set_camera_target(float x, float y, float z);
+    void rotate_fixed_camera_yaw(float delta_degrees);
 
     // Walks every `SceneEventTrigger` registered for the current
     // scene, dispatching each one's check callback with the

@@ -26,6 +26,7 @@ mod menu_preview;
 pub mod menu_state;
 pub mod modes;
 mod native_dialog;
+mod object_camera;
 pub mod object_component;
 pub mod pal4_debug;
 mod platform_motion;

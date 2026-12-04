@@ -1317,12 +1317,8 @@ fn monster_stop_pursuit(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
 
 fn camera_set_mode(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, camera_mode: i32, auto_seek: i32);
-    // Native mode changes replace the follow mask too; preset geometry is not implemented.
-    if (0..6).contains(&camera_mode) {
-        vm.vm_context
-            .persistent_state_mut()
-            .set_camera_auto_seek(auto_seek & 0xff != 0);
-    }
+    vm.vm_context
+        .set_camera_mode(camera_mode, auto_seek & 0xff != 0);
     Pal4FunctionState::Completed
 }
 
@@ -2982,8 +2978,11 @@ fn camera_run_single(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionS
     vm.set_ret_value(1);
 
     if sync == 1 && running {
+        let generation = vm.vm_context.camera_run_generation();
         Pal4FunctionState::Yield(Box::new(move |vm, _| {
-            if vm.vm_context.camera_running() && !vm.vm_context().fast_forward() {
+            if vm.vm_context.camera_generation_running(generation)
+                && !vm.vm_context().fast_forward()
+            {
                 ContinuationState::Loop
             } else {
                 ContinuationState::Completed
@@ -3003,8 +3002,11 @@ fn camera_run_circle(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionS
 
 fn camera_wait(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     if vm.vm_context.camera_running() {
+        let generation = vm.vm_context.camera_run_generation();
         Pal4FunctionState::Yield(Box::new(move |vm, _| {
-            if vm.vm_context.camera_running() && !vm.vm_context().fast_forward() {
+            if vm.vm_context.camera_generation_running(generation)
+                && !vm.vm_context().fast_forward()
+            {
                 ContinuationState::Loop
             } else {
                 ContinuationState::Completed

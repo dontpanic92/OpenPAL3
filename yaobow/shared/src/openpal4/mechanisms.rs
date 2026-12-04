@@ -79,6 +79,8 @@ pub(crate) struct MotionProgress {
     remaining: i32,
     elapsed: Option<f32>,
     #[serde(default)]
+    stopped_pose: Option<Mat44>,
+    #[serde(default)]
     linear: Option<LinearProgress>,
     #[serde(default)]
     rollback: Option<RollbackProgress>,
@@ -354,6 +356,7 @@ impl ObjectMotion {
                 progress: MotionProgress {
                     remaining: -1,
                     elapsed: None,
+                    stopped_pose: None,
                     linear: None,
                     rollback: None,
                     sequential: None,
@@ -650,6 +653,7 @@ impl ObjectMotion {
                     integer(Fixed::RESEARCH_NUM, -1)
                 },
                 elapsed: None,
+                stopped_pose: None,
                 linear: None,
                 rollback: None,
                 sequential: None,
@@ -968,6 +972,11 @@ impl ObjectMotion {
 
     fn snapshot(&self, entity: &ComRc<IEntity>) -> MotionProgress {
         let mut progress = self.progress.clone();
+        progress.stopped_pose = (self.sequential.is_none()
+            && self.linear.is_none()
+            && self.rollback.is_none()
+            && progress.elapsed.is_none())
+        .then(|| *entity.transform().borrow().matrix());
         progress.sequential = self
             .sequential
             .as_ref()
@@ -996,6 +1005,19 @@ impl ObjectMotion {
 
     fn restore(&mut self, entity: &ComRc<IEntity>, mut progress: MotionProgress) -> bool {
         if !self.render_ready {
+            return false;
+        }
+        if progress.stopped_pose.is_some_and(|pose| {
+            self.sequential.is_some()
+                || self.linear.is_some()
+                || self.rollback.is_some()
+                || progress.elapsed.is_some()
+                || pose
+                    .floats()
+                    .iter()
+                    .flatten()
+                    .any(|value| !value.is_finite())
+        }) {
             return false;
         }
         if let Some(sequential) = self.sequential.as_mut() {
@@ -1130,8 +1152,13 @@ impl ObjectMotion {
             entity.transform().borrow_mut().set_matrix(saved.pose);
             self.progress = progress;
         } else {
+            let stopped_pose = progress.stopped_pose.take();
             self.progress = progress;
-            self.apply_pose(entity);
+            if let Some(pose) = stopped_pose {
+                entity.transform().borrow_mut().set_matrix(pose);
+            } else {
+                self.apply_pose(entity);
+            }
         }
         true
     }
@@ -1172,14 +1199,10 @@ impl ObjectMotion {
         self.stop_sound();
     }
 
-    pub(crate) fn activate_repeating_sequence(&mut self, active: bool) {
-        if self
-            .sequential
-            .as_mut()
-            .is_some_and(|sequence| sequence.reactivate_repeating_forward(active))
-        {
-            self.progress.elapsed = None;
-            self.stop_sound();
+    pub(crate) fn set_active(&mut self, entity: &ComRc<IEntity>, active: bool, automatic: bool) {
+        self.cancel();
+        if active && automatic {
+            self.start(entity);
         }
     }
 
@@ -1370,6 +1393,13 @@ impl ObjectLinks {
     pub(crate) fn cancel(&mut self) {
         self.clocks = None;
         self.automatic_pending = false;
+    }
+
+    pub(crate) fn set_active(&mut self, active: bool) {
+        self.cancel();
+        if active {
+            self.start();
+        }
     }
 }
 
@@ -1980,6 +2010,9 @@ impl Pal4VmContext {
             return false;
         };
         let component = component.inner::<Pal4ObjectComponent>();
+        if component.camera.is_some() {
+            return self.start_object_camera(&entity);
+        }
         if let Some(links) = component.links.as_ref() {
             let mut links = links.borrow_mut();
             return entity.enabled()
@@ -2232,19 +2265,14 @@ mod tests {
         assert!(motion.running());
         let midpoint = *entity.transform().borrow().matrix();
         assert_ne!(midpoint.floats(), motion.initial_transform.floats());
-        motion.activate_repeating_sequence(false);
+        motion.set_active(&entity, false, true);
         motion.advance(&entity, 100.);
         assert!(!motion.running());
         assert_eq!(
             entity.transform().borrow().matrix().floats(),
             midpoint.floats()
         );
-        motion.activate_repeating_sequence(true);
-        assert_eq!(
-            entity.transform().borrow().matrix().floats(),
-            midpoint.floats()
-        );
-        motion.advance(&entity, 0.1);
+        motion.set_active(&entity, true, true);
         assert_eq!(
             entity.transform().borrow().matrix().floats(),
             midpoint.floats()
@@ -2822,8 +2850,21 @@ mod tests {
             assert!(!links.automatic_pending);
             assert!(links.clocks.is_none());
             assert!(links.start(), "explicit native touch may restart");
-            links.cancel();
+            links.set_active(false);
             assert!(links.advance(100.).is_empty());
+            links.set_active(true);
+            assert!(links.clocks.is_some());
+            links.advance(0.125);
+            links.set_active(true);
+            let replayed: Vec<_> = (0..20).flat_map(|_| links.advance(0.125)).collect();
+            assert_eq!(
+                replayed,
+                links
+                    .targets
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>()
+            );
 
             let mut delayed = fresh();
             delayed.render_ready = true;
@@ -3348,6 +3389,7 @@ mod tests {
             progress: MotionProgress {
                 remaining: 1,
                 elapsed: None,
+                stopped_pose: None,
                 linear: None,
                 rollback: None,
                 sequential: None,
@@ -3449,6 +3491,183 @@ mod tests {
             yaw: None,
         });
         motion
+    }
+
+    #[test]
+    fn object_reactivation_cancels_instead_of_resuming_and_does_not_refund_research() {
+        for automatic in [false, true] {
+            let entity = CoreEntity::create("reactivation".into(), true);
+            let mut motion = stored_linear_motion();
+            motion.progress.remaining = 2;
+            assert!(motion.start(&entity));
+            for _ in 0..8 {
+                motion.advance(&entity, 0.25);
+            }
+            assert!(motion.running());
+            let pose = *entity.transform().borrow().matrix();
+            motion.set_active(&entity, false, automatic);
+            assert!(!motion.running());
+            assert_eq!(motion.progress.remaining, 1);
+            motion.advance(&entity, 100.);
+            assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+            motion.set_active(&entity, true, automatic);
+            assert_eq!(motion.running(), automatic);
+            assert_eq!(motion.progress.remaining, if automatic { 0 } else { 1 });
+            assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+            motion.set_active(&entity, true, automatic);
+            assert!(!motion.running());
+            assert_eq!(motion.progress.remaining, if automatic { 0 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn cancelled_legacy_motion_restores_its_actual_pose_without_restarting() {
+        let entity = CoreEntity::create("cancelled".into(), true);
+        let mut original = motion();
+        assert!(original.start(&entity));
+        original.advance(&entity, 1.);
+        original.cancel();
+        let pose = *entity.transform().borrow().matrix();
+        let saved: MotionProgress =
+            serde_json::from_str(&serde_json::to_string(&original.snapshot(&entity)).unwrap())
+                .unwrap();
+        let restored = CoreEntity::create("restored".into(), true);
+        let mut fresh = motion();
+        assert!(fresh.restore(&restored, saved.clone()));
+        fresh.advance(&restored, 100.);
+        assert!(!fresh.running());
+        assert_eq!(
+            restored.transform().borrow().matrix().floats(),
+            pose.floats()
+        );
+        for invalid in 0..2 {
+            let mut saved = saved.clone();
+            if invalid == 0 {
+                saved.stopped_pose.as_mut().unwrap()[0][0] = f32::NAN;
+            } else {
+                saved.elapsed = Some(0.);
+            }
+            assert!(!fresh.restore(&restored, saved));
+            assert_eq!(
+                restored.transform().borrow().matrix().floats(),
+                pose.floats()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_object_reactivation_cancels_groups_and_script_motion_and_restarts_only_auto() {
+        use super::super::{comdef::IPal4ObjectComponent, scene::Pal4Scene};
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        for (map, block, name) in [
+            ("M14", "3", "trans02"),
+            ("M15", "1", "JPuzzleC03"),
+            ("M15", "1", "JPuzzleA01"),
+            ("M15", "1", "trans01"),
+            ("M15", "2", "trans19"),
+            ("M07", "6", "dy"),
+            ("Q04", "Q04H", "MO001"),
+        ] {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/{map}/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let index = gob
+                .entries
+                .iter()
+                .position(|e| e.name.to_string().unwrap() == name)
+                .unwrap();
+            let entry = &gob.entries[index];
+            let kind = gob.header.object_types[index];
+            let component = Pal4ObjectComponent::create(entry.clone(), kind, Mat44::new_identity());
+            let object = component.inner::<Pal4ObjectComponent>();
+            object.platform.set(kind == GobObjectType::FLOAT);
+            let motion = object.motion.as_ref().unwrap();
+            let scene = Pal4Scene::new_empty();
+            let entity = CoreEntity::create(name.into(), true);
+            entity.add_tag(TAG_OBJECT);
+            entity.add_component(
+                IPal4ObjectComponent::uuid(),
+                component.query_interface().unwrap(),
+            );
+            scene.scene.add_entity(entity.clone());
+            motion.borrow_mut().render_ready = true;
+            assert!(motion.borrow_mut().start(&entity));
+            let initial = motion.borrow().initial_transform;
+            for _ in 0..100 {
+                motion.borrow_mut().advance(&entity, 0.1);
+                if entity.transform().borrow().matrix().floats() != initial.floats()
+                    && motion.borrow().running()
+                {
+                    break;
+                }
+            }
+            assert!(motion.borrow().running(), "{name}");
+            let pose = *entity.transform().borrow().matrix();
+            let remaining = motion.borrow().progress.remaining;
+            let sound = attach_test_sound(&mut motion.borrow_mut());
+            let scripted = ScriptObjectMotion::new(&entity, 10., Vec3::new(1., 2., 3.)).unwrap();
+            let completed = scripted.completed.clone();
+            object.script_motion.replace(Some(scripted));
+            assert!(scene.enable_object(name, false).is_some());
+            assert!(completed.get(), "{name} script wait");
+            assert_eq!(
+                *sound.lock().unwrap(),
+                ["stop"],
+                "{name} sound cancellation"
+            );
+            assert!(!motion.borrow().running(), "{name} old group");
+            assert_eq!(motion.borrow().progress.remaining, remaining);
+            assert!(!entity.enabled() && !entity.visible() && !scene.object_active(name));
+            motion.borrow_mut().advance(&entity, 100.);
+            assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+            let automatic = [
+                Machine::AUTO_TOUCH,
+                fileformats::pal4::gob::GobFloatProperty::AUTO_TOUCH,
+            ]
+            .into_iter()
+            .any(|property| {
+                entry
+                    .get_property(property)
+                    .or_else(|| entry.get_parameter(property))
+                    .and_then(GobProperty::value_i32)
+                    .is_some_and(|v| v != 0)
+            });
+            scene.enable_object(name, true).unwrap();
+            assert!(entity.enabled() && entity.visible() && scene.object_active(name));
+            assert_eq!(motion.borrow().running(), automatic, "{name} restart");
+            assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+            if !automatic {
+                motion.borrow_mut().advance(&entity, 100.);
+                assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+                assert!(motion.borrow_mut().start(&entity));
+            }
+            motion.borrow_mut().advance(&entity, 0.1);
+            scene.enable_object(name, true).unwrap();
+            assert_eq!(
+                motion.borrow().running(),
+                automatic,
+                "{name} repeated enable"
+            );
+            scene.enable_object(name, false).unwrap();
+            if motion.borrow().stored {
+                let saved = motion.borrow().snapshot(&entity);
+                let restored = CoreEntity::create("restored".into(), true);
+                let fresh = ObjectMotion::from_entry(entry, kind).unwrap();
+                fresh.borrow_mut().render_ready = true;
+                assert!(fresh.borrow_mut().restore(&restored, saved));
+                fresh.borrow_mut().advance(&restored, 100.);
+                assert!(!fresh.borrow().running(), "{name} restored cancellation");
+                assert_eq!(
+                    restored.transform().borrow().matrix().floats(),
+                    entity.transform().borrow().matrix().floats()
+                );
+            }
+        }
     }
 
     #[test]

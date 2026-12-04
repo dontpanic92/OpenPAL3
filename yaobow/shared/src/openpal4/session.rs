@@ -50,6 +50,7 @@ pub struct RuntimeSnapshot {
     pub position: Option<Vec3>,
     pub direction: Option<f32>,
     pub camera: Option<Transform>,
+    pub camera_target: Option<Vec3>,
     pub player_locked: bool,
     pub script_globals: Vec<u32>,
 }
@@ -74,6 +75,7 @@ pub struct RuntimeSnapshot {
 #[derive(Default)]
 pub struct Pal4SessionTransient {
     reward_busy: Cell<bool>,
+    camera_input: RefCell<std::rc::Weak<Cell<bool>>>,
     reward_notice: Option<(String, f32)>,
     system_action: Cell<Option<SystemAction>>,
     system_busy: Cell<bool>,
@@ -145,7 +147,22 @@ pub struct Pal4Session {
 
 impl Pal4Session {
     pub fn player_input_blocked(&self) -> bool {
-        self.menu_input_blocked() || self.transient.dialog_open.get() || self.reward_busy()
+        self.menu_input_blocked()
+            || self.transient.dialog_open.get()
+            || self.reward_busy()
+            || self.camera_input_blocked()
+    }
+
+    pub(crate) fn camera_input_blocked(&self) -> bool {
+        self.transient
+            .camera_input
+            .borrow()
+            .upgrade()
+            .is_some_and(|input| input.get())
+    }
+
+    pub(crate) fn bind_camera_input(&self, input: &Rc<Cell<bool>>) {
+        self.transient.camera_input.replace(Rc::downgrade(input));
     }
 
     pub(crate) fn reward_busy(&self) -> bool {
@@ -231,6 +248,7 @@ impl Pal4Session {
 
     pub fn request_menu(&self, tab: i32, forced: bool) -> bool {
         if !matches!(tab, 0..=2 | 6)
+            || self.camera_input_blocked()
             || !self.state.menu_enabled(tab)
             || !self.transient.menu_host_available.get()
         {
@@ -619,6 +637,7 @@ impl Pal4Session {
             position: state.position(),
             direction: state.direction(),
             camera: state.camera().cloned(),
+            camera_target: state.camera_target(),
             player_locked: state.player_locked(),
             script_globals: state.script_globals().to_vec(),
         };

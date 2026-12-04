@@ -129,6 +129,12 @@ pub struct Pal4PersistentState {
     camera: Option<Transform>,
     #[serde(default = "default_camera_follow_players")]
     camera_follow_players: [bool; PLAYER_COUNT],
+    #[serde(default = "default_camera_orbit")]
+    camera_orbit: [f32; 3],
+    #[serde(default)]
+    camera_mode: Option<i32>,
+    #[serde(default)]
+    camera_target: Option<Vec3>,
     #[serde(default)]
     players: HashMap<usize, PlayerState>,
     /// Inventory / owned equipment as item-id -> count.
@@ -166,6 +172,10 @@ fn default_camera_follow_players() -> [bool; PLAYER_COUNT] {
     [true; PLAYER_COUNT]
 }
 
+pub(crate) fn default_camera_orbit() -> [f32; 3] {
+    [0., 300., 300.]
+}
+
 impl Pal4PersistentState {
     /// Ten native pages of ten slots. Debug hotkeys still address slots 1–4.
     pub const SLOT_COUNT: i32 = 100;
@@ -187,6 +197,9 @@ impl Pal4PersistentState {
             position: None,
             camera: None,
             camera_follow_players: default_camera_follow_players(),
+            camera_orbit: default_camera_orbit(),
+            camera_mode: None,
+            camera_target: None,
             direction: None,
             // A fresh playthrough starts control-locked so the new-game
             // opening cutscene runs before the player gets control. The
@@ -834,6 +847,54 @@ impl Pal4PersistentState {
         }
     }
 
+    pub fn camera_orbit(&self) -> [f32; 3] {
+        self.camera_orbit
+    }
+
+    pub fn set_camera_orbit(&mut self, rotation: f32, height: f32, distance: f32) {
+        if [rotation, height, distance].into_iter().all(f32::is_finite) && distance > 0. {
+            self.camera_orbit = [rotation, height, distance];
+        }
+    }
+
+    pub fn camera_mode(&self) -> Option<i32> {
+        self.camera_mode
+    }
+
+    pub fn camera_target(&self) -> Option<Vec3> {
+        self.camera_target
+    }
+
+    pub fn set_camera_target(&mut self, target: Option<Vec3>) {
+        if target.is_none_or(|target| {
+            [target.x, target.y, target.z]
+                .into_iter()
+                .all(f32::is_finite)
+        }) {
+            self.camera_target = target;
+        }
+    }
+
+    pub fn set_camera_mode(&mut self, mode: i32) -> bool {
+        let (yaw, pitch, distance): (f32, f32, f32) = match mode {
+            0 => (225., 26., 538.),
+            1 => (180., 18., 249.6),
+            2 => (240., 18., 249.6),
+            3 => (120., 18., 249.6),
+            4 => (180., 18., 480.),
+            5 => (225., 7., 293.),
+            _ => return false,
+        };
+        // The controller composes a diagonal XZ offset, not native spherical coordinates.
+        self.set_camera_orbit(
+            (yaw - 225.).to_radians(),
+            pitch.to_radians().sin() * distance,
+            pitch.to_radians().cos() * distance / std::f32::consts::SQRT_2,
+        );
+        self.camera_mode = Some(mode);
+        true
+    }
+
     pub fn camera_follows_player(&self, player: usize) -> bool {
         self.camera_follow_players
             .get(player)
@@ -921,6 +982,47 @@ mod tests {
     use crate::openpal4::gameplay::{
         EquipmentDefinition, EquipmentType, LevelDefinition, RoleDefinition,
     };
+
+    #[test]
+    fn camera_presets_match_native_spherical_offsets_and_survive_controller_adjustments() {
+        let mut state = Pal4PersistentState::new("OpenPAL4".into());
+        for (mode, yaw, pitch, radius) in [
+            (0, 225_f32, 26_f32, 538_f32),
+            (1, 180., 18., 249.6),
+            (2, 240., 18., 249.6),
+            (3, 120., 18., 249.6),
+            (4, 180., 18., 480.),
+            (5, 225., 7., 293.),
+        ] {
+            assert!(state.set_camera_mode(mode));
+            let [rotation, height, distance] = state.camera_orbit();
+            let eye = Vec3::new(
+                distance * (rotation.cos() + rotation.sin()),
+                height,
+                distance * (rotation.cos() - rotation.sin()),
+            );
+            let native_eye = Vec3::new(
+                -yaw.to_radians().sin() * pitch.to_radians().cos() * radius,
+                pitch.to_radians().sin() * radius,
+                -yaw.to_radians().cos() * pitch.to_radians().cos() * radius,
+            );
+            assert!(Vec3::sub(&eye, &native_eye).norm() < 0.0002);
+            assert_eq!(state.camera_mode(), Some(mode));
+            state.set_camera_orbit(rotation + 0.2, height + 5., distance + 10.);
+            let restored: Pal4PersistentState =
+                serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+            assert_eq!(restored.camera_orbit(), state.camera_orbit());
+            assert_eq!(restored.camera_mode(), Some(mode));
+        }
+        let before = state.camera_orbit();
+        assert!(!state.set_camera_mode(-1));
+        assert!(!state.set_camera_mode(6));
+        state.set_camera_orbit(f32::NAN, 1., 1.);
+        state.set_camera_orbit(1., f32::INFINITY, 1.);
+        state.set_camera_orbit(1., 1., 0.);
+        assert_eq!(state.camera_orbit(), before);
+        assert_eq!(state.camera_mode(), Some(5));
+    }
 
     #[test]
     fn camera_auto_seek_selects_only_current_leader_and_preserves_control_across_save() {

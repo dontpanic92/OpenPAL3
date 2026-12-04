@@ -13,6 +13,10 @@ pub struct CameraDataFile {
 }
 
 impl CameraDataFile {
+    pub fn entries(&self) -> &[CameraData] {
+        &self.data
+    }
+
     pub fn get_camera_data(&self, name: &str) -> Option<&CameraData> {
         self.data.iter().find(|d| {
             if d.name.data().last() == Some(&0) {

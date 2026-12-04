@@ -164,11 +164,11 @@ mod tests {
                     pose.floats()
                 );
             }
-            assert!(original.reactivate_repeating_forward(false));
+            original.cancel();
             let pose = *entity.transform().borrow().matrix();
             original.advance(&entity, 100.);
             assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
-            assert!(original.reactivate_repeating_forward(true));
+            original.start();
             original.advance(&entity, 0.1);
             assert!(original.running());
             original.cancel();
@@ -652,15 +652,6 @@ impl SequentialMotion {
         self.progress.outbound.fill(None);
         self.progress.returning.fill(None);
         self.progress.automatic_pending = false;
-    }
-
-    pub fn reactivate_repeating_forward(&mut self, active: bool) -> bool {
-        if self.rollback_wait.is_some() || !self.repeat {
-            return false;
-        }
-        self.cancel();
-        self.progress.automatic_pending = active;
-        true
     }
 
     fn leg_index(&self, index: usize) -> Option<usize> {
