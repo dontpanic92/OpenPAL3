@@ -66,6 +66,7 @@ fn material(texture: Arc<TextureDef>) -> Option<MaterialDef> {
                 .params(MaterialParams {
                     alpha_ref: -1.,
                     fog_exempt: true,
+                    render_last: true,
                     ..Default::default()
                 })
                 .blend(BlendMode::Additive)

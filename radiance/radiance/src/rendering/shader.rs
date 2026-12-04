@@ -55,7 +55,7 @@ pub enum ShaderProgram {
     #[cfg(not(vita))]
     Pal3Particle,
 
-    /// World-space PAL4 prelit effect strips with straight texture/vertex RGBA.
+    /// World-space PAL4 prelit effects with straight texture/vertex RGBA.
     #[cfg(not(vita))]
     Pal4Effect,
 

@@ -115,6 +115,12 @@ fn pal4_model_color_gpu_composes_clipping_and_preserves_cutouts_and_shared_frame
 }
 
 #[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn pal4_effect_gpu_preserves_straight_filtering_blends_depth_and_inherited_fog() {
+    check_quad_gpu(None, Some(ShaderProgram::Pal4Effect));
+}
+
+#[test]
 #[ignore = "requires PAL3_QUAD_AUTHORED_FRAMES and a working Vulkan loader/ICD"]
 fn original_authored_quad_frames_match_reference_pixels_with_shipped_textures() {
     let frames = serde_json::from_slice(
@@ -250,7 +256,18 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut target,
             );
         }
-        if let Some(program) = opacity {
+        if opacity == Some(ShaderProgram::Pal4Effect) {
+            check_pal4_effect(
+                &device,
+                &allocator,
+                &runner,
+                &descriptors,
+                &manager,
+                &shaders,
+                &mut textures,
+                &mut target,
+            );
+        } else if let Some(program) = opacity {
             if program == ShaderProgram::Pal3Actor {
                 check_actor_sampling(
                     &device,
@@ -661,6 +678,175 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
         device.destroy_framebuffer(framebuffer);
     }
     device.destroy_command_pool(pool);
+}
+
+fn check_pal4_effect(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+) {
+    use crate::{comdef::IEntityExt, math::Mat44, scene::CoreEntity};
+    let texture = TextureStore::get_or_update_straight("test::pal4-effect-straight", || {
+        Some(image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).unwrap())
+    });
+    for fog_enabled in [false, true] {
+        let mut per_frame =
+            PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
+        per_frame.set_fog(fog_enabled.then_some(([0.1, 0.4, 0.8], 0., 1.)));
+        let ubos =
+            [
+                Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame])
+                    .unwrap(),
+            ];
+        let frame_sets = descriptors
+            .allocate_per_frame_descriptor_sets(&ubos)
+            .unwrap();
+        for fog_exempt in [false, true] {
+            for blend in [BlendMode::AlphaBlend, BlendMode::Additive] {
+                let material = Rc::new(VulkanMaterial::new(
+                    &MaterialDef::builder(ShaderProgram::Pal4Effect)
+                        .textures(vec![texture.clone()])
+                        .params(crate::rendering::MaterialParams {
+                            fog_exempt,
+                            alpha_ref: -1.,
+                            ..Default::default()
+                        })
+                        .blend(blend)
+                        .depth(DepthMode::TestOnly)
+                        .cull(CullMode::None)
+                        .build(),
+                    device,
+                    allocator,
+                    runner,
+                    textures,
+                    shaders,
+                    descriptors,
+                ));
+                let objects: Vec<_> = [-0.5, -0.3]
+                    .into_iter()
+                    .map(|z| {
+                        let mut vertices = vertices(z);
+                        for index in 0..vertices.count() {
+                            vertices.set_component(
+                                index,
+                                VertexComponents::POSITION,
+                                |point: &mut crate::math::Vec3| {
+                                    point.x *= 2.;
+                                    point.y *= 2.;
+                                },
+                            );
+                            vertices.set_component(
+                                index,
+                                VertexComponents::TEXCOORD,
+                                |uv: &mut crate::math::Vec2| *uv = crate::math::Vec2::new(1.5, 0.5),
+                            );
+                            vertices.set_component(
+                                index,
+                                VertexComponents::DIFFUSE_ARGB,
+                                |argb: &mut u32| *argb = 0xfefbee80,
+                            );
+                        }
+                        Rc::new(
+                            VulkanRenderObject::new(
+                                vertices,
+                                (0..6).collect(),
+                                material.clone(),
+                                false,
+                                allocator,
+                                runner,
+                                manager,
+                                descriptors,
+                            )
+                            .unwrap(),
+                        )
+                    })
+                    .collect();
+                let entity = CoreEntity::create("PAL4 effect GPU".into(), true);
+                let mut component = RenderingComponent::new();
+                for object in &objects {
+                    component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
+                }
+                entity.set_rendering_component(Some(Rc::new(component)));
+                let mut frame = DrawFrame::new(allocator, descriptors, manager);
+                frame.prepare(&[entity]);
+                for clear_depth in [0.1, 0.3, 1.] {
+                    let pixels = target.render_with(clear_depth, |device, cb, pipelines| {
+                        let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+                        device.cmd_bind_pipeline(
+                            cb,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            pipeline.vk_pipeline(),
+                        );
+                        for object in &objects {
+                            device.cmd_bind_vertex_buffers(
+                                cb,
+                                0,
+                                &[frame.vertex_buffer(object)],
+                                &[0],
+                            );
+                            device.cmd_bind_descriptor_sets(
+                                cb,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                pipeline.pipeline_layout().vk_pipeline_layout(),
+                                0,
+                                &[
+                                    frame_sets[0],
+                                    frame.descriptor_set(),
+                                    object.vk_descriptor_set(),
+                                    frame.material_descriptor_set(&material),
+                                ],
+                                &[frame.get_offset(object.dub_index()) as u32],
+                            );
+                            unsafe {
+                                device.vk_device().cmd_draw(cb, 6, 1, 0, 0);
+                            }
+                        }
+                    });
+                    let mut expected = [20u8, 40, 60, 80];
+                    let mut tolerance = 0;
+                    for (depth, distance) in [(0.25, 0.5), (0.35, 0.3)] {
+                        if depth > clear_depth {
+                            continue;
+                        }
+                        // Filter/blend UNORM rounding can cost one LSB per draw.
+                        tolerance += 1;
+                        let mut source =
+                            [0.5 * 251. / 255., 0., 0.5 * 128. / 255., 0.5 * 254. / 255.];
+                        if fog_enabled && !fog_exempt {
+                            for (rgb, fog) in source[..3].iter_mut().zip([0.1, 0.4, 0.8]) {
+                                *rgb = *rgb * (1. - distance) + fog * distance;
+                            }
+                        }
+                        let destination = if blend == BlendMode::Additive {
+                            1.
+                        } else {
+                            1. - source[3]
+                        };
+                        expected = std::array::from_fn(|i| {
+                            (source[i] * source[3] * 255. + f32::from(expected[i]) * destination)
+                                .round()
+                                .clamp(0., 255.) as u8
+                        });
+                    }
+                    for pixel in pixels.chunks_exact(4) {
+                        assert!(
+                            pixel
+                                .iter()
+                                .zip(expected)
+                                .all(|(&a, b)| a.abs_diff(b) <= tolerance),
+                            "fog={fog_enabled}/{fog_exempt}, blend={blend:?}, depth={clear_depth}: {pixel:?} != {expected:?}"
+                        );
+                    }
+                }
+            }
+        }
+        descriptors.free_per_frame_descriptor_sets(&frame_sets);
+    }
 }
 
 struct QuadReadback<'a> {

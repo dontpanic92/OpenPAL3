@@ -19,6 +19,8 @@ pub mod actor;
 pub mod agent;
 mod camera_quake;
 pub mod director;
+pub mod effect_cylinder;
+pub mod effect_dust_tasks;
 pub mod effect_tasks;
 pub mod game_context;
 pub mod gameplay;

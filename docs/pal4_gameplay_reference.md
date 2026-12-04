@@ -3657,3 +3657,124 @@ This proves the controller's usable exit and trigger, not completion of
 that separate, plot-dependent story/battle script. No collision, actor
 step-height or jump behavior was changed. Temporary mesh-export diagnostics
 were removed. M07 dust and M14 effect-wall programs remain unsupported.
+
+### M07 dust: bounded H_077 task playback, rendering still gated
+
+Original M07/4 `MO004` and `MO005` each have the complete stored machine
+program `[16,0,20,15,15]`, not an isolated target toggle. Task16 restores
+the authored pose; task0 lowers the source over1.5 seconds with movement-owned
+looping `wc001`; task20 starts a1.5-second quake with amplitude20/frequency55;
+the last two tasks enable `dust01/02` or `dust03/04`. All use predecessor-relative
+wait mode1 with zero delay. The quake task's expectation is0, independently
+of its1.5-second camera lifetime; dust must not wait for that lifetime to end.
+The source models retain their authored scale1.02
+and camera-collision metadata. These programs remain unsupported as a whole.
+
+All four dust targets are nonstored EFFECT8 objects using `H_077`, with
+effect-times1 and effect-saver0. This needs finite playback and particle
+retirement, not the stored, indefinitely running `H_168` lifecycle.
+`H_077` selects `P_01`, `lz` and `yzt3`: two
+`RtkPrtStdAtomicObject` definitions and one `CylinderObject`.
+Their definition indices are0,1,3; the unselected index2 `mx` clump must
+not be drawn. The particle texture is `HY\smoke 1.png`, and the cylinder
+uses `HY\914_1.png`; actual resource/geometry admission remains separate.
+
+`effect_dust_tasks.rs` now compiles and executes all ten original tasks
+against an object-operation interface. Task bindings are
+`[0,0,0,1,1,1,2,2,2,2]`: show/decrease/hide for each particle object,
+then show/scale/alpha-change/hide for the cylinder. Selected labels,
+definition classes, task fields, supported wait modes and finite parameters
+are validated before playback. Duplicate/ambiguous references, changed
+bindings, inherited tasks, absolute scaling, unsupported color modes and
+unknown task fields are rejected rather than partially projected.
+This compiler does not validate particle/cylinder render definitions or
+register a GOB effect.
+
+Native base task predicates `0x005ebea0` / `0x005ebef0` and group update
+`0x005ec0b0` distinguish waiting, startup, running and completion. Mode2
+starts at its absolute waiting-time boundary; mode1 with a predecessor
+requires strictly greater elapsed time after that predecessor completes.
+Startup does not also consume that tick as running time, and group cleanup
+occurs on the update after all tasks finish. The first particle's show is
+delayed0.5 seconds, but its decrease task starts independently at time0;
+waiting for show before starting decrease would change the original graph.
+
+Native `DecressTask` startup `0x0061d070` invokes the particle object's
+decrease interface once with its authored one-second interval. The object's
+own updater, not repeated task callbacks, must implement the gradual change.
+Its task expectation is independently2 seconds for `P_01` and1.5 for `lz`.
+Native scale startup/update `0x00622660` / `0x00622750` treats result0 as
+incremental scale velocity: `(20,5,20)` per second, **not an absolute end
+scale**. This mode does not clamp its last update to the0.5-second expectation,
+so a coarse tick can overshoot. The delayed0.2-second alpha-only task captures
+current color at startup, preserves RGB and fades alpha to0. Stop cancels
+task dispatch without snapping unfinished color/scale or hiding the objects;
+remaining particle lifetimes and scene retirement belong to the future host.
+
+Six focused synthetic/original-asset tests cover independent startup,
+strict predecessor boundaries, last-tick relative-scale overshoot,
+delayed alpha capture, cancellation, invalid-step atomicity, rejected graph
+variants and the complete packed `H_077` program. All18 related task/effect
+lifecycle tests, scoped shared/binary all-target checks, release build and
+formatting pass. An authenticated owned release verifies both M07 sources
+still refuse named interaction (400, no admitted examine handler); physical
+F leaves inventory, original poses, quake and motion state unchanged, and
+neither starts its `wc001` sound. Owned process, discovery and slots96/97 are
+removed; pre-existing save hashes are unchanged. This task-only prerequisite
+does not enable M07 or M14 activation programs.
+
+### M07 dust: bounded native cylinder geometry and material
+
+`effect_cylinder.rs` parses the selected `yzt3` cylinder independently of
+GOB admission. All26 original properties are checked; unknown/duplicate
+fields, nonfinite values, invalid texture paths and unsupported rendering
+modes are rejected. The admitted geometry subset is non-star, uncentered,
+unflipped, unrotated and full360 degrees, with3..128 sides. This is not a
+generic approximation of other cylinder variants.
+
+Original reader `0x0060bde0`, builder `0x00642da0` and sine/cosine helper
+`0x0079049d` establish the H_077 mesh: eight separate side quads,
+32 vertices and16 triangles, without caps. Each quad orders vertices
+upper/lower at angle i, then upper/lower at angle i+1, with triangle
+indices `[0,1,2,1,3,2]`. Upper/lower radii are10/2 and Y is20/0.
+The angular step and trig results are stored as floats; the final pair
+is not welded or snapped onto angle0. The authored local position
+`(20,8,19)` and initial scale `(0.2,0.2,0.2)` remain separate from mesh
+coordinates. Shrink-size is validated but unused in this non-star branch.
+
+The original `HY\914_1.png` resolves to the packed64x64 DDS.
+Native UVs add half a texel on both axes: upper
+`(i/sides + 0.5/width, 0.5/height)`, lower
+`(i/sides + 0.5/width, 1 + 0.5/height)`. They retain linear repeat
+sampling, including coordinates beyond1. Texture dimensions are therefore
+required before constructing the final mesh.
+
+Native color setter `0x00642d70` caps alpha at254, including authored255.
+The actual initial color is `(251,238,0,254)`, not255 alpha. Geometry
+color writes preserve straight RGB and enforce the same cap; the delayed
+task consequently captures254. A combined original-graph/cylinder test
+checks the delayed fade's intermediate alpha190 and final0, with RGB
+unchanged and the independent relative scale task still advancing.
+
+Native draw `0x00643a30` uses SRC_ALPHA / INV_SRC_ALPHA for this cylinder,
+depth testing without depth writes and no culling. It does not force the
+strip-specific fog exemption or Render_Last behavior. The PAL4 prelit
+effect shader now supports inherited scene fog while retaining straight
+texture/vertex RGBA through filtering. Transparent ordering uses an explicit
+material `render_last` flag rather than treating every PAL4 effect shader
+as a late strip. Existing H_168 materials explicitly retain Render_Last,
+additive blending and their fog exemption. Material-cache identity includes
+both ordering and fog-exemption states, preventing accidental sharing.
+
+Validation: all21 related shared effect tests pass, including the actual
+packed cylinder/texture and task integration. Vulkan readbacks cover
+straight-alpha filtering, normal/additive blending, depth rejection,
+disabled depth writes and inherited/exempt fog; PAL3 quad/actor and PAL4
+model-color GPU regressions also pass. Scoped all-target checks, release
+build and formatting pass. The rebuilt release completes the full M17
+callback, physical exit route and reload acceptance, while both M07
+sources still reject incomplete activation without side effects.
+Owned processes/discovery/slots are cleaned up and existing save hashes
+are unchanged. Both standard particle emitters, finite nonstored effect
+playback/retirement and complete M07 controller acceptance remain pending;
+this geometry/material prerequisite does not register H_077 or admit M07.

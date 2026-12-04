@@ -34,6 +34,8 @@ struct MaterialParamsBits {
     alpha_ref: u32,
     uv_scale: [u32; 2],
     uv_offset: [u32; 2],
+    fog_exempt: bool,
+    render_last: bool,
 }
 
 impl From<&MaterialParams> for MaterialParamsBits {
@@ -54,6 +56,8 @@ impl From<&MaterialParams> for MaterialParamsBits {
             alpha_ref: p.alpha_ref.to_bits(),
             uv_scale: [p.uv_scale[0].to_bits(), p.uv_scale[1].to_bits()],
             uv_offset: [p.uv_offset[0].to_bits(), p.uv_offset[1].to_bits()],
+            fog_exempt: p.fog_exempt,
+            render_last: p.render_last,
         }
     }
 }
@@ -61,6 +65,28 @@ impl From<&MaterialParams> for MaterialParamsBits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effect_material_cache_separates_fog_and_render_last_states() {
+        use crate::rendering::ShaderProgram;
+        let identities: Vec<_> = [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .map(|(fog_exempt, render_last)| {
+                MaterialIdentity::from(
+                    &MaterialDef::builder(ShaderProgram::Pal4Effect)
+                        .params(MaterialParams {
+                            fog_exempt,
+                            render_last,
+                            ..Default::default()
+                        })
+                        .build(),
+                )
+            })
+            .collect();
+        for (index, identity) in identities.iter().enumerate() {
+            assert!(identities[..index].iter().all(|other| other != identity));
+        }
+    }
 
     #[test]
     fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() {
