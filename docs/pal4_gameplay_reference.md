@@ -3041,3 +3041,84 @@ current-leader selection after a mid-shot reload. Actual rendered M14 F
 interaction also completes the program after the original music setup
 settles. Owned slots96/97, process and discovery credentials are removed;
 pre-existing user-save hashes are unchanged.
+
+### Item-controller groundwork and full-callback admission
+
+The remaining activation census is not just a collection of task15 target
+toggles. M17/5 `blue`, `red` and `yellow` have complete `[15,15,15,2]`
+programs: consume three properties3252,3250 and3251 respectively, activate
+the corresponding three `*Ball01..03` rendered generic objects, and wait
+for original `func7001`. Their sources are nonstored, manual, nonrepeating
+and single-use per scene visit; the nine sphere targets are stored.
+
+`item_activation.rs` supplies this bounded program's strict clocks, atomic
+item checks, native item feedback and consumption, physical/named/scripted
+dispatch, cancellation without count refunds and independent waited task
+context. Task15 completes during startup; task2 starts its script on its
+first update and waits for that module/function's task root, not unrelated
+scripts. Generic AngelScript continuations are not serializable: saves
+are explicitly rejected before capture/publication while such a program
+or its callback is running. The agent reports409 rather than claiming the
+save succeeded. This does not change forced saves for existing controllers.
+
+Native machine touch `0x005a1400` calls condition checker `0x005a1a00`
+before decrementing its positive research count. The checker verifies all
+inventory entries before deleting any. Failed conditions use game
+string247; successful consumption uses249, including item name and count.
+Strings248/250 are the unknown-item fallbacks. The bounded implementation
+requires a catalogued property, so it never consumes an unidentified item.
+The condition array's final empty `machine-tasks` sentinel is not another
+condition.
+
+The nine rendered targets now have a separate, narrowly admitted stored
+generic activation path. Admission requires their real indexed models
+and safe generic metadata; empty/failed-load placeholders do not qualify.
+`static_activations` stores activation, rendering visibility and the full
+local pose independently. Validated restore bypasses ordinary enable/reset,
+preserving pose and hidden-active states. It does not broaden admission
+to collidable generics, effects or arbitrary stored objects.
+
+**The M17 sources remain gated as whole programs.** A release prototype
+successfully exercised item checks, ordered sphere registration, physical
+F and the original waited script, but auditing its final callback exposed
+an unsupported `giGOMTouch("MO002")`. Treating the callback's return as
+proof that the puzzle completed would be incorrect. The full audit found:
+
+- `mark01`, `mark02`, `mark03` are stored EFFECT8 objects using `H_168`,
+  not hidden generic flag sentinels. The current loader skips them.
+- `MO002` is a stored MACHINE with `[16,20,0,21]`: initialize its pose,
+  start a22-second quake (amplitude15, frequency55), move upward from
+  Y168.4 to448.4 over15 seconds with looping `wc001`, then stop the
+  quake after a0.2-second predecessor-relative delay.
+- The callback also hides `move1..8`, `JA01`, `JA02` and `mark` through
+  the existing script lifecycle and runs its original camera sequence.
+  Existing `giOBJBlendOut` still snaps rather than interpolating opacity.
+
+Admission and startup therefore require all sphere/effect/model targets
+and an admitted complete `MO002` program before any inventory mutation.
+Until the real stored effects and quake-driven lift are implemented,
+named interaction returns409 and physical/scripted touches cannot consume
+items or partially solve the puzzle. Target persistence can be used
+independently; it does not enable these source programs.
+
+Read-only native quake research identifies task20 startup `0x00593890`,
+task21 startup `0x00593c70`, camera configuration `0x005e9240`, enable/stop
+`0x005e9270` and update `0x005e9570`. The update changes camera distance,
+not independent XYZ jitter: it combines a random fraction and a sine
+phase with a decaying envelope. This remains research, not implemented
+quake parity.
+
+M07/4 `MO004/MO005` also require task20 and actual dust effects.
+M14/3 `ctrl_flat01/02` require actual effect-wall removal, finite sound
+counts, linked platform completion and a mixed wait-mode program. These
+families remain gated; this work does not mark the activation-controller
+milestone complete.
+
+Validation: all215 scoped-feature shared-library tests pass, including the
+original asset fixtures and independent VM task-context regression. Scoped
+all-target checks, release build, formatting and whitespace checks pass.
+The final authenticated release verifies all three complete-program gates
+with surplus inventory, physical F refusal without consumption, ordinary
+save availability and all nine targets' independent activation/visibility/
+pose restoration. Owned process, discovery credentials and slots96/97 are
+removed; pre-existing user-save hashes are unchanged.

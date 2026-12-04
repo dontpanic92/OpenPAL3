@@ -192,6 +192,17 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.executing_task || !self.task_scripts.is_empty()
     }
 
+    pub(crate) fn task_script_running(
+        &self,
+        module: &Rc<RefCell<ScriptModule>>,
+        name: &str,
+    ) -> bool {
+        self.task_scripts.iter().any(|task| {
+            Rc::ptr_eq(&task.module, module)
+                && module.borrow().functions[task.function_index].name == name
+        })
+    }
+
     pub fn clear_task_scripts(&mut self) {
         self.task_scripts.clear();
     }
@@ -2453,7 +2464,14 @@ mod tests {
         assert!(vm.start_task_script(module.clone(), "short_task"));
         assert!(vm.start_task_script(module.clone(), "short_task"));
         assert!(vm.start_task_script(module.clone(), "long_task"));
-        assert!(!vm.start_task_script(module, "missing"));
+        assert!(!vm.start_task_script(module.clone(), "missing"));
+        assert!(vm.task_script_running(&module, "short_task"));
+        assert!(!vm.task_script_running(&module, "missing"));
+        let other_module = Rc::new(RefCell::new(ScriptModule::test_module(vec![function(
+            "short_task",
+            1,
+        )])));
+        assert!(!vm.task_script_running(&other_module, "short_task"));
         assert_eq!(vm.task_scripts.len(), 2);
         vm.execute_task_scripts(0.1);
         assert_eq!(vm.current_function_name().as_deref(), Some("main"));
@@ -2461,6 +2479,8 @@ mod tests {
         assert_eq!(vm.yield_func.len(), 1);
         vm.execute_task_scripts(0.1);
         assert_eq!(g.borrow().get_global(1), 1);
+        assert!(!vm.task_script_running(&module, "short_task"));
+        assert!(vm.task_script_running(&module, "long_task"));
         assert_eq!(g.borrow().get_global(2), 0);
         assert_eq!(g.borrow().get_global(3), 0);
         vm.execute_task_scripts(0.1);

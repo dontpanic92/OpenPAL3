@@ -1474,6 +1474,12 @@ enum TimerAction {
 pub(crate) fn activation_target(entity: &ComRc<IEntity>) -> bool {
     flag_activation_target(entity)
         || object_component(entity).is_some_and(|component| {
+            component
+                .inner::<Pal4ObjectComponent>()
+                .static_activation
+                .get()
+        })
+        || object_component(entity).is_some_and(|component| {
             let component = component.inner::<Pal4ObjectComponent>();
             component.object_type() == GobObjectType::FLOAT
                 && component.platform.get()
@@ -2075,6 +2081,9 @@ impl Pal4VmContext {
             return false;
         };
         let component = component.inner::<Pal4ObjectComponent>();
+        if component.item_activation.is_some() {
+            return self.start_item_activation(&entity);
+        }
         if component.traversal.is_some() {
             return self.start_traversal_controller(&entity);
         }

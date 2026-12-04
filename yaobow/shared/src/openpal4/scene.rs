@@ -105,6 +105,7 @@ pub struct Pal4Scene {
 }
 
 pub(crate) enum SceneInteraction {
+    ItemActivation(ComRc<IEntity>),
     Traversal(ComRc<IEntity>),
     Camera(ComRc<IEntity>),
     Script(String),
@@ -1114,6 +1115,7 @@ impl Pal4SceneLoader {
             }
         }
 
+        super::item_activation::admit(&scene, &module.borrow());
         for entity in scene.find_entities_by_tag(TAG_OBJECT) {
             let Some(component) = object_component(&entity) else {
                 continue;
@@ -1305,16 +1307,24 @@ impl Pal4Scene {
                 .as_ref()
                 .is_some_and(|s| s.borrow().available());
             let camera_available = component.camera.as_ref().is_some_and(|c| c.available());
+            let item_activation_available = component
+                .item_activation
+                .as_ref()
+                .is_some_and(|c| c.borrow().available());
             let traversal_available = component
                 .traversal
                 .as_ref()
                 .is_some_and(|c| c.borrow().available());
-            let active = if component.camera.is_some() || component.traversal.is_some() {
+            let active = if component.camera.is_some()
+                || component.traversal.is_some()
+                || component.item_activation.is_some()
+            {
                 component.active.get()
             } else {
                 component.entry().active != 0
             };
             if (!reward_available && !switch_available && !camera_available && !traversal_available)
+                && !item_activation_available
                 || !active
             {
                 continue;
@@ -1337,7 +1347,9 @@ impl Pal4Scene {
             let candidate = (dx * dx + dz * dz).sqrt();
             if candidate <= component.trigger_distance() && candidate < distance {
                 distance = candidate;
-                interaction = Some(if traversal_available {
+                interaction = Some(if item_activation_available {
+                    SceneInteraction::ItemActivation(entity)
+                } else if traversal_available {
                     SceneInteraction::Traversal(entity)
                 } else if camera_available {
                     SceneInteraction::Camera(entity)
@@ -1418,6 +1430,9 @@ impl Pal4Scene {
         if let Some(component) = object_component(&entity) {
             let component = component.inner::<Pal4ObjectComponent>();
             component.active.set(enable);
+            if let Some(controller) = &component.item_activation {
+                controller.borrow_mut().cancel();
+            }
             if let Some(controller) = &component.traversal {
                 controller.borrow_mut().cancel();
             }
@@ -1570,6 +1585,9 @@ impl Pal4Scene {
         entity.transform().borrow_mut().set_matrix(saved);
         self.clear_platform_rider_for(&entity);
         if let Some(component) = object_component(&entity) {
+            if let Some(controller) = &component.inner::<Pal4ObjectComponent>().item_activation {
+                controller.borrow_mut().cancel();
+            }
             if let Some(controller) = &component.inner::<Pal4ObjectComponent>().traversal {
                 controller.borrow_mut().reset();
             }

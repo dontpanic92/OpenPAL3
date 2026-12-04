@@ -19,6 +19,7 @@ pub mod agent;
 pub mod director;
 pub mod game_context;
 pub mod gameplay;
+mod item_activation;
 #[cfg(feature = "agent")]
 pub mod launch;
 mod mechanisms;

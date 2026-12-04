@@ -617,6 +617,175 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m17_item_controllers_require_all_rendered_targets_before_admission() {
+        use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
+        use crate::scripting::angelscript::ScriptModule;
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use radiance::input::{Axis, AxisState, InputEngine, Key, KeyState, SyntheticInputBridge};
+        use std::cell::RefCell;
+        struct Input;
+        impl InputEngine for Input {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                KeyState::default()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                AxisState::default()
+            }
+        }
+        let input = |pressed| {
+            let bridge = SyntheticInputBridge::new(Rc::new(RefCell::new(Input)));
+            if pressed {
+                bridge.tap(Key::F);
+            }
+            Rc::new(RefCell::new(bridge)) as Rc<RefCell<dyn InputEngine>>
+        };
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M17/5/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let mut module =
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M17.csb").unwrap())
+                .unwrap();
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory(false));
+        let mut config = DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver);
+        config.ignore_root_frame_translation = true;
+        let mut scene = Pal4Scene::new_empty();
+        scene.player_interaction_diameters[0] = 80.;
+        let mut missing = None;
+        for (entry, kind) in gob.entries.iter().zip(&gob.header.object_types) {
+            let name = entry.name.to_string().unwrap();
+            if !["blue", "red", "yellow"].contains(&name.as_str())
+                && !["blueBall", "redBall", "yellowBall"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+            {
+                continue;
+            }
+            let path = format!(
+                "/{}{}.dff",
+                entry.folder.to_string().unwrap(),
+                entry.file_name.to_string().unwrap()
+            )
+            .replace('\\', "/");
+            let entity =
+                create_entity_from_dff_model(&factory, &vfs, path, name.clone(), true, &config)
+                    .unwrap();
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::from(entry.position));
+            entity.update_world_transform(&Transform::new());
+            entity.add_tag(super::super::scene::TAG_OBJECT);
+            let component = Pal4ObjectComponent::create(
+                entry.clone(),
+                *kind,
+                *entity.transform().borrow().matrix(),
+            );
+            entity.add_component(
+                super::super::comdef::IPal4ObjectComponent::uuid(),
+                component.query_interface().unwrap(),
+            );
+            if name.contains("Ball") {
+                entity.set_visible(false);
+                entity.set_enabled(false);
+                assert!(!super::super::mechanisms::activation_target(&entity));
+            }
+            if name == "blueBall03" {
+                missing = Some(entity);
+            } else {
+                scene.scene.add_entity(entity);
+            }
+        }
+        super::super::item_activation::admit(&scene.scene, &module);
+        let blue = scene.get_object("blue").unwrap();
+        let component = object_component(&blue).unwrap();
+        let controller = component
+            .inner::<Pal4ObjectComponent>()
+            .item_activation
+            .as_ref()
+            .unwrap();
+        assert!(!controller.borrow().available());
+        assert!(
+            !object_component(&scene.get_object("blueBall01").unwrap())
+                .unwrap()
+                .inner::<Pal4ObjectComponent>()
+                .static_activation
+                .get()
+        );
+        scene.scene.add_entity(missing.unwrap());
+        module
+            .functions
+            .retain(|function| function.name != "func7001");
+        super::super::item_activation::admit(&scene.scene, &module);
+        assert!(!controller.borrow().available(), "callback is required");
+        module =
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M17.csb").unwrap())
+                .unwrap();
+        super::super::item_activation::admit(&scene.scene, &module);
+        assert!(
+            !controller.borrow().available(),
+            "the original callback still needs real effects and its complete lift"
+        );
+        for color in ["blue", "red", "yellow"] {
+            let source = scene.get_object(color).unwrap();
+            let source_component = object_component(&source).unwrap();
+            let program = source_component
+                .inner::<Pal4ObjectComponent>()
+                .item_activation
+                .as_ref()
+                .unwrap();
+            assert!(!program.borrow().available());
+            program.borrow_mut().ready = true;
+            assert!(
+                object_component(&source)
+                    .unwrap()
+                    .inner::<Pal4ObjectComponent>()
+                    .item_activation
+                    .as_ref()
+                    .unwrap()
+                    .borrow()
+                    .available()
+            );
+            for index in 1..=3 {
+                let name = format!("{color}Ball{index:02}");
+                let target = scene.get_object(&name).unwrap();
+                assert!(super::super::mechanisms::activation_target(&target));
+                assert!(scene.activate_object(&name, true).is_some());
+                assert!(target.visible() && target.enabled());
+                assert!(scene.activate_object(&name, false).is_some());
+                assert!(!target.visible() && !target.enabled());
+            }
+            let position = source.world_transform().position();
+            scene.players[0]
+                .transform()
+                .borrow_mut()
+                .set_position(&position);
+            scene.players[0].update_world_transform(&Transform::new());
+            assert!(scene.test_interaction(input(false), 0).is_none());
+            assert!(matches!(
+                scene.test_interaction(input(true), 0),
+                Some(super::super::scene::SceneInteraction::ItemActivation(_))
+            ));
+            source.set_visible(false);
+            assert!(scene.test_interaction(input(true), 0).is_none());
+            source.set_visible(true);
+            source.set_enabled(false);
+            assert!(scene.test_interaction(input(true), 0).is_none());
+            source.set_enabled(true);
+            scene.players[0]
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::add(&position, &Vec3::new(1000., 0., 0.)));
+            scene.players[0].update_world_transform(&Transform::new());
+            assert!(scene.test_interaction(input(true), 0).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m14_transport_buttons_use_real_meshes_and_physical_interaction_gates() {
         use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
         use common::store_ext::StoreExt2;

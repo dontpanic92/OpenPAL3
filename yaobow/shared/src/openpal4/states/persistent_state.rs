@@ -149,6 +149,8 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     traversal_controllers: HashMap<String, super::super::traversal_controller::TraversalProgress>,
     #[serde(default)]
+    static_activations: HashMap<String, super::super::item_activation::StaticActivationProgress>,
+    #[serde(default)]
     recent_properties: Vec<i32>,
     #[serde(default)]
     recent_equipment: Vec<RecentEquipment>,
@@ -214,6 +216,7 @@ impl Pal4PersistentState {
             object_motions: HashMap::new(),
             fixed_platforms: HashMap::new(),
             traversal_controllers: HashMap::new(),
+            static_activations: HashMap::new(),
             recent_properties: Vec::new(),
             recent_equipment: Vec::new(),
             next_equipment_instance: 0,
@@ -439,6 +442,21 @@ impl Pal4PersistentState {
         key: &str,
     ) -> Option<&super::super::traversal_controller::TraversalProgress> {
         self.traversal_controllers.get(key)
+    }
+
+    pub(crate) fn static_activation(
+        &self,
+        key: &str,
+    ) -> Option<&super::super::item_activation::StaticActivationProgress> {
+        self.static_activations.get(key)
+    }
+
+    pub(crate) fn set_static_activation(
+        &mut self,
+        key: String,
+        progress: super::super::item_activation::StaticActivationProgress,
+    ) {
+        self.static_activations.insert(key, progress);
     }
 
     pub(crate) fn set_traversal_controller(

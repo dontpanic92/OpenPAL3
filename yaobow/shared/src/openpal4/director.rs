@@ -584,6 +584,10 @@ impl OpenPAL4Director {
     }
 
     pub(crate) fn try_save_state(&self, slot: i32) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.vm.borrow().item_activation_busy(),
+            "wait for the item activation controller and its callback before saving"
+        );
         let menu_open = self.vm.borrow().vm_context.session().menu_tab().is_some();
         let thumbnail = if menu_open {
             None
@@ -603,6 +607,7 @@ impl OpenPAL4Director {
             app.persist_object_motion(&entity);
             app.persist_fixed_platform(&entity);
             app.persist_traversal_controller(&entity);
+            app.persist_static_activation(&entity);
         }
         let position = Some(app.leader_pos());
         let direction = Some(app.leader_direction());
@@ -618,6 +623,7 @@ impl OpenPAL4Director {
     pub(crate) fn system_available(&self) -> bool {
         let vm = self.vm.borrow();
         vm.is_idle()
+            && !vm.item_activation_busy()
             && !vm.vm_context.is_player_locked()
             && !vm.vm_context.movie_playing()
             && vm.vm_context.session().menu_tab() == Some(6)
@@ -844,6 +850,7 @@ impl IDirectorImpl for OpenPAL4Director {
                 (
                     vm.vm_context.session_handle(),
                     vm.is_idle()
+                        && !vm.item_activation_busy()
                         && !vm.vm_context.is_player_locked()
                         && !vm.vm_context.movie_playing()
                         && !vm.vm_context.session().reward_busy()
@@ -973,6 +980,7 @@ impl IDirectorImpl for OpenPAL4Director {
             let mut vm = self.vm.borrow_mut();
             vm.tick_platform_scripts(motion_dt);
             vm.tick_timer_tasks(motion_dt);
+            vm.tick_item_activations(motion_dt);
             vm.execute(effective_dt);
             vm.execute_task_scripts(effective_dt);
         });
@@ -1302,6 +1310,11 @@ impl OpenPAL4Director {
             AgentCommand::AdvanceDialog => self.handle_advance_dialog(),
             AgentCommand::FastForward(params) => self.handle_fast_forward(params),
             AgentCommand::SaveSlot(params) => {
+                if self.vm.borrow().item_activation_busy() {
+                    return AgentResponse::err(AgentError::conflict(
+                        "wait for the item activation controller and its callback before saving",
+                    ));
+                }
                 self.save_state(params.slot);
                 AgentResponse::Ok
             }
@@ -1552,6 +1565,11 @@ impl OpenPAL4Director {
     /// `npcInfo.npc` talk handler — as if the player had pressed
     /// "Examine" / talked to it.
     fn handle_interact_object(&self, params: NameParams) -> AgentResponse {
+        if self.vm.borrow().item_activation_busy() {
+            return AgentResponse::err(AgentError::conflict(
+                "wait for the item activation controller and its callback to finish",
+            ));
+        }
         if self.vm.borrow().vm_context.session().menu_tab().is_some() {
             return AgentResponse::err(AgentError::conflict(
                 "close the gameplay menu before interacting",
@@ -1577,7 +1595,9 @@ impl OpenPAL4Director {
                 .filter(|entity| {
                     object_component(entity).is_some_and(|component| {
                         let component = component.inner::<Pal4ObjectComponent>();
-                        component.camera.is_some() || component.traversal.is_some()
+                        component.camera.is_some()
+                            || component.traversal.is_some()
+                            || component.item_activation.is_some()
                     })
                 })
         };
@@ -1592,7 +1612,7 @@ impl OpenPAL4Director {
                 AgentResponse::Ok
             } else {
                 AgentResponse::err(AgentError::conflict(
-                    "camera controller busy, unavailable or unsupported",
+                    "object controller busy, unavailable, unsupported or missing required items",
                 ))
             };
         }
@@ -1795,8 +1815,10 @@ impl OpenPAL4Director {
         let frame = bridge.as_ref().map(|b| b.frame.get()).unwrap_or(0);
 
         let current_script_fn = vm.current_function_name();
-        let script_running =
-            !vm.is_idle() || app.session().reward_busy() || app.object_camera_running();
+        let script_running = !vm.is_idle()
+            || app.session().reward_busy()
+            || app.object_camera_running()
+            || vm.item_activation_busy();
         let movie_playing = app.movie_playing();
         let inventory = app
             .inventory_snapshot()

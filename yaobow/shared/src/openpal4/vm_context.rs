@@ -401,7 +401,10 @@ impl Pal4VmContext {
     }
 
     pub fn event_triggered(&mut self, delta_sec: f32) -> Option<String> {
-        if self.active_reward.is_some() || self.session.borrow().camera_input_blocked() {
+        if self.active_reward.is_some()
+            || self.session.borrow().camera_input_blocked()
+            || self.item_activation_running()
+        {
             return None;
         }
         let leader = self.session.borrow().state().leader();
@@ -418,6 +421,10 @@ impl Pal4VmContext {
         // the timer keeps accumulating so the block script fires on
         // the next idle frame instead of being skipped.
         match from_scene {
+            Some(super::scene::SceneInteraction::ItemActivation(entity)) => {
+                self.start_item_activation(&entity);
+                None
+            }
             Some(super::scene::SceneInteraction::Traversal(entity)) => {
                 self.start_traversal_controller(&entity);
                 None
@@ -592,6 +599,7 @@ impl Pal4VmContext {
             self.persist_object_motion(&object);
             self.persist_fixed_platform(&object);
             self.persist_traversal_controller(&object);
+            self.persist_static_activation(&object);
         }
     }
 
@@ -601,6 +609,7 @@ impl Pal4VmContext {
             return false;
         };
         self.persist_object_motion(&entity);
+        self.persist_static_activation(&entity);
         true
     }
 
@@ -1308,6 +1317,7 @@ impl Pal4VmContext {
         self.restore_object_rewards();
         self.restore_object_motions();
         self.restore_fixed_platforms();
+        self.restore_static_activations();
         self.restore_traversal_controllers();
         self.script_music_active = false;
         self.bgm_baseline_track = None;
