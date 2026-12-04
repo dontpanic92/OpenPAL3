@@ -309,6 +309,7 @@ mod tests {
             armature.clone(),
             vec![[0; 4]],
             vec![[0.; 4]],
+            vec![],
         );
         assert!(!mesh.enable_bind_pose_camera_clip(1200.));
         mesh.set_model_sphere_center([10., 20., 30.]);

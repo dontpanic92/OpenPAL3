@@ -160,7 +160,6 @@ struct HAnimBone {
     // `SkinPlugin.matrix` that holds its inverse-bind matrix, and also the
     // value RW writes into per-vertex `SkinPlugin.bone_indices`.
     slot_to_hanim_index: Vec<u32>,
-    animation_slots: Vec<ArmatureSlot>,
 }
 
 /// How a frame should be wired into the clump's entity hierarchy.
@@ -194,11 +193,9 @@ pub(crate) struct SkinnedMeshInfo {
     armature: ComRc<IArmatureComponent>,
     v_weights: Vec<[f32; 4]>,
     v_bone_indices: Vec<[u8; 4]>,
-}
-
-#[derive(Clone, Copy)]
-struct ArmatureSlot {
-    hierarchy_index: usize,
+    /// Inverse bind matrices are geometry-local: PAL5 models such as JYF
+    /// carry multiple SkinPlugins with different binds on the same armature.
+    bond_poses: Vec<Mat44>,
 }
 
 fn load_clump(
@@ -263,8 +260,7 @@ fn load_clump(
     let hanim_bone = if let Some((root_bone, hanim_bones_list)) = &root_bone {
         let mut bones = vec![];
         let mut slot_to_hanim_index: Vec<u32> = vec![];
-        let mut slots = vec![];
-        for (hierarchy_index, b) in hanim_bones_list.iter().enumerate() {
+        for b in hanim_bones_list {
             let bone_entity = match bone_id_map.get(&b.id) {
                 Some(e) => e.clone(),
                 None => {
@@ -277,14 +273,12 @@ fn load_clump(
             };
             bones.push(bone_entity);
             slot_to_hanim_index.push(b.index);
-            slots.push(ArmatureSlot { hierarchy_index });
         }
 
         Some(HAnimBone {
             bone_root: root_bone.clone(),
             bones,
             slot_to_hanim_index,
-            animation_slots: slots,
         })
     } else {
         None
@@ -332,18 +326,11 @@ fn load_clump(
 
     let armature: Option<ComRc<IArmatureComponent>> = match (&hanim_bone, has_skinned_geometry) {
         (Some(hanim_bone), true) => {
-            let armature = ComRc::<IArmatureComponent>::from_object(
-                ArmatureComponent::new_with_animation_slots(
-                    parent.clone(),
-                    hanim_bone.bone_root.clone(),
-                    hanim_bone.bones.clone(),
-                    hanim_bone
-                        .animation_slots
-                        .iter()
-                        .map(|slot| slot.hierarchy_index)
-                        .collect(),
-                ),
-            );
+            let armature = ComRc::<IArmatureComponent>::from_object(ArmatureComponent::new(
+                parent.clone(),
+                hanim_bone.bone_root.clone(),
+                hanim_bone.bones.clone(),
+            ));
             parent.add_component(
                 IArmatureComponent::uuid(),
                 armature.clone().query_interface::<IComponent>().unwrap(),
@@ -815,6 +802,7 @@ fn create_geometry(
 
     let skin_info = skin_plugin.and_then(|skin| {
         let hanim_bone = hanim_bone.unwrap();
+        let mut bond_poses = vec![Mat44::new_identity(); hanim_bone.bones.len()];
 
         // Bind-pose assignment.
         //
@@ -841,6 +829,7 @@ fn create_geometry(
                 .unwrap();
 
             bone_component.set_bond_pose(bond_pose);
+            bond_poses[slot] = bond_pose;
         }
 
         // Per-vertex bone-index remap.
@@ -911,6 +900,7 @@ fn create_geometry(
             armature: armature.unwrap(),
             v_weights: remapped_weights,
             v_bone_indices: remapped_indices,
+            bond_poses,
         })
     });
 
@@ -1220,6 +1210,7 @@ pub(crate) fn create_geometry_internal(
                     skin_info.armature.clone(),
                     bone_id.clone(),
                     skin_info.v_weights.clone(),
+                    skin_info.bond_poses.clone(),
                 );
 
                 child.add_component(
