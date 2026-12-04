@@ -25,8 +25,8 @@ pub use factory::ComponentFactory;
 pub use material::{
     BlendMode, CullMode, DepthMode, GradientYMaterialDef, GrassMaterialDef, LightMapMaterialDef,
     LitMaterialDef, MaterialDef, MaterialDefBuilder, MaterialKey, MaterialParams,
-    Pal3ActorMaterialDef, Pal3GeomMaterialDef, Pal3PropMaterialDef, SimpleMaterialDef,
-    TerrainLayer, TerrainSplatMaterialDef,
+    Pal3ActorMaterialDef, Pal3GeomMaterialDef, Pal3PropMaterialDef, Pal5NormalLitMaterialDef,
+    SimpleMaterialDef, TerrainLayer, TerrainSplatMaterialDef,
 };
 #[cfg(not(vita))]
 pub use pal3_quad::Pal3QuadDraw;

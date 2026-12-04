@@ -20,6 +20,8 @@ fn main() {
             build_vulkan_shader("gradient_y.frag");
             build_vulkan_shader("actor_lit.vert");
             build_vulkan_shader("actor_lit.frag");
+            build_vulkan_shader("pal5_normal_lit.vert");
+            build_vulkan_shader("pal5_normal_lit.frag");
             build_vulkan_shader("terrain_splat.vert");
             build_vulkan_shader("terrain_splat.frag");
             build_vulkan_shader("grass.vert");

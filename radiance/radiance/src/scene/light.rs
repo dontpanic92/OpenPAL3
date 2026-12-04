@@ -105,6 +105,11 @@ pub struct SceneLighting {
     /// Lambert term for it with no attenuation, on top of ambient and the
     /// point lights.
     pub sun: Option<DirectionalLight>,
+    /// Whether the renderer should build cascaded shadow maps for `sun`.
+    /// Directional illumination and shadowing are independent: PAL5 uses a
+    /// sun but the original scene pass relies on its authored shadow
+    /// geometry, while other games may opt into renderer-generated CSM.
+    pub sun_casts_shadows: bool,
     /// Optional linear distance fog. When present, world geometry shaders
     /// blend their result toward [`Fog::color`] with view-space depth. `None`
     /// (the default) disables fog entirely, leaving PAL3/PAL4 unchanged.
@@ -117,6 +122,7 @@ impl SceneLighting {
             ambient,
             lights,
             sun: None,
+            sun_casts_shadows: true,
             fog: None,
         }
     }
@@ -128,6 +134,7 @@ impl SceneLighting {
             ambient,
             lights,
             sun: Some(sun),
+            sun_casts_shadows: true,
             fog: None,
         }
     }
@@ -136,5 +143,26 @@ impl SceneLighting {
     pub fn with_fog(mut self, fog: Fog) -> Self {
         self.fog = Some(fog);
         self
+    }
+
+    pub fn with_sun_shadows(mut self, enabled: bool) -> Self {
+        self.sun_casts_shadows = enabled;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sun_shadowing_defaults_on_and_can_be_disabled() {
+        let sun = DirectionalLight::new(Vec3::new(0.0, 1.0, 0.0), [1.0; 3]);
+        assert!(SceneLighting::with_sun([0.0; 3], vec![], sun).sun_casts_shadows);
+        assert!(
+            !SceneLighting::with_sun([0.0; 3], vec![], sun)
+                .with_sun_shadows(false)
+                .sun_casts_shadows
+        );
     }
 }

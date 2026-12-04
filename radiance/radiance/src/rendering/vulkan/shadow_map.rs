@@ -435,8 +435,13 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
             VertexComponents::POSITION | VertexComponents::TEXCOORD | VertexComponents::TEXCOORD2
         }
         ShaderProgram::GradientY => VertexComponents::POSITION | VertexComponents::TEXCOORD,
-        ShaderProgram::TexturedDynamicLit => {
-            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD
+        ShaderProgram::TexturedDynamicLit | ShaderProgram::Pal5NormalLit => {
+            let mut components =
+                VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
+            if program == ShaderProgram::Pal5NormalLit {
+                components |= VertexComponents::TANGENT;
+            }
+            components
         }
         ShaderProgram::TerrainSplat => {
             VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD

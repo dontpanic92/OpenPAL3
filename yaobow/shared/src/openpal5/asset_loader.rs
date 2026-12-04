@@ -434,6 +434,7 @@ impl AssetLoader {
 
                 bsp_lightmap_tint: None,
                 dynamic_lighting: true,
+                normal_maps: true,
                 fog_exempt,
                 foliage_resolver: self
                     .foliage_resolver

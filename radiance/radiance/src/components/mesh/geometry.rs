@@ -30,6 +30,17 @@ impl Geometry {
         indices: Vec<u32>,
         material: MaterialDef,
     ) -> Self {
+        Self::new_with_tangents(vertices, normals, None, texcoords, indices, material)
+    }
+
+    pub fn new_with_tangents(
+        vertices: &[Vec3],
+        normals: Option<&[Vec3]>,
+        tangents: Option<&[Vec3]>,
+        texcoords: &[Vec<TexCoord>],
+        indices: Vec<u32>,
+        material: MaterialDef,
+    ) -> Self {
         let mut components = VertexComponents::POSITION;
 
         if texcoords.len() == 1 {
@@ -41,12 +52,16 @@ impl Geometry {
         if normals.is_some() {
             components |= VertexComponents::NORMAL;
         }
+        if tangents.is_some() {
+            components |= VertexComponents::TANGENT;
+        }
 
         let mut buffer = VertexBuffer::new(components, vertices.len());
 
         for i in 0..vertices.len() {
             let vert = &vertices[i];
             let normal = normals.and_then(|n| Some(&n[i]));
+            let tangent = tangents.and_then(|t| Some(&t[i]));
 
             let texcoord1 = if texcoords.len() > 0 {
                 Some(Vec2::new(texcoords[0][i].u, texcoords[0][i].v))
@@ -64,6 +79,7 @@ impl Geometry {
                 i,
                 Some(&Vec3::new(vert.x, vert.y, vert.z)),
                 normal,
+                tangent,
                 texcoord1.as_ref(),
                 texcoord2.as_ref(),
             );

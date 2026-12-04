@@ -1361,6 +1361,7 @@ impl CvdMesh {
                         i,
                         Some(&vert.position),
                         Some(&vert.normal),
+                        None,
                         Some(&vert.tex_coord),
                         None,
                     );

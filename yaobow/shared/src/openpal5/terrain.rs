@@ -4,17 +4,13 @@
 //! Each map block (`<map>_<r>_<c>.mp` + `alphamap_<r>_<c>.alp`) becomes one
 //! [`Geometry`]: a 16×16-patch heightfield (257×257 vertices, 20 world
 //! units/cell) textured with a [`TerrainSplatMaterialDef`] that composites the
-//! block's up-to-four terrain textures per-texel using the original engine's
-//! ordered alpha-"over" model.
+//! block's up-to-four terrain textures per-texel as a weighted sum.
 //!
 //! ## Blend model (reverse-engineered from `Pal5.exe`)
-//! The original draws each terrain chunk as a base layer (opaque, the `.alp`
-//! primary byte `b2` → slot 2) plus alpha-blended overlay layers
-//! (SRCALPHA / INVSRCALPHA) in paint order `b1, b0, b3` → slots 1, 0, 3, the
-//! per-vertex alpha being each layer's weight. The splat shader replicates this
-//! per texel: `col = slot2; col = mix(col, slot1, w1); mix(col, slot0, w0);
-//! mix(col, slot3, w3)`. This keeps dominant overlays clean instead of muddily
-//! averaging all four layers (the previous normalized weighted-sum).
+//! The original `terra{N}` fixed-function shader samples the four layer
+//! textures, multiplies each by one sampled `.alp` RGBA channel, and adds the
+//! products directly. The splat shader reproduces that operation per texel:
+//! `col = slot0*w.r + slot1*w.g + slot2*w.b + slot3*w.a`.
 //!
 //! ## Data flow
 //! * Heights + per-vertex normals come from the `.mp` patches (absolute
@@ -22,12 +18,10 @@
 //! * The four layer texture ids come from the `.mp` block footer
 //!   ([`fileformats::pal5::mp::MpFile::texture_ids`]); `-1` = unused.
 //! * Per-texel layer weights come from the `.alp` patches
-//!   ([`fileformats::pal5::alp`]): `planes[s]` is texture slot `s`'s 64×64
-//!   raster (one channel per slot, byte `b_s`). They are packed into one
-//!   `1024×1024` RGBA weight atlas per block (one `64×64` tile per patch;
-//!   R/G/B/A = slots 0/1/2/3). Slot 2's weight is unused by the shader (the
-//!   base is unconditional); overlay weight on an **unused** slot (texture id
-//!   `-1`) is zeroed so the shader never blends in the base-fallback texture.
+//!   ([`fileformats::pal5::alp`]). The packed bytes are reordered for the
+//!   original A8R8G8B8 sampling convention (`R/G/B/A = b2/b1/b0/b3`), then
+//!   copied into one `1024×1024` weight atlas per block (one `64×64` tile per
+//!   patch). Weight on an **unused** slot (`texture id = -1`) is zeroed.
 //!
 //! The terrain textures are loaded **opaque** (their `.dds` alpha is
 //! non-coverage detail data; left as coverage it premultiplies the RGB

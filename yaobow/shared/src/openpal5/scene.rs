@@ -58,17 +58,15 @@ impl Pal5Scene {
                 // washing the whole scene to the fog color.
                 //
                 // The `[0,1]` `envinfo.env` fractions (`fog_param_a/b`) scale by
-                // the main scene camera's far distance to give the eye-space
-                // FOGSTART/FOGEND. PAL5 renders its world at true scale (terrain
-                // blocks span 5120 units; the `far = 1000` projection in
-                // `Pal5.exe` is an aspect=1.0 sub-camera, NOT the world view).
-                // `6000` was calibrated against the original game's density
-                // (kuangfengzhai: gentle haze on the far cliffs, crisp village);
-                // tunable via the `PAL5_FOG_FAR` env var.
+                // the world camera's far distance. `kuangfengzhai`'s original
+                // fixed-function push constants are `[fogStart=288, fogEnd=2952]`,
+                // exactly `3600 * [0.08, 0.82]`; the captured `1/(end-start)`
+                // scale is 0.0003753754. Keep the debug override for captures
+                // from other PAL5 executables/builds.
                 let fog_far: f32 = std::env::var("PAL5_FOG_FAR")
                     .ok()
                     .and_then(|s| s.parse().ok())
-                    .unwrap_or(6000.0);
+                    .unwrap_or(3600.0);
                 let fog_start = env.fog_param_a * fog_far;
                 let fog_end = env.fog_param_b * fog_far;
                 let fog = if fog_end > fog_start + 1.0 {
@@ -82,7 +80,8 @@ impl Pal5Scene {
                 };
 
                 let mut lighting =
-                    radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun);
+                    radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
+                        .with_sun_shadows(false);
                 lighting.fog = fog;
                 scene.set_lighting(lighting);
 

@@ -147,6 +147,14 @@ impl SkinnedMeshComponent {
                 vertex_buffer.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| {
                     *p = v;
                 });
+                if let Some(normal) = self.geometry.vertices.normal(i) {
+                    vertex_buffer
+                        .set_component(i, VertexComponents::NORMAL, |n: &mut Vec3| *n = *normal);
+                }
+                if let Some(tangent) = self.geometry.vertices.tangent(i) {
+                    vertex_buffer
+                        .set_component(i, VertexComponents::TANGENT, |t: &mut Vec3| *t = *tangent);
+                }
             }
             return;
         }
@@ -170,6 +178,8 @@ impl SkinnedMeshComponent {
             let weights = &self.v_weights[i];
 
             let mut blended = Vec3::new(0., 0., 0.);
+            let mut blended_normal = Vec3::new(0., 0., 0.);
+            let mut blended_tangent = Vec3::new(0., 0., 0.);
             let mut total_weight = 0.0f32;
             for k in 0..4 {
                 let w = weights[k];
@@ -182,6 +192,16 @@ impl SkinnedMeshComponent {
                 }
                 let contrib = Vec3::crossed_mat(v, &skin_mats[bone_id]);
                 blended = Vec3::add(&blended, &Vec3::scalar_mul(w, &contrib));
+                if let Some(normal) = self.geometry.vertices.normal(i) {
+                    let normal_contrib = transform_normal(normal, &skin_mats[bone_id]);
+                    blended_normal =
+                        Vec3::add(&blended_normal, &Vec3::scalar_mul(w, &normal_contrib));
+                }
+                if let Some(tangent) = self.geometry.vertices.tangent(i) {
+                    let tangent_contrib = transform_normal(tangent, &skin_mats[bone_id]);
+                    blended_tangent =
+                        Vec3::add(&blended_tangent, &Vec3::scalar_mul(w, &tangent_contrib));
+                }
                 total_weight += w;
             }
 
@@ -206,7 +226,72 @@ impl SkinnedMeshComponent {
             vertex_buffer.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| {
                 *p = final_v;
             });
+            if self.geometry.vertices.normal(i).is_some() {
+                let final_normal = if total_weight > 0.0 {
+                    let normal = if (total_weight - 1.0).abs() > 1e-4 {
+                        Vec3::scalar_mul(1.0 / total_weight, &blended_normal)
+                    } else {
+                        blended_normal
+                    };
+                    normalize_or(normal, *self.geometry.vertices.normal(i).unwrap())
+                } else {
+                    let bone_id = ids[0];
+                    let normal = if bone_id < skin_mats.len() {
+                        transform_normal(
+                            self.geometry.vertices.normal(i).unwrap(),
+                            &skin_mats[bone_id],
+                        )
+                    } else {
+                        *self.geometry.vertices.normal(i).unwrap()
+                    };
+                    normalize_or(normal, *self.geometry.vertices.normal(i).unwrap())
+                };
+                vertex_buffer.set_component(i, VertexComponents::NORMAL, |n: &mut Vec3| {
+                    *n = final_normal
+                });
+            }
+            if self.geometry.vertices.tangent(i).is_some() {
+                let final_tangent = if total_weight > 0.0 {
+                    let tangent = if (total_weight - 1.0).abs() > 1e-4 {
+                        Vec3::scalar_mul(1.0 / total_weight, &blended_tangent)
+                    } else {
+                        blended_tangent
+                    };
+                    normalize_or(tangent, *self.geometry.vertices.tangent(i).unwrap())
+                } else {
+                    let bone_id = ids[0];
+                    let tangent = if bone_id < skin_mats.len() {
+                        transform_normal(
+                            self.geometry.vertices.tangent(i).unwrap(),
+                            &skin_mats[bone_id],
+                        )
+                    } else {
+                        *self.geometry.vertices.tangent(i).unwrap()
+                    };
+                    normalize_or(tangent, *self.geometry.vertices.tangent(i).unwrap())
+                };
+                vertex_buffer.set_component(i, VertexComponents::TANGENT, |t: &mut Vec3| {
+                    *t = final_tangent
+                });
+            }
         }
+    }
+}
+
+fn transform_normal(normal: &Vec3, matrix: &Mat44) -> Vec3 {
+    Vec3::new(
+        normal.x * matrix[0][0] + normal.y * matrix[0][1] + normal.z * matrix[0][2],
+        normal.x * matrix[1][0] + normal.y * matrix[1][1] + normal.z * matrix[1][2],
+        normal.x * matrix[2][0] + normal.y * matrix[2][1] + normal.z * matrix[2][2],
+    )
+}
+
+fn normalize_or(vector: Vec3, fallback: Vec3) -> Vec3 {
+    let length = (vector.x * vector.x + vector.y * vector.y + vector.z * vector.z).sqrt();
+    if length > 1.0e-6 {
+        Vec3::scalar_mul(1.0 / length, &vector)
+    } else {
+        fallback
     }
 }
 
@@ -720,6 +805,29 @@ mod tests {
     #[test]
     fn sample_frames_tolerates_an_empty_track() {
         assert_eq!(sample_frames(&[], 1.5), (0, 0, 0.));
+    }
+
+    #[test]
+    fn skin_matrix_rotates_normals_without_translation() {
+        let mut matrix = Mat44::new_identity();
+        matrix[0][0] = 0.0;
+        matrix[0][1] = -1.0;
+        matrix[1][0] = 1.0;
+        matrix[1][1] = 0.0;
+        matrix[0][3] = 200.0;
+        matrix[1][3] = -50.0;
+
+        let normal = transform_normal(&Vec3::new(1.0, 0.0, 0.0), &matrix);
+        assert!((normal.x - 0.0).abs() < 1e-6);
+        assert!((normal.y - 1.0).abs() < 1e-6);
+        assert!((normal.z - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn normalize_or_uses_bind_normal_for_degenerate_blend() {
+        let fallback = Vec3::new(0.0, 1.0, 0.0);
+        let normal = normalize_or(Vec3::new(0.0, 0.0, 0.0), fallback);
+        assert!((normal.y - 1.0).abs() < 1e-6);
     }
 
     #[test]

@@ -72,6 +72,19 @@ impl VulkanShader {
             descs.push(normal_attr);
         }
 
+        if let Some(tangent_offset) = self
+            .vertex_component_layout
+            .get_offset(VertexComponents::TANGENT)
+        {
+            descs.push(
+                vk::VertexInputAttributeDescription::default()
+                    .offset(tangent_offset as u32)
+                    .binding(0)
+                    .location(3)
+                    .format(vk::Format::R32G32B32_SFLOAT),
+            );
+        }
+
         if let Some(texcoord_offset) = self
             .vertex_component_layout
             .get_offset(VertexComponents::TEXCOORD)
@@ -177,6 +190,10 @@ static ACTOR_LIT_VERT: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/actor_lit.vert.spv"));
 static ACTOR_LIT_FRAG: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/actor_lit.frag.spv"));
+static PAL5_NORMAL_LIT_VERT: &'static [u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/pal5_normal_lit.vert.spv"));
+static PAL5_NORMAL_LIT_FRAG: &'static [u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/pal5_normal_lit.frag.spv"));
 static TERRAIN_SPLAT_VERT: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/terrain_splat.vert.spv"));
 static TERRAIN_SPLAT_FRAG: &'static [u8] =
@@ -254,6 +271,15 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
             ACTOR_LIT_VERT,
             ACTOR_LIT_FRAG,
             VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD,
+        ),
+        ShaderProgram::Pal5NormalLit => ShaderProgramData::new(
+            "pal5_normal_lit",
+            PAL5_NORMAL_LIT_VERT,
+            PAL5_NORMAL_LIT_FRAG,
+            VertexComponents::POSITION
+                | VertexComponents::NORMAL
+                | VertexComponents::TANGENT
+                | VertexComponents::TEXCOORD,
         ),
         ShaderProgram::TerrainSplat => ShaderProgramData::new(
             "terrain_splat",

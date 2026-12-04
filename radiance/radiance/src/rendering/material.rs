@@ -765,6 +765,27 @@ impl LitMaterialDef {
     }
 }
 
+/// Builds PAL5's diffuse + tangent-space-normal material. PAL5 keeps the
+/// `<texture>_N.dds` normal map outside the RenderWare material fields; the DFF
+/// loader opts into this material only after resolving that sidecar.
+pub struct Pal5NormalLitMaterialDef;
+impl Pal5NormalLitMaterialDef {
+    pub fn create_with_images_and_sampler(
+        texture_name: &str,
+        normal_name: &str,
+        diffuse: Option<image::RgbaImage>,
+        normal: Option<image::RgbaImage>,
+        sampler: SamplerDef,
+    ) -> MaterialDef {
+        let diffuse = TextureStore::get_or_update(texture_name, || diffuse);
+        let normal = TextureStore::get_or_update_straight(normal_name, || normal);
+        MaterialDef::builder(ShaderProgram::Pal5NormalLit)
+            .debug_name("pal5_normal_lit_material")
+            .textures_with_samplers(vec![diffuse, normal], vec![sampler.clone(), sampler])
+            .build()
+    }
+}
+
 /// Builds a PAL3 actor material ([`ShaderProgram::Pal3Actor`]). Same
 /// single-texture setup as [`LitMaterialDef`], but bound to the PAL3-specific
 /// skin shader (≤2 nearest lights, hard N·L clamp, flat ambient) that mirrors

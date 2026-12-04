@@ -10,17 +10,19 @@ bitflags! {
         const TEXCOORD = 0x4;
         const TEXCOORD2 = 0x8;
         const DIFFUSE_ARGB = 0x10;
+        const TANGENT = 0x20;
     }
 }
 
 impl VertexComponents {
-    const NUM_OF_SUPPORTED_COMPONENTS: usize = 5;
+    const NUM_OF_SUPPORTED_COMPONENTS: usize = 6;
 
-    fn get_supported_components() -> [VertexComponents; 5] {
+    fn get_supported_components() -> [VertexComponents; 6] {
         [
             VertexComponents::POSITION,
             VertexComponents::DIFFUSE_ARGB,
             VertexComponents::NORMAL,
+            VertexComponents::TANGENT,
             VertexComponents::TEXCOORD,
             VertexComponents::TEXCOORD2,
         ]
@@ -60,9 +62,10 @@ impl VertexComponentsLayout {
         match component {
             VertexComponents::POSITION => 0,
             VertexComponents::NORMAL => 1,
-            VertexComponents::TEXCOORD => 2,
-            VertexComponents::TEXCOORD2 => 3,
-            VertexComponents::DIFFUSE_ARGB => 4,
+            VertexComponents::TANGENT => 2,
+            VertexComponents::TEXCOORD => 3,
+            VertexComponents::TEXCOORD2 => 4,
+            VertexComponents::DIFFUSE_ARGB => 5,
             _ => unreachable!(),
         }
     }
@@ -71,6 +74,7 @@ impl VertexComponentsLayout {
         match component {
             VertexComponents::POSITION => std::mem::size_of::<Vec3>(),
             VertexComponents::NORMAL => std::mem::size_of::<Vec3>(),
+            VertexComponents::TANGENT => std::mem::size_of::<Vec3>(),
             VertexComponents::TEXCOORD => std::mem::size_of::<Vec2>(),
             VertexComponents::TEXCOORD2 => std::mem::size_of::<Vec2>(),
             VertexComponents::DIFFUSE_ARGB => std::mem::size_of::<u32>(),
@@ -140,6 +144,7 @@ impl VertexBuffer {
         index: usize,
         position: Option<&Vec3>,
         normal: Option<&Vec3>,
+        tangent: Option<&Vec3>,
         tex_coord: Option<&Vec2>,
         tex_coord2: Option<&Vec2>,
     ) {
@@ -155,6 +160,10 @@ impl VertexBuffer {
         if let Some(n) = normal {
             // data.extend(n.as_slice());
             components |= VertexComponents::NORMAL;
+            size += Vec3::u8_slice_len();
+        }
+        if let Some(t) = tangent {
+            components |= VertexComponents::TANGENT;
             size += Vec3::u8_slice_len();
         }
 
@@ -190,6 +199,11 @@ impl VertexBuffer {
             i += Vec3::u8_slice_len();
         }
 
+        if let Some(t) = tangent {
+            data[i..i + Vec3::u8_slice_len()].copy_from_slice(t.as_slice());
+            i += Vec3::u8_slice_len();
+        }
+
         if let Some(t) = tex_coord {
             data[i..i + Vec2::u8_slice_len()].copy_from_slice(t.as_slice());
             i += Vec2::u8_slice_len();
@@ -210,6 +224,10 @@ impl VertexBuffer {
 
     pub fn normal(&self, index: usize) -> Option<&Vec3> {
         self.get_component(index, VertexComponents::NORMAL)
+    }
+
+    pub fn tangent(&self, index: usize) -> Option<&Vec3> {
+        self.get_component(index, VertexComponents::TANGENT)
     }
 
     pub fn tex_coord(&self, index: usize) -> Option<&Vec2> {

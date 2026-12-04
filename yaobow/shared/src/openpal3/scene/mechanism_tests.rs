@@ -6753,8 +6753,8 @@ fn floor_scene_with_height(kind: u16, height: f32) -> ScnScene {
 
 fn attach_bounds(entity: &crosscom::ComRc<radiance::comdef::IEntity>, min: Vec3, max: Vec3) {
     let mut vertices = VertexBuffer::new(VertexComponents::POSITION, 2);
-    vertices.set_data(0, Some(&min), None, None, None);
-    vertices.set_data(1, Some(&max), None, None, None);
+    vertices.set_data(0, Some(&min), None, None, None, None);
+    vertices.set_data(1, Some(&max), None, None, None, None);
     let mesh = StaticMeshComponent::new(
         entity.clone(),
         vec![Geometry {

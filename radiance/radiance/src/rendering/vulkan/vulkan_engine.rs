@@ -60,6 +60,7 @@ type SceneLightsSnapshot = (
     Vec<([f32; 3], [f32; 3], [f32; 2])>,
     Option<([f32; 3], [f32; 3])>,
     Option<([f32; 3], f32, f32)>,
+    bool,
 );
 
 pub struct VulkanRenderingEngine {
@@ -197,7 +198,7 @@ impl RenderingEngine for VulkanRenderingEngine {
         };
         let lighting = match scene.as_ref() {
             Some(s) => Self::collect_scene_lights(s),
-            None => ([0.0; 3], Vec::new(), None, None),
+            None => ([0.0; 3], Vec::new(), None, None, false),
         };
         crate::perf::gauge("vulkan.render.visible_entities", entities.len() as u64);
 
@@ -332,7 +333,7 @@ impl RenderingEngine for VulkanRenderingEngine {
 
         // Update target's per-frame UBO with the scene's camera + lights.
         let mut ubo = PerFrameUniformBuffer::new(&camera_view, &camera_proj);
-        let (ambient, gpu_lights, sun, fog) = Self::collect_scene_lights(&scene);
+        let (ambient, gpu_lights, sun, fog, _) = Self::collect_scene_lights(&scene);
         ubo.set_lighting(ambient, &gpu_lights);
         ubo.set_sun(sun);
         ubo.set_fog(fog);
@@ -915,7 +916,13 @@ impl VulkanRenderingEngine {
             .sun
             .map(|s| ([s.direction.x, s.direction.y, s.direction.z], s.color));
         let fog = lighting.fog.map(|f| (f.color, f.start, f.end));
-        (lighting.ambient, lights, sun, fog)
+        (
+            lighting.ambient,
+            lights,
+            sun,
+            fog,
+            lighting.sun_casts_shadows,
+        )
     }
 
     fn render_objects(
@@ -1014,7 +1021,7 @@ impl VulkanRenderingEngine {
 
         // Shadows run only when the scene has a directional sun (and a camera
         // to derive the light frustum focus from).
-        let shadows_enabled = camera.is_some() && lighting.2.is_some();
+        let shadows_enabled = camera.is_some() && lighting.2.is_some() && lighting.4;
 
         // Directional CSM: fit one light frustum per camera-view cascade and
         // cull the shadow casters against each cascade's light-space volume
@@ -1022,7 +1029,10 @@ impl VulkanRenderingEngine {
         // light frustum (not the camera frustum) so casters whose shadow falls
         // into view but whose body is off-screen still write depth. Reused
         // below for the per-frame UBO upload.
-        let cascade_data = if let (Some(cam), Some((sun_dir, _))) = (camera, lighting.2) {
+        let cascade_data = if shadows_enabled {
+            let (Some(cam), Some((sun_dir, _))) = (camera, lighting.2) else {
+                unreachable!()
+            };
             let (matrices, splits, volumes) = Self::compute_cascades(
                 cam,
                 Vec3::new(sun_dir[0], sun_dir[1], sun_dir[2]),

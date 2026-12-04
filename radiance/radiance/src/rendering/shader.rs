@@ -24,6 +24,12 @@ pub enum ShaderProgram {
     /// the `NORMAL` vertex component.
     TexturedDynamicLit,
 
+    /// PAL5 normal-mapped actor/prop shader. The diffuse texture is paired
+    /// with the `<name>_N.dds` tangent-space normal map that PAL5's DFF
+    /// material convention supplies outside the RW texture fields. It uses
+    /// tangent stream generated from bind-pose position/UV triangles.
+    Pal5NormalLit,
+
     /// PAL3 actor (skin) shader. Faithful reproduction of the original PAL3
     /// `gfxscript/skin_lit*.cg` model: at most the two nearest omni point
     /// lights, a hard N·L clamp at 0, ambient added flat, texture-modulated.

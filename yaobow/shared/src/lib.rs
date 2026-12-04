@@ -276,6 +276,7 @@ static PAL4_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
 
         bsp_lightmap_tint: None,
         dynamic_lighting: false,
+        normal_maps: false,
         fog_exempt: false,
         foliage_resolver: None,
     };
@@ -290,6 +291,7 @@ static PAL5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
 
         bsp_lightmap_tint: None,
         dynamic_lighting: true,
+        normal_maps: true,
         fog_exempt: false,
         foliage_resolver: None,
     };
@@ -304,6 +306,7 @@ static SWD5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
 
         bsp_lightmap_tint: None,
         dynamic_lighting: false,
+        normal_maps: false,
         fog_exempt: false,
         foliage_resolver: None,
     };

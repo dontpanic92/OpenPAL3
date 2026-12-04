@@ -524,6 +524,7 @@ fn load_dff(
 
                 bsp_lightmap_tint: None,
                 dynamic_lighting: false,
+                normal_maps: false,
                 fog_exempt: false,
                 foliage_resolver: None,
             },
@@ -554,6 +555,7 @@ fn load_dff(
 
                 bsp_lightmap_tint: None,
                 dynamic_lighting: false,
+                normal_maps: false,
                 fog_exempt: false,
                 foliage_resolver: None,
             },

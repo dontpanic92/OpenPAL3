@@ -77,6 +77,11 @@ pub struct DffLoaderConfig<'a> {
     /// Default `false` so PAL3/PAL4/SWD keep their existing unlit/baked look.
     pub dynamic_lighting: bool,
 
+    /// PAL5 resolves `<texture>_N.dds` as a tangent-space normal-map sidecar
+    /// outside the RW material fields. Keep this opt-in so other titles retain
+    /// their existing single-texture material paths.
+    pub normal_maps: bool,
+
     /// When `true`, every `MaterialDef` built from this DFF is stamped with
     /// [`MaterialParams::fog_exempt`], so the world-geometry shaders skip the
     /// scene's linear distance fog for this model. Used for the PAL5 skybox,
@@ -104,6 +109,7 @@ impl<'a> DffLoaderConfig<'a> {
             ignore_root_frame_translation: false,
             bsp_lightmap_tint: None,
             dynamic_lighting: false,
+            normal_maps: false,
             fog_exempt: false,
             foliage_resolver: None,
         }
@@ -438,6 +444,7 @@ fn load_clump(
                         config.texture_resolver,
                         config.force_unique_materials,
                         config.dynamic_lighting,
+                        config.normal_maps,
                         config.fog_exempt,
                     );
                     let component =
@@ -465,6 +472,7 @@ fn load_clump(
             config.bsp_lightmap_tint,
             two_sided,
             config.dynamic_lighting,
+            config.normal_maps,
             config.fog_exempt,
         );
 
@@ -637,6 +645,7 @@ fn create_foliage_geometry(
     texture_resolver: &dyn TextureResolver,
     force_unique_materials: bool,
     dynamic_lighting: bool,
+    normal_maps: bool,
     fog_exempt: bool,
 ) {
     let Some(vertices) = geometry
@@ -747,6 +756,7 @@ fn create_foliage_geometry(
         None,
         true, // two_sided
         dynamic_lighting,
+        normal_maps,
         fog_exempt,
         true, // force_alpha_test: leaf cards cast cutout shadows
     );
@@ -765,6 +775,7 @@ fn create_geometry(
     bsp_lightmap_tint: Option<[f32; 4]>,
     two_sided: bool,
     dynamic_lighting: bool,
+    normal_maps: bool,
     fog_exempt: bool,
 ) {
     if geometry.morph_targets.len() == 0 {
@@ -921,6 +932,7 @@ fn create_geometry(
         bsp_lightmap_tint,
         two_sided,
         dynamic_lighting,
+        normal_maps,
         fog_exempt,
         false,
     );
@@ -964,6 +976,7 @@ pub(crate) fn create_geometry_internal(
     bsp_lightmap_tint: Option<[f32; 4]>,
     two_sided: bool,
     dynamic_lighting: bool,
+    normal_maps: bool,
     fog_exempt: bool,
     force_alpha_test: bool,
 ) {
@@ -1048,6 +1061,7 @@ pub(crate) fn create_geometry_internal(
                             path.as_ref(),
                             texture_resolver,
                             has_normals,
+                            normal_maps,
                         )
                     }
                 } else if let (Some(tint), Some(_)) =
@@ -1080,6 +1094,17 @@ pub(crate) fn create_geometry_internal(
 
                 let blend = detect_blend(material, &md);
                 let mut md = md.with_blend(blend);
+                if md.program() == radiance::rendering::ShaderProgram::Pal5NormalLit {
+                    let mut p = *md.params();
+                    p.tint = [
+                        (material.color & 0xff) as f32 / 255.0,
+                        ((material.color >> 8) & 0xff) as f32 / 255.0,
+                        ((material.color >> 16) & 0xff) as f32 / 255.0,
+                        ((material.color >> 24) & 0xff) as f32 / 255.0,
+                    ];
+                    p.ambient = [material.ambient, material.diffuse, material.specular, 32.0];
+                    md = md.with_params(p);
+                }
                 // PAL5 tree leaves/leaf billboards are graded-alpha (→ AlphaBlend)
                 // but must cast leaf-shaped shadows; flag them so the engine routes
                 // them through the alpha-clip cutout depth pass. Foliage cards
@@ -1167,13 +1192,30 @@ pub(crate) fn create_geometry_internal(
             } else {
                 &single
             };
-            radiance::components::mesh::Geometry::new(
-                &r_vertices,
-                r_normals,
-                geom_texcoords,
-                v.indices,
-                v.material,
-            )
+            if v.material.program() == radiance::rendering::ShaderProgram::Pal5NormalLit {
+                let tangents = generate_tangents(
+                    &r_vertices,
+                    r_normals.expect("normal-mapped DFF requires normals"),
+                    &r_texcoords[0],
+                    &triangles,
+                );
+                radiance::components::mesh::Geometry::new_with_tangents(
+                    &r_vertices,
+                    r_normals,
+                    Some(&tangents),
+                    geom_texcoords,
+                    v.indices,
+                    v.material,
+                )
+            } else {
+                radiance::components::mesh::Geometry::new(
+                    &r_vertices,
+                    r_normals,
+                    geom_texcoords,
+                    v.indices,
+                    v.material,
+                )
+            }
         })
         .collect();
 
@@ -1186,6 +1228,7 @@ pub(crate) fn create_geometry_internal(
                 crosscom::ComRc::from_object(mesh_component),
             );
         }
+
         Some(skin_info) => {
             let bone_id: Vec<[usize; 4]> = skin_info
                 .v_bone_indices
@@ -1222,6 +1265,67 @@ pub(crate) fn create_geometry_internal(
             }
         }
     }
+}
+
+fn generate_tangents(
+    vertices: &[Vec3],
+    normals: &[Vec3],
+    texcoords: &[radiance::components::mesh::TexCoord],
+    triangles: &[Triangle],
+) -> Vec<Vec3> {
+    let mut tangents = vec![Vec3::new(0.0, 0.0, 0.0); vertices.len()];
+    for triangle in triangles {
+        let i0 = triangle.index[0] as usize;
+        let i1 = triangle.index[1] as usize;
+        let i2 = triangle.index[2] as usize;
+        let edge1 = Vec3::sub(&vertices[i1], &vertices[i0]);
+        let edge2 = Vec3::sub(&vertices[i2], &vertices[i0]);
+        let du1 = texcoords[i1].u - texcoords[i0].u;
+        let dv1 = texcoords[i1].v - texcoords[i0].v;
+        let du2 = texcoords[i2].u - texcoords[i0].u;
+        let dv2 = texcoords[i2].v - texcoords[i0].v;
+        let determinant = du1 * dv2 - du2 * dv1;
+        if determinant.abs() <= 1.0e-10 {
+            continue;
+        }
+        let tangent = Vec3::scalar_mul(
+            1.0 / determinant,
+            &Vec3::new(
+                dv2 * edge1.x - dv1 * edge2.x,
+                dv2 * edge1.y - dv1 * edge2.y,
+                dv2 * edge1.z - dv1 * edge2.z,
+            ),
+        );
+        for index in [i0, i1, i2] {
+            tangents[index] = Vec3::add(&tangents[index], &tangent);
+        }
+    }
+
+    tangents
+        .into_iter()
+        .zip(normals)
+        .map(|(tangent, normal)| {
+            let tangent = Vec3::sub(
+                &tangent,
+                &Vec3::scalar_mul(Vec3::dot(normal, &tangent), normal),
+            );
+            let length = Vec3::dot(&tangent, &tangent).sqrt();
+            if length > 1.0e-6 {
+                Vec3::scalar_mul(1.0 / length, &tangent)
+            } else {
+                let reference = if normal.y.abs() < 0.9 {
+                    Vec3::new(0.0, 1.0, 0.0)
+                } else {
+                    Vec3::new(1.0, 0.0, 0.0)
+                };
+                let fallback = Vec3::sub(
+                    &reference,
+                    &Vec3::scalar_mul(Vec3::dot(normal, &reference), normal),
+                );
+                Vec3::scalar_mul(1.0 / Vec3::dot(&fallback, &fallback).sqrt(), &fallback)
+            }
+        })
+        .collect()
 }
 
 fn create_matrix(frame: &Frame) -> Mat44 {
@@ -1354,9 +1458,23 @@ fn load_material_texture(
     model_path: &Path,
     texture_resolver: &dyn TextureResolver,
     dynamic_lighting: bool,
+    normal_maps: bool,
 ) -> MaterialDef {
     let sampler = rw_sampler_def(texture);
     if texture.mask_name.is_empty() {
+        if dynamic_lighting && normal_maps {
+            let normal_name = format!("{}_N", texture.name);
+            if let Some(normal) = decode_texture(vfs, model_path, &normal_name, texture_resolver) {
+                let diffuse = decode_texture(vfs, model_path, &texture.name, texture_resolver);
+                return radiance::rendering::Pal5NormalLitMaterialDef::create_with_images_and_sampler(
+                    &texture.name,
+                    &normal_name,
+                    diffuse,
+                    Some(normal),
+                    sampler.clone(),
+                );
+            }
+        }
         let name = texture.name.clone();
         let get_reader = |_name: &str| {
             let data = texture_resolver.resolve_texture(vfs, model_path, &texture.name);
@@ -1406,6 +1524,18 @@ fn load_material_texture(
             }
         }
     };
+    if dynamic_lighting && normal_maps {
+        let normal_name = format!("{}_N", texture.name);
+        if let Some(normal) = decode_texture(vfs, model_path, &normal_name, texture_resolver) {
+            return radiance::rendering::Pal5NormalLitMaterialDef::create_with_images_and_sampler(
+                &composite_name,
+                &normal_name,
+                composite,
+                Some(normal),
+                sampler,
+            );
+        }
+    }
     if dynamic_lighting {
         radiance::rendering::LitMaterialDef::create_with_image_and_sampler(
             &composite_name,
@@ -1863,6 +1993,82 @@ mod lightmap_cache_key_tests {
         // Bare name participates verbatim — useful for grep/debug.
         assert!(a.contains("Object01LightingMap"));
         assert!(a.contains("Q01"));
+    }
+
+    #[test]
+    fn pal5_normal_map_sidecar_selects_normal_material() {
+        let vfs = MiniFs::new(false);
+        let resolver = ConstResolver(one_by_one_png());
+        let texture = RwTexture {
+            name: "parity_actor".to_string(),
+            ..RwTexture::default()
+        };
+
+        let material = load_material_texture(
+            &texture,
+            &vfs,
+            Path::new("/Model/NpcP5/parity/parity.dff"),
+            &resolver,
+            true,
+            true,
+        );
+
+        assert_eq!(
+            material.program(),
+            radiance::rendering::ShaderProgram::Pal5NormalLit
+        );
+        assert_eq!(material.textures().len(), 2);
+        assert_eq!(material.textures()[1].name(), "parity_actor_N");
+    }
+
+    #[test]
+    fn non_pal5_dynamic_material_ignores_normal_sidecar() {
+        let vfs = MiniFs::new(false);
+        let resolver = ConstResolver(one_by_one_png());
+        let texture = RwTexture {
+            name: "ordinary_actor".to_string(),
+            ..RwTexture::default()
+        };
+
+        let material = load_material_texture(
+            &texture,
+            &vfs,
+            Path::new("/ordinary.dff"),
+            &resolver,
+            true,
+            false,
+        );
+
+        assert_eq!(
+            material.program(),
+            radiance::rendering::ShaderProgram::TexturedDynamicLit
+        );
+        assert_eq!(material.textures().len(), 1);
+    }
+
+    #[test]
+    fn pal5_tangents_follow_u_direction_in_bind_pose() {
+        use radiance::components::mesh::TexCoord;
+        let vertices = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let normals = [Vec3::new(0.0, 0.0, 1.0); 3];
+        let texcoords = [
+            TexCoord::new(0.0, 0.0),
+            TexCoord::new(1.0, 0.0),
+            TexCoord::new(0.0, 1.0),
+        ];
+        let triangle = Triangle {
+            index: [0, 1, 2],
+            material: 0,
+        };
+
+        let tangents = generate_tangents(&vertices, &normals, &texcoords, &[triangle]);
+        assert!(tangents.iter().all(|tangent| (tangent.x - 1.0).abs() < 1e-5
+            && tangent.y.abs() < 1e-5
+            && tangent.z.abs() < 1e-5));
     }
 
     #[test]

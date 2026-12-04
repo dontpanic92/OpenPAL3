@@ -39,39 +39,23 @@
 //! u32 pixels[64*64]   // raster-scan, each pixel packs 4 weight bytes
 //! …trailing scratch (buffer over-allocation, ignored)
 //! ```
-//! Each pixel's four little-endian bytes `[b0, b1, b2, b3]` are per-channel
-//! weights that **sum to 255**, and map **one-to-one to the four texture
-//! slots in order**: byte `b_j` is the blend weight for the `.mp` footer
-//! texture slot `j`.
+//! Each pixel's four little-endian bytes `[b0, b1, b2, b3]` are weights that
+//! **sum to 255**. PAL5 copies a pixel into an `A8R8G8B8` texture, so sampling
+//! it in shader RGBA order yields `[b2, b1, b0, b3]`. The captured `terra{N}`
+//! shaders pair those sampled channels with texture stages 0..3, respectively.
 //! ```text
-//! slot0 ← b0   slot1 ← b1   slot2 ← b2   slot3 ← b3
+//! stage0 ← b2   stage1 ← b1   stage2 ← b0   stage3 ← b3
 //! ```
-//! The channels are used in a priority order though: a patch with `encoded +
+//! The channels are used in a priority order: a patch with `encoded +
 //! 1` active layers carries its weight in exactly bytes `{b2, b1, b0, b3}[0..=
-//! encoded]`. So `b2` is the always-present primary (open ground → slot 2,
-//! typically grass), `b1` the first overlay (→ slot 1, e.g. the road's
-//! ground), then `b0` (→ slot 0) and `b3` (→ slot 3). A single-layer
-//! (`encoded = 0`) patch is **100% `b2` → slot 2**.
+//! encoded]`. A single-layer (`encoded = 0`) patch is therefore full weight
+//! from sampled channel R, followed by G/B/A for additional layers.
 //!
-//! Single-/base-texture blocks therefore park their full weight on slot 2 even
-//! when their only valid footer id is at slot 0; the terrain builder folds
-//! weight on unused slots (footer id `-1`) back into the base layer (slot 0),
-//! so this resolves correctly.
+//! The terrain builder zeroes weights for texture ids that are unused (`-1`).
 //!
 //! [`AlpPatch::planes`] always holds **four** rasters, `planes[j]` = byte
-//! `b_j` = the weight for texture slot `j` (paired with `.mp` footer
-//! `texture_ids[j]`).
-//!
-//! This identity mapping was pinned against the rendered terrain on
-//! `kuangfengzhai`: `b2` (open ground, ~78%) is the grass slot (footer slot 2 =
-//! `cao002`) and `b1` (the road, ~15%) is the warm-tan ground at footer slot 1
-//! (`shan035`) — sampled road colour `(179,149,110)` matches the original's
-//! `(157,140,91)`. Note footer slot 3 (`zhuan042`) is genuinely a *blue*-grey
-//! texture in the shipped assets (verified by three independent DXT3 decoders);
-//! it is only a minor ~0.4% terrain detail here, so routing the road to it
-//! (an earlier `[0,3,2,1]` mapping) wrongly painted the path purple. An even
-//! earlier `slot0 ← b2` mapping painted the whole village with the slot-0 clay
-//! (`jiaotu001`).
+//! `b_j`. It preserves file order; the renderer performs the `b2,b1,b0,b3`
+//! remap when constructing its sampled-channel RGBA atlas.
 //!
 //! All offsets/sizes and the codec were derived clean-room from the shipped
 //! binaries (no external PAL5 implementation was consulted).
@@ -93,13 +77,12 @@ const DECOMP_LEN: usize = (WEIGHT_TEXELS + 0x40c) * 4;
 pub struct AlpPatch {
     /// Number of active blend layers (`encoded + 1`, range 1..=4). Informational
     /// only — the active channels are the byte-priority prefix `[b2, b1, b0,
-    /// b3]` (→ slots `[2, 1, 0, 3]`; see module docs); use [`AlpPatch::planes`]
-    /// (always four channels, one per texture slot) for the actual weights.
+    /// b3]`; see module docs.
     pub layer_count: u8,
-    /// Per-texture-slot 64×64 weight raster: `planes[j]` is the weight for
-    /// texture slot `j` (`.mp` footer `texture_ids[j]`), row-major
-    /// (`row * 64 + col`), values `0..=255`. Always four entries; for any texel
-    /// the four sum to 255. Empty only if the blob failed to decode.
+    /// Four 64×64 packed-byte rasters in file order: `planes[j]` is byte
+    /// `b_j`, row-major (`row * 64 + col`), with values `0..=255`. The terrain
+    /// renderer remaps them to sampled RGBA / texture-stage order
+    /// `[b2, b1, b0, b3]`. Empty only if the blob failed to decode.
     pub planes: Vec<Vec<u8>>,
 }
 
@@ -184,8 +167,8 @@ fn recover_blob_ranges(raw: &[u8]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// Decode one LZO1X-compressed patch blob into its four per-texture-slot
-/// weight rasters (`planes[j]` = packed byte `b_j` = weight for slot `j`).
+/// Decode one LZO1X-compressed patch blob into its four packed-byte rasters
+/// (`planes[j]` = `b_j`).
 fn decode_patch(raw: &[u8], off: usize, len: usize, lzo: Option<&minilzo_rs::LZO>) -> AlpPatch {
     let empty = AlpPatch {
         layer_count: 0,
@@ -208,9 +191,8 @@ fn decode_patch(raw: &[u8], off: usize, len: usize, lzo: Option<&minilzo_rs::LZO
     let encoded = read_u32(&decomp, 8).min(3) as usize;
     let layer_count = (encoded + 1) as u8; // informational; see module docs
 
-    // One raster per texture slot: `planes[j]` is packed byte `b_j` (the
-    // weight for footer texture slot `j`). All four are emitted; inactive
-    // slots are naturally ~0 in the packed pixels.
+    // Preserve packed-byte order. The terrain builder remaps these rasters
+    // into sampled RGBA order; inactive bytes are naturally ~0 in the pixels.
     let planes = (0..4)
         .map(|slot| {
             (0..WEIGHT_TEXELS)
@@ -489,7 +471,7 @@ mod tests {
         decomp[4..8].copy_from_slice(&(WEIGHT_EDGE as u32).to_le_bytes());
         decomp[8..12].copy_from_slice(&0u32.to_le_bytes()); // encoded = 0
         for i in 0..WEIGHT_TEXELS {
-            decomp[12 + i * 4 + 2] = 255; // b2 -> texture slot 2
+            decomp[12 + i * 4 + 2] = 255; // b2
         }
         let blob = lzo.compress(&decomp).unwrap();
 
@@ -507,7 +489,7 @@ mod tests {
         assert_eq!(alp.patches.len(), 256);
         let p0 = &alp.patches[0];
         assert_eq!(p0.layer_count, 1);
-        // Always four per-slot planes; the weight sits on slot 2 (byte b2).
+        // Always four packed-byte planes; the weight sits in plane 2 (byte b2).
         assert_eq!(p0.planes.len(), 4);
         assert_eq!(p0.planes[2].len(), WEIGHT_TEXELS);
         assert!(p0.planes[2].iter().all(|&w| w == 255));
