@@ -25,6 +25,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use super::error::EntityError;
+use super::script_action::{ScriptAction, ScriptActionPhase};
+use super::script_movement::ScriptBackStep;
 
 #[derive(PartialEq, Copy, Clone, Debug)]
 pub enum RoleAnimationRepeatMode {
@@ -95,6 +97,10 @@ pub struct RoleController {
     patrol_forward: RefCell<bool>,
     patrol_mode: RefCell<u32>,
     patrol_speed: RefCell<f32>,
+    script_action: RefCell<Option<ScriptAction>>,
+    // Native role+500 survives RoleStop independently of the current clip.
+    script_held: Cell<bool>,
+    script_movement: RefCell<Option<ScriptBackStep>>,
 }
 
 ComObject_RoleController!(super::RoleController);
@@ -166,6 +172,9 @@ impl RoleController {
             patrol_forward: RefCell::new(true),
             patrol_mode: RefCell::new(0),
             patrol_speed: RefCell::new(0.),
+            script_action: RefCell::new(None),
+            script_held: Cell::new(false),
+            script_movement: RefCell::new(None),
         }
     }
 
@@ -287,10 +296,21 @@ impl RoleController {
 
     pub fn set_active(&self, active: bool) {
         *self.is_active.borrow_mut() = active;
+        if let Some(action) = self.script_action.borrow().as_ref() {
+            self.active_anim()
+                .inner::<AnimatedMeshComponent>()
+                .set_playback_paused(!active || action.phase == ScriptActionPhase::Held);
+        }
         if active {
-            let anim_name = { self.active_anim_name.borrow().clone() };
-            let mode = *self.anim_repeat_mode.borrow();
-            self.play_anim(&anim_name, mode);
+            if self.script_action.borrow().is_some() {
+                self.active_anim()
+                    .inner::<AnimatedMeshComponent>()
+                    .restore_rendering();
+            } else {
+                let anim_name = { self.active_anim_name.borrow().clone() };
+                let mode = *self.anim_repeat_mode.borrow();
+                self.play_anim(&anim_name, mode);
+            }
         } else {
             self.entity.set_rendering_component(None);
         }
@@ -308,6 +328,120 @@ impl RoleController {
 
     pub fn play_anim(&self, anim_name: &str, repeat_mode: RoleAnimationRepeatMode) {
         self.try_play_anim(anim_name, repeat_mode);
+    }
+
+    pub(crate) fn script_action_waits(repeat: i32) -> bool {
+        ScriptAction::waits(repeat)
+    }
+
+    pub(crate) fn play_script_action(&self, name: &str, repeat: i32) {
+        if repeat == 0 {
+            return;
+        }
+        self.script_held.set(false);
+        let mode = match repeat {
+            -1 => RoleAnimationRepeatMode::Loop,
+            -2 => RoleAnimationRepeatMode::Hold,
+            _ => RoleAnimationRepeatMode::Repeat(repeat.max(1)),
+        };
+        let loaded = self.try_play_anim(name, mode);
+        let anim = self.active_anim();
+        let component = anim.inner::<AnimatedMeshComponent>();
+        component.set_hold_enabled(false);
+        component.set_playback_paused(!self.is_active());
+        component.set_capture_animation_events(true);
+        let duration = if loaded {
+            component.morph_animation_length().unwrap_or(0.)
+        } else {
+            0.
+        };
+        self.script_action
+            .replace(Some(ScriptAction::new(repeat, duration)));
+        self.state.replace(RoleState::PlayingAnimation);
+    }
+
+    pub(crate) fn script_task_active(&self) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        if let Some(action) = self.script_action.borrow().as_ref() {
+            if matches!(
+                action.phase,
+                ScriptActionPhase::Playing | ScriptActionPhase::Continuing
+            ) {
+                return action.busy();
+            }
+            return self
+                .script_movement
+                .borrow()
+                .as_ref()
+                .is_some_and(|work| work.active());
+        }
+        if let Some(work) = self.script_movement.borrow().as_ref() {
+            return work.active();
+        }
+        matches!(self.state(), RoleState::Running | RoleState::Walking)
+    }
+
+    pub(crate) fn end_script_action(&self) {
+        if self.script_held.replace(false) {
+            self.script_action
+                .borrow_mut()
+                .get_or_insert_with(|| ScriptAction::new(-2, 0.))
+                .resume();
+            let anim = self.active_anim();
+            let component = anim.inner::<AnimatedMeshComponent>();
+            component.set_capture_animation_events(true);
+            component.set_playback_paused(!self.is_active());
+            self.continue_anim();
+        } else {
+            self.stop_script_work();
+        }
+    }
+
+    pub(crate) fn start_script_back_step(&self, distance: f32) {
+        let transform = self.entity.transform();
+        let transform = transform.borrow();
+        let matrix = transform.matrix();
+        let direction = Vec3::normalized(&Vec3::new(matrix[0][2], 0., matrix[2][2]));
+        self.script_movement.replace(Some(ScriptBackStep::new(
+            transform.position(),
+            direction,
+            distance,
+        )));
+    }
+
+    pub(crate) fn cancel_script_movement(&self) {
+        self.script_movement.replace(None);
+    }
+
+    pub(crate) fn stop_script_work(&self) {
+        self.cancel_script_movement();
+        self.idle();
+    }
+
+    fn advance_script_movement(&self, delta_sec: f32) {
+        let position = self.entity.transform().borrow().position();
+        let candidate = self
+            .script_movement
+            .borrow_mut()
+            .as_mut()
+            .and_then(|work| work.advance(position, delta_sec));
+        if let Some(candidate) = candidate {
+            self.entity
+                .transform()
+                .borrow_mut()
+                .set_position(&candidate);
+        }
+    }
+
+    fn clear_script_action(&self) {
+        if self.script_action.borrow_mut().take().is_some() {
+            let anim = self.active_anim();
+            let component = anim.inner::<AnimatedMeshComponent>();
+            component.set_capture_animation_events(false);
+            component.set_playback_paused(false);
+        }
     }
 
     pub fn prepare_anim(&self, anim_name: &str) -> bool {
@@ -381,6 +515,7 @@ impl RoleController {
         {
             return false;
         }
+        self.clear_script_action();
         self.animations.insert(anim_name.clone(), anim.clone());
         *self.active_anim_name.borrow_mut() = anim_name;
         *self.anim_repeat_mode.borrow_mut() = repeat_mode;
@@ -427,6 +562,7 @@ impl RoleController {
     }
 
     pub fn idle(&self) {
+        self.clear_script_action();
         if *self.state.borrow() != RoleState::Idle {
             let name = self.idle_anim_name.clone();
             self.play_anim(&name, RoleAnimationRepeatMode::Loop);
@@ -582,8 +718,60 @@ impl IComponentImpl for RoleController {
 
     fn on_unloading(&self) {}
 
-    fn on_updating(&self, _delta_sec: f32) -> crosscom::Void {
+    fn on_updating(&self, delta_sec: f32) -> crosscom::Void {
         if self.is_active() {
+            let native = {
+                let mut action = self.script_action.borrow_mut();
+                action.as_mut().map(|action| {
+                    let previous = action.phase;
+                    let anim = self.active_anim();
+                    action.advance(delta_sec, || {
+                        anim.inner::<AnimatedMeshComponent>().pop_animation_event()
+                    });
+                    (previous, action.phase, action.repeat)
+                })
+            };
+            if let Some((previous, phase, repeat)) = native {
+                match phase {
+                    ScriptActionPhase::Finished => {
+                        if previous != ScriptActionPhase::Finished
+                            && (repeat != -2 || previous == ScriptActionPhase::Continuing)
+                        {
+                            self.cancel_script_movement();
+                        }
+                        self.state.replace(RoleState::AnimationFinished);
+                        if self.auto_play_idle() {
+                            self.idle();
+                        }
+                    }
+                    ScriptActionPhase::Held => {
+                        self.script_held.set(true);
+                        self.active_anim()
+                            .inner::<AnimatedMeshComponent>()
+                            .set_playback_paused(true);
+                        self.state.replace(RoleState::AnimationHolding);
+                    }
+                    _ => {
+                        self.state.replace(RoleState::PlayingAnimation);
+                        if repeat != -2
+                            && phase == ScriptActionPhase::Playing
+                            && self.active_anim().value().morph_animation_state()
+                                == MorphAnimationState::Finished
+                        {
+                            self.replay_anim();
+                        }
+                    }
+                }
+                if previous != phase
+                    || !matches!(phase, ScriptActionPhase::Held | ScriptActionPhase::Finished)
+                {
+                    return;
+                }
+            }
+            self.advance_script_movement(delta_sec);
+            if native.is_some() {
+                return;
+            }
             if self.active_anim().value().morph_animation_state() == MorphAnimationState::Finished {
                 self.state.replace(RoleState::AnimationFinished);
                 let mode = *self.anim_repeat_mode.borrow();
@@ -1661,7 +1849,7 @@ pub(crate) mod actor_animation_tests {
         entity.unload();
     }
 
-    fn fixture() -> (ComRc<IRoleController>, ComRc<IAnimatedMeshComponent>) {
+    pub(crate) fn fixture() -> (ComRc<IRoleController>, ComRc<IAnimatedMeshComponent>) {
         let factory: Rc<dyn ComponentFactory> =
             Rc::new(super::super::mechanism_tests::UnusedFactory);
         let assets = Rc::new(AssetManager::new(
@@ -1687,6 +1875,369 @@ pub(crate) mod actor_animation_tests {
         role.set_active(true);
         role.set_auto_play_idle(false);
         (ComRc::from_object(role), mesh)
+    }
+
+    #[test]
+    fn script_back_step_is_actor_owned_pauses_when_inactive_and_stop_cancels_it() {
+        let (controller, _) = fixture();
+        let role = controller.inner::<RoleController>();
+        let position = || role.entity.transform().borrow().position();
+        role.walk();
+        let playback = role.playback_id();
+        role.start_script_back_step(75.);
+        assert_eq!(position().z, 0.);
+        assert_eq!(role.playback_id(), playback);
+        assert!(role.script_task_active());
+        role.on_updating(0.125);
+        assert_eq!(position().z, 8.75);
+        role.set_active(false);
+        role.on_updating(10.);
+        assert_eq!(position().z, 8.75);
+        assert!(!role.script_task_active());
+        role.set_active(true);
+        assert!(role.script_task_active());
+        role.on_updating(0.125);
+        assert_eq!(position().z, 17.5);
+        role.start_script_back_step(1.);
+        role.on_updating(1.);
+        assert_eq!(position().z, 35.5);
+        assert!(role.script_task_active());
+        role.on_updating(0.);
+        assert!(!role.script_task_active());
+        role.start_script_back_step(75.);
+        role.stop_script_work();
+        role.on_updating(1.);
+        assert_eq!(position().z, 35.5);
+        assert!(!role.script_task_active());
+    }
+
+    #[test]
+    fn script_back_step_waits_through_actions_and_held_end_cancels_remaining_work() {
+        let (controller, mesh) = fixture();
+        let role = controller.inner::<RoleController>();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        let position = || role.entity.transform().borrow().position();
+        role.play_script_action("attack", 1);
+        role.start_script_back_step(75.);
+        role.on_updating(0.5);
+        assert_eq!(position().z, 0.);
+        role.on_updating(0.5);
+        assert_eq!(position().z, 0.);
+        assert!(!role.script_task_active());
+        role.on_updating(1.);
+        assert_eq!(position().z, 0.);
+
+        component.set_animation_events(vec![AnimationEvent::new("hold".into(), 0.)]);
+        role.play_script_action("attack", -2);
+        role.start_script_back_step(75.);
+        component.on_updating(0.);
+        role.on_updating(0.125);
+        assert!(role.state() == RoleState::AnimationHolding);
+        assert!(role.script_task_active());
+        assert_eq!(position().z, 0.);
+        role.on_updating(0.125);
+        assert_eq!(position().z, 8.75);
+        role.end_script_action();
+        role.on_updating(0.125);
+        assert_eq!(position().z, 8.75);
+        component.set_animation_events(vec![AnimationEvent::new("over".into(), 0.)]);
+        component.on_updating(0.);
+        role.on_updating(0.);
+        assert!(!role.script_task_active());
+        role.on_updating(1.);
+        assert_eq!(position().z, 8.75);
+
+        role.play_script_action("attack", -1);
+        role.start_script_back_step(75.);
+        role.on_updating(20.);
+        assert!(!role.script_task_active());
+        assert_eq!(position().z, 8.75);
+        role.end_script_action();
+        role.on_updating(1.);
+        assert_eq!(position().z, 8.75);
+    }
+
+    #[test]
+    fn stopping_a_script_hold_preserves_its_end_action_latch_but_not_its_movement() {
+        for replacement in [0, 1, -1] {
+            let (controller, mesh) = fixture();
+            let role = controller.inner::<RoleController>();
+            let component = mesh.inner::<AnimatedMeshComponent>();
+            component.set_animation_events(vec![AnimationEvent::new("hold".into(), 0.)]);
+            role.play_script_action("attack", -2);
+            component.on_updating(0.);
+            role.on_updating(0.);
+            role.start_script_back_step(75.);
+            assert!(role.script_task_active());
+            role.stop_script_work();
+            assert!(!role.script_task_active());
+            role.play_script_action("attack", replacement);
+            role.end_script_action();
+            assert_eq!(role.script_task_active(), replacement == 0);
+            role.on_updating(10.);
+            assert_eq!(role.script_task_active(), replacement == 0);
+            role.on_updating(0.001);
+            assert!(!role.script_task_active());
+            assert_eq!(role.entity.transform().borrow().position().z, 0.);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_ROLE_MOVEMENT_WORLD_ORACLE from local original actor updates"]
+    fn script_back_step_owner_matches_original_action_and_work_trajectories() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_ROLE_MOVEMENT_WORLD_ORACLE").unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        for case in native["worlds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["yaw"] == 0)
+            .chain(native["actions"].as_array().unwrap())
+            .chain(
+                native["gated"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|case| case["accept"] == true),
+            )
+        {
+            let (controller, mesh) = fixture();
+            let role = controller.inner::<RoleController>();
+            role.entity
+                .transform()
+                .borrow_mut()
+                .look_at(&Vec3::new(0., 0., 1.));
+            let action = case["action"].as_i64().unwrap() as i32;
+            if action != 0 {
+                role.play_script_action("attack", action);
+            }
+            mesh.inner::<AnimatedMeshComponent>().set_animation_events(
+                case["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|event| AnimationEvent::new(event[1].as_str().unwrap().into(), 0.))
+                    .collect(),
+            );
+            mesh.inner::<AnimatedMeshComponent>().on_updating(0.);
+            role.start_script_back_step(f32::from_bits(case["distance"].as_u64().unwrap() as u32));
+            if case["gate"] == 0 {
+                role.set_active(false);
+            }
+            for snapshot in &case["snapshots"].as_array().unwrap()[1..] {
+                role.on_updating(f32::from_bits(case["delta"].as_u64().unwrap() as u32));
+                let position = role.entity.transform().borrow().position();
+                for (value, expected) in [position.x, position.y, position.z]
+                    .iter()
+                    .zip(snapshot["position"].as_array().unwrap())
+                {
+                    assert_eq!(value.to_bits() as u64, expected.as_u64().unwrap(), "{case}");
+                }
+                assert_eq!(
+                    role.script_task_active(),
+                    snapshot["busy"].as_bool().unwrap(),
+                    "{case}"
+                );
+            }
+        }
+        for case in native["held_stops"].as_array().unwrap() {
+            let (controller, mesh) = fixture();
+            let role = controller.inner::<RoleController>();
+            let component = mesh.inner::<AnimatedMeshComponent>();
+            component.set_animation_events(vec![AnimationEvent::new("hold".into(), 0.)]);
+            role.play_script_action("attack", -2);
+            component.on_updating(0.);
+            role.on_updating(0.);
+            role.start_script_back_step(75.);
+            let check = |snapshot: &serde_json::Value| {
+                assert_eq!(role.script_held.get(), snapshot["held"] == 1, "{case}");
+                assert_eq!(
+                    role.script_task_active(),
+                    snapshot["busy"] == true,
+                    "{case}"
+                );
+                assert_eq!(
+                    role.script_movement
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|work| work.active()),
+                    snapshot["work"] == 8,
+                    "{case}"
+                );
+            };
+            let mut snapshots = case["snapshots"].as_array().unwrap().iter();
+            check(snapshots.next().unwrap());
+            for _ in 0..case["stops"].as_u64().unwrap() {
+                role.stop_script_work();
+                check(snapshots.next().unwrap());
+            }
+            role.end_script_action();
+            check(snapshots.next().unwrap());
+            for delta in case["deltas"].as_array().unwrap() {
+                role.on_updating(f32::from_bits(delta.as_u64().unwrap() as u32));
+                check(snapshots.next().unwrap());
+            }
+            assert!(snapshots.next().is_none());
+        }
+    }
+
+    #[test]
+    fn script_action_clock_is_world_owned_and_not_driven_by_mesh_completion() {
+        let (controller, mesh) = fixture();
+        let role = controller.inner::<RoleController>();
+        role.play_script_action("attack", 2);
+        role.on_updating(1.5);
+        assert!(role.script_task_active());
+        assert_eq!(role.script_action.borrow().as_ref().unwrap().elapsed, 0.5);
+        assert!(mesh.morph_animation_state() == MorphAnimationState::Playing);
+        role.play_script_action("attack", 0);
+        assert_eq!(role.script_action.borrow().as_ref().unwrap().elapsed, 0.5);
+        role.on_updating(0.5);
+        assert!(!role.script_task_active());
+        assert!(role.state() == RoleState::AnimationFinished);
+
+        role.play_script_action("attack", 3);
+        role.on_updating(4.);
+        assert!(role.script_task_active());
+        role.on_updating(0.);
+        assert!(role.script_task_active());
+        role.on_updating(0.);
+        assert!(!role.script_task_active());
+        role.play_script_action("attack", -3);
+        role.on_updating(0.5);
+        assert!(role.script_task_active());
+        role.on_updating(0.5);
+        assert!(!role.script_task_active());
+    }
+
+    #[test]
+    fn script_hold_consumes_one_tag_per_world_tick_and_resumes_until_over_or_timeout() {
+        let (controller, mesh) = fixture();
+        let role = controller.inner::<RoleController>();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        component.set_attachment_sampler(Rc::new(|name, time| {
+            (name == "tag").then(|| {
+                let mut matrix = Mat44::new_identity();
+                matrix[0][3] = time;
+                matrix
+            })
+        }));
+        component.set_animation_events(vec![
+            AnimationEvent::new("other".into(), 0.1),
+            AnimationEvent::new("hold".into(), 0.2),
+            AnimationEvent::new("over".into(), 0.9),
+        ]);
+        role.play_script_action("attack", -2);
+        component.on_updating(0.3);
+        component.on_updating(0.);
+        role.on_updating(0.3);
+        assert!(role.script_task_active());
+        role.on_updating(0.);
+        assert!(!role.script_task_active());
+        assert!(role.state() == RoleState::AnimationHolding);
+        assert_eq!(role.attachment_transform("tag").unwrap()[0][3], 0.3);
+        let playback = role.playback_id();
+        role.set_active(false);
+        component.on_updating(20.);
+        role.set_active(true);
+        component.on_updating(20.);
+        component.on_updating(0.);
+        assert_eq!(role.attachment_transform("tag").unwrap()[0][3], 0.3);
+        assert!(component.pop_animation_event().is_none());
+        assert!(!role.script_task_active());
+        role.set_active(false);
+        role.end_script_action();
+        component.on_updating(20.);
+        role.on_updating(20.);
+        assert!(!role.script_task_active());
+        assert!(component.pop_animation_event().is_none());
+        role.set_active(true);
+        assert_eq!(role.playback_id(), playback);
+        assert_eq!(role.attachment_transform("tag").unwrap()[0][3], 0.3);
+        assert!(role.script_task_active());
+        component.on_updating(0.65);
+        component.on_updating(0.);
+        role.on_updating(0.);
+        assert!(!role.script_task_active());
+
+        component.set_animation_events(vec![AnimationEvent::new("hold".into(), 0.2)]);
+        role.play_script_action("attack", -2);
+        component.on_updating(0.3);
+        component.on_updating(0.);
+        role.on_updating(0.3);
+        assert!(!role.script_task_active());
+        role.end_script_action();
+        for _ in 0..3 {
+            component.on_updating(5.);
+        }
+        assert!(mesh.morph_animation_state() == MorphAnimationState::Finished);
+        role.on_updating(10.);
+        assert!(role.script_task_active());
+        role.on_updating(0.125);
+        assert!(!role.script_task_active());
+
+        component.set_animation_events(vec![
+            AnimationEvent::new("hold-other".into(), 0.1),
+            AnimationEvent::new("over".into(), 0.9),
+        ]);
+        role.play_script_action("attack", -2);
+        component.on_updating(1.);
+        component.on_updating(0.);
+        role.on_updating(0.);
+        assert!(role.script_task_active());
+        role.on_updating(0.);
+        assert!(!role.script_task_active());
+    }
+
+    #[test]
+    fn inactive_script_actions_pause_clock_and_mesh_without_restarting_on_reactivation() {
+        let (controller, mesh) = fixture();
+        let role = controller.inner::<RoleController>();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        component.set_animation_events(vec![AnimationEvent::new("work".into(), 0.)]);
+        role.set_active(false);
+        role.play_script_action("attack", 2);
+        assert!(!role.is_active());
+        let playback = role.playback_id();
+        component.on_updating(20.);
+        role.on_updating(20.);
+        assert!(component.pop_animation_event().is_none());
+        assert_eq!(role.script_action.borrow().as_ref().unwrap().elapsed, 0.);
+        assert!(!role.script_task_active());
+        role.set_active(true);
+        assert_eq!(role.playback_id(), playback);
+        role.on_updating(0.5);
+        role.set_active(false);
+        role.on_updating(20.);
+        role.set_active(true);
+        assert_eq!(role.playback_id(), playback);
+        role.on_updating(0.5);
+        assert!(role.script_task_active());
+        role.on_updating(1.);
+        assert!(!role.script_task_active());
+    }
+
+    #[test]
+    fn ending_unheld_script_actions_cancels_and_replacement_clears_event_capture() {
+        let (controller, mesh) = fixture();
+        let role = controller.inner::<RoleController>();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        for count in [-2, -1, 3] {
+            role.play_script_action("attack", count);
+            role.end_script_action();
+            assert!(!role.script_task_active());
+            assert!(role.state() == RoleState::Idle);
+            component.on_updating(0.6);
+            component.on_updating(0.);
+            assert!(component.pop_animation_event().is_none());
+        }
+        role.play_script_action("attack", 2);
+        role.play_anim("attack", RoleAnimationRepeatMode::Loop);
+        assert!(!role.script_task_active());
+        assert!(role.script_action.borrow().is_none());
     }
 
     #[test]
@@ -1964,6 +2515,24 @@ pub(crate) mod actor_animation_tests {
             role.state(),
             RoleState::Idle | RoleState::AnimationFinished | RoleState::AnimationHolding
         ));
+        role.idle();
+        role.set_auto_play_idle(false);
+        role.play_script_action("j05", -2);
+        for _ in 0..1800 {
+            entity.update(1. / 60.);
+            if !role.script_task_active() {
+                break;
+            }
+        }
+        assert!(!role.script_task_active());
+        role.end_script_action();
+        for _ in 0..1800 {
+            entity.update(1. / 60.);
+            if !role.script_task_active() {
+                break;
+            }
+        }
+        assert!(!role.script_task_active());
         role.idle();
         let current_clip = role.active_anim().ptr_value();
         assert!(!role.switch_idle_model("missing-model"));

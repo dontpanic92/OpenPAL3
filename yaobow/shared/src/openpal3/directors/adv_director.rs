@@ -12,7 +12,10 @@ use crate::{
         scene::{LadderTestResult, RoleController},
         states::{global_state::GlobalState, persistent_state::PersistentState},
     },
-    scripting::sce::vm::{SceExecutionOptions, SceVm},
+    scripting::sce::{
+        fade::FadeController,
+        vm::{SceExecutionOptions, SceVm},
+    },
     utils::{get_camera_rotation, get_moving_direction},
 };
 
@@ -119,7 +122,11 @@ impl AdventureDirector {
         sce_vm_options: Option<SceExecutionOptions>,
         dialog_renderer: ComRc<crate::openpal3::comdef::IPal3DialogRenderer>,
         status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
+        fades: Rc<RefCell<FadeController>>,
     ) -> Self {
+        if asset_mgr.game() == crate::GameType::PAL3 {
+            fades.borrow_mut().clear();
+        }
         let mut p_state = PersistentState::new(app_name.to_string());
         if asset_mgr.game() == crate::GameType::PAL3 {
             p_state
@@ -141,6 +148,7 @@ impl AdventureDirector {
             sce_vm_options,
             dialog_renderer,
             status_renderer,
+            fades,
         );
         sce_vm.call_proc(51);
 
@@ -176,6 +184,7 @@ impl AdventureDirector {
         slot: i32,
         dialog_renderer: ComRc<crate::openpal3::comdef::IPal3DialogRenderer>,
         status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
+        fades: Rc<RefCell<FadeController>>,
     ) -> Option<Self> {
         let p_state = match PersistentState::try_load(app_name, slot) {
             Ok(state) => state,
@@ -199,6 +208,9 @@ impl AdventureDirector {
         }
 
         let show_loading = asset_mgr.game() == crate::GameType::PAL3;
+        if show_loading {
+            fades.borrow_mut().clear();
+        }
         let mut global_state = GlobalState::new(
             asset_mgr.clone(),
             audio_engine.clone(),
@@ -218,6 +230,7 @@ impl AdventureDirector {
             sce_vm_options,
             dialog_renderer,
             status_renderer,
+            fades,
         );
 
         // don't draw curtain when loading a save
@@ -400,18 +413,22 @@ impl IDirectorImpl for AdventureDirector {
         #[cfg(feature = "agent")]
         let loading = self.props.borrow().sce_vm.is_loading();
         #[cfg(feature = "agent")]
-        let (effective_dt, fast_forward) = match self.props.borrow().agent_bridge.as_ref() {
-            Some(bridge) if loading => (delta_sec, bridge.fast_forward.get()),
+        let (effective_dt, fast_forward, advance) = match self.props.borrow().agent_bridge.as_ref()
+        {
+            Some(bridge) if loading => (delta_sec, bridge.fast_forward.get(), true),
             Some(bridge) => match bridge.effective_dt(delta_sec) {
-                (true, dt) => (dt, bridge.fast_forward.get()),
-                (false, _) if self.is_in_combat() => (0., bridge.fast_forward.get()),
-                (false, _) => return None,
+                (true, dt) => (dt, bridge.fast_forward.get(), true),
+                (false, _) => (0., bridge.fast_forward.get(), false),
             },
-            None => (delta_sec, false),
+            None => (delta_sec, false, true),
         };
         #[cfg(not(feature = "agent"))]
-        let (effective_dt, fast_forward) = (delta_sec, false);
+        let (effective_dt, fast_forward, advance) = (delta_sec, false, true);
         let mut props = self.props_mut();
+        if !advance && !props.sce_vm.global_state().story_battle().suspended() {
+            props.sce_vm.state().finish_native_fades(None, true);
+            return None;
+        }
         if props.sce_vm.global_state().asset_mgr().game() == crate::GameType::PAL3 {
             props
                 .sce_vm
@@ -420,7 +437,13 @@ impl IDirectorImpl for AdventureDirector {
                 .advance_play_time(effective_dt);
         }
         props.sce_vm.state_mut().set_fast_forward(fast_forward);
-        props.do_update(effective_dt)
+        let was_loading = props.sce_vm.is_loading();
+        let next = props.do_update(effective_dt);
+        props.sce_vm.state().finish_native_fades(
+            advance.then_some(effective_dt),
+            !was_loading && !props.sce_vm.is_loading(),
+        );
+        next
     }
 
     fn deactivate(&self) {

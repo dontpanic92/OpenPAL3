@@ -70,6 +70,13 @@ pub use camera_default::SceCommandCameraDefault;
 pub use camera_move::SceCommandCameraMove;
 pub use camera_rotate::SceCommandCameraRotate;
 pub use camera_set::SceCommandCameraSet;
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScalarOperand {
+    Literal(i32),
+    Variable(i16),
+}
+
+pub(crate) use cmp::SceCommandNativeCmp;
 pub use cmp::{
     SceCommandEq, SceCommandGeq, SceCommandGeq2, SceCommandGt, SceCommandLeq, SceCommandLs,
     SceCommandNeq,

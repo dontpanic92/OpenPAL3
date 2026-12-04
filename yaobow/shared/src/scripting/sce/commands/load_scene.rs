@@ -91,9 +91,13 @@ impl SceCommand for SceCommandLoadScene {
             .global_state_mut()
             .persistent_state_mut()
             .set_scene_name(self.name.clone(), self.sub_name.clone());
-        if self.cpk_changed {
+        if self.cpk_changed
+            || (staged && !state.context().sce_name().eq_ignore_ascii_case(&self.name))
+        {
             let sce = Rc::new(state.asset_mgr().load_sce(&self.name));
             state.context_mut().set_sce(sce, self.name.clone());
+        }
+        if self.cpk_changed {
             state.global_state_mut().bgm_source().stop();
             state.global_state_mut().play_default_bgm();
         }

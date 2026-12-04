@@ -124,7 +124,8 @@ pub struct OpenAlAudioSource<T: Send + Sync> {
     streaming_source: alto::StreamingSource,
     decoder: Option<Box<dyn Decoder>>,
     state: AudioSourceState,
-    looping: bool,
+    play_count: u32,
+    plays_remaining: u32,
     _marker: std::marker::PhantomData<T>,
 }
 
@@ -144,13 +145,10 @@ impl<T: Send + Sync> AudioSource for OpenAlAudioSource<T> {
 
         let mut processed = self.streaming_source.buffers_processed();
         while processed > 0 {
-            let frame = self.decoder.as_mut().unwrap().fetch_samples();
-            if let Ok(None) = frame {
-                if self.looping == true {
-                    self.decoder.as_mut().unwrap().reset();
-                    continue;
-                }
-            }
+            let frame = fetch_repeated_samples(
+                self.decoder.as_mut().unwrap().as_mut(),
+                &mut self.plays_remaining,
+            );
 
             if let Ok(mut buffer) = self.streaming_source.unqueue_buffer() {
                 match frame {
@@ -189,7 +187,8 @@ impl<T: Send + Sync> AudioSource for OpenAlAudioSource<T> {
     fn play(&mut self, looping: bool) {
         self.stop();
 
-        self.looping = looping;
+        self.play_count = if looping { 0 } else { 1 };
+        self.plays_remaining = self.play_count;
         self.play_internal();
     }
 
@@ -200,11 +199,16 @@ impl<T: Send + Sync> AudioSource for OpenAlAudioSource<T> {
 
         self.stop();
         self.decoder.as_mut().unwrap().reset();
+        self.plays_remaining = self.play_count;
         self.play_internal();
     }
 
     fn restart_with_looping(&mut self, looping: bool) {
-        self.looping = looping;
+        self.restart_with_count(if looping { 0 } else { 1 });
+    }
+
+    fn restart_with_count(&mut self, count: u32) {
+        self.play_count = count;
         self.restart();
     }
 
@@ -264,14 +268,18 @@ impl<T: Send + Sync> OpenAlAudioSource<T> {
             streaming_source,
             decoder: None,
             state: AudioSourceState::Stopped,
-            looping: false,
+            play_count: 1,
+            plays_remaining: 1,
             _marker: std::marker::PhantomData,
         }
     }
 
     fn play_internal(&mut self) {
         for _ in 0..20 {
-            let frame = self.decoder.as_mut().unwrap().fetch_samples();
+            let frame = fetch_repeated_samples(
+                self.decoder.as_mut().unwrap().as_mut(),
+                &mut self.plays_remaining,
+            );
             match frame {
                 Ok(Some(samples)) => {
                     let buffer = create_buffer_from_samples(samples, self.context.as_ref());
@@ -336,6 +344,9 @@ impl AudioSource for EngineOwnedMemorySource {
     fn restart_with_looping(&mut self, looping: bool) {
         self.inner.lock().unwrap().restart_with_looping(looping);
     }
+    fn restart_with_count(&mut self, count: u32) {
+        self.inner.lock().unwrap().restart_with_count(count);
+    }
     fn pause(&mut self) {
         self.inner.lock().unwrap().pause();
     }
@@ -392,6 +403,9 @@ impl AudioSource for EngineOwnedCustomDecoderSource {
     fn restart_with_looping(&mut self, looping: bool) {
         self.inner.lock().unwrap().restart_with_looping(looping);
     }
+    fn restart_with_count(&mut self, count: u32) {
+        self.inner.lock().unwrap().restart_with_count(count);
+    }
     fn pause(&mut self) {
         self.inner.lock().unwrap().pause();
     }
@@ -430,6 +444,22 @@ impl AudioCustomDecoderSource for EngineOwnedCustomDecoderSource {
     }
 }
 
+fn fetch_repeated_samples(
+    decoder: &mut dyn Decoder,
+    plays_remaining: &mut u32,
+) -> anyhow::Result<Option<Samples>> {
+    let frame = decoder.fetch_samples()?;
+    if frame.is_some() || *plays_remaining == 1 {
+        return Ok(frame);
+    }
+    if *plays_remaining != 0 {
+        *plays_remaining -= 1;
+    }
+    decoder.reset();
+    // An empty decoder must not spin forever, even for an infinite repeat.
+    decoder.fetch_samples()
+}
+
 fn create_buffer_from_samples(
     samples: Samples,
     context: &Context,
@@ -446,5 +476,170 @@ fn create_decoder(data: Vec<u8>, codec: Codec) -> Box<dyn Decoder> {
         Codec::Mp3 => Box::new(SymphoniaDecoder::new(data)),
         Codec::Ogg => Box::new(OggDecoder::new(data)),
         Codec::Wav => Box::new(WavDecoder::new(data)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Clip {
+        position: usize,
+        frames: usize,
+        resets: usize,
+    }
+
+    impl Decoder for Clip {
+        fn fetch_samples(&mut self) -> anyhow::Result<Option<Samples>> {
+            if self.position == self.frames {
+                return Ok(None);
+            }
+            self.position += 1;
+            Ok(Some(Samples {
+                data: vec![self.position as i16],
+                sample_rate: 8000,
+                channels: 1,
+            }))
+        }
+
+        fn reset(&mut self) {
+            self.position = 0;
+            self.resets += 1;
+        }
+    }
+
+    #[test]
+    fn finite_repetitions_preserve_all_frames_and_then_exhaust() {
+        let mut clip = Clip {
+            position: 0,
+            frames: 2,
+            resets: 0,
+        };
+        let mut remaining = 3;
+        let mut frames = vec![];
+        while let Some(frame) = fetch_repeated_samples(&mut clip, &mut remaining).unwrap() {
+            frames.extend(frame.data);
+        }
+        assert_eq!(frames, [1, 2, 1, 2, 1, 2]);
+        assert_eq!(clip.resets, 2);
+        assert!(
+            fetch_repeated_samples(&mut clip, &mut remaining)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn infinite_repetitions_keep_refilling_but_empty_decoders_do_not_spin() {
+        let mut clip = Clip {
+            position: 0,
+            frames: 2,
+            resets: 0,
+        };
+        let mut remaining = 0;
+        for expected in [1, 2, 1, 2, 1, 2] {
+            assert_eq!(
+                fetch_repeated_samples(&mut clip, &mut remaining)
+                    .unwrap()
+                    .unwrap()
+                    .data,
+                [expected],
+            );
+        }
+        assert_eq!(remaining, 0);
+        clip.frames = 0;
+        clip.position = 0;
+        assert!(
+            fetch_repeated_samples(&mut clip, &mut remaining)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_SOUND_ORACLE; shipped backend EOF counter branches"]
+    fn repetition_boundaries_match_original_unsigned_backend_counters() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_SOUND_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["counts"].as_array().unwrap() {
+            let mut clip = Clip {
+                position: 1,
+                frames: 1,
+                resets: 0,
+            };
+            let mut remaining = case["count"].as_u64().unwrap() as u32;
+            let repeated = fetch_repeated_samples(&mut clip, &mut remaining)
+                .unwrap()
+                .is_some();
+            assert_eq!(repeated, case["action"] == "repeat", "{case}");
+            assert_eq!(
+                remaining as u64,
+                case["remaining"].as_u64().unwrap(),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OpenAL and silent ALSOFT_DRIVERS=null"]
+    fn engine_owned_source_counts_repeats_without_caller_updates() {
+        use std::{
+            sync::atomic::{AtomicUsize, Ordering},
+            time::{Duration, Instant},
+        };
+
+        struct CountedClip {
+            end: bool,
+            frames: Arc<AtomicUsize>,
+        }
+
+        impl Decoder for CountedClip {
+            fn fetch_samples(&mut self) -> anyhow::Result<Option<Samples>> {
+                if self.end {
+                    return Ok(None);
+                }
+                self.end = true;
+                self.frames.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(Samples {
+                    data: vec![0; 400],
+                    sample_rate: 8000,
+                    channels: 1,
+                }))
+            }
+
+            fn reset(&mut self) {
+                self.end = false;
+            }
+        }
+
+        assert_eq!(std::env::var("ALSOFT_DRIVERS").unwrap(), "null");
+        let engine = OpenAlAudioEngine::new();
+        let frames = Arc::new(AtomicUsize::new(0));
+        let mut source = engine.create_custom_decoder_source();
+        source.set_decoder(Box::new(CountedClip {
+            end: false,
+            frames: frames.clone(),
+        }));
+        source.restart_with_count(3);
+        assert_eq!(frames.load(Ordering::SeqCst), 3);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while source.state() == AudioSourceState::Playing && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            engine.update(0.);
+        }
+        assert_eq!(source.state(), AudioSourceState::Stopped);
+        source.restart_with_count(0);
+        assert_eq!(frames.load(Ordering::SeqCst), 23);
+        source.pause();
+        engine.update(0.);
+        assert_eq!(source.state(), AudioSourceState::Paused);
+        assert_eq!(frames.load(Ordering::SeqCst), 23);
+        source.resume();
+        source.restart_with_count(2);
+        assert_eq!(frames.load(Ordering::SeqCst), 25);
+        source.stop();
+        assert_eq!(source.state(), AudioSourceState::Stopped);
     }
 }

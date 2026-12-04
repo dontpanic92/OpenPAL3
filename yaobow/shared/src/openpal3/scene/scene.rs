@@ -5,6 +5,11 @@ use super::{
         ActionPhase, Activation, ApproachInteraction, ChestPhase, ChestReward, Mechanism,
         SwitchInteraction, SwitchPhase, TransportPhase,
     },
+    script_footprint::script_box_size,
+    script_path::{
+        ScriptInitialLayer, ScriptInitialNavigation, ScriptLoadedModel, ScriptPathCell,
+        ScriptPathObject, script_polygon_contains,
+    },
 };
 use crate::openpal3::asset_manager::AssetManager;
 use crate::openpal3::comdef::IRoleController;
@@ -46,6 +51,8 @@ pub struct ScnScene {
     mechanism_sounds: RefCell<Vec<String>>,
     hazard_bounds: RefCell<BTreeMap<u16, (Vec3, Vec3)>>,
     loading_cursor: Cell<Option<usize>>,
+    script_object_models: RefCell<Vec<Option<ScriptLoadedModel>>>,
+    script_initial_navigation: OnceCell<Result<ScriptInitialNavigation, String>>,
     bee: OnceCell<Option<RefCell<super::bee::BeeGuide>>>,
     mouse: OnceCell<Option<RefCell<super::treasure_mouse::TreasureMouse>>>,
 }
@@ -89,7 +96,12 @@ impl ScnScene {
         } else {
             vec![]
         };
-        Self {
+        let script_object_models = if asset_mgr.game() == crate::GameType::PAL3 {
+            vec![None; scn_file.nodes.len()]
+        } else {
+            vec![]
+        };
+        let scene = Self {
             scene,
             asset_mgr: asset_mgr.clone(),
             cpk_name: cpk_name.to_string(),
@@ -112,8 +124,25 @@ impl ScnScene {
             mechanism_sounds: RefCell::new(vec![]),
             hazard_bounds: RefCell::new(BTreeMap::new()),
             loading_cursor: Cell::new(None),
+            script_object_models: RefCell::new(script_object_models),
+            script_initial_navigation: OnceCell::new(),
             bee: OnceCell::new(),
             mouse: OnceCell::new(),
+        };
+        scene.initialize_script_groups();
+        scene
+    }
+
+    fn initialize_script_groups(&self) {
+        if self.nav.native
+            && self.name().eq_ignore_ascii_case("m09")
+            && self.scn_file.nodes.iter().any(|node| {
+                node.node_type as u8 == 31
+                    && node.name != "+3"
+                    && (node.nav_layer as u8 as usize) < self.nav.layer_count()
+            })
+        {
+            self.nav.set_script_group_passable(2, false);
         }
     }
 
@@ -144,7 +173,7 @@ impl ScnScene {
             } else if cursor == 1 {
                 self.load_background()
             } else if cursor < objects_end {
-                self.load_object(&self.scn_file.nodes[cursor - 2])
+                self.load_object(cursor - 2, &self.scn_file.nodes[cursor - 2])
             } else if cursor < objects_end + 6 {
                 Some(self.load_player((cursor - objects_end) as i32))
             } else {
@@ -154,6 +183,9 @@ impl ScnScene {
                 self.scene.add_entity(entity);
             }
             cursor += 1;
+            if cursor == objects_end {
+                self.finish_script_initial_navigation();
+            }
             if start.elapsed() >= Duration::from_millis(50) {
                 break;
             }
@@ -202,6 +234,8 @@ impl ScnScene {
         self.mechanism_notices.borrow_mut().clear();
         self.mechanism_sounds.borrow_mut().clear();
         self.nav.enabled_groups.borrow_mut().clear();
+        self.nav.reset_script_clearances();
+        self.initialize_script_groups();
         self.nav.floors.borrow_mut().clear();
         let saved = state.mechanism_states(self.name(), self.sub_name());
         for mechanism in self.mechanisms.borrow_mut().iter_mut() {
@@ -226,6 +260,7 @@ impl ScnScene {
             if mechanism.kind == 31 && !mechanism.active && self.name().eq_ignore_ascii_case("m09")
             {
                 self.nav.enabled_groups.borrow_mut().insert(2);
+                self.nav.set_script_group_passable(2, true);
             }
             self.apply_mechanism_pose(mechanism, mechanism.pose_at_end());
         }
@@ -407,27 +442,7 @@ impl ScnScene {
         {
             if let Some(block) = self.nav.block_sizes.get(mechanism.layer as usize) {
                 let center = Vec3::scalar_mul(0.5, &Vec3::add(&min, &max));
-                let mut size = Vec3::sub(&max, &min);
-                // Native 0x42a0d3/0x42a12a: long/cross-axis footprint adjustments.
-                let (extend, inset) = if mechanism.kind == 7 {
-                    (4.5, 2.5)
-                } else {
-                    (1.5, 1.5)
-                };
-                if mechanism.kind == 19 {
-                    // Native 0x42a17c handles these CVD bridges in fixed local axes.
-                    size.x -= 3.5 * block.0;
-                    size.z += 1.5 * block.1;
-                } else if mechanism.kind == 29 {
-                    size.x -= 1.5 * block.0;
-                    size.z -= 1.5 * block.1;
-                } else if size.x > size.z {
-                    size.x += extend * block.0;
-                    size.z -= inset * block.1;
-                } else {
-                    size.x -= inset * block.0;
-                    size.z += extend * block.1;
-                }
+                let size = script_box_size(mechanism.kind as u8, 0, Vec3::sub(&max, &min), *block);
                 let half = Vec3::scalar_mul(0.5, &size);
                 floors.insert(
                     mechanism.id,
@@ -492,6 +507,9 @@ impl ScnScene {
         if let Some(mechanism) = self.mechanisms.borrow_mut().iter_mut().find(|m| m.id == id) {
             mechanism.set_active(active);
             self.apply_mechanism_pose(mechanism, mechanism.pose_at_end());
+            if mechanism.kind == 31 && self.name().eq_ignore_ascii_case("m09") {
+                self.nav.set_script_group_passable(2, !active);
+            }
         }
     }
 
@@ -930,6 +948,9 @@ impl ScnScene {
                 .unwrap_or(0.);
             let animating = mechanism.animation_time().is_some();
             let completed = mechanism.update(delta_sec, duration);
+            if completed && mechanism.kind == 31 && self.name().eq_ignore_ascii_case("m09") {
+                self.nav.set_script_group_passable(2, true);
+            }
             if mechanism.kind == 29 && animating && mechanism.state.animation_time.is_none() {
                 self.mechanism_sounds
                     .borrow_mut()
@@ -2279,11 +2300,64 @@ impl ScnScene {
             self.scn_file
                 .nodes
                 .iter()
-                .filter_map(|obj| self.load_object(obj)),
+                .enumerate()
+                .filter_map(|(ordinal, obj)| self.load_object(ordinal, obj)),
         );
         for entity in entities {
             self.scene.add_entity(entity);
         }
+        self.finish_script_initial_navigation();
+    }
+
+    fn finish_script_initial_navigation(&self) {
+        if self.nav.native {
+            self.script_initial_navigation.get_or_init(|| {
+                let clearances = self.nav.script_clearances.borrow();
+                let nodes: Vec<_> = self
+                    .scn_file
+                    .nodes
+                    .iter()
+                    .map(|node| {
+                        let mut runtime = node.clone();
+                        runtime.nav_layer = node.script_nav_layer(self.nav.nav_file.maps.len());
+                        runtime
+                    })
+                    .collect();
+                let layers = self
+                    .nav
+                    .nav_file
+                    .maps
+                    .iter()
+                    .zip(clearances.iter())
+                    .map(|(map, costs)| ScriptInitialLayer {
+                        width: map.width as usize,
+                        height: map.height as usize,
+                        origin: (map.min_coord.x, map.min_coord.z),
+                        clearances: costs.clone(),
+                    })
+                    .collect();
+                ScriptInitialNavigation::new(
+                    &nodes,
+                    &self.script_object_models.borrow(),
+                    layers,
+                    (&self.cpk_name, &self.scn_name),
+                )
+                .map_err(|error| format!("{error:#}"))
+            });
+        }
+    }
+
+    /// Historical initial registration only, never live actor navigation.
+    pub fn script_initial_navigation(&self) -> anyhow::Result<&ScriptInitialNavigation> {
+        anyhow::ensure!(
+            self.nav.native,
+            "PAL3A has no PAL3 initial navigation snapshot"
+        );
+        self.script_initial_navigation
+            .get()
+            .ok_or_else(|| anyhow::anyhow!("PAL3 objects have not finished loading"))?
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error}"))
     }
 
     fn load_background(&self) -> Option<ComRc<IEntity>> {
@@ -2324,8 +2398,9 @@ impl ScnScene {
         scn_object
     }
 
-    fn load_object(&self, obj: &ScnNode) -> Option<ComRc<IEntity>> {
+    fn load_object(&self, ordinal: usize, obj: &ScnNode) -> Option<ComRc<IEntity>> {
         let mut entity: Option<ComRc<IEntity>> = None;
+        let mut model_kind = 0;
         if obj.nav_trigger_coord_min.0 != 0
             || obj.nav_trigger_coord_min.1 != 0
             || obj.nav_trigger_coord_max.0 != 0
@@ -2351,6 +2426,7 @@ impl ScnScene {
                     obj.index,
                 ) {
                     Some(p) => {
+                        model_kind = 2;
                         entity = Some(p);
                     }
                     _ => {
@@ -2362,6 +2438,7 @@ impl ScnScene {
                             obj.index,
                         ) {
                             Some(c) => {
+                                model_kind = 3;
                                 entity = Some(c);
                             }
                             _ => {
@@ -2371,26 +2448,42 @@ impl ScnScene {
                     }
                 }
             } else if obj.name.to_lowercase().ends_with(".pol") {
+                model_kind = 2;
                 entity = Some(
                     self.asset_mgr
                         .load_object_item_pol(&obj.name, obj.index, visible)
                         .unwrap(),
                 );
             } else if obj.name.to_lowercase().ends_with(".cvd") {
+                model_kind = 3;
                 entity = Some(
                     self.asset_mgr
                         .load_object_item_cvd(&obj.name, obj.index, visible)
                         .unwrap(),
                 );
             } else if obj.name.as_bytes()[0] as char == '+' {
+                model_kind = 4;
                 entity = self.build_scene_effect(obj);
             } else {
+                model_kind = 2;
                 entity = Some(
                     self.asset_mgr
                         .load_object_item_pol(&obj.name, obj.index, visible)
                         .unwrap(),
                 );
             }
+        }
+
+        if self.nav.native {
+            let bounds = entity.as_ref().and_then(|entity| match model_kind {
+                2 => crate::openpal3::loaders::pol::script_model_box(entity),
+                3 => cvd_entity::script_model_box(entity),
+                _ => None,
+            });
+            self.script_object_models.borrow_mut()[ordinal] = Some(ScriptLoadedModel {
+                kind: model_kind,
+                bounds,
+            });
         }
 
         match obj.node_type {
@@ -2598,6 +2691,7 @@ pub struct Nav {
     nav_file: NavFile,
     block_sizes: Vec<(f32, f32)>,
     native: bool,
+    script_clearances: RefCell<Vec<Vec<u8>>>,
     enabled_groups: RefCell<HashSet<u8>>,
     floors: RefCell<BTreeMap<u16, MechanismFloor>>,
 }
@@ -2627,46 +2721,7 @@ impl MechanismFloor {
                 ((self.position.z - sin * local_x + cos * local_z - origin.z) / block.1) as i32,
             )
         });
-        if x < corners.iter().map(|p| p.0).min().unwrap()
-            || x >= corners.iter().map(|p| p.0).max().unwrap()
-        {
-            return false;
-        }
-        let mut hits = [0; 4];
-        let mut count = 0;
-        for i in 0..4 {
-            let a = corners[i];
-            let b = corners[(i + 1) % 4];
-            if a.0 == b.0 {
-                if x == a.0 {
-                    hits[0] = a.1;
-                    hits[1] = b.1;
-                    count = 2;
-                    break;
-                }
-            } else if x > a.0.min(b.0) && x <= a.0.max(b.0) {
-                let hit = ((b.1 - a.1) as f32 * (x - a.0) as f32 / (b.0 - a.0) as f32
-                    + a.1 as f32
-                    + 0.5) as i32;
-                if hit >= a.1.min(b.1) && hit <= a.1.max(b.1) {
-                    hits[count] = hit;
-                    count += 1;
-                }
-            }
-        }
-        if count != 2 {
-            return false;
-        }
-        let mut min = hits[0].min(hits[1]);
-        let mut max = hits[0].max(hits[1]);
-        // Native rasterizer 0x42ff40 uses half-open spans, with a five-cell
-        // vertical span for narrow intersections, rather than cell-center tests.
-        if max - min < 4 {
-            let center = (min + max) as f32 * 0.5;
-            min = (center - 2.5) as i32;
-            max = (center + 2.5) as i32;
-        }
-        z >= min && z < max
+        script_polygon_contains(corners, (x, z)).unwrap_or(false)
     }
 }
 
@@ -2705,13 +2760,81 @@ impl Nav {
             let height = nav_file.maps[i].height + 1;
             block_sizes.push((area.x / width as f32, area.z / height as f32))
         }
+        let script_clearances = if native {
+            Self::initial_script_clearances(&nav_file)
+        } else {
+            vec![]
+        };
         Self {
             nav_file,
             block_sizes,
             native,
+            script_clearances: RefCell::new(script_clearances),
             enabled_groups: RefCell::new(HashSet::new()),
             floors: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    fn initial_script_clearances(nav_file: &NavFile) -> Vec<Vec<u8>> {
+        nav_file
+            .maps
+            .iter()
+            .map(|map| {
+                map.map
+                    .iter()
+                    .flatten()
+                    .map(|point| point.distance_to_border as u8)
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn reset_script_clearances(&self) {
+        if self.native {
+            self.script_clearances
+                .replace(Self::initial_script_clearances(&self.nav_file));
+        }
+    }
+
+    /// Native 42c0c0 rewrites layer zero; disabling discards clearances >= 2.
+    pub(crate) fn set_script_group_passable(&self, group: i32, enabled: bool) {
+        let Some(map) = self.nav_file.maps.first() else {
+            return;
+        };
+        let mut layers = self.script_clearances.borrow_mut();
+        let Some(clearances) = layers.first_mut() else {
+            return;
+        };
+        for (point, clearance) in map.map.iter().flatten().zip(clearances) {
+            if i32::from((point.distance_to_border >> 8) as u8) == group {
+                if enabled {
+                    *clearance = (*clearance).max(2);
+                } else if *clearance >= 2 {
+                    *clearance = 0;
+                }
+            }
+        }
+    }
+
+    /// Raw path cost and object passability, deliberately bypassing legacy floor/group overrides.
+    /// The caller must supply the live occupancy slot's metadata, not infer it from visibility.
+    pub fn script_path_cell(
+        &self,
+        layer: usize,
+        x: i32,
+        z: i32,
+        object: Option<ScriptPathObject>,
+    ) -> Option<ScriptPathCell> {
+        let map = self.nav_file.maps.get(layer)?;
+        if x < 0 || z < 0 || x as u32 >= map.width || z as u32 >= map.height {
+            return None;
+        }
+        let index = (z as usize)
+            .checked_mul(map.width as usize)?
+            .checked_add(x as usize)?;
+        let layers = self.script_clearances.borrow();
+        let clearance = *layers.get(layer)?.get(index)?;
+        Some(ScriptPathCell::from_object(clearance, object))
     }
 
     pub fn round_nav_coord(&self, layer: usize, nav_coord: (f32, f32)) -> (i32, i32) {

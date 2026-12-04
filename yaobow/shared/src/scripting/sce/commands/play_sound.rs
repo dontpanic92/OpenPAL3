@@ -27,6 +27,17 @@ impl Debug for SceCommandPlaySound {
 
 impl SceCommand for SceCommandPlaySound {
     fn initialize(&mut self, _scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
+        if state.asset_mgr().game() == crate::GameType::PAL3 {
+            if self.times == -1 {
+                state.global_state_mut().stop_combat_sound(&self.name);
+            } else if let Err(e) = state
+                .global_state_mut()
+                .play_sound_with_count(&self.name, self.times as u32)
+            {
+                log::error!("Cannot open sound {}: {:?}", &self.name, e);
+            }
+            return;
+        }
         let data = state.asset_mgr().load_snd_data(&self.name);
         match data {
             Ok(d) => {
@@ -47,10 +58,10 @@ impl SceCommand for SceCommandPlaySound {
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
         _ui: &Ui,
-        _state: &mut SceState,
+        state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        if self.times <= 1 {
+        if state.asset_mgr().game() == crate::GameType::PAL3 || self.times <= 1 {
             return true;
         }
 

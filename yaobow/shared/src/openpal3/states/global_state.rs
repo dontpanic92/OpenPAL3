@@ -355,15 +355,20 @@ impl GlobalState {
         name: &str,
         looping: bool,
     ) -> std::io::Result<()> {
+        self.play_sound_with_count(name, if looping { 0 } else { 1 })
+    }
+
+    pub fn play_sound_with_count(&mut self, name: &str, count: u32) -> std::io::Result<()> {
         let assets = &self.asset_mgr;
         let engine = &self.audio_engine;
         let mix = &self.audio_mix;
-        let source = self.combat_audio.play_with_looping(
+        let source = self.combat_audio.play_with_count(
             name,
-            looping,
+            count,
             |name| assets.load_snd_data(name),
             || mixed_source(engine.create_source(), mix.clone(), AudioChannel::Sound),
         )?;
+        self.remove_stopped_sound_sources();
         if !self
             .sound_sources
             .iter()

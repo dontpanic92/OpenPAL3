@@ -962,7 +962,7 @@ adventure models. In particular, Long Kui's battle body is `106`.
 Xue Jian uses her distinct native movement
 callback: authored `flyup`/`flydown` events gate travel, and `over` completes it.
 Supported party attacks now request native weapon sounds at authored `work`/
-`work1` markers. Travel audio preserves native AIL loop counts: zero repeats,
+`work1` markers. Travel audio preserves native AIL loop counts: zero loops indefinitely,
 one plays once; Xue Jian and blink cues are single plays, not infinite loops.
 Party hit reactions now request their native single-play voices on initialization.
 Repeated hits rewind the selected reaction clip rather than switching it when
@@ -1203,8 +1203,9 @@ Victory condition23 cleanup also requests `wd020` once per present party actor,
 including disabled/removed actors and an already-absent condition. The host
 publishes these requests once, on terminal selection or the first successful
 advance after external ending admission; rejected clock input does not consume
-them. Requests precede motion/reaction audio and retain duplicates, restarting
-the existing cached one-shot voice rather than overlapping new voices.
+them. Requests precede motion/reaction audio and retain duplicates. The shared
+sound manager reuses a stopped first matching voice, but allows overlapping
+voices when that first match is still playing.
 Another 384 original-executable cases verify the cue boundary; the original
 WAV plays through the real silent OpenAL backend. These checks do not establish
 audible parity or implement general status audio.
@@ -1297,8 +1298,9 @@ player action3-to2 transition. Notification callbacks are recording leaves.
 The host now preserves this PAL3 counter independently of transient movie,
 dialog and battle input overrides: releasing a command or reaching script EOF
 cannot erase nested disables. Command27 uses wrapping counter arithmetic, while
-PAL3A retains its previous boolean behavior. Existing curtain behavior is
-unchanged. This is input accounting, not native notification/playback parity.
+PAL3A retains its previous boolean and curtain behavior. PAL3's shared fades
+are independent of RoleInput's legacy curtain reset, as described below.
+This is input accounting, not native notification/playback parity.
 
 The paired calls at `4229ca`/`422be7` belong to **scene transition `422950`**,
 not procedure entry/return. Its paths load `scene/%s.scn` and `scene/%s.sce`.
@@ -1424,6 +1426,804 @@ PAL3A retains its previous shared accumulator and reset behavior.
 controls use equality of literal 0/1 values, not ordered-comparison signedness
 or generic reference-operand parity; full native instance scheduling is still
 not enabled.
+
+Module lifetime now has 36 complete original-file-loader controls through
+`4320a0/4344f0`, definition parsing `4348e0/433c50` and actual deep-clone lookup
+`434760`, without substituting procedure definitions. Reloading the same table,
+replacing it with different same-ID definitions, or failing to open a replacement
+does **not** cancel existing instances. Their cloned code/name, PC, scalar locals,
+condition/operator, run mode and active Idle task state survive unchanged.
+Later Call16 resolves against the current table; a failed reload leaves that
+table empty, so old code continues but cannot create the missing child.
+Fresh named entry uses the replacement's defaults and definition, independently
+of an old same-ID instance. Controls cover tracked/untracked owners, optional
+new entries and replacement before issuance or during an active wait.
+
+Four full-reset controls execute `432480/432550/434240`, distinguishing reset
+from ordinary scene-module replacement: reset destroys active contexts/tasks and
+releases the runtime global-variable table. Tracked handles still require explicit
+manager pruning. Only heap/file-I/O leaves are controlled, with a preallocated
+current-path string; the bump allocator does not test address reuse. Original
+serialized-local reader temporaries (allocation return site `433ca0`) remain unretired;
+all other fixture-owned allocations are freed exactly once. This does not justify
+replicating those leaks or claim complete scene-transition parity.
+
+The host already retains each frame's source file while changing future module
+lookup. Its current-procedure diagnostic now resolves against that retained owner,
+not the replacement header table, including when the same ID is renamed or absent.
+Regression coverage preserves old bytecode/locals and replacement lookup. Native
+parallel instance scheduling, per-instance task/run-mode integration and encounter
+wait bindings remain gated; this audit does not enable ordinary encounters.
+
+Another 2,646 original comparison controls execute GT6 `436780`, LT7 `4367b0`,
+EQ8 `4367e0`, NEQ9 `436860`, GEQ10 `436890` and LEQ11 `4368e0` through the actual
+decoder, variable lookup and accumulator. Ordered comparisons use **unsigned
+32-bit raw values**; equality compares raw bits. The matrix covers all four low
+flag masks, every literal/local/global operand pairing, signed extrema, equality
+and adjacent boundaries, with deliberately distinct local/global backing values.
+Mask bit0 identifies the logical left operand as a reference, bit1 the right;
+serialized right comes first. References occupy 16 bits, literals 32 bits.
+A following run-mode instruction and balanced argument stack verify each width;
+all context-owned allocations retire once. Definition lookup/heap leaves are
+controlled; global storage is supplied.
+
+The PAL3 host now implements those comparisons, including both variable operands
+for GEQ instead of its old zero-right-hand-side fallback. Dedicated decoding
+coverage checks the full operand/scoping matrix without losing the next command;
+`PAL3_SCRIPT_COMPARISONS_ORACLE` checks the native truth tables. PAL3A retains its
+legacy decoder/comparators. Between19 is a separate, signed native predicate and
+is deliberately unchanged; these controls do not establish its operand parity.
+
+Run-mode ownership has 45 interleaved original decoder/handler controls and 30
+complete native Idle schedules. ScriptRunMode2 `434d70` stores the argument's
+**low byte** in the current context; fresh same-ID instances start at 1.
+Decoder `4341e0` yields after a command only when that stored byte is **exactly
+1**, not for every nonzero byte. Thus 257 and -255 are serial, whereas 2 and
+255 batch commands. Literal/local/global operands and the following command's
+alignment are checked; a variable reference occupies 16 bits, a literal 32.
+The host now owns PAL3 run mode per procedure, retains it across module
+replacement and supports that reference form. PAL3A keeps its existing shared
+integer mode and decoder. `PAL3_SCRIPT_RUNMODES_ORACLE` checks the owned mode/
+decoder snapshots; the global host task vector and stack-based Call have not
+yet been replaced with a registered-instance scheduler.
+
+Fade waits demonstrate why task migration must distinguish ownership: 160 bounded
+original lifecycles execute all four SCE fade handlers, global controller
+`de7df8` construction/queueing, effect-owner timer `4be460`, draw/queue dispatch
+`4be4a0`, script polling/cancellation and controller destruction. Only heap/file
+I/O and four rendering leaves are controlled. Both script/owner/draw and
+owner/draw/script ordering are exercised; this is not execution of the full
+original frame loop. Script waits borrow controller-inline objects (`owned=0`);
+same-type fades from different scripts alias the same object. Script polling
+does not advance it, even with delta99, and destroying the scripts leaves the
+controller and queue unchanged.
+
+Native fade duration is 2.5 seconds, completes strictly **after** equality, and
+black-in skips its first owner timer update. Completed outs stay at the front
+until a new request removes them; a different fade queued while an out is still
+active can remain pending behind it. Restart happens **before** testing the old
+front, so restarting that same out keeps its old entry and appends an alias.
+Controls preserve pending states, duplicate borrowed handles, early/mid-effect
+script cancellation and explicit owner queue clearing. Clear `4be5f0` empties
+only the queue, not the inline components. All non-reader-temporary allocations
+retire once after controller destruction. Another 130 direct original timer
+controls cover adjacent f32 values, equality and tiny increments: completion
+compares the unspilled x87 sum before rounding elapsed to f32. These controls
+use CW037f precision64; they do not establish the whole game's FPU profile.
+
+Static main-loop tracing establishes ordinary script `4058e4`, common owner
+update `405ba9`, then draw `406187`. The direct state-indexed switch `405676`
+maps state3 to the combat branch; draw `40615e..406165` skips state0 and state3
+without skipping the common timer update. Separate world reset `407790`
+clears the queue at `4079e7`; its callers include new-game registration of
+procedure51 (`44dcb9`) and the save reader (`537a9f`). Ordinary script reset
+and scene-module replacement do not clear the effect controller.
+
+The PAL3 host now shares an app-lived controller through `Pal3Service`,
+directors and the VM. Fade commands borrow its four components instead of
+owning playback timers. The adventure postlude advances it after scripts,
+including while combat suspends the VM, and suppresses drawing/queue removal
+during combat or loading. Paused frames still paint the curtain but do not
+consume black-in's hold or advance its clock. New-game/successful-load director
+creation clears the queue; module replacement does not. Agent fast-forward
+deliberately completes the front effect; PAL3A keeps its old command timers.
+`PAL3_SCRIPT_FADE_ORACLE` checks the production controller/wait code against
+the 160 native lifecycles and 130 timers.
+
+Live rebuilt-host checks use original init51/q01 scripts, isolated saves, movie
+fast-forward followed by real fixed0.5-second black-in steps. They verify the
+initial black hold, partial fade, unchanged paused wall pixels and clear
+endpoint, on first entry and a same-process new-game restart. The restart
+exposed a canonical-module bug: a fresh init VM must install q01 even when the
+previous director's physical scene already belongs to that CPK. PAL3 now
+checks VM module identity as well as archive changes; PAL3A's path is unchanged.
+
+The existing signed-curtain renderer is retained, including its approximate
+white-fade composition. Neither live checks nor controlled original draw leaves
+establish original GPU/color-byte parity. The host still uses stack-based Call
+and a global active-command vector; registered-instance scheduling and ordinary
+encounters remain gated.
+
+Sound ownership has separate local-original controls: real SCE79 decoding,
+handler `437650`, scheduler and destruction/reset execute for counts 0, 1, 3,
+-1 and -2. Each script reaches its following global assignment and retires in
+the same tick, without attaching any task; playback survives full scripting
+reset `432480`. Count -1 instead calls named stop `53e310`. Other counts reach
+`53e4e0`/`53e2e0`, the original sound manager and `gbSound2DNode::Play`.
+
+The original manager `53dfb0` compares ASCII names case-insensitively and tests
+only the **first** matching record. It reuses that voice if not playing; a busy
+first match allocates another voice even when a later duplicate is stopped.
+Named stop scans past inactive matches and stops only the first active one.
+Failed loads and disabled requests leave the pool unchanged. After 32 records,
+successful allocations replace slots cyclically, releasing even playing victims;
+reuse does not advance that cursor. Controls execute the original lookup,
+string/vector operations, node construction/load/play/stop/status/destruction,
+and 35 replacements across a complete cursor wrap. Heap, singleton address,
+asset and audio-device leaves are controlled.
+
+The shipped `Mss32.dll` setter `211147b0` forwards all count bits unchanged.
+Eight bounded original EOF controls at `211124cd` establish 1 = finish,
+0 = repeat without decrement, otherwise repeat and decrement modulo 32 bits.
+Thus other negative script counts are large unsigned finite totals, not another
+stop/infinite sentinel. These controls do not execute the full sample mixer.
+No external PAL3 implementation or source reference was used.
+
+PAL3 SCE sounds now finish their command immediately and share the combat sound
+pool in `GlobalState`; PAL3A keeps its old command path. Engine-owned OpenAL
+playback handles finite/infinite repetition, including while the VM is suspended.
+Stopped voices remain cached until replacement, and command/effect destruction
+does not stop them. `PAL3_SCRIPT_SOUND_ORACLE` checks controlled enabled pool requests,
+completion, retained name, voice identity, stop, eviction and EOF counter against
+the host. Original WAV/effect-graph tests and a real silent OpenAL check cover
+counted playback, pause, restart and completion driven only by engine updates.
+These establish ownership/count behavior, not original mixer timing, audible
+output, non-ASCII locale folding or general script-scheduler parity.
+
+Role actions have 112 bounded local-original controls: SCE22/221 decoding,
+request `414f90`, borrowed `role+38` attachment/predicate `416500`,
+scheduler polling/removal/destruction, actor world gate `411f60`, action timer
+`4150c0`, stop/end and the real `over` scanner `537060`/`537070` execute.
+Prepared actors, lookup, clip play/length/rate/events, a final-pose virtual
+operation and allocation/file leaves are controlled. Non-action world modes
+are not simulated after completion. No external implementation/source was used.
+
+SCE22 count 0 does nothing; only positive counts and -2 attach a wait.
+Other negatives request an action without waiting. Requests set the separate
+visibility flag but do not activate the actor's logical world gate. The task
+captures the physical actor, not a role ID resolved again on every poll.
+Same-actor waits alias its current state; loop replacement or stop releases an
+older wait, while script destruction/reset does not cancel the actor action.
+Attachment is not polled in its issuing frame, and removal does not resume
+bytecode until the following scheduler tick.
+
+Finite actions use an actor-owned clock, not a mesh-finished predicate:
+duration is model ticks / 4800, capped at 10 seconds. At most one repetition
+is counted per world tick, preserving overshoot. Counts below -2 finish at
+their first duration boundary. Count -1 never waits or advances this timer.
+Count -2 consumes one kind-1 tag per owner tick; exact `hold` leaves action mode
+and pauses, while `over` completes without a hold. Either can leave a borrowed
+wait busy if the actor still has pending movement. Unknown tags defer later
+tags; uppercase controls do not match. SCE221 always attaches a borrowed wait
+when the actor exists. It cancels an unheld action, including a loop, rather
+than leaving it running. A held action resumes as action21 until an `over`
+tag or elapsed time strictly greater than 10 seconds; generic mesh completion
+alone does not release that wait.
+
+PAL3 now implements this logical clock in `RoleController`, with captured
+command waits and world-owned event consumption. Inactive actors pause both
+the clock and script clip; reactivation preserves playback identity and pose.
+Script hold pauses are tag-driven rather than the legacy mesh hold-time
+heuristic. Replacing/stopping actions clears their event capture. PAL3A and
+non-SCE combat animation paths retain their existing behavior.
+`PAL3_SCRIPT_ROLE_ACTIONS_ORACLE` checks request policy, timer bits, hold/tag
+sequences and continuation against original execution. Portable owner/wait
+tests cover cancellation, replacement, inactivity and polling without clock
+updates; the original-assets ghost-form test also exercises native-path hold
+and resume through real entity updates.
+
+These controls do not establish original model-cycle/final-pose rendering,
+whole-frame component order, all party activation branches, scene-unload
+ownership, general movement/work states or registered-instance scheduling.
+Role movement, camera/UI ownership and instance/encounter wait integration
+remain prerequisites; ordinary encounter and unsupported graphics gates stay
+closed.
+
+Initial movement investigation adds 166 original controls:
+96 real SCE208 requests, 30 SCE20/201/214 handler cases with controlled failing
+path-request leaves, and 40 direct original work8 updates with externally
+positioned actors. SCE208 is nonblocking and does not teleport the actor.
+Its argument is a target displacement, not speed: `412c30` sets work8,
+computes the backward target from yaw, and installs velocity of magnitude
+70. It leaves an existing action mode unchanged. Script destruction/reset
+does not cancel that work. The tested collinear work8 controls clear activity
+and velocity on reaching/passing the target; these are not integrated world
+motion, navigation, collision or frame-order tests.
+
+SCE20/214 map flag 1 to internal mode2, flag2 to mode3, otherwise mode1.
+SCE201 instead uses mode2 only for flag1 and sets pending-removal `role+4f8`.
+All three attach borrowed `role+38` even when the controlled path request
+fails without creating work; a missing actor continues immediately. SCE20/201
+clear `role+5b4`, while SCE214 preserves it. These handler controls establish
+decoding, flags and task retirement only: original path creation/following
+and activation/removal lifetimes still need recovery before replacing the
+host's command-driven movement.
+
+A further 72 original world controls cover 54 complete back-step trajectories,
+four logical-gate/collision controls, six action/world trajectories, six direct
+action/work cases and two held-stop/end cases. They execute `411f60`, `417c50`,
+`413cd0`, `411e00` and the action timer. Only model publishing and accepting or
+rejecting flat-ground position installation are controlled leaves.
+
+PAL3 SCE208 now starts actor-owned motion and finishes its command immediately;
+PAL3A retains its previous implementation. Inactivity pauses motion. Each owner
+tick caps displacement to 18 units. Arrival uses the original projection and
+strict -0.1 tolerance before displacement: it retires on a later tick without
+snapping, so a long tick can overshoot. Negative distance does not reverse the
+fixed backward velocity. `RoleStop` and unheld `RoleEndAction` cancel movement.
+Legacy PAL3 path-command requests cancel back-step motion before taking over;
+those commands are not yet native path requests.
+
+Actions retain priority over pending movement. Finite and continued actions
+clear it on completion; a `hold` or initial hold-mode `over` restores the previous
+mode and retains it, skipping movement on the transition tick. Later movement
+can therefore keep the same borrowed actor task busy even while its model is
+held. `RoleStop` clears work but preserves the separate native `role+500` held
+latch: a subsequent `RoleEndAction` still resumes until `over` or elapsed >10.
+An effective new `RoleShowAction` clears that latch; count 0 does not.
+
+`PAL3_SCRIPT_ROLE_MOVEMENT_WORLD_ORACLE` checks trajectory position bits,
+activity, action/work priority and held-stop/end behavior. Portable owner tests
+cover inactivity, retirement independent of legacy clip state, cancellation and
+held-latch replacement. The 112-action oracle and real ghost-form hold/resume
+regressions also pass. This does **not** implement terrain collision, ground
+height changes, original full-frame/model publishing order or path following;
+production back-steps currently preserve height.
+
+Real path-request research adds 144 original controls: 96 grid requests through
+`412a90`/`4132b0` and 48 direct requests through `412b60`/`412d90`. Original map
+lookup, cell conversion, locomotion/animation selection, failure cleanup and
+`407dc0` path metrics execute. The pathfinder is a controlled failure or supplied
+two-point path. Cell size, map origins and distinct speed/force values are
+explicit fixtures, **not recovered shipped configuration defaults**.
+
+Both grid wrappers leave existing work unchanged when the current cell matches.
+Otherwise they target cell centers, not grid edges. A direct path request below
+the 12-unit near threshold succeeds without replacing old work; the direct
+straight request instead clears only the work code, retaining old velocities.
+The near check includes actor height even though these wrappers supply target
+Y=0. Pathfinding failure clears work/velocity and consumes pending removal,
+deactivating the actor when set. These are recovered request semantics, **not a
+host path port**; configuration-aware host path search/following and captured
+path waits remain movement prerequisites.
+
+The shipped `datascript/scene.txt`, read through the repository CPK decoder,
+contains WalkSpeed=80, RunSpeed=180, WalkForce=800, RunForce=1200,
+PWalkSpeed=100 and PRunSpeed=200. Original `412710` mode2 selects **PRunSpeed**,
+including the tested generic NPC, not RunSpeed or the host's old 175.
+Modes1/3 select walking speed; the player-kind branch selects PWalkSpeed,
+while the ordinary NPC branch uses its nonzero native `+1fc` override or
+WalkSpeed. Monster-metadata branches still need their own actor fixtures.
+Twelve additional original selection controls cover modes1/2/3, generic
+NPC/player kinds and zero/nonzero speed overrides.
+Actual static initializers `407d90`/`411760` set the separate pathfinder
+`bfdaac` and actor `c1109c` cell-size globals to **12**, not the earlier
+request probe's explicit 32-unit fixture. Cell-center targeting therefore
+adds six world units in the shipped configuration.
+
+Another 122 original controls execute full NPC and party path movement:
+90 straight/polyline trajectories across modes1/2/3, primary modes1/2,
+zero/short/long ticks and flat/elevated starts; 32 visibility, pending-removal,
+accept/reject collision-leaf and retained-velocity cases. They run original
+`413390` straight steering, `413850` following,
+`407dc0`/`407ec0`/`408010`/`4080f0` path geometry, `414250` acceleration
+limiting, world dispatch and displacement. Paths are supplied fixture polylines,
+not native search output. Only model publishing/playback, flat position
+installation and CRT registration of no-op static-vector destructors are
+controlled leaves.
+
+The follower uses a **36-unit** look-ahead and native endpoint projection, not
+command-driven waypoint chasing. Straight movement can overshoot then snap
+back to the target on its retirement tick, unlike work8 back-step retirement.
+NPC mode1 caps `desired_velocity - velocity` by force, integrates it by delta,
+then normalizes horizontal velocity to configured speed. Party mode2 instead
+copies desired velocity directly. In the accepting flat fixture, replacing
+backward NPC velocity with a forward path can retain negative velocity despite
+a positive desired velocity; the party fixture turns immediately. This is a
+bounded original behavior, not a claim about real-map collision recovery.
+Pending-removal paths terminate as soon as the actor is invisible, while an
+ordinary invisible actor's logical movement continues.
+
+Native path search now has 42 additional controls through the actual
+`408390`/`401000` constructor, `408460` finder, `401070` search,
+`4083e0`/`421020`/`403180` predicates, `408410` clearance cost,
+`4017a0` cleanup and original path metrics. Explicit 8x8/32x32 flat NAV grids
+have empty object occupancy; only heap operations are replaced. The search
+itself is **not** a controlled leaf. Cases cover same-cell, open, full-wall,
+one-gap, blocked-start/destination, clearance1/2 and search-budget behavior.
+
+A successful native search is **not guaranteed to reach the requested cell**:
+it can return a partial path on the near side of a complete wall, including
+when its iteration counter exceeds 300. Blocked starts and clearance1 fail;
+clearance2 is traversable. Diagonal expansion can pass a blocked orthogonal
+neighbor, and returned points are cell centers ordered from start to endpoint.
+Replacing this with an unrestricted generic A* or treating success as exact
+arrival would change script wait/removal behavior.
+
+The host now exposes a tested CPU grid-search primitive, `find_script_path`,
+but does **not** yet use it for script actor movement. Another 39 original
+controls cover varied clearance, four destination-clearance variants, a
+512x1 corridor and two compact relaxation-sensitive grids. In total, all 81
+original routes agree with the host. Native instruction hooks confirm existing
+open/closed-node improvements and descendant propagation execute in these
+fixtures. The portable 4x4 regressions distinguish leaving improved open nodes
+in place from re-sorting them, and propagating closed-node improvements from
+omitting propagation.
+
+Original `401560` inserts a new node before equal priorities. Improving an open
+node does not reorder it; improving a closed node does not reopen it, but
+`4015b0` propagates improvements through recorded neighbors with a LIFO stack.
+Varied-clearance controls also establish that step cost uses the **neighbor's**
+clearance, while every heuristic uses the **requested destination's**
+clearance, not each node's clearance. New-node priority retains the unspilled
+heuristic; propagation compares and adds the unspilled candidate cost.
+The host preserves the observed spill boundaries, strict best-heuristic fallback,
+300-expansion budget and 256-point prefix limit. Unsupported clearance-table
+indices fail explicitly instead of inventing costs.
+
+This is not a host path-command migration or complete `408460` finder port:
+live occupancy/raw-clearance binding and world-coordinate conversion remain
+separate from the CPU search, route geometry/following and motion primitives.
+Actor metadata/mode bindings, terrain installation and action/path replacement
+also need faithful integration before SCE20/201/214 can become actor-owned.
+PAL3A and ordinary encounter/unsupported-graphics gates remain unchanged.
+
+The host `ScriptRoute` CPU primitive now ports native route metrics,
+nearest-segment projection, arc-distance sampling and ordinary work2 steering.
+Four original geometry fixtures cover 54 projections and 28 samples, including
+non-axis-aligned/elevated points, exact vertices, negative extrapolation and
+out-of-range samples that leave the native destination unwritten. Segment
+directions divide by the unspilled length, while total length accumulates stored
+f32 segment lengths. Projection selection compares the next unspilled distance
+against the stored f32 minimum; equal vertex distances retain the earlier
+segment's tangent.
+
+Another 1,211 native follower decisions agree bit-for-bit on desired velocity,
+retirement and snap attempts: 1,153 captured during the existing 68 path-world
+controls, plus 58 direct fixtures. Instruction-level recovery of `4138ea`
+corrects the earlier 24-unit research note: look-ahead is `12 * 3 = 36`,
+fast-lane proximity must be **strictly below 6**, and tangent/forward alignment
+must be **strictly above 0.5**. End projection uses the stored f32 segment length
+and strict -0.1 tolerance. Hidden pending-removal paths finish without snapping;
+ordinary arrival still retires if its final position installation is rejected.
+Original `gbengine` normalization maps vectors shorter than 0.005 to `(0,1,0)`,
+not zero; this is a desired-velocity result, not a claim that the actor should
+move vertically.
+
+These are callable CPU primitives, not live SCE movement integration.
+Behavior5b4 replanning, actor metadata/primary-mode binding, live motion/terrain
+installation and replacement/unload lifetimes remain unported.
+In particular, original `411f60` zeros current velocity Y
+after primary-mode dispatch; this must remain separate from follower output.
+The generic mechanism `Polyline` is unchanged. No encounter or graphics gates
+are widened.
+
+The next movement dependency has 192 additional original world controls with
+explicit speed/force fixtures, zero/small/long ticks and retained zero,
+backward or diagonal velocity for NPC/party primary modes. These do not replace
+the recovered shipped settings. Force limits `desired - current` **before**
+delta integration; NPC velocity is then normalized to configured speed, with
+current Y cleared before normalization and again by world dispatch afterwards.
+The native up-vector fallback therefore leaves zero horizontal movement when
+the integrated vector is shorter than 0.005. From rest, zero force never starts
+NPC movement; force0.01 with ticks through 0.125 also stays at rest in these
+fixtures. Party mode copies desired velocity independently of those force
+settings. Native `418041`/`41804b` spill the X/Y acceleration products before
+addition, whereas the Z product remains unspilled through addition at
+`418065`; `411e00` separately spills all three displacement products before
+capping length at 18.
+
+The host `ScriptVelocity` and `ScriptStraight` CPU primitives now port this
+kinematics and ordinary work4 steering/arrival. A larger original frame oracle
+covers 327 controls and 10,464 transitions, comparing current/desired velocity,
+acceleration, position and installation attempts bit-for-bit. It includes the
+192 settings controls, existing world trajectories, near/elevated requests and
+exact arrival. Native work transitions and path steering inputs are supplied by
+the fixture; this is not a live actor-owner or terrain-collision test.
+
+A near straight request clears only work, not velocity: an actor can keep
+drifting while its script wait is complete. Its near test ignores target Y but
+uses the actor's current height; stored start/target heights are zero.
+Work4 steers before arrival, even at the exact target where original x87
+produces indefinite NaNs. Retirement clears current/desired velocity but
+preserves acceleration. Native normalization's unordered fallback to UP and
+the world Y reset prevent these NaNs from becoming physical displacement.
+An additional 38 original short-back-step controls exposed a rounding
+regression: arrival divides by and subtracts the stored f32 segment length,
+not the unspilled length. The host now preserves that strict -0.1 comparison.
+
+Another 5,904 original occupancy calls cover types0–40, clearances0/1/2/7,
+active/pass-state combinations, substates0–2 and three flag values.
+Native `421020` ignores that flag argument. No object or inactive objects use
+terrain passability. Active types5/7/19/22/34/37/38/40 and type11/substate1
+use terrain-passable **OR** object pass-state; other active objects use **AND**.
+Passability therefore must remain separate from raw clearance cost.
+`ScriptPathCell::from_object` ports this predicate against supplied
+`ScriptPathObject` metadata, matching all 5,904 results.
+Twenty-four occupied-target searches verify these overrides, including
+walkable raw-clearance0 targets. For blocked goals, the actual finder calls
+`421710`, which writes the same endpoint, repeats the same predicate and
+returns0 unchanged. This verifies the finder fallback, not the general
+adjustment routine's remaining ray logic or live SCN-field bindings.
+
+Object navigation initialization now has a separate verified adapter,
+`ScriptPathObject::initial_for_node`. The pass-state byte is **SCN +0x25**
+(`w24` high byte), not switch-state at +3. Kind is the low byte at +0x48;
+the predicate's substate is the DWORD at +0x4c. Original `42ad40` rewrites
+pass-state by kind and parameters, rather than deriving it from floor
+availability. The adapter matches 1,512 original initialization controls and
+43 `+3`-name short circuits. Footprint construction and kind28's height sample
+were controlled leaves in those initializer tests. Type37's model-owned
+initialization explicitly errors instead of guessing its state.
+Later mechanism/task writes, including `42ec99`, can change pass-state
+independently; this adapter must not be used to recompute live state every tick.
+
+`ScriptPathOccupancy` now ports the original byte-grid registration operations:
+27 inclusive rectangle transitions, 1,038 polygon transitions and 144 circle
+transitions match original code. Slots are runtime load-order ordinals, not
+SCN node IDs. Registration overwrites earlier slots; writing255 erases even a
+different overlapping owner, without restoring an underlying object.
+Rectangle clipping mutates the caller's bounds. Polygon spans are half-open,
+but spans shorter than4 are expanded by2.5 on each side before truncation and
+clipping, on **both** axes. Circle boundaries are inclusive, and squared
+distance retains native signed-DWORD wrapping.
+
+Polygon edge projection requires the original x87 64-bit significand:
+ordinary f64 changes coverage even for small integer quads. Bounded i128
+fixed-point arithmetic now preserves each operation's rounding without a new
+dependency; polygons outside the native +/-60,000 scan sentinels fail
+explicitly. PAL3 mechanism-floor queries share this rasterizer, fixing missing
+narrow right-edge cells. Two original 15x15 rasters verify the live floor
+fixture before/after a quarter-turn; activity, save/restore and other-layer
+regressions remain covered.
+
+The complete original footprint producer `42a010` now has 545 differential
+controls, executing real `429db0` cached/authored-box extraction, `429ee0`
+object transforms, GBEngine matrix operations and the original grid writes.
+Original initializer `423670` sets the footprint cell size to12. These controls
+supply cached local boxes and poses; they do not execute shipped model loading.
+`ScriptPathBox::local_for_node` preserves a supplied model-owned cached/virtual
+box, but types20/27 instead use their authored SCN AABB. A missing model box
+remains absent, not a fabricated zero box.
+`at_pose` ports original `429ee0`: optional type28/substate0 runtime Z-angle,
+authored pitch, current yaw, then world translation. It must not reuse rendered
+pitch, which some native draw paths suppress. The model box's own orientation
+and off-center translation participate in those rotations. GBEngine's matrix
+layout is transposed relative to host `Mat44`; its `RightMultiply` corresponds
+to premultiplication in the host's column-vector convention.
+Degree/radian multiplication remains unspilled before trigonometry, while
+matrix multiplication spills each product/add accumulator to f32. For example,
+native yaw90 produces cosine bits `32510b46`, not `90_f32.to_radians().cos()`.
+The oracle now compares local and posed matrix bits before projection, rather
+than injecting the original's already-posed matrix as a host input.
+`ScriptPathBox::footprint` consumes that world-space box frame and
+ports size adjustments, AABB/cell conversion, six-face selection, rectangle
+exceptions for type23/m15/2 and type22/m22/3, and circle rules for types37/38/42.
+It preserves face ordering, strict score improvements, native intermediate
+spills and face0 fallback when none qualifies. Tilted boxes can select an end
+face rather than the top. `g01.cvd` and model-kind4/+4 skip registration.
+All shape parameters, bounds, adjusted size bits, supplied-frame corner
+transforms and 32x32 output grids match the controls, including narrow/zero
+dimensions, off-center boxes, rotations/pitch, clipping and erasure.
+
+Platform floors share the verified size-adjustment helper. In particular,
+type5 expands **both** local axes by2.5 cells; the old long-axis/cross-axis
+approximation incorrectly narrowed it. A live floor regression covers the
+newly reachable edge, next-cell rejection and deactivation.
+This still does not establish shipped model-bound extraction or live
+object-grid ownership parity. Original `429af0` classifies `.pol` as model-kind2
+and `.cvd` as kind3; both cache `gbGeomNode::GetTotalOBBox` before later queries.
+That getter (`1000fec0`) preserves the mesh's frame for a single contributing
+mesh, but merges transformed AABBs into an identity-frame box for multiple
+contributors. Eight original getter controls confirm the zero/single/multiple
+mesh branches, with the single mesh at either the root or a child. They supply
+concatenated node matrices and mesh AABBs, not file loading, mesh-bound
+generation or animation updates. `ScriptPathBox::from_mesh_bounds` now ports
+that getter and matches all output matrix/size bits in those eight controls.
+It preserves the single-mesh local-center translation order and uses the
+original corner transform order before merging multiple contributors.
+
+The original CVD geometry reader (`10011c60` through `10012028`) computes
+mesh bounds across **all vertices of all frames**, before reading materials.
+Forty native controls, including 39 shipped-asset meshes, verify the host
+decoder's corresponding source bounds. Only file access and GPU-buffer
+creation/lock/unlock are supplied leaves; original vertex copies, cursor
+advancement and bound comparisons run, stopping before timestamps/materials.
+The host previously derived model bounds from material-indexed render subsets,
+which omitted unused extreme vertices and meshes with no material draws.
+Loaded CVD components now retain immutable source-mesh bounds separately;
+legacy model-bound queries use them, while render-subset bounds, drawing,
+lighting and animation behavior remain unchanged. A portable regression
+covers unreferenced vertices, later-frame extrema and material-less meshes.
+
+The current host CVD recursive AABB helper still cannot simply stand in for
+every original cached model box: it merges frames and uses current child
+transforms, not the original load-time cache. CVD loading now computes a
+**separate native cache from raw parsed metadata**, retained immutably by the
+loaded root component and exposed through `cvd_entity::script_model_box`.
+Animation and entity placement do not change it; a replacement load owns a
+fresh box. The existing render hierarchy and legacy bounds query are unchanged.
+
+Nine original load controls (four synthetic, five shipped assets) run the
+original CVD loader, track readers, attachment, Reset(0), SetTimeScale(0),
+Update and GetTotalOBBox. File access, allocation and graphics-resource leaves
+are supplied; the geometry-reader leaf delegates vertex scanning to the
+separately verified original reader. ANI is absent and the timer returns zero.
+All cached matrix/size bits, contributing node frames and 126 individual
+quaternion-composition controls match. The replay starts from file bytes and
+also exercises the production host loader, not injected frame results.
+
+This recovers three important distinctions. The loader installs the original
+precision -90-degree X matrix at root+0x98 (`10010a95`), and attaches **every
+decoded node directly to that root**, flattening authored nesting
+(`10010b84`, `10010c10`). Neither the vertex-axis permutation nor animated
+host child transforms substitute for these frames. Also, native Slerp can
+change quaternion bits **even at time zero**: its trigonometric branch mixes
+a spilled degree angle with an unspilled one. Finally, LeftRotate keeps
+64-bit-significand accumulators until each matrix output is spilled, unlike
+the per-term spills used by RightMultiply. The cache uses a bounded integer
+extended accumulator to retain tiny cancellation results lost by f64.
+Portable regressions cover both precision differences and real loader/root
+ownership, raw box axes, flat topology, animation/placement independence,
+replacement loads, and unsupported-source admission.
+
+Footprint margins operate in the cached box's **local axes**; swapping its
+dimensions and compensating with a matrix is not generally equivalent after
+those margins. ANI sidecars, missing/empty tracks, unsupported axis-angle
+rotation tracks and invalid metadata yield no native cache, without preventing
+ordinary rendering.
+
+POL loading also caches its native box separately from the legacy merged AABB.
+`StaticMeshComponent` retains optional oriented model-bound metadata;
+`pol::script_model_box` retrieves it without applying entity placement or
+deriving it from renderer/material geometry. Twelve original file-loading
+controls cover zero through three meshes, header variants100/101, authored
+bounds excluding the supplied vertex, and nonidentity auxiliary matrices.
+Original mesh-bound reads, vertex file copies, node attachment, reset/update
+and getter run; file/allocator/graphics-resource leaves are supplied, with
+synthetic zero-material meshes rather than textures/shipped POL models.
+All cache matrix/size bits match. The original loader places one mesh on its
+identity root and multiple meshes on identity-framed children; auxiliary
+matrices do not become model frames. The existing loaded hazard-model
+regression also checks the actual retained cache against its authored bounds.
+
+`Nav` now owns a separate mutable PAL3 path-clearance buffer, seeded from the
+parsed NAV low bytes. `script_path_cell` combines those bytes with supplied
+occupancy metadata using the verified native predicate; it does not call the
+legacy `Nav::get` or inherit that getter's floor/group normalization. An
+object can consequently make clearance0 walkable without changing its path
+cost. PAL3A exposes no cells through this new PAL3-only adapter.
+
+Original `42c0c0` changes matching group bytes on **layer zero only**, even
+when the calling object is on another layer. Enabling raises clearances0/1
+to2 and preserves larger values; disabling changes values2..255 to0.
+Re-enabling does not restore old costs: clearance7 becomes0 then2.
+Non-byte group arguments do not wrap to a byte. These writes are now bound
+to M09 type31 initialization, gate completion, activity changes and scene
+restore, separately from the unchanged legacy floor/group state. Pose
+refreshes must not replay completion writes after a later activity change.
+Initialization skips `+3` objects as original `42ad40` does.
+
+Thirty-five original group transitions and 1,008 paired raw-clearance/
+passability samples match, along with 24 original type31 initializers across
+scene-name casing, both activity states/layers and `+3` early exits. Original
+`42ad40`, `42c0c0`, `408410` and `421020`/`403180` execute against supplied
+two-layer NAV and object/occupancy metadata, not original NAV file ingestion
+or a whole loaded scene. Portable controls also cover clearance-history
+loss, live activity/completion/restore and PAL3A isolation. The existing
+native floor-raster regression checks that floor coverage never contaminates
+these raw path bytes.
+
+Registration investigation found another required distinction: original
+`420940` clears each layer's byte grid, then visits matching-layer objects
+in SCN record order, passing the original global ordinal to `42ad40`.
+When that initializer returns0 and the runtime flag byte's bit0 is set, the caller also
+publishes the authored NAV-trigger rectangle (`object+0xe4`). Types5/7 can
+therefore publish a model footprint **and** this fallback rectangle under
+controlled runtime flags; a
+generic one-footprint-per-object or active-only registration loop is not
+an established replacement. Type36 sets pass-state1 and returns0 without
+requesting a model footprint; type37 instead needs its global/model owner.
+
+`ScriptPathRegistration` retains the initial predicate
+metadata, model-publication request and optional authored rectangle
+independently. The 1,512 existing initializer controls and 43 `+3` controls
+now directly check these host results, including the caller fallback
+condition. Twenty-four original two-layer registrations additionally verify
+global slot order, model-request order, every rectangle write and resulting
+cell, stored clipping and final pass-state against the composed host plan.
+These controls cover 1,056 initialized records and 772 rectangle writes,
+including nonordinal SCN IDs, inactive objects, three substates,
+zero trigger rectangles, overlaps and `+3` objects. Original `420940`,
+`4208f0`/`4202a0`, `42ad40` and `420320` execute; the `42a010` model leaf
+publishes a supplied rectangle through original `420320`, kind28 height is
+supplied as zero, and CRT allocation leaves are controlled. Type37 is
+excluded except for its `+3` early exit. This verifies publication planning
+and order, not original file/model geometry or a bound live object grid.
+
+Source loading introduces a separate flag translation: original `423a70`
+calls `4243e0` to reset the object, copies the SCN record, then replaces
+**only** the low flag byte at `object+0xd0` with `422430`'s type classification.
+The authored `w24` low byte is ignored; the high pass-state byte survives.
+`ScnNode::script_flags` ports both classification bits, using the type's low
+byte. `ScriptPathRegistration::initial_for_node` now derives these flags
+instead of treating the file's low byte as runtime state. Consequently,
+ordinary type5 requests both model and authored publications even with
+authored flags0, whereas type7 normally requests only its model footprint
+even with authored flags255. Zero authored rectangles remain valid writes.
+The previous initializer fixtures intentionally supplied runtime flags;
+they were not evidence of this source translation.
+
+All 256 original type classifications match. Fifty-two original reset/copy
+prefixes additionally verify low-byte replacement, high-byte preservation,
+nonboolean activity, initial position/yaw/pitch bits, zero roll and slot255.
+The host replay reads the same 620-byte records through the production SCN
+parser, including type words with nonzero upper bytes. Execution redirects
+at `423cb6` through the original epilogue, before type/model/resource loading.
+Twelve of the layer-registration controls additionally run this original
+reset/copy prefix on every record before registration; the other twelve
+retain their supplied runtime flags. Full resource loading, inventory-owned
+type24 activity, type13 post-model motion setup and type37 global/model
+initialization are not established by these controls. Source metadata must
+not be advertised as fully initialized live object state.
+
+`ScnScene::script_initial_navigation` now exposes an explicitly historical
+**initial registration snapshot**, built at the placed-object phase boundary
+in both synchronous and deferred loading. Actual POL/CVD cache values and
+model kinds are captured from each successful load by SCN source ordinal,
+before scene placement, without looking up `OBJECT_<authored ID>`. Model-less
+and invisible records still consume ordinals. The snapshot owns both layer
+grids, frozen raw clearance bytes and per-source predicate/cache metadata,
+model footprints and clipped authored rectangles. Model publication precedes
+the optional authored rectangle, independently for each matching layer.
+Footprints use that layer's NAV origin and the native initial cell size12,
+not the legacy derived `Nav::block_sizes`.
+
+The outer native scene loader adds another translation after record loading:
+`41fb47` clamps a low layer byte outside the loaded map count to0, preserving
+the packed high byte. The scene snapshot now applies this correction to
+private runtime-node copies before registration; authored SCN data and
+PAL3A behavior are unchanged. All 2,304 original low-byte/high-byte/count
+controls match through `PAL3_SCRIPT_OBJECT_LAYER_ORACLE`. Real POL integration
+tests cover invalid packed layers in both loading paths, and an invalid-layer
+type37 can no longer bypass the unsupported-initialization gate.
+
+Twelve additional original executions compose the reset/copy prefix,
+`420940`/`42ad40`, cached-box extraction/pose, **unredirected `42a010`**
+and rectangle/polygon/circle writers, then `421020`. All final grid cells,
+stored model/authored bounds, pass-state and 1,536 passability samples match
+across 552 source records. Controls include distinct layer origins,
+high-byte-packed types/layers, inactive objects, three substates, tilted
+POL/CVD-like cached boxes, overlaps, clipping, zero rectangles, invalid-layer
+type37 and `+3`/`+4`/`g01.cvd` skips. These isolated initializer controls supply
+runtime layers directly, so their invalid-layer skip is not the outer
+scene loader's normalization. Cached boxes and NAV bytes are supplied;
+this is not full original resource loading. Type28's post-publication height
+query returns zero. A portable real-POL-loader test independently exercises
+both loading paths, duplicate authored IDs, an intervening model-less record,
+invisible publication, header bounds exceeding renderer vertices, phase
+readiness and snapshot independence from later clearance/placement changes.
+
+The API fails closed before object loading finishes or on unverified
+slot/layer counts, missing requested native caches, unsupported model getters,
+type37 global/model initialization or inventory-owned type24 activity.
+Unsupported snapshots do not prevent normal scene rendering. PAL3A has no
+snapshot through this PAL3-only API.
+
+**This snapshot is not live actor navigation:** restoration, activity/model
+replacement or removal, queued pass-state changes, height ownership and
+actor motion still need a separate mutable owner and lifecycle integration.
+Its frozen cells must not be used to admit those routes. PAL3A and
+encounter/graphics gates are unchanged.
+
+The next mutable-owner investigation distinguishes native **object-queue
+kinds**, not SCE opcodes: dispatcher `42ebe0` handles kind9 by calling
+`42a010` with the supplied removal parameter, kind10 by copying the low
+parameter byte (`task+0x3c`) to pass-state, and kind17 by copying that byte to
+activity. Queued activity does **not** call the SCE activity helper or its
+M09 group2 clearance writer. Forty-two original controls verify scalar
+truncation, ordered10/17/10 draining within one call (including activity0),
+unchanged M09 group2 bytes and stopping at a retained kind20 ahead of another
+write. Those controls supply a single deque block and do not establish timers
+or enqueue provenance.
+
+Follow-up original-binary controls execute the actual `42c920` task constructor
+and `42d670`/`42d830`/`42e870` enqueue helpers. The first two mask footprint/
+pass-state arguments to a byte at enqueue time; `42e870` appends kind20 with
+the supplied float duration and zero elapsed time. Kind17 enqueue provenance
+remains unverified; its controls supply that record explicitly.
+
+`ScriptObjectQueue` implements the verified record-level immediate/wait core,
+not scene scheduling. `42ebe0` stops even at a zero-duration wait.
+`42f460` adds delta to elapsed, stores an f32 copy, but compares the
+**unspilled sum** against duration. Completion pops one timed record and
+resumes immediate dispatch; overshoot is discarded and the next wait is
+not advanced in that call. Thirteen original timelines (86 transitions)
+verify native enqueue output, footprint/scalar event order, stored clocks,
+remaining records and byte states, including rounding up to duration without
+completing until the next update. Rust replays these transitions through
+`PAL3_SCRIPT_OBJECT_TIMER_ORACLE`. Nonfinite/negative clocks and advancing
+undrained immediate records are rejected by this deliberately scoped core.
+Native footprint calls execute on supplied cached-model/NAV state, but their
+changing grids are not yet bound to a Rust mutable scene owner.
+
+Three additional original `426eb0` entry-prefix controls verify that activity0
+skips **both** model and queue advancement. Nonzero activity calls model update
+before the timer, before per-kind behavior. Reactivation resumes the retained
+clock, not elapsed wall time. These controls supply a no-model wrapper and
+skip per-kind behavior through the original epilogue; they do not prove full
+world scheduling, animation/lifetime behavior, the special type43 branch or
+deque block expansion. The queue core is not installed as a world updater;
+doing so without these ownership and scheduling boundaries would be incorrect.
+
+Queued footprint histories now have a separate differential replay,
+`PAL3_SCRIPT_OBJECT_GRID_ORACLE`: 45 original timelines, 360 transitions
+and 46,080 passability samples compare both complete occupancy layers,
+per-object bounds and queued predicate changes. They cover cached POL/CVD
+boxes, rectangle/polygon/circle writers, current position/yaw changes,
+type28 roll, the M15/2 and M22/3 rectangle exceptions, inactive writes,
+overlapping owners and the `g01.cvd`/kind4 `+4` skips.
+
+An important removal invariant is now controlled: kind9 **recomputes the
+shape at the current pose**, for both publication and removal. A nonzero
+removal DWORD writes slot255 through that same shape's rasterizer,
+unconditionally erasing any overlapping owner. It neither erases the old
+registered pose nor restores an underlying owner. Polygon/circle removal
+does not clear their entire bounding rectangle. The helper's enqueue-byte
+mask is separate from the dispatcher's full-DWORD removal test.
+
+The replay composes the production queue, box/pose, raster and predicate
+helpers in test-only mutable state. It is not a mutable API for the historical
+snapshot or a live actor-route owner. Poses, caches, overlapping slot writes
+and kind17 records are supplied; full restoration, resource/model lifetime
+and world scheduling remain unbound.
+
+The next lifecycle controls distinguish model cleanup from object reset.
+Sixteen original controls execute `429ca0` followed by `4243e0`, including
+queues of 0, 2, 30 and 80 records built by native enqueue helpers. With
+supplied cached POL/CVD boxes and null resource pointers, model cleanup
+changes the model kind to0 but leaves cached box bytes, predicates, slots,
+bounds, grids and queued records intact. This is not a request to unpublish
+an object's footprint.
+
+Object reset then clears source metadata/activity, parent/grid registration,
+slot ownership and stored bounds, and cancels pending records **without
+dispatching them**. Native queue growth and reset cancellation cross deque
+blocks in the larger controls. Crucially, reset still does **not** rewrite
+occupancy cells: stale source-ordinal bytes remain in both grids, while
+passability changes to raw terrain through the now-inactive metadata.
+These controls do not establish actual resource destruction, full object
+destruction, replacement/re-registration ordering or normal timed-dispatch
+block transitions. They are lifecycle evidence, not a host cleanup binding.
+
+The located reset callers are the record loader, object destructor and scene
+teardown. Scene teardown `41f8c0` resets all objects and then clears both grids;
+standalone-reset samples must not be interpreted as stale occupancy surviving
+a completed scene transition. The located direct callers of switch helper
+`42c030` belong to `42afa0`'s substate2 linked-plate handling, not a generic
+restore path.
+
+Saved-object restore is a separate `42b5b0` path. Original type5/type7 controls
+execute its runtime-SCN/state copy and ordered erase/republication against
+cached boxes. Saved low flags/pass-state are copied verbatim, not reclassified
+like authored source loading; the live pointer at object+34 is preserved.
+Type7 temporarily reinstalls the captured initial yaw to erase, then publishes
+the restored yaw. Type5 erases at the loaded current position and republishes
+at the saved position, or at the last saved waypoint for work-state3 outside
+substate1. A separate trailing source-field policy can move current position
+after publication without rebuilding the grid. These are native controls
+only; other restore types, the save-container/scene caller ordering and host
+live restoration remain unbound.
 
 Spell names and poison status use a basic trial window; spell VFX,
 screen tint and spell audio are **not rendered**. The production effect

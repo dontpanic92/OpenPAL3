@@ -5889,17 +5889,13 @@ fn shipped_mover_removes_and_rebuilds_its_navigation_footprint() {
     assert_eq!(navigation(), after);
 }
 
-#[test]
-fn native_hazard_collision_uses_pol_header_bounds_not_rendered_vertices() {
-    let mut hammer = node(2, 28, u16::MAX);
-    hammer.ladder_nav_coord1.0 = 1;
-
+fn pol_bounds_fixture(bounds: [f32; 6]) -> Vec<u8> {
     let mut data = b"POLY".to_vec();
     for value in [100u32, 1] {
         data.extend(value.to_le_bytes());
     }
     data.extend([0; 52]);
-    for value in [-1f32, 0., -1., 1., 100., 1.] {
+    for value in bounds {
         data.extend(value.to_le_bytes());
     }
     for value in [17u32, 3] {
@@ -5925,6 +5921,14 @@ fn native_hazard_collision_uses_pol_header_bounds_not_rendered_vertices() {
     for index in [0u16, 1, 2] {
         data.extend(index.to_le_bytes());
     }
+    data
+}
+
+#[test]
+fn native_hazard_collision_uses_pol_header_bounds_not_rendered_vertices() {
+    let mut hammer = node(2, 28, u16::MAX);
+    hammer.ladder_nav_coord1.0 = 1;
+    let data = pol_bounds_fixture([-1., 0., -1., 1., 100., 1.]);
 
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -5945,6 +5949,9 @@ fn native_hazard_collision_uses_pol_header_bounds_not_rendered_vertices() {
     );
     std::fs::remove_file(folder.join("test.pol")).unwrap();
     std::fs::remove_dir(folder).unwrap();
+    let model = crate::openpal3::loaders::pol::script_model_box(&entity).unwrap();
+    assert_eq!([model.size.x, model.size.y, model.size.z], [2., 100., 2.]);
+    assert_eq!(model.transform[1][3], 50.);
     let core = CoreScene::create();
     core.add_entity(CoreEntity::create("ROLE_0".into(), true));
     core.add_entity(entity);
@@ -5980,6 +5987,201 @@ fn native_hazard_collision_uses_pol_header_bounds_not_rendered_vertices() {
     assert_eq!(scene.update_hazard_damage(0., &mut 2.), Some(0.15));
     cache_player(&scene, Vec3::new(0., 120., 0.));
     assert_eq!(scene.update_hazard_damage(0., &mut 2.), None);
+}
+
+#[test]
+fn initial_navigation_captures_loaded_pol_by_source_ordinal_in_both_loading_paths() {
+    use crate::openpal3::loaders::nav_loader::{NavMap, NavMapPoint};
+    use radiance::comdef::ISceneExt;
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let folder = std::env::temp_dir().join(format!(
+        "yaobow-initial-nav-{}-{unique}",
+        std::process::id()
+    ));
+    let model_folder = folder.join("scene/m17/7");
+    std::fs::create_dir_all(&model_folder).unwrap();
+    std::fs::write(
+        model_folder.join("_first.pol"),
+        pol_bounds_fixture([0., 0., 0., 60., 10., 24.]),
+    )
+    .unwrap();
+    std::fs::write(
+        model_folder.join("_second.pol"),
+        pol_bounds_fixture([0., 0., 0., 12., 10., 12.]),
+    )
+    .unwrap();
+    for (deferred, source_layer) in [(false, 0), (true, 0), (false, 0x7f03), (true, 0x7f03)] {
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(&folder, None)),
+        ));
+        let mut first = node(91, 11, u16::MAX);
+        first.name = "_first.pol".into();
+        first.ladder_nav_coord1.0 = 0;
+        first.nav_layer = source_layer;
+        let mut second = first.clone();
+        second.name = "_second.pol".into();
+        second.active = 0;
+        second.position.x = 72.;
+        let mut missing = node(3, 10, u16::MAX);
+        missing.w24 = 255;
+        missing.nav_trigger_coord_min = (9, 3);
+        missing.nav_trigger_coord_max = (9, 3);
+        let core = CoreScene::create();
+        let scene = ScnScene::new(
+            core.clone(),
+            &assets,
+            "m17",
+            "7",
+            ScnFile {
+                cpk_name: "m17".into(),
+                scn_name: "7".into(),
+                scn_base_name: "7".into(),
+                scene_type: 0,
+                is_night: false,
+                skybox_id: 0,
+                roles: vec![],
+                nodes: vec![first, missing, second],
+            },
+            NavFile {
+                version: 1,
+                unknown2: vec![],
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new(0., 0., 0.),
+                    max_coord: Vec3::new(132., 0., 60.),
+                    width: 10,
+                    height: 4,
+                    map: (0..4)
+                        .map(|_| {
+                            (0..10)
+                                .map(|_| NavMapPoint {
+                                    height: 0.,
+                                    distance_to_border: 0x203,
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                }],
+            },
+        );
+        assert!(scene.script_initial_navigation().is_err());
+        if deferred {
+            scene.defer_loading();
+            assert_eq!(scene.advance_loading(), 0.8);
+            assert!(scene.script_initial_navigation().is_err());
+            assert_eq!(scene.advance_loading(), 0.85);
+        } else {
+            scene.load_objects_for_test();
+        }
+        let snapshot = scene.script_initial_navigation().unwrap();
+        let first = snapshot.object(0).unwrap();
+        let second = snapshot.object(2).unwrap();
+        assert_eq!(first.model_kind, 2);
+        assert_eq!(first.model_box.as_ref().unwrap().size.x, 60.);
+        assert_eq!(second.model_box.as_ref().unwrap().size.x, 12.);
+        assert_eq!(snapshot.object(1).unwrap().model_kind, 0);
+        assert!(snapshot.object(1).unwrap().model_box.is_none());
+        assert_eq!(first.footprint.as_ref().unwrap().bounds, [0, 0, 5, 2]);
+        assert_eq!(second.footprint.as_ref().unwrap().bounds, [6, 0, 7, 1]);
+        assert!(!snapshot.cell(0, 4, 1).unwrap().walkable);
+        assert!(snapshot.cell(0, 6, 0).unwrap().walkable);
+        assert!(snapshot.cell(0, 9, 3).unwrap().walkable);
+        let roots = core.root_entities();
+        assert_eq!(roots.len(), 2);
+        assert!(roots[0].visible());
+        assert!(!roots[1].visible());
+        scene.nav().set_script_group_passable(2, false);
+        assert_eq!(
+            scene
+                .nav()
+                .script_path_cell(0, 9, 3, None)
+                .unwrap()
+                .clearance,
+            0
+        );
+        assert_eq!(snapshot.cell(0, 9, 3).unwrap().clearance, 3);
+        roots[0]
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(999., 999., 999.));
+        assert_eq!(
+            snapshot
+                .object(0)
+                .unwrap()
+                .footprint
+                .as_ref()
+                .unwrap()
+                .bounds,
+            [0, 0, 5, 2]
+        );
+    }
+    for name in ["_first.pol", "_second.pol"] {
+        std::fs::remove_file(model_folder.join(name)).unwrap();
+    }
+    for path in [
+        &model_folder,
+        &folder.join("scene/m17"),
+        &folder.join("scene"),
+        &folder,
+    ] {
+        std::fs::remove_dir(path).unwrap();
+    }
+}
+
+#[test]
+fn initial_navigation_layer_normalization_does_not_skip_unsupported_objects() {
+    use crate::openpal3::loaders::nav_loader::{NavMap, NavMapPoint};
+    let mut object = node(91, 37, u16::MAX);
+    object.name.clear();
+    object.nav_layer = 0xff03;
+    let scene = scene_with_nav(
+        vec![object],
+        "m17",
+        NavFile {
+            version: 1,
+            unknown2: vec![],
+            maps: vec![NavMap {
+                layer_triggers: None,
+                min_coord: Vec3::new(0., 0., 0.),
+                max_coord: Vec3::new(12., 0., 12.),
+                width: 1,
+                height: 1,
+                map: vec![vec![NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 3,
+                }]],
+            }],
+        },
+        crate::GameType::PAL3,
+    );
+    scene.load_objects_for_test();
+    assert!(
+        scene
+            .script_initial_navigation()
+            .unwrap_err()
+            .to_string()
+            .contains("type37")
+    );
+}
+
+#[test]
+fn initial_navigation_snapshot_is_not_enabled_for_pal3a() {
+    let scene = scene_with_nav(
+        vec![],
+        "m17",
+        NavFile {
+            version: 1,
+            maps: vec![],
+            unknown2: vec![],
+        },
+        crate::GameType::PAL3A,
+    );
+    scene.load_objects_for_test();
+    assert!(scene.script_initial_navigation().is_err());
 }
 
 #[test]
@@ -6306,7 +6508,7 @@ impl ComponentFactory for UnusedFactory {
     }
 }
 
-fn node(id: u16, kind: u16, target: u16) -> ScnNode {
+pub(super) fn node(id: u16, kind: u16, target: u16) -> ScnNode {
     ScnNode {
         index: id,
         active: 1,
@@ -6517,6 +6719,172 @@ fn gate_nav() -> NavFile {
 }
 
 #[test]
+fn native_path_terrain_keeps_cost_separate_from_legacy_overrides() {
+    use super::ScriptPathObject;
+    let mut nav = gate_nav();
+    nav.maps[0].map[0][0].distance_to_border = 0xa55a0100;
+    nav.maps.extend(gate_nav().maps);
+    let scene = scene_with_nav(vec![], "m01", nav, crate::GameType::PAL3);
+    let nav = scene.nav();
+    assert_eq!(nav.get(0, 0, 0).unwrap().distance_to_border, 2);
+    let cell = nav.script_path_cell(0, 0, 0, None).unwrap();
+    assert!(!cell.walkable);
+    assert_eq!(cell.clearance, 0);
+    let cell = nav
+        .script_path_cell(
+            0,
+            0,
+            0,
+            Some(ScriptPathObject {
+                active: true,
+                kind: 5,
+                pass_state: true,
+                substate: 0,
+            }),
+        )
+        .unwrap();
+    assert!(cell.walkable);
+    assert_eq!(cell.clearance, 0);
+
+    nav.set_script_group_passable(2, true);
+    assert_eq!(nav.script_path_cell(0, 2, 0, None).unwrap().clearance, 5);
+    nav.set_script_group_passable(2, false);
+    assert!(!nav.script_path_cell(0, 2, 0, None).unwrap().walkable);
+    nav.set_script_group_passable(2, true);
+    assert_eq!(nav.script_path_cell(0, 2, 0, None).unwrap().clearance, 2);
+    assert_eq!(nav.script_path_cell(1, 2, 0, None).unwrap().clearance, 5);
+    assert_eq!(nav.get(0, 2, 0).unwrap().distance_to_border, 5);
+    for group in [-1, 256] {
+        nav.set_script_group_passable(group, false);
+        assert_eq!(nav.script_path_cell(0, 2, 0, None).unwrap().clearance, 2);
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_SCRIPT_TERRAIN_ORACLE from local original NAV mutations"]
+fn native_path_terrain_matches_original_group_history() {
+    use super::{ScriptPathObject, scene::Nav};
+    let oracle: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_SCRIPT_TERRAIN_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let width = oracle["width"].as_u64().unwrap() as usize;
+    let height = oracle["height"].as_u64().unwrap() as usize;
+    let nav_file = || NavFile {
+        version: 1,
+        maps: oracle["source"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|words| NavMap {
+                layer_triggers: None,
+                max_coord: Vec3::new((width + 1) as f32 * 12., 0., (height + 1) as f32 * 12.),
+                min_coord: Vec3::new(0., 0., 0.),
+                width: width as u32,
+                height: height as u32,
+                map: words
+                    .as_array()
+                    .unwrap()
+                    .chunks(width)
+                    .map(|row| {
+                        row.iter()
+                            .map(|word| NavMapPoint {
+                                height: 0.,
+                                distance_to_border: word.as_u64().unwrap() as u32,
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            })
+            .collect(),
+        unknown2: vec![],
+    };
+    let check = |nav: &Nav, layers: &serde_json::Value| {
+        for (layer, cells) in layers.as_array().unwrap().iter().enumerate() {
+            for (index, expected) in cells.as_array().unwrap().iter().enumerate() {
+                let object = (layer == 0 && index == 0).then_some(ScriptPathObject {
+                    active: true,
+                    kind: 5,
+                    pass_state: true,
+                    substate: 0,
+                });
+                let cell = nav
+                    .script_path_cell(
+                        layer,
+                        (index % width) as i32,
+                        (index / width) as i32,
+                        object,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    (cell.clearance, cell.walkable),
+                    (
+                        expected["clearance"].as_u64().unwrap() as u8,
+                        expected["walkable"].as_bool().unwrap()
+                    ),
+                    "layer {layer}, cell {index}"
+                );
+            }
+        }
+    };
+    for case in oracle["cases"].as_array().unwrap() {
+        let nav = Nav::new(nav_file(), true);
+        for state in case["states"].as_array().unwrap() {
+            if let Some(enabled) = state["enabled"].as_bool() {
+                nav.set_script_group_passable(case["group"].as_i64().unwrap() as i32, enabled);
+            }
+            check(&nav, &state["layers"]);
+        }
+    }
+    for case in oracle["initializations"].as_array().unwrap() {
+        let mut gate = node(31, 31, u16::MAX);
+        gate.name = case["name"].as_str().unwrap().into();
+        gate.nav_layer = case["layer"].as_u64().unwrap() as u16;
+        gate.active = case["active"].as_u64().unwrap() as u8;
+        let scene = scene_with_nav(
+            vec![gate],
+            case["scene"].as_str().unwrap(),
+            nav_file(),
+            crate::GameType::PAL3,
+        );
+        check(scene.nav(), &case["layers"]);
+    }
+}
+
+#[test]
+fn native_path_gate_terrain_tracks_activity_and_scene_restore() {
+    let mut gate = node(31, 31, u16::MAX);
+    gate.ladder_nav_coord1.0 = -2;
+    let nodes = vec![gate];
+    let scene = scene_with_nav(nodes.clone(), "m09", gate_nav(), crate::GameType::PAL3);
+    let clearance = |scene: &ScnScene| {
+        scene
+            .nav()
+            .script_path_cell(0, 2, 0, None)
+            .unwrap()
+            .clearance
+    };
+    assert_eq!(clearance(&scene), 0);
+    scene.set_mechanism_active(31, false);
+    assert_eq!(clearance(&scene), 2);
+    scene.set_mechanism_active(31, true);
+    assert_eq!(clearance(&scene), 0);
+    scene.trigger_mechanism(31);
+    scene.update_mechanisms(3.);
+    assert_eq!(clearance(&scene), 2);
+    scene.set_mechanism_active(31, true);
+    scene.update_mechanisms(0.);
+    assert_eq!(clearance(&scene), 0);
+    scene.set_mechanism_active(31, false);
+    let mut saved = PersistentState::new("OpenPAL3".into());
+    scene.snapshot_mechanisms(&mut saved);
+    let restored = scene_with_nav(nodes, "m09", gate_nav(), crate::GameType::PAL3);
+    restored.restore_mechanisms(&saved);
+    assert_eq!(clearance(&restored), 2);
+    assert_eq!(restored.nav().get(0, 2, 0).unwrap().distance_to_border, 5);
+}
+
+#[test]
 fn mechanism_gate_restores_easing_then_opens_only_m09_group_two_and_fires_link_once() {
     let mut gate = node(33, 31, 15);
     gate.ladder_nav_coord1.0 = -2;
@@ -6524,6 +6892,14 @@ fn mechanism_gate_restores_easing_then_opens_only_m09_group_two_and_fires_link_o
     let nodes = vec![gate, node(15, 23, u16::MAX)];
     let scene = scene_with_nav(nodes.clone(), "M09", gate_nav(), crate::GameType::PAL3);
     assert_eq!(scene.nav().get(0, 0, 0).unwrap().distance_to_border, 0);
+    assert_eq!(
+        scene
+            .nav()
+            .script_path_cell(0, 0, 0, None)
+            .unwrap()
+            .clearance,
+        0
+    );
     scene.trigger_mechanism(33);
     assert_eq!(scene.update_mechanisms(0.75), vec![500]);
     assert_eq!(scene.switch_state(15), 0);
@@ -6546,6 +6922,14 @@ fn mechanism_gate_restores_easing_then_opens_only_m09_group_two_and_fires_link_o
     assert_eq!(restored.switch_state(15), 1);
     assert_eq!(restored.nav().get(0, 0, 0).unwrap().distance_to_border, 2);
     assert_eq!(
+        restored
+            .nav()
+            .script_path_cell(0, 0, 0, None)
+            .unwrap()
+            .clearance,
+        2
+    );
+    assert_eq!(
         restored.get_distance_to_border_by_scene_coord(0, &Vec3::new(1., 0., 1.)),
         2.
     );
@@ -6559,6 +6943,14 @@ fn mechanism_gate_restores_easing_then_opens_only_m09_group_two_and_fires_link_o
     let reloaded = scene_with_nav(nodes.clone(), "m09", gate_nav(), crate::GameType::PAL3);
     reloaded.restore_mechanisms(&saved);
     assert_eq!(reloaded.nav().get(0, 0, 0).unwrap().distance_to_border, 2);
+    assert_eq!(
+        reloaded
+            .nav()
+            .script_path_cell(0, 0, 0, None)
+            .unwrap()
+            .clearance,
+        2
+    );
     reloaded.trigger_mechanism(33);
     assert!(reloaded.update_mechanisms(10.).is_empty());
     assert_eq!(reloaded.switch_state(15), 1);
@@ -6584,6 +6976,7 @@ fn mechanism_pal3a_retains_navigation_word_and_has_no_new_native_objects() {
     scene.snapshot_mechanisms(&mut saved);
     assert!(saved.mechanism_states("m09", "7").unwrap().is_empty());
     assert_eq!(scene.nav().get(0, 0, 0).unwrap().distance_to_border, 0x0200);
+    assert!(scene.nav().script_path_cell(0, 0, 0, None).is_none());
 }
 
 #[test]
@@ -6778,7 +7171,8 @@ fn mechanism_bridge_floor_tracks_rotation_activity_and_save_restore_without_chan
     assert_eq!(scene.get_height(0, (7., 12.)), 10.);
     assert_eq!(scene.nav().get(0, 7, 12).unwrap().distance_to_border, 2);
     assert_eq!(scene.nav().get(0, 12, 7).unwrap().distance_to_border, 0);
-    assert_eq!(scene.nav().get(0, 8, 12).unwrap().distance_to_border, 0);
+    assert_eq!(scene.nav().get(0, 8, 12).unwrap().distance_to_border, 2);
+    assert_eq!(scene.nav().get(0, 9, 12).unwrap().distance_to_border, 0);
     assert_eq!(scene.nav().get(1, 7, 12).unwrap().distance_to_border, 0);
     scene.trigger_mechanism(2);
     assert_eq!(scene.nav().get(0, 7, 12).unwrap().distance_to_border, 0);
@@ -6803,6 +7197,40 @@ fn mechanism_bridge_floor_tracks_rotation_activity_and_save_restore_without_chan
     assert_eq!(restored.nav().get(0, 12, 7).unwrap().distance_to_border, 0);
     restored.set_mechanism_active(2, true);
     assert_eq!(restored.nav().get(0, 12, 7).unwrap().distance_to_border, 2);
+}
+
+#[test]
+#[ignore = "requires PAL3_SCRIPT_OBJECT_NAVIGATION_ORACLE from local original object navigation"]
+fn object_navigation_platform_floor_matches_original_raster() {
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_NAVIGATION_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for case in native["floors"].as_array().unwrap() {
+        let scene = bridge_scene();
+        scene.update_mechanisms(0.);
+        if case["yaw"] == 90 {
+            scene.trigger_mechanism(2);
+            scene.update_mechanisms(3.);
+        } else {
+            assert_eq!(case["yaw"], 0);
+        }
+        for z in 0..15 {
+            for x in 0..15 {
+                let expected = case["cells"][(z * 15 + x) as usize] != u8::MAX;
+                let point = scene.nav().get(0, x, z).unwrap();
+                assert_eq!(
+                    point.distance_to_border > 1,
+                    expected,
+                    "cell ({x}, {z}) yaw {}",
+                    case["yaw"]
+                );
+                assert_eq!(scene.nav().get(1, x, z).unwrap().distance_to_border, 0);
+                let raw = scene.nav().script_path_cell(0, x, z, None).unwrap();
+                assert_eq!((raw.clearance, raw.walkable), (0, false));
+            }
+        }
+    }
 }
 
 fn bind_player(
@@ -7100,6 +7528,21 @@ fn transport_scene(path: ScnNode, passable: bool) -> ScnScene {
         },
         crate::GameType::PAL3,
     )
+}
+
+#[test]
+fn path_transport_floor_expands_both_local_axes() {
+    let scene = transport_scene(path_node(0), false);
+    attach_bounds(
+        &scene.get_root_object(5).unwrap(),
+        Vec3::new(-40., 0., -100.),
+        Vec3::new(40., 1., 100.),
+    );
+    scene.update_mechanisms(0.);
+    assert_eq!(scene.nav().get(0, 12, 10).unwrap().distance_to_border, 2);
+    assert_eq!(scene.nav().get(0, 13, 10).unwrap().distance_to_border, 0);
+    scene.set_mechanism_active(5, false);
+    assert_eq!(scene.nav().get(0, 12, 10).unwrap().distance_to_border, 0);
 }
 
 fn cache_player(scene: &ScnScene, position: Vec3) {

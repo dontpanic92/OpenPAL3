@@ -25,14 +25,15 @@ pub fn create_entity_from_cvd_model<P: AsRef<Path>>(
     name: String,
     visible: bool,
 ) -> ComRc<IEntity> {
+    let cvd = cvd_load_from_file(vfs, path.as_ref()).unwrap();
     let entity = CoreEntity::create(name, visible);
-    let mesh_component = CvdModelComponent::new(entity.clone(), component_factory.clone());
+    let mut mesh_component = CvdModelComponent::new(entity.clone(), component_factory.clone());
+    mesh_component.script_box = cvd.script_box;
     entity.add_component(
         ICvdModel::uuid(),
         crosscom::ComRc::from_object(mesh_component),
     );
 
-    let cvd = cvd_load_from_file(vfs, path.as_ref()).unwrap();
     for (_i, node) in cvd.models.iter().enumerate() {
         entity.attach(new_from_cvd_model_node(
             component_factory.clone(),
@@ -59,11 +60,13 @@ fn new_from_cvd_model_node<P: AsRef<Path>>(
     let mut scale_keyframes = None;
     let mut mesh_timestamps = vec![];
     let mut meshes = vec![];
+    let mut source_bounds = None;
     if let Some(model) = &node.model {
         position_keyframes = model.position_keyframes.clone();
         rotation_keyframes = model.rotation_keyframes.clone();
         scale_keyframes = model.scale_keyframes.clone();
         mesh_timestamps = model.mesh.unknown_data.clone();
+        source_bounds = model.mesh.source_bounds();
 
         for material in &model.mesh.materials {
             if material.triangles.is_none() || model.mesh.frames.is_empty() {
@@ -97,6 +100,8 @@ fn new_from_cvd_model_node<P: AsRef<Path>>(
         lighting: Cell::new(CvdLighting::default()),
         lighting_context: RefCell::new(None),
         meshes,
+        source_bounds,
+        script_box: None,
     };
 
     mesh_component.setup_transform(entity.clone(), scale_factor);
@@ -273,6 +278,8 @@ pub struct CvdModelComponent {
     lighting: Cell<CvdLighting>,
     lighting_context: RefCell<Option<CvdLightingContext>>,
     meshes: Vec<CvdMesh>,
+    source_bounds: Option<([f32; 3], [f32; 3])>,
+    script_box: Option<super::ScriptPathBox>,
 }
 
 ComObject_CvdModel!(super::CvdModelComponent);
@@ -344,6 +351,8 @@ impl CvdModelComponent {
             lighting: Cell::new(CvdLighting::default()),
             lighting_context: RefCell::new(None),
             meshes: vec![],
+            source_bounds: None,
+            script_box: None,
         }
     }
 
@@ -708,12 +717,19 @@ fn argb_color(color: u32) -> [f32; 4] {
     ]
 }
 
+/// Returns the load-time native box, without applying the entity's scene pose.
+pub fn script_model_box(entity: &ComRc<IEntity>) -> Option<super::ScriptPathBox> {
+    entity
+        .get_component(ICvdModel::uuid())?
+        .inner::<CvdModelComponent>()
+        .script_box
+        .clone()
+}
+
 pub(super) fn model_bounds(entity: &ComRc<IEntity>) -> Option<(Vec3, Vec3)> {
     let mut bounds = vec![];
     if let Some(component) = entity.get_component(ICvdModel::uuid()) {
-        for mesh in &component.inner::<CvdModelComponent>().meshes {
-            bounds.extend(mesh.bounds);
-        }
+        bounds.extend(component.inner::<CvdModelComponent>().source_bounds);
     }
     for child in entity.children() {
         if let Some((min, max)) = model_bounds(&child) {
@@ -738,6 +754,222 @@ mod animation_tests {
     use super::*;
     use crate::openpal3::loaders::cvd_loader::CvdTriangle;
     use radiance::rendering::{DepthMode, ShaderProgram};
+
+    #[test]
+    fn loaded_native_box_keeps_raw_axes_flat_topology_and_model_lifetime() {
+        use fileformats::pal3::cvd as raw;
+        use fileformats::rwbs::{Matrix44f, TexCoord};
+
+        fn node(x: f32, children: Vec<raw::CvdModelNode>) -> raw::CvdModelNode {
+            raw::CvdModelNode {
+                model: Some(raw::CvdModel {
+                    position_keyframes: Some(raw::CvdPositionKeyFrames {
+                        version: 3,
+                        frames: [x, x + 100.]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, x)| {
+                                let mut unknown = [0.; 10];
+                                unknown[1] = x;
+                                raw::CvdPositionKeyFrame {
+                                    timestamp: 10. + i as f32 * 10.,
+                                    unknown,
+                                }
+                            })
+                            .collect(),
+                    }),
+                    rotation_keyframes: Some(raw::CvdRotationKeyFrames {
+                        version: 3,
+                        frames: vec![raw::CvdRotationKeyFrame {
+                            timestamp: 10.,
+                            unknown: [0., 0., 0., 0., 1., 0., 0., 0., 0., 0.],
+                        }],
+                    }),
+                    scale_keyframes: Some(raw::CvdScaleKeyFrames {
+                        version: 3,
+                        frames: vec![raw::CvdScaleKeyFrame {
+                            timestamp: 10.,
+                            unknown: [0., 1., 1., 1., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0.],
+                        }],
+                    }),
+                    scale_factor: 1.,
+                    mesh: raw::CvdMesh {
+                        frame_count: 2,
+                        vertex_count: 2,
+                        frames: [
+                            [[-1., -2., -3.], [1., 2., 3.]],
+                            [[-5., -6., -7.], [5., 6., 7.]],
+                        ]
+                        .map(|frame| {
+                            frame
+                                .map(|position| raw::CvdVertex {
+                                    tex_coord: TexCoord { u: 0., v: 0. },
+                                    normal: [0., 0., 1.],
+                                    position,
+                                })
+                                .into_iter()
+                                .collect()
+                        })
+                        .into_iter()
+                        .collect(),
+                        frame_extra: vec![0., 10.],
+                        material_count: 0,
+                        materials: vec![],
+                    },
+                    matrix: Matrix44f([0.; 16]),
+                }),
+                children,
+            }
+        }
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("fixture.cvd"));
+                let _ = std::fs::remove_file(self.0.join("fixture.ani"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "yaobow-cvd-box-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap().as_nanos()
+        )));
+        std::fs::create_dir(&fixture.0).unwrap();
+        let write = |nodes| {
+            let mut bytes = vec![];
+            raw::write_cvd(
+                &mut bytes,
+                &raw::CvdFile {
+                    version: raw::CvdVersion::V2,
+                    models: nodes,
+                },
+            )
+            .unwrap();
+            std::fs::write(fixture.0.join("fixture.cvd"), bytes).unwrap();
+        };
+        let vfs = MiniFs::new(true).mount("/", mini_fs::LocalFs::new(&fixture.0));
+        let load = || {
+            create_entity_from_cvd_model(
+                Rc::new(super::super::mechanism_tests::UnusedFactory),
+                &vfs,
+                "/fixture.cvd",
+                "fixture".into(),
+                true,
+            )
+        };
+        write(vec![node(3., vec![])]);
+        let first = load();
+        let before = script_model_box(&first).unwrap();
+        assert_eq!(
+            [before.size.x, before.size.y, before.size.z],
+            [10., 12., 14.]
+        );
+        assert_eq!(before.transform[0][3], 3.);
+        first
+            .transform()
+            .borrow_mut()
+            .translate_local(&Vec3::new(3000., 0., 0.));
+        set_animation_time(&first, 7.);
+        let held = script_model_box(&first).unwrap();
+        assert_eq!(held.transform.floats(), before.transform.floats());
+        assert_eq!([held.size.x, held.size.y, held.size.z], [10., 12., 14.]);
+
+        write(vec![node(100., vec![node(3., vec![])])]);
+        let replacement = load();
+        let merged = script_model_box(&replacement).unwrap();
+        assert_eq!(
+            [merged.size.x, merged.size.y, merged.size.z],
+            [107., 14., 12.]
+        );
+        assert_eq!(script_model_box(&first).unwrap().transform[0][3], 3.);
+        let mut missing_track = node(3., vec![]);
+        missing_track.model.as_mut().unwrap().rotation_keyframes = None;
+        write(vec![missing_track]);
+        let unsupported = load();
+        assert!(script_model_box(&unsupported).is_none());
+        assert!(model_bounds(&unsupported).is_some());
+        write(vec![node(3., vec![])]);
+        std::fs::write(fixture.0.join("fixture.ani"), [0]).unwrap();
+        assert!(script_model_box(&load()).is_none());
+    }
+
+    #[test]
+    fn model_bounds_keep_all_source_vertices_independently_of_material_draws() {
+        use crate::openpal3::loaders::cvd_loader::{CvdMesh as SourceMesh, CvdModel};
+
+        for material_draw in [true, false] {
+            let frames = [
+                [[0., 0., 0.], [10., 20., 30.], [-100., -3., 5.]],
+                [[1., 2., 3.], [200., 40., -70.], [0., -20., 1.]],
+            ]
+            .map(|frame| {
+                frame
+                    .map(|[x, y, z]| CvdVertex {
+                        position: Vec3::new(x, y, z),
+                        normal: Vec3::new(0., 1., 0.),
+                        tex_coord: Vec2::new(0., 0.),
+                    })
+                    .into_iter()
+                    .collect()
+            })
+            .into_iter()
+            .collect();
+            let materials = if material_draw {
+                vec![CvdMaterial {
+                    unknown_byte: 0,
+                    color1: 0xffffffff,
+                    color2: 0xffffffff,
+                    color3: 0,
+                    color4: 0,
+                    texture_name: "unused.tga".into(),
+                    triangle_count: 1,
+                    triangles: Some(vec![CvdTriangle { indices: [0; 3] }]),
+                }]
+            } else {
+                vec![]
+            };
+            let node = CvdModelNode {
+                model: Some(CvdModel {
+                    unknown_byte: 1,
+                    scale_factor: 1.,
+                    position_keyframes: None,
+                    rotation_keyframes: None,
+                    scale_keyframes: None,
+                    mesh: SourceMesh {
+                        frame_count: 2,
+                        vertex_count: 3,
+                        frames,
+                        unknown_data: vec![0., 1.],
+                        material_count: materials.len() as u32,
+                        materials,
+                    },
+                }),
+                children: None,
+            };
+            let entity = new_from_cvd_model_node(
+                Rc::new(super::super::mechanism_tests::UnusedFactory),
+                &MiniFs::new(true),
+                "fixture.cvd",
+                &node,
+                true,
+            );
+            for time in [0., 1.] {
+                set_animation_time(&entity, time);
+                let (min, max) = model_bounds(&entity).unwrap();
+                assert_eq!([min.x, min.y, min.z], [-100., -20., -70.]);
+                assert_eq!([max.x, max.y, max.z], [200., 40., 30.]);
+            }
+            if material_draw {
+                let component = entity.get_component(ICvdModel::uuid()).unwrap();
+                assert_eq!(
+                    component.inner::<CvdModelComponent>().meshes[0].bounds,
+                    Some(([0., 0., 0.], [1., 2., 3.]))
+                );
+            }
+        }
+    }
 
     #[test]
     fn native_rotation_does_not_shrink_nonunit_or_linear_fallback_quaternions() {

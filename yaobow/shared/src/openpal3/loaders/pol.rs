@@ -1,10 +1,11 @@
+use crate::openpal3::scene::{ScriptMeshBounds, ScriptPathBox};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use fileformats::pol::{PolMaterialInfo, PolTriangle, PolVertex, read_pol};
+use fileformats::pol::{PolFile, PolMaterialInfo, PolTriangle, PolVertex, read_pol};
 use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{IEntity, IStaticMeshComponent};
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
-use radiance::math::Vec3;
+use radiance::math::{Mat44, Vec3};
 use radiance::rendering::{
     BlendMode, ComponentFactory, LightMapMaterialDef, MaterialDef, Pal3ActorMaterialDef,
     Pal3GeomMaterialDef, SimpleMaterialDef,
@@ -15,6 +16,45 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires PAL3_POL_CACHE_ORACLE from local original POL loading"]
+    fn model_boxes_match_original_pol_loading() {
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_POL_CACHE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in oracle["cases"].as_array().unwrap() {
+            let source: Vec<u8> = case["source"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|byte| byte.as_u64().unwrap() as u8)
+                .collect();
+            let pol = read_pol(&mut std::io::Cursor::new(source)).unwrap();
+            let model = native_model_box(&pol).unwrap();
+            for row in 0..4 {
+                for col in 0..4 {
+                    assert_eq!(
+                        model.transform[row][col].to_bits(),
+                        case["matrix"][col * 4 + row].as_u64().unwrap() as u32,
+                        "version {} count {} [{row}][{col}]",
+                        case["version"],
+                        pol.mesh_count
+                    );
+                }
+            }
+            assert_eq!(
+                [model.size.x, model.size.y, model.size.z].map(f32::to_bits),
+                std::array::from_fn(|axis| case["size"][axis].as_u64().unwrap() as u32)
+            );
+        }
+    }
+}
 
 pub fn create_entity_from_pol_model<P: AsRef<Path>>(
     component_factory: &Rc<dyn ComponentFactory>,
@@ -34,17 +74,43 @@ pub(crate) fn try_create_entity_from_pol_model<P: AsRef<Path>>(
     visible: bool,
 ) -> anyhow::Result<ComRc<IEntity>> {
     let entity = CoreEntity::create(name, visible);
-    let (geometries, bounds) = load_pol_model(vfs, path)?;
+    let (geometries, bounds, script_box) = load_pol_model(vfs, path)?;
     let mesh_component =
         StaticMeshComponent::new(entity.clone(), geometries, component_factory.clone());
     if let Some(bounds) = bounds {
         mesh_component.set_model_bounds(bounds);
+    }
+    if let Some(model) = script_box {
+        mesh_component.set_model_oriented_bounds(model.transform, model.size);
     }
     entity.add_component(
         IStaticMeshComponent::uuid(),
         crosscom::ComRc::from_object(mesh_component),
     );
     Ok(entity)
+}
+
+/// Returns the load-time native box, without applying the entity's scene pose.
+pub fn script_model_box(entity: &ComRc<IEntity>) -> Option<ScriptPathBox> {
+    let component = entity.get_component(IStaticMeshComponent::uuid())?;
+    let (transform, size) = component
+        .inner::<StaticMeshComponent>()
+        .model_oriented_bounds()?;
+    Some(ScriptPathBox { transform, size })
+}
+
+fn native_model_box(pol: &PolFile) -> Option<ScriptPathBox> {
+    // POL uses its root for one mesh, identity-framed children for multiple meshes.
+    let meshes: Vec<_> = pol
+        .meshes
+        .iter()
+        .map(|mesh| ScriptMeshBounds {
+            transform: Mat44::new_identity(),
+            min: Vec3::new(mesh.aabb_min.x, mesh.aabb_min.y, mesh.aabb_min.z),
+            max: Vec3::new(mesh.aabb_max.x, mesh.aabb_max.y, mesh.aabb_max.z),
+        })
+        .collect();
+    ScriptPathBox::from_mesh_bounds(Mat44::new_identity(), &meshes).ok()
 }
 
 pub(crate) fn create_menu_preview(
@@ -101,9 +167,10 @@ pub(crate) fn create_menu_preview(
 fn load_pol_model<P: AsRef<Path>>(
     vfs: &MiniFs,
     path: P,
-) -> anyhow::Result<(Vec<Geometry>, Option<(Vec3, Vec3)>)> {
+) -> anyhow::Result<(Vec<Geometry>, Option<(Vec3, Vec3)>, Option<ScriptPathBox>)> {
     let mut reader = BufReader::new(vfs.open(&path)?);
     let pol = read_pol(&mut reader)?;
+    let script_box = native_model_box(&pol);
     // Original 0x10015ed9 loads these bounds; 0x429c5d caches GetTotalOBBox.
     let bounds = pol
         .meshes
@@ -141,7 +208,7 @@ fn load_pol_model<P: AsRef<Path>>(
         }
     }
 
-    Ok((geometries, bounds))
+    Ok((geometries, bounds, script_box))
 }
 
 pub(crate) fn load_battle_weapon(

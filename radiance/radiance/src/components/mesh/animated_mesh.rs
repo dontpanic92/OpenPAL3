@@ -29,6 +29,7 @@ pub struct AnimatedMeshComponent {
     alpha_override: Cell<Option<f32>>,
     rendering: RefCell<Weak<RenderingComponent>>,
     rendered_time: Cell<f32>,
+    playback_paused: Cell<bool>,
 }
 
 #[derive(PartialEq, Copy, Clone)]
@@ -64,6 +65,7 @@ impl AnimatedMeshComponent {
             alpha_override: Cell::new(None),
             rendering: RefCell::new(Weak::new()),
             rendered_time: Cell::new(0.),
+            playback_paused: Cell::new(false),
             props: RefCell::new(AnimatedMeshComponentProps {
                 morph_targets: vec![],
                 model_bounds: None,
@@ -146,6 +148,19 @@ impl AnimatedMeshComponent {
         self.animation_events
             .borrow_mut()
             .set_capture_events(enabled);
+    }
+
+    pub fn set_playback_paused(&self, paused: bool) {
+        self.playback_paused.set(paused);
+    }
+
+    pub fn restore_rendering(&self) {
+        if self.props().morph_targets.is_empty() {
+            return;
+        }
+        let time = self.rendered_time.get();
+        self.load_geometries(&self.props().morph_targets[0].geometries);
+        self.render_pose(time);
     }
 
     pub fn take_animation_events(&self) -> Vec<AnimationEvent> {
@@ -427,8 +442,12 @@ impl AnimatedMeshComponent {
     }
 
     fn render(&self, timestamp: f32) {
-        self.rendered_time.set(timestamp);
         self.animation_events.borrow_mut().tick_to(timestamp);
+        self.render_pose(timestamp);
+    }
+
+    fn render_pose(&self, timestamp: f32) {
+        self.rendered_time.set(timestamp);
         if self.entity.get_rendering_component().is_none() {
             return;
         }
@@ -463,6 +482,11 @@ impl IComponentImpl for AnimatedMeshComponent {
         let anim_state = self.props().morph_animation_state;
 
         if self.props().morph_targets.is_empty() {
+            return;
+        }
+
+        if self.playback_paused.get() {
+            self.render_pose(self.rendered_time.get());
             return;
         }
 

@@ -1,9 +1,9 @@
-use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
+use std::{cell::RefCell, io, rc::Rc};
 
 use fileformats::pal3::effect::{
     EffectCatalog, EffectKind, EffectObject, EffectTemplate, EffectTrack,
 };
-use radiance::audio::{AudioMemorySource, Codec};
+use radiance::audio::{AudioMemorySource, AudioSourceState, Codec};
 
 use crate::openpal3::states::global_state::GlobalState;
 
@@ -20,7 +20,7 @@ pub struct AudioCue {
 
 impl AudioCue {
     /// Native audio cues are non-positional, single plays. Their sources live
-    /// in the world sound pool until completion, not until the effect track ends.
+    /// in the shared world sound pool, independently of the effect track.
     pub fn play(&self, state: &mut GlobalState) -> io::Result<()> {
         state.play_combat_sound(&self.name)
     }
@@ -38,17 +38,16 @@ pub(super) fn victory_cleanup_cues(battle: &BattleState) -> Vec<AudioCue> {
 
 #[derive(Default)]
 pub struct CombatAudioBank {
-    sources: HashMap<String, CachedVoice>,
+    sources: Vec<CachedVoice>,
+    replacement: usize,
 }
 
 struct CachedVoice {
+    name: String,
     source: Rc<RefCell<Box<dyn AudioMemorySource>>>,
-    looping: bool,
 }
 
 impl CombatAudioBank {
-    /// Native 0x53dfb0 caches by cue name; gbSound2DNode::Play reuses its sample
-    /// handle. Repeating a cue restarts it instead of adding an overlapping voice.
     pub fn play(
         &mut self,
         name: &str,
@@ -65,33 +64,52 @@ impl CombatAudioBank {
         load: impl FnOnce(&str) -> io::Result<Vec<u8>>,
         create: impl FnOnce() -> Box<dyn AudioMemorySource>,
     ) -> io::Result<Rc<RefCell<Box<dyn AudioMemorySource>>>> {
-        if let Some(voice) = self.sources.get_mut(name) {
-            if voice.looping == looping {
-                voice.source.borrow_mut().restart();
-            } else {
-                voice.source.borrow_mut().restart_with_looping(looping);
-                voice.looping = looping;
-            }
+        self.play_with_count(name, if looping { 0 } else { 1 }, load, create)
+    }
+
+    pub fn play_with_count(
+        &mut self,
+        name: &str,
+        count: u32,
+        load: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+        create: impl FnOnce() -> Box<dyn AudioMemorySource>,
+    ) -> io::Result<Rc<RefCell<Box<dyn AudioMemorySource>>>> {
+        // Native 0x53dfb0 checks only the first matching name, not later
+        // stopped duplicates when that first voice is still playing.
+        if let Some(voice) = self
+            .sources
+            .iter()
+            .find(|voice| voice.name.eq_ignore_ascii_case(name))
+            .filter(|voice| voice.source.borrow().state() != AudioSourceState::Playing)
+        {
+            voice.source.borrow_mut().restart_with_count(count);
             return Ok(voice.source.clone());
         }
         let data = load(name)?;
         let mut source = create();
         source.set_data(data, Codec::Wav);
         source.set_relative(true);
-        source.play(looping);
         let source = Rc::new(RefCell::new(source));
-        self.sources.insert(
-            name.to_owned(),
-            CachedVoice {
-                source: source.clone(),
-                looping,
-            },
-        );
+        let voice = CachedVoice {
+            name: name.to_owned(),
+            source: source.clone(),
+        };
+        if self.sources.len() < 32 {
+            self.sources.push(voice);
+        } else {
+            self.sources[self.replacement].source.borrow_mut().stop();
+            self.sources[self.replacement] = voice;
+            self.replacement = (self.replacement + 1) % 32;
+        }
+        source.borrow_mut().restart_with_count(count);
         Ok(source)
     }
 
     pub fn stop(&mut self, name: &str) {
-        if let Some(voice) = self.sources.get(name) {
+        if let Some(voice) = self.sources.iter().find(|voice| {
+            voice.name.eq_ignore_ascii_case(name)
+                && voice.source.borrow().state() == AudioSourceState::Playing
+        }) {
             voice.source.borrow_mut().stop();
         }
     }
@@ -185,7 +203,10 @@ impl AudioPlayback {
 mod tests {
     use super::*;
     use radiance::audio::{AudioSource, AudioSourceState};
-    use std::sync::{Arc, Mutex};
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
 
     struct RecordedSource(Arc<Mutex<Vec<&'static str>>>);
 
@@ -197,6 +218,10 @@ mod tests {
         }
         fn restart(&mut self) {
             self.0.lock().unwrap().push("restart");
+        }
+        fn restart_with_count(&mut self, count: u32) {
+            assert_eq!(count, 1);
+            self.0.lock().unwrap().push("play");
         }
         fn pause(&mut self) {}
         fn resume(&mut self) {}
@@ -272,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_combat_cue_restarts_cached_voice_without_reloading_or_overlapping() {
+    fn busy_same_name_cues_overlap_even_with_different_casing() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut bank = CombatAudioBank::default();
         let first = bank
@@ -284,15 +309,15 @@ mod tests {
             .unwrap();
         let second = bank
             .play(
-                "wd168",
-                |_| panic!("cached sound must not reload"),
-                || panic!("cached sound must not allocate another voice"),
+                "WD168",
+                |_| Ok(vec![]),
+                || Box::new(RecordedSource(calls.clone())),
             )
             .unwrap();
-        assert!(Rc::ptr_eq(&first, &second));
+        assert!(!Rc::ptr_eq(&first, &second));
         assert_eq!(
             *calls.lock().unwrap(),
-            ["data", "relative", "play", "restart"]
+            ["data", "relative", "play", "data", "relative", "play"]
         );
         let other = bank
             .play(
@@ -361,7 +386,6 @@ mod tests {
                             .play(
                                 &cue.name,
                                 |name| {
-                                    assert_eq!(pass, 0, "A repeated graph must use cached WAVs");
                                     let bytes = vfs.read_to_end(format!("/snd/{name}.wav"))?;
                                     assert_eq!(&bytes[..4], b"RIFF");
                                     Ok(bytes)
@@ -370,7 +394,7 @@ mod tests {
                             )
                             .unwrap();
                         if let Some(prior) = voices.insert(cue.name, voice.clone()) {
-                            assert!(Rc::ptr_eq(&prior, &voice));
+                            assert!(!Rc::ptr_eq(&prior, &voice));
                         }
                         played += 1;
                     }
@@ -383,8 +407,8 @@ mod tests {
                 assert_eq!(*calls.lock().unwrap(), before);
             }
         }
-        assert!(!calls.lock().unwrap().contains(&"stop"));
-        assert!(calls.lock().unwrap().contains(&"restart"));
+        assert!(bank.sources.len() <= 32);
+        assert!(!calls.lock().unwrap().contains(&"restart"));
     }
 
     struct LoopVoice {
@@ -412,6 +436,11 @@ mod tests {
             self.state = AudioSourceState::Playing;
             self.calls.lock().unwrap().push(format!("rewind:{looping}"));
         }
+        fn restart_with_count(&mut self, count: u32) {
+            self.looping = count == 0;
+            self.state = AudioSourceState::Playing;
+            self.calls.lock().unwrap().push(format!("count:{count}"));
+        }
         fn pause(&mut self) {
             self.state = AudioSourceState::Paused;
         }
@@ -435,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn travel_loop_switches_rewind_one_cached_voice_and_stop_without_reloading() {
+    fn stopping_one_overlap_allows_first_voice_reuse_with_a_new_count() {
         let calls = Arc::new(Mutex::new(vec![]));
         let mut bank = CombatAudioBank::default();
         let source = bank
@@ -456,13 +485,21 @@ mod tests {
             .play_with_looping(
                 "we011",
                 true,
-                |_| panic!("cached voice must not reload"),
-                || panic!("cached voice must not allocate"),
+                |_| Ok(vec![]),
+                || {
+                    Box::new(LoopVoice {
+                        calls: calls.clone(),
+                        state: AudioSourceState::Stopped,
+                        looping: false,
+                    })
+                },
             )
             .unwrap();
-        assert!(Rc::ptr_eq(&source, &same));
+        assert!(!Rc::ptr_eq(&source, &same));
+        let overlap = same;
         bank.stop("we011");
         assert_eq!(source.borrow().state(), AudioSourceState::Stopped);
+        assert_eq!(overlap.borrow().state(), AudioSourceState::Playing);
         let same = bank
             .play_with_looping(
                 "we011",
@@ -475,10 +512,139 @@ mod tests {
         assert_eq!(source.borrow().state(), AudioSourceState::Playing);
         bank.stop("missing");
         bank.stop("we011");
+        assert_eq!(overlap.borrow().state(), AudioSourceState::Playing);
+        bank.stop("WE011");
         assert_eq!(
             *calls.lock().unwrap(),
-            ["play:true", "restart:true", "stop", "rewind:false", "stop"]
+            ["count:0", "count:0", "stop", "count:1", "stop", "stop"]
         );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_SOUND_ORACLE; original pool, node and backend controls"]
+    fn sound_pool_replays_original_requests_completions_and_cyclic_replacement() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_SOUND_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut bank = CombatAudioBank::default();
+        let mut voices: Vec<Rc<RefCell<Box<dyn AudioMemorySource>>>> = vec![];
+        let calls = Arc::new(Mutex::new(vec![]));
+        for action in native["actions"].as_array().unwrap() {
+            if action["kind"] == "complete" {
+                voices[action["voice"].as_u64().unwrap() as usize]
+                    .borrow_mut()
+                    .stop();
+                continue;
+            }
+            let name = action["name"].as_str().unwrap();
+            let count = action["count"].as_i64().unwrap() as i32;
+            if count == -1 {
+                bank.stop(name);
+            } else {
+                let result = bank.play_with_count(
+                    name,
+                    count as u32,
+                    |name| {
+                        if name == "missing" {
+                            Err(io::Error::from(io::ErrorKind::NotFound))
+                        } else {
+                            Ok(vec![])
+                        }
+                    },
+                    || {
+                        Box::new(LoopVoice {
+                            calls: calls.clone(),
+                            state: AudioSourceState::Stopped,
+                            looping: false,
+                        })
+                    },
+                );
+                if action["played"].is_null() {
+                    assert!(result.is_err(), "{action}");
+                } else {
+                    let source = result.unwrap();
+                    let id = if let Some(id) = voices.iter().position(|v| Rc::ptr_eq(v, &source)) {
+                        id
+                    } else {
+                        voices.push(source);
+                        voices.len() - 1
+                    };
+                    assert_eq!(id, action["played"].as_u64().unwrap() as usize, "{action}");
+                    assert_eq!(
+                        calls.lock().unwrap().last(),
+                        Some(&format!("count:{}", count as u32))
+                    );
+                }
+            }
+            let pool: Vec<_> = bank
+                .sources
+                .iter()
+                .map(|voice| {
+                    serde_json::json!({
+                        "name": voice.name,
+                        "voice": voices.iter().position(|v| Rc::ptr_eq(v, &voice.source)).unwrap(),
+                    })
+                })
+                .collect();
+            assert_eq!(serde_json::json!(pool), action["pool"], "{action}");
+            let playing: Vec<_> = voices
+                .iter()
+                .map(|v| v.borrow().state() == AudioSourceState::Playing)
+                .collect();
+            assert_eq!(serde_json::json!(playing), action["playing"], "{action}");
+        }
+    }
+
+    #[test]
+    fn bounded_pool_stops_replaced_voices_but_failed_loads_do_not_evict() {
+        let calls = Arc::new(Mutex::new(vec![]));
+        let mut bank = CombatAudioBank::default();
+        let mut voices = vec![];
+        for id in 0..34 {
+            let source = bank
+                .play(
+                    &format!("voice{id}"),
+                    |_| Ok(vec![]),
+                    || {
+                        Box::new(LoopVoice {
+                            calls: calls.clone(),
+                            state: AudioSourceState::Stopped,
+                            looping: false,
+                        })
+                    },
+                )
+                .unwrap();
+            voices.push(source);
+        }
+        assert_eq!(voices[0].borrow().state(), AudioSourceState::Stopped);
+        assert_eq!(voices[1].borrow().state(), AudioSourceState::Stopped);
+        assert_eq!(voices[2].borrow().state(), AudioSourceState::Playing);
+        assert!(
+            bank.play(
+                "missing",
+                |_| Err(io::ErrorKind::NotFound.into()),
+                || {
+                    panic!("failed load must not allocate");
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(voices[2].borrow().state(), AudioSourceState::Playing);
+        bank.play(
+            "next",
+            |_| Ok(vec![]),
+            || {
+                Box::new(LoopVoice {
+                    calls,
+                    state: AudioSourceState::Stopped,
+                    looping: false,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(voices[2].borrow().state(), AudioSourceState::Stopped);
+        assert_eq!(voices[3].borrow().state(), AudioSourceState::Playing);
     }
 
     #[test]

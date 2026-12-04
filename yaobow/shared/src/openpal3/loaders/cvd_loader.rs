@@ -50,6 +50,23 @@ pub struct CvdMesh {
     pub materials: Vec<CvdMaterial>,
 }
 
+impl CvdMesh {
+    pub(crate) fn source_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        let mut positions = self
+            .frames
+            .iter()
+            .flatten()
+            .map(|vertex| [vertex.position.x, vertex.position.y, vertex.position.z]);
+        let first = positions.next()?;
+        Some(positions.fold((first, first), |(min, max), point| {
+            (
+                std::array::from_fn(|axis| min[axis].min(point[axis])),
+                std::array::from_fn(|axis| max[axis].max(point[axis])),
+            )
+        }))
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CvdPositionKeyFrame {
     pub timestamp: f32,
@@ -129,6 +146,8 @@ pub struct CvdFile {
     pub magic: [u8; 4],
     pub model_count: u32,
     pub models: Vec<CvdModelNode>,
+    #[serde(skip)]
+    pub(crate) script_box: Option<crate::openpal3::scene::ScriptPathBox>,
 }
 
 pub fn cvd_load_from_file<P: AsRef<Path>>(
@@ -136,36 +155,40 @@ pub fn cvd_load_from_file<P: AsRef<Path>>(
     path: P,
 ) -> Result<CvdFile, Box<dyn Error>> {
     let mut reader = BufReader::new(vfs.open(&path).unwrap());
+    let mut ani_path: PathBuf = path.as_ref().to_path_buf();
+    ani_path.set_extension("ani");
+    let has_ani = ani_path.exists() || vfs.open(&ani_path).is_ok();
+    if has_ani {
+        println!("Found ani file {:?} which isn't supported yet", ani_path);
+    }
+    cvd_load_from_reader(&mut reader, has_ani)
+}
+
+pub(super) fn cvd_load_from_reader(
+    reader: &mut dyn Read,
+    has_ani: bool,
+) -> Result<CvdFile, Box<dyn Error>> {
     let mut magic = [0u8; 4];
     reader.read_exact(&mut magic).unwrap();
 
     let version = raw::CvdVersion::from_magic(magic).expect("Not a valid cvd file");
-    let unknown_float = if version.has_material_extra() {
-        0.5
-    } else {
-        0.4
-    };
-
-    let mut ani_path: PathBuf = path.as_ref().to_path_buf();
-    ani_path.set_extension("ani");
-    if ani_path.exists() {
-        println!("Found ani file {:?} which isn't supported yet", ani_path);
-    }
-
     let model_count = reader.read_u32::<LittleEndian>().unwrap();
 
     let mut models = vec![];
     for _i in 0..model_count {
-        let model = cvd_load_model(&mut reader, unknown_float).unwrap();
-        if let Some(model) = model {
-            models.push(model);
-        }
+        models.push(raw::read_model_node(reader, version)?);
     }
+    let script_box = if has_ani {
+        None
+    } else {
+        super::cvd_model_box::cached_box(&models).ok()
+    };
 
     Ok(CvdFile {
         magic,
         model_count,
-        models,
+        models: models.into_iter().map(convert_model_node).collect(),
+        script_box,
     })
 }
 
@@ -407,6 +430,60 @@ mod tests {
             let converted = convert_mesh(mesh);
             assert_eq!(converted.unknown_data[0], 0.);
             assert_eq!(converted.unknown_data[1..], times[1..]);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_CVD_BOUNDS_ORACLE from local original mesh loader"]
+    fn source_mesh_bounds_match_original_vertex_scan() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_CVD_BOUNDS_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["cases"].as_array().unwrap() {
+            let frames: Vec<Vec<_>> = case["frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|frame| {
+                    frame
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|point| raw::CvdVertex {
+                            tex_coord: fileformats::rwbs::TexCoord { u: 0., v: 0. },
+                            normal: [0., 0., 1.],
+                            position: std::array::from_fn(|axis| {
+                                point[axis].as_f64().unwrap() as f32
+                            }),
+                        })
+                        .collect()
+                })
+                .collect();
+            let mesh = convert_mesh(raw::CvdMesh {
+                frame_count: frames.len() as u32,
+                vertex_count: frames[0].len() as u32,
+                frame_extra: vec![0.; frames.len()],
+                frames,
+                material_count: 0,
+                materials: vec![],
+            });
+            let bounds: Vec<_> = case["bounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap() as f32)
+                .collect();
+            assert_eq!(
+                mesh.source_bounds(),
+                Some((
+                    [bounds[0], bounds[2], -bounds[4]],
+                    [bounds[3], bounds[5], -bounds[1]]
+                )),
+                "asset {} node {}",
+                case["asset"],
+                case["node"]
+            );
         }
     }
 }

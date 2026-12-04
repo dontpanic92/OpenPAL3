@@ -44,6 +44,23 @@ pub struct ScnNode {
 }
 
 impl ScnNode {
+    /// PAL3 41fb47 clamps only the low layer byte before object registration.
+    pub(crate) fn script_nav_layer(&self, map_count: usize) -> u16 {
+        if usize::from(self.nav_layer as u8) < map_count {
+            self.nav_layer
+        } else {
+            self.nav_layer & 0xff00
+        }
+    }
+
+    /// PAL3 422430 replaces SCN +0x24's low byte before navigation initialization.
+    pub(crate) fn script_flags(&self) -> u8 {
+        let kind = self.node_type as u8;
+        let rectangle = matches!(kind, 0..=6 | 13..=14 | 29 | 32..=33 | 35..=39 | 44);
+        let secondary = matches!(kind, 11..=12 | 14..=16 | 19..=20 | 23..=24 | 26..=27 | 41..=42);
+        u8::from(rectangle) | (u8::from(secondary) << 1)
+    }
+
     /// Authored local X-axis angle in degrees: SCN +0x184, native object +0x230.
     pub(crate) fn pitch(&self) -> f32 {
         self.dw184
@@ -352,6 +369,141 @@ fn decode_node_path(count: u32, bytes: &[u8]) -> Vec<Vec3> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn navigation_node(
+        kind: u16,
+        substate: i32,
+        parameter: i32,
+        pass: u8,
+        switched: u8,
+    ) -> ScnNode {
+        let mut data = vec![0; 620];
+        data[0] = 91;
+        data[1] = 255;
+        data[3] = switched;
+        data[4..16].copy_from_slice(b"fixture.cvd\0");
+        data[0x25] = pass;
+        data[0x48..0x4a].copy_from_slice(&kind.to_le_bytes());
+        data[0x4c..0x50].copy_from_slice(&substate.to_le_bytes());
+        data[0x58..0x5c].copy_from_slice(&parameter.to_le_bytes());
+        read_scn_node(&mut Cursor::new(data), GameType::PAL3)
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_OBJECT_LAYER_ORACLE from local original scene-load layer translation"]
+    fn object_navigation_layers_match_original_scene_load() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_LAYER_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut node = navigation_node(0xab07, 0, 0, 0, 0);
+        for case in native["cases"].as_array().unwrap() {
+            node.nav_layer = case["source"].as_u64().unwrap() as u16;
+            assert_eq!(
+                case["layer"],
+                node.script_nav_layer(case["count"].as_u64().unwrap() as usize)
+            );
+            assert_eq!(case["source"], node.nav_layer);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_RECORD_ORACLE from local original object reset/copy"]
+    fn object_navigation_source_records_match_original_reset_and_copy() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_RECORD_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for (kind, flags) in native["flags"].as_array().unwrap().iter().enumerate() {
+            let node = navigation_node(kind as u16 | 0xab00, 0, 0, 0, 0);
+            assert_eq!(u64::from(node.script_flags()), flags.as_u64().unwrap());
+        }
+        for case in native["copies"].as_array().unwrap() {
+            let source: Vec<u8> = case["source"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|byte| byte.as_u64().unwrap() as u8)
+                .collect();
+            let mut reader = Cursor::new(source);
+            let node = read_scn_node(&mut reader, GameType::PAL3);
+            let runtime = &case["runtime"];
+            assert_eq!(reader.position(), 620);
+            assert_eq!(runtime["flags"], node.script_flags());
+            assert_eq!(runtime["pass_state"], node.w24 >> 8);
+            assert_eq!(runtime["active"], node.active);
+            for (axis, coordinate) in [node.position.x, node.position.y, node.position.z]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(runtime["position"][axis], coordinate.to_bits());
+            }
+            assert_eq!(runtime["yaw"], node.rotation.to_bits());
+            assert_eq!(runtime["pitch"], node.pitch().to_bits());
+            assert_eq!(runtime["roll"], 0);
+            assert_eq!(runtime["slot"], u8::MAX);
+            assert_eq!(node.w24 as u8, case["authored"].as_u64().unwrap() as u8);
+        }
+    }
+
+    #[test]
+    fn object_navigation_initialization_uses_scn_parameters_not_switch_or_floor_state() {
+        use crate::openpal3::scene::ScriptPathObject;
+        let mut node = navigation_node(0x105, 0, 0, 0, 0);
+        let object = ScriptPathObject::initial_for_node(&node).unwrap();
+        assert!(object.active && object.pass_state);
+        assert_eq!(object.kind, 5);
+        node = navigation_node(22, 0, 256, 1, 1);
+        assert!(
+            !ScriptPathObject::initial_for_node(&node)
+                .unwrap()
+                .pass_state
+        );
+        node = navigation_node(0, 2, 0, 128, 0);
+        assert!(
+            ScriptPathObject::initial_for_node(&node)
+                .unwrap()
+                .pass_state
+        );
+        node = navigation_node(37, 1, 0, 1, 0);
+        assert!(ScriptPathObject::initial_for_node(&node).is_err());
+        node.name = "+3".into();
+        assert!(
+            ScriptPathObject::initial_for_node(&node)
+                .unwrap()
+                .pass_state
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_OBJECT_NAVIGATION_ORACLE from local original object navigation"]
+    fn object_navigation_initialization_matches_original() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_NAVIGATION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["initial"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(native["specials"].as_array().unwrap())
+        {
+            let mut node = navigation_node(
+                case["kind"].as_u64().unwrap() as u16,
+                case["substate"].as_i64().unwrap() as i32,
+                case["parameter"].as_i64().unwrap() as i32,
+                case["authored_pass"].as_u64().unwrap() as u8,
+                case["switched"].as_u64().unwrap() as u8,
+            );
+            if case["special"] == true {
+                node.name = "+3".into();
+            }
+            let object = crate::openpal3::scene::ScriptPathObject::initial_for_node(&node).unwrap();
+            assert_eq!(object.kind, case["kind"].as_u64().unwrap() as u8);
+            assert_eq!(object.substate, case["substate"].as_u64().unwrap() as u32);
+            assert_eq!(object.pass_state, case["pass_state"] != 0, "{case}");
+        }
+    }
 
     #[test]
     fn mechanism_node_id_is_not_packed_with_active_flag() {

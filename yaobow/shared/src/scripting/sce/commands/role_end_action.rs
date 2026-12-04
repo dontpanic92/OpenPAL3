@@ -1,11 +1,12 @@
 use crate::{
     openpal3::{
         directors::SceneManagerExtensions,
-        scene::{RoleAnimationRepeatMode, RoleState},
+        scene::{RoleAnimationRepeatMode, RoleController, RoleState},
     },
     scripting::sce::{SceCommand, SceState},
 };
 
+use super::role_show_action::RoleActionWait;
 use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
@@ -13,9 +14,22 @@ use radiance::comdef::ISceneManager;
 #[derive(Debug, Clone)]
 pub struct SceCommandRoleEndAction {
     role_id: i32,
+    native: RoleActionWait,
 }
 
 impl SceCommand for SceCommandRoleEndAction {
+    fn initialize(&mut self, scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
+        if state.asset_mgr().game() != crate::GameType::PAL3 {
+            return;
+        }
+        if let Some(entity) = scene_manager.get_resolved_role(state, self.role_id) {
+            if let Some(owner) = RoleController::get_role_controller(entity) {
+                owner.inner::<RoleController>().end_script_action();
+                self.native.attach(owner);
+            }
+        }
+    }
+
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
@@ -23,6 +37,9 @@ impl SceCommand for SceCommandRoleEndAction {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
+        if state.asset_mgr().game() == crate::GameType::PAL3 {
+            return self.native.poll();
+        }
         scene_manager
             .resolve_role_mut_do(state, self.role_id, |_, rc| {
                 // A looping action (`RoleShowAction` mode `-1`) wraps forever and
@@ -46,6 +63,9 @@ impl SceCommand for SceCommandRoleEndAction {
 
 impl SceCommandRoleEndAction {
     pub fn new(role_id: i32) -> Self {
-        Self { role_id }
+        Self {
+            role_id,
+            native: RoleActionWait::default(),
+        }
     }
 }

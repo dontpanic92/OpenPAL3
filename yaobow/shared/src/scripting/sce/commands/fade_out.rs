@@ -1,5 +1,8 @@
 use super::fade_in::SCE_COMMAND_FADE_IN_TIMEOUT;
-use crate::scripting::sce::{SceCommand, SceState};
+use crate::scripting::sce::{
+    SceCommand, SceState,
+    fade::{FadeKind, FadeWait},
+};
 use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
@@ -7,6 +10,7 @@ use radiance::comdef::ISceneManager;
 #[derive(Debug, Clone)]
 pub struct SceCommandFadeOut {
     spent: f32,
+    native: FadeWait,
 }
 
 impl SceCommand for SceCommandFadeOut {
@@ -17,6 +21,9 @@ impl SceCommand for SceCommandFadeOut {
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool {
+        if let Some(done) = state.poll_native_fade(&mut self.native) {
+            return done;
+        }
         let opacity = self.spent / SCE_COMMAND_FADE_IN_TIMEOUT;
 
         state.set_curtain(opacity);
@@ -33,6 +40,9 @@ impl SceCommand for SceCommandFadeOut {
 
 impl SceCommandFadeOut {
     pub fn new() -> Self {
-        Self { spent: 0. }
+        Self {
+            spent: 0.,
+            native: FadeWait::new(FadeKind::BlackOut),
+        }
     }
 }

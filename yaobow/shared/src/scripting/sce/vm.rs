@@ -54,6 +54,7 @@ impl SceVm {
         options: Option<SceExecutionOptions>,
         dialog_renderer: ComRc<crate::openpal3::comdef::IPal3DialogRenderer>,
         status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
+        fades: Rc<RefCell<super::fade::FadeController>>,
     ) -> Self {
         let state = SceState::new(
             input_engine.clone(),
@@ -66,6 +67,7 @@ impl SceVm {
             options,
             dialog_renderer,
             status_renderer,
+            fades,
         );
 
         Self {
@@ -85,7 +87,9 @@ impl SceVm {
         if self.state.global_state().story_battle().suspended() {
             return None;
         }
-        self.draw_curtain();
+        if self.state.asset_mgr().game() != crate::GameType::PAL3 {
+            self.draw_curtain();
+        }
 
         let ui = self.ui.ui();
         if self.active_commands.len() == 0 {
@@ -262,6 +266,7 @@ pub struct SceProcContext {
     dlgsel: i32,
     native_pal3: bool,
     fop_state: FopState,
+    run_mode: u8,
 }
 
 #[cfg(test)]
@@ -333,6 +338,7 @@ impl SceProcContext {
             dlgsel: 0,
             native_pal3: false,
             fop_state: FopState::new(),
+            run_mode: 1,
         }
     }
 
@@ -396,6 +402,10 @@ impl SceProcContext {
                 // Idle
                 command!(self, SceCommandIdle, length: f32)
             }
+            2 if self.native_pal3 && access_local_var & 1 != 0 => {
+                let var = data_read::i16(self);
+                Some(Box::new(SceCommandScriptRunMode::from_variable(var)))
+            }
             2 => {
                 // ScriptRunMode
                 command!(self, SceCommandScriptRunMode, mode: i32)
@@ -408,6 +418,19 @@ impl SceProcContext {
             5 => {
                 // FOP
                 command!(self, SceCommandFop, op: i32)
+            }
+            6..=11 if self.native_pal3 => {
+                let rhs = if access_local_var & 2 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                let lhs = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandNativeCmp::new(cmd, lhs, rhs)))
             }
             6 => {
                 // GT
@@ -1048,6 +1071,66 @@ mod assignment_tests {
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
 
     #[test]
+    fn native_comparison_operands_preserve_following_commands() {
+        for opcode in 6i16..=11 {
+            for lhs_ref in [None, Some(0i16), Some(-32768)] {
+                for rhs_ref in [None, Some(1i16), Some(-32767)] {
+                    let flags = i16::from(lhs_ref.is_some()) | (i16::from(rhs_ref.is_some()) << 1);
+                    let mut inst = opcode.to_le_bytes().to_vec();
+                    inst.extend_from_slice(&flags.to_le_bytes());
+                    for (reference, value) in [(rhs_ref, i32::MIN), (lhs_ref, -1i32)] {
+                        if let Some(var) = reference {
+                            inst.extend_from_slice(&var.to_le_bytes());
+                        } else {
+                            inst.extend_from_slice(&value.to_le_bytes());
+                        }
+                    }
+                    let next_pc = inst.len();
+                    inst.extend_from_slice(&[2, 0, 0, 0, 1, 0, 0, 0]);
+                    let sce = Rc::new(SceFile {
+                        proc_num: 1,
+                        proc_headers: vec![SceProcHeader {
+                            id: 1701,
+                            offset: 0,
+                            name: "test".into(),
+                        }],
+                        procs: HashMap::from([(
+                            1701,
+                            SceProc {
+                                id: 1701,
+                                name: "test".into(),
+                                local_vars: vec![],
+                                inst,
+                            },
+                        )]),
+                    });
+                    let mut context = SceProcContext::new_from_id(sce, 1701);
+                    context.enable_native_pal3();
+                    let expected = SceCommandNativeCmp::new(
+                        opcode,
+                        lhs_ref
+                            .map(ScalarOperand::Variable)
+                            .unwrap_or(ScalarOperand::Literal(-1)),
+                        rhs_ref
+                            .map(ScalarOperand::Variable)
+                            .unwrap_or(ScalarOperand::Literal(i32::MIN)),
+                    );
+                    assert_eq!(
+                        context.get_next_cmd().unwrap().debug(),
+                        format!("{expected:?}")
+                    );
+                    assert_eq!(context.program_counter, next_pc);
+                    assert_eq!(
+                        context.get_next_cmd().unwrap().debug(),
+                        "SceCommandScriptRunMode { mode: Literal(1) }"
+                    );
+                    assert!(context.get_next_cmd().is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn native_assignment_and_condition_widths_preserve_following_commands() {
         let mut inst = Vec::new();
         for flags in 0u16..4 {
@@ -1110,7 +1193,7 @@ mod assignment_tests {
         assert_eq!(context.program_counter, 48);
         assert_eq!(
             context.get_next_cmd().unwrap().debug(),
-            "SceCommandScriptRunMode { mode: 1 }"
+            "SceCommandScriptRunMode { mode: Literal(1) }"
         );
         assert!(context.get_next_cmd().is_none());
     }
@@ -1440,6 +1523,19 @@ impl SceExecutionContext {
         self.proc_stack.last_mut().unwrap().set_local(var, value);
     }
 
+    pub(super) fn run_mode(&self) -> i32 {
+        self.proc_stack
+            .last()
+            .map(|context| i32::from(context.run_mode))
+            .unwrap_or(1)
+    }
+
+    pub(super) fn set_run_mode(&mut self, value: i32) {
+        if let Some(context) = self.proc_stack.last_mut() {
+            context.run_mode = value as u8;
+        }
+    }
+
     pub fn get_local(&self, var: i16) -> Option<i32> {
         self.proc_stack.last().unwrap().get_local(var)
     }
@@ -1458,9 +1554,8 @@ impl SceExecutionContext {
         !self.proc_stack.is_empty()
     }
 
-    /// Name of the SCE module currently being executed (e.g. `"q01"`,
-    /// `"init"`). Stable across the whole script's lifetime; flipped by
-    /// [`Self::set_sce`] when the engine switches scenes.
+    /// Canonical module for future calls (e.g. `"q01"`, `"init"`).
+    /// Existing procedures retain their source across [`Self::set_sce`].
     pub fn sce_name(&self) -> &str {
         &self.sce_name
     }
@@ -1474,13 +1569,14 @@ impl SceExecutionContext {
     }
 
     /// Name of the proc on top of the call stack, when one is running.
-    /// Resolved against the loaded `SceFile`'s header table.
+    /// Resolved against the procedure's retained `SceFile`, even after a reload.
     pub fn current_proc_name(&self) -> Option<String> {
-        let proc_id = self.proc_stack.last()?.proc_id();
-        self.sce
+        let context = self.proc_stack.last()?;
+        context
+            .sce
             .proc_headers
             .iter()
-            .find(|h| h.id == proc_id)
+            .find(|h| h.id == context.proc_id())
             .map(|h| h.name.clone())
     }
 
@@ -1511,6 +1607,175 @@ impl SceExecutionContext {
             for hook in &options.proc_hooks {
                 hook.proc_end(&self.sce_name, proc_id, global_state)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod module_lifetime_tests {
+    use super::*;
+    use crate::openpal3::loaders::sce_loader::{SceLocalVar, SceProc, SceProcHeader};
+
+    fn file(id: u32, name: &str, value: i32) -> Rc<SceFile> {
+        Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id,
+                offset: 0,
+                name: name.into(),
+            }],
+            procs: HashMap::from([(
+                id,
+                SceProc {
+                    id,
+                    name: name.into(),
+                    local_vars: vec![SceLocalVar {
+                        unknown: 1,
+                        unknown_vec: value.to_le_bytes().to_vec(),
+                    }],
+                    inst: [vec![2, 0, 0, 0], value.to_le_bytes().to_vec()].concat(),
+                },
+            )]),
+        })
+    }
+
+    #[test]
+    fn native_run_mode_follows_its_owner_and_truncates_to_a_byte() {
+        let old = file(1701, "_a_1", 0);
+        let mut context = SceExecutionContext::new(old.clone(), "a".into(), None, true);
+        context
+            .proc_stack
+            .push(SceProcContext::new_from_id(old.clone(), 1701));
+        context.set_run_mode(257);
+        assert_eq!(context.run_mode(), 1);
+        context.set_run_mode(256);
+        assert_eq!(context.run_mode(), 0);
+        context
+            .proc_stack
+            .push(SceProcContext::new_from_id(old, 1701));
+        assert_eq!(context.run_mode(), 1);
+        context.set_run_mode(-1);
+        assert_eq!(context.run_mode(), 255);
+        context.proc_stack.pop();
+        assert_eq!(context.run_mode(), 0);
+        context.set_sce(file(1701, "_b_1", 0), "b".into());
+        assert_eq!(context.run_mode(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_RUNMODES_ORACLE from local original executable"]
+    fn original_run_mode_owners_and_operand_widths_match() {
+        #[derive(serde::Deserialize)]
+        struct Oracle {
+            ownership: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            value: i32,
+            source: String,
+            mode: u8,
+            first_length: usize,
+            body: Vec<u8>,
+            snapshots: Vec<Vec<u8>>,
+            fresh_mode: u8,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_RUNMODES_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.ownership.is_empty());
+        for case in oracle.ownership {
+            let mut sce = file(1701, "owner", case.value);
+            Rc::get_mut(&mut sce)
+                .unwrap()
+                .procs
+                .get_mut(&1701)
+                .unwrap()
+                .inst = case.body;
+            let mut context = SceExecutionContext::new(sce.clone(), "owner".into(), None, true);
+            let mut first = SceProcContext::new_from_id(sce.clone(), 1701);
+            first.enable_native_pal3();
+            let expected = match case.source.as_str() {
+                "literal" => ScalarOperand::Literal(case.value),
+                "local" => ScalarOperand::Variable(0),
+                "global" => ScalarOperand::Variable(-32768),
+                _ => panic!("unknown oracle source"),
+            };
+            assert_eq!(
+                first.get_next_cmd().unwrap().debug(),
+                format!("SceCommandScriptRunMode {{ mode: {expected:?} }}")
+            );
+            assert_eq!(first.program_counter, case.first_length);
+            assert_eq!(
+                first.get_next_cmd().unwrap().debug(),
+                "SceCommandScriptRunMode { mode: Literal(1) }"
+            );
+            assert!(first.proc_completed());
+            context.proc_stack.push(first);
+            context.set_run_mode(case.value);
+            assert_eq!(context.run_mode(), i32::from(case.mode));
+            context
+                .proc_stack
+                .push(SceProcContext::new_from_id(sce.clone(), 1701));
+            assert_eq!(context.run_mode(), 1);
+            assert_eq!(
+                context
+                    .proc_stack
+                    .iter()
+                    .map(|p| p.run_mode)
+                    .collect::<Vec<_>>(),
+                case.snapshots[0]
+            );
+            context.set_run_mode(case.value);
+            assert_eq!(
+                context
+                    .proc_stack
+                    .iter()
+                    .map(|p| p.run_mode)
+                    .collect::<Vec<_>>(),
+                case.snapshots[1]
+            );
+            context
+                .proc_stack
+                .push(SceProcContext::new_from_id(sce, 1701));
+            assert_eq!(context.run_mode(), i32::from(case.fresh_mode));
+        }
+    }
+
+    #[test]
+    fn replacement_keeps_active_definition_but_changes_future_lookup() {
+        for replacement_id in [1701, 1702] {
+            let old = file(1701, "_a_1", 17);
+            let mut context = SceExecutionContext::new(old.clone(), "a".into(), None, true);
+            let mut active = SceProcContext::new_from_id(old.clone(), 1701);
+            active.enable_native_pal3();
+            active.set_local(0, 27);
+            context.proc_stack.push(active);
+            context.set_sce(file(replacement_id, "_b_1", 33), "b".into());
+            drop(old);
+
+            assert_eq!(context.current_proc_name().as_deref(), Some("_a_1"));
+            assert_eq!(context.get_local(0), Some(27));
+            assert_eq!(context.proc_id_by_name("_a_1"), None);
+            assert_eq!(context.proc_id_by_name("_b_1"), Some(replacement_id));
+            assert_eq!(
+                context
+                    .current_proc_context_mut()
+                    .get_next_cmd()
+                    .unwrap()
+                    .debug(),
+                "SceCommandScriptRunMode { mode: Literal(17) }"
+            );
+            let mut fresh = SceProcContext::new_from_name(context.sce.clone(), "_b_1").unwrap();
+            fresh.enable_native_pal3();
+            assert_eq!(fresh.get_local(0), Some(33));
+            context.proc_stack.push(fresh);
+            assert_eq!(context.current_proc_name().as_deref(), Some("_b_1"));
+            context.proc_stack.pop();
+            assert_eq!(context.current_proc_name().as_deref(), Some("_a_1"));
+            assert!(context.current_proc_context_mut().proc_completed());
+            context.proc_stack.pop();
+            assert_eq!(context.current_proc_name(), None);
         }
     }
 }

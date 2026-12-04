@@ -49,6 +49,7 @@ use shared::openpal3::movie_gallery::{MOVIES, MovieUnlocks, Pal3MovieGallery, re
 use shared::openpal3::save_slots::{Pal3SaveSlots, SAVE_SLOT_COUNT};
 use shared::openpal3::states::persistent_state::PersistentState;
 use shared::openpal3::ui_atlas::{AtlasManifest, Pal3UiAtlas};
+use shared::scripting::sce::fade::FadeController;
 use shared::scripting::sce::vm::SceExecutionOptions;
 
 use crate::openpal3::debug_layer::OpenPal3DebugLayer;
@@ -70,6 +71,7 @@ pub struct Pal3Service {
     /// instance so a `New Game` after browsing the menu doesn't
     /// re-mount the vfs or re-decode assets.
     asset_managers: RefCell<HashMap<String, Rc<AssetManager>>>,
+    fades: Rc<RefCell<FadeController>>,
     /// Imgui texture cache shared by the generic sprite/atlas loaders
     /// (`create_sprite_service` / `create_ui_atlas`) and the dialog
     /// renderer to upload + frame-gate UI textures. Installed once at
@@ -121,6 +123,7 @@ impl Pal3Service {
         ComRc::from_object(Self {
             app,
             asset_managers: RefCell::new(HashMap::new()),
+            fades: Rc::new(RefCell::new(FadeController::default())),
             texture_cache: RefCell::new(None),
             thumbnail_uploader: RefCell::new(None),
             script_factory: RefCell::new(None),
@@ -580,6 +583,7 @@ impl IPal3ServiceImpl for Pal3Service {
             Some(Self::sce_options()),
             dialog_renderer,
             status_renderer,
+            self.fades.clone(),
         );
         #[cfg(feature = "agent")]
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
@@ -621,6 +625,7 @@ impl IPal3ServiceImpl for Pal3Service {
             slot,
             dialog_renderer,
             status_renderer,
+            self.fades.clone(),
         )?;
         #[cfg(feature = "agent")]
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {

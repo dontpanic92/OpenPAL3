@@ -20,9 +20,17 @@ impl SceCommand for SceCommandRoleStop {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        scene_manager
-            .resolve_role_mut_do(state, self.role_id, |_, r| r.idle())
-            .unwrap();
+        let native = state.asset_mgr().game() == crate::GameType::PAL3;
+        let stopped = scene_manager.resolve_role_mut_do(state, self.role_id, |_, r| {
+            if native {
+                r.stop_script_work();
+            } else {
+                r.idle();
+            }
+        });
+        if state.asset_mgr().game() != crate::GameType::PAL3 {
+            stopped.unwrap();
+        }
 
         true
     }

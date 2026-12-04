@@ -137,6 +137,11 @@ impl AudioSource for MixedAudioSource {
         self.source.restart_with_looping(looping);
     }
 
+    fn restart_with_count(&mut self, count: u32) {
+        self.apply_gain();
+        self.source.restart_with_count(count);
+    }
+
     fn pause(&mut self) {
         self.source.pause();
     }
@@ -198,6 +203,7 @@ mod tests {
     struct FakeState {
         gains: Vec<f32>,
         state: Option<AudioSourceState>,
+        counts: Vec<u32>,
     }
 
     struct FakeSource(Arc<Mutex<FakeState>>);
@@ -208,6 +214,11 @@ mod tests {
             self.0.lock().unwrap().state = Some(AudioSourceState::Playing);
         }
         fn restart(&mut self) {}
+        fn restart_with_count(&mut self, count: u32) {
+            let mut state = self.0.lock().unwrap();
+            state.counts.push(count);
+            state.state = Some(AudioSourceState::Playing);
+        }
         fn pause(&mut self) {}
         fn resume(&mut self) {}
         fn stop(&mut self) {
@@ -267,6 +278,21 @@ mod tests {
         assert!(mix.set_music(0.25));
         source.update();
         assert_eq!(state.lock().unwrap().gains.last(), Some(&0.1));
+    }
+
+    #[test]
+    fn counted_restarts_preserve_repeat_counts_and_refresh_channel_gain() {
+        let mix = Arc::new(AudioMix::new(1.0, 0.5));
+        let (source, state) = fake();
+        let mut source = mixed_source(source, mix.clone(), AudioChannel::Sound);
+        source.restart_with_count(3);
+        assert!(mix.set_sound(0.25));
+        source.restart_with_count(0);
+        source.restart_with_count(u32::MAX - 1);
+        let state = state.lock().unwrap();
+        assert_eq!(state.counts, [3, 0, u32::MAX - 1]);
+        assert_eq!(state.gains, [0.5, 0.25]);
+        assert_eq!(state.state, Some(AudioSourceState::Playing));
     }
 
     #[test]

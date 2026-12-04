@@ -59,6 +59,11 @@ pub trait AudioSource: Send + Sync {
         self.play(looping);
         self.restart();
     }
+    /// Rewind with a total play count; zero repeats indefinitely.
+    /// Non-playing backends can use the zero/one fallback.
+    fn restart_with_count(&mut self, count: u32) {
+        self.restart_with_looping(count == 0);
+    }
     fn pause(&mut self);
     fn resume(&mut self);
 

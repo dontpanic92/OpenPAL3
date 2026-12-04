@@ -5,7 +5,7 @@ use crosscom::ComRc;
 
 use crate::{
     comdef::{IComponentImpl, IEntity},
-    math::Vec3,
+    math::{Mat44, Vec3},
     rendering::{ComponentFactory, MaterialDef},
 };
 
@@ -16,6 +16,7 @@ pub struct StaticMeshComponent {
     entity: ComRc<IEntity>,
     geometries: RefCell<Vec<Geometry>>,
     model_bounds: Cell<Option<(Vec3, Vec3)>>,
+    model_oriented_bounds: Cell<Option<(Mat44, Vec3)>>,
     model_sphere_center: Cell<Option<[f32; 3]>>,
     camera_clip_distance: Cell<Option<f32>>,
     alpha_override: Cell<Option<f32>>,
@@ -35,6 +36,7 @@ impl StaticMeshComponent {
             entity,
             geometries: RefCell::new(geometries),
             model_bounds: Cell::new(None),
+            model_oriented_bounds: Cell::new(None),
             model_sphere_center: Cell::new(None),
             camera_clip_distance: Cell::new(None),
             alpha_override: Cell::new(None),
@@ -114,6 +116,14 @@ impl StaticMeshComponent {
 
     pub fn set_model_bounds(&self, bounds: (Vec3, Vec3)) {
         self.model_bounds.set(Some(bounds));
+    }
+
+    pub fn model_oriented_bounds(&self) -> Option<(Mat44, Vec3)> {
+        self.model_oriented_bounds.get()
+    }
+
+    pub fn set_model_oriented_bounds(&self, transform: Mat44, size: Vec3) {
+        self.model_oriented_bounds.set(Some((transform, size)));
     }
 
     pub fn model_sphere_center(&self) -> Option<[f32; 3]> {

@@ -18,7 +18,11 @@ pub struct SceCommandRolePathTo {
 
 impl SceCommand for SceCommandRolePathTo {
     fn initialize(&mut self, scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
+        let native = state.asset_mgr().game() == crate::GameType::PAL3;
         let _role = scene_manager.resolve_role_mut_do(state, self.role_id, |_e, r| {
+            if native {
+                r.cancel_script_movement();
+            }
             if self.run == 1 {
                 r.run();
             } else {

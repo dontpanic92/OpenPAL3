@@ -27,6 +27,7 @@ use crate::openpal3::{
 use self::vm::{SceExecutionContext, SceExecutionOptions};
 
 pub mod commands;
+pub mod fade;
 pub mod vm;
 
 /// The scripted PAL3 dialog-box renderer, threaded from `Pal3Service`
@@ -110,6 +111,7 @@ pub struct SceState {
     context: SceExecutionContext,
     run_mode: i32,
     curtain: f32,
+    fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
     /// by `AdventureDirector` before each `SceVm::update`. SCE commands
@@ -197,6 +199,7 @@ impl SceState {
         options: Option<SceExecutionOptions>,
         dialog_renderer: ComRc<IPal3DialogRenderer>,
         status_renderer: ComRc<IPal3StatusRenderer>,
+        fades: Rc<RefCell<fade::FadeController>>,
     ) -> Self {
         let ext = HashMap::<String, Box<dyn Any>>::new();
         let menu_state = global_state.menu_state();
@@ -212,6 +215,7 @@ impl SceState {
             ),
             run_mode: 1,
             curtain: 1.,
+            fades,
             fast_forward: false,
             ext,
             input_engine,
@@ -259,11 +263,19 @@ impl SceState {
     }
 
     pub fn run_mode(&self) -> i32 {
-        self.run_mode
+        if self.asset_mgr.game() == crate::GameType::PAL3 {
+            self.context.run_mode()
+        } else {
+            self.run_mode
+        }
     }
 
     pub fn set_run_mode(&mut self, run_mode: i32) {
-        self.run_mode = run_mode;
+        if self.asset_mgr.game() == crate::GameType::PAL3 {
+            self.context.set_run_mode(run_mode);
+        } else {
+            self.run_mode = run_mode;
+        }
     }
 
     /// Whether the agent-server fast-forward mode is active this frame.
@@ -291,6 +303,25 @@ impl SceState {
             curtain
         };
         self.curtain = curtain;
+    }
+
+    pub(crate) fn poll_native_fade(&self, wait: &mut fade::FadeWait) -> Option<bool> {
+        (self.asset_mgr.game() == crate::GameType::PAL3)
+            .then(|| wait.poll(&mut self.fades.borrow_mut()))
+    }
+
+    pub(crate) fn finish_native_fades(&self, delta_sec: Option<f32>, draw: bool) {
+        if self.asset_mgr.game() != crate::GameType::PAL3 {
+            return;
+        }
+        let curtain = self.fades.borrow_mut().frame(
+            delta_sec,
+            draw && !self.global_state.story_battle().suspended(),
+            self.fast_forward(),
+        );
+        if let Some(curtain) = curtain {
+            self.render_curtain_value(curtain);
+        }
     }
 
     pub fn ext_mut(&mut self) -> &mut HashMap<String, Box<dyn Any>> {
@@ -332,7 +363,10 @@ impl SceState {
     /// current `curtain` value. Mirrors the legacy
     /// `DialogBox::fade_window` driven by `SceVm::draw_curtain`.
     pub fn render_curtain(&mut self) {
-        let curtain = self.curtain;
+        self.render_curtain_value(self.curtain);
+    }
+
+    fn render_curtain_value(&self, curtain: f32) {
         self.dialog_renderer.set_curtain(curtain);
         let renderer = self.dialog_renderer.clone();
         self.ui.with_ui_host(|ui_host| {
