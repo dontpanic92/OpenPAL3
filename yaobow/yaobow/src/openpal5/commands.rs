@@ -32,6 +32,34 @@ function global.CallScript(id)
   if f then return f() end
 end
 
+local raw_pal5_dialog = ui.Dialog
+function ui.Dialog(a, b, c, d, e, f)
+  raw_pal5_dialog(a, b, c, d, e, f)
+  while __pal5_dialog_open() == 1 do
+    global.Wait(0.05)
+  end
+end
+
+function global.WaitForNpcPos(handle, x, z)
+  while __pal5_npc_at(handle, x, 0, z) == 0 do global.Wait(0.05) end
+end
+
+function global.WaitForNpcPos3D(handle, x, y, z)
+  while __pal5_npc_at(handle, x, y, z) == 0 do global.Wait(0.05) end
+end
+
+function global.WaitForNpcAnim(handle, animation)
+  while __pal5_npc_anim_done(handle) == 0 do global.Wait(0.05) end
+end
+
+function global.WaitForNpcTurn(handle)
+  while __pal5_npc_turn_done(handle) == 0 do global.Wait(0.05) end
+end
+
+function global.WaitForCgEnd()
+  while __pal5_movie_playing() == 1 do global.Wait(0.05) end
+end
+
 function __pal5_main()
   NewGame()
   __pal5_done()
@@ -119,6 +147,66 @@ extern "C" fn pal5_done(state: *mut lua_State) -> i32 {
     0
 }
 
+extern "C" fn pal5_dialog_open(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        lua50_32_sys::lua_pushnumber(
+            state,
+            context.borrow().dialog_text().is_some() as i32 as f64,
+        );
+    }
+    1
+}
+
+extern "C" fn pal5_movie_playing(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        lua50_32_sys::lua_pushnumber(state, context.borrow().is_movie_playing() as i32 as f64);
+    }
+    1
+}
+
+extern "C" fn pal5_npc_at(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let handle = lua50_32_sys::lua_tonumber(state, 1);
+        let x = lua50_32_sys::lua_tonumber(state, 2);
+        let y = lua50_32_sys::lua_tonumber(state, 3);
+        let z = lua50_32_sys::lua_tonumber(state, 4);
+        lua50_32_sys::lua_settop(state, 0);
+        let matches = if y == 0.0 {
+            context.borrow().npc_at(handle, x, None, z)
+        } else {
+            context.borrow().npc_at(handle, x, Some(y), z)
+        };
+        lua50_32_sys::lua_pushnumber(state, matches as i32 as f64);
+    }
+    1
+}
+
+extern "C" fn pal5_npc_anim_done(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let handle = lua50_32_sys::lua_tonumber(state, 1);
+        lua50_32_sys::lua_settop(state, 0);
+        lua50_32_sys::lua_pushnumber(
+            state,
+            context.borrow().npc_animation_done(handle) as i32 as f64,
+        );
+    }
+    1
+}
+
+extern "C" fn pal5_npc_turn_done(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let handle = lua50_32_sys::lua_tonumber(state, 1);
+        lua50_32_sys::lua_settop(state, 0);
+        lua50_32_sys::lua_pushnumber(state, context.borrow().npc_turn_done(handle) as i32 as f64);
+    }
+    1
+}
+
 /// `__pal5_load(id)` — resolve, read (auto-decrypt) and execute a script
 /// by id so its functions are defined on the shared state, then push and
 /// return its entry function (or nil). Used by the harness'
@@ -185,6 +273,11 @@ pub fn create_lua_vm(
     // Engine hooks used by the harness.
     vm.register("__pal5_load", Some(pal5_load));
     vm.register("__pal5_done", Some(pal5_done));
+    vm.register("__pal5_dialog_open", Some(pal5_dialog_open));
+    vm.register("__pal5_movie_playing", Some(pal5_movie_playing));
+    vm.register("__pal5_npc_at", Some(pal5_npc_at));
+    vm.register("__pal5_npc_anim_done", Some(pal5_npc_anim_done));
+    vm.register("__pal5_npc_turn_done", Some(pal5_npc_turn_done));
 
     // Coroutine yields.
     vm.register_namespaced("global", "Wait", Some(pal5_wait));
@@ -224,6 +317,15 @@ pub fn create_lua_vm(
     cmd!(vm, "npc", "SetVisible", npc_set_visible, a: number, b: number);
     cmd!(vm, "npc", "Destroy", npc_destroy, a: number);
     cmd!(vm, "npc", "IsCreated", npc_is_created, a: number => num);
+    cmd!(vm, "npc", "SetAt", npc_set_at, a: number, b: number, c: number);
+    cmd!(vm, "npc", "SetAtPos", npc_set_at_pos, a: number, b: number, c: number);
+    cmd!(vm, "npc", "SetAnim", npc_set_anim, a: number, b: number);
+    cmd!(vm, "npc", "AddAnimChain", npc_add_anim_chain, a: number, b: number, c: number);
+    cmd!(vm, "npc", "TurnTo", npc_turn_to, a: number, b: number, c: number);
+    cmd!(vm, "npc", "TurnToNpc", npc_turn_to_npc, a: number, b: number);
+    cmd!(vm, "npc", "TurnToPos", npc_turn_to_pos, a: number, b: number, c: number);
+    cmd!(vm, "npc", "SetSpeed", npc_set_speed, a: number, b: number);
+    cmd!(vm, "npc", "FloatTo", npc_float_to, a: number, b: number, c: number, d: number);
 
     // ---- camera ----
     cmd!(vm, "camera", "ChangeCameraStatic", camera_change_static,
@@ -237,12 +339,15 @@ pub fn create_lua_vm(
     cmd!(vm, "effect", "FadeOut", effect_fade_out, a: number, b: number);
 
     // ---- ui ----
-    cmd!(vm, "ui", "Dialog", ui_dialog, t: string);
+    cmd!(vm, "ui", "Dialog", ui_dialog,
+        a: number, b: number, c: number, d: number, e: number, f: number);
     cmd!(vm, "ui", "Message", ui_message, t: string);
     cmd!(vm, "ui", "CloseStartMenu", ui_close_start_menu);
+    cmd!(vm, "ui", "SetDialogFontSize", ui_set_dialog_font_size, a: number);
 
     // ---- map ----
     cmd!(vm, "map", "ChangeNoScript", map_change_no_script, a: number, b: number);
+    cmd!(vm, "map", "Change", map_change, a: number, b: number);
     cmd!(vm, "map", "GetCurrentMapID", map_get_current_map_id => num);
 
     // ---- stubs (logged no-ops for the bootstrap) ----
@@ -256,16 +361,9 @@ pub fn create_lua_vm(
 
 /// Commands registered as no-ops for the first-segment bootstrap. These
 /// either have no visible effect for the intro (item/magic grants,
-/// patrol AI) or are deferred (movies, anim chains, camera paths). They
+/// patrol AI) or are deferred (camera paths and gameplay systems). They
 /// MUST still be registered so the scripts don't hit `call nil`.
 const STUBS: &[(&str, &str)] = &[
-    // global waits whose conditions are already satisfied (NPC moves
-    // and anims resolve instantly in the bootstrap) or are deferred.
-    ("global", "WaitForNpcPos"),
-    ("global", "WaitForNpcPos3D"),
-    ("global", "WaitForNpcAnim"),
-    ("global", "WaitForNpcTurn"),
-    ("global", "WaitForCgEnd"),
     // player grants / control.
     ("player", "AddItem"),
     ("player", "AddMagic"),
@@ -277,17 +375,8 @@ const STUBS: &[(&str, &str)] = &[
     ("player", "ChangeMP"),
     ("player", "ChangeHP"),
     // npc behaviour not visible in a single static frame.
-    ("npc", "SetAt"),
-    ("npc", "SetAtPos"),
-    ("npc", "SetAnim"),
-    ("npc", "AddAnimChain"),
-    ("npc", "TurnTo"),
-    ("npc", "TurnToNpc"),
-    ("npc", "TurnToPos"),
     ("npc", "AddPatrolPoint"),
     ("npc", "SetPatrolType"),
-    ("npc", "SetSpeed"),
-    ("npc", "FloatTo"),
     ("npc", "CreateSE"),
     ("npc", "CreateObject"),
     ("npc", "CreateChest"),
@@ -300,9 +389,7 @@ const STUBS: &[(&str, &str)] = &[
     // map / effect / ui extras.
     ("map", "AddEvent"),
     ("map", "CreateNameSE"),
-    ("map", "Change"),
     ("effect", "SetFilterTexture"),
-    ("ui", "SetDialogFontSize"),
     ("ui", "MirrorPic"),
     ("ui", "Dialog_t"),
     ("ui", "AddQuest"),

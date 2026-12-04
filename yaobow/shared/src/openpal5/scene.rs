@@ -6,12 +6,14 @@ use radiance::comdef::{IEntityExt, ISceneExt};
 
 pub struct Pal5Scene {
     pub scene: ComRc<IScene>,
+    terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
 }
 
 impl Pal5Scene {
     pub fn new_empty() -> Self {
         Self {
             scene: CoreScene::create(),
+            terrain_patches: Vec::new(),
         }
     }
 
@@ -234,6 +236,34 @@ impl Pal5Scene {
             );
         }
 
-        Ok(Self { scene })
+        let terrain_patches = blocks
+            .into_iter()
+            .flat_map(|block| block.mp.patches)
+            .collect();
+        Ok(Self {
+            scene,
+            terrain_patches,
+        })
+    }
+
+    pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let patch = self.terrain_patches.iter().find(|patch| {
+            x >= patch.min_x
+                && x <= patch.min_x + fileformats::pal5::mp::PATCH_WORLD_SIZE
+                && z >= patch.min_z
+                && z <= patch.min_z + fileformats::pal5::mp::PATCH_WORLD_SIZE
+        })?;
+        let fx = ((x - patch.min_x) / fileformats::pal5::mp::CELL_WORLD_SIZE).clamp(0.0, 16.0);
+        let fz = ((z - patch.min_z) / fileformats::pal5::mp::CELL_WORLD_SIZE).clamp(0.0, 16.0);
+        let ix = fx.floor() as usize;
+        let iz = fz.floor() as usize;
+        let x1 = (ix + 1).min(16);
+        let z1 = (iz + 1).min(16);
+        let tx = fx - ix as f32;
+        let tz = fz - iz as f32;
+        let h = |col: usize, row: usize| patch.heights[row * 17 + col];
+        let top = h(ix, iz) * (1.0 - tx) + h(x1, iz) * tx;
+        let bottom = h(ix, z1) * (1.0 - tx) + h(x1, z1) * tx;
+        Some(top * (1.0 - tz) + bottom * tz)
     }
 }

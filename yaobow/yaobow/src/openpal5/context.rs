@@ -5,11 +5,9 @@
 //! bridge (the `extern "C"` trampolines + registration + harness) lives
 //! in [`super::commands`]; the per-frame driver in [`super::director`].
 //!
-//! This is the "functional bootstrap" surface: the essentials (scene
-//! load, NPC/player create+place, static/lerp camera, fades,
-//! dialog/print, best-effort audio) are implemented; the rest (battle,
-//! item/magic grants, patrol AI, anim chains) are logged no-ops so the
-//! `NewGame -> m001_1` intro runs end-to-end without erroring.
+//! The `NewGame -> m001_1` path implements scene changes, NPC movement
+//! and animation, the opening movie, audio, fades, camera lerps, and
+//! blocking dialogs. Battle and later-gameplay commands remain stubs.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -18,23 +16,25 @@ use std::rc::Rc;
 
 use crosscom::ComRc;
 use encoding::{DecoderTrap, Encoding};
-use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState};
-use radiance::comdef::{IEntity, IEntityExt, ISceneManager};
+use imgui::TextureId;
+use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec as AudioCodec};
+use radiance::comdef::{
+    IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, ISceneManager,
+};
 use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
 use radiance::radiance::UiManager;
-use radiance::rendering::ComponentFactory;
+use radiance::rendering::{ComponentFactory, VideoPlayer};
 use radiance::utils::act_drop::ActDrop;
 use radiance::utils::interp_value::InterpValue;
+use radiance::video::VideoStreamState;
+use shared::loaders::anm::load_anm;
 
 use shared::openpal5::asset_loader::AssetLoader;
 use shared::openpal5::scene::Pal5Scene;
 use shared::openpal5::script::ScriptIndex;
 
-/// The single scene name the bootstrap loads for the first segment.
-/// Map-id → scene-name resolution (`map.xml` / `MapInfo.ini`) is a
-/// follow-up; the狂风寨 intro only needs this one scene.
-const BOOTSTRAP_SCENE: &str = "kuangfengzhai";
+const BOOTSTRAP_MAP_ID: i32 = 24;
 
 struct CameraLerp {
     from_eye: Vec3,
@@ -46,8 +46,18 @@ struct CameraLerp {
 }
 
 struct Dialog {
-    name: Option<String>,
+    speaker: Option<i32>,
     text: String,
+    font_size: f32,
+}
+
+struct Npc {
+    entity: ComRc<IEntity>,
+    model_id: i32,
+    move_target: Option<Vec3>,
+    move_speed: f32,
+    animation: Option<i32>,
+    next_animation: Option<i32>,
 }
 
 pub struct Pal5ScriptContext {
@@ -61,9 +71,10 @@ pub struct Pal5ScriptContext {
 
     scene: Option<Pal5Scene>,
     scene_loaded: bool,
+    current_map_id: Option<i32>,
 
     flags: HashMap<i32, i32>,
-    npcs: HashMap<i32, ComRc<IEntity>>,
+    npcs: HashMap<i32, Npc>,
     players: HashMap<i32, ComRc<IEntity>>,
 
     cam_eye: Vec3,
@@ -73,10 +84,14 @@ pub struct Pal5ScriptContext {
 
     actdrop: ActDrop,
     dialog: Option<Dialog>,
+    dialog_font_size: f32,
     anykey_latch: bool,
 
     bgm: Box<dyn AudioMemorySource>,
     sounds: Vec<RefCell<Box<dyn AudioMemorySource>>>,
+    video_player: Box<VideoPlayer>,
+    movie_texture: Option<TextureId>,
+    wide_screen: bool,
 
     sleep_sec: f32,
     finished: bool,
@@ -94,6 +109,7 @@ impl Pal5ScriptContext {
         ui: Rc<UiManager>,
     ) -> Self {
         let bgm = audio_engine.create_source();
+        let video_player = component_factory.create_video_player();
         Self {
             asset_loader,
             script_index,
@@ -104,6 +120,7 @@ impl Pal5ScriptContext {
             ui,
             scene: None,
             scene_loaded: false,
+            current_map_id: None,
             flags: HashMap::new(),
             npcs: HashMap::new(),
             players: HashMap::new(),
@@ -113,9 +130,13 @@ impl Pal5ScriptContext {
             lerp: None,
             actdrop: ActDrop::new(),
             dialog: None,
+            dialog_font_size: 18.0,
             anykey_latch: false,
             bgm,
             sounds: Vec::new(),
+            video_player,
+            movie_texture: None,
+            wide_screen: false,
             sleep_sec: 0.0,
             finished: false,
         }
@@ -158,11 +179,10 @@ impl Pal5ScriptContext {
     /// Current scene name for the agent snapshot — empty until the
     /// bootstrap scene has been loaded.
     pub fn current_scene_name(&self) -> String {
-        if self.scene_loaded {
-            BOOTSTRAP_SCENE.to_string()
-        } else {
-            String::new()
-        }
+        self.current_map_id
+            .and_then(|id| self.asset_loader.map_name(id))
+            .unwrap_or("")
+            .to_string()
     }
 
     /// Leader (player 1) world position for the agent snapshot, if the
@@ -180,22 +200,90 @@ impl Pal5ScriptContext {
     pub fn fast_forward_skip(&mut self) {
         self.sleep_sec = 0.0;
         self.dialog = None;
+        if self.video_player.get_state() != VideoStreamState::Stopped {
+            self.video_player.stop();
+        }
+        for npc in self.npcs.values_mut() {
+            if let Some(target) = npc.move_target.take() {
+                npc.entity.transform().borrow_mut().set_position(&target);
+            }
+        }
     }
 
     /// Per-frame update (runs every frame, even while sleeping).
     pub fn update(&mut self, delta_sec: f32) {
+        self.anykey_latch = self.anykey_pressed();
         if self.is_sleeping() {
             self.sleep_sec -= delta_sec;
             // A keypress fast-forwards the current Wait (skip dialog).
-            if self.anykey_pressed() {
+            if self.anykey_latch {
                 self.sleep_sec = 0.0;
             }
         }
 
         self.update_camera_lerp(delta_sec);
+        self.update_npcs(delta_sec);
         self.actdrop.update(self.ui.ui(), delta_sec);
         self.update_audio();
+        self.update_video();
         self.update_dialog();
+        self.update_wide_screen();
+    }
+
+    pub fn is_movie_playing(&self) -> bool {
+        self.video_player.get_state() == VideoStreamState::Playing
+    }
+
+    pub fn dialog_text(&self) -> Option<(Option<i32>, &str)> {
+        self.dialog
+            .as_ref()
+            .map(|dialog| (dialog.speaker, dialog.text.as_str()))
+    }
+
+    fn update_npcs(&mut self, delta_sec: f32) {
+        let mut animation_chains = Vec::new();
+        let mut movement_done = Vec::new();
+        for (handle, npc) in self.npcs.iter_mut() {
+            let animation_done = npc.animation.is_some()
+                && npc
+                    .entity
+                    .get_component(IArmatureComponent::uuid())
+                    .and_then(|component| component.query_interface::<IArmatureComponent>())
+                    .map_or(false, |armature| {
+                        matches!(
+                            armature.animation_state(),
+                            radiance::components::mesh::skinned_mesh::AnimationState::Stopped
+                                | radiance::components::mesh::skinned_mesh::AnimationState::Paused
+                                | radiance::components::mesh::skinned_mesh::AnimationState::NoAnimation
+                        )
+                    });
+            if animation_done {
+                if let Some(next) = npc.next_animation.take() {
+                    animation_chains.push((*handle, next));
+                }
+            }
+            let Some(target) = npc.move_target else {
+                continue;
+            };
+            let current = npc.entity.transform().borrow().position();
+            let delta = Vec3::sub(&target, &current);
+            let distance = delta.norm();
+            let step = npc.move_speed * delta_sec;
+            if step >= distance || distance < 0.001 {
+                npc.entity.transform().borrow_mut().set_position(&target);
+                npc.move_target = None;
+                movement_done.push(*handle);
+            } else {
+                let next = Vec3::add(&current, &Vec3::scalar_mul(step / distance, &delta));
+                npc.entity.transform().borrow_mut().set_position(&next);
+            }
+        }
+        for (handle, animation) in animation_chains {
+            self.npc_set_anim(handle as f64, animation as f64);
+        }
+        for handle in movement_done {
+            self.npc_set_anim(handle as f64, 200.0);
+        }
     }
 
     fn update_camera_lerp(&mut self, delta_sec: f32) {
@@ -226,6 +314,26 @@ impl Pal5ScriptContext {
         self.bgm.update();
     }
 
+    fn update_video(&mut self) {
+        if self.video_player.get_state() != VideoStreamState::Playing {
+            return;
+        }
+        if self.anykey_pressed() {
+            self.video_player.stop();
+            return;
+        }
+        let Some(source_size) = self.video_player.get_source_size() else {
+            return;
+        };
+        self.movie_texture = shared::utils::play_movie(
+            self.ui.ui(),
+            &mut self.video_player,
+            self.movie_texture,
+            source_size,
+            false,
+        );
+    }
+
     fn update_dialog(&mut self) {
         if self.anykey_latch {
             self.dialog = None;
@@ -241,11 +349,38 @@ impl Pal5ScriptContext {
                 .collapsible(false)
                 .title_bar(false)
                 .build(|| {
-                    if let Some(name) = &dialog.name {
-                        ui.text_colored([1.0, 0.85, 0.4, 1.0], name.as_str());
+                    if let Some(speaker) = dialog.speaker {
+                        ui.text_colored([1.0, 0.85, 0.4, 1.0], format!("NPC {speaker}"));
                     }
+                    let size = dialog.font_size;
+                    let font = ui.current_font_size();
+                    ui.set_window_font_scale(size / font);
                     ui.text_wrapped(dialog.text.as_str());
                 });
+        }
+    }
+
+    fn update_wide_screen(&mut self) {
+        if !self.wide_screen {
+            return;
+        }
+        let ui = self.ui.ui();
+        let [w, h] = ui.io().display_size;
+        let bar = (h * 0.12).min(90.0);
+        for (name, y) in [
+            ("pal5_letterbox_top", 0.0),
+            ("pal5_letterbox_bottom", h - bar),
+        ] {
+            ui.window(name)
+                .position([0.0, y], imgui::Condition::Always)
+                .size([w, bar], imgui::Condition::Always)
+                .movable(false)
+                .resizable(false)
+                .collapsible(false)
+                .title_bar(false)
+                .draw_background(true)
+                .bg_alpha(1.0)
+                .build(|| {});
         }
     }
 
@@ -265,18 +400,28 @@ impl Pal5ScriptContext {
             || input.get_key_state(Key::GamePadSouth).pressed()
     }
 
-    fn ensure_scene(&mut self) {
-        if self.scene_loaded {
+    fn ensure_scene(&mut self, map_id: i32) {
+        if self.scene_loaded && self.current_map_id == Some(map_id) {
             return;
         }
-        self.scene_loaded = true;
-        match Pal5Scene::load(&self.asset_loader, BOOTSTRAP_SCENE) {
+        let Some(scene_name) = self.asset_loader.map_name(map_id) else {
+            log::error!("PAL5: no MapInfo entry for map id {map_id}");
+            return;
+        };
+        match Pal5Scene::load(&self.asset_loader, scene_name) {
             Ok(scene) => {
+                if self.scene_loaded {
+                    self.scene_manager.pop_scene();
+                }
                 self.scene_manager.push_scene(scene.scene.clone());
                 self.scene = Some(scene);
-                log::info!("PAL5: loaded bootstrap scene '{}'", BOOTSTRAP_SCENE);
+                self.scene_loaded = true;
+                self.current_map_id = Some(map_id);
+                self.npcs.clear();
+                self.players.clear();
+                log::info!("PAL5: loaded scene '{scene_name}' (map {map_id})");
             }
-            Err(e) => log::error!("PAL5: failed to load scene '{}': {}", BOOTSTRAP_SCENE, e),
+            Err(e) => log::error!("PAL5: failed to load scene '{scene_name}': {e}"),
         }
     }
 
@@ -288,10 +433,15 @@ impl Pal5ScriptContext {
         }
         match self.asset_loader.load_model(&file_path) {
             Ok(entity) => {
+                let y = self
+                    .scene
+                    .as_ref()
+                    .and_then(|scene| scene.height_at(x, z))
+                    .unwrap_or(0.0);
                 entity
                     .transform()
                     .borrow_mut()
-                    .set_position(&Vec3::new(x, 0.0, z));
+                    .set_position(&Vec3::new(x, y, z));
                 if let Some(scene) = &self.scene {
                     scene.scene.add_entity(entity.clone());
                 }
@@ -311,12 +461,14 @@ impl Pal5ScriptContext {
     }
 
     pub fn global_begin_scene(&mut self, _scene_id: f64) {
-        self.ensure_scene();
+        self.ensure_scene(BOOTSTRAP_MAP_ID);
     }
 
     pub fn global_end_scene(&mut self) {}
 
-    pub fn global_set_wide_screen(&mut self, _on: f64) {}
+    pub fn global_set_wide_screen(&mut self, on: f64) {
+        self.wide_screen = on != 0.0;
+    }
 
     pub fn global_play_music(&mut self, music_id: f64, _vol: f64) {
         let id = music_id as i32;
@@ -324,9 +476,14 @@ impl Pal5ScriptContext {
             self.bgm.stop();
             return;
         }
-        // Best-effort: PAL5 music lives in Music.pkg as pNN.smp/mp3;
-        // wiring the loader is a follow-up. Logged for now.
-        log::info!("PAL5: PlayMusic({})", id);
+        match self.asset_loader.load_music(id) {
+            Ok(data) => {
+                let codec = self.audio_codec_for_music(id);
+                self.bgm.set_data(data, codec);
+                self.bgm.play(true);
+            }
+            Err(e) => log::error!("PAL5: PlayMusic({id}) failed: {e}"),
+        }
     }
 
     pub fn global_get_music_id(&mut self) -> f64 {
@@ -339,15 +496,44 @@ impl Pal5ScriptContext {
         self.bgm.stop();
     }
 
-    pub fn global_play_sound(&mut self, sound_id: f64, _vol: f64) {
-        log::debug!("PAL5: PlaySound({})", sound_id as i32);
+    pub fn global_play_sound(&mut self, sound_id: f64, volume: f64) {
+        let sound_id = sound_id as i32;
+        match self.asset_loader.load_sound(sound_id) {
+            Ok(data) => {
+                let mut source = self.audio_engine.create_source();
+                source.set_data(data, AudioCodec::Wav);
+                source.set_gain((volume as f32 / 100.0).clamp(0.0, 1.0));
+                source.play(false);
+                self.sounds.push(RefCell::new(source));
+            }
+            Err(e) => log::error!("PAL5: PlaySound({sound_id}) failed: {e}"),
+        }
     }
 
     pub fn global_stop_last_sound(&mut self) {}
 
     pub fn global_play_cg(&mut self, cg_id: f64) {
-        // CG/movie playback is best-effort; skipped for the bootstrap.
-        log::info!("PAL5: PlayCg({}) (skipped)", cg_id as i32);
+        let cg_id = cg_id as i32;
+        match self.asset_loader.load_movie(cg_id) {
+            Ok(reader) => {
+                self.video_player.play(
+                    self.component_factory.clone(),
+                    self.audio_engine.clone(),
+                    reader,
+                    radiance::video::Codec::Bik,
+                    false,
+                );
+            }
+            Err(e) => log::error!("PAL5: PlayCg({cg_id}) failed: {e}"),
+        }
+    }
+
+    fn audio_codec_for_music(&self, music_id: i32) -> AudioCodec {
+        if (201..=210).contains(&music_id) {
+            AudioCodec::Wav
+        } else {
+            AudioCodec::Mp3
+        }
     }
 
     // ---- command handlers: flag ----------------------------------
@@ -369,11 +555,15 @@ impl Pal5ScriptContext {
     }
 
     pub fn player_set_pos(&mut self, x: f64, z: f64) {
-        // Player 1 is the leader; reposition every known player entity.
+        let y = self
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.height_at(x as f32, z as f32))
+            .unwrap_or(0.0);
         for e in self.players.values() {
             e.transform()
                 .borrow_mut()
-                .set_position(&Vec3::new(x as f32, 0.0, z as f32));
+                .set_position(&Vec3::new(x as f32, y, z as f32));
         }
     }
 
@@ -399,52 +589,225 @@ impl Pal5ScriptContext {
 
     // ---- command handlers: npc -----------------------------------
 
-    pub fn npc_create(&mut self, model_id: f64, handle: f64, x: f64, z: f64) {
-        if let Some(e) = self.spawn_model(model_id as i32, x as f32, z as f32) {
-            self.npcs.insert(handle as i32, e);
+    pub fn npc_create(&mut self, npc_id: f64, handle: f64, x: f64, z: f64) {
+        let npc_id = npc_id as i32;
+        let model_id = self.asset_loader.npc_model_id(npc_id).unwrap_or(npc_id);
+        if let Some(e) = self.spawn_model(model_id, x as f32, z as f32) {
+            self.npcs.insert(
+                handle as i32,
+                Npc {
+                    entity: e,
+                    model_id,
+                    move_target: None,
+                    move_speed: 90.0,
+                    animation: None,
+                    next_animation: None,
+                },
+            );
+        } else {
+            log::warn!(
+                "PAL5: npc.Create({npc_id}, {}) could not load model {model_id}",
+                handle
+            );
         }
     }
 
     pub fn npc_set_pos(&mut self, handle: f64, x: f64, z: f64) {
-        if let Some(e) = self.npcs.get(&(handle as i32)) {
-            e.transform()
+        let y = self
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.height_at(x as f32, z as f32))
+            .unwrap_or(0.0);
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.move_target = None;
+            npc.entity
+                .transform()
                 .borrow_mut()
-                .set_position(&Vec3::new(x as f32, 0.0, z as f32));
+                .set_position(&Vec3::new(x as f32, y, z as f32));
         }
     }
 
     pub fn npc_set_pos_3d(&mut self, handle: f64, x: f64, y: f64, z: f64) {
-        if let Some(e) = self.npcs.get(&(handle as i32)) {
-            e.transform()
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.move_target = None;
+            npc.entity
+                .transform()
                 .borrow_mut()
                 .set_position(&Vec3::new(x as f32, y as f32, z as f32));
         }
     }
 
     pub fn npc_move_to(&mut self, handle: f64, x: f64, z: f64) {
-        // Movement snaps instantly for the bootstrap (WaitForNpcPos is
-        // then immediately satisfied).
-        self.npc_set_pos(handle, x, z);
+        self.start_npc_move(handle as i32, x as f32, None, z as f32, false);
     }
 
     pub fn npc_run_to(&mut self, handle: f64, x: f64, z: f64) {
-        self.npc_set_pos(handle, x, z);
+        self.start_npc_move(handle as i32, x as f32, None, z as f32, true);
     }
 
     pub fn npc_set_visible(&mut self, handle: f64, visible: f64) {
-        if let Some(e) = self.npcs.get(&(handle as i32)) {
-            e.set_visible(visible != 0.0);
+        if let Some(npc) = self.npcs.get(&(handle as i32)) {
+            npc.entity.set_visible(visible != 0.0);
         }
     }
 
     pub fn npc_destroy(&mut self, handle: f64) {
-        if let Some(e) = self.npcs.remove(&(handle as i32)) {
-            e.set_visible(false);
+        if let Some(npc) = self.npcs.remove(&(handle as i32)) {
+            npc.entity.set_visible(false);
         }
     }
 
     pub fn npc_is_created(&mut self, handle: f64) -> f64 {
         self.npcs.contains_key(&(handle as i32)) as i32 as f64
+    }
+
+    pub fn npc_at(&self, handle: f64, x: f64, y: Option<f64>, z: f64) -> bool {
+        let Some(npc) = self.npcs.get(&(handle as i32)) else {
+            return true;
+        };
+        let position = npc.entity.transform().borrow().position();
+        (position.x - x as f32).abs() < 1.0
+            && y.map_or(true, |y| (position.y - y as f32).abs() < 1.0)
+            && (position.z - z as f32).abs() < 1.0
+    }
+
+    pub fn npc_animation_done(&self, handle: f64) -> bool {
+        let Some(npc) = self.npcs.get(&(handle as i32)) else {
+            return true;
+        };
+        npc_armature(&npc.entity).map_or(true, |armature| {
+            matches!(
+                armature.animation_state(),
+                radiance::components::mesh::skinned_mesh::AnimationState::Stopped
+                    | radiance::components::mesh::skinned_mesh::AnimationState::Paused
+                    | radiance::components::mesh::skinned_mesh::AnimationState::NoAnimation
+            ) || armature
+                .inner::<radiance::components::mesh::skinned_mesh::ArmatureComponent>()
+                .animation_looping()
+        })
+    }
+
+    pub fn npc_set_speed(&mut self, handle: f64, speed: f64) {
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.move_speed = (speed as f32) * 60.0;
+        }
+    }
+
+    pub fn npc_set_anim(&mut self, handle: f64, animation_id: f64) {
+        let handle = handle as i32;
+        let animation_id = animation_id as i32;
+        let Some(npc) = self.npcs.get_mut(&handle) else {
+            return;
+        };
+        let Some(path) = self
+            .asset_loader
+            .animation_path(npc.model_id, animation_id)
+            .map(str::to_string)
+        else {
+            log::debug!(
+                "PAL5: model {} has no animation {animation_id}",
+                npc.model_id
+            );
+            return;
+        };
+        match load_anm(self.asset_loader.vfs(), format!("/Model/{path}")) {
+            Ok(keyframes) => {
+                if let Some(armature) = npc_armature(&npc.entity) {
+                    armature.set_animation(keyframes, vec![]);
+                    armature.set_looping(false);
+                    armature.set_hold_end(true);
+                    armature.play();
+                    npc.animation = Some(animation_id);
+                } else {
+                    log::warn!("PAL5: npc {handle} has no armature for animation {animation_id}");
+                }
+            }
+            Err(e) => log::warn!("PAL5: animation {animation_id} ('{path}') failed: {e}"),
+        }
+    }
+
+    fn start_npc_move(&mut self, handle: i32, x: f32, explicit_y: Option<f32>, z: f32, run: bool) {
+        let y = explicit_y
+            .or_else(|| self.scene.as_ref().and_then(|scene| scene.height_at(x, z)))
+            .unwrap_or(0.0);
+        if let Some(npc) = self.npcs.get_mut(&handle) {
+            let target = Vec3::new(x, y, z);
+            let current = npc.entity.transform().borrow().position();
+            npc.entity
+                .transform()
+                .borrow_mut()
+                .look_at(&Vec3::new(x, current.y, z));
+            npc.move_target = Some(target);
+            if run {
+                npc.move_speed = npc.move_speed.max(150.0);
+            }
+        }
+        self.npc_set_anim(handle as f64, if run { 203.0 } else { 202.0 });
+        if let Some(npc) = self.npcs.get(&handle) {
+            if let Some(armature) = npc_armature(&npc.entity) {
+                armature.set_looping(true);
+            }
+        }
+    }
+
+    pub fn npc_float_to(&mut self, handle: f64, x: f64, y: f64, z: f64) {
+        self.start_npc_move(handle as i32, x as f32, Some(y as f32), z as f32, true);
+    }
+
+    pub fn npc_set_at(&mut self, handle: f64, x: f64, z: f64) {
+        if let Some(npc) = self.npcs.get(&(handle as i32)) {
+            let current = npc.entity.transform().borrow().position();
+            npc.entity.transform().borrow_mut().look_at(&Vec3::new(
+                current.x + x as f32,
+                current.y,
+                current.z + z as f32,
+            ));
+        }
+    }
+
+    pub fn npc_turn_to(&mut self, handle: f64, x: f64, z: f64) {
+        self.npc_set_at(handle, x, z);
+    }
+
+    pub fn npc_set_at_pos(&mut self, handle: f64, x: f64, z: f64) {
+        self.turn_npc_toward(handle as i32, x as f32, None, z as f32);
+    }
+
+    pub fn npc_turn_to_npc(&mut self, handle: f64, other: f64) {
+        let target = self
+            .npcs
+            .get(&(other as i32))
+            .map(|npc| npc.entity.transform().borrow().position());
+        if let Some(target) = target {
+            self.turn_npc_toward(handle as i32, target.x, Some(target.y), target.z);
+        }
+    }
+
+    pub fn npc_turn_to_pos(&mut self, handle: f64, x: f64, z: f64) {
+        self.turn_npc_toward(handle as i32, x as f32, None, z as f32);
+    }
+
+    pub fn npc_add_anim_chain(&mut self, handle: f64, current: f64, next: f64) {
+        let Some(npc) = self.npcs.get_mut(&(handle as i32)) else {
+            return;
+        };
+        if npc.animation == Some(current as i32) {
+            npc.next_animation = Some(next as i32);
+        }
+    }
+
+    pub fn npc_turn_done(&self, _handle: f64) -> bool {
+        true
+    }
+
+    fn turn_npc_toward(&mut self, handle: i32, x: f32, _target_y: Option<f32>, z: f32) {
+        if let Some(npc) = self.npcs.get(&handle) {
+            let current = npc.entity.transform().borrow().position();
+            npc.entity
+                .transform()
+                .borrow_mut()
+                .look_at(&Vec3::new(x, current.y, z));
+        }
     }
 
     // ---- command handlers: camera --------------------------------
@@ -515,27 +878,54 @@ impl Pal5ScriptContext {
 
     // ---- command handlers: ui ------------------------------------
 
-    pub fn ui_dialog(&mut self, text: *const c_char) {
+    pub fn ui_dialog(
+        &mut self,
+        string_id: f64,
+        _sound_id: f64,
+        _side: f64,
+        speaker: f64,
+        _arg5: f64,
+        _arg6: f64,
+    ) {
+        let string_id = string_id as i32;
+        let text = self
+            .asset_loader
+            .string(string_id)
+            .map(clean_dialog_markup)
+            .unwrap_or_else(|| string_id.to_string());
         self.dialog = Some(Dialog {
-            name: None,
-            text: decode_gbk(text),
+            speaker: Some(speaker as i32),
+            text,
+            font_size: self.dialog_font_size,
         });
     }
 
     pub fn ui_message(&mut self, text: *const c_char) {
-        self.ui_dialog(text);
+        self.dialog = Some(Dialog {
+            speaker: None,
+            text: decode_gbk(text),
+            font_size: self.dialog_font_size,
+        });
+    }
+
+    pub fn ui_set_dialog_font_size(&mut self, size: f64) {
+        self.dialog_font_size = size as f32;
     }
 
     pub fn ui_close_start_menu(&mut self) {}
 
     // ---- command handlers: map -----------------------------------
 
-    pub fn map_change_no_script(&mut self, _map_id: f64, _sub_id: f64) {
-        self.ensure_scene();
+    pub fn map_change_no_script(&mut self, _variant: f64, map_id: f64) {
+        self.ensure_scene(map_id as i32);
     }
 
     pub fn map_get_current_map_id(&mut self) -> f64 {
-        1.0
+        self.current_map_id.unwrap_or(0) as f64
+    }
+
+    pub fn map_change(&mut self, _variant: f64, map_id: f64) {
+        self.ensure_scene(map_id as i32);
     }
 }
 
@@ -556,4 +946,34 @@ pub fn decode_gbk(s: *const c_char) -> String {
     encoding::all::GBK
         .decode(cstr.to_bytes(), DecoderTrap::Replace)
         .unwrap_or_else(|_| String::from_utf8_lossy(cstr.to_bytes()).into_owned())
+}
+
+fn npc_armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
+    entity
+        .get_component(IArmatureComponent::uuid())
+        .and_then(|component| component.query_interface::<IArmatureComponent>())
+}
+
+fn clean_dialog_markup(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\u{1}' {
+            cleaned.push(ch);
+            continue;
+        }
+        if chars.next() == Some('2') {
+            let mut tag = String::new();
+            for next in chars.by_ref() {
+                if next == '|' {
+                    break;
+                }
+                tag.push(next);
+            }
+            if tag == "r" {
+                continue;
+            }
+        }
+    }
+    cleaned
 }

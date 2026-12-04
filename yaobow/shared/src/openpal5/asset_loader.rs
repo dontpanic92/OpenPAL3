@@ -2,16 +2,18 @@ use std::{collections::HashMap, io::Cursor, rc::Rc};
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use encoding::{DecoderTrap, Encoding};
 use fileformats::{
     binrw::BinRead,
     nod::NodFile,
     role_bin::{AssetItem, RoleBinFile},
 };
-use mini_fs::MiniFs;
+use mini_fs::{MiniFs, StoreExt};
 use radiance::{
     comdef::{IComponent, IEntity, ISkyboxComponent},
     components::skybox::SkyboxComponent,
     rendering::ComponentFactory,
+    utils::SeekRead,
 };
 
 use crate::loaders::{
@@ -78,6 +80,12 @@ pub struct AssetLoader {
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
     pub index: HashMap<u32, AssetItem>,
+    npc_models: HashMap<i32, i32>,
+    map_names: HashMap<i32, String>,
+    strings: HashMap<i32, String>,
+    music_paths: HashMap<i32, String>,
+    sound_paths: HashMap<i32, String>,
+    animation_paths: HashMap<(String, i32), String>,
     texture_resolver: Pal5TextureResolver,
     foliage_resolver: Option<Pal5FoliageResolver>,
 }
@@ -86,10 +94,22 @@ impl AssetLoader {
     pub fn new(component_factory: Rc<dyn ComponentFactory>, vfs: Rc<MiniFs>) -> Rc<Self> {
         let index = load_index(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
+        let npc_models = load_npc_models(&vfs);
+        let map_names = load_map_names(&vfs);
+        let strings = load_strings(&vfs);
+        let music_paths = load_path_list(&vfs, "/Config/Data/music.lst");
+        let sound_paths = load_path_list(&vfs, "/Config/Data/sound.lst");
+        let animation_paths = load_animation_paths(&vfs);
         Rc::new(Self {
             component_factory,
             vfs,
             index,
+            npc_models,
+            map_names,
+            strings,
+            music_paths,
+            sound_paths,
+            animation_paths,
             texture_resolver: Pal5TextureResolver {},
             foliage_resolver,
         })
@@ -291,6 +311,52 @@ impl AssetLoader {
         Ok(self.vfs.read_to_end(path)?)
     }
 
+    pub fn npc_model_id(&self, npc_id: i32) -> Option<i32> {
+        self.npc_models.get(&npc_id).copied()
+    }
+
+    pub fn map_name(&self, map_id: i32) -> Option<&str> {
+        self.map_names.get(&map_id).map(String::as_str)
+    }
+
+    pub fn string(&self, string_id: i32) -> Option<&str> {
+        self.strings.get(&string_id).map(String::as_str)
+    }
+
+    pub fn animation_path(&self, model_id: i32, animation_id: i32) -> Option<&str> {
+        let model_path = self.index.get(&(model_id as u32))?.file_path.to_string();
+        let folder = model_path
+            .replace('\\', "/")
+            .rsplit_once('/')?
+            .0
+            .to_ascii_lowercase();
+        self.animation_paths
+            .get(&(folder, animation_id))
+            .map(String::as_str)
+    }
+
+    pub fn load_movie(&self, movie_id: i32) -> anyhow::Result<Box<dyn SeekRead>> {
+        Ok(Box::new(std::io::BufReader::new(
+            self.vfs.open(format!("/Movie/{movie_id}.bik"))?,
+        )))
+    }
+
+    pub fn load_music(&self, music_id: i32) -> anyhow::Result<Vec<u8>> {
+        let path = self
+            .music_paths
+            .get(&music_id)
+            .ok_or_else(|| anyhow::anyhow!("PAL5 music id {music_id} is unknown"))?;
+        Ok(self.vfs.read_to_end(format!("/Music/{path}"))?)
+    }
+
+    pub fn load_sound(&self, sound_id: i32) -> anyhow::Result<Vec<u8>> {
+        let path = self
+            .sound_paths
+            .get(&sound_id)
+            .ok_or_else(|| anyhow::anyhow!("PAL5 sound id {sound_id} is unknown"))?;
+        Ok(self.vfs.read_to_end(format!("/Sound/{path}"))?)
+    }
+
     /// Decode the map's per-map atmosphere (`Map/<map>/envinfo.env`):
     /// ambient + sun light color and direction. Returns `None` if the file
     /// is absent or undecodable (the caller falls back to flat lighting).
@@ -403,6 +469,140 @@ impl AssetLoader {
     }
 }
 
+fn decode_gbk(raw: Vec<u8>) -> String {
+    encoding::all::GBK
+        .decode(&raw, DecoderTrap::Replace)
+        .unwrap_or_else(|_| String::from_utf8_lossy(&raw).into_owned())
+}
+
+fn xml_attr(row: &str, name: &str) -> Option<String> {
+    let marker = format!("{name}=\"");
+    let rest = row.split_once(&marker)?.1;
+    Some(rest.split_once('"')?.0.to_string())
+}
+
+fn load_npc_models(vfs: &MiniFs) -> HashMap<i32, i32> {
+    let Ok(raw) = vfs.read_to_end("/Config/Data/npcdata.xml") else {
+        return HashMap::new();
+    };
+    decode_gbk(raw)
+        .lines()
+        .filter_map(|line| {
+            let row = line.trim();
+            let id = xml_attr(row, "编号")?.parse().ok()?;
+            let model_id = xml_attr(row, "模型id")?.parse().ok()?;
+            Some((id, model_id))
+        })
+        .collect()
+}
+
+fn load_map_names(vfs: &MiniFs) -> HashMap<i32, String> {
+    let Ok(raw) = vfs.read_to_end("/Config/Data/MapInfo.ini") else {
+        return HashMap::new();
+    };
+    let text = decode_gbk(raw);
+    let mut maps = HashMap::new();
+    let mut id = None;
+    let mut name = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') && line.ends_with(']') {
+            if let (Some(id), Some(name)) = (id.take(), name.take()) {
+                maps.insert(id, name);
+            } else {
+                id = None;
+                name = None;
+            }
+        } else if let Some((key, value)) = line.split_once('=') {
+            match key.trim() {
+                "ID" => id = value.trim().parse().ok(),
+                "Name" => name = Some(value.trim().to_string()),
+                _ => {}
+            }
+        }
+    }
+    if let (Some(id), Some(name)) = (id, name) {
+        maps.insert(id, name);
+    }
+    maps
+}
+
+fn load_strings(vfs: &MiniFs) -> HashMap<i32, String> {
+    let Ok(raw) = vfs.read_to_end("/Config/Data/str.xml") else {
+        return HashMap::new();
+    };
+    decode_gbk(raw)
+        .lines()
+        .filter_map(|line| {
+            let id = xml_attr(line, "id")?.parse().ok()?;
+            let text = xml_attr(line, "str")?;
+            Some((id, text))
+        })
+        .collect()
+}
+
+fn load_path_list(vfs: &MiniFs, path: &str) -> HashMap<i32, String> {
+    let Ok(raw) = vfs.read_to_end(path) else {
+        return HashMap::new();
+    };
+    decode_gbk(raw)
+        .lines()
+        .filter_map(|line| {
+            let (id, path) = line.trim().split_once(',')?;
+            Some((id.parse().ok()?, path.trim().replace('\\', "/")))
+        })
+        .collect()
+}
+
+fn load_animation_paths(vfs: &MiniFs) -> HashMap<(String, i32), String> {
+    let mut animations = HashMap::new();
+    for path in [
+        "/Config/role_00.bin",
+        "/Config/role_01.bin",
+        "/Config/role_02.bin",
+        "/Config/role_03.bin",
+        "/Config/role_04.bin",
+        "/Config/role_05.bin",
+    ] {
+        let Ok(raw) = vfs.read_to_end(path) else {
+            continue;
+        };
+        for index in 0..raw.len().saturating_sub(5) {
+            if !raw[index..].starts_with(b".anm\0") {
+                continue;
+            }
+            let end = index + 5;
+            let start = raw[..index]
+                .iter()
+                .rposition(|byte| *byte == 0)
+                .map_or(0, |offset| offset + 1);
+            if end + 4 > raw.len() || !raw[start..index].contains(&b'\\') {
+                continue;
+            }
+            let Ok(path) = encoding::all::GBK.decode(&raw[start..end - 1], DecoderTrap::Strict)
+            else {
+                continue;
+            };
+            let animation_id =
+                i32::from_le_bytes([raw[end], raw[end + 1], raw[end + 2], raw[end + 3]]);
+            if !(0..=2000).contains(&animation_id) {
+                continue;
+            }
+            let normalized = path.replace('\\', "/");
+            if let Some((folder, _)) = normalized.rsplit_once('/') {
+                animations.insert(
+                    (folder.to_ascii_lowercase(), animation_id),
+                    normalized.clone(),
+                );
+            }
+        }
+    }
+    log::info!(
+        "Pal5: loaded {} scripted animation bindings",
+        animations.len()
+    );
+    animations
+}
+
 fn load_foliage_resolver(vfs: &MiniFs) -> Option<Pal5FoliageResolver> {
     use fileformats::pal5::uvlist::UvListFile;
     let path = "/Config/uvlist.tb";
@@ -461,7 +661,7 @@ fn load_index_single(
 ) -> anyhow::Result<()> {
     let role_bin = RoleBinFile::read(&mut Cursor::new(vfs.read_to_end(path)?))?;
     for item in role_bin.items {
-        index.insert(item.id, item);
+        index.entry(item.id).or_insert(item);
     }
 
     Ok(())

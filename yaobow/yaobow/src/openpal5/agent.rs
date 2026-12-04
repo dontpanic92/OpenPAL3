@@ -18,9 +18,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use agent_server::protocol::{
-    AgentCommand, AgentError, AgentResponse, DialogSnapshot, StateSnapshot,
-};
+use agent_server::protocol::{AgentCommand, AgentError, AgentResponse, StateSnapshot};
 use radiance::input::Key;
 use shared::agent_common::AgentBridge;
 use shared::agent_common::handlers;
@@ -152,15 +150,18 @@ pub fn build_snapshot(ctx: &Pal5DispatchCtx) -> StateSnapshot {
         if let Some(pos) = context.leader_position() {
             snap.leader_pos = pos;
         }
-        // The VM is "running" whenever it isn't parked in a `Wait`.
-        snap.script_running = !context.is_sleeping();
+        snap.script_running =
+            !context.is_finished() && (!context.is_sleeping() || context.is_movie_playing());
+        snap.movie_playing = context.is_movie_playing();
+        if let Some((speaker, text)) = context.dialog_text() {
+            snap.dialog.open = true;
+            snap.dialog.text = text.to_string();
+            snap.dialog.avatar = speaker.map_or(String::new(), |id| id.to_string());
+        }
         let (eye, look) = context.camera_pose();
         snap.camera_eye = [eye.x, eye.y, eye.z];
         snap.camera_target = [look.x, look.y, look.z];
     }
 
-    // PAL5 dialog text isn't structured for the agent yet; leave the
-    // dialog snapshot at its default rather than fabricate.
-    snap.dialog = DialogSnapshot::default();
     snap
 }
