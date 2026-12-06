@@ -4,16 +4,98 @@ import shared.openpal4;
 import radiance_scripting.ui as gui;
 import yaobow.openpal4.native_layout as native;
 import yaobow.openpal4.system_menu;
+import yaobow.openpal4.item_actions;
 
 struct Canvas(ui: &radiance.IUiHost, x: float, y: float, scale: float) {
     fn text(self: &Self, rect: gui.Rect, text: string, size: float) {
+        self.text_gray(rect, text, size, 0.0);
+    }
+    fn text_gray(self: &Self, rect: gui.Rect, text: string, size: float, gray: float) {
         if rect.w <= 0.0 || rect.h <= 0.0 { return; }
         self.ui.clip_rect(self.x + rect.x * self.scale, self.y + rect.y * self.scale,
             self.x + (rect.x + rect.w) * self.scale, self.y + (rect.y + rect.h) * self.scale, () => {
-                self.ui.text_at_size(self.x + rect.x * self.scale, self.y + rect.y * self.scale,
-                    size * self.scale, 0.04, 0.10, 0.08, 1.0, text);
+                self.ui.text_at_native(1, self.x + rect.x * self.scale, self.y + rect.y * self.scale,
+                    size * self.scale, 0.0, 0.0, gray, gray, gray, 1.0, text);
         });
     }
+    fn formatted(self: &Self, layout: &native.NativeLayout, name: string, text: string, spacing: float) {
+        let rect = layout.rect(name);
+        if rect.w <= 0.0 || rect.h <= 0.0 { return; }
+        let font = if layout.property(name, "Font") == "systemBold" { 0 } else { 1 };
+        self.ui.clip_rect(self.x + rect.x * self.scale, self.y + rect.y * self.scale,
+            self.x + (rect.x + rect.w) * self.scale, self.y + (rect.y + rect.h) * self.scale, () => {
+                self.ui.text_at_native(font, self.x + rect.x * self.scale, self.y + rect.y * self.scale,
+                    13.0 * self.scale, rect.w * self.scale, spacing * self.scale,
+                    0.0, 0.0, 0.0, 1.0, text);
+        });
+    }
+    fn label(self: &Self, layout: &native.NativeLayout, name: string, text: string, size: float) {
+        let rect = layout.rect(name);
+        if rect.w <= 0.0 || rect.h <= 0.0 { return; }
+        let font = if layout.property(name,"Font") == "systemBold" { 0 } else { 1 };
+        let alignment = layout.property(name,"HorzFormatting");
+        let width = self.ui.text_width_native(font,size,text);
+        let offset = if alignment == "RightAligned" { max(0.0,rect.w-width) }
+            else { if alignment == "HorzCentred" { max(0.0,(rect.w-width)/2.0) } else { 0.0 } };
+        self.ui.clip_rect(self.x+rect.x*self.scale,self.y+rect.y*self.scale,
+            self.x+(rect.x+rect.w)*self.scale,self.y+(rect.y+rect.h)*self.scale,() => {
+            self.ui.text_at_native(font,self.x+(rect.x+offset)*self.scale,self.y+rect.y*self.scale,
+                size*self.scale,0.0,0.0,layout.color(name,0),layout.color(name,1),layout.color(name,2),
+                layout.color(name,3),text);
+        });
+    }
+}
+
+struct ListArt(images: array<&native.Sprite>) {
+    fn paint(self: &Self, c: &Canvas, list: gui.Rect, first: int, count: int, visible: int,
+        selected: int, x: float, y: float, down: bool, dragging: bool) {
+        let width = list.w - 32.0;
+        c.ui.clip_rect(c.x + list.x * c.scale, c.y + list.y * c.scale,
+            c.x + (list.x + width) * c.scale, c.y + (list.y + list.h) * c.scale, () => {
+            for row in Range(0, visible) {
+                if first + row >= count { continue; }
+                let r = gui.Rect(list.x, list.y + (row as float) * 27.0, width, 27.0);
+                self.images[0].draw(c.ui, gui.Rect(r.x, r.y + r.h - 4.0, r.w, 4.0), c.x, c.y, c.scale);
+                if selected == first + row { self.images[1].draw(c.ui, r, c.x, c.y, c.scale); }
+                if native.contains(r, x, y) { self.images[2].draw(c.ui, r, c.x, c.y, c.scale); }
+            }
+        });
+        let up = list_arrow(list, false); let bottom = list_arrow(list, true);
+        let track = list_track(list);
+        self.images[3].draw(c.ui, track, c.x, c.y, c.scale);
+        self.images[if native.contains(up,x,y) { if down { 6 } else { 5 } } else { 4 }].draw(c.ui,up,c.x,c.y,c.scale);
+        self.images[if native.contains(bottom,x,y) { if down { 9 } else { 8 } } else { 7 }].draw(c.ui,bottom,c.x,c.y,c.scale);
+        let thumb = list_thumb(list,first,count,visible);
+        let state = dragging || native.contains(thumb,x,y);
+        let part = if state { 13 } else { 10 };
+        self.images[part].draw(c.ui,gui.Rect(thumb.x,thumb.y,thumb.w,2.0),c.x,c.y,c.scale);
+        self.images[part+1].draw(c.ui,gui.Rect(thumb.x,thumb.y+2.0,thumb.w,thumb.h-4.0),c.x,c.y,c.scale);
+        self.images[part+2].draw(c.ui,gui.Rect(thumb.x,thumb.y+thumb.h-2.0,thumb.w,2.0),c.x,c.y,c.scale);
+    }
+}
+
+fn list_arrow(list: gui.Rect, bottom: bool) -> gui.Rect {
+    gui.Rect(list.x+list.w-32.0,if bottom { list.y+list.h-23.0 } else { list.y },32.0,if bottom { 23.0 } else { 24.0 })
+}
+fn list_track(list: gui.Rect) -> gui.Rect {
+    gui.Rect(list.x+list.w-32.0,list.y+24.0,32.0,max(0.0,list.h-47.0))
+}
+fn list_thumb(list: gui.Rect, first: int, count: int, visible: int) -> gui.Rect {
+    let track = list_track(list);
+    let height = min(track.h,max(13.0,track.h*(visible as float)/(max(visible,count) as float)));
+    let range = max(1,count-visible);
+    gui.Rect(track.x+4.0,track.y+(track.h-height)*(first as float)/(range as float),24.0,height)
+}
+fn list_art(layout: &native.NativeLayout, template: string) -> &ListArt {
+    let images: array<string> = ["xian","MultiListSelectionBrush","xuanzhekuang","tiao",
+        "fangjiao","fangjiao1","fangjiao2","fangjiaob","fangjiaob1","fangjiaob2",
+        "hk1","hk2","hk3","hkl1","hkl2","hkl3"];
+    let mut sprites: array<&native.Sprite> = [];
+    for i in Range(0,images.len()) {
+        sprites.push(native.capture(layout,template,
+            if i == 1 { "OiramLook" } else { if i < 3 { "gy0" } else { "MultiList0" } },images[i]));
+    }
+    return &ListArt(sprites);
 }
 
 pub struct[openpal4.IPal4GameMenu] GameMenu(
@@ -24,25 +106,35 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     pub toolbar: &native.NativeLayout, pub frame: &native.NativeLayout,
     pub info: &native.NativeLayout,
     pub system: &system_menu.SystemMenu,
+    pub actions: &item_actions.ItemActions,
+    levels: &native.BitmapFont,
     pub role: int, pub category: int, pub selected: int,
     previous_tab: int, held: int, mouse_held: bool, guard_click: bool,
-    hud_role: int, clock: float, last_click: float, last_item: int,
+    hud_role: int, clock: float,
     preview_item: int, preview_yaw: float, preview_start: float, dragging_preview: bool,
+    property_rows: &ListArt, equipment_rows: &ListArt, pub first: int, scroll_drag: bool, scroll_offset: float,
     pub feedback: string,
 ) {
     pub fn install_system(self: &Self, layout: ?&scripting_services.IUiLayoutHandle,
         dialog: ?&scripting_services.IUiLayoutHandle) {
         self.system.install(layout, dialog);
     }
+    pub fn install_actions(self: &Self, popup: ?&scripting_services.IUiLayoutHandle,
+        targets: ?&scripting_services.IUiLayoutHandle, dialog: ?&scripting_services.IUiLayoutHandle) {
+        self.actions.install(popup,targets,dialog);
+    }
     fn reset_selection(self: &Self) {
+        self.actions.reset();
         self.category = -1; self.selected = 0; self.held = -1;
-        self.feedback = ""; self.guard_click = true; self.last_item = 0;
+        self.feedback = ""; self.guard_click = true;
         self.dragging_preview = false;
         self.preview_item = 0;
+        self.first = 0; self.scroll_drag = false;
     }
     pub fn tick(self: &Self) -> int {
         let before = self.game.active_tab();
         if self.input.key_pressed(38) || self.input.key_pressed(43) {
+            if self.actions.cancel() { self.guard_click = true; return 0; }
             if before == 6 { if self.system.cancel() { return 0; } }
             if before >= 0 { self.game.close(); } else { self.game.open(0); }
             self.reset_selection();
@@ -55,10 +147,11 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             if tab == 6 { self.system.reset(); }
         }
         if tab == 6 { self.system.tick(); return 0; }
+        if self.actions.active() { self.actions.tick(); return 0; }
         self.ensure_selection();
         for i in Range(0, 3) {
             if self.input.key_pressed(27 + i) {
-                if self.game.open(i) { self.reset_selection(); }
+                if self.game.open(i) { self.reset_selection(); self.previous_tab = i; }
             }
         }
         if self.input.key_pressed(17) { self.next_role(-1); }
@@ -69,10 +162,12 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         if self.input.key_pressed(39) { self.selected = max(0, self.selected - page_size); }
         if self.input.key_pressed(41) { self.selected = self.selected + page_size; }
         self.ensure_selection();
+        if self.input.key_pressed(39) || self.input.key_pressed(40)
+            || self.input.key_pressed(41) || self.input.key_pressed(42) { self.show_selection(); }
         if self.game.active_tab() > 0 && (self.input.key_pressed(0) || self.input.key_pressed(44)) { self.act(); }
         0
     }
-    fn page_size(self: &Self) -> int { if self.game.active_tab() == 2 { 5 } else { 8 } }
+    fn page_size(self: &Self) -> int { if self.game.active_tab() == 2 { 5 } else { 7 } }
     fn next_role(self: &Self, direction: int) {
         let mut candidate = self.role;
         for i in Range(0, 4) {
@@ -85,6 +180,10 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let count = self.game.inventory_count(self.game.active_tab(), self.category);
         if self.selected >= count { self.selected = max(0, count - 1); }
         if self.selected < 0 { self.selected = 0; }
+        self.first = min(self.first,max(0,count-self.page_size()));
+    }
+    fn show_selection(self: &Self) {
+        self.first = max(min(self.first,self.selected),self.selected-self.page_size()+1);
     }
     fn act(self: &Self) {
         let tab = self.game.active_tab();
@@ -211,6 +310,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     pub fn paint_at(self: &Self, ui: &radiance.IUiHost, mouse_x: float, mouse_y: float, down: bool) {
         let tab = self.game.active_tab();
+        if self.actions.active() && self.actions.tab != tab { self.actions.reset(); }
         let viewport = gui.Rect(0.0, 0.0, ui.display_size_x() as float, ui.display_size_y() as float);
         let scale = min(viewport.w / 800.0, viewport.h / 600.0);
         let rect = gui.Rect((viewport.w - 800.0 * scale) / 2.0,
@@ -234,14 +334,14 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             ui.fill_rect(0.0, 0.0, viewport.w, viewport.h, 0.0, 0.0, 0.0, 0.55);
             let layout = if tab == 0 { self.status } else { if tab == 1 { self.properties } else { self.equipment } };
             if tab != 6 { self.draw(c, self.info, 6, x, y, down); }
-            self.draw(c, self.frame, 5, x, y, down);
-            let blocked = tab == 6 && (self.system.captures_input() || self.game.system_busy());
-            if tab != 6 { self.draw(c, layout, tab, x, y, down); }
+            let blocked = self.actions.active() || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
+            self.draw(c, self.frame, 5, if blocked { -1.0 } else { x }, y, down && !blocked);
+            if tab != 6 { self.draw(c, layout, tab, if blocked { -1.0 } else { x }, y, down && !blocked); }
             self.draw(c, self.toolbar, 4, if blocked { -1.0 } else { x }, y, down);
             if tab != 6 {
-                c.text(self.info.rect("staticMoney"), number(self.game.money()), 13.0);
-                c.text(self.info.rect("staticTimeInfo"), play_time(self.game.play_seconds(false)), 13.0);
-                c.text(self.info.rect("staticGameTimeInfo"), play_time(self.game.play_seconds(true)), 13.0);
+                c.label(self.info,"staticMoney", number(self.game.money()), 13.0);
+                c.label(self.info,"staticTimeInfo", play_time(self.game.play_seconds(false)), 13.0);
+                c.label(self.info,"staticGameTimeInfo", play_time(self.game.play_seconds(true)), 13.0);
             }
             if self.hit(2001, self.frame.rect("btnClose"), !blocked, x, y, press, release) { self.game.close(); }
             let tabs: array<string> = ["Role", "Property", "Equipment", "Magic", "Forging", "Task", "System"];
@@ -253,7 +353,11 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             }
             if tab == 6 { self.system.paint(ui,c.x,c.y,c.scale,x,y,down,press,release); }
             else { if tab == 0 { self.paint_status(c); }
-            else { self.paint_items(c, layout, tab, x, y, press, release, down); }
+            else { self.paint_items(c, layout, tab, if blocked { -1.0 } else { x }, y,
+                press && !blocked, release && !blocked, down && !blocked); }
+            }
+            if self.actions.active() {
+                self.actions.paint(ui,c.x,c.y,c.scale,x,y,down,press && blocked,release && blocked);
             }
         }
         self.mouse_held = down;
@@ -263,18 +367,21 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         for role in Range(0, 4) {
             if !self.game.member_present(role) { continue; }
             let s = number(role + 1);
-            c.text(self.status.rect("RoleLevel" + s), number(self.game.member_value(role, 0)), 13.0);
-            c.text(self.status.rect("jing" + s), resource(self.game, role, 1, 2), 13.0);
-            c.text(self.status.rect("shen" + s), resource(self.game, role, 3, 4), 13.0);
-            c.text(self.status.rect("qi" + s), resource(self.game, role, 16, 17), 13.0);
+            let level = self.game.member_value(role,0);
+            if !self.levels.level(c.ui,level,self.status.rect("RoleLevel"+s),c.x,c.y,c.scale) {
+                c.label(self.status,"RoleLevel"+s,number(level),13.0);
+            }
+            c.label(self.status,"jing" + s, resource(self.game, role, 1, 2), 13.0);
+            c.label(self.status,"shen" + s, resource(self.game, role, 3, 4), 13.0);
+            c.label(self.status,"qi" + s, resource(self.game, role, 16, 17), 13.0);
             let labels: array<string> = ["武 ", "防 ", "速 ", "运 "];
             for i in Range(0, 4) {
                 let value = labels[i] + number(self.game.member_value(role, 5 + i))
                     + if i == 3 { "  灵 " + number(self.game.member_value(role, 9)) } else { "" };
-                c.text(self.status.rect("RoleInfo" + s + "_" + number(i + 1)), value, 13.0);
+                c.label(self.status,"RoleInfo" + s + "_" + number(i + 1), value, 13.0);
             }
             let elements: array<string> = ["RoleWater", "RoleFire", "RoleThunder", "RoleWind", "RoleDust"];
-            for i in Range(0, 5) { c.text(self.status.rect(elements[i] + s), number(self.game.member_value(role, 11 + i)), 13.0); }
+            for i in Range(0, 5) { c.label(self.status,elements[i] + s, number(self.game.member_value(role, 11 + i)), 13.0); }
         }
     }
     fn paint_items(self: &Self, c: &Canvas, layout: &native.NativeLayout, tab: int,
@@ -284,7 +391,8 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         for i in Range(0, 6) {
             let name = if tab == 1 { property_categories[i] } else { equipment_categories[i] };
             if self.hit(2200 + i, layout.rect(name), true, x, y, press, release) {
-                self.category = i - 1; self.selected = 0; self.feedback = ""; self.last_item = 0;
+                self.category = i - 1; self.selected = 0; self.first = 0;
+                self.scroll_drag = false; self.feedback = "";
             }
         }
         let left = if tab == 1 { "PropertyLeftArrowButton" } else { "BtnLeftArrow" };
@@ -296,55 +404,82 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let list = layout.rect(if tab == 1 { "PropertyList" } else { "List" });
         let count = self.game.inventory_count(tab, self.category);
         let page_size = self.page_size();
+        let rows = if tab == 1 { self.property_rows } else { self.equipment_rows };
+        let track = list_track(list);
+        let thumb = list_thumb(list,self.first,count,page_size);
+        if press && native.contains(thumb,x,y) && count > page_size {
+            self.scroll_drag = true; self.scroll_offset = y-thumb.y; self.held = -1;
+        }
+        if !down { self.scroll_drag = false; }
+        if self.scroll_drag {
+            let span = track.h-thumb.h;
+            if span > 0.0 {
+                let position = (y-self.scroll_offset-track.y)/span*((count-page_size) as float);
+                let mut low = 0; let mut high = count-page_size;
+                while low < high {
+                    let middle = (low+high)/2;
+                    if position > (middle as float)+0.5 { low = middle+1; } else { high = middle; }
+                }
+                self.first = low;
+            }
+        } else {
+            if self.hit(2500,list_arrow(list,false),true,x,y,press,release) {
+                self.first = max(0,self.first-1);
+            }
+            if self.hit(2501,list_arrow(list,true),true,x,y,press,release) {
+                self.first = min(max(0,count-page_size),self.first+1);
+            }
+            if press && native.contains(track,x,y) && !native.contains(thumb,x,y) {
+                self.first = max(0,min(max(0,count-page_size),
+                    self.first+if y < thumb.y { -page_size } else { page_size }));
+            }
+        }
         if native.contains(list, x, y) {
             let wheel = c.ui.mouse_wheel();
-            if wheel > 0.0 { self.selected = max(0, self.selected - page_size); }
-            if wheel < 0.0 { self.selected = self.selected + page_size; }
-            self.ensure_selection();
+            if wheel > 0.0 { self.first = max(0,self.first-1); }
+            if wheel < 0.0 { self.first = min(max(0,count-page_size),self.first+1); }
         }
-        let page = self.selected / page_size;
+        rows.paint(c,list,self.first,count,page_size,self.selected,x,y,down,self.scroll_drag);
         for row in Range(0, page_size) {
-            let index = page * page_size + row;
+            let index = self.first + row;
             let id = self.game.inventory_item(tab, self.category, index);
             if id <= 0 { continue; }
-            let bounds = gui.Rect(list.x, list.y + (row as float) * 21.0, list.w, 21.0);
-            if self.selected == index {
-                c.ui.fill_rect(c.x + bounds.x * c.scale, c.y + bounds.y * c.scale,
-                    c.x + (bounds.x + bounds.w) * c.scale, c.y + (bounds.y + bounds.h) * c.scale,
-                    0.1, 0.45, 0.55, 0.22);
-            }
-            c.text(gui.Rect(bounds.x + 3.0, bounds.y + 3.0, bounds.w - 50.0, 17.0), self.game.item_name(id), 13.0);
-            c.text(gui.Rect(bounds.x + bounds.w - 42.0, bounds.y + 3.0, 40.0, 17.0), number(self.game.item_quantity(id)), 13.0);
-            if self.hit(2400 + row, bounds, true, x, y, press, release) {
+            let bounds = gui.Rect(list.x, list.y + (row as float) * 27.0, list.w-32.0, 27.0);
+            let gray = if self.selected == index { 0.5 } else { 0.0 };
+            c.text_gray(gui.Rect(bounds.x + 3.0, bounds.y + 3.0, bounds.w - 50.0, 17.0), self.game.item_name(id), 13.0, gray);
+            c.text_gray(gui.Rect(bounds.x + bounds.w - 42.0, bounds.y + 3.0, 40.0, 17.0), number(self.game.item_quantity(id)), 13.0, gray);
+            if self.hit(2400 + row, bounds, !self.scroll_drag, x, y, press, release) {
                 self.selected = index; self.feedback = "";
-                if self.last_item == id && self.clock - self.last_click < 0.35 {
-                    self.act(); self.last_item = 0;
-                } else { self.last_item = id; self.last_click = self.clock; }
+                self.actions.open(tab,self.role,id,x,y);
+                self.dragging_preview = false;
             }
         }
-        c.text(gui.Rect(list.x + 3.0, list.y + list.h - 14.0, list.w - 6.0, 14.0),
-            if count == 0 { "没有物品" } else { number(page + 1) + "/" + number(max(1, (count + page_size - 1) / page_size)) }, 11.0);
         let id = self.game.inventory_item(tab, self.category, self.selected);
         if id > 0 {
-            c.text(layout.rect(if tab == 1 { "PropertyDescription" } else { "StaticDescription" }),
-                self.game.item_description(id), 13.0);
-            let enabled = if tab == 1 { self.game.can_use(self.role, id) } else { self.game.can_equip(self.role, id) };
-            let action = if self.feedback != "" { self.feedback }
-                else { if enabled { "双击或 Space " + if tab == 1 { "使用" } else { "装备" } } else { "条件不符或效果尚未支持" } };
-            c.text(layout.rect(if tab == 1 { "PropertyProp" } else { "StaticProperty" }),
-                self.game.item_effect(id) + "\n" + action, 13.0);
+            c.formatted(layout, if tab == 1 { "PropertyDescription" } else { "StaticDescription" },
+                self.game.item_description(id), if tab == 1 { 10.0 } else { 9.0 });
+            c.formatted(layout, if tab == 1 { "PropertyProp" } else { "StaticProperty" },
+                self.game.item_effect(id), if tab == 1 { 10.0 } else { 9.0 });
         }
         if tab == 2 {
-            c.text(layout.rect("StaticLevel"), number(self.game.member_value(self.role, 0)), 13.0);
-            for i in Range(0, 5) {
-                c.text(layout.rect("StaticAttr" + number(i + 1)), number(self.game.member_value(self.role, i + 5)), 13.0);
+            let level = self.game.member_value(self.role,0);
+            if !self.levels.level(c.ui,level,layout.rect("StaticLevel"),c.x,c.y,c.scale) {
+                c.text(layout.rect("StaticLevel"),number(level),13.0);
             }
+            for i in Range(0, 10) {
+                let field = if i < 5 { i + 5 } else { i + 6 };
+                c.formatted(layout, "StaticAttr" + number(i + 1), number(self.game.member_value(self.role, field)), 8.0);
+            }
+            let slots: array<string> = ["ImageRoleEquip1", "ImageRoleEquip4", "ImageRoleEquip2",
+                "ImageRoleEquip3", "ImageRoleEquip5", "ImageRoleEquip6"];
             for i in Range(0, 6) {
-                let name = "ImageRoleEquip" + number(i + 1);
-                let r = layout.rect(name);
+                let r = layout.rect(slots[i]);
                 let equipped = self.game.equipped_item(self.role, i);
                 if equipped > 0 {
                     c.text(gui.Rect(r.x + 24.0, r.y + 4.0, r.w - 24.0, r.h - 4.0), self.game.item_name(equipped), 13.0);
+                    if self.hit(2600+i,r,i != 0,x,y,press,release) {
+                        self.game.unequip(self.role,i); self.ensure_selection();
+                    }
                 }
             }
         }
@@ -402,12 +537,17 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
     toolbar: ?&scripting_services.IUiLayoutHandle, frame: ?&scripting_services.IUiLayoutHandle,
     info: ?&scripting_services.IUiLayoutHandle) -> &GameMenu {
     let status_art = native.make(status);
+    let property_art = native.make(properties);
+    let equipment_art = native.make(equipment);
+    let property_rows = list_art(property_art,"PropertyText");
+    let equipment_rows = list_art(equipment_art,"StaticRoleName");
     let roles: array<string> = ["tianhe1", "hanlinsha1", "liumenli1", "ziying1"];
     for i in Range(0, 4) { status_art.image("RolePanel" + number(i + 1), 0, "kuang0", roles[i]); }
-    return &GameMenu(game, input, status_art, native.make(properties), native.make(equipment),
+    return &GameMenu(game, input, status_art, property_art, equipment_art,
         native.make(portrait), native.make(toolbar), native.make(frame), native.make(info),
-        system_menu.make(game, input),
-        0, -1, 0, -1, -1, false, true, -1, 0.0, -1.0, 0, 0, 0.0, 0.0, false, "");
+        system_menu.make(game, input),item_actions.make(game,input),native.bitmap_font(equipment_art,"Level_font"),
+        0, -1, 0, -1, -1, false, true, -1, 0.0, 0, 0.0, 0.0, false,
+        property_rows,equipment_rows,0,false,0.0,"");
 }
 
 fn two_digits(value: int) -> string {

@@ -39,6 +39,10 @@ pub struct[openpal4.IPal4ScriptFactory] Pal4ScriptFactory(
         menu.install_system(
             self.service.open_layout("/gamedata/ui/layouts/SystemSetting.xml"),
             self.service.open_layout("/gamedata/ui/layouts/CommonDialog.xml"));
+        menu.install_actions(
+            self.service.open_layout("/gamedata/ui/layouts/menuWindow.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/RoleSelectorWindow.xml"),
+            self.service.open_layout("/gamedata/ui/layouts/CommonDialog.xml"));
         return menu;
     }
 

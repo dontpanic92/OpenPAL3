@@ -434,8 +434,15 @@ interface IUiLayoutHandle: IUnknown {
     int window_parent(int i);
     // Absolute native-canvas rectangle: 0=x, 1=y, 2=width, 3=height.
     float window_rect(int i, int component);
+    &str window_property(int i, &str name);
+    // Native label RGBA component (0..3), decoded from ARGB properties.
+    float window_text_color(int i, int component);
     // Replace uploaded imagery. State: normal/hover/pressed/disabled/selected=0..4.
     bool set_window_image(int i, int state, &str imageset, &str image);
+    // Static-font atlas owned by this layout; zero means unavailable.
+    int bitmap_font_texture(&str font);
+    // Glyph components: width, height, u0, v0, u1, v1 (0..5).
+    float bitmap_font_glyph(&str font, int codepoint, int component);
 }
 // The concrete `class UiLayoutHandle: IUiLayoutHandle {}` lives in
 // `shared_services.idl` so the ComObject macro generates in `shared`,

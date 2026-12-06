@@ -8,6 +8,7 @@
 //! the parsed tree to script callers (PAL4 start menu, editor
 //! previewer) through the `IUiLayoutHandle` COM interface.
 
+pub(crate) mod font;
 pub mod imageset;
 pub mod layout;
 pub mod scheme;

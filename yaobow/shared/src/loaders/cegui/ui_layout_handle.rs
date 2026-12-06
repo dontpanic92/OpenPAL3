@@ -15,6 +15,7 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use mini_fs::{EntryKind, MiniFs, StoreExt};
 
+use crate::loaders::cegui::font::BitmapFont;
 use crate::loaders::cegui::imageset::{self as cegui_imageset, Imageset};
 use crate::loaders::cegui::layout::{self as cegui_layout, LayoutFile, Window};
 use crate::loaders::cegui::sequence::SequenceAnimation;
@@ -92,6 +93,7 @@ pub struct UiLayoutHandle {
     native_h: u32,
     window_rects: Vec<[f32; 4]>,
     resolved_sets: HashMap<String, ResolvedSet>,
+    bitmap_fonts: HashMap<String, (BitmapFont, String)>,
     /// Uploaded imageset PNG com_ids, one per `set:` name. Released
     /// on `Drop` via the same pending-forget queue `ImageHandle` uses.
     uploaded_com_ids: Vec<i64>,
@@ -168,6 +170,13 @@ impl UiLayoutHandle {
         {
             let mut seen: std::collections::HashSet<String> = Default::default();
             for window in &layout.windows {
+                for property in &window.properties {
+                    if let Some(reference) = cegui_layout::parse_image_ref(&property.value) {
+                        if seen.insert(reference.set.to_lowercase()) {
+                            unique_sets.push(reference.set);
+                        }
+                    }
+                }
                 let selected = window
                     .properties
                     .iter()
@@ -205,8 +214,64 @@ impl UiLayoutHandle {
             unique_sets
         );
 
+        let font_dir = format!(
+            "{}/fonts",
+            imageset_index.dir.trim_end_matches("/imagesets")
+        );
+        let requested_fonts: std::collections::HashSet<_> = layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.properties)
+            .filter(|property| property.name == "Font")
+            .map(|property| property.value.to_lowercase())
+            .collect();
+        let mut bitmap_fonts = HashMap::new();
+        let mut font_atlases = HashMap::new();
+        if let Ok(entries) = vfs.entries(&font_dir) {
+            for entry in entries.flatten() {
+                if !matches!(entry.kind, EntryKind::File) {
+                    continue;
+                }
+                if !entry
+                    .name
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .ends_with(".font")
+                {
+                    continue;
+                }
+                let basename = std::path::Path::new(&entry.name).file_name().unwrap();
+                let path = format!("{}/{}", font_dir, basename.to_string_lossy());
+                let loaded = (|| -> anyhow::Result<()> {
+                    let Some(font) = BitmapFont::parse(&vfs.read_to_end(&path)?)? else {
+                        return Ok(());
+                    };
+                    if !requested_fonts.contains(&font.name.to_lowercase()) {
+                        return Ok(());
+                    }
+                    let (imageset, bytes) = font.load_atlas(vfs, &path)?;
+                    let set = imageset.name.to_lowercase();
+                    if !unique_sets
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(&set))
+                    {
+                        unique_sets.push(set.clone());
+                    }
+                    font_atlases.insert(set.clone(), (imageset, bytes));
+                    bitmap_fonts.insert(font.name.to_lowercase(), (font, set));
+                    Ok(())
+                })();
+                if let Err(error) = loaded {
+                    log::warn!("UI bitmap font {path}: {error:#}");
+                }
+            }
+        }
         for set_name in &unique_sets {
-            match imageset_index.load(vfs, set_name) {
+            match font_atlases
+                .remove(&set_name.to_lowercase())
+                .map(Ok)
+                .unwrap_or_else(|| imageset_index.load(vfs, set_name))
+            {
                 Ok((imageset, png_bytes)) => {
                     log::info!(
                         "UiLayoutHandle({}): set:{} resolved to imageset Name='{}' atlas_declared='{}', png_bytes={}",
@@ -313,6 +378,7 @@ impl UiLayoutHandle {
             native_h,
             window_rects,
             resolved_sets,
+            bitmap_fonts,
             uploaded_com_ids,
             pending_forgets,
             last_string: RefCell::new(String::new()),
@@ -336,6 +402,37 @@ impl Drop for UiLayoutHandle {
 }
 
 impl IUiLayoutHandleImpl for UiLayoutHandle {
+    fn bitmap_font_texture(&self, font: &str) -> i32 {
+        self.bitmap_fonts
+            .get(&font.to_lowercase())
+            .and_then(|(_, set)| self.resolved_sets.get(set))
+            .map_or(0, |set| set.com_id as i32)
+    }
+
+    fn bitmap_font_glyph(&self, font: &str, codepoint: i32, component: i32) -> f32 {
+        let Some((font, set)) = self.bitmap_fonts.get(&font.to_lowercase()) else {
+            return 0.0;
+        };
+        let Some(set) = self.resolved_sets.get(set) else {
+            return 0.0;
+        };
+        let Some(image) = font
+            .glyphs
+            .get(&(codepoint as u32))
+            .and_then(|name| set.imageset.images.get(name))
+        else {
+            return 0.0;
+        };
+        match component {
+            0 => image.width as f32,
+            1 => image.height as f32,
+            2 => image.x as f32 / set.tex_w as f32,
+            3 => image.y as f32 / set.tex_h as f32,
+            4 => (image.x + image.width) as f32 / set.tex_w as f32,
+            5 => (image.y + image.height) as f32 / set.tex_h as f32,
+            _ => 0.0,
+        }
+    }
     fn native_width(&self) -> i32 {
         self.native_w as i32
     }
@@ -584,6 +681,33 @@ impl IUiLayoutHandleImpl for UiLayoutHandle {
     fn window_count(&self) -> i32 {
         self.layout.windows.len() as i32
     }
+    fn window_property(&self, i: i32, name: &str) -> &str {
+        self.layout
+            .windows
+            .get(i as usize)
+            .and_then(|window| window.properties.iter().rev().find(|p| p.name == name))
+            .map_or("", |property| property.value.as_str())
+    }
+    fn window_text_color(&self, i: i32, component: i32) -> f32 {
+        let normal = self.window_property(i, "NormalTextColour");
+        let text = self.window_property(i, "TextColours");
+        let hex = if normal.is_empty() {
+            text.split_whitespace()
+                .find_map(|corner| corner.strip_prefix("tl:"))
+                .unwrap_or("FFFFFFFF")
+        } else {
+            normal
+        };
+        let argb = u32::from_str_radix(hex, 16).unwrap_or(u32::MAX);
+        let shift = match component {
+            0 => 16,
+            1 => 8,
+            2 => 0,
+            3 => 24,
+            _ => return 0.,
+        };
+        ((argb >> shift) & 255) as f32 / 255.
+    }
     fn window_parent(&self, i: i32) -> i32 {
         self.layout
             .windows
@@ -700,6 +824,7 @@ mod tests {
             r#"<GUILayout>
                 <Window Type="DefaultWindow" Name="Root">
                 <Property Name="UnifiedAreaRect" Value="{{0,695},{0,165},{0,800},{0,600}}" />
+                <Property Name="TextColours" Value="tl:FF020240 tr:FFFFFFFF bl:FFFFFFFF br:FFFFFFFF" />
                 <Window Type="OiramLook/StaticImage" Name="Frame">
                 <Property Name="UnifiedAreaRect" Value="{{0,0},{0,0},{0,105},{0,435}}" />
                 <Property Name="olBackgroundImage" Value="set:test image:normal" />
@@ -708,6 +833,10 @@ mod tests {
                 <Property Name="olNormalImage" Value="set:test image:normal" />
                 <Property Name="olPushedImage" Value="set:test image:normal" />
                 <Property Name="olSelectedImage" Value="set:test image:hover" />
+                <Property Name="Font" Value="systemBold" />
+                <Property Name="LineSpaceExtent" Value="9" />
+                <Property Name="NormalTextColour" Value="FFFFFFFF" />
+                <Property Name="NormalTextColour" Value="80402010" />
                 </Window></Window></Window></GUILayout>"#,
         )
         .unwrap();
@@ -751,6 +880,7 @@ mod tests {
             window_rects,
             resolved_sets,
             text_dump: String::new(),
+            bitmap_fonts: HashMap::new(),
             native_w: 800,
             native_h: 600,
             uploaded_com_ids: Vec::new(),
@@ -760,7 +890,31 @@ mod tests {
             type_scratch: RefCell::new(String::new()),
             text_scratch: RefCell::new(String::new()),
         };
+        handle.bitmap_fonts.insert("digits".into(), (
+            BitmapFont::parse(br#"<Font Name="digits" Type="Static" Filename="different.imageset">
+                <Mapping Codepoint="48" Image="normal"/><Mapping Codepoint="49" Image="hover"/></Font>"#).unwrap().unwrap(),
+            "test".into(),
+        ));
+        assert_eq!(handle.bitmap_font_texture("DIGITS"), -1);
+        assert_eq!(handle.bitmap_font_glyph("digits", 48, 0), 10.);
+        assert_eq!(handle.bitmap_font_glyph("digits", 48, 1), 10.);
+        assert_eq!(handle.bitmap_font_glyph("digits", 49, 2), 0.5);
+        assert_eq!(handle.bitmap_font_glyph("digits", 49, 4), 0.6);
+        assert_eq!(handle.bitmap_font_glyph("digits", 49, 5), 0.1);
+        assert_eq!(handle.bitmap_font_glyph("digits", 50, 0), 0.);
+        assert_eq!(handle.bitmap_font_glyph("missing", 48, 0), 0.);
+        assert_eq!(handle.bitmap_font_texture("missing"), 0);
         assert_eq!(handle.window_parent(2), 1);
+        assert_eq!(handle.window_property(2, "Font"), "systemBold");
+        assert_eq!(handle.window_property(2, "LineSpaceExtent"), "9");
+        assert_eq!(handle.window_property(-1, "Font"), "");
+        assert_eq!(handle.window_text_color(0, 0), 2. / 255.);
+        assert_eq!(handle.window_text_color(0, 2), 64. / 255.);
+        assert_eq!(handle.window_text_color(2, 0), 64. / 255.);
+        assert_eq!(handle.window_text_color(2, 1), 32. / 255.);
+        assert_eq!(handle.window_text_color(2, 2), 16. / 255.);
+        assert_eq!(handle.window_text_color(2, 3), 128. / 255.);
+        assert_eq!(handle.window_text_color(-1, 0), 1.);
         let normal_u0 = handle.draw_u0(index as i32);
         assert!(handle.set_window_image(2, 1, "test", "hover"));
         assert!(handle.draw_hover_u0(index as i32) > normal_u0);
@@ -791,22 +945,28 @@ mod tests {
     fn original_menu_hover_sequences_resolve_all_declared_frames() {
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
         let mut index = ImagesetIndex::new("/gamedata/ui/imagesets".into());
-        for file in ["sysToolBar", "PropertyWindow", "EquipmentWindow"] {
+        for file in [
+            "sysToolBar",
+            "PropertyWindow",
+            "EquipmentWindow",
+            "menuWindow",
+            "RoleSelectorWindow",
+            "CommonDialog",
+        ] {
             let layout =
                 cegui_layout::load_layout(&vfs, &format!("/gamedata/ui/layouts/{file}.xml"))
                     .unwrap();
             for window in layout.windows {
-                if let Some(property) = window
-                    .properties
-                    .iter()
-                    .find(|p| p.name == "olSelectedImage")
-                {
-                    let reference = cegui_layout::parse_image_ref(&property.value).unwrap();
+                for property in &window.properties {
+                    let Some(reference) = cegui_layout::parse_image_ref(&property.value) else {
+                        continue;
+                    };
                     let (atlas, _) = index.load(&vfs, &reference.set).unwrap();
                     assert!(
                         atlas.get(&reference.image).is_some(),
-                        "{file}/{}",
-                        window.name
+                        "{file}/{}/{}",
+                        window.name,
+                        property.name
                     );
                 }
                 if let Some(property) = window.properties.iter().find(|p| p.name == "HoverSegImage")

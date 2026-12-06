@@ -164,7 +164,8 @@ pub struct SystemMenu(
         if r.w <= 0.0 || r.h <= 0.0 { return; }
         ui.clip_rect(ox + r.x * scale, oy + r.y * scale, ox + (r.x+r.w)*scale, oy+(r.y+r.h)*scale, () => {
             let color = if white { 1.0 } else { 0.08 };
-            ui.text_at_size(ox + r.x * scale, oy + r.y * scale, 13.0 * scale, color, color, color, 1.0, value);
+            ui.text_at_native(if white { 0 } else { 1 }, ox + r.x * scale, oy + r.y * scale,
+                13.0 * scale, r.w * scale, 0.0, color, color, color, 1.0, value);
         });
     }
     fn panel(self: &Self, ui: &radiance.IUiHost, r: gui.Rect, part: int,

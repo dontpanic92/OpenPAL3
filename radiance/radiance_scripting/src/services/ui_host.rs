@@ -34,6 +34,45 @@ use crosscom::{ComRc, IAction};
 use crate::services::texture_resolver::TextureResolver;
 use radiance::comdef::{IUiHost, IUiHostImpl};
 
+pub(crate) fn native_text_lines(
+    text: &str,
+    width: f32,
+    advance: impl Fn(char) -> f32,
+) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut used = 0.;
+    for ch in text.chars().filter(|&ch| ch != '\r') {
+        if ch == '\n' {
+            lines.push(String::new());
+            used = 0.;
+            continue;
+        }
+        let step = advance(ch);
+        if width > 0. && used + step > width && !lines.last().unwrap().is_empty() {
+            lines.push(String::new());
+            used = 0.;
+        }
+        lines.last_mut().unwrap().push(ch);
+        used += step;
+    }
+    lines
+}
+
+fn native_text_font(ui: &imgui::Ui, font_idx: i32, size: f32) -> (imgui::FontId, f32, f32) {
+    let native = usize::try_from(font_idx)
+        .ok()
+        .and_then(radiance::imgui::native_game_font_at);
+    let font = native.map(|(id, _, _, _)| id).unwrap_or_else(|| {
+        radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
+            .unwrap_or_else(|| ui.fonts().fonts()[0])
+    });
+    (
+        font,
+        native.map_or(size, |(_, span, em, _)| span * size / em),
+        native.map_or(size, |(_, _, em, height)| height * size / em),
+    )
+}
+
 /// Per-frame backing state shared by every `IUiHost` call. Constructed
 /// by the renderer for the duration of a single `render` traversal
 /// and parked in a thread-local cell so the ComObject method bodies
@@ -1476,6 +1515,79 @@ impl IUiHostImpl for ImguiUiHost {
                 );
             }
         });
+    }
+
+    fn text_at_native(
+        &self,
+        font_idx: i32,
+        x: f32,
+        y: f32,
+        size: f32,
+        width: f32,
+        line_space: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        s: &str,
+    ) {
+        if ![x, y, size, width, line_space]
+            .iter()
+            .all(|v| v.is_finite())
+            || size <= 0.
+        {
+            return;
+        }
+        with_frame("text_at_native", |f| {
+            let (font, draw_size, line_height) = native_text_font(f.ui, font_idx, size);
+            let _font = f.ui.push_font(font);
+            let advance = |ch: char| {
+                let mut buffer = [0; 4];
+                f.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
+                    / f.ui.current_font_size()
+            };
+            let scale = if f.dpi_scale > 0. { f.dpi_scale } else { 1. };
+            for (line, text) in native_text_lines(s, width, advance).iter().enumerate() {
+                unsafe {
+                    imgui::sys::ImDrawList_AddText_FontPtr(
+                        imgui::sys::igGetBackgroundDrawList_Nil(),
+                        imgui::sys::igGetFont(),
+                        draw_size * scale,
+                        imgui::sys::ImVec2 {
+                            x: x * scale,
+                            y: (y + line as f32 * (line_height + line_space)) * scale,
+                        },
+                        imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits(),
+                        text.as_ptr().cast(),
+                        text.as_ptr().add(text.len()).cast(),
+                        0.,
+                        std::ptr::null(),
+                    );
+                }
+            }
+        });
+    }
+
+    fn text_width_native(&self, font_idx: i32, size: f32, s: &str) -> f32 {
+        if !size.is_finite() || size <= 0. {
+            return 0.;
+        }
+        with_frame("text_width_native", |f| {
+            let (font, draw_size, _) = native_text_font(f.ui, font_idx, size);
+            let _font = f.ui.push_font(font);
+            s.lines()
+                .map(|line| {
+                    line.chars()
+                        .map(|ch| {
+                            let mut buffer = [0; 4];
+                            f.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
+                                / f.ui.current_font_size()
+                        })
+                        .sum::<f32>()
+                })
+                .fold(0., f32::max)
+        })
+        .unwrap_or(0.)
     }
 
     fn style_color(&self, slot: i32, r: f32, g: f32, b: f32, a: f32, body: ComRc<IAction>) {

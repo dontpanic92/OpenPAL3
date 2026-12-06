@@ -5,7 +5,7 @@ use radiance::math::Transform;
 use radiance::math::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::openpal4::gameplay::{CharacterStats, GameplayCatalog, PlayerEquipment};
+use crate::openpal4::gameplay::{CharacterStats, EquipmentSlot, GameplayCatalog, PlayerEquipment};
 use crate::ydirs;
 
 /// Number of fixed party slots in PAL4 (YunTianhe / HanLingsha /
@@ -395,6 +395,26 @@ impl Pal4PersistentState {
         role < PLAYER_COUNT && self.property_use_plan(role, id, catalog).is_some()
     }
 
+    pub fn can_target_property(&self, role: usize, id: i32, catalog: &GameplayCatalog) -> bool {
+        if role >= PLAYER_COUNT {
+            return false;
+        }
+        let Some(item) = catalog.properties.get(&id) else {
+            return false;
+        };
+        let Some(player) = self.player(role) else {
+            return false;
+        };
+        self.has_equipment(id)
+            && item.usable_in_menu
+            && item.category == 0
+            && [1, 3].contains(&item.target)
+            && catalog.recovery_effects(item.skill_id).is_some()
+            && player.in_team
+            && player.hp > 0
+            && item.usable_by[role]
+    }
+
     pub fn use_property(&mut self, role: usize, id: i32, catalog: &GameplayCatalog) -> bool {
         if role >= PLAYER_COUNT {
             return false;
@@ -721,6 +741,68 @@ impl Pal4PersistentState {
         }
         candidate.recalculate_player(slot, catalog)?;
         *self = candidate;
+        Ok(())
+    }
+
+    pub fn unequip_to_inventory(
+        &mut self,
+        role: usize,
+        position: i32,
+        catalog: &GameplayCatalog,
+    ) -> anyhow::Result<()> {
+        let position = match position {
+            1 => EquipmentSlot::Head,
+            2 => EquipmentSlot::Body,
+            3 => EquipmentSlot::Feet,
+            4 => EquipmentSlot::AccessoryOne,
+            5 => EquipmentSlot::AccessoryTwo,
+            _ => anyhow::bail!("PAL4 equipment position cannot be unequipped"),
+        };
+        anyhow::ensure!(
+            role < PLAYER_COUNT && self.player(role).is_some_and(|player| player.in_team),
+            "PAL4 player is not in the party"
+        );
+        let mut candidate = self.clone();
+        let id = candidate
+            .player_mut(role)
+            .equipment
+            .at_mut(position)
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("PAL4 equipment position is empty"))?;
+        anyhow::ensure!(
+            catalog.equipment.contains_key(&id),
+            "unknown PAL4 equipment {id}"
+        );
+        anyhow::ensure!(
+            candidate.equipment_count(id) < i32::MAX,
+            "PAL4 backpack quantity overflow for {id}"
+        );
+        candidate.player_mut(role).equipment_instances[position as usize] = None;
+        candidate.change_equipment_count(id, 1);
+        candidate.recalculate_player(role, catalog)?;
+        *self = candidate;
+        Ok(())
+    }
+
+    pub fn can_discard_item(&self, id: i32, catalog: &GameplayCatalog) -> bool {
+        self.has_equipment(id)
+            && (catalog
+                .properties
+                .get(&id)
+                .is_some_and(|item| item.droppable && item.category != 4 && id != 3067)
+                || catalog.equipment.contains_key(&id))
+    }
+
+    pub fn discard_item(&mut self, id: i32, catalog: &GameplayCatalog) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.can_discard_item(id, catalog),
+            "PAL4 item cannot be discarded"
+        );
+        if catalog.properties.contains_key(&id) {
+            self.add_property(id, -self.equipment_count(id), catalog)?;
+        } else {
+            self.remove_equipment(id, 1);
+        }
         Ok(())
     }
 
@@ -1447,6 +1529,65 @@ mod tests {
         state.set_scene("m01".to_string(), "1".to_string());
         state.add_quest_percentage(42);
         assert_eq!(state.summary(), "m01/1 - Quest 42%");
+    }
+
+    #[test]
+    fn unequipping_preserves_instances_and_recency_and_clamps_resources_after_reload() {
+        let catalog = catalog();
+        let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+        state.initialize_players(&catalog).unwrap();
+        for id in [3501, 3671, 3672] {
+            state.add_player_equip(0, id, &catalog).unwrap();
+        }
+        state.player_mut(0).hp = 280;
+        let first_instance = state.player(0).unwrap().equipment_instances[4];
+        state.unequip_to_inventory(0, 5, &catalog).unwrap();
+        assert_eq!(
+            state.player(0).unwrap().equipment.accessories,
+            [Some(3671), None]
+        );
+        assert_eq!(
+            state.player(0).unwrap().equipment_instances[4],
+            first_instance
+        );
+        assert_eq!(
+            (state.player(0).unwrap().hp, state.player(0).unwrap().max_hp),
+            (260, 260)
+        );
+        assert_eq!(state.equipment_count(3672), 1);
+        assert_eq!(state.recent_inventory_ids(true), [3672]);
+        let mut restored: Pal4PersistentState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        restored.unequip_to_inventory(0, 4, &catalog).unwrap();
+        assert_eq!(
+            restored.player(0).unwrap().equipment.accessories,
+            [None, None]
+        );
+        assert_eq!(
+            (
+                restored.player(0).unwrap().hp,
+                restored.player(0).unwrap().max_hp
+            ),
+            (210, 210)
+        );
+        assert_eq!(restored.recent_inventory_ids(true), [3672, 3671]);
+        let before = serde_json::to_value(&restored).unwrap();
+        for (role, position) in [(0, 0), (0, 4), (1, 4), (99, 4), (0, 6)] {
+            assert!(
+                restored
+                    .unequip_to_inventory(role, position, &catalog)
+                    .is_err()
+            );
+            assert_eq!(serde_json::to_value(&restored).unwrap(), before);
+        }
+        state.add_equipment(3671, i32::MAX);
+        let before = serde_json::to_value(&state).unwrap();
+        assert!(state.unequip_to_inventory(0, 4, &catalog).is_err());
+        assert_eq!(serde_json::to_value(&state).unwrap(), before);
+        restored.player_mut(0).equipment.head = Some(9999);
+        let before = serde_json::to_value(&restored).unwrap();
+        assert!(restored.unequip_to_inventory(0, 1, &catalog).is_err());
+        assert_eq!(serde_json::to_value(&restored).unwrap(), before);
     }
 
     #[test]

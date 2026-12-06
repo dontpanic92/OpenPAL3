@@ -104,7 +104,7 @@ fn catalog() -> Rc<GameplayCatalog> {
             PropertyDefinition {
                 id,
                 name: format!("Item {id}"),
-                description: "Recovery description".into(),
+                description: "A recovery description longer than twenty four characters".into(),
                 detail: String::new(),
                 category,
                 target: if id == 3182 { 0 } else { 1 },
@@ -117,6 +117,19 @@ fn catalog() -> Rc<GameplayCatalog> {
                 skill_id: skill,
             },
         );
+    }
+    for id in 3120..3133 {
+        let mut item = catalog.properties[&3100].clone();
+        item.id = id;
+        item.name = format!("Material {id}");
+        catalog.properties.insert(id, item);
+    }
+    for (id, category, droppable) in [(3067, 2, true), (3300, 3, false), (3301, 4, true)] {
+        let mut item = catalog.properties[&3100].clone();
+        item.id = id;
+        item.category = category;
+        item.droppable = droppable;
+        catalog.properties.insert(id, item);
     }
     catalog.skills.insert(
         7213,
@@ -179,6 +192,18 @@ fn catalog() -> Rc<GameplayCatalog> {
             },
         );
     }
+    for (id, kind, name) in [
+        (3558, EquipmentType::Head, "Head"),
+        (3586, EquipmentType::Body, "Body"),
+        (3612, EquipmentType::Feet, "Feet"),
+    ] {
+        let mut item = catalog.equipment[&3502].clone();
+        item.id = id;
+        item.kind = kind;
+        item.name = name.into();
+        item.stats = CharacterStats::default();
+        catalog.equipment.insert(id, item);
+    }
     Rc::new(catalog)
 }
 
@@ -230,12 +255,23 @@ impl Harness {
                 anchor(menu.properties, "PropertyClassImage",0.0,0.0,51.0,236.0);
                 anchor(menu.properties, "PropertyWindow",338.0,0.0,379.0,240.0);
                 anchor(menu.properties, "PropCure",724.0,221.0,65.0,65.0);
+                anchor(menu.properties, "PropMaterial",724.0,388.0,65.0,65.0);
                 anchor(menu.properties, "PropertyDescription",387.0,250.0,292.0,99.0);
                 anchor(menu.properties, "PropertyProp",387.0,381.0,292.0,73.0);
                 anchor(menu.equipment, "List",379.0,35.0,304.0,135.0);
                 anchor(menu.equipment, "PropertyClassImage",0.0,0.0,51.0,236.0);
                 anchor(menu.equipment, "PanelList",338.0,0.0,379.0,199.0);
                 anchor(menu.equipment, "touxiang",12.0,333.0,169.0,185.0);
+                anchor(menu.equipment, "ImageRoleEquip1",378.0,401.0,138.0,24.0);
+                anchor(menu.equipment, "ImageRoleEquip4",540.0,401.0,138.0,24.0);
+                anchor(menu.equipment, "ImageRoleEquip2",377.0,442.0,138.0,24.0);
+                anchor(menu.equipment, "ImageRoleEquip3",540.0,442.0,138.0,24.0);
+                anchor(menu.equipment, "ImageRoleEquip5",378.0,482.0,138.0,24.0);
+                anchor(menu.equipment, "ImageRoleEquip6",540.0,482.0,138.0,24.0);
+                let stat_names: array<string> = ["6","7","8","9","10"];
+                for i in Range(0,5) {
+                    anchor(menu.equipment, "StaticAttr"+stat_names[i],283.0,391.0+(i as float)*25.0,72.0,23.0);
+                }
                 anchor(menu.system.layout, "List",43.0,38.0,636.0,393.0);
                 anchor(menu.system.layout, "BtnSaveData",743.0,187.0,52.0,52.0);
                 anchor(menu.system.layout, "BtnLoadData",729.0,278.0,52.0,52.0);
@@ -251,9 +287,20 @@ impl Harness {
                 anchor(menu.system.dialog, "BtYes",43.0,77.0,60.0,26.0);
                 anchor(menu.system.dialog, "BtNo",172.0,77.0,60.0,26.0);
                 anchor(menu.system.dialog, "BtOk",107.0,77.0,60.0,26.0);
+                anchor(menu.actions.dialog, "BtYes",43.0,77.0,60.0,26.0);
+                anchor(menu.actions.dialog, "BtNo",172.0,77.0,60.0,26.0);
+                anchor(menu.actions.dialog, "BtOk",107.0,77.0,60.0,26.0);
+                let digits: array<string> = ["0","1","2","3"];
+                for role in Range(0,4) {
+                    let x = 19.0+(role as float)*166.0;
+                    anchor(menu.actions.targets,"PanelRole"+digits[role],x,86.0,166.0,336.0);
+                    anchor(menu.actions.targets,"StaticHp"+digits[role],x+50.0,313.0,80.0,14.0);
+                }
                 menu
             }
             pub fn tick(menu: &game_menu.GameMenu) -> int { menu.tick(); menu.selected }
+            pub fn first(menu: &game_menu.GameMenu) -> int { menu.first }
+            pub fn action_mode(menu: &game_menu.GameMenu) -> int { menu.actions.mode }
             pub fn frame(menu: &game_menu.GameMenu, ui: &radiance.IUiHost, x: float, y: float, down: bool) -> int {
                 menu.paint_at(ui, x, y, down); menu.selected
             }
@@ -288,6 +335,7 @@ impl Harness {
             .foreign_box("radiance_scripting.comdef.services.IInputService", input_id)
             .unwrap();
         let menu = host.call_returning_data("make", vec![game, input]).unwrap();
+        host.root(menu.clone());
         Self {
             host,
             menu,
@@ -315,12 +363,22 @@ impl Harness {
                     Data::Int(down as i64),
                 ],
             )
-            .unwrap();
+            .unwrap_or_else(|error| panic!("menu frame ({x}, {y}, down={down}) failed: {error:?}"));
     }
 
     fn click(&self, ui: &Data, x: f64, y: f64) {
         self.frame(ui.clone(), x, y, true);
         self.frame(ui.clone(), x, y, false);
+    }
+    fn action_mode(&self) -> i64 {
+        match self
+            .host
+            .call_returning_data("action_mode", vec![self.menu.clone()])
+            .unwrap()
+        {
+            Data::Int(mode) => mode,
+            _ => panic!("action mode must be an integer"),
+        }
     }
 }
 
@@ -773,6 +831,7 @@ fn mouse_press_latching_respects_letterboxing_and_disabled_tabs() {
     let (recorder, ui) = RecordingUiHost::create();
     let id = h.host.intern(ui);
     let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    h.host.root(ui.clone());
     recorder.set_display_size(1600, 600);
     h.key(38);
     h.frame(ui.clone(), 0.0, 0.0, false);
@@ -798,11 +857,107 @@ fn mouse_press_latching_respects_letterboxing_and_disabled_tabs() {
 }
 
 #[test]
+fn bitmap_levels_preserve_native_chinese_numerals_blank_rows_and_centering() {
+    let host = ScriptHost::new();
+    host.set_script_assets(install_script_assets());
+    host.load_source(r#"
+        import radiance;
+        import yaobow.openpal4.native_layout as native;
+        import radiance_scripting.ui as gui;
+        pub fn paint(ui: &radiance.IUiHost, value: int, scale: float, missing: int) -> int {
+            let layout = native.make(null);
+            let mut glyphs: array<&native.Sprite> = [];
+            let mut sizes: array<gui.Rect> = [];
+            for digit in Range(0,10) {
+                glyphs.push(&native.Sprite(987,(digit as float)/10.0,0.0,((digit+1) as float)/10.0,1.0));
+                sizes.push(gui.Rect(0.0,0.0,15.0,12.0));
+            }
+            let font = if missing != 0 { native.bitmap_font(layout,"missing") } else { &native.BitmapFont(layout,glyphs,sizes) };
+            if font.level(ui,value,gui.Rect(121.0,29.0,18.0,71.0),80.0,25.0,scale) { 1 } else { 0 }
+        }
+    "#).unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    let id = host.intern(ui);
+    let ui = host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    host.root(ui.clone());
+    for scale in [1.0f32, 1.5, 2.0] {
+        for (value, rows, line_count) in [
+            (0, vec![(0, 0)], 1),
+            (1, vec![(1, 0)], 3),
+            (9, vec![(9, 0)], 3),
+            (10, vec![(1, 0), (0, 2)], 5),
+            (11, vec![(1, 0), (0, 1), (1, 2)], 5),
+            (20, vec![(2, 0), (0, 2)], 5),
+            (99, vec![(9, 0), (0, 1), (9, 2)], 5),
+            (100, vec![(0, 0)], 1),
+        ] {
+            recorder.calls.borrow_mut().clear();
+            let painted = host
+                .call_returning_data(
+                    "paint",
+                    vec![
+                        ui.clone(),
+                        Data::Int(value),
+                        Data::Float(scale as f64),
+                        Data::Int(0),
+                    ],
+                )
+                .unwrap();
+            assert!(matches!(painted, Data::Int(1)));
+            let calls = recorder.calls.borrow();
+            assert_eq!(calls.len(), rows.len());
+            for (call, (digit, row)) in calls.iter().zip(&rows) {
+                let UiCall::ImageRect {
+                    texture_com_id,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    u0,
+                    u1,
+                    ..
+                } = call
+                else {
+                    panic!("expected glyph image");
+                };
+                let x = 122.5;
+                let y = 29.0 + (71.0 - line_count as f32 * 12.0) / 2.0 + *row as f32 * 12.0;
+                assert_eq!(*texture_com_id, 987);
+                assert_eq!(
+                    [*x0, *y0, *x1, *y1],
+                    [
+                        80.0 + x * scale,
+                        25.0 + y * scale,
+                        80.0 + (x + 15.0) * scale,
+                        25.0 + (y + 12.0) * scale
+                    ]
+                );
+                assert_eq!(
+                    (*u0, *u1),
+                    (*digit as f32 / 10.0, (*digit + 1) as f32 / 10.0)
+                );
+            }
+        }
+    }
+    recorder.calls.borrow_mut().clear();
+    let painted = host
+        .call_returning_data(
+            "paint",
+            vec![ui, Data::Int(10), Data::Float(1.0), Data::Int(1)],
+        )
+        .unwrap();
+    assert!(matches!(painted, Data::Int(0)));
+    assert!(recorder.calls.borrow().is_empty());
+}
+
+#[test]
 fn native_portrait_opens_menu_and_native_close_consumes_input_at_multiple_sizes() {
-    for (width, height, ox, scale) in [
-        (800, 600, 0.0, 1.0),
-        (1600, 600, 400.0, 1.0),
-        (1600, 1200, 0.0, 2.0),
+    for (width, height, ox, oy, scale) in [
+        (800, 600, 0.0, 0.0, 1.0),
+        (1600, 600, 400.0, 0.0, 1.0),
+        (1600, 900, 200.0, 0.0, 1.5),
+        (1600, 1200, 0.0, 0.0, 2.0),
+        (800, 800, 0.0, 100.0, 1.0),
     ] {
         let h = Harness::new();
         let (recorder, ui) = RecordingUiHost::create();
@@ -810,45 +965,431 @@ fn native_portrait_opens_menu_and_native_close_consumes_input_at_multiple_sizes(
         let id = h.host.intern(ui);
         let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
         h.frame(ui.clone(), 0.0, 0.0, false);
-        h.frame(ui.clone(), ox + 748.0 * scale, 48.0 * scale, true);
-        h.frame(ui.clone(), ox + 748.0 * scale, 48.0 * scale, false);
+        h.frame(ui.clone(), ox + 748.0 * scale, oy + 48.0 * scale, true);
+        h.frame(ui.clone(), ox + 748.0 * scale, oy + 48.0 * scale, false);
         assert_eq!(h.bridge.active_tab(), 0);
         h.frame(ui.clone(), 0.0, 0.0, false);
         // The removed custom top tab must no longer accept clicks.
-        h.frame(ui.clone(), ox + 175.0 * scale, 42.0 * scale, true);
-        h.frame(ui.clone(), ox + 175.0 * scale, 42.0 * scale, false);
+        h.frame(ui.clone(), ox + 175.0 * scale, oy + 42.0 * scale, true);
+        h.frame(ui.clone(), ox + 175.0 * scale, oy + 42.0 * scale, false);
         assert_eq!(h.bridge.active_tab(), 0);
-        h.frame(ui.clone(), ox + 774.0 * scale, 574.0 * scale, true);
-        h.frame(ui.clone(), ox + 774.0 * scale, 574.0 * scale, false);
+        h.frame(ui.clone(), ox + 774.0 * scale, oy + 574.0 * scale, true);
+        h.frame(ui.clone(), ox + 774.0 * scale, oy + 574.0 * scale, false);
         assert_eq!(h.bridge.active_tab(), -1);
         assert!(h.state.borrow().menu_input_blocked());
         h.bridge.inner::<Pal4MenuState>().set_available(false);
-        h.frame(ui.clone(), ox + 748.0 * scale, 48.0 * scale, true);
-        h.frame(ui, ox + 748.0 * scale, 48.0 * scale, false);
+        h.frame(ui.clone(), ox + 748.0 * scale, oy + 48.0 * scale, true);
+        h.frame(ui, ox + 748.0 * scale, oy + 48.0 * scale, false);
         assert_eq!(h.bridge.active_tab(), -1);
     }
 }
 
 #[test]
-fn native_inventory_rows_use_items_only_after_a_completed_double_click() {
+fn native_inventory_click_opens_actions_then_requires_an_explicit_use_target() {
     let h = Harness::new();
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
     let id = h.host.intern(ui);
     let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    h.host.root(ui.clone());
     h.key(38);
     h.key(28);
     h.frame(ui.clone(), 0.0, 0.0, false);
+    assert_eq!(
+        h.bridge.item_description(3000),
+        "A recovery description longer than twenty four characters",
+        "description wrapping belongs to the measured native font renderer"
+    );
+    assert!(recorder.calls.borrow().iter().any(|call| {
+        matches!(call, UiCall::NativeTextStyle { font_idx: 1, width, line_space }
+            if *width == 292. && *line_space == 10.)
+    }));
+    assert!(
+        !recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| { matches!(call, UiCall::TextAt { s, .. } if s.contains("Space")) })
+    );
+    assert!(recorder.calls.borrow().iter().any(|call| {
+        matches!(call, UiCall::TextAt { s, r, g, b, .. }
+            if s == "Item 3000" && *r == 0.5 && *g == 0.5 && *b == 0.5)
+    }));
     h.frame(ui.clone(), 410.0, 45.0, true);
     h.frame(ui.clone(), 200.0, 400.0, false);
     assert_eq!(h.bridge.item_quantity(3000), 2);
     h.frame(ui.clone(), 410.0, 45.0, true);
     h.frame(ui.clone(), 410.0, 45.0, false);
     assert_eq!(h.bridge.item_quantity(3000), 2);
-    h.frame(ui.clone(), 410.0, 45.0, true);
-    h.frame(ui, 410.0, 45.0, false);
+    assert_eq!(h.action_mode(), 0);
+    h.click(&ui, 440., 60.);
+    assert_eq!(h.action_mode(), 1);
+    assert_eq!(h.bridge.item_quantity(3000), 2);
+    h.click(&ui, 80., 150.);
     assert_eq!(h.bridge.item_quantity(3000), 1);
     assert_eq!(h.state.borrow().state().player(0).unwrap().hp, 210);
+    assert_eq!(h.action_mode(), -1);
+}
+
+#[test]
+fn item_targets_capture_input_cancel_in_layers_and_use_the_clicked_party_member() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let h = Harness::new();
+        {
+            let mut session = h.state.borrow_mut();
+            session.state_mut().set_in_team(1, true);
+            session.state_mut().player_mut(1).hp = 20;
+        }
+        h.key(38);
+        h.key(28);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        let click = |x, y| h.click(&ui, ox + x * scale, y * scale);
+        click(410., 45.);
+        click(440., 60.);
+        assert_eq!(h.action_mode(), 1);
+        h.key(29);
+        h.key(42);
+        assert_eq!(
+            h.bridge.active_tab(),
+            1,
+            "target selection must capture tab and list keys"
+        );
+        click(250., 560.);
+        assert_eq!(
+            h.bridge.active_tab(),
+            1,
+            "outside dismissal must not click through to a tab"
+        );
+        assert_eq!(h.action_mode(), 0);
+        click(440., 60.);
+        h.key(38);
+        assert_eq!(h.action_mode(), 0);
+        assert_eq!(h.bridge.item_quantity(3000), 2);
+        h.key(38);
+        assert_eq!(h.action_mode(), -1);
+        assert_eq!(h.bridge.active_tab(), 1);
+        h.frame(ui.clone(), 0., 0., false);
+        click(410., 45.);
+        click(440., 60.);
+        click(220., 150.);
+        assert_eq!(h.bridge.item_quantity(3000), 1);
+        let session = h.state.borrow();
+        assert_eq!(session.state().player(0).unwrap().hp, 10);
+        assert_eq!(session.state().player(1).unwrap().hp, 210);
+    }
+}
+
+#[test]
+fn discard_requires_a_checkmark_and_removes_a_property_stack_but_one_equipment_copy() {
+    let h = Harness::new();
+    h.key(38);
+    h.key(28);
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let id = h.host.intern(ui);
+    let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    h.host.root(ui.clone());
+    h.frame(ui.clone(), 0., 0., false);
+    h.click(&ui, 410., 45.);
+    h.click(&ui, 440., 90.);
+    assert_eq!(h.action_mode(), 2);
+    h.frame(ui.clone(), 0., 0., false);
+    assert!(recorder.calls.borrow().iter().any(|call| {
+        matches!(call, UiCall::TextAt { s, r, g, b, .. }
+            if s == "确定要丢弃所有" && *r == 1. && *g == 1. && *b == 1.)
+    }));
+    assert!(recorder.calls.borrow().iter().any(|call| {
+        matches!(call, UiCall::TextAt { s, r, g, b, .. }
+            if s == "Item 3000" && *r == 1. && (*g-187./255.).abs() < 0.0001 && *b == 0.)
+    }));
+    h.key(0);
+    h.key(44);
+    h.key(29);
+    h.click(&ui, 775., 575.);
+    assert_eq!(h.bridge.item_quantity(3000), 2);
+    assert_eq!(h.bridge.active_tab(), 1);
+    h.click(&ui, 263.5 + 190., 320.);
+    assert_eq!(h.action_mode(), 0);
+    h.click(&ui, 440., 90.);
+    h.click(&ui, 263.5 + 65., 320.);
+    assert_eq!(h.bridge.item_quantity(3000), 0);
+    assert_eq!(h.bridge.item_quantity(3001), 2);
+    assert!(
+        !h.state
+            .borrow()
+            .state()
+            .recent_inventory_ids(false)
+            .contains(&3000)
+    );
+    assert_eq!(h.action_mode(), -1);
+
+    h.click(&ui, 410., 45.);
+    h.click(&ui, 440., 90.);
+    h.state.borrow_mut().state_mut().grant_menu(1, false);
+    h.click(&ui, 263.5 + 65., 320.);
+    assert_eq!(h.action_mode(), 3);
+    assert_eq!(
+        h.bridge.item_quantity(3001),
+        2,
+        "confirmation must recheck live permissions"
+    );
+    h.state.borrow_mut().state_mut().grant_menu(1, true);
+    h.click(&ui, 263.5 + 130., 320.);
+    assert_eq!(h.action_mode(), -1);
+
+    h.key(29);
+    h.state.borrow_mut().state_mut().add_equipment(3502, 2);
+    h.frame(ui.clone(), 0., 0., false);
+    h.click(&ui, 410., 45.);
+    h.click(&ui, 440., 90.);
+    h.click(&ui, 263.5 + 65., 320.);
+    assert_eq!(h.bridge.item_quantity(3502), 2);
+    assert_eq!(h.bridge.equipped_item(0, 0), 3501);
+}
+
+#[test]
+fn equipment_popup_and_name_click_transfer_copies_without_creating_new_grants() {
+    let h = Harness::new();
+    h.state.borrow_mut().state_mut().add_equipment(3558, 2);
+    h.key(38);
+    h.key(29);
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let id = h.host.intern(ui);
+    let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    h.host.root(ui.clone());
+    h.frame(ui.clone(), 0., 0., false);
+    let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+    h.click(&ui, 410., 45.);
+    h.click(&ui, 440., 60.);
+    assert_eq!(h.bridge.equipped_item(0, 1), 3558);
+    assert_eq!(h.bridge.item_quantity(3558), 1);
+    h.click(&ui, 560., 413.);
+    assert_eq!(h.bridge.equipped_item(0, 1), 0);
+    assert_eq!(
+        serde_json::to_value(h.state.borrow().state()).unwrap(),
+        before
+    );
+    h.click(&ui, 420., 413.);
+    assert_eq!(
+        h.bridge.equipped_item(0, 0),
+        3501,
+        "weapons cannot be unequipped"
+    );
+    assert!(!h.bridge.unequip(-1, 1));
+    assert!(!h.bridge.unequip(1, 1));
+    assert!(!h.bridge.unequip(0, 6));
+}
+
+#[test]
+fn inventory_actions_recheck_permissions_stock_and_target_eligibility() {
+    let h = Harness::new();
+    let catalog = h.state.borrow().catalog();
+    for id in [3067, 3300, 3301] {
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .add_property(id, 1, &catalog)
+            .unwrap();
+    }
+    assert!(!h.bridge.can_discard(3000));
+    assert!(h.bridge.open(1));
+    assert!(h.bridge.can_target(0, 3000));
+    assert!(!h.bridge.can_target(-1, 3000));
+    assert!(!h.bridge.can_target(4, 3000));
+    assert!(!h.bridge.can_target(1, 3000));
+    assert!(
+        !h.bridge.can_target(0, 3001),
+        "unsupported effects stay disabled"
+    );
+    for id in [3067, 3300, 3301] {
+        assert!(!h.bridge.discard(id));
+    }
+    h.state.borrow_mut().state_mut().player_mut(0).hp = 210;
+    assert!(
+        h.bridge.can_target(0, 3000),
+        "full HP does not hide a native target"
+    );
+    assert!(!h.bridge.use_item(0, 3000));
+    assert_eq!(h.bridge.item_quantity(3000), 2);
+    h.state.borrow_mut().state_mut().player_mut(0).hp = 0;
+    assert!(!h.bridge.can_target(0, 3000));
+    h.state.borrow_mut().state_mut().grant_menu(1, false);
+    assert!(!h.bridge.discard(3000));
+    assert!(!h.bridge.can_target(0, 3000));
+    h.state.borrow_mut().state_mut().grant_menu(1, true);
+    h.bridge.inner::<Pal4MenuState>().set_available(false);
+    assert!(!h.bridge.discard(3000));
+    h.bridge.inner::<Pal4MenuState>().set_available(true);
+    assert!(h.bridge.discard(3000));
+    assert!(
+        !h.bridge.discard(3000),
+        "a stale item cannot be discarded twice"
+    );
+    assert!(h.bridge.open(2));
+    assert!(
+        !h.bridge.discard(3100),
+        "item actions must match the active tab"
+    );
+    assert!(h.bridge.equip(0, 3502));
+    assert!(
+        !h.bridge.discard(3502),
+        "an equipped copy is not backpack stock"
+    );
+    h.state.borrow_mut().state_mut().grant_menu(2, false);
+    assert!(!h.bridge.unequip(0, 1));
+}
+
+#[test]
+fn equipment_labels_follow_native_slot_order_and_show_element_stats() {
+    let h = Harness::new();
+    let catalog = h.state.borrow().catalog();
+    for id in [3558, 3586, 3612] {
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .add_player_equip(0, id, &catalog)
+            .unwrap();
+    }
+    let fields = [
+        "EFE_WATER",
+        "EFE_FIRE",
+        "EFE_THUNDER",
+        "EFE_AIR",
+        "EFE_EARTH",
+    ];
+    for (index, field) in fields.into_iter().enumerate() {
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .player_mut(0)
+            .effective_stats
+            .integers
+            .insert(field.into(), 17 + index as i32);
+    }
+    h.key(38);
+    h.key(29);
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let id = h.host.intern(ui);
+    let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    h.frame(ui, 0., 0., false);
+    let calls = recorder.calls.borrow();
+    for (name, x, y) in [
+        ("Head", 564., 405.),
+        ("Body", 401., 446.),
+        ("Feet", 564., 446.),
+    ] {
+        assert!(
+            calls.iter().any(|call| {
+                matches!(call, UiCall::TextAt { s, x: actual_x, y: actual_y, .. }
+                if s == name && *actual_x == x && *actual_y == y)
+            }),
+            "missing native equipment label {name}"
+        );
+    }
+    for index in 0..5 {
+        let text = (17 + index).to_string();
+        assert!(
+            calls.iter().any(|call| {
+                matches!(call, UiCall::TextAt { s, x, y, .. }
+                if s == &text && *x == 283. && *y == 391. + index as f32 * 25.)
+            }),
+            "missing elemental equipment stat {index}"
+        );
+    }
+}
+
+#[test]
+fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let h = Harness::new();
+        let catalog = h.state.borrow().catalog();
+        for id in 3120..3133 {
+            h.state
+                .borrow_mut()
+                .state_mut()
+                .add_property(id, 1, &catalog)
+                .unwrap();
+        }
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        let first = || match h
+            .host
+            .call_returning_data("first", vec![h.menu.clone()])
+            .unwrap()
+        {
+            Data::Int(value) => value,
+            other => panic!("unexpected first row {other:?}"),
+        };
+        h.key(38);
+        h.key(28);
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 750. * scale, 420. * scale);
+        assert_eq!(first(), 0);
+        recorder.mouse_wheel_delta.set(-1.);
+        h.frame(ui.clone(), ox + 410. * scale, 45. * scale, false);
+        recorder.mouse_wheel_delta.set(0.);
+        assert_eq!(first(), 1);
+        h.key(-1);
+        h.frame(ui.clone(), 0., 0., false);
+        assert_eq!(first(), 1, "an idle tick must preserve pointer scrolling");
+        h.click(&ui, ox + 667. * scale, 210. * scale);
+        assert_eq!(first(), 2);
+        h.frame(ui.clone(), ox + 667. * scale, 95. * scale, true);
+        h.frame(ui.clone(), ox + 667. * scale, 190. * scale, true);
+        h.frame(ui.clone(), ox + 667. * scale, 190. * scale, false);
+        assert_eq!(first(), 7);
+        assert_eq!(h.bridge.item_quantity(3120), 1);
+        h.key(40);
+        assert_eq!(
+            first(),
+            0,
+            "keyboard navigation must reveal the selected row"
+        );
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        let row_y = |name: &str| {
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .find_map(|call| match call {
+                    UiCall::TextAt { s, y, .. } if s == name => Some(*y),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            row_y("Material 3121") - row_y("Material 3120"),
+            27. * scale as f32,
+            "native row pitch includes rounded SimSun line spacing, separator and item extent"
+        );
+        assert!(
+            !recorder
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| { matches!(call, UiCall::FillRect { x0, .. } if *x0 > 0.) }),
+            "inventory selection must use native atlas artwork"
+        );
+    }
 }
 
 #[test]

@@ -461,6 +461,46 @@ pub fn entry(ui: &radiance.IUiHost) -> int {
 }
 
 #[test]
+fn native_text_wraps_measured_glyphs_and_preserves_explicit_line_breaks() {
+    let host = ScriptHost::new();
+    host.load_source(
+        r#"
+        import radiance;
+        pub fn draw(ui: &radiance.IUiHost) {
+            ui.text_at_native(1, 10.0, 20.0, 13.0, 26.0, 10.0,
+                0.0, 0.0, 0.0, 1.0, "AB中文\nC");
+        }
+        pub fn width(ui: &radiance.IUiHost) -> float {
+            ui.text_width_native(1, 13.0, "AB中文\nC")
+        }
+    "#,
+    )
+    .unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    let id = host.intern(ui);
+    let ui = host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    host.call_void("draw", vec![ui.clone()]).unwrap();
+    let width = host.call_returning_data("width", vec![ui]).unwrap();
+    assert!(matches!(width, p7::interpreter::context::Data::Float(value) if value == 39.));
+    let lines: Vec<_> = recorder
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|call| match call {
+            UiCall::TextAt { y, s, .. } => Some((*y, s.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        vec![(20., "AB中".into()), (43., "文".into()), (66., "C".into())]
+    );
+    assert!(recorder.calls.borrow().iter().any(|call| {
+        matches!(call, UiCall::NativeTextStyle { font_idx: 1, line_space, .. } if *line_space == 10.)
+    }));
+}
+
+#[test]
 fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
     use radiance_scripting::services::ui_host::{ImguiFrameState, ImguiUiHost, with_imgui_frame};
 
@@ -480,6 +520,8 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
                 ui.clip_rect(20.0, 30.0, 100.0, 110.0, () => {
                     ui.fill_rect(0.0, 0.0, 200.0, 200.0, 1.0, 1.0, 1.0, 1.0);
                     ui.text_at_size(30.0, 40.0, 20.0, 1.0, 1.0, 1.0, 1.0, "dialog");
+                    ui.text_at_native(-1, 30.0, 70.0, 13.0, 50.0, 10.0, 0.0, 0.0, 0.0, 1.0, "menu text");
+                    ui.text_width_native(-1, 13.0, "menu text");
                 });
             });
             ui.style_alpha(0.25, () => {
@@ -487,6 +529,7 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
             });
             ui.image_rect(3, 320.0, 0.0, 330.0, 10.0, 0.0, 0.0, 1.0, 1.0);
         }
+
         "#,
     )
     .unwrap();

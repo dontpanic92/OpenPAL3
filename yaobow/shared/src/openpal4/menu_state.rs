@@ -46,18 +46,18 @@ impl Pal4MenuState {
         let descriptions = catalog
             .properties
             .iter()
-            .map(|(&id, item)| (id, wrap_description(&item.description)))
+            .map(|(&id, item)| (id, clean_description(&item.description)))
             .chain(
                 catalog
                     .equipment
                     .iter()
-                    .map(|(&id, item)| (id, wrap_description(&item.description))),
+                    .map(|(&id, item)| (id, clean_description(&item.description))),
             )
             .collect();
         let effects = catalog
             .properties
             .iter()
-            .map(|(&id, item)| (id, wrap_description(&item.detail)))
+            .map(|(&id, item)| (id, clean_description(&item.detail)))
             .collect();
         ComRc::from_object(Self {
             session,
@@ -434,20 +434,54 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             .state_mut()
             .use_property(role as usize, id, &self.catalog)
     }
+    fn item_target(&self, id: i32) -> i32 {
+        self.catalog
+            .properties
+            .get(&id)
+            .map_or(-1, |item| item.target)
+    }
+    fn can_target(&self, role: i32, id: i32) -> bool {
+        self.action_allowed(1)
+            && self
+                .session
+                .borrow()
+                .state()
+                .can_target_property(role as usize, id, &self.catalog)
+    }
+    fn can_discard(&self, id: i32) -> bool {
+        let tab = if self.catalog.properties.contains_key(&id) {
+            1
+        } else {
+            2
+        };
+        self.action_allowed(tab)
+            && self
+                .session
+                .borrow()
+                .state()
+                .can_discard_item(id, &self.catalog)
+    }
+    fn discard(&self, id: i32) -> bool {
+        self.can_discard(id)
+            && self
+                .session
+                .borrow_mut()
+                .state_mut()
+                .discard_item(id, &self.catalog)
+                .is_ok()
+    }
+    fn unequip(&self, role: i32, position: i32) -> bool {
+        self.action_allowed(2)
+            && self.member_present(role)
+            && self
+                .session
+                .borrow_mut()
+                .state_mut()
+                .unequip_to_inventory(role as usize, position, &self.catalog)
+                .is_ok()
+    }
 }
 
-fn wrap_description(text: &str) -> String {
-    let mut result = String::new();
-    let mut width = 0;
-    for c in text.chars().filter(|&c| c != '$' && c != '\r') {
-        if c == '\n' {
-            width = 0;
-        } else if width >= 24 {
-            result.push('\n');
-            width = 0;
-        }
-        result.push(c);
-        width += 1;
-    }
-    result
+fn clean_description(text: &str) -> String {
+    text.chars().filter(|&c| c != '$' && c != '\r').collect()
 }

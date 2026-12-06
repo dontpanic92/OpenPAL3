@@ -78,7 +78,7 @@ pub struct SaveRows(
     fn text(self: &Self, ui: &radiance.IUiHost, x: float, y: float, width: float, value: string,
         ox: float, oy: float, scale: float) {
         ui.clip_rect(ox+x*scale,oy+y*scale,ox+(x+width)*scale,oy+(y+20.0)*scale,() => {
-            ui.text_at_size(ox+x*scale,oy+y*scale,13.0*scale,0.08,0.08,0.08,1.0,value);
+            ui.text_at_native(1,ox+x*scale,oy+y*scale,13.0*scale,0.0,0.0,0.0,0.0,0.0,1.0,value);
         });
     }
 }

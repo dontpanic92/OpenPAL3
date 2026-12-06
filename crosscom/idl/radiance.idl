@@ -918,6 +918,13 @@ interface IUiHost: IUnknown {
     // the window's DPI or the font atlas's rasterization size.
     void text_at_size(float x, float y, float size,
                       float r, float g, float b, float a, &str s);
+
+    // Em-sized native UI face; width and extra line spacing are logical pixels.
+    // Negative font index uses the regular game-font fallback.
+    void text_at_native(int font_idx, float x, float y, float size,
+                        float width, float line_space,
+                        float r, float g, float b, float a, &str s);
+    float text_width_native(int font_idx, float size, &str s);
 }
 
 // Engine-owned immediate-mode UI layer. Decoupled from `IDirector`:

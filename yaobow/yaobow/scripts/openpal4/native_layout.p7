@@ -29,6 +29,55 @@ pub fn capture(layout: &NativeLayout, name: string, set: string, image: string) 
     return &Sprite(0, 0.0, 0.0, 0.0, 0.0);
 }
 
+pub struct BitmapFont(owner: &NativeLayout, pub glyphs: array<&Sprite>, pub sizes: array<geometry.Rect>) {
+    pub fn level(self: &Self, ui: &radiance.IUiHost, value: int, rect: geometry.Rect,
+        ox: float, oy: float, scale: float) -> bool {
+        if self.glyphs.len() != 10 || rect.w <= 0.0 || rect.h <= 0.0 { return false; }
+        // Native formatters 0x004762d0/0x00453490 use 0 for ten, plus blank rows.
+        let rows: array<int> = if value <= 0 || value >= 100 { [0] } else {
+            if value < 10 { [value,-1,-1] } else {
+                [value/10,if value%10 == 0 { -1 } else { 0 },
+                    if value%10 == 0 { 0 } else { value%10 },-1,-1]
+            }
+        };
+        let mut height = 0.0;
+        for digit in Range(0,10) {
+            height = max(height,self.sizes[digit].h);
+        }
+        let y = rect.y + (rect.h - height*(rows.len() as float)) / 2.0;
+        for row in Range(0,rows.len()) {
+            let digit = rows[row];
+            if digit < 0 { continue; }
+            let size = self.sizes[digit];
+            self.glyphs[digit].draw(ui,geometry.Rect(rect.x+(rect.w-size.w)/2.0,
+                y+(row as float)*height,size.w,size.h),ox,oy,scale);
+        }
+        true
+    }
+}
+
+pub fn bitmap_font(layout: &NativeLayout, name: string) -> &BitmapFont {
+    let mut glyphs: array<&Sprite> = [];
+    let mut sizes: array<geometry.Rect> = [];
+    if layout.handle != null {
+        let art = layout.handle!;
+        let texture = art.bitmap_font_texture(name);
+        if texture != 0 {
+            for digit in Range(0,10) {
+                let codepoint = 48+digit;
+                let w = art.bitmap_font_glyph(name,codepoint,0);
+                let h = art.bitmap_font_glyph(name,codepoint,1);
+                if w <= 0.0 || h <= 0.0 { return &BitmapFont(layout,[],[]); }
+                glyphs.push(&Sprite(texture,art.bitmap_font_glyph(name,codepoint,2),
+                    art.bitmap_font_glyph(name,codepoint,3),art.bitmap_font_glyph(name,codepoint,4),
+                    art.bitmap_font_glyph(name,codepoint,5)));
+                sizes.push(geometry.Rect(0.0,0.0,w,h));
+            }
+        }
+    }
+    return &BitmapFont(layout,glyphs,sizes);
+}
+
 pub struct NativeLayout(
     pub handle: ?&scripting_services.IUiLayoutHandle,
     pub names: array<string>,
@@ -46,6 +95,16 @@ pub struct NativeLayout(
         let id = self.find(name);
         if id < 0 { return geometry.Rect(0.0, 0.0, 0.0, 0.0); }
         self.rects[id]
+    }
+
+    pub fn property(self: &Self, name: string, property: string) -> string {
+        if self.handle == null { return ""; }
+        self.handle!.window_property(self.find(name), property)
+    }
+
+    pub fn color(self: &Self, name: string, component: int) -> float {
+        if self.handle == null { return if component == 3 { 1.0 } else { 0.0 }; }
+        self.handle!.window_text_color(self.find(name), component)
     }
 
     pub fn image(self: &Self, name: string, state: int, set: string, image: string) {

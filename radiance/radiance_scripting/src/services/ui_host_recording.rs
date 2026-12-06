@@ -235,6 +235,11 @@ pub enum UiCall {
         a: f32,
         s: String,
     },
+    NativeTextStyle {
+        font_idx: i32,
+        width: f32,
+        line_space: f32,
+    },
     BodyEnter(&'static str),
     BodyExit(&'static str),
 }
@@ -892,6 +897,69 @@ impl IUiHostImpl for HostFacade {
             a,
             s: s.into(),
         });
+    }
+    fn text_at_native(
+        &self,
+        font_idx: i32,
+        x: f32,
+        y: f32,
+        size: f32,
+        width: f32,
+        line_space: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        s: &str,
+    ) {
+        self.inner.record(UiCall::NativeTextStyle {
+            font_idx,
+            width,
+            line_space,
+        });
+        let measured = self.inner.char_size.borrow().0;
+        let advance = |ch: char| {
+            if measured > 0. {
+                measured
+            } else if ch.is_ascii() {
+                size * 0.5
+            } else {
+                size
+            }
+        };
+        for (line, text) in super::ui_host::native_text_lines(s, width, advance)
+            .iter()
+            .enumerate()
+        {
+            self.inner.record(UiCall::TextAt {
+                x,
+                y: y + line as f32 * (size + line_space),
+                size: Some(size),
+                r,
+                g,
+                b,
+                a,
+                s: text.clone(),
+            });
+        }
+    }
+    fn text_width_native(&self, _font_idx: i32, size: f32, s: &str) -> f32 {
+        let measured = self.inner.char_size.borrow().0;
+        s.lines()
+            .map(|line| {
+                line.chars()
+                    .map(|ch| {
+                        if measured > 0. {
+                            measured
+                        } else if ch.is_ascii() {
+                            size * 0.5
+                        } else {
+                            size
+                        }
+                    })
+                    .sum::<f32>()
+            })
+            .fold(0., f32::max)
     }
     fn style_color(&self, _slot: i32, _r: f32, _g: f32, _b: f32, _a: f32, body: ComRc<IAction>) {
         invoke_body("style_color", &self.inner, body);

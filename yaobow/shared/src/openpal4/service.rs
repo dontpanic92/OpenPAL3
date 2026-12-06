@@ -812,6 +812,16 @@ impl IPal4ServiceImpl for Pal4Service {
                 .add_native_game_font(&bytes, 13.),
             Err(error) => log::warn!("PAL4 native reward font unavailable: {error:#}"),
         }
+        match loader.vfs().read_to_end("/gamedata/ui/fonts/simsun.ttc") {
+            Ok(bytes) => self
+                .app
+                .engine()
+                .borrow()
+                .ui_manager()
+                .imgui_context()
+                .add_native_game_font_at(1, &bytes, 13.),
+            Err(error) => log::warn!("PAL4 native system font unavailable: {error:#}"),
+        }
 
         modes::route(
             self,

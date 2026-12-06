@@ -758,6 +758,158 @@ of recovered resources and spent quantities through save/reload. Existing user
 saves were untouched; owned test slots/configuration and the executable
 inspection copy were removed.
 
+### Native-menu typography and inventory list presentation
+
+Menu text now uses the original `system.font` (`simsun.ttc`, 13-pixel em)
+alongside the existing `SystemBold` reward face. Both faces register between
+frames without replacing one another. SimSun's 256-unit em has
+ascender/descender 220/-36 and line gap 36: CJK advances are 13 pixels and
+native line spacing is 14.828125 pixels. CEGUIBase `0x100b6acd..0x100b6b23`
+derives baseline/line spacing from the face and pixel em; getters at
+`0x10018130`/`0x10018150` return those metrics. Text measurement and drawing
+share the selected native face and canvas scale. Description wrapping now
+measures glyph widths instead of inserting a break every 24 characters, and
+preserves authored line breaks. Property/equipment descriptions retain their
+10/9-pixel extra line spacing.
+
+OIRAMLOOK `OLDefaultItem::getPixelSize` (`0x10090580`) rounds the font line
+spacing with `PixelAlignOffset=0.5`, adds the 4-pixel row separator and the
+layout's `ItemHeightExtent=8`, giving a 27-pixel row pitch. The current native
+rectangles show seven property rows and five equipment rows. Row separators,
+selection/hover imagery, scrollbar track, arrows and segmented thumb now use
+the shipped `gy0`, `OiramLook` and `MultiList0` cells. The layout loader uploads
+imagesets referenced by raw scrollbar properties, not just ordinary button
+states. `OLDefaultItem::draw` (`0x10090640`) selects the list's gray selected
+text or black ordinary text; defaults are initialized at `0x10091aa8..0x10091b07`.
+Wheel/arrows, track paging and thumb dragging change the first visible row
+without selecting or using an item; idle updates preserve that position.
+Keyboard navigation reveals its selection.
+
+Window metadata supplies native label colors and horizontal alignment,
+including dark-blue elapsed time and right-aligned yellow money. Equipment
+labels now follow the original widget order: weapon/head/body/feet/accessories
+map to `ImageRoleEquip1/4/2/3/5/6`, not numeric widget order. All ten native
+stat widgets display physical and elemental values; their `systemBold` font
+metadata is honored. Custom page/empty footers and action instructions no
+longer overwrite the original effect-description area. Keyboard use/equip
+remains available as a quick shortcut; the interaction pass below replaces
+pointer double-click activation with a single-click action menu.
+
+Focused tests cover both fonts in one atlas, original bold reward metrics,
+mixed-width wrapping/measurement, raw original image references and colors,
+equipment slot order/elements, scrolling, idle preservation and input capture
+at 800x600, 1600x900, 2x HiDPI and horizontal/vertical letterboxing. Live
+2560x1782 Q01 checks with an owned fixture verify hover, wheel/drag scrolling,
+keyboard reveal, one-copy recovery use, head-equipment changes, movement
+blocking, System entry and resource/equipment/quantity persistence through
+save/reload. Existing user saves are not modified.
+
+This is a bounded presentation pass, not complete native UI parity. The original
+Windows executable could not run on this macOS host, so no new original-runtime
+screenshot or physical OS-input comparison is claimed. Native list
+header/padding, pixel-continuous scroll behavior, Chinese punctuation rules
+and explicit accessory-slot selection still require
+follow-up. Magic, Forging,
+Quest and the on-screen world-map picker remain unimplemented.
+
+### Native inventory action prompts and unequipping
+
+Original `Tutorial` entries 2/3 describe single-click use/equip/discard
+actions, portrait selection for property use, and clicking equipped names to
+unequip. Weapons cannot be unequipped. `menuWindow.xml` supplies the
+76-pixel-wide panel and 63x28 button template; its native builder is
+`0x004b39a0`. `RoleSelectorWindow.xml` supplies party panels, portraits,
+resource labels/gauges and close artwork. `CommonDialog.xml` supplies the
+checkmark/cancel controls and dialog frames. GameString 104 asks to discard
+**all** of a property; 106 asks to discard one equipment item. Both highlight
+the item name with RGB 255/187/0; the authored message widget uses SystemBold
+with white default text on the dark dialog panel. The property menu callback at
+`0x0047250c..0x0047252d` disables discard for story-category properties and
+Earth pearl 3067.
+
+The p7 item-action presenter now uses those original layouts/atlases. A
+completed list-row click captures the item ID and role without immediately
+consuming or equipping it. Single-party-target recovery opens the original
+portrait selector; selecting a present, eligible living member performs the
+authoritative transaction. Whole-party recovery and portable save use their
+existing targetless paths. Unsupported adventure effects remain disabled.
+Full resources do not hide a valid target, but a no-effect use still fails
+without spending stock. Successful target use closes the selector after one
+transaction; repeat-use and other native callback details are not claimed.
+
+Popup/target/confirmation input cannot reach the toolbar, close control,
+category list, scrolling or preview drag underneath. Escape cancels one
+prompt layer before closing the main menu; outside dismissal does not click
+through. Target selection and destructive confirmation require completed
+pointer clicks, with no Enter/Space default for discard. Discard removes the
+whole current property stack through the property-history helper, or one
+backpack equipment copy through the equipment-instance helper. Conditions,
+stock, active tab and menu permissions are rechecked when submitting, so a
+stale prompt cannot bypass a revoked permission or discard an equipped copy.
+
+Equipped-name clicks now return slots 1–5 to the backpack. Weapon slot 0,
+empty/invalid slots, absent members, unknown equipment and overflowing stock
+are rejected. The transaction validates on a state copy, preserves grant
+recency and instance identity for remaining equipment, recalculates effective
+stats and clamps resources before publishing. Accessory equipping still uses
+the verified first-free-then-first-slot rule; no unverified explicit slot
+chooser has been added.
+
+Validation covers 21 menu/UI tests, 19 persistent-state tests and two layout/
+original-image-reference tests, affected all-target checks, binary build and
+formatting. Live authenticated 2560x1782 Q01 acceptance with an exclusively
+reserved temporary save verifies target cancellation, one-copy recovery of
+the clicked party member, explicit discard/cancel and input capture,
+head equip/unequip, weapon protection, and persistence of discarded quantities
+and the unequipped snapshot after deliberately changing live equipment.
+Existing user saves are untouched. Original Windows-runtime comparison is
+still unavailable on this host. Exact dynamic dialog/selector placement,
+repeat-use behavior, long rich-text wrapping (overlong confirmation names
+currently fall back to plain measured wrapping) and the
+remaining list/typography details are not certified as pixel/input parity.
+
+### Native bitmap level labels
+
+`level_font.font` declares `Level_font`, references
+`gamedata\ui\fonts\level_font_0.imageset`, and maps ASCII 48 to image `10`,
+49–57 to images `1`–`9`. The imageset's actual name is `zi20`, not the font
+name or filename stem. Its 256x16 atlas contains 15x12 **Chinese numeral**
+glyphs: image `10` is **ten**, not zero. Treating these mappings as ordinary
+horizontal decimal digits gives incorrect labels.
+
+The original status builder at `0x004740cc..0x00474116` assigns `Level_font`
+even though `RoleLevel1`–`RoleLevel4` have no authored `Font` property.
+Equipment assigns the same font at `0x0044e803..0x0044e857`. Both call
+`StaticText::setFormatting(2,2)` for horizontal/vertical centering.
+Status formatter `0x004762d0` and equipment formatter `0x00453490` produce
+the same explicit multiline strings. For levels 1–9 the format is
+`%d\n \n`; exact tens use `%d\n\n%d\n \n ` with tens and zero; other
+two-digit levels use `%d\n0\n%d\n \n ` with tens and units.
+The native out-of-range result is `"0"`. These are intentional blank rows,
+not word wrapping. `CEGUIBase.dll`'s centered-text line count at RVA
+`0x000b74a8` counts every newline plus one, including a terminal newline.
+Its static-font metrics at RVA `0x000b6bf5..0x000b6ca3` use the maximum
+glyph height for both font height and line spacing: 12 pixels here.
+
+The shared layout loader now resolves referenced static font definitions
+and their declared atlases separately from ordinary UI imagesets. Glyph
+metrics/UVs refer to the layout-owned upload; the cached p7 font retains
+its owning layout, avoiding duplicate texture ownership or per-frame
+uploads. The gameplay menu shares the equipment font across status and
+equipment labels and preserves the original multiline formatting, centering
+and scaling. Missing/incomplete bitmap fonts fall back to readable text.
+
+Validation passes 22 menu/UI tests and 15 CEGUI parser/layout tests,
+including owned-original-asset tests, affected all-target checks, binary
+build and formatting. Recording tests cover levels 0, 1, 9, 10, 11, 20, 99
+and 100 at three scales, exact blank-row placement and missing-font fallback.
+Live authenticated 2560x1782 Q01/Q01 acceptance verifies the actual `zi20`
+upload, status levels 10/1/99/20 and equipment role switching from 10 to 99.
+The final live log has no runtime errors. Both owned helpers, discovery
+credentials, temporary configuration and exclusively reserved slot 96 were
+removed; existing saves were untouched. Original Windows-runtime screenshot
+and physical OS-input comparison remain unavailable on this host.
+
 ### Metadata pickups, chest settlement and reward notices
 
 The original GOB survey finds 484 tag-7 `GET_ITEM` objects, all with empty
@@ -824,7 +976,8 @@ The original-font regression matches 52-pixel "宝箱已锁", 78-pixel
 "矿石不可挖取", and 33-pixel `A0 x3` widths, including 1.6x/2x scaling,
 and the first glyph's native 0.73046875-pixel top offset. This verifies
 metrics, not pixel-identical antialiasing: the renderer still uses stb instead
-of the original FreeType rasterizer. Other dialogue/menu fonts are unchanged.
+of the original FreeType rasterizer. Dialogue fonts remain unchanged; the native
+menu typography pass above adds the separate SimSun face.
 Live M13 `item201` wrong-leader interaction renders the native bold rejection
 notice through the packed font resource, leaves inventory unchanged, and expires
 normally. The original-font regression, 58 PAL4 tests, release build, affected

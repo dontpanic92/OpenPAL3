@@ -141,6 +141,11 @@ interface IPal4MenuState: IUnknown {
     bool equip(int role, int id);
     bool can_use(int role, int id);
     bool use_item(int role, int id);
+    int item_target(int id);
+    bool can_target(int role, int id);
+    bool can_discard(int id);
+    bool discard(int id);
+    bool unequip(int role, int position);
     // Queue an isolated model preview; returns 0 until the next update has rendered it.
     int preview_texture(int id, float width, float height, float yaw);
     void refresh_slots();
