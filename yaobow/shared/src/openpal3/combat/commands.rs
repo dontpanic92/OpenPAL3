@@ -180,6 +180,7 @@ pub struct BattleCommands {
     processed_turns: [i32; ACTOR_SLOTS],
     rounds: i32,
     max_rounds: i32,
+    selection_source: Option<usize>,
 }
 
 impl BattleCommands {
@@ -192,6 +193,7 @@ impl BattleCommands {
             processed_turns: [0; ACTOR_SLOTS],
             rounds: 0,
             max_rounds: i32::MAX,
+            selection_source: None,
         }
     }
 
@@ -243,6 +245,29 @@ impl BattleCommands {
         self.active = active;
     }
 
+    pub(super) fn set_selection_source(&mut self, source: Option<usize>) -> bool {
+        if self.selection_source == source {
+            return true;
+        }
+        if source
+            .is_some_and(|source| source >= 5 || !self.ready_actors().any(|slot| slot == source))
+        {
+            return false;
+        }
+        if let Some(previous) = self.selection_source {
+            // Native deactivation retains the hold for the queued action;
+            // final cancellation releases it instead.
+            if !self.source_busy(previous) {
+                self.battle.timeline_mut().hold_actor(previous, false);
+            }
+        }
+        self.selection_source = source;
+        if let Some(source) = source {
+            self.battle.timeline_mut().hold_actor(source, true);
+        }
+        true
+    }
+
     pub fn ready_actors(&self) -> impl Iterator<Item = usize> + '_ {
         (0..ACTOR_SLOTS).filter(|&source| {
             self.active
@@ -250,7 +275,9 @@ impl BattleCommands {
                     actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
                 })
                 && self.battle.timeline().meter(source).is_some_and(|meter| {
-                    meter.ready >= READY_THRESHOLD && !meter.preparing && !meter.held()
+                    meter.ready >= READY_THRESHOLD
+                        && !meter.preparing
+                        && (!meter.held() || self.selection_source == Some(source))
                 })
                 && !self.source_busy(source)
         })
@@ -316,7 +343,10 @@ impl BattleCommands {
             return Err(CommandError::Busy);
         }
         let meter = self.battle.timeline().meter(source).unwrap();
-        if meter.ready < READY_THRESHOLD || meter.preparing || meter.held() {
+        if meter.ready < READY_THRESHOLD
+            || meter.preparing
+            || (meter.held() && self.selection_source != Some(source))
+        {
             return Err(CommandError::NotReady);
         }
         Ok(())
@@ -590,6 +620,7 @@ impl BattleCommands {
                 CommandKind::Spell => unreachable!(),
             };
             if let Err(reason) = validation {
+                self.release_pending_hold(command.source);
                 self.queue[slot] = None;
                 events.push(CommandEvent::Cancelled {
                     id: command.id,
@@ -643,6 +674,7 @@ impl BattleCommands {
         if !command.started {
             let meter = self.battle.timeline().meter(command.source).unwrap();
             if meter.ready < READY_THRESHOLD {
+                self.release_pending_hold(command.source);
                 self.queue[slot] = None;
                 events.push(CommandEvent::SpellCancelled {
                     id: command.id,
@@ -1031,6 +1063,8 @@ impl BattleCommands {
             }
         } else if command.kind == CommandKind::Attack && command.started {
             self.battle.timeline_mut().hold_actor(command.source, false);
+        } else if !command.started {
+            self.release_pending_hold(command.source);
         }
         self.queue[slot] = None;
         Ok(())
@@ -1157,6 +1191,12 @@ impl BattleCommands {
             .iter()
             .flatten()
             .any(|command| command.kind == CommandKind::Defend && !command.presentation_done)
+    }
+
+    fn release_pending_hold(&mut self, source: usize) {
+        if self.selection_source != Some(source) {
+            self.battle.timeline_mut().hold_actor(source, false);
+        }
     }
 
     fn source_busy(&self, source: usize) -> bool {
@@ -1346,6 +1386,121 @@ mod tests {
         };
         spell.resource_amounts[0] = -25;
         crate::openpal3::loaders::stats::test_data_with_magic(&[spell])
+    }
+
+    #[test]
+    fn selector_hold_keeps_its_source_admissible_and_transfers_only_to_its_action() {
+        for source in 0..5 {
+            let baseline = battle();
+            let mut actors = std::array::from_fn(|_| None);
+            actors[source] = baseline.actor(0).cloned();
+            actors[5] = baseline.actor(5).cloned();
+            let mut commands =
+                BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+            commands
+                .battle
+                .timeline_mut()
+                .set_progress(5, READY_THRESHOLD, 0, false);
+            commands.battle.timeline_mut().hold_actor(5, true);
+            commands.battle.timeline_mut().hold_actor(source, true);
+            assert!(!commands.set_selection_source(Some(source)));
+            assert!(commands.battle.timeline().meter(source).unwrap().held());
+            commands.battle.timeline_mut().hold_actor(source, false);
+            assert!(commands.set_selection_source(Some(source)));
+            assert!(commands.battle.timeline().meter(source).unwrap().held());
+            assert_eq!(commands.ready_actors().collect::<Vec<_>>(), vec![source]);
+            assert!(!commands.set_selection_source(Some(5)));
+            assert!(!commands.set_selection_source(Some((source + 1) % 5)));
+            assert_eq!(
+                commands.queue_attack(5, source),
+                Err(CommandError::NotReady)
+            );
+            assert!(commands.queue_attack(source, 10).is_err());
+            assert!(commands.battle.timeline().meter(source).unwrap().held());
+
+            assert!(commands.set_selection_source(None));
+            assert!(!commands.battle.timeline().meter(source).unwrap().held());
+            assert!(commands.battle.timeline().meter(5).unwrap().held());
+            assert!(commands.set_selection_source(Some(source)));
+            let id = commands.queue_attack(source, 5).unwrap();
+            assert!(!commands.ready_actors().any(|slot| slot == source));
+            assert!(commands.set_selection_source(None));
+            assert!(commands.battle.timeline().meter(source).unwrap().held());
+            commands.cancel(id).unwrap();
+            assert!(!commands.battle.timeline().meter(source).unwrap().held());
+            assert!(commands.ready_actors().any(|slot| slot == source));
+
+            assert!(commands.set_selection_source(Some(source)));
+            let id = commands.queue_attack(source, 5).unwrap();
+            assert!(commands.set_selection_source(None));
+            assert!(commands.advance_to(0.).unwrap().iter().any(
+                |event| matches!(event, CommandEvent::Started { id: started, .. } if *started == id)
+            ));
+            assert!(commands.battle.timeline().meter(source).unwrap().held());
+            commands.complete(id).unwrap();
+            assert!(!commands.battle.timeline().meter(source).unwrap().held());
+            assert!(commands.battle.timeline().meter(5).unwrap().held());
+            assert!(!commands.set_selection_source(Some(source)));
+            assert!(!commands.ready_actors().any(|slot| slot == source));
+        }
+    }
+
+    #[test]
+    fn selector_hold_handoff_releases_for_casting_defend_and_pending_failure() {
+        let data = party_spell_data();
+        for spell in [false, true] {
+            let mut commands = party_caster(0, 301, 2, 3);
+            assert!(commands.set_selection_source(Some(0)));
+            let id = if spell {
+                commands.queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+            } else {
+                commands.queue_defend(0)
+            }
+            .unwrap();
+            assert!(commands.set_selection_source(None));
+            assert!(commands.battle.timeline().meter(0).unwrap().held());
+            let events = commands.advance_to(0.).unwrap();
+            assert!(events.iter().any(|event| if spell {
+                matches!(event, CommandEvent::SpellPreparing { id: started, .. } if *started == id)
+            } else {
+                matches!(event, CommandEvent::DefendStarted { id: started, .. } if *started == id)
+            }));
+            assert!(!commands.battle.timeline().meter(0).unwrap().held());
+            commands.cancel(id).unwrap();
+        }
+        let mut commands = party_caster(0, 301, 2, 3);
+        assert!(commands.set_selection_source(Some(0)));
+        let id = commands
+            .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+            .unwrap();
+        commands.cancel(id).unwrap();
+        assert!(commands.battle.timeline().meter(0).unwrap().held());
+        let id = commands
+            .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+            .unwrap();
+        assert!(commands.set_selection_source(None));
+        commands.battle.timeline_mut().reset_progress(0);
+        assert_eq!(
+            commands.advance_to(0.).unwrap(),
+            vec![CommandEvent::SpellCancelled {
+                id,
+                reason: SpellCancelReason::Interrupted,
+            }]
+        );
+        assert!(!commands.battle.timeline().meter(0).unwrap().held());
+
+        let mut commands = BattleCommands::new(battle());
+        assert!(commands.set_selection_source(Some(0)));
+        let id = commands.queue_attack(0, 5).unwrap();
+        assert!(commands.set_selection_source(None));
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = commands.battle.actor(0).cloned();
+        commands.battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        commands.battle.timeline_mut().hold_actor(0, true);
+        assert!(commands.advance_to(0.).unwrap().iter().any(
+            |event| matches!(event, CommandEvent::Cancelled { id: cancelled, .. } if *cancelled == id)
+        ));
+        assert!(!commands.battle.timeline().meter(0).unwrap().held());
     }
 
     #[test]

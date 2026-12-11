@@ -100,6 +100,28 @@ impl GuardPresentation {
         self.cancelled = true;
     }
 
+    pub(super) fn cancel_for_death(&mut self, commands: &mut BattleCommands) -> Result<()> {
+        self.validate(commands)?;
+        commands
+            .complete_defend_presentation(self.id, self.source)
+            .map_err(|error| anyhow::anyhow!("Cannot retire fatal guard group: {error:?}"))?;
+        // Native 0x5136d0 cancels the group before damage-group6 admission.
+        // Clearing its tasks must not flush the model's retained reaction queue.
+        for task in self.tasks.tasks_mut() {
+            match &mut task.payload {
+                Phase::Guard(Some(pose)) => pose.animation.relinquish_capture(),
+                Phase::Reaction(Some(reaction)) => reaction.relinquish_capture(),
+                _ => {}
+            }
+        }
+        self.tasks
+            .release(self.id.task_owner())
+            .map_err(|error| anyhow::anyhow!("Cannot release fatal guard actor: {error:?}"))?;
+        self.cancelled = true;
+        self.finished = true;
+        Ok(())
+    }
+
     fn playback(entity: &ComRc<IEntity>) -> Result<(u64, u64)> {
         let controller = RoleController::get_role_controller(entity.clone())
             .context("Missing guard role controller")?;
@@ -197,17 +219,19 @@ impl GuardPresentation {
                             report.footstep_volume = Some(0.01);
                             false
                         } else {
-                            let step = pose
-                                .as_mut()
-                                .context("Missing guard pose")?
-                                .animation
-                                .poll()
-                                .map_err(|error| {
-                                    anyhow::anyhow!("Invalidated guard animation: {error:?}")
-                                })?;
                             let finished =
                                 !commands.battle().actor(self.source).unwrap().vitals.enabled
-                                    || step.finished;
+                                    || pose
+                                        .as_mut()
+                                        .context("Missing guard pose")?
+                                        .animation
+                                        .poll()
+                                        .map_err(|error| {
+                                            anyhow::anyhow!(
+                                                "Invalidated guard animation: {error:?}"
+                                            )
+                                        })?
+                                        .finished;
                             if finished {
                                 commands
                                     .activate_defend_callback(self.id, self.source)

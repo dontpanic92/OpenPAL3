@@ -19,6 +19,9 @@ pub struct RoleDefinition {
     pub attack_elements: [i32; 5],
     pub experience: i32,
     pub normal_attack: u32,
+    /// World locomotion selectors at 0x2f3/0x2f4, not numeric speeds.
+    pub free_speed_class: u8,
+    pub chase_speed_class: u8,
     pub spells: [u32; 4],
     pub spell_levels: [u8; 4],
     /// Native conditions 1..23 installed at battle entry.
@@ -74,6 +77,8 @@ pub fn read_roles(bytes: &[u8]) -> io::Result<Vec<RoleDefinition>> {
                 attack_elements: std::array::from_fn(|i| integer(0x244 + i * 4)),
                 experience: integer(0x2e4),
                 normal_attack: integer(0x2ec) as u32,
+                free_speed_class: record[0x2f3],
+                chase_speed_class: record[0x2f4],
                 spells: std::array::from_fn(|i| integer(0x2f8 + i * 4) as u32),
                 spell_levels: record[0x308..0x30c].try_into().unwrap(),
                 initial_conditions: std::array::from_fn(|i| record[0x2ac + i] != 0),
@@ -313,6 +318,8 @@ mod tests {
         }
         record[0x2e4..0x2e8].copy_from_slice(&36i32.to_le_bytes());
         record[0x2ec..0x2f0].copy_from_slice(&924u32.to_le_bytes());
+        record[0x2f3] = 3;
+        record[0x2f4] = 255;
         for (i, value) in [210u32, 206, 0, 0].iter().enumerate() {
             record[0x2f8 + i * 4..0x2fc + i * 4].copy_from_slice(&value.to_le_bytes());
         }
@@ -328,6 +335,7 @@ mod tests {
         let roles = read_roles(&bytes).unwrap();
         let role = &roles[0];
         assert_eq!((role.id, role.kind, role.level), (701, 1, 2));
+        assert_eq!((role.free_speed_class, role.chase_speed_class), (3, 255));
         assert_eq!(role.name, "测试");
         assert_eq!(
             (&*role.description, &*role.model, &*role.image),

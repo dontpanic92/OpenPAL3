@@ -30,6 +30,7 @@ pub struct AnimatedMeshComponent {
     rendering: RefCell<Weak<RenderingComponent>>,
     rendered_time: Cell<f32>,
     playback_paused: Cell<bool>,
+    playback_rate: Cell<f32>,
 }
 
 #[derive(PartialEq, Copy, Clone)]
@@ -66,6 +67,7 @@ impl AnimatedMeshComponent {
             rendering: RefCell::new(Weak::new()),
             rendered_time: Cell::new(0.),
             playback_paused: Cell::new(false),
+            playback_rate: Cell::new(1.),
             props: RefCell::new(AnimatedMeshComponentProps {
                 morph_targets: vec![],
                 model_bounds: None,
@@ -150,8 +152,38 @@ impl AnimatedMeshComponent {
             .set_capture_events(enabled);
     }
 
+    pub fn set_animation_event_capacity(&self, capacity: usize) {
+        self.animation_events
+            .borrow_mut()
+            .set_capture_capacity(capacity);
+    }
+
+    pub fn animation_events_overflowed(&self) -> bool {
+        self.animation_events.borrow().capture_overflowed()
+    }
+
+    pub fn capturing_animation_events(&self) -> bool {
+        self.animation_events.borrow().capture_enabled()
+    }
+
+    pub fn replay_preserving_animation_events(&self) {
+        self.reset_morph_last_time();
+        self.reset_morph_hold();
+        self.animation_events.borrow_mut().reset();
+        self.playback_id.set(self.playback_id.get().wrapping_add(1));
+        self.props_mut().morph_animation_state = MorphAnimationState::Playing;
+    }
+
     pub fn set_playback_paused(&self, paused: bool) {
         self.playback_paused.set(paused);
+    }
+
+    pub fn set_playback_rate(&self, rate: f32) -> bool {
+        if !rate.is_finite() || rate < 0. {
+            return false;
+        }
+        self.playback_rate.set(rate);
+        true
     }
 
     pub fn restore_rendering(&self) {
@@ -529,7 +561,7 @@ impl IComponentImpl for AnimatedMeshComponent {
                 self.props_mut().morph_animation_state = MorphAnimationState::Holding;
                 self.set_morph_hold();
             } else {
-                self.add_morph_last_time(delta_sec);
+                self.add_morph_last_time(delta_sec * self.playback_rate.get());
             }
 
             self.render(last_time);

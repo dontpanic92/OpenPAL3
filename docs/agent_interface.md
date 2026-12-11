@@ -808,12 +808,934 @@ out one selection stage without spending a turn. Canceling target selection
 returns to the same actor's command wheel. Drawing only queues the existing
 deferred command and the host revalidates it. Defend and other unsupported trial
 actions remain disabled. This is a **partial native
-UI**, not complete native UI: command-wheel viewport anchoring remains
-provisional; remaining condition icons, actor selection effects, submenus and full
+UI**, not complete native UI: remaining condition icons, actor selection effects, submenus and full
 presentation remain open.
 No native GPU/layout-parity acceptance is implied. CPU fixtures without texture
 services retain the basic controls; a configured artwork-load failure explicitly
 stops combat instead of silently substituting graphics.
+
+The live command wheel now uses the authored root `[10,225,266,481]` on that
+centered 800x600 canvas, rather than the provisional right-viewport anchor.
+Original `517a50`/`519400`/`5196c0` initialization and five `5184c0` show/hide
+controls preserve this rectangle. Widget allocation/constructors, rectangle/
+image/visibility installation and SEH leaves are controlled; this establishes
+caller geometry, not original widget raster or complete modal ownership.
+The host window is256x256 and does not scroll, so it cannot cover the upper
+party portrait row. The non-native Cancel convenience button remains available
+inside unused upper-right space instead of extending over the HUD; native
+right-click/Escape behavior and unsupported command gates are unchanged.
+Two original-art UI tests cover the root draw packet, portrait/cancel input,
+Attack/spell handoff and deferred costs at four viewport/aspect sizes. Thirteen
+portable UI regressions and normal shared/app/PAL3A-only checks pass.
+PAL3A combat artwork loading remains gated pending its title-specific resource
+mapping; shared logic compilation is not PAL3A artwork or windowed/GPU acceptance.
+
+Accepted native command-wheel clicks now queue `wa001` once. The live trial
+drains those cues through `GlobalState`'s shared sound bank immediately after
+UI drawing, before the deferred gameplay command can be admitted on a later
+tick. Disabled buttons, portrait/back input and the convenience Cancel button
+do not emit this wheel cue. Original `5195e0`/`53df70` controls verify sound
+notification before controller dispatch for message1001/IDs103..10c, including
+boundary IDs and non-click messages in72 cases. Sound playback `53e2e0`,
+controller/base-widget dispatch leaves remain controlled; its inspected native
+body passes the authored count1 to the backend.
+Original-art mouse tests verify Attack/Magic cues and once-only draining at four
+viewports. A silent real-OpenAL test loads and replays the actual `wa001` WAV
+through the shared bank for both PAL3 and PAL3A. Twenty-one UI/audio/trial
+portable regressions and normal shared/app/PAL3A-only checks pass.
+This is live trial command-click audio, not spell VFX/audio, complete menu
+notification ownership or natural windowed/auditory acceptance.
+
+The live native-skinned spell menu now emits `wa001` for tab clicks, including
+clicking the selected tab, and `wa002` for accepted mouse/Return activation.
+Hover/description updates, navigation, back input and unsupported rows remain
+silent. Activation still only opens target selection; no spell cost or effect
+is applied during UI drawing. Both cues use the existing once-drained UI queue
+and live trial sound-bank playback; programmatic `begin_spell` remains silent.
+
+Ninety-six original `51a930` notification controls establish resource/count1
+and sound-before-selection/controller ordering. Another24 actual `440dd0`
+tab-input controls dispatch to that handler, including already-selected tabs.
+Six composed actual `43ebe0`/`43f080` list-input controls reach the same parent
+handler: mouse/keyboard activation emits `wa002`, while hover, navigation and
+modal-blocked confirmation are silent. Raw input/row fixtures, cursor/rect,
+single-child dispatch, tab selection/row lookup, sound/controller/base-widget
+and renderer leaves remain supplied or controlled; this is not full native
+widget-tree or OS input acceptance.
+
+The four-viewport original-art spell test now covers repeated tab clicks,
+unsupported-row silence, mouse activation, delayed Return activation,
+hover/back silence and once-only cue draining while preserving deferred
+resource costs. Three original-art UI tests,21 portable UI/audio/trial
+regressions and normal shared/app/PAL3A-only all-target checks pass. The real
+silent OpenAL family-bank test now loads/replays both `wa001` and `wa002` from
+PAL3 and PAL3A assets without reloading stopped voices. PAL3A artwork and
+natural windowed/auditory/GPU acceptance remain unverified; no encounter,
+full-pose or unsupported-action gate was opened.
+
+Spell-tab input is now resolved before its state images are painted, so the
+activation frame shows the newly selected tab together with its new list.
+Previously the list changed immediately but the tab artwork lagged one frame.
+Original `51ab60` selection controls update all six tab states synchronously;
+the inspected `440f30` painter reads that state at`+50`. A new original-art
+draw-packet test checks all six texture IDs on the activation frame and following
+frame at four viewports, alongside the existing spell input/audio regression.
+This fixes host paint ordering, not whole widget-tree ownership or natural
+windowed/GPU acceptance.
+
+Spell tabs now activate on the original delayed logical mouse edge, rather
+than ImGui's release event. A held press activates on the following input
+frame; a one-frame press activates on its release frame, once per hold.
+Hit-testing uses the cursor on that logical frame, including an outside press
+entering the tab before the edge. Shared PAL3/PAL3A menu state advances the
+edge even while hidden, so opening a menu during a held press does not replay
+it. Existing modal/capture guards, same-frame tab paint and queued click audio
+remain in place; PAL3A artwork loading remains gated.
+
+The local-original physical mouse probe executes `402400`/`4024f0`,
+`406a10` bindings, the `4055d0` input prefix and `4022c0`/`402a90` logical
+translation into actual `440dd0` tabs:31 frames cover held/quick clicks,
+selected-tab re-clicks, leaving/entering, hidden tabs and blocked input followed
+by enabling during a hold. DirectInput bytes, OS cursor/time, tab rectangle,
+visibility/input-enabled argument, child/parent dispatch and renderer leaves
+are controlled. All31 tab frames replay against actual original artwork at
+four viewports, checking notifications and same-frame texture selection.
+A portable live shared-UI regression verifies hidden/modal edge consumption,
+held activation and unchanged resource costs. The existing original-art
+spell-menu audio/activation test,71 portable UI/scene-script tests and normal
+shared/app/PAL3A-only checks pass.
+
+The live shared spell list and scrollbar now use the full native logical mouse
+record, rather than ImGui release/current raw hold. Hover-mode rows require
+first-click flag1; rapid subsequent clicks carry flag2 and do not activate a
+spell. Tabs and scrollbar arrows accept either click class. Thumb/track/repeat
+holds require flag1, which survives the first logical-idle frame after release.
+Classification resets only after an idle poll observes an unsigned elapsed
+time **strictly greater than100ms**, not at100ms. Mouse activation now runs
+before keyboard handling, matching the inspected native list ordering, while
+costs/effects remain deferred and unsupported rows remain silent.
+
+The physical input oracle now contains53 list/scroll frames,31 tab frames and
+72 clock-boundary frames (99/100/101ms,32-bit wrap and zero-time sentinel).
+All156 logical records replay exactly through the owned classifier. Composed
+classifier/scroll tests verify all53 states, notifications' resulting origins,
+pressed-image selection and before/after-paint geometry. The actual-art live UI
+replays43 in-window list/scroll frames at four viewports, checking deferred
+activation, once-drained `wa002`, retained selections/origins and scroll draw
+rectangles. Cursor samples use interiors of the corresponding authored integer
+cells when scaled; this is not an OS coordinate/pixel-parity claim.
+The two outside-list native fixtures retain their supplied input-enabled
+argument and do not establish whole-window routing; host window/capture gates
+remain in place. Existing logical list/scroll and physical keyboard replays,
+both spell-art tests and74 portable UI/scene/key regressions pass, alongside
+normal shared/app/PAL3A-only checks.
+
+The classifier's host clock adapter uses ImGui's monotonic time in milliseconds;
+exact integer-clock behavior is checked separately against the original
+controls, not claimed as original OS polling acceptance. Native whole-widget/
+modal dispatch, font rasterization and natural OS/windowed/GPU acceptance remain
+unverified. PAL3A artwork and encounter/full-pose/unsupported-action gates remain
+closed; live follow/planner binding is still a separate unfinished dependency.
+
+Spell-list mouse and keyboard input now share a final per-frame activation
+decision. Original `43ebe0` processes the mouse before `43f080` processes keys;
+`51a930` forwards notifications into the single `4dc5c0` controller mailbox.
+Later enabled navigation overwrites an earlier mouse activation with a
+description-only notification, leaving the spell menu open. Disabled navigation
+does not notify and must not cancel an earlier accepted click. Up has priority
+over Down, but Return is processed after navigation and can overwrite it with
+activation of the new row. Accepted activation notifications each emit `wa002`,
+even when a later description supersedes them or both mouse and Return activate
+in one frame. Target selection opens only after this arbitration; resource
+costs and spell-use counts remain deferred.
+
+The clean-room probe executes128 combined logical mouse/key controls through
+actual `43ebe0`/`43f080`, child scrollbar processing, `51a930`, the sound-manager
+getter and `4dc5c0`/`4dc760`. It supplies valid group3 list IDs, retained rows,
+enabled flags, cursor, logical edges, keyboard-block count and controller
+storage; base/child dispatch and audio/backend/renderer leaves are controlled.
+Every notification is recorded while the actual mailbox writer executes;
+the final packet matches the last notification and can be consumed only once.
+Thirty-two final row0/1 packets also execute actual `4dcf80` in a separately
+prepared original-GDB selector context, checking description versus activation,
+panel visibility and task creation; initial panel visibility and widget/task/
+presentation leaves are supplied or controlled.
+
+The actual-art UI test replays all128 controls at four viewports, checking the
+final spell/menu/target state, description, retained row/origin, every queued
+audio cue and unchanged resources/use counts. A portable regression covers
+superseded clicks, navigation-then-Return, Up/Down priority and disabled-row
+retention. All six focused native/UI/art tests and75 portable UI/scene/key
+regressions pass, as do normal shared/app and PAL3A-only all-target checks.
+This establishes the bounded list notification order, not whole-widget/modal
+dispatch or natural OS/windowed/GPU acceptance. Shared PAL3A logic receives the
+fix; its native artwork and encounter/full-pose/unsupported-action gates remain
+closed.
+
+Selecting a spell tab now restores the description of its retained row, using
+that tab's saved scroll origin, rather than always leaving the description
+blank. Original `51ab60` clears the description; `51a930` then looks up the
+newly selected list's retained row and queues a description-only controller
+notification (flags1) when it is not`-1`. The96 original notification controls
+now also check that row value/flag forwarding; all24 actual tab-input controls
+still pass. The shared host path preserves unsupported/stale-row admission
+gates and never charges resources or opens targeting during this restoration.
+A portable regression covers scrolled, unsupported, stale and empty rows;
+the original-art spell test covers restoration on a hidden-tab click and
+clearing on a selected-tab re-click at four viewports. Both original-art spell
+tests,70 portable UI/scene-script regressions and normal shared/app/PAL3A-only
+checks pass. This does not establish full native widget-tree timing/ownership
+or PAL3A artwork parity.
+
+Disabled command buttons now retain their idle image and paint suffix3 as a
+second layer, matching original `43a870` resource setup and `43ad40` paint
+ordering. Previously the host replaced the idle image with suffix3 alone.
+Twenty-four original controls execute the disabled `43ab20` update and complete
+`43ad40` paint across visibility, enabled state, prior idle/hover/pressed state
+and overlay presence. Image lookup, reference/color construction, cursor/rect,
+child update/paint and bitmap/fallback paint leaves are controlled; enabled
+paint states are supplied, not proof of native input dispatch.
+Actual original-art draw packets verify texture order for all nine buttons at
+four viewports, including hover, press, held drag-out/reentry, release and
+disabled clicks. The existing live wheel/spell input tests and21 portable
+UI/audio/trial tests pass, with normal shared/app/PAL3A-only all-target checks.
+This fixes live trial artwork composition; native widget ownership, PAL3A
+artwork mapping and natural windowed/GPU acceptance remain open.
+
+The modeled command buttons now use **owned native physical-input state** rather
+than ImGui activation/pressed state. Original `43ab20` arms on a delayed left
+edge, retains pressed artwork while the logical flag is1 (including the first
+idle frame after release), and activates only when that flag changes and the
+pointer is inside. Leaving before the delayed edge does not arm the button;
+leaving an armed button cancels its eventual activation unless the pointer
+returns before release. Rapid flag2 and zero-sentinel flag0 edges can activate
+in their edge frame. Disabled visible buttons never submit a command, but play
+`wa004` on every delayed edge, irrespective of inherited input permission.
+
+Actual `445c60` visits children in reverse creation order and removes permission
+after an enabled child consumes a hit. This matters at the authored overlapping
+button corners: later enabled buttons win, while a disabled overlapping button
+can emit `wa004` without preventing the enabled button's later `wa001`/command.
+Input updates run in that order; artwork still paints in forward order with the
+disabled overlay. State belongs to each `BattleUi`, not its shared artwork.
+Attack/Magic/Defend use the new timing in the live trial; convenience back,
+portrait controls and unsupported-action gates retain their existing scope.
+
+The clean-room probe executes72 individual controls/486 frames and31 complete
+nine-child controls/240 frames through actual polling, translation/classification,
+`519660` root update, button update, reverse child dispatch, wheel notification, mailbox writing and
+button paint. Native call traces assert the actual reverse dispatch, not only
+expected output. Device/cursor/clock, rectangle predicate, empty button-child,
+image/reference, base-notification and final bitmap/sound leaves are controlled;
+button fields, visibility, permissions and enabled masks are supplied. The
+unmodeled magic-sword child is omitted, not implicitly enabled.
+
+All726 frames replay against the owned state;960 original-art wheel frames and
+420 actual `BattleUi` frames at four viewports verify state/paint/audio,
+supported stage transitions and deferred readiness/MP/spell-use costs.
+The latter explicitly reopens the wheel after accepted commands to compare
+successive inputs, not original task scheduling. Boundary pixels are rounded
+outwards where scaled coordinates fall between representable ImGui pixels.
+Silent OpenAL loads/replays/caches `wa001`, `wa002` and `wa004` for both titles.
+Two portable input regressions and the dependent live wheel/spell/target checks
+pass. Full parent/modal/source-slot ownership, the extra magic-sword control,
+font raster and natural windowed/GPU acceptance remain open. The live wheel
+still supplies input permission; controlled permission tests are not a new
+modal binding. PAL3A artwork remains gated, with shared input logic assumed.
+
+The root-ownership investigation separately executes80 cancellation frames.
+Original `519660` requires root visibility exactly1, accepts default-bound right
+record16 only with flag1/edge1 or Escape record17's delayed edge, and writes
+command `0x80`/value-1/flags0 **before** child dispatch. A later accepted child
+notification can overwrite that cancel packet; this differs from target-stage
+cancel priority. Both inherited-permission states and simultaneous enabled or
+disabled child input execute with real polling/records/dispatch/mailbox code.
+Root fields and device/clock/renderer/audio leaves remain supplied/controlled.
+Follow-up executes the actual spell root `51ab00` (vtable `570500`) through
+100 physical-input frames. Vtable `5704e4` is the item root, not the spell root.
+Spell cancellation queues `0x90`/value-1/flags0 before children; actual
+`445c60` dispatches the selected list, including `43ebe0`, `43f080`, `441730`,
+`43e480`, `51a930` and `4dc5c0`. Valid activation, navigation or scroll
+notifications replace cancellation; disabled rows do not. A separately prepared
+original `4dcf80` selector hides the spell root, queues its return callback and
+retires the current task. The original command-wheel consumer prefix at
+`4dc927` instead consumes `0x80` without entering a command branch.
+
+The live **native-skinned** UI now uses that delayed, pre-child spell
+cancellation and keeps the selected source when returning to the wheel.
+Escape/right mouse no longer dismiss the native wheel, matching its ignored
+packet. The extra convenience cancel button is also removed from the native
+wheel; programmatic cancellation and no-skin fallback behavior remain.
+Eighteen further physical-input histories execute the original constructor
+geometry, polling, `519660`/`445c60` reverse child dispatch and `43ab20` buttons.
+The tested arrows, Enter, Space, Tab, Backspace and A/D/S/W/F/R do not select
+commands or cycle targets. Escape produces only the already-ignored `0x80`.
+Clicking the empty local `[208,30]` area likewise produces no command; the old
+extra button incorrectly cancelled selection there.
+Five separate original `4dc650`/`4dc610` selector histories consume `0x80` while
+retaining the wheel, source hold and task. `PAL3_WHEEL_INERT_INPUT_ORACLE`
+replays all114 physical frames at four artwork viewports. Live-host sources0/4
+also retain their selection/hold through64 blank-click frames, with no pending
+action, cost or repeated entry audio. Raw device/time/widget/resource/audio and
+selector-context leaves remain controlled, and physical input versus selector
+consumption are separate controls, not one fully composed global/modal frame.
+Further composed controls now execute original `445b90`/`445bf0` registration,
+`432770`/`4326a0` vector count changes, global `44f4c0`, the active combat root
+`518e30`, wheel `519660` and all nine real button updates in one VM.
+Original `5160a0` constructs the battle root and captures its separate context;
+the original caller at `5126cd` installs it at context`+4`. The context's `+8`
+selection controller remains separate. Original `44f8d0` mode6 retrieves the
+context at `BFDA74` and its `+4` UI root. The global manager's `+38c4` is that
+active root, **not a cursor**; it receives permission only after registered
+global children consume input.
+An actual `4a1530`/`4a1aa0`/`43bbc0`/`4a1620` modal lifecycle precedes it.
+Fifty-six histories cover modal kinds0/3, enabled/disabled roots, inherited
+permission0/1, an interrupted armed click, explicit and keyboard closure,
+the600/601ms acceptance boundary and cursor positions outside the modal.
+The modal's `+44` flag makes generic `43bbc0` pass permission1 to its children
+and consume input even when its inherited permission is0. Its dialog count
+alone is not the wheel's permission: a disabled modal can retain that count
+without consuming input. Opening an enabled modal clears an armed wheel
+button; closing it while held does not restore that arm. Closure can release
+permission in the **same** global frame. For kind3, a delayed mouse edge can
+both close the now-accepting modal and arm the wheel below it; its later release
+then writes the normal `0x103` wheel packet. The elapsed time must be strictly
+greater than600ms to enable acceptance; reaching that time does not itself close it.
+`PAL3_WHEEL_GLOBAL_MODAL_ORACLE` replays all512 frames through the button
+kernel and at four original-art viewports (2048 artwork frames), checking
+button states, commands, sound and layered textures. No production button
+change was needed for these effective-permission histories.
+These controls supply reserved vector capacity, cached widget/resource data,
+button eligibility, device/time/cursor and audio/render leaves; the modal has
+one registered child rather than its complete original construction.
+Actual `519180`/`519200` execute with an empty combat-UI callback queue;
+`518e60` color updates are controlled. Source selectors are still separate
+controls, not bound into that global frame. Live global/modal ownership remains
+unbound: the live wheel still receives permission from its controlled caller,
+not a completed native compositor. ImGui focus or a nonzero modal count must
+not substitute for the missing registration, callback and source lifetimes.
+Two hundred actual-art spell-root frames replay the original accepted input,
+audio and deferred spell transitions at four viewports. Eighty additional owned
+stage frames check held-key reopening/return and rapid-right rejection without
+charging costs. These are controlled caller tests, not native whole-frame
+scheduling: one selected native list, supplied root/controller storage,
+device/time/cursor/rectangle/audio/render leaves, and controlled selector
+task/presentation/visibility leaves remain explicit. Full registration,
+source-slot/task scheduling, registration-manager/modal ownership, PAL3A artwork and
+natural windowed/GPU acceptance remain open; shared PAL3A input semantics apply.
+
+The complete spell-root input fixture now exercises all13 constructor-ordered
+children: description, six lists and six tabs, with reverse update dispatch.
+Thirty-six physical timelines/144 original frames execute `440dd0`, registered
+`445e70` visibility changes, the no-op `445d10` base notification, `51ab60`
+selection and `43f560` retained-row lookup. Hidden lists retain their rows and
+origins; pointing at the current tab clears its visible list's row before the
+delayed click. A newly selected tab's retained row supersedes simultaneous root
+cancellation even when that row is disabled; same-tab clicks or tabs with no
+retained row still play `wa001` but do not replace cancellation.
+The existing native-skinned UI agrees in576 actual-art replay frames at four
+viewports on selected tab, all six retained rows/origins, audio, cancellation
+and deferred action/cost behavior; no production behavior change was needed.
+Eight-row catalogs, cached widget fields/registration and controller storage
+are supplied, and description write/update plus device/time/cursor/rectangle/
+audio/render leaves are controlled. This does not establish original catalog
+population, registration-manager ownership, selector-task/footer scheduling,
+source-slot/modal lifetime, PAL3A artwork or natural OS/GPU parity.
+
+Spell entry audio now follows the original `4dcf80` first-update branch:
+the accepted native wheel click plays `wa001`, then opening the spell selector
+plays `wa003` once. Thirty original entries/90 selector updates cover five
+sources and six remembered tabs. Thirty canceled-target `4dee80` controls queue
+the original `4dcf80` return callback; directly dispatching the fresh callback
+also plays `wa003`. The native-skinned live wheel and spell-target back path
+now emit those cues, with120 actual-art wheel entries and840 held-return frames
+at four viewports. A cancellation edge previously reached the reopened spell
+menu in the same draw and canceled it a second time; that draw now leaves the
+new spell root for the next frame, without replaying cancellation or simultaneous
+confirmation. Source readiness, pending-action cleanup and deferred costs remain
+unchanged. A portable Escape/right-plus-confirmation regression and original
+physical-target replays check this boundary; both titles' original `wa003` WAVs
+play/reuse the shared voice cache under silent OpenAL.
+Native source/current-tab/task flags and controller storage are supplied.
+Widget/list/text/visibility/enqueue/resource/audio playback leaves are controlled,
+as are canceled-target completion and presentation lookup/destruction; the
+fresh callback is dispatched directly, not by the full native scheduler.
+Programmatic menu setup and the no-skin fallback retain their existing entry
+behavior. Full source-slot/task/modal scheduling and natural OS/GPU acceptance
+remain open.
+
+The native wheel's `4dc7a0` fresh-entry branch also plays `wa003` once.
+Five source controls cover15 original wheel updates; ten canceled attack-target
+and spell-menu controls queue the wheel callback, whose directly dispatched
+fresh entry plays the same cue. The native-skinned UI tracks the currently
+drawn wheel source, clears that ownership when hidden or closed, and queues
+the entry cue only when the wheel is shown again. Target cancellation now
+defers the returning wheel as well as the spell root: simultaneous Left over
+an enabled command cannot arm the wheel and trigger a later unintended action.
+Actual-art replays cover240 entry/update frames and480 return-input frames
+across five sources, both return paths, Escape/right cancellation and four
+viewports. Combined button, spell-root/tab, mailbox and physical-target/mouse
+replays compose the separately verified wheel-entry cue with their input-only
+oracles; readiness and costs remain deferred. Portable UI tests, normal
+shared/application checks and PAL3A-only shared checks pass.
+Ready-source/controller/task fields and cached widgets are supplied; visibility,
+escape availability, target completion/presentation cleanup, enqueue/resource/
+audio leaves are controlled. These entry controls do not recover source
+scheduling, full scheduler/modal ownership, native PAL3A artwork
+or natural OS/GPU behavior, and do not enable ordinary encounters.
+
+The subsequent original `513840` manager scan identifies the actual manual
+source producer: it visits eligible slots in ascending order, calls `4dc3f0`
+for the first ordinary ready party actor, queues `4dc7a0`, holds the source
+meter and sets controller `118`. It is not a portrait-bitmap notification.
+The native-skinned live host now automatically selects the first ready idle
+supported party actor after its existing entry/battle/scene gates. It does
+not replace an open source/target/spell selection or enqueue an action.
+The no-skin fallback and explicit source-selection convenience remain unchanged.
+There are222 original presence/idle/ready/meter-eligibility/mode/source-order
+controls and1200 actual-art admission/steady frames at four viewports.
+The100 mapped controls use neutral party records and an enabled meter;
+two supplied five-character-party controls stay native-only because the
+owned HUD admits at most four present party actors.
+raw native meter-disabled controls are not equated to the host's hold flag.
+The raw removed byte does not suppress the native party scan in these supplied
+states; the host deliberately retains its stricter removed-actor safety gate,
+and unsupported turn effects remain excluded. The real casting-host test
+checks turns-disabled admission, once-only wheel entry, deferred spell cost
+and the existing effect/settlement/save round trip. The scene-click host replay
+now includes the original delayed first-click frame rather than assuming an
+immediate mouse edge. Controller/timeline/selector/SEH storage and neutral
+party records are supplied, with one non-idle enemy preventing defeat;
+task enqueue and notice leaves are controlled. Full manager/task/update ordering,
+automatic/confused actions, full source-task lifecycle, modal/windowed/GPU
+behavior and PAL3A artwork remain unbound. Ordinary encounters remain gated.
+
+Thirty original spell-selector controls additionally verify that `4dcf80`
+stores the current tab at manager `160c4 + source*52` every update, including
+cancellation, and fresh entry reads it back. Other sources' remembered cells
+are unchanged. The owned UI already matches this policy;480 actual-art
+cancel/reentry frames cover all five sources and six tabs, including held
+Escape on reentry, cleared row/scroll/description state and deferred costs.
+The art replay uses programmatic tab selection/reopening; input packets,
+widgets, task enqueue and audio playback are controlled in the native probe,
+and fresh callbacks are directly dispatched rather than run through a complete
+scheduler. Entry audio is checked by the separate wheel/spell-entry replays.
+
+Rejected completed-target selection now preserves the original source/menu.
+There are120 original `4dee80` completion controls executing `4f7820` group-mask
+validity, real `4dc650` first-free task allocation/`5136a0` sequence IDs and
+`4dc720` retirement. They cover five sources, attack/spell callback provenance,
+valid/empty/removed-target masks and1/2/10/19 occupied task slots. Failure
+retains source ownership and its held meter, queues the previous selector
+with the generic wheel callback, and retires only the old task. Success
+instead marks the pending command and retires the task without a return.
+Presentation completion, packet/copy storage and destruction are supplied or
+controlled; this is not full source-slot dispatch or allocation-exhaustion proof.
+Physical group packets are controlled inputs, not admission of multi-attack.
+
+The native-skinned live host previously cleared selection before deferred
+validation, so failure could reopen the lowest ready actor rather than the
+original source, or lose the spell menu. Supported attack/spell rejection
+now restores the same still-ready idle source and its previous wheel/spell
+selector, with once-only `wa003`, cleared pending/target state and remembered
+tabs. It does not replay the failed command, charge resources or replace
+the existing strict owned target-mask/resource checks. Those safety predicates
+are stricter than the native `4f7820` mask check; the native return policy,
+not identical rejection predicates, is being reused. Unready/busy sources,
+disabled turns/round-limit gates, the no-skin fallback and other action paths
+retain their prior behavior. There are960 actual-art return/steady frames
+across all five sources and four viewports. A real host regression checks
+late target disappearance for source4's attack and source0's group spell,
+late MP loss, actual returned panel geometry and deferred costs, before the
+existing successful cast/effect/settlement/save round trip. Source4 is not
+granted spell316: its original usability mask rejects that grant.
+The art callback replay supplies a supported catalog and directly invokes the
+owned rejection callback; native task-slot capacity is not modeled by that UI
+replay. Full manager/widget/modal update order and
+natural windowed/GPU/PAL3A-art acceptance remain open. Ordinary encounters
+and unsupported action/graphics gates remain closed.
+
+The native-skinned host now holds the selected source's meter throughout
+wheel/spell/target selection and rejection return. An explicit command-side
+selection owner keeps that actor admissible without bypassing other held,
+busy, preparing, unready or disabled actors. Cancellation clears only the
+selection-owned hold; successful queueing hands it to the pending action.
+Attack retains it until completion, while casting/defend release it at their
+existing native preparation/start phases. Pending cancellation or invalidation
+also releases a handed-off hold, but a failed queue attempt does not release
+a still-open selector. The no-skin fallback does not acquire this hold.
+Ten local original-executable controls execute `4dc3f0`, real `4dc650/720`,
+`4dc510` and `4dc560/4df2f0` across five sources. Deactivation unpauses and
+clears source/label state but retains the hold; final cancellation waits for
+the other wheel task to retire before releasing it. Supplied storage and
+direct callback dispatch do not verify complete widget/modal scheduling.
+The owned single-selector host is not a native20-slot task scheduler.
+Tab-memory and rejection art fixtures likewise keep at most four characters
+present while covering each of the five possible source slots; all five
+remembered-tab cells remain tested.
+
+Loss of turn admission or reaching the round limit now cancels selection
+in the host's advance phase, even when no UI draw intervenes. Wheel, spell
+list, target picker and already-pending clicks are discarded without a
+command attempt or resource charge, and the selection-owned meter is released.
+Eight actual-art host cases cover those four phases at both gates.
+Fifteen original `513840` controls across five sources and supplied modes
+0/1/3 verify inactive-mode cancellation, idempotent `4dc560` enqueue and
+final release through real `4dc610` dispatch. The same selector pass executes
+`4dc7a0` wheel retirement through `4dc720`, then `4df2f0` cancellation and
+hold release. Bitmap/input/item-capability leaves are supplied; complete
+global widget/frame ordering and modal behavior are not established.
+
+Unavailable native-skinned sources are likewise cancelled during advance,
+before taking a pending click, using the same idle/readiness predicate as
+drawing. Six actual-art host cases cover unready, removed and allocated-busy
+sources with/without pending spells. A finished but not yet cleaned actor
+task still blocks selection; normal task cleanup may proceed, but cancellation
+does not release its separate protected owner. Costs and learned-spell state
+remain unchanged. Ten original `5136d0` matching/nonmatching source-ID controls
+verify cancellation enqueue, meter reset/disable and local wheel/cancel
+dispatch. Actor-task clearing and alpha-rendering leaves are controlled:
+the native caller/death event and model-pulse/material retirement are not bound.
+These owned availability checks are safety gates, not identical native
+invalidation predicates. The no-skin deferred-admission behavior is unchanged.
+
+Ten normal-flow selector replays now execute real `4dc650` allocation,
+`4dc610` ascending live-slot dispatch and `4dc720` retirement through
+wheel-to-spell/target and target cancellation. Attack target slot1 returns
+to earlier wheel slot0 on the next pass; spell target slot0 returns to
+later spell slot1 within the same pass. Fresh `wa003` timing follows that
+order, while source hold and single-task ownership remain intact. The
+existing owned return-cue behavior matches:200 actual-art frames cover
+all five sources, both routes and four viewports, with delayed right-button
+cancellation and preserved command admission/deferred costs.
+Source/task storage, bitmap/input/item capabilities, presentation completion
+and audio leaves are supplied or controlled. This establishes local callback
+order, not global paint timing, task exhaustion, modal/windowed/GPU behavior
+or admission of the supplied native spell row as a supported live action.
+
+Pending defend now hides the native wheel without prematurely dropping the
+source's label or selected initiative-marker tint. Label selection is separate
+from model selection: no model112 highlighting is enabled for that pending
+command. Five original wheel/defend controls execute actual allocation,
+dispatch, mailbox publication and retirement; real `513840` consumption
+allocates the guard callback through `515b20` and calls `4dc510` to clear
+label118 while retaining the action's meter hold. The original
+wheel is hidden and label118 remains set between those phases. There are160
+actual-art frames across five sources and four viewports, including delayed
+physical button release, hidden-wheel vertices and label lifetime. A real
+asset-backed host regression consumes the deferred command, clears the label
+and starts `z14` through the existing owned guard path. Cached widgets,
+actor/controller storage and input/item/audio leaves are supplied in the
+native controls, with an empty action queue and one non-idle enemy supplied.
+The queued `515760` callback, global paint ordering, windowed/GPU timing and
+PAL3A artwork remain unverified by these controls; no
+unsupported action or encounter gate is opened.
+
+The exact physical Defend-consumption frame is now verified as well. Six
+source0/4 histories compose actual global input, nine button updates,
+`4dc240`/`4dc610`/`4dc7a0` selector consumption, `4dc250`/`5184c0` hiding,
+`4dc720` retirement and `44f5b0`/`43ddf0`/`445cd0`/`43ad40` paint.
+The wheel is already hidden in the frame that publishes pending`0x109`;
+the source hold and label118 are still retained. Opening a modal during an
+armed press prevents that command; a fresh press after closure still works.
+Neutral status/escape and character-zero data, an already-initialized wheel
+task, cached widgets/eligibility and graphics leaves remain supplied. The
+combat-UI callback queue is empty, the wheel background handle is zero, and
+the full main loop and `5137f0` command admission are not composed here.
+Input/selector/paint sequencing follows original `40564e`, `4059c0`,
+`5130d2` and battle render `4fc6ab`, rather than treating raw button updates
+as a complete native frame.
+
+Removing the old consumption-frame test exception reproduced one extra live
+wheel draw. Native-skinned command input and painting are now separate: the UI
+handles Defend before emitting its wheel artwork, without charging a cost,
+starting `z14`, dropping label118 or changing command admission timing.
+`PAL3_WHEEL_DEFEND_PAINT_ORACLE` checks56 nonmodal
+physical-input artwork frames at four viewports; its modal histories remain
+native-only, not a live modal binding. All160 earlier selector/artwork frames
+now include the previously skipped consumption-frame visibility check.
+Ten real-model host variants additionally use70 physical Defend UI frames
+instead of programmatic selection, retain deferred admission, and then follow
+the existing guard path. The shared input/paint change and both-title checks
+do not admit PAL3A artwork, ordinary encounters, full poses or new graphics.
+
+Attack and Spell now have their own composed consumption-frame paint controls.
+Eight source0/4 histories (84 native frames) execute actual global physical
+input, wheel consumption, ascending selector allocation/dispatch/retirement,
+`4dee80` target-group allocation/kickoff/completion queries or `4dcf80`
+spell-root initialization, and global paint. Both hide the wheel immediately;
+Spell shows its newly initialized root in that same frame. The hidden spell
+root cannot consume that frame's earlier global input. Physical right-button
+cancellation hides it before paint, and the wheel-return callback in an earlier
+selector slot waits until the next scan. The Attack-return controls instead
+supply a completed target group/result`-1`; they do not establish physical
+actor picking/cancellation or execute target callback`4fd3d0`.
+
+The live native skin now resolves Attack/Spell transitions before wheel paint
+and can paint a newly opened spell panel without processing tabs, list input,
+scrolling or keys again. Scroll geometry is initialized from owned rows without
+a synthetic input update. Spell input and artwork are separate, so a canceled
+panel is not painted for an extra frame; enabled child notifications still
+overwrite cancellation before that visibility decision. The optional
+`PAL3_WHEEL_TRANSITION_PAINT_ORACLE` replays240 actual-art frames across four
+viewports, including physical Spell cancellation/return, deferred costs and
+audio. The opening pointer overlaps a populated live spell row, but description
+and hover remain cleared until a later input frame. A portable regression also
+checks that painting alone ignores concurrent logical keys and mouse-wheel
+input.
+
+These controls supply cached eligibility, source/controller storage, an
+already-open wheel, neutral statuses and a resource-free spell root with13
+registered empty generic children. Original GDB population/description writes
+and device/clock/audio/render leaves are controlled. Actor-group storage is
+separate from battle-role rows and can hold all256 native group slots, but only
+one group is live in these histories. These opening controls alone do not
+establish natural actor-group updates or model112/label118 handoff during
+target callbacks; the following Attack controls compose that next owner.
+Populated HUD callbacks, loader/windowed/GPU lifetimes, live global modality
+and PAL3A artwork remain unbound.
+No new action, ordinary encounter or full-pose admission is enabled.
+
+Twenty Attack histories now compose the actual `4fc0a0` actor-manager update,
+`4fc6f0`/`4fca80` group scan, full `4fd3d0` target callback, `4db7a0`/
+`503680` default selection, `503ae0` masks/eligibility, `4fcc10` group
+completion, selector consumption and global paint. Source0/4, one or two
+enemy targets, ordinary hovering, right/Escape cancellation, confirmation
+and simultaneous confirm/cancel cover256 native frames. Every actor-manager
+and selector invocation is checked for a full return, not an emulator
+instruction-limit stop. Role/controller storage and timeline meters are
+supplied; hit bits`50a4b0`, facing`50a2b0`, camera/effect/audio/device/time
+and neutral character/status leaves are controlled. Inactive model108 flags
+suppress model updates, so this is not loader-backed model/render-clock
+execution or original geometry picking.
+
+The wheel-consumption frame retains source label118 with no model112
+selection. The first target callback runs on the next actor-manager update.
+Accept/cancel immediately clears all target labels/model flags, but the
+group remains running until the next scan publishes completion. That next
+selector pass publishes a confirmed command, or restores the canceled source
+label and allocates an earlier wheel-return slot. The wheel itself therefore
+returns one further scan later; it paints without receiving the input that
+was dispatched while it was hidden. Source hold persists across these phases.
+
+Physical native-wheel Attack selection now owns these UI-frame phases instead
+of immediately publishing a command or returning to the wheel. Source
+invalidation, cancellation and functional source reselection discard captured
+completion before it can replay. The live host draws through label selection,
+not model-selection flags, preserving the opening source label and the existing
+pending-Defend label without enabling model112 effects. Functional/programmatic
+target controls retain their existing behavior; the following Spell controls
+bind that root's distinct scheduling separately.
+`PAL3_TARGET_FRAME_PAINT_ORACLE` checks1024 actual-art frames across four
+viewports, including exact label/model-selection masks, delayed command
+publication, cancellation/return visibility, audio and unchanged source hold/
+HP. Eight real-model host variants additionally use88 physical wheel/scene-click
+frames, check actual opening-source glyph vertices, reject an invulnerable
+overlapping target, and prove command admission cannot occur in the callback's
+exit frame. Scene hit geometry and the existing atomic admission path execute
+in those host checks; native hit queries remain supplied in the binary probe.
+Full `5137f0` main-loop admission timing, live global modality/HUD callbacks,
+model112 GPU effects and PAL3A artwork remain unbound.
+Ordinary encounter, full-pose and unsupported-action/graphics gates stay closed.
+
+Twenty Spell histories now compose physical wheel/root/list input, actual
+`43ebe0`/`43f080`/`441730` list/keyboard/scrollbar code, `51a930` mailbox
+forwarding, `4dcf80` consumption and `4f9590` compact owned-row mapping with
+the same natural target-group/selector/global-paint path. Source0/4, wind301
+(single) and earth321 (group), and steady/right/Escape/confirm/simultaneous
+histories cover612 original frames. Shipped catalogs and GDB target modes/
+costs execute; owned flags, neutral resources/status, five enabled rows and
+cached widgets are supplied. The `4f9390` population/first-row/hover reset,
+description writes and one-child scrollbar dispatch remain controlled, as do
+the Attack probe's hit/facing/camera/effect/device/time/audio/render leaves.
+Model108 remains inactive. This is not a full native constructor/loader,
+font/OS/GPU or main-loop command-admission acceptance test.
+
+On row consumption, the Spell root hides and queues the earlier target slot;
+that slot cannot initialize its group until the following selector scan.
+Its first actor callback runs one update later. Both opening frames retain
+source118 and clear112; accepting a row must not highlight targets yet.
+Callback exit clears target flags immediately, and the next group scan
+publishes completion. Cancellation then reuses a *later* Spell-root slot,
+which runs in that same selector scan: it restores source118, retained tab,
+fresh rows/selection and the panel artwork without replaying hidden input.
+Attack's extra wheel-return delay therefore must not be applied to Spell.
+
+Native-skinned Spell-row activation now owns these phases. Programmatic
+`begin_spell`/`begin_attack` and functional fallback controls are unchanged.
+Reopened native lists also accept their next permitted pointer hover while
+a scene-originated mouse button remains held; ImGui's outside-click ownership
+must not suppress that native hit test until release. This uses focused-root
+bounds without forcing focus or claiming native global/modal ownership.
+`PAL3_SPELL_TARGET_FRAME_ORACLE` checks2448 actual-art frames across four
+viewports: source/target label and model masks, wheel/Spell visibility, exact
+pending command source/spell/single-or-group target, entry/activation audio,
+retained tab, cleared/reacquired hover, source hold and unchanged HP/MP.
+Live fixture definitions mirror native IDs/modes/costs but use controlled
+offensive data; unsupported native target modes remain disabled and are not
+activated. No original spell-effect/formula or selected-model GPU claim follows.
+
+Twenty-four asset-backed host variants now cover420 physical UI draws, including
+source0/4, four viewports, physical Earth-tab selection for source4, both
+source-only opening frames, group targets and another source ready/not-ready.
+Admission remains impossible on the callback exit frame. Completion either
+admits one owned316 (source0) or
+321 (source4) command into its existing preparation timeline and releases
+selection hold, or paints the returned panel without a command or cost.
+The next party source stays unheld/unselected through repeated draws until
+another host update permits its wheel. Existing authored `z06`/one-effect host
+coverage still passes separately. Source invalidation also discards the new
+queued phase. Follow-navigation unload and retained encounter-owner tests
+remain intact; frozen initial scene navigation is still not a live follow
+planner.
+
+Twelve additional histories compose the physical wheel/Spell301 list,
+natural target completion and selector/global paint with actual `5137f0`
+manager scans, persistent `513840`, `515b20` command allocation, `4dc510`
+clearing and `4dc3f0` next-source initialization. Two ready party slots0/4
+and Attack/Spell confirm/cancel/hidden-new-press controls cover294 original
+frames. A published command survives until the next manager pass; its entire
+11-DWORD packet reaches a newly allocated later action slot in that same pass.
+The consumer clears the pending packet, selected source/global and label,
+unpauses the timeline, and does not restart its ready-source scan. Only the
+following update selects/holds the other source and paints its cached wheel,
+without delivering that frame's previously hidden input to the new root.
+
+This exposed a live next-source wheel appearing one paint too early.
+Native-skinned automatic selection now respects command consumption until the
+following command-manager update, not merely until another GUI draw; newly
+shown automatic roots also paint without receiving hidden input. Command
+admission itself is **not** delayed another frame: the engine paints UI before
+director updates, so the immediate post-publication host advance already maps
+to the next native manager pass. Functional fallback and explicit source
+selection remain caller-driven.
+
+`PAL3_PLAYER_MANAGER_FRAME_ORACLE` checks1176 actual-art frames across four
+viewports, including exact logical command, labels/model flags, cached button
+states, root visibility, return hover/tab, audio and the other source's hold.
+The existing target-frame replay supplies busy/readiness at the same bounded
+action leaf as the native probe. Native Attack `513fd0` and Spell `514870`
+bodies are capture-and-retire controls that execute real `515c50` retirement;
+they do **not** verify action initialization, hold release/reset, preparation,
+models or effects. Initial selector/current-source ownership, neutral role
+flags, ready meters and round limit1000 are supplied; `4f7fc0` maintenance and
+`4d5f40` HUD-message enqueue are controlled.
+Prior population/widget/hit/device/audio/render controls and inactive
+model108 remain. All89 focused portable/original-art/host tests pass, along
+with normal and PAL3A-only checks. Full action-body admission, source/HUD/global
+modality, loader/render clocks, model112 GPU effects, PAL3A artwork, ordinary
+encounters, full-pose restore and unsupported actions/graphics remain gated.
+
+The next Spell slice replaces the capture-and-retire preparation callback with
+actual `514870` initialization and persistent waiting, including `4eea70`'s
+no-combined-action path, `4db920` release, `4db6a0` readiness, `4db730` reset,
+`4f76c0` owned rank and `4db640`/`4f3920`/`4db780` speed/rate selection.
+Actual `4db5c0`/`4dba60` meter updates now execute between the manager and actor/
+selector stages. Twelve histories cover396 original frames: source0/4, raw
+ranks0..2, speed20, and the other party source ready/not-ready. Preparation
+clears readiness, releases hold, preserves existing action progress, selects
+the capped action rate and requests actor state4 exactly once.
+
+This exposed a second live boundary error: choosing the next source during
+GUI painting was too late to pause the preceding command update's meters.
+The host now chooses automatic native sources in its command-update phase,
+before advancing meters, never in GUI painting. At16ms/rank0/speed20, the
+original and owned preparation progress both reach192 on admission. The next
+update retains192 when another source opens its wheel, versus384 when no
+other source is ready. Repeated GUI draws cannot select a source or advance
+preparation; mode reactivation likewise waits for a command update.
+
+`PAL3_SPELL_MANAGER_PREPARATION_ORACLE` checks1584 actual-art/core frames using
+the actual owned spell queue and clock, not a supplied preparation result.
+It compares readiness/action/rate/preparing/hold/pause alongside the existing
+root, button, label/model, pending-command, audio and return checks. The24
+real-host variants also verify pause before the meter tick and continued
+preparation without another ready source. Their rebuilt scalar and host clocks
+are aligned. The separate authored `z06`/one-effect test supplies no other ready
+source until preparation completes; it must not rely on absence of GUI draws
+to suppress native selection.
+
+Combined-action count `479250` is supplied0; actor-state `50a8e0` is a recorded
+leaf rather than native model playback. Timeline drawing `4dbb20`/`4dbd40`,
+maintenance/HUD and prior widget/population/hit/device/audio/render leaves
+remain controlled, with model108 inactive. Raw rank3's instant path,
+`514ae0` presentation allocation and earlier/later-slot handoff, Attack
+initialization, real actor/model/render clocks, status/mode cancellation and
+full-loop/global/modal/windowed/GPU/PAL3A-art acceptance remain separate.
+Ordinary encounter, full-pose and unsupported action/graphics gates stay closed.
+
+The pending-defend probe's earlier `0x10d`/`514610` routing was a research
+identification error: that packet belongs to a different action. Corrected
+defend `0x109`/`515760` controls reproduce the same hidden-wheel/retained-label
+contract, so the owned UI fix remains valid. Five composed controls now
+dispatch the real copied guard packet through `515760`, register its three
+guard callbacks, release the source hold/reset readiness, activate through a
+supplied matching `50eda0` animation-end signal, and retire on supplied
+readiness via `515c50`. There are220 additional actual-art UI/core frames
+covering command consumption, white/reset initiative markers, absent source
+labels, activation and expiry. A real asset-backed host also advances
+`z14` through its authored activation/finish to `z141`, then follows the
+existing default-pose policy on readiness expiry (`z04` for this healthy party
+fixture). This matches existing runtime behavior; no new action
+or graphics admission was needed. The copied callback is dispatched directly
+with its current slot supplied, not through the full global manager loop.
+Guard-group allocation/registration/kickoff, playback-rate and matching
+native animation stage are controlled; full native actor/group scheduling
+and windowed/GPU/PAL3A-art acceptance remain open.
+
+Twenty-five composed wheel-to-guard controls now execute `5137f0`'s live ascending
+manager-slot dispatch rather than supplying a current slot/direct callback.
+They also execute real group allocation/registration/kickoff, `4fca80` guard
+scheduling and retirement, actor append/interruption/dispatch/cleanup, across
+five source slots and normal/early-readiness/interrupted/cancelled/marker-prefix
+histories. Non-over envelopes do not activate guard; the actual-art recovery
+tests now bound their polls by the authored reaction envelope count instead
+of assuming that two polls consume every marker and restart the guard.
+Early readiness removes the command, but its protected group survives and
+the matching later actor signal still sets guard. The real-art UI/host test
+replays normal and early-readiness cases for supported sources0/4 through
+actual authored clips, preventing premature source reselection and proving
+late activation after command removal. Other source/graphics gates remain
+closed. Widgets, model play/transform/volume, matching animation signals,
+readiness and the chosen manager/group/actor pass order are controlled.
+Original `513060` calls manager dispatch before the controller update;
+`4fc0a0` reaches group scheduling through `4fc6f0`, but the full natural
+frame/render pass has not been executed. This is not global paint timing,
+selector capacity/exhaustion or windowed/GPU/PAL3A artwork acceptance.
+
+Twenty bounded outer-frame controls now execute original `513060`, including
+its scaled/unscaled clocks, idle-key input handling, manager scan, enabled
+scalar timeline, controller/group pass, actor envelope consumer and selector
+update. The source consumer `513840` is a persistent callback registered by
+`515b20`, not the diagnostic draw helper `513430`. It allocates the defend
+callback in a later slot that executes in the same live ascending manager
+scan. These controls supply tagged model packets and unrelated clock,
+camera/context-turn/terminal/FX/diagnostic leaves; they verify that non-type1
+packets and non-over markers cannot activate guard. A paused timeline retains
+its current readiness without freezing scaled time or guard-group ownership.
+The meter can already have advanced on the command-consumption frame; pause
+does not reset it to zero.
+
+Sixteen stronger controls compose that outer frame with original
+`gbengine.dll` selected-action/rate/update and message-ring functions in one
+VM. Original models101/102 `z14` MV3 durations feed the supplied resource
+records; native `536ce0`/`100030a0` material-transition configuration,
+actual `5371b0`/`10002e50` bounded action selection and replay queue drain, `536d00` rate,
+`5099a0`/`100166a0` message consumption, `50a180` callback and the trailing
+`536fb0` virtual `100032e0` model update execute. The model update produces
+and queues `over` through `10016640`; guard activates when the next frame
+consumes it, then releases ownership on the following group pass.
+Both timeline pause states, manager rates0.5/1 and supplied render intervals
+1/60s and0.125s pass. Model timers use those render intervals rather than
+the supplied game-frame delta. Clip/resource/queue allocation and the
+zero-geometry model are controlled, as are cold resource acquisition,
+audio, default-idle and unrelated outer-frame services. This is not a
+constructor/loader, full mesh, natural render-begin or GPU acceptance test.
+An earlier probe incorrectly bound the `56a4a0` material-transition import
+to `10002dd0` (`GotoAction`) and stubbed the play wrapper. That binding has
+been corrected, and all sixteen model-frame and eight main/render histories
+have been regenerated using actual warm-resource action playback. Completion
+ticks now respect the native bounded endpoint rather than extrapolating past it.
+
+The actual-art CPU host/ImGui regression now also opens the other supported
+party source's command wheel during `z14` for sources0/4. It preserves the
+guard actor's nonzero readiness while paused, consumes the authored end only
+on the next host pass, activates guard, releases ownership into `z141`, and
+keeps the other source's wheel/hold intact until cancellation. Optional
+`PAL3_DEFEND_OUTER_FRAME_ORACLE` and `PAL3_DEFEND_MODEL_FRAME_ORACLE` inputs
+compare these lifecycle stages with the bounded original controls; frame
+counts across different supplied clocks are not treated as identical.
+Global modality, selector exhaustion, natural windowed paint ordering,
+full render/GPU behavior and PAL3A artwork remain unverified. No ordinary
+encounter, unsupported action or graphics gates are opened.
+
+Eight further controls execute the original main-loop admission branch and
+the full mode3 `4055d0` update / `405c00` draw functions in that same VM,
+including graphics virtual `BeginScene` (`1001db10`). The original actor
+constructor (`10002ad0`/`10016590`) enumerates the supplied zero-geometry
+model's actions and owns its queue, clip and matrix allocations; actual
+`10002c20` teardown releases all three through recording heap leaves.
+Across sources0/4, two manager rates and pause states, model ticks follow
+the previous render-begin interval, including the widened-f32 `0.1` fallback
+for intervals at least0.5s, not the current game-update delta. Both admitted
+main-loop branches run; a supplied blocked-window decision advances neither
+combat/model nor render-begin state. Wallclock/input/menu/audio/auxiliary
+updates, controller/effect drawing, renderer reset, `EndScene` and model
+reference release remain controlled. Resource fields still come from MV3
+headers rather than a constructor/loader-backed full model. This closes a
+bounded CPU frame/actor-allocation composition, not natural OS/device/GPU
+acceptance or the coordinated live MV3 clock/profile integration.
+
+The constructor also exposes a live capture mismatch: native `gbVisNode`'s
+eight-slot ring holds seven unread messages and rejects the newest packet
+while full. Rust's captured event list was unbounded. PAL3-family MV3 loading
+now installs the seven-event capture limit; other animation users retain
+unlimited capture, and observer delivery remains independent. Four actual
+constructor/push/pop/destructor histories cover empty queues, overflow,
+interleaved consumption and wrapped reuse. Both loaded PAL3 party models
+replay those synthetic packet-ID schedules through mesh event capture;
+normal authored marker delivery and the guard/spell ImGui regression remain
+separate original-art checks. Dropped events stay consumed, rather than
+being retried after a pop; fresh action selection/replay clears pending events.
+Overflow is latched for the playback, and combat animation polling rejects
+it before dispatching any retained marker or synthesizing completion.
+The host's existing error path blocks further command execution: native
+completion-envelope/fallback behavior after a dropped message is not
+silently claimed or approximated. Fresh action selection/replay clears that
+latch; selected-reaction rewind deliberately does not.
+This does not establish exact completion-envelope/fallback behavior under
+overflow, native copied-model aliasing, coordinated body clocks or PAL3A
+artwork acceptance. Those limitations do not open new combat admission.
+
+Eight further original-binary controls now saturate the constructor-owned
+ring through actual model updates, using models101/102 `z14` and `z05`
+durations and authored `work` records, not injected message IDs.
+Bounded and default playback both retain the first seven produced packets
+and drop later packets while full. Bounded playback stays four ticks before
+its endpoint and attempts another `over` on subsequent updates; draining
+the ring permits a later completion envelope to be captured. Replaying
+through `5371b0` flushes all seven retained messages and restarts the clock,
+whereas selecting the same default action through `536ac0` preserves the
+clock and full queue. These controls deliberately withhold the game consumer;
+they do not establish natural-frame overflow or interruption/death ownership.
+The live overflow gate therefore remains in place. If polling blocks the
+host, any other source's command wheel and selection hold are now cancelled
+immediately, before another paint; controlled overflow cases in the original-art
+UI regression cover both supported party sources and reject further input.
+
+Twelve constructed-model outer-frame controls further recover the disabled
+guard exception. Native `50eda0` checks `4ed010` before comparing the incoming
+marker: a disabled actor activates guard even when no `over` is available.
+Sources0/4 with empty, saturated and fully drained rings verify that enabled
+actors still wait without an end marker, while disabled actors finish the
+callback and release guard protection on the next group pass. Native model
+updates produce the saturated messages; HP/enabled writes, withheld consumption,
+game/render intervals, zero-geometry warm resources, idle/death-model selection,
+terminal and unrelated services remain controlled. This is not a full fatal
+damage/reaction interruption or natural windowed/GPU test.
+
+The live guard callback now performs the same enabled-state short circuit
+before polling animation events, after validating its role, playback and task
+owner. A disabled valid guard therefore cannot block combat merely because
+its abandoned event capture overflowed. Original-art host/ImGui cases preserve
+the other source's wheel and meter hold through activation and release into
+`z18`; enabled overflow still blocks and cancels input. Separate stale role,
+mesh and unloaded-owner cases reject completion before this shortcut.
+`PAL3_DISABLED_GUARD_COMPLETION_ORACLE` optionally compares callback activation
+and guard-protection release. Generic overflow recovery, fatal interruption
+ownership, coordinated live clocks and unsupported-action/encounter/artwork
+admission remain gated.
+
+The PAL3A artwork audit reads only original CPK metadata and LZO-decoded TGA
+headers/hashes:352 PAL3 and374 PAL3A combat images,252 shared logical paths and
+198 byte-identical payloads. PAL3A portraits are `state/tx1..tx5`, and name art
+uses `state/wz_ngh`, `wz_wh`, `wz_px`, `wz_xx`, `wz_lyg` with32x64 resources,
+instead of PAL3's named32x32 name sprites. PAL3A has no `StatePanel0`, `swordbar`
+or `sword` combat image. These combat images are standalone CPK resources,
+not entries in `UIArtist.plug`; reusing the general menu-atlas adapter would not
+resolve this HUD. Shared paths or dimensions are not proof of native actor
+index/name/crop/geometry equivalence. Its artwork guard remains closed until
+those title-specific bindings are verified; no PDB or external source was used.
 
 The party resource HUD now uses the original bottom-panel, portrait/name and
 HP/Qi/MP coordinates on a centered uniform 800x600 canvas. Original `0x516a30`
@@ -837,9 +1759,12 @@ results before one settlement and the original m08/1a story return. Save/dialog
 requests stayed blocked during results; late input did not repeat settlement.
 This does not establish natural-level balance or original-game GPU parity.
 
-The six condition flags already modeled by the actor now draw their original
-`state/specstate` icons: stable(14), mad(19), mirror(20), wall(21), hermit(23)
-and immunity(26). Visibility follows `0x4f8480`, uses packed party positions,
+The seven condition flags already modeled by the actor now draw their original
+`state/specstate` icons: stable(14), mad(19), mirror(20), wall(21), bound(22),
+hermit(23) and immunity(26). Bound uses the existing magic-barrier flag and its
+original19x17 crop; it overlaps at the same party x offset as wall/hermit.
+Immunity's separate x offset remains tied to condition26, not an array index.
+Visibility follows `0x4f8480`, uses packed party positions,
 and does not independently suppress retained flags for KO/disabled members.
 Icons retain their original overlap and bitmap crop. Original `0x518e60`
 pulses RGB brightness with `200 + round(50*sin(12*time))`, leaving alpha opaque;
@@ -848,7 +1773,7 @@ selection or ImGui wall time. Cleared flags remove icons on the next draw.
 Poison still uses portrait tint, and the passive counter bonus is not the
 separate bound(22) condition. This adds presentation only: no new condition
 admission, duration, player actions or unsupported status effects are enabled.
-Status-specific checks replay 108 original visibility/KO/disabled cases and
+Status-specific checks replay 111 original visibility/KO/disabled cases and
 161 native pulse timestamps. Original-asset CPU draw packets verify coordinates,
 cropping, tint, clearing and pause at four viewport sizes; this is not a new
 original-game GPU-parity acceptance.
@@ -884,13 +1809,43 @@ excludes invulnerable targets and revalidates deferred clicks in both basic and
 live hosts; core/system attacks retain their existing invulnerability handling.
 The default/current target stays highlighted when the pointer leaves an actor.
 Original `0x4fd3d0` and its completion handoff return target cancellation to the
-command wheel; Escape uses a press edge, so holding it does not cancel both
+command wheel; Escape uses one delayed logical edge, so holding it does not cancel both
 stages. Checks replay 67 original-executable selection cases
 and real ImGui input/draw packets at four viewport sizes. This slice is limited to
 ordinary single-opponent Attack with the trial's existing actor flags; native
 model selection effects, alternate target modes and keyboard routing remain unimplemented.
 This is CPU/artwork validation, not new windowed or original-game GPU-parity
 acceptance.
+
+Scene-target confirmation now uses the delayed native left-mouse record, not
+the raw ImGui press. Original `4fd3d0` accepts a logical edge with flag1 or2;
+right-click cancellation accepts only flag1, while Escape uses its delayed
+logical key edge. Cancellation is processed after confirmation and wins when
+both occur in one frame. Classifiers continue advancing while target input is
+hidden or after an accepted request; reopening during a hold does not replay
+the edge. Menu/wheel back controls retain their existing behavior; this is a
+target-stage change, not a complete native input-dispatch replacement.
+
+A clean-room probe executes60 physical-input frames through original polling,
+physical transition/mapping, `4055d0` translation and `402a90` logical records,
+then complete `4fd3d0`, actual target-mask construction and eligibility.
+It covers held/quick clicks, current-frame last-hit selection, rapid flag2
+confirmation, held/rapid reopening, hidden edges, right/Escape cancellation and
+simultaneous confirm/cancel, including right/Escape edges while dispatch is
+disabled and subsequent held reopening. Actor flags/HP, active task/default target and
+controller storage are supplied; DirectInput/cursor/clock, actor hit-test and
+facing leaves are controlled. Completed or disabled task dispatch is supplied,
+not original scheduler/modal ownership. Actual-art UI replays all60 frames
+for Attack and supported single-target spell301 at four viewports:480 frames,
+checking deferred requests, cancel priority, selected-enemy flags and pulsed
+initiative draw packets, silence and unchanged readiness/resources/spell uses.
+The exact156-record classifier oracle additionally checks the target filter,
+including clock/zero-sentinel cases. These are bounded CPU/input/artwork checks,
+not new natural OS/windowed/GPU acceptance or separate PAL3A binary verification.
+Fallback target cancellation also works without scene-hit data. With native
+artwork installed, unavailable scene input still suppresses cancellation; the
+global classifiers advance so a hidden right/Escape edge is not replayed later.
+A portable regression covers the no-hit fallback.
 
 With native artwork installed, ordinary Attack now picks scene actors through
 the current camera and each active animation's collision bounds, replacing the
@@ -932,8 +1887,8 @@ open; that flag drives a pulsing **model render effect**, not an arrow sprite.
 No arrow artwork has been established. These CPU checks are not new windowed
 acceptance or original-game GPU/pixel parity.
 
-Selected-enemy labels also show the six already-modeled condition icons:
-stable(14), mad(19), mirror(20), wall(21), hermit(23) and immunity(26).
+Selected-enemy labels also show the seven already-modeled condition icons:
+stable(14), mad(19), mirror(20), wall(21), bound(22), hermit(23) and immunity(26).
 Original `0x50b580` places the active icons at the label baseline, packed
 left-to-right in 20-pixel steps regardless of their individual widths.
 These are full-viewport pixel coordinates and unscaled widget dimensions,
@@ -943,8 +1898,8 @@ party columns, not enemy slots. Poison and the passive counter bonus do not
 add icons. Clearing flags removes icons immediately; source selection,
 confirmation, cancellation and the enemy label's movement gate cannot leave
 a stale row. No additional condition effects, durations or target modes are
-enabled. Checks replay 398 supported-state original layouts and five native
-pulse write masks; artwork draw packets and source/target/pending/cancel
+enabled. Checks replay 783 supported-state layouts from796 original controls
+and five native pulse write masks; artwork draw packets and source/target/pending/cancel
 transitions are checked at four viewport sizes. This remains CPU/artwork
 validation, not new windowed or original-game GPU/pixel-parity acceptance.
 
@@ -990,6 +1945,69 @@ one plays once; Xue Jian and blink cues are single plays, not infinite loops.
 Party hit reactions now request their native single-play voices on initialization.
 Repeated hits rewind the selected reaction clip rather than switching it when
 the guard flag changes.
+The same-class native path uses actor virtual `+18` (`10003260`), which
+rewinds ticks/weights without flushing unread messages, unlike `5371b0`.
+The actor has already popped one envelope before callback initialization.
+Live captured reaction rewind now preserves the remaining queue and overflow
+latch, rearms markers, and advances both playback identities so disposing an
+old binding cannot disable the new capture. A retained end envelope can retire
+the reaction before the rewound clip reaches its new end; overflow still blocks
+rather than being silently cleared by another hit. Fresh action playback and
+other animation users retain their previous reset behavior.
+
+Twenty-two additional original-binary histories execute this ownership in one
+VM with three warm resident action records and a constructor-owned message ring.
+Sixteen cover guard/reaction/guard transitions for sources0/4, pause states,
+supplied enabled/HP states and deliberate saturation; actual `5371b0`
+selection drains remaining guard messages before reaction playback. Six cover
+same-reaction reentry with empty, partially filled or full queues, using actual
+`10003260` rewind rather than a substituted play wrapper.
+`PAL3_GUARD_RESIDENT_INTERRUPTION_ORACLE` compares the retained-event/guard-resume
+stages in the original-art ImGui host regression. The live UI retains another
+source's wheel and meter hold through a normal repeated reaction; overflow
+instead blocks and cancels that input. Portable PAL3/PAL3A cases cover marker
+rearming, obsolete binding disposal, overflow retention and actual entity unload.
+Native model updates deliberately run without consumption to fill the queue;
+HP/enabled writes, warm zero-geometry/tagless resources, independent supplied
+game/render intervals, heap/model release, idle/terminal/audio and unrelated
+services remain controlled. These supplied lethal flags do not execute fatal
+HP mutation or group cancellation and must not be used to infer that a real
+fatal hit resumes the guard.
+
+Thirty-two further original-binary histories compose actual `4f2c70` HP
+mutation, `5136d0` fatal cleanup, `4fcd50` group cancellation and `4f7880`
+normalization with those resident resources and model-event services.
+Visible actors admit actual damage-group6 and its reaction callback; only the
+number-notice drawing/completion leaves are substituted. Sources0/4, pause,
+initial guard/already-selected reaction and deliberately saturated queues are
+covered. Nonfatal damage preserves the protected guard and eventually resumes
+`z14`. Fatal damage instead cancels that group before the alpha reset and
+damage-group6 allocation. Its next central scan clears the protected tasks
+before admitting the unowned reaction; no `z14` resume or guard activation
+follows. When `z05` is already selected, this handoff still preserves unread
+model messages through the actual queue-preserving rewind.
+
+The live host now retires the fatal guard without selecting an intermediate
+idle clip or changing playback, before resetting alpha and queuing the unowned
+reaction. Animation bindings relinquish capture on this validated handoff so
+disposing the old tasks cannot erase retained events or launder overflow.
+`PAL3_GUARD_RESIDENT_FATAL_ORACLE` checks the original-art regression, including
+the dead idle, retained completion and still-rejected overflow. Portable
+PAL3/PAL3A controls exercise actual binding disposal before the rewind. Stale
+role/mesh and unloaded-owner fatal cases reject the handoff before releasing
+the guard. Another
+source's command wheel/hold survives a valid fatal handoff. Conversely, a
+cancelled melee that blocks the host now clears that selection immediately,
+without waiting for another UI paint; sources0/4 cover role/mesh playback
+invalidation and actual entity unload.
+
+The new histories supply the signed damage amount, not attacker markers,
+RNG or damage arithmetic. Normalization is explicitly called ahead of the
+outer scan, and model resources remain warm, zero-geometry and tagless.
+Full fatal-pipeline coverage, cold resource loading/eviction, coordinated live
+clocks and natural windowed/GPU/PAL3A artwork remain unverified. No ordinary
+encounter, full-pose or generic overflow-completion gate is lifted.
+
 Elemental equipment flags no longer incorrectly reject supported offensive AI.
 Long Kui's distinct fade/teleport movement is recovered and scalar-tested
 against the original executable. Vulkan has an instance-local alpha override
@@ -1597,7 +2615,9 @@ replays144 title-mode variants of the native idle/stop/backstep and controlled
 held-mode trajectories. The432 original-model loading variants additionally
 exercise the actual loader binding and later live floor changes.
 
-The actor-transition replay supplies the matched logical ground124.25; its
+The actor-transition replay supplies raw ground123.25 and now initializes the
+host's separate physical/ground/logical pose, including the normal1-unit lift.
+It checks all four pose vectors, including the retained rejected candidate; its
 `421440` height provider and `414350` collision/position-installation remain
 controlled leaves. The separate sampler controls below remove the height-provider
 boundary for ground lookup, not for the entire actor frame. Backsteps with
@@ -1635,7 +2655,7 @@ This is not a global NAV rescale: other scene-coordinate and footprint helpers
 retain their existing coordinate plumbing pending their own binding. Nor does
 ground lookup by itself complete logical/render pose: original `412230` adds
 the normal1-unit lift, whereas authored work3 has its exact stored height.
-The earlier actor replay still uses a matched logical-ground fixture, not a
+The actor replay still uses a controlled constant-ground fixture, not a
 claim that every host movement writer applies the native lift. Collision,
 height-lock state, straight/path work, full physical/logical pose persistence
 and ordinary encounter admission remain unbound or gated. PAL3A follows the
@@ -1680,8 +2700,463 @@ on each active-work frame, and rejects inherited controlled-base-tick events.
 These are **movement primitives, not an enabled command migration**:
 `RoleMovTo` still uses its legacy command-owned path. Connecting the actor-owned
 core requires the live physical/logical mapping for other transform writers,
-native grid-request handling and captured-owner wait/action lifetimes. No
+grid-request wiring and captured-owner wait/action lifetimes. No
 ordinary encounter, unsupported graphics or full pose-checkpoint gate changes.
+
+The request-grid prerequisite now executes original `411760`: request-cell
+storage `C1109C` is initialized to12 from `56a984`, independently of ground
+sampler storage `C12B14`. Full `412a90` requests convert physical X/Z with
+extended-precision subtraction/division and truncation toward zero. A request
+for the current cell leaves the **entire actor unchanged**, even with nonzero
+physical Y or existing backstep/drift. Otherwise the target is
+`origin + (cell + 0.5) * 12`, with target Y0; it is not clamped to the map
+dimensions or max extents. The resulting direct request can still be within
+the12-unit threshold and clear only work, retaining velocity and speed/force.
+`ScriptStraight::grid_target` and `ScriptStraightMotion::request_grid` preserve
+these distinctions; invalid/nonfinite current coordinates are rejected safely.
+144 native requests cover same-cell, neighboring near-cell, negative,
+world-zero precision, out-of-grid and extreme signed target coordinates.
+These request controls have model/scene-getter leaves controlled and do not
+claim original frame movement, collision or SCE214 wait/flag binding.
+
+Direct/grid placement is now separately composed against original ground:
+96 controls execute `4163b0`/`416490`, real `412230`/ground lookup and capture
+with physical Y0/30, source work0/3 and optional current straight work4.
+Placement always preserves physical Y, copies target X/Z and sets previous XYZ
+to that physical pose. With height lock it copies the supplied target to
+logical XYZ and leaves ground unchanged; without lock it samples ground and
+publishes the normal1-unit logical lift, **without the movement height guard**.
+Work, speed/force, velocity and acceleration remain untouched. Locked grid
+placement uses the raw cell height, or zero outside the grid, rather than a
+dynamic floor sample. `ScriptMotionPose::place` matches all96 physical,
+ground, logical, previous and current-work-dependent captured XYZ projections
+through actual host NAV. Selected actor is null in these
+controls, excluding the grid-placement camera notification; no camera, SCE21,
+full checkpoint or native height-lock-acquisition proof is claimed.
+
+**Live placement is now bound for PAL3/PAL3A `RoleSetPos` (SCE21).** It
+retains signed grid arguments until conversion, uses12-unit cell centers and
+the role's current layer, and immediately places even absent/inactive roles.
+Missing roles are a no-op. Existing action/playback and movement work are not
+cancelled or ticked, and the command does not create a borrowed wait. A new
+registered-original-script probe runs32 present/missing, presence0/1 and
+work0/8 cases through actual grid placement and ground publication; the following
+global assignment executes in the same script frame with no task attachment.
+For present cases, the live controller matches native physical/logical/previous
+XYZ for both titles and retains its movement owner. Model/scene resolution
+remain controlled and selected actor is null; native camera notification is
+still not bound. Existing host persistent-position update behavior is retained.
+
+Source-loaded NPC controllers now retain a separate live pose: physical Y0,
+ground XYZ and logical/render XYZ. Ordinary initialization applies the verified
+1-unit lift, whereas non-monster authored work3 retains its exact authored
+logical Y and zero-initialized ground vector. Their backsteps update physical
+XZ without turning rendered height into physical Y, publish ground+1 and
+retain the candidate on height rollback. Ambient patrol ground placement uses
+the same pose publication so it does not immediately undo the initialization
+lift; this does not claim native patrol acceleration/path/collision parity.
+All432 real-model initialization variants also check explicit grid placement,
+presence/work retention and eligible patrol publication.
+
+This is **not yet a complete live-pose migration**. `RoleMovTo`/`RolePathTo`,
+ordinary controlled-party movement, carrying, ladder and other director
+transform writers still need unified velocity/work and pose bindings. Party
+controllers establish a separate pose on explicit placement; unposed legacy
+fixtures retain their previous height path. Native height-lock acquisition,
+camera notification, straight/path command ownership and full pose persistence
+remain unbound. No ordinary encounter or unsupported graphics gate changes.
+
+The shared movement primitive now retains velocity across straight/backstep
+replacement. Original `412c30` installs work8 and backward current/desired
+velocity, preserving the previously selected speed, force and acceleration.
+Work8 arrival clears work/current/desired but **does not call `4142e0`**:
+NPC acceleration integration can therefore move the actor again on its
+retirement frame, and subsequent work0 can drift. There is no backstep target
+snap. Near straight requests retain backward drift, while same-cell grid
+requests leave the entire work/velocity state unchanged.
+
+A local-original replay covers144 replacement/stop sequences and1728 complete
+actor frames across NPC/controlled-party branches, movement modes, zero/normal/
+capped frame steps and collision acceptance/rejection. Physical, ground,
+logical, candidate and capture XYZ plus work, velocity, acceleration and
+speed/force match bit-for-bit. Explicit `RoleStop` (`4181e0`) additionally
+copies physical XYZ into the candidate buffer; generic retirement and height
+rollback do not. This candidate reset is also bound in the live PAL3/PAL3A
+controller without republishing height. Collision/model/task leaves and a
+constant supplied NAV remain controlled.
+
+**Backsteps now use the unified live velocity owner.** PAL3/PAL3A controllers
+retain current/desired velocity, acceleration and selected speed/force across
+work replacement and retirement, rather than dropping a separate backstep
+object. Explicit stop clears work/velocity/speed/force but retains acceleration.
+Their posed update uses the shared physical/ground/logical publisher and height
+rollback; held actions bypass that guard, and inactive roles still do not tick.
+Unposed legacy fixtures retain their original no-lift ground mapping. A new
+live-controller replay now covers72 original accepting NPC/controlled-party
+replacement sequences/864 frames for each title, comparing pose and all
+velocity vectors bit-for-bit.
+Straight requests in this replay are supplied directly to the owner, and
+backstep facing uses an exact supplied transform basis; collision rejection,
+full party/monster dispatch and live `RoleMovTo` are not newly claimed. Existing
+native action/backstep and height-transition replays also pass.
+
+The next command dependency now has720 registered-original SCE214 controls
+executing actual grid/straight requests and borrowed actor-task attachment,
+predicate and removal, rather than a controlled request failure. Flag1 selects
+movement mode2; flag2 selects3; other tested flags select1. Missing actors
+advance immediately. Present actors attach a borrowed wait even when absent or
+the request leaves work0; task removal precedes the following script assignment.
+Same-cell requests retain old work and velocity, including work8; a neighboring
+near target can clear work only. These controls cover physical Y0/30, supplied
+NPC/party kinds, NPC speed override25 and prior work0/4/8. Changing the authored
+ID resolver after issue does not retarget the wait; stopping the captured actor
+releases it without touching the replacement. Scene/model leaves remain
+controlled, and these request controls do not execute frame integration.
+Command animation selection, monster runtime-state dispatch and the live
+SCE214 wait migration remain the next dependencies.
+
+Live source binding now retains the authored role kind and unsigned walk-speed
+override: original `417040` copies source byte1 to actor+`ad` and source
+DWORD`150` to actor+`1fc`. Twenty-four constructor controls include absent/
+present roles and overrides0/20/25/`ffffffff`; all432 host source-model variants
+also verify their loaded kind/override. Player loading supplies kind`ff`, and
+the live owner now chooses the controlled-party velocity branch for those
+actors. Portable retirement controls distinguish the NPC's retained acceleration
+from the party's cleared retirement velocity. This does not implement party
+input/following or monster primary-mode5 AI.
+
+Original `412710` now has336 speed/force controls, including monster runtime
+states0/1/2/3 and raw GDB selector values0/1/2/3/255. Mode2 selects `PRunSpeed`
+for every tested kind; modes1/3 select party `PWalkSpeed`, ordinary NPC unsigned
+override/default `WalkSpeed`, or monster-specific values. GDB byte`2f3` selects
+monster free speed:0 gives zero,1/2 choose `FreeSpeedS/M`, others choose L.
+When runtime state is1, byte`2f4` instead selects chase speed:1/2 choose
+`AttackSpeedM/L`, other values choose S. These are selectors, not numeric
+velocities, and a monster's NPC override is ignored.
+
+The GDB decoder now retains both raw selectors, with a host replay against all
+167 original role records and an unknown-value decoding regression. Named
+native parameter records are verified as a float value followed by a16-byte
+name and populated from original packed `scene.txt`. Constructor model/
+definition/ground leaves and monster runtime states remain controlled; these
+are not native AI-state transitions. Stored source speed metadata and decoded
+monster selectors are not yet a live SCE214 speed-selector/command binding.
+
+Locomotion animation selection now has864 original `4126d0`/`412940` controls.
+Models beginning with `1` select numeric movement-mode names directly:
+mode0/1/2/3 gives `c01/c02/c03/c15`. Other models use `z3` for modes1/2
+and kinds0/1/2/4, otherwise `z1`; models not beginning with `2` first try
+named `z4`/`z0`, respectively. Failed named preference falls back to the numeric
+tag. Non-`1` models use playback rate2.4 in mode2, otherwise1. Actual native
+numeric/named cache fast paths preserve already-selected playback. Different-name
+resource selection is controlled, including its write-before-selection name cache;
+failed-fallback body-resource retention is not established.
+
+Actual `536d00`/`gbVisNode::SetTimeScale` executes on a supplied root and two
+children, updating their multipliers without changing supplied sentinel fields.
+Four additional original `RoleShowAction` controls reset rate2.4 to1 for repeat
+counts1/2/-1/-2. Locomotion selection preserves action/work/primary/held metadata
+and clears bytes`5a4/5a5`. This does not establish complete native body-clock,
+weapon-child playback or GPU behavior.
+
+PAL3 and PAL3A now share a host locomotion selector that preserves action ownership,
+held/inactive pause and cached playback while applying a body-only rate. Script
+action elapsed time still uses world delta, and `RoleShowAction` resets the body
+rate even when the requested clip is unavailable. Live `RoleStop` selects the
+native mode0 default without first switching through authored idle; unavailable
+default clips retain the legacy idle fallback. Original model101 MV3 and model252
+MSH assets pass host clip/rate/repeated-stop-clock controls for both titles using
+CPU rendering fixtures and a supplied attachment-time sampler. Modes1/2/3 are
+tested prerequisites, not live SCE214 migration; monster AI and ordinary encounters
+remain gated.
+
+The next monster dependency has162 original kind2/primary5 admission frames,
+executing actual `417040`, `411f60`, `417420` and `413cd0` for supplied runtime
+states0/2/3, work0/4/8, presence0/1, delta0/0.125/0.5 and native enable
+DWORD`58b230` values-1/0/1. No selected player is supplied, so native checks
+exclude chase/contact; the free-state radius is supplied large enough to avoid
+boundary-force changes. Original ground publication executes with accepting
+collision installation and controlled model/resource/definition leaves.
+
+When disabled, states0/2 stop work and enter state3, but an already-state3 actor
+retains its work and velocity. Enabled state2 with work0 returns to state0;
+enabled state3 requests a return-home path and enters state2. The native monster
+integration only caps velocity above the selected speed, unlike ordinary NPC
+normalization: the supplied straight request initially moves below speed50,
+while work8 velocity70 is capped to50 even at delta0. Missing presence skips
+the dispatcher entirely. These controls do not establish state1 chase,
+selected-player contact, wandering or the full AI lifecycle. Live source-kind2
+still uses the existing NPC movement branch; it is not native monster parity
+and must not be used to justify opening SCE214 or encounter gates.
+
+Monster acquisition `4178a0` now has1024 original controls and a shared host CPU
+selector. It first rejects the disabled byte`c04667`, missing player or unequal
+navigation layers. The player's three-dimensional distance from home X/Z with
+home Y0 must not exceed actor`594` multiplied by the original f32 value0.8.
+The subsequent enemy/player distance is stored as f32: below120 acquires without
+facing or visibility, while120 and above requires distance strictly below
+actor`598` and a normalized-direction dot strictly greater than original f32
+0.7. Normalized components are stored as f32 before the native dot order.
+Only then is visibility queried.
+
+Actual request-grid initialization/conversion executes before the controlled
+`4215b0` visibility leaf; the probe captures its exact layer/start/target-cell
+arguments, including negative fractional cells. Near/home/sight/facing boundaries,
+layer/missing/disable gates and128 randomized vectors replay against the host
+selector, including whether visibility was queried. Obstacle visibility itself
+and live source-role/AI binding are not implemented by this selector.
+
+A further576 actual primary5 frames cover supplied states0/1/2/3, work0/4/8,
+enable0/1 and both `c04668` chase modes. In state1, distance-only mode returns
+home when player distance exceeds actor`598` times original f32 value1.4.
+The other mode issues a follow request first, then checks the monster's
+three-dimensional distance from home against actor`594`; exceeding it issues
+a home request and enters state2. Disabling subsequently stops state1 to3,
+but does not suppress those preceding request calls. Acquisition by state0 or
+state2 with nonzero work takes priority over disabling: a supplied near player
+enters state1 even with enable0, and distance-only mode replaces work with6
+and selects chase speed210 in these controls.
+
+Follow `412e60` and home `412d90` leaves here are controlled success without
+mutating their owner, with exact point/flags captured. Delta0 isolates decision
+order; game mode0 excludes combat contact through its actual gate. These are
+not path trajectories or a complete monster lifecycle. Acquisition is staged,
+not live `RoleMovTo`, full role-state persistence or ordinary encounter admission;
+visibility and follow/return-home request ownership are verified further below.
+
+Grid visibility `4215b0` now has3112 controls executing the actual tracer and
+`421020`/`403180`/`4209f0` terrain/occupancy predicates. The shared CPU tracer
+reuses `ScriptPathCell::from_object`, without applying path-search clearance-cost
+restrictions. It checks start and target first, then start again for a nonempty
+line. Integer-error ties advance the minor axis, making reversal directional;
+orthogonal corner neighbors are not checked. Controls cover all octants, same/
+outside/extreme cells, individual terrain blockers and object kinds0..40 with
+active/pass/substate combinations and raw clearances0/1/2/255. Exact cell query
+order and results replay against the host.
+
+Another1120 controls execute original acquisition and actual obstacle visibility
+together, with no controlled visibility return. The composed host acquisition/
+tracer matches both line and cell query order for supplied32x32 terrain and
+object metadata, near/far targets and an outside-grid target. The native near
+bypass still ignores obstacles. This is grid passability, not a visual mesh ray
+cast or a proof of live occupancy publication.
+
+The next ownership dependency now has264 same-layer home/follow request controls
+executing actual `412d90`/`412e60`/`413010`, `408460`/`401070` search and visibility,
+not controlled pathfinder success. The home near-test uses target X/Z and actor
+physical Y, ignoring target Y; below12 leaves the whole actor unchanged and
+returns success, unlike a near straight request.
+Follow always copies target XYZ/layer and marks tracking; changing the caller's
+point afterwards does not retarget it. An existing work2 with clear visibility
+refreshes a two-point route without changing its locomotion/speed or retry count.
+Blocked visibility without force retains the old route through retry30; the next
+increment or a forced request resets retries and rebuilds. Blocked-start failure
+retires work and clears speed/force; wall controls can retain partial native routes.
+Supplied monster states1/2 and prior work0/2/4/8 distinguish chase/free selection.
+
+Heap allocation/free, model and scene getter leaves remain controlled. These
+request controls do not execute follow trajectories, cross-layer portal selection,
+live actor/command ownership or combat contact. Visibility and acquisition remain
+staged shared PAL3/PAL3A CPU mechanisms. The next dependency is unified live
+work2/follow ownership and its frame publication before full monster policy and
+captured SCE214 waits; the ordinary-route runtime milestone below addresses only
+the work2 route portion. Encounter/full-pose/graphics gates remain closed.
+
+The retained `ScriptStraightMotion` owner now also holds ordinary work2 routes,
+sharing velocity, desired velocity, acceleration, speed/force and cancellation
+with straight/backstep work. Route installation preserves velocity; same-grid
+requests preserve the route, near straight requests clear work only, and stop/
+backstep/far-straight replacement cannot leave a stale route active. Route frames
+consume an explicit actor forward basis rather than deriving facing from the
+route tangent.
+
+The new144 original source-NPC/controlled-party trajectories execute actual
+work2 steering, acceleration/integration and ground publication for3456 frames.
+Their three routes include corners and a raised waypoint, prior work0/8,
+delta0/0.125/0.5, a strict-height rollback step and accepting/rejecting collision
+installation. Four supplied endpoint crossings additionally verify that final
+snap height publication precedes the outer guard, even with a100-unit height
+change. Route search is supplied at `408460` for these frame controls, with
+actual native path metrics; it is separate from the real-search request controls
+above. Native forward is sampled before every frame and supplied to the host.
+
+`RoleController::start_script_route` now installs that work into the runtime
+owner; its normal tick publishes central physical/ground/logical/candidate pose.
+Accepting trajectories and final snaps replay for both PAL3 and PAL3A, including
+raw velocity/desired/acceleration and borrowed-task readiness. Portable controls
+also retain held-action ownership, pause work during a playing action and clear
+both on explicit stop. Existing straight/backstep native regressions,534 portable
+tests, normal app/PAL3A-only/editor checks and formatting/diff checks pass.
+
+This entry consumes a supplied route and settings; **no SCE command calls it yet**.
+The runtime replay injects the native basis into the host transform each frame,
+so native host-heading evolution is not established. Hidden/pending-removal
+retirement, tracked follow replanning, monster integration/state policy, live
+search/occupancy and other transform writers remain separate. Next is retaining
+follow target/layer/retry ownership and refreshing the same work2 route, then
+connecting verified native requests and captured waits. This is not live
+`RolePathTo`/`RoleMovTo`, full role-state persistence or combat completion.
+
+The shared `ScriptFollowState` now retains copied target/layer/tracking/retry
+metadata and selects direct refresh, old-route retention or rebuild. Regenerated
+264 original request controls also capture planner/visibility entry order and
+generic-retirement versus explicit-stop tracking. The host replays all192 follow
+cases using the real shared visibility tracer against the supplied clear/wall/
+blocked-start terrain, matching dispatch order, copied target and retained retry.
+Clear same-layer work2 refresh takes priority over force and preserves retries;
+blocked unforced retry29 becomes30 and retains the route, while30 becomes a
+rebuild with retry0. Generic `4142e0` retirement retains tracking; explicit
+`4181e0` clears tracking without clearing target/layer/retry.
+
+Three focused portable/native tests and53 surrounding portable scene-script
+regressions pass, as do normal shared/app and PAL3A-only all-target checks and
+formatting/diff checks. This is still a **staged request-state kernel**, not
+follow metadata bound to the movement owner or an enabled command. Tracked
+`4138b0` can force `412e60` refresh before integration instead of ordinary
+endpoint snap/retirement, with the prediction fast lane taking precedence.
+The staged steering/frame-composition milestone below establishes this ordering;
+runtime refresh still needs binding before tracking joins ordinary work2.
+Shared target-field replacement across straight/
+backstep/follow work, cross-layer portals, live occupancy, heading and monster
+policy remain dependencies; encounter/full-pose/graphics gates are unchanged.
+
+`ScriptRoute::steer_follow` now distinguishes forced refresh from movement or
+retirement, while ordinary `steer` remains unchanged. Another168 original
+tracked/ordinary steering controls execute actual `413850`, forced `412e60`,
+same-layer visibility/search and path metrics. They establish a near-follow
+test before prediction: target X/Z minus physical X/Z, with physical Y rather
+than target Y, must have squared distance strictly below144. Near retirement
+does not snap. Otherwise the prediction fast lane takes precedence over
+endpoint lookahead; reaching the route end with tracking refreshes instead of
+ordinary final snapping. Refresh passes the retained target pointer/layer and
+current locomotion with force1, and skips steering acceleration `414250`.
+
+Another24 actual `411f60` NPC/supplied-party frames compose this decision with
+real same-layer search and subsequent velocity/integration. The host kernels
+match exact request/acceleration/integration order, current/desired/acceleration,
+candidate positions, retry state and work retirement. Clear refresh keeps the
+old acceleration; a wall rebuild retains a partial route, while blocked-start
+failure clears work/current/desired and retains acceleration/tracking. The
+fast-lane frames still update acceleration normally. Initial routes, actor
+pose/settings and navigation are supplied; flat rejecting collision/height,
+model and heap leaves remain controlled, so this is not real-ground or live
+actor-follow parity.
+
+All12 portable/native route tests,55 portable scene-script regressions, normal
+shared/app and PAL3A-only all-target checks and formatting/diff checks pass.
+PAL3A remains the shared-logic assumption, not separate binary verification.
+These APIs and frame composition are **staged**, not called by the movement
+owner/controller/SCE commands. Next is unifying the retained native target field
+across follow/straight/backstep replacement, then installing the verified
+refresh into owner ticks with navigation callbacks. Encounter admission, full
+pose persistence, native host heading, portals/occupancy, monster policy and
+unsupported graphics remain unenabled or unverified.
+
+Another48 original request/frame controls establish the shared-target coupling
+before follow binding: a near `412e60` request overwrites XYZ at`+540` while
+retaining work4/8, the original start, locomotion, speed/force and current/desired
+velocity. Actual `411f60` frames then steer/check arrival against that new
+target, including target Y0/30/999, rather than the old straight/back-step
+endpoint. Straight steering retains the full target Y before the outer frame
+clears physical vertical velocity; supplied NPC normalization and party
+desired-velocity integration therefore differ for elevated targets.
+At the new endpoint, work4 attempts its final snap and clears speed/force;
+work8 clears movement but retains speed/force. Both retain follow tracking.
+The caller's target buffer is overwritten after the request to verify copied
+ownership. Original request/search/steering/frame code executes, with supplied
+NPC/party pose/settings/NAV and flat rejecting collision/height/model/heap
+leaves. This is native evidence, **not a new live follow binding**. Independent
+straight/back-step target storage must be unified before installing synchronous
+follow refresh/navigation callbacks; current encounter/full-pose gates remain
+closed.
+
+`ScriptStraightMotion` now owns the retained `ScriptFollowState`, including
+target XYZ/layer/tracking/retry. Work4/8 retain only their original starts;
+steering, arrival and straight final snapping read the state's shared target
+rather than independently captured endpoints. Generic retirement preserves
+follow metadata, while explicit `stop`/`stop_at` clears tracking without
+discarding target/layer/retry. Standalone straight/back-step helpers and existing
+controller request APIs retain their behavior.
+
+The live controller's legacy height-guard fallback now invokes generic
+retirement rather than explicit script stop, removing a stray tracking clear
+from that rejection path. The portable strict-height-boundary regression now
+also checks retained target/layer/tracking/retry and explicit-stop clearing.
+Twelve focused original UI/movement tests, including native ground/replacement
+owner and both-title controller replays,113 portable UI/scene/controller tests,
+normal shared/app/PAL3A-only all-target checks and formatting/diff checks pass.
+This preserves ownership semantics; it does not install live follow requests,
+navigation/planner callbacks or synchronous tracked refresh. Those bindings,
+SCE/monster ownership, ordinary encounters and full-pose persistence remain
+unfinished and gated.
+
+All48 near-follow native frames replay through the host owner, matching target,
+current/desired/acceleration, candidate/snap attempts, work retirement,
+retained/cleared speed/force and retained tracking. The replay now supplies the
+follow metadata request step through the owned state, rather than writing only
+the target field; the near-search outcome is still supplied and no live follow
+request/planner was installed. The portable elevated-target/arrival regression
+also checks tracking retention and explicit-stop clearing. Three existing
+native straight/terrain, work-replacement and route/ground owner replays,
+70 portable UI/scene-script regressions and normal shared/app/PAL3A-only checks
+pass. The shared-target-owner todo remains in progress: route installation and
+planner outcomes, retry/request policy and synchronous refresh/navigation
+callbacks still need binding. No new SCE/monster/encounter/full-pose path was
+enabled.
+
+The next planner binding must distinguish direct visible-route refresh from
+new navigation search. Strengthened264 original home/follow controls verify
+that all16 visible work2 refreshes replace the route with exactly the current
+physical XYZ and full copied target XYZ, retaining locomotion/speed/force.
+The supplied target Y30 is therefore retained in that two-point route, whereas
+new searches in the same flat NAV fixture produce ground-Y0 route points.
+Flattening every follow route or reusing the search geometry for the direct
+branch would lose this distinction. Original visibility/search code executes;
+the supplied actor/NAV and heap/model/scene leaves remain controlled. This
+clarifies the pending owner/planner contract, not a new live request or encounter
+binding.
+
+The current owner/controller milestone now binds follow requests and synchronous
+refresh through an explicitly supplied `ScriptFollowPlanner`. The owner commits
+Direct/Retain/Rebuild policy with copied XYZ/layer/tracking/retry; Direct retains
+full target Y and current settings, while searched routes use planner geometry.
+Near preserves existing work/settings/velocity; failed search invokes generic
+retirement without clearing retained follow metadata or acceleration.
+Unsupported request geometry/layers/planner errors leave prior work unchanged.
+Tracked endpoint refresh calls the planner synchronously before outer velocity
+integration, skipping only the steering acceleration update. Missing/failed
+refresh planning and an unverified navigation-layer change retire safely.
+
+`RoleController::start_script_follow` requires initialized native physical pose
+and bound ground navigation, installs its supplied planner only after an
+accepted request, and uses it from actual movement ticks for both titles.
+Planner callbacks must not reenter the borrowed movement owner. The concrete
+grid planner used by replay tests is test-only: there is still **no scene-owned
+live occupancy/visibility/path adapter or SCE/monster caller**. Native host
+heading, locomotion/animation policy, portals, full persistence and ordinary
+encounters remain unbound or gated.
+
+All192 original follow requests and24 refresh frames replay through the owner;
+the same24 frames replay through each title's controller with supplied native
+forward bases and accepted flat-ground candidate poses. The48 near-follow
+shared-target controls now use actual owned follow requests and test-grid
+planning instead of supplying only a staged metadata outcome. Ten focused
+native owner/controller/original-art tests,116 portable UI/scene/controller
+tests, normal shared/app and PAL3A-only all-target checks pass. PAL3A remains
+the shared-logic assumption, not separate binary verification. This supersedes
+the earlier staged-owner status, but does not enable new gameplay callers.
+
+The unverified-layer retirement guard now runs before **every** tracked work
+branch, including retained straight/back-step work after Near, not only work2
+routes. Four portable cases cover both retained kinds with/without a planner,
+preserving copied target/tracking and preventing movement or ground queries.
+Compatibility wrappers without a navigation owner retain the target layer;
+actual controller ticks supply their current source layer. This is a safety
+gate for unverified portals, not reconstructed native cross-layer behavior.
+Eleven focused original wheel/movement tests,119 portable UI/scene/controller
+tests, normal shared/app/PAL3A-only all-target and formatting checks pass.
+Live occupancy/visibility/path ownership and SCE/monster/encounter/full-pose
+bindings remain unfinished; frozen initial navigation must not feed actors.
 
 PAL3 and PAL3A now bind a **presence-only current-scene checkpoint**. Its JSON
 `scene_role_presence` array retains SCN source ordinals and null holes for
@@ -2600,6 +4075,105 @@ These controls do not establish actual resource destruction, full object
 destruction, replacement/re-registration ordering or normal timed-dispatch
 block transitions. They are lifecycle evidence, not a host cleanup binding.
 
+Fourteen subsequent normal-dispatch histories execute original multi-block
+append/pop/empty cleanup with29/30/31/32/33/64/80 pass-state records between
+two waits. The112 transitions cover exact wait boundaries and overshoot;
+the production queue replays their emitted low-byte writes, remaining counts
+and retained elapsed clocks exactly. Neither grid changes. Unlike the
+single-block timing fixture, these controls exercise normal draining across
+allocator-block transitions without modifying task kinds. Allocator/free
+storage and source/model/NAV records are supplied. This closes that bounded
+queue-lifetime control gap, not actual world/restore/resource scheduling or
+the mutable scene/follow owner; historical grids still must not feed live
+actor queries.
+
+Sixteen full `423880` embedded-object destructor controls now execute
+`4243e0`, wrapper destructor `429da0`/`429ca0`, queue cancellation and base
+destructor `4b6ca0`. Supplied cached POL/CVD boxes have null resource pointers;
+queues of0/2/30/80 records are built with native helpers. Both final vtables,
+cleared inline metadata/slot ownership, cached box retention and complete
+non-dispatching queue cancellation are checked. Both grids remain byte-for-byte
+unchanged, and retained source ordinals resolve through raw terrain after
+metadata becomes inactive. These controls extend reset-only evidence to the
+full destructor, with supplied SEH and allocator/free storage. Actual mutable
+scene/model-slot/follow/world scheduling remains unbound; this does not make
+historical grids live.
+
+Eight further controls compose the full `423880` destructor with
+parser-backed POL and full no-material CVD resources, at both fixture origins
+with0/30 native queued waits. They execute recursive gbengine node destruction
+and mesh-reference release, clear the model pointer and inline owner metadata,
+cancel the queue and retain cached bounds and both grid byte arrays.
+File streams, heap allocation and GPU-buffer/delete leaves remain supplied;
+this is not textured/ANI resource or renderer teardown acceptance. These
+resource-backed controls close the null-pointer-only destructor evidence gap,
+not the missing live scene-owned ordinal/restore transaction or actor/follow
+adapter. Ordinary encounter and full-pose gates remain closed.
+
+Missing-resource lifetime is a distinct case. Four original missing-POL/CVD
+replacement controls destroy the old model, retain an allocated new node
+with model-kind0, replace cached bounds with an identity/zero-size box,
+and still perform erase/publish/pass-state updates. The subsequent full
+object destructor does not destroy or clear that kind0 node pointer in
+these supplied controls. This is not proof of a full-game leak, nor a reason
+to leak owned Rust resources. Successful-resource and null-pointer teardown
+samples must not be generalized to this state; the supplied-cache failure
+projection is not an actual missing-file loader policy. The previous
+missing-POL boundary was an unresolved `EnterCriticalSection` IAT entry,
+not established exception dispatch: its raw import-name RVA was being
+executed. Supplied single-thread CRT synchronization imports now allow
+both POL failure/teardown controls to complete, with the same kind0,
+empty-cache and retained-pointer outcome. This does not verify DLL/CRT
+startup or actual Windows locking. File/heap/GPU leaves are also supplied;
+mutable scene/follow failure admission remains closed.
+
+Eight additional failed-resource recovery histories cover both missing
+POL/CVD kinds followed by valid parser-backed POL or full no-material CVD,
+at two navigation origins. The original replacement skips old-footprint
+erase and kind0 node destruction, overwrites the pointer with the valid
+resource and publishes its recovered cache. Full object destruction later
+clears that valid resource; the failed kind0 allocation remains retained in
+the supplied controls. Production footprint replay matches all eight new
+publication phases and1024 navigation predicates. This is a bounded cache/grid
+prerequisite, not live mutable scene/restore/follow ownership or a reason to
+retain failed Rust resources. File/heap/GPU and single-thread CRT leaves are
+supplied; real directory/CPK/renderer and failure admission remain gated.
+
+Sixteen resource-backed scene-teardown controls execute full `41f8c0`,
+registered-object `4243e0` resets and both navigation-grid destructors.
+Successful POL/full no-material CVD resources are destroyed; failed kind0
+nodes retain their pointers, just as in standalone reset controls. Queued
+waits (0/30) are cancelled, cached boxes remain, and both occupancy-buffer
+pointers are cleared. Actor count zero and null background owners are
+supplied, alongside file/heap/GPU-buffer and single-thread CRT leaves.
+This verifies object/grid retirement together, not actor/follow teardown,
+textured/ANI/CPK/renderer lifetimes or a live mutable scene-navigation adapter.
+Historical initial registration remains explicitly separate from actor queries.
+
+Eight additional full `41f8c0` controls include1/3 source roles at native
+`e0e4 + ordinal *2200`, followed by resource-backed object/grid retirement.
+Original `412680` clears presence/follow/path ownership and path counters,
+while retained work504/target540 and an out-of-count role remain unchanged.
+The opaque path's virtual destructor is a supplied recording leaf, not an
+actual path allocation/model/follow/renderer lifetime proof. Rust's PAL3/PAL3A
+role unload now clears source presence and releases bound follow planner,
+height navigation, route and tracking without ordinary work/velocity
+retirement. Retained external role handles become inactive and cannot reuse
+the unloaded navigation; focused lifecycle tests exercise real entity unload
+for both titles. This does not bind the live mutable ordinal/model/restore
+grid adapter or enable follow/encounter callers.
+The retained-follow-owner regression also captures an encounter owner before
+real entity unload and commits both story-return input policies or game-over
+afterward. For PAL3 and PAL3A, none can reactivate the unloaded role, restore
+its released planner/navigation or move its retained entity.
+Pending battle-animation events are retained in that fixture too; polling
+the old animation owner after unload/return rejects the invalidated role
+instead of delivering a stale hit/guard marker.
+Each return policy now covers both ordinary and overflowed pending capture,
+for twelve PAL3/PAL3A cases. Invalidated-owner rejection still takes precedence
+over overflow or disabled-guard completion, and neither path restores released
+follow/navigation ownership.
+
 The located reset callers are the record loader, object destructor and scene
 teardown. Scene teardown `41f8c0` resets all objects and then clears both grids;
 standalone-reset samples must not be interpreted as stale occupancy surviving
@@ -2623,6 +4197,27 @@ Unlike type5, it never reads a path endpoint, even for work-state3; unlike
 type7, it does not use the captured initial yaw. Eighteen additional original
 controls cover both layers, shifted NAV origins, saved active/pass bytes,
 empty routes, work-state255 and the trailing position policy.
+
+A separate48-control type33 corpus executes `42b5b0` through its `42bd69`
+position-only branch. Same-low-layer restoration copies saved XYZ for
+work0/3/255, both saved activity bytes, both NAV origins/layers and either
+trailing-position flag, without any `42a010` calls. All6,144 retained grid bytes
+match the pre-restore grids. This must **not** be admitted to the existing
+two-raster `ScriptPathRestoration`. The separate
+`ScriptPathPositionRestoration` now returns saved position and predicates without
+exposing erase/publication poses or touching grids. Rust composition replays all48
+controls, including6,144 retained grid cells and6,144 passability samples after
+metadata replacement. Another48 original controls change the saved low layer in
+both directions: native metadata/XYZ copy still leaves both grids untouched.
+The projection now accepts these saved-layer changes; the two corpora replay96
+controls/12,288 grid cells/12,288 passability samples. Unchanged kind33 identity
+and finite used XYZ
+are required; unused initial pose, saved yaw/path and trailing flags do not
+invent a raster phase. The mutable source-ordinal lifetime remains a prerequisite:
+this projection is not bound to scene restore or follow callers. Original cached models,
+saved records and backend leaves are supplied/controlled; this does not implement
+actor portal transfers. Serialized save, actual world scheduling and live follow/encounter integration
+remain unbound.
 
 The production `ScriptPathRestoration` projection now preserves these ordered
 poses, restored predicates and final position separately. Its replay covers

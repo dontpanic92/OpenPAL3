@@ -88,6 +88,71 @@ impl ContactActor {
     }
 }
 
+/// Native 4178a0 acquisition inputs. Visibility is queried only after the
+/// distance/facing gates; it is separate from encounter contact admission.
+#[derive(Debug, Clone, Copy)]
+pub struct MonsterAcquisition {
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub target: Option<[f32; 3]>,
+    pub same_layer: bool,
+    pub disabled: bool,
+    pub home: [f32; 2],
+    pub return_radius: f32,
+    pub sight_radius: f32,
+}
+
+impl MonsterAcquisition {
+    pub fn acquired(self, visible: impl FnOnce() -> bool) -> bool {
+        let Some(target) = self.target else {
+            return false;
+        };
+        if self.disabled
+            || !self.same_layer
+            || !self.position.into_iter().all(f32::is_finite)
+            || !self.forward.into_iter().all(f32::is_finite)
+            || !self.home.into_iter().all(f32::is_finite)
+            || !self.return_radius.is_finite()
+            || self.return_radius < 0.
+            || !self.sight_radius.is_finite()
+            || self.sight_radius < 0.
+        {
+            return false;
+        }
+        let Some(home_delta) = delta(target, [self.home[0], 0., self.home[1]]) else {
+            return false;
+        };
+        let home_limit =
+            X87::from(f64::from(self.return_radius)).multiply(X87::from(f64::from(0.8_f32)));
+        if length(home_delta).compare(home_limit) == Ordering::Greater {
+            return false;
+        }
+        let Some(difference) = delta(target, self.position) else {
+            return false;
+        };
+        let distance = length(difference).store_f32();
+        if distance < 120. {
+            return true;
+        }
+        if distance >= self.sight_radius {
+            return false;
+        }
+        let products: [X87; 3] = std::array::from_fn(|axis| {
+            let direction = X87::from(f64::from(difference[axis]))
+                .divide(X87::from(f64::from(distance)))
+                .unwrap()
+                .store_f32();
+            X87::from(f64::from(direction)).multiply(X87::from(f64::from(self.forward[axis])))
+        });
+        products[1]
+            .add(products[2])
+            .add(products[0])
+            .compare(X87::from(f64::from(0.7_f32)))
+            == Ordering::Greater
+            && visible()
+    }
+}
+
 /// Contact-stage inputs to native 0x417420, after its AI/movement update.
 /// Gates retain native values, including the signed, nested RoleInput counter;
 /// node/script wait-list bindings and the natural FPU profile remain unresolved.
@@ -192,6 +257,224 @@ fn facing(actor: ContactActor, target: [f32; 3]) -> Option<bool> {
 mod tests {
     use super::*;
     use serde::Deserialize;
+
+    fn acquisition(target: [f32; 3]) -> MonsterAcquisition {
+        MonsterAcquisition {
+            position: [0.; 3],
+            forward: [0., 0., 1.],
+            target: Some(target),
+            same_layer: true,
+            disabled: false,
+            home: [0.; 2],
+            return_radius: 1000.,
+            sight_radius: 200.,
+        }
+    }
+
+    #[test]
+    fn monster_acquisition_near_bypass_still_requires_player_layer_and_home_range() {
+        let near = acquisition([0., 0., 119.]);
+        assert!(near.acquired(|| panic!("near acquisition must not query visibility")));
+        assert!(
+            !MonsterAcquisition {
+                disabled: true,
+                ..near
+            }
+            .acquired(|| true)
+        );
+        assert!(
+            !MonsterAcquisition {
+                target: None,
+                ..near
+            }
+            .acquired(|| true)
+        );
+        assert!(
+            !MonsterAcquisition {
+                same_layer: false,
+                ..near
+            }
+            .acquired(|| true)
+        );
+        assert!(
+            !MonsterAcquisition {
+                home: [500., 0.],
+                return_radius: 100.,
+                ..near
+            }
+            .acquired(|| true)
+        );
+        assert!(
+            !MonsterAcquisition {
+                position: [0., 100., 0.],
+                target: Some([0., 100., 0.]),
+                return_radius: 100.,
+                ..near
+            }
+            .acquired(|| true)
+        );
+    }
+
+    #[test]
+    fn monster_acquisition_far_requires_strict_sight_facing_and_visibility() {
+        let far = acquisition([0., 0., 120.]);
+        assert!(far.acquired(|| true));
+        assert!(!far.acquired(|| false));
+        assert!(!acquisition([0., 0., 200.]).acquired(|| true));
+        assert!(
+            !MonsterAcquisition {
+                forward: [0., 0., 0.7],
+                ..far
+            }
+            .acquired(|| panic!("threshold equality must not query visibility"))
+        );
+        assert!(
+            MonsterAcquisition {
+                forward: [0., 0., f32::from_bits(0.7_f32.to_bits() + 1)],
+                ..far
+            }
+            .acquired(|| true)
+        );
+    }
+
+    #[derive(Deserialize)]
+    struct NativeAcquisitionCase {
+        position: [f32; 3],
+        target: [f32; 3],
+        forward: [f32; 3],
+        home: [f32; 2],
+        return_radius: f32,
+        sight_radius: f32,
+        layer: i32,
+        player_layer: i32,
+        disabled: bool,
+        present: bool,
+        visible: bool,
+        acquired: bool,
+        line_checks: Vec<[i32; 5]>,
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_MONSTER_ACQUISITION_ORACLE from local original 4178a0"]
+    fn original_monster_acquisition_gates_and_visibility_order_match() {
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<NativeAcquisitionCase>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_MONSTER_ACQUISITION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty());
+        for (index, case) in oracle.cases.into_iter().enumerate() {
+            let input = MonsterAcquisition {
+                position: case.position,
+                forward: case.forward,
+                target: case.present.then_some(case.target),
+                same_layer: case.layer == case.player_layer,
+                disabled: case.disabled,
+                home: case.home,
+                return_radius: case.return_radius,
+                sight_radius: case.sight_radius,
+            };
+            let mut queried = false;
+            assert_eq!(
+                input.acquired(|| {
+                    queried = true;
+                    case.visible
+                }),
+                case.acquired,
+                "acquisition {index}: {input:?}"
+            );
+            assert_eq!(
+                queried,
+                !case.line_checks.is_empty(),
+                "visibility order {index}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_MONSTER_VISIBILITY_ORACLE from original acquisition/grid predicates"]
+    fn original_monster_acquisition_with_obstacle_visibility_matches() {
+        use crate::openpal3::scene::{ScriptPathCell, ScriptPathObject, script_line_visible};
+        #[derive(Deserialize)]
+        struct Object {
+            active: bool,
+            kind: u8,
+            pass_state: bool,
+            substate: u32,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            #[serde(flatten)]
+            acquisition: NativeAcquisitionCase,
+            object: Object,
+            origin: [f32; 3],
+            width: i32,
+            height: i32,
+            occupied: [i32; 2],
+            clearance: u8,
+            queries: Vec<[i32; 2]>,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_MONSTER_VISIBILITY_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty());
+        for (index, case) in oracle.cases.into_iter().enumerate() {
+            let native = case.acquisition;
+            let input = MonsterAcquisition {
+                position: native.position,
+                forward: native.forward,
+                target: native.present.then_some(native.target),
+                same_layer: native.layer == native.player_layer,
+                disabled: native.disabled,
+                home: native.home,
+                return_radius: native.return_radius,
+                sight_radius: native.sight_radius,
+            };
+            let object = ScriptPathObject {
+                active: case.object.active,
+                kind: case.object.kind,
+                pass_state: case.object.pass_state,
+                substate: case.object.substate,
+            };
+            let cell = |point: [f32; 3]| {
+                (
+                    (f64::from(point[0]) - f64::from(case.origin[0])) / 12.,
+                    (f64::from(point[2]) - f64::from(case.origin[2])) / 12.,
+                )
+            };
+            let start = cell(native.position);
+            let end = cell(native.target);
+            let start = (start.0 as i32, start.1 as i32);
+            let end = (end.0 as i32, end.1 as i32);
+            let mut queries = vec![];
+            let mut lines = vec![];
+            let acquired = input.acquired(|| {
+                lines.push([native.layer, start.0, start.1, end.0, end.1]);
+                script_line_visible(start, end, |(x, z)| {
+                    queries.push([x, z]);
+                    if x < 0 || z < 0 || x >= case.width || z >= case.height {
+                        return None;
+                    }
+                    let occupied = [x, z] == case.occupied;
+                    Some(ScriptPathCell::from_object(
+                        if occupied { case.clearance } else { 2 },
+                        occupied.then_some(object),
+                    ))
+                })
+            });
+            assert_eq!(acquired, native.acquired, "obstacle acquisition {index}");
+            assert_eq!(lines, native.line_checks, "acquisition line query {index}");
+            assert_eq!(queries, case.queries, "acquisition cell queries {index}");
+        }
+    }
 
     #[test]
     fn node_waits_distinguish_inactive_chest_and_pending_only_completion() {

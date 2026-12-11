@@ -10,7 +10,7 @@ use super::{
     party_hud::{STATUS_ART, status_icons},
 };
 
-pub(super) fn status_rects(actor: &PhysicalActor, baseline: [i32; 2]) -> [Option<[i32; 4]>; 6] {
+pub(super) fn status_rects(actor: &PhysicalActor, baseline: [i32; 2]) -> [Option<[i32; 4]>; 7] {
     let active = status_icons(actor);
     let [mut x, y] = baseline;
     std::array::from_fn(|index| {
@@ -153,7 +153,7 @@ mod tests {
                 .collect();
             if conditions
                 .iter()
-                .any(|id| (6..14).contains(id) || (15..19).contains(id) || *id == 22)
+                .any(|id| (6..14).contains(id) || (15..19).contains(id))
             {
                 continue;
             }
@@ -174,6 +174,7 @@ mod tests {
             actor.double_damage = conditions.contains(&19);
             actor.reflect = conditions.contains(&20);
             actor.physical_barrier = conditions.contains(&21);
+            actor.magic_barrier = conditions.contains(&22);
             actor.vitals.invulnerable = conditions.contains(&23);
             actor.poison_immune = conditions.contains(&26);
             actor.poison.active =
@@ -205,7 +206,7 @@ mod tests {
             assert_eq!(actual, expected, "{case}");
             checked += 1;
         }
-        assert_eq!(checked, 398);
+        assert_eq!(checked, 783);
         for pulse in native["pulses"].as_array().unwrap() {
             let fields = pulse["fields"].as_array().unwrap();
             assert_eq!(fields.len(), 76);

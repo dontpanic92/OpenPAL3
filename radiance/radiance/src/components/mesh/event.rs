@@ -22,6 +22,8 @@ pub struct AnimationEventManager {
     observers: Vec<ComRc<IAnimationEventObserver>>,
     capture_events: bool,
     pending_events: VecDeque<AnimationEvent>,
+    capture_capacity: Option<usize>,
+    capture_overflowed: bool,
 }
 
 impl AnimationEventManager {
@@ -33,6 +35,8 @@ impl AnimationEventManager {
             observers: Vec::new(),
             capture_events: false,
             pending_events: VecDeque::new(),
+            capture_capacity: None,
+            capture_overflowed: false,
         }
     }
 
@@ -64,7 +68,14 @@ impl AnimationEventManager {
 
                 self.events_fired[i] = true;
                 if self.capture_events {
-                    self.pending_events.push_back(event.clone());
+                    if self
+                        .capture_capacity
+                        .is_none_or(|capacity| self.pending_events.len() < capacity)
+                    {
+                        self.pending_events.push_back(event.clone());
+                    } else {
+                        self.capture_overflowed = true;
+                    }
                 }
             }
         }
@@ -80,6 +91,21 @@ impl AnimationEventManager {
     pub fn set_capture_events(&mut self, enabled: bool) {
         self.capture_events = enabled;
         self.pending_events.clear();
+        self.capture_overflowed = false;
+    }
+
+    pub fn set_capture_capacity(&mut self, capacity: usize) {
+        self.capture_capacity = Some(capacity);
+        self.capture_overflowed |= self.pending_events.len() > capacity;
+        self.pending_events.truncate(capacity);
+    }
+
+    pub fn capture_overflowed(&self) -> bool {
+        self.capture_overflowed
+    }
+
+    pub fn capture_enabled(&self) -> bool {
+        self.capture_events
     }
 
     pub fn take_events(&mut self) -> Vec<AnimationEvent> {
@@ -92,6 +118,7 @@ impl AnimationEventManager {
 
     pub fn restart(&mut self) {
         self.pending_events.clear();
+        self.capture_overflowed = false;
         self.reset();
     }
 
@@ -151,5 +178,46 @@ mod tests {
         manager.restart();
         manager.tick_to(0.);
         assert!(manager.take_events().is_empty());
+    }
+
+    #[test]
+    fn bounded_capture_rejects_newest_and_reuses_space_without_retrying_dropped_events() {
+        for capacity in [None, Some(7)] {
+            let mut manager = AnimationEventManager::new();
+            manager.set_events(
+                (0..12)
+                    .map(|index| AnimationEvent::new(index.to_string(), index as f32))
+                    .collect(),
+            );
+            if let Some(capacity) = capacity {
+                manager.set_capture_capacity(capacity);
+            }
+            manager.set_capture_events(true);
+            manager.tick_to(8.);
+            assert_eq!(manager.capture_overflowed(), capacity.is_some());
+            assert_eq!(manager.pop_event().unwrap().name, "0");
+            assert_eq!(manager.pop_event().unwrap().name, "1");
+            manager.tick_to(8.);
+            manager.tick_to(11.);
+            let expected = if capacity.is_some() {
+                vec!["2", "3", "4", "5", "6", "9", "10"]
+            } else {
+                vec!["2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]
+            };
+            assert_eq!(
+                manager
+                    .take_events()
+                    .iter()
+                    .map(|event| event.name.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            manager.tick_to(12.);
+            assert!(manager.pop_event().is_none());
+            manager.restart();
+            assert!(!manager.capture_overflowed());
+            manager.tick_to(0.);
+            assert_eq!(manager.pop_event().unwrap().name, "0");
+        }
     }
 }

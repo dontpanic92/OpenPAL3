@@ -72,6 +72,10 @@ impl<T> ActorTaskQueue<T> {
         &self.tasks
     }
 
+    pub(super) fn tasks_mut(&mut self) -> &mut [ActorTask<T>] {
+        &mut self.tasks
+    }
+
     /// Native 0x50a6f0 tests the allocated count, including finished tasks
     /// which have not reached the separate cleanup scan.
     pub fn is_idle(&self) -> bool {

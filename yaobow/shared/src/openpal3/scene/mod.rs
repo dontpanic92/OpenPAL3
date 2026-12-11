@@ -41,15 +41,20 @@ pub use script_footprint::{
     ScriptMeshBounds, ScriptPathBox, ScriptPathFootprint, ScriptPathFootprintShape,
 };
 pub use script_movement::{
-    ScriptMotionMode, ScriptMotionPose, ScriptStraight, ScriptStraightMotion, ScriptVelocity,
+    ScriptFollowPath, ScriptFollowPlanner, ScriptMotionMode, ScriptMotionPose, ScriptStraight,
+    ScriptStraightMotion, ScriptVelocity,
 };
 pub use script_object_queue::{ScriptObjectEvent, ScriptObjectQueue, ScriptObjectTask};
 pub use script_path::{
     ScriptInitialNavigation, ScriptInitialObject, ScriptPathCell, ScriptPathLayerRestoration,
-    ScriptPathLayerTransfer, ScriptPathObject, ScriptPathOccupancy, ScriptPathRegistration,
-    ScriptPathRestoration, ScriptPathRestorePose, find_script_path,
+    ScriptPathLayerTransfer, ScriptPathObject, ScriptPathOccupancy, ScriptPathPositionRestoration,
+    ScriptPathRegistration, ScriptPathRestoration, ScriptPathRestorePose, find_script_path,
+    script_line_visible,
 };
-pub use script_route::{ScriptRoute, ScriptRouteProjection, ScriptRouteSteering};
+pub use script_route::{
+    ScriptFollowPlan, ScriptFollowState, ScriptFollowSteering, ScriptRoute, ScriptRouteProjection,
+    ScriptRouteSteering,
+};
 pub use script_switch::{
     ScriptSwitchLinked, ScriptSwitchNavigation, ScriptSwitchObject, ScriptSwitchRaster,
 };

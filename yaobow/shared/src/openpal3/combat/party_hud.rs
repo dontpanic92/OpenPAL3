@@ -8,29 +8,31 @@ use super::{
 const PANEL_X: [i32; 4] = [0, 207, 403, 600];
 const GAUGE_X: [i32; 4] = [119, 314, 510, 707];
 
-pub(super) const STATUS_ART: [(u8, &str, [i32; 2]); 6] = [
+pub(super) const STATUS_ART: [(u8, &str, [i32; 2]); 7] = [
     (14, "stable", [16, 16]),
     (19, "mad", [16, 16]),
     (20, "mirror", [20, 17]),
     (21, "wall", [18, 18]),
+    (22, "bound", [19, 17]),
     (23, "hermit", [18, 17]),
     (26, "immunity", [37, 17]),
 ];
 
-pub(super) fn status_icons(actor: &PhysicalActor) -> [bool; 6] {
+pub(super) fn status_icons(actor: &PhysicalActor) -> [bool; 7] {
     [
         actor.cannot_evade,
         actor.double_damage,
         actor.reflect,
         actor.physical_barrier,
+        actor.magic_barrier,
         actor.vitals.invulnerable,
         actor.poison_immune,
     ]
 }
 
 pub(super) fn status_rect(slot: usize, index: usize) -> [i32; 4] {
-    let (_, _, [width, height]) = STATUS_ART[index];
-    let x = PANEL_X[slot] + if index == 5 { 131 } else { 111 };
+    let (condition, _, [width, height]) = STATUS_ART[index];
+    let x = PANEL_X[slot] + if condition == 26 { 131 } else { 111 };
     [x, 579, x + width, 579 + height]
 }
 
@@ -310,12 +312,13 @@ mod tests {
         actor.counter = true;
         actor.vitals.defending = true;
         actor.poison.active[0] = true;
-        assert_eq!(status_icons(&actor), [false; 6]);
+        assert_eq!(status_icons(&actor), [false; 7]);
         actor.reflect = true;
         actor.vitals.invulnerable = true;
+        actor.magic_barrier = true;
         assert_eq!(
             status_icons(&actor),
-            [false, false, true, false, true, false]
+            [false, false, true, false, true, true, false]
         );
         let mut hud = PartyHud::new(&battle).unwrap();
         hud.advance(&battle, 0., 4.).unwrap();
@@ -344,6 +347,7 @@ mod tests {
             actor.double_damage = active(19);
             actor.reflect = active(20);
             actor.physical_barrier = active(21);
+            actor.magic_barrier = active(22);
             actor.vitals.invulnerable = active(23);
             actor.poison_immune = active(26);
             actor.counter = case["condition"] == "passive-counter";

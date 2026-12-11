@@ -802,6 +802,56 @@ mod tests {
 
     #[test]
     #[ignore = "requires original assets and OpenAL (use ALSOFT_DRIVERS=null for silent validation)"]
+    fn original_command_click_cue_plays_through_shared_family_wav_bank() {
+        use crate::{
+            GameType,
+            openpal3::{asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory},
+        };
+        use radiance::audio::{AudioEngine, OpenAlAudioEngine};
+
+        let engine = OpenAlAudioEngine::new();
+        engine.set_master_volume(0.);
+        for (game, variable) in [
+            (GameType::PAL3, "PAL3_ASSET_PATH"),
+            (GameType::PAL3A, "PAL3A_ASSET_PATH"),
+        ] {
+            let assets = AssetManager::new_for_game(
+                Rc::new(UnusedFactory),
+                Rc::new(packfs::init_virtual_fs(
+                    std::env::var(variable).unwrap(),
+                    None,
+                )),
+                game,
+            );
+            let mut bank = CombatAudioBank::default();
+            for name in ["wa001", "wa002", "wa003", "wa004"] {
+                let first = bank
+                    .play_with_count(
+                        name,
+                        1,
+                        |name| assets.load_snd_data(name),
+                        || engine.create_source(),
+                    )
+                    .unwrap();
+                assert_eq!(first.borrow().state(), AudioSourceState::Playing);
+                first.borrow_mut().stop();
+                let second = bank
+                    .play_with_count(
+                        name,
+                        1,
+                        |_| panic!("cached click sound must not reload"),
+                        || panic!("cached click must reuse its voice"),
+                    )
+                    .unwrap();
+                assert!(Rc::ptr_eq(&first, &second));
+                assert_eq!(second.borrow().state(), AudioSourceState::Playing);
+                second.borrow_mut().stop();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original assets and OpenAL (use ALSOFT_DRIVERS=null for silent validation)"]
     fn original_poison_audio_tracks_play_through_real_wav_backend() {
         use common::store_ext::StoreExt2;
         use radiance::audio::{AudioEngine, AudioSourceState, OpenAlAudioEngine};

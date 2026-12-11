@@ -28,6 +28,75 @@ pub enum ScriptRouteSteering {
     Finished(Option<Vec3>),
 }
 
+#[derive(Debug)]
+pub enum ScriptFollowSteering {
+    Movement(ScriptRouteSteering),
+    Refresh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptFollowPlan {
+    Direct,
+    Retain,
+    Rebuild,
+}
+
+/// Retained 412e60 request metadata, separate from route planning and frame integration.
+#[derive(Debug, Clone, Copy)]
+pub struct ScriptFollowState {
+    pub target: Vec3,
+    pub layer: u32,
+    pub tracking: bool,
+    pub retries: i32,
+}
+
+impl Default for ScriptFollowState {
+    fn default() -> Self {
+        Self {
+            target: Vec3::new_zeros(),
+            layer: 0,
+            tracking: false,
+            retries: 0,
+        }
+    }
+}
+
+impl ScriptFollowState {
+    pub fn request(
+        &mut self,
+        target: Vec3,
+        layer: u32,
+        route_active: bool,
+        same_layer: bool,
+        forced: bool,
+        visible: impl FnOnce() -> bool,
+    ) -> ScriptFollowPlan {
+        self.target = target;
+        self.layer = layer;
+        self.tracking = true;
+        if !route_active {
+            self.retries = 0;
+            return ScriptFollowPlan::Rebuild;
+        }
+        if same_layer && visible() {
+            return ScriptFollowPlan::Direct;
+        }
+        if !forced {
+            self.retries = self.retries.wrapping_add(1);
+            if self.retries <= 30 {
+                return ScriptFollowPlan::Retain;
+            }
+        }
+        self.retries = 0;
+        ScriptFollowPlan::Rebuild
+    }
+
+    /// Native 4181e0 clears tracking; generic 4142e0 retirement leaves this state intact.
+    pub fn stop(&mut self) {
+        self.tracking = false;
+    }
+}
+
 fn finite(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
@@ -140,7 +209,7 @@ impl ScriptRoute {
         None
     }
 
-    /// Ordinary native work2 only; behavior5b4 replanning and position installation are external.
+    /// Ordinary native work2; position installation remains external.
     pub fn steer(
         &self,
         position: Vec3,
@@ -149,8 +218,59 @@ impl ScriptRoute {
         visible: bool,
         pending_removal: bool,
     ) -> Result<ScriptRouteSteering> {
+        match self.steer_with_follow(position, forward, speed, visible, pending_removal, None)? {
+            ScriptFollowSteering::Movement(steering) => Ok(steering),
+            ScriptFollowSteering::Refresh => unreachable!("ordinary routes do not follow a target"),
+        }
+    }
+
+    /// Refresh must execute the forced follow request before velocity integration.
+    pub fn steer_follow(
+        &self,
+        position: Vec3,
+        forward: Vec3,
+        speed: f32,
+        visible: bool,
+        pending_removal: bool,
+        target: Vec3,
+    ) -> Result<ScriptFollowSteering> {
+        self.steer_with_follow(
+            position,
+            forward,
+            speed,
+            visible,
+            pending_removal,
+            Some(target),
+        )
+    }
+
+    fn steer_with_follow(
+        &self,
+        position: Vec3,
+        forward: Vec3,
+        speed: f32,
+        visible: bool,
+        pending_removal: bool,
+        target: Option<Vec3>,
+    ) -> Result<ScriptFollowSteering> {
+        if let Some(target) = target {
+            ensure!(
+                finite(position) && finite(target),
+                "Nonfinite PAL3 follow input"
+            );
+            // Native near-test ignores target Y and retains unspilled X/Z differences.
+            let x = f64::from(target.x) - f64::from(position.x);
+            let z = f64::from(target.z) - f64::from(position.z);
+            if z * z + x * x + f64::from(position.y).powi(2) < 12. * 12. {
+                return Ok(ScriptFollowSteering::Movement(
+                    ScriptRouteSteering::Finished(None),
+                ));
+            }
+        }
         if pending_removal && !visible {
-            return Ok(ScriptRouteSteering::Finished(None));
+            return Ok(ScriptFollowSteering::Movement(
+                ScriptRouteSteering::Finished(None),
+            ));
         }
         ensure!(
             finite(position) && finite(forward) && speed.is_finite(),
@@ -166,9 +286,9 @@ impl ScriptRoute {
             .project(prediction)
             .context("PAL3 route prediction has no finite projection")?;
         if ahead.distance < 6. && dot(ahead.direction, forward) > 0.5 {
-            return Ok(ScriptRouteSteering::Velocity(Vec3::scalar_mul(
-                speed, &forward,
-            )));
+            return Ok(ScriptFollowSteering::Movement(
+                ScriptRouteSteering::Velocity(Vec3::scalar_mul(speed, &forward)),
+            ));
         }
         let current = self
             .project(position)
@@ -177,6 +297,9 @@ impl ScriptRoute {
         let target = if distance < f64::from(self.total) {
             self.point_at(distance as f32).unwrap_or(Vec3::new_zeros())
         } else {
+            if target.is_some() {
+                return Ok(ScriptFollowSteering::Refresh);
+            }
             let end = self.points[self.points.len() - 1];
             let start = self.points[self.points.len() - 2];
             let segment = Vec3::sub(&end, &start);
@@ -188,7 +311,9 @@ impl ScriptRoute {
                 projection >= 0. && projection - f64::from(stored_length) > f64::from(-0.1_f32)
             };
             if reached {
-                return Ok(ScriptRouteSteering::Finished(Some(end)));
+                return Ok(ScriptFollowSteering::Movement(
+                    ScriptRouteSteering::Finished(Some(end)),
+                ));
             }
             end
         };
@@ -203,9 +328,9 @@ impl ScriptRoute {
                 (f64::from(delta.z) / magnitude) as f32,
             )
         };
-        Ok(ScriptRouteSteering::Velocity(Vec3::scalar_mul(
-            speed, &direction,
-        )))
+        Ok(ScriptFollowSteering::Movement(
+            ScriptRouteSteering::Velocity(Vec3::scalar_mul(speed, &direction)),
+        ))
     }
 }
 
@@ -215,6 +340,481 @@ mod tests {
 
     fn bits(v: Vec3) -> [u32; 3] {
         [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]
+    }
+
+    #[test]
+    fn script_follow_visible_route_refresh_precedes_force_and_preserves_retry() {
+        let mut state = ScriptFollowState {
+            retries: 31,
+            ..Default::default()
+        };
+        let target = Vec3::new(78., 30., 78.);
+        assert_eq!(
+            state.request(target, 2, true, true, true, || true),
+            ScriptFollowPlan::Direct
+        );
+        assert_eq!(state.retries, 31);
+        assert!(state.tracking);
+        assert_eq!(bits(state.target), bits(target));
+        assert_eq!(state.layer, 2);
+    }
+
+    #[test]
+    fn script_follow_retry_boundary_and_stop_preserve_retained_metadata() {
+        let mut state = ScriptFollowState {
+            retries: 29,
+            ..Default::default()
+        };
+        let target = Vec3::new(78., 30., 78.);
+        assert_eq!(
+            state.request(target, 2, true, true, false, || false),
+            ScriptFollowPlan::Retain
+        );
+        assert_eq!(state.retries, 30);
+        assert_eq!(bits(state.target), bits(target));
+        state.stop();
+        assert!(!state.tracking);
+        assert_eq!(state.retries, 30);
+        assert_eq!(bits(state.target), bits(target));
+        assert_eq!(state.layer, 2);
+        assert_eq!(
+            state.request(target, 2, true, false, false, || panic!("other layer")),
+            ScriptFollowPlan::Rebuild
+        );
+        assert_eq!(state.retries, 0);
+        state.retries = 29;
+        assert_eq!(
+            state.request(target, 2, true, true, true, || false),
+            ScriptFollowPlan::Rebuild
+        );
+        assert_eq!(state.retries, 0);
+        state.retries = 29;
+        assert_eq!(
+            state.request(target, 2, false, true, false, || panic!("no route")),
+            ScriptFollowPlan::Rebuild
+        );
+        assert_eq!(state.retries, 0);
+    }
+
+    #[test]
+    fn script_follow_fast_lane_precedes_endpoint_refresh_without_snapping() {
+        let route = ScriptRoute::new(&[
+            Vec3::new(0., 0., 0.),
+            Vec3::new(0., 0., 100.),
+            Vec3::new(0., 0., 200.),
+        ])
+        .unwrap();
+        let target = Vec3::new(0., 999., 400.);
+        assert!(matches!(
+            route
+                .steer_follow(
+                    Vec3::new(0., 0., 165.),
+                    Vec3::BACK,
+                    80.,
+                    true,
+                    false,
+                    target
+                )
+                .unwrap(),
+            ScriptFollowSteering::Movement(ScriptRouteSteering::Velocity(_))
+        ));
+        assert!(matches!(
+            route
+                .steer_follow(
+                    Vec3::new(0., 0., 165.),
+                    Vec3::FRONT,
+                    80.,
+                    true,
+                    false,
+                    target
+                )
+                .unwrap(),
+            ScriptFollowSteering::Refresh
+        ));
+        assert!(matches!(
+            route
+                .steer_follow(
+                    Vec3::new(0., 0., 201.),
+                    Vec3::FRONT,
+                    80.,
+                    true,
+                    false,
+                    target
+                )
+                .unwrap(),
+            ScriptFollowSteering::Refresh
+        ));
+    }
+
+    #[test]
+    fn script_follow_near_retirement_ignores_target_height_but_not_physical_height() {
+        let route = ScriptRoute::new(&[Vec3::new_zeros(), Vec3::new(0., 0., 100.)]).unwrap();
+        let target = Vec3::new(0., 999., 0.);
+        assert!(matches!(
+            route
+                .steer_follow(Vec3::new_zeros(), Vec3::BACK, 80., true, false, target)
+                .unwrap(),
+            ScriptFollowSteering::Movement(ScriptRouteSteering::Finished(None))
+        ));
+        assert!(matches!(
+            route
+                .steer_follow(Vec3::new(0., 12., 0.), Vec3::BACK, 80., true, false, target)
+                .unwrap(),
+            ScriptFollowSteering::Movement(ScriptRouteSteering::Velocity(_))
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_TRACKED_ROUTE_ORACLE from original steering and actual follow refresh"]
+    fn script_follow_steering_matches_original_branches_and_forced_request_order() {
+        use crate::openpal3::scene::{ScriptPathCell, script_line_visible};
+
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_TRACKED_ROUTE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let vector = |v: &serde_json::Value| {
+            Vec3::new(
+                v[0].as_f64().unwrap() as f32,
+                v[1].as_f64().unwrap() as f32,
+                v[2].as_f64().unwrap() as f32,
+            )
+        };
+        for case in native["cases"].as_array().unwrap() {
+            let points = case["path"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(vector)
+                .collect::<Vec<_>>();
+            let route = ScriptRoute::new(&points).unwrap();
+            let position = vector(&case["position"]);
+            let target = vector(&case["target"]);
+            let steering = if case["tracking"] == 0 {
+                ScriptFollowSteering::Movement(
+                    route
+                        .steer(
+                            position,
+                            vector(&case["forward"]),
+                            80.,
+                            case["visible"] == 1,
+                            case["pending"] == 1,
+                        )
+                        .unwrap(),
+                )
+            } else {
+                route
+                    .steer_follow(
+                        position,
+                        vector(&case["forward"]),
+                        80.,
+                        case["visible"] == 1,
+                        case["pending"] == 1,
+                        target,
+                    )
+                    .unwrap()
+            };
+            match steering {
+                ScriptFollowSteering::Movement(ScriptRouteSteering::Velocity(velocity)) => {
+                    assert!(
+                        case["branch"] == "fast" || case["branch"] == "route",
+                        "{case}"
+                    );
+                    assert_eq!(
+                        serde_json::json!(bits(velocity)),
+                        case["after"]["saved_velocity"],
+                        "{case}"
+                    );
+                }
+                ScriptFollowSteering::Movement(ScriptRouteSteering::Finished(snap)) => {
+                    assert_eq!(case["result"], 1, "{case}");
+                    assert_eq!(snap.is_some(), case["branch"] == "finish", "{case}");
+                    if let Some(snap) = snap {
+                        assert_eq!(
+                            serde_json::json!([bits(snap)]),
+                            case["candidates"],
+                            "{case}"
+                        );
+                    } else {
+                        assert!(case["candidates"].as_array().unwrap().is_empty(), "{case}");
+                    }
+                }
+                ScriptFollowSteering::Refresh => {
+                    assert_eq!(case["branch"], "refresh", "{case}");
+                    let mut state = ScriptFollowState {
+                        target,
+                        layer: 0,
+                        tracking: true,
+                        retries: 30,
+                    };
+                    let start = (
+                        (position.x / 12.).trunc() as i32,
+                        (position.z / 12.).trunc() as i32,
+                    );
+                    let end = (
+                        (target.x / 12.).trunc() as i32,
+                        (target.z / 12.).trunc() as i32,
+                    );
+                    let mut events = vec!["refresh", "follow"];
+                    let plan = state.request(target, 0, true, true, true, || {
+                        events.push("visibility");
+                        script_line_visible(start, end, |(x, z)| {
+                            if !(0..8).contains(&x) || !(0..8).contains(&z) {
+                                return None;
+                            }
+                            let blocked = (case["terrain"] == "wall" && x == 3)
+                                || (case["terrain"] == "start" && (x, z) == start);
+                            Some(ScriptPathCell::from_object(
+                                if blocked { 0 } else { 3 },
+                                None,
+                            ))
+                        })
+                    });
+                    if plan == ScriptFollowPlan::Rebuild {
+                        events.push("plan");
+                    }
+                    let actual = case["events"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|event| event["kind"].as_str().unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(events, actual, "{case}");
+                    let follow = &case["events"][1];
+                    assert_eq!(follow["forced"], 1, "{case}");
+                    assert_eq!(follow["retained_pointer"], true, "{case}");
+                    assert_eq!(
+                        serde_json::json!(bits(state.target)),
+                        follow["target"],
+                        "{case}"
+                    );
+                    assert_eq!(u64::from(state.layer), follow["layer"], "{case}");
+                    assert_eq!(follow["mode"], case["before"]["locomotion"], "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_MONSTER_PATH_OWNER_ORACLE from local original request calls"]
+    fn script_follow_matches_original_request_dispatch_and_retained_state() {
+        use crate::openpal3::scene::{ScriptPathCell, script_line_visible};
+
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_MONSTER_PATH_OWNER_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["cases"].as_array().unwrap() {
+            if case["request"] != "follow" {
+                continue;
+            }
+            let target = Vec3::new(
+                case["target"][0].as_f64().unwrap() as f32,
+                case["target"][1].as_f64().unwrap() as f32,
+                case["target"][2].as_f64().unwrap() as f32,
+            );
+            let mut state = ScriptFollowState {
+                retries: case["counter"].as_i64().unwrap() as i32,
+                ..Default::default()
+            };
+            let mut events = Vec::new();
+            let plan = state.request(
+                target,
+                0,
+                case["before"]["work"] == 2,
+                true,
+                case["forced"] == true,
+                || {
+                    events.push("visibility");
+                    script_line_visible((1, 1), (6, 6), |(x, z)| {
+                        if !(0..8).contains(&x) || !(0..8).contains(&z) {
+                            return None;
+                        }
+                        let blocked = (case["terrain"] == "wall" && x == 3)
+                            || (case["terrain"] == "start" && (x, z) == (1, 1));
+                        Some(ScriptPathCell::from_object(
+                            if blocked { 0 } else { 2 },
+                            None,
+                        ))
+                    })
+                },
+            );
+            if plan == ScriptFollowPlan::Rebuild {
+                events.push("plan");
+            }
+            assert_eq!(serde_json::json!(events), case["request_events"], "{case}");
+            assert_eq!(i64::from(state.retries), case["retry"], "{case}");
+            assert_eq!(u64::from(state.tracking), case["tracked"], "{case}");
+            assert_eq!(
+                serde_json::json!(bits(state.target)),
+                case["after"]["target"]
+            );
+            assert_eq!(
+                u64::from(state.tracking),
+                case["retired_tracking"],
+                "{case}"
+            );
+            state.stop();
+            assert_eq!(
+                u64::from(state.tracking),
+                case["stopped_tracking"],
+                "{case}"
+            );
+            assert_eq!(i64::from(state.retries), case["retry"], "{case}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_TRACKED_ROUTE_ORACLE from actual NPC/party refresh frames"]
+    fn script_follow_refresh_composes_with_original_frame_velocity_and_search_failure() {
+        use crate::openpal3::scene::{
+            ScriptMotionMode, ScriptPathCell, ScriptVelocity, find_script_path, script_line_visible,
+        };
+
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_TRACKED_ROUTE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let vector = |v: &serde_json::Value| {
+            Vec3::new(
+                v[0].as_f64().unwrap() as f32,
+                v[1].as_f64().unwrap() as f32,
+                v[2].as_f64().unwrap() as f32,
+            )
+        };
+        let raw_vector = |v: &serde_json::Value| {
+            Vec3::new(
+                f32::from_bits(v[0].as_u64().unwrap() as u32),
+                f32::from_bits(v[1].as_u64().unwrap() as u32),
+                f32::from_bits(v[2].as_u64().unwrap() as u32),
+            )
+        };
+        for case in native["frames"].as_array().unwrap() {
+            let route = ScriptRoute::new(
+                &case["path"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(vector)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let position = vector(&case["position"]);
+            let target = vector(&case["target"]);
+            let start = (
+                (position.x / 12.).trunc() as i32,
+                (position.z / 12.).trunc() as i32,
+            );
+            let end = (
+                (target.x / 12.).trunc() as i32,
+                (target.z / 12.).trunc() as i32,
+            );
+            let cell = |(x, z)| {
+                if !(0..8).contains(&x) || !(0..8).contains(&z) {
+                    return None;
+                }
+                let blocked = (case["terrain"] == "wall" && x == 3)
+                    || (case["terrain"] == "start" && (x, z) == start);
+                Some(ScriptPathCell::from_object(
+                    if blocked { 0 } else { 3 },
+                    None,
+                ))
+            };
+            let mut velocity = ScriptVelocity {
+                current: raw_vector(&case["before"]["velocity"]),
+                desired: raw_vector(&case["before"]["saved_velocity"]),
+                acceleration: raw_vector(&case["before"]["acceleration"]),
+            };
+            let mut follow = ScriptFollowState {
+                target,
+                layer: 0,
+                tracking: true,
+                retries: 30,
+            };
+            let mut active = true;
+            let mut speed = 80.;
+            let mut events = Vec::new();
+            match route
+                .steer_follow(
+                    position,
+                    vector(&case["forward"]),
+                    speed,
+                    true,
+                    false,
+                    target,
+                )
+                .unwrap()
+            {
+                ScriptFollowSteering::Movement(ScriptRouteSteering::Velocity(desired)) => {
+                    events.extend(["fast", "acceleration"]);
+                    velocity.set_desired(desired, 800.);
+                }
+                ScriptFollowSteering::Refresh => {
+                    events.extend(["refresh", "follow"]);
+                    let plan = follow.request(target, 0, true, true, true, || {
+                        events.push("visibility");
+                        script_line_visible(start, end, cell)
+                    });
+                    if plan == ScriptFollowPlan::Rebuild {
+                        events.push("plan");
+                        active = find_script_path(start, end, cell).unwrap().is_some();
+                        if !active {
+                            events.push("retire");
+                            velocity.clear();
+                            speed = 0.;
+                        }
+                    }
+                }
+                _ => panic!("fixture must continue or refresh: {case}"),
+            }
+            let mode = if case["primary"] == 2 {
+                ScriptMotionMode::Party
+            } else {
+                ScriptMotionMode::Npc
+            };
+            let delta = case["delta"].as_f64().unwrap() as f32;
+            if active || matches!(mode, ScriptMotionMode::Npc) {
+                velocity.advance(mode, speed, delta);
+            }
+            let candidates = velocity
+                .candidate(position, delta)
+                .into_iter()
+                .map(bits)
+                .collect::<Vec<_>>();
+            if !candidates.is_empty() {
+                events.push("integration");
+            }
+            let actual_events = case["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|event| event["kind"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(events, actual_events, "{case}");
+            assert_eq!(
+                serde_json::json!(bits(velocity.current)),
+                case["after"]["velocity"],
+                "{case}"
+            );
+            assert_eq!(
+                serde_json::json!(bits(velocity.desired)),
+                case["after"]["saved_velocity"],
+                "{case}"
+            );
+            assert_eq!(
+                serde_json::json!(bits(velocity.acceleration)),
+                case["after"]["acceleration"],
+                "{case}"
+            );
+            assert_eq!(serde_json::json!(candidates), case["candidates"], "{case}");
+            assert_eq!(case["after"]["work"], if active { 2 } else { 0 }, "{case}");
+            assert_eq!(i64::from(follow.retries), case["after"]["retry"], "{case}");
+            assert_eq!(
+                u64::from(follow.tracking),
+                case["after"]["field_5b4"],
+                "{case}"
+            );
+        }
     }
 
     #[test]

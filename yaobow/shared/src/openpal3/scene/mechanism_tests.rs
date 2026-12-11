@@ -2601,14 +2601,39 @@ fn shipped_casting_tasks_reject_replaced_role_and_mesh_playback() {
     }
 }
 
+fn guard_reaction_poll_bound(assets: &AssetManager, source: usize) -> usize {
+    use common::store_ext::StoreExt2;
+
+    ["z05", "z142"]
+        .into_iter()
+        .map(|clip| {
+            fileformats::mv3::read_mv3(&mut std::io::Cursor::new(
+                assets
+                    .vfs()
+                    .read_to_end(assets.mv3_path(if source == 0 { "101" } else { "102" }, clip))
+                    .unwrap(),
+            ))
+            .unwrap()
+            .action_desc
+            .len()
+        })
+        .max()
+        .unwrap()
+        + 2
+}
+
 #[test]
-#[ignore = "requires PAL3_ASSET_PATH and PAL3_GUARD_POSE_ORACLE"]
+#[ignore = "requires PAL3_ASSET_PATH, PAL3_GUARD_POSE_ORACLE and PAL3_GUARD_RESIDENT_FATAL_ORACLE"]
 fn shipped_guard_acquisition_preserves_reactions_and_lethal_interruptions_follow_native_callbacks()
 {
     use super::RoleController;
     use crate::openpal3::combat::movement::attack_contact_point;
     let native: serde_json::Value = serde_json::from_slice(
         &std::fs::read(std::env::var("PAL3_GUARD_POSE_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let fatal_native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_GUARD_RESIDENT_FATAL_ORACLE").unwrap()).unwrap(),
     )
     .unwrap();
     let assets = Rc::new(AssetManager::new(
@@ -2677,7 +2702,13 @@ fn shipped_guard_acquisition_preserves_reactions_and_lethal_interruptions_follow
             if timing == "retired" {
                 entity.update(10.);
                 entity.update(0.);
-                host.advance(0.).unwrap();
+                for _ in 0..guard_reaction_poll_bound(&assets, source) {
+                    host.advance(0.).unwrap();
+                    if role.active_animation_name() != "z05" {
+                        break;
+                    }
+                }
+                assert_eq!(role.active_animation_name(), "z04");
             }
             if !lethal {
                 assert!(
@@ -2700,8 +2731,14 @@ fn shipped_guard_acquisition_preserves_reactions_and_lethal_interruptions_follow
                     assert_eq!(role.active_animation_name(), "z05");
                     entity.update(10.);
                     entity.update(0.);
-                    host.advance(0.).unwrap();
-                    assert!(host.advance(0.).unwrap().guards[0].1.started);
+                    let mut started = false;
+                    for _ in 0..guard_reaction_poll_bound(&assets, source) {
+                        started = host.advance(0.).unwrap().guards[0].1.started;
+                        if started {
+                            break;
+                        }
+                    }
+                    assert!(started);
                 }
                 assert_eq!(role.active_animation_name(), "z14");
                 let reference = native["cases"]
@@ -2721,6 +2758,8 @@ fn shipped_guard_acquisition_preserves_reactions_and_lethal_interruptions_follow
                 entity.update(10.);
                 entity.update(0.);
                 assert!(host.advance(0.).unwrap().guards[0].1.activated);
+                assert!(host.advance(0.).unwrap().guards[0].1.finished);
+                assert_eq!(role.active_animation_name(), "z141");
             } else {
                 assert_eq!(
                     host.commands()
@@ -2743,26 +2782,42 @@ fn shipped_guard_acquisition_preserves_reactions_and_lethal_interruptions_follow
                 );
                 entity.update(10.);
                 entity.update(0.);
-                host.advance(0.).unwrap();
-                assert!(host.advance(0.).unwrap().guards[0].1.started);
-                assert_eq!(role.active_animation_name(), "z14");
-                // Native50eda0 completes a disabled actor without an over signal.
-                assert!(host.advance(0.).unwrap().guards[0].1.activated);
-                let reference = native["cases"]
+                for _ in 0..guard_reaction_poll_bound(&assets, source) {
+                    let step = host.advance(0.).unwrap();
+                    assert!(step.guards.is_empty());
+                    assert_ne!(role.active_animation_name(), "z14");
+                    if role.active_animation_name() == "z18" {
+                        break;
+                    }
+                }
+                assert_eq!(role.active_animation_name(), "z18");
+                assert!(
+                    !host
+                        .commands()
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .defending
+                );
+                let reference = fatal_native["cases"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .find(|case| {
-                        case["source"] == source && case["variant"] == "lethal_interrupted"
+                        case["source"] == source
+                            && case["delta"] == -200
+                            && case["reacting"] == false
+                            && case["prefill"] == false
+                            && case["paused"] == false
                     })
                     .unwrap();
-                assert_eq!(reference["frames"][17]["actor"]["defending"], true);
+                assert_eq!(reference["plays"].as_array().unwrap().len(), 2);
+                assert_eq!(
+                    reference["frames"].as_array().unwrap().last().unwrap()["state"]["defending"],
+                    false
+                );
             }
-            assert!(host.advance(0.).unwrap().guards[0].1.finished);
-            assert_eq!(
-                role.active_animation_name(),
-                if lethal { "z18" } else { "z141" }
-            );
             assert!(host.blocked().is_none());
             host.arena().scene.unload();
         }
@@ -3055,8 +3110,13 @@ fn shipped_guard_interruptions_restart_the_pose_and_guard_over_precedes_later_ac
             }
             entity.update(10.);
             entity.update(0.);
-            host.advance(0.).unwrap();
-            let next = host.advance(0.).unwrap();
+            let mut next = host.advance(0.).unwrap();
+            for _ in 0..guard_reaction_poll_bound(&assets, source) {
+                if next.guards[0].1.started || next.guards[0].1.finished {
+                    break;
+                }
+                next = host.advance(0.).unwrap();
+            }
             if variant == "same_scan" {
                 assert!(next.guards[0].1.finished);
             } else {

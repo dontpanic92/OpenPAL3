@@ -23,7 +23,7 @@ impl Default for SpellScroll {
 }
 
 impl SpellScroll {
-    fn new(count: usize, first: usize) -> Self {
+    pub fn new(count: usize, first: usize) -> Self {
         let maximum = count.saturating_sub(5);
         let first = first.min(maximum);
         let thumb = Self::position(maximum, first);
@@ -274,6 +274,34 @@ mod tests {
         assert_eq!(events, expected, "{step}");
         assert_state(scroll, &step["after"]);
         assert_pieces(scroll, &step["images"]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SPELL_PHYSICAL_MOUSE_ORACLE from local original executable"]
+    fn original_physical_mouse_drives_scroll_state_and_pressed_artwork() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_PHYSICAL_MOUSE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["cases"].as_array().unwrap() {
+            let mut mouse = super::super::spell_selection::SpellMouse::default();
+            let mut scroll = SpellScroll::new(8, 0);
+            for step in case["steps"].as_array().unwrap() {
+                let input =
+                    mouse.update(step["down"] == true, step["now"].as_u64().unwrap() as u32);
+                scroll.update(
+                    8,
+                    std::array::from_fn(|i| step["mouse"][i].as_i64().unwrap() as i32),
+                    0,
+                    input.clicked,
+                    input.held,
+                    step["milliseconds"].as_f64().unwrap() as f32 / 1000.,
+                );
+                assert_state(&scroll, &step["scrollbar"]);
+                assert_pieces(&mut scroll, &step["images"]);
+                assert_state(&scroll, &step["painted_scrollbar"]);
+            }
+        }
     }
 
     #[test]

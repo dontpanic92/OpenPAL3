@@ -23,6 +23,56 @@ impl SpellKeys {
     }
 }
 
+#[derive(Default)]
+pub(super) struct SpellMouse {
+    physical: bool,
+    record: [u32; 4],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SpellMouseInput {
+    pub clicked: bool,
+    pub first_clicked: bool,
+    pub held: bool,
+}
+
+impl SpellMouse {
+    pub fn target_clicked(&self) -> bool {
+        self.record[3] == 1 && matches!(self.record[0] & 15, 1 | 2)
+    }
+
+    pub fn update(&mut self, down: bool, now: u32) -> SpellMouseInput {
+        let held = self.physical;
+        self.physical = down;
+        let [flag, idle_since, previous_flag, count] = &mut self.record;
+        if !held {
+            *count = 0;
+            if *idle_since == 0 {
+                // 402a90 retains the flag on the first idle frame after release.
+                *idle_since = now;
+            } else {
+                *flag = 0;
+                if now.wrapping_sub(*idle_since) > 100 {
+                    *previous_flag = 0;
+                }
+            }
+        } else {
+            if *idle_since != 0 {
+                *flag = if *previous_flag == 0 { 1 } else { 2 };
+                *previous_flag = *flag;
+                *count = 0;
+            }
+            *idle_since = 0;
+            *count = count.wrapping_add(1);
+        }
+        SpellMouseInput {
+            clicked: *count == 1,
+            first_clicked: *count == 1 && *flag == 1,
+            held: *flag == 1,
+        }
+    }
+}
+
 /// Native 43e8a0 adds padding8 to the authored list inset [2,-4].
 pub(super) fn row_text_positions(row: usize) -> [[f32; 2]; 3] {
     [0., 96., 133.].map(|column| [LIST[0] + 10. + column, LIST[1] + 4. + row as f32 * 19.])
@@ -185,6 +235,54 @@ mod tests {
             (false, false),
         ] {
             assert_eq!(keys.update([down, false, false]), [edge, false, false]);
+        }
+    }
+
+    #[test]
+    fn spell_mouse_filters_rapid_row_clicks_but_not_arrow_edges_and_retains_release_flag() {
+        for gap in [100, 101] {
+            let mut mouse = SpellMouse::default();
+            mouse.update(false, 1);
+            mouse.update(true, 2);
+            let first = mouse.update(false, 3);
+            assert!(first.clicked && first.first_clicked && first.held);
+            let released = mouse.update(false, 4);
+            assert!(!released.clicked && released.held);
+            let pressed = mouse.update(true, 4 + gap);
+            assert!(!pressed.clicked && !pressed.held);
+            let second = mouse.update(false, 5 + gap);
+            assert!(second.clicked);
+            assert_eq!(second.first_clicked, gap > 100);
+            assert_eq!(second.held, gap > 100);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SPELL_PHYSICAL_MOUSE_ORACLE from local original executable"]
+    fn original_physical_mouse_records_match_click_classification_and_trailing_hold() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_PHYSICAL_MOUSE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in ["cases", "tabs", "clocks"]
+            .into_iter()
+            .flat_map(|group| native[group].as_array().unwrap())
+        {
+            let mut mouse = SpellMouse::default();
+            for step in case["steps"].as_array().unwrap() {
+                let input =
+                    mouse.update(step["down"] == true, step["now"].as_u64().unwrap() as u32);
+                let expected: [u32; 4] =
+                    std::array::from_fn(|i| step["logical"][i].as_u64().unwrap() as u32);
+                assert_eq!(mouse.record, expected, "{step}");
+                assert_eq!(input.clicked, expected[3] == 1);
+                assert_eq!(input.first_clicked, expected[3] == 1 && expected[0] == 1);
+                assert_eq!(input.held, expected[0] == 1);
+                assert_eq!(
+                    mouse.target_clicked(),
+                    expected[3] == 1 && matches!(expected[0] & 15, 1 | 2)
+                );
+            }
         }
     }
 

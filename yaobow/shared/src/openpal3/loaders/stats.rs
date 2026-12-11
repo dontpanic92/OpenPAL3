@@ -216,6 +216,41 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_ROLE_LOCOMOTION_PROFILE_ORACLE"]
+    fn original_world_locomotion_selectors_match_native_database_records() {
+        use common::store_ext::StoreExt2;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let database = vfs
+            .read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+            .unwrap();
+        let combat = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap();
+        let data = StatsData::load(&database, &combat).unwrap();
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ROLE_LOCOMOTION_PROFILE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let definitions = native["definitions"].as_array().unwrap();
+        assert_eq!(definitions.len(), 167);
+        for expected in definitions {
+            let role = data
+                .combat_role(expected["id"].as_u64().unwrap() as u32)
+                .unwrap();
+            assert_eq!(
+                u64::from(role.free_speed_class),
+                expected["free"].as_u64().unwrap(),
+                "{expected}"
+            );
+            assert_eq!(
+                u64::from(role.chase_speed_class),
+                expected["attack"].as_u64().unwrap(),
+                "{expected}"
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
     fn original_magic_catalog_preserves_names_roles_and_spell_book_mapping() {
         use common::store_ext::StoreExt2;

@@ -27,7 +27,10 @@ use std::rc::Rc;
 use super::error::EntityError;
 use super::scene::Nav;
 use super::script_action::{ScriptAction, ScriptActionPhase};
-use super::script_movement::ScriptBackStep;
+use super::script_movement::{
+    ScriptMotionMode, ScriptMotionPose, ScriptStraightMotion, ScriptVelocity,
+};
+use super::{ScriptFollowPlanner, ScriptRoute};
 
 #[derive(PartialEq, Copy, Clone, Debug)]
 pub enum RoleAnimationRepeatMode {
@@ -101,8 +104,12 @@ pub struct RoleController {
     script_action: RefCell<Option<ScriptAction>>,
     // Native role+500 survives RoleStop independently of the current clip.
     script_held: Cell<bool>,
-    script_movement: RefCell<Option<ScriptBackStep>>,
+    script_movement: RefCell<Option<ScriptStraightMotion>>,
+    script_follow_planner: RefCell<Option<Rc<dyn ScriptFollowPlanner>>>,
     script_height_navigation: RefCell<Option<Rc<Nav>>>,
+    script_pose: Cell<Option<ScriptMotionPose>>,
+    script_kind: Cell<u8>,
+    script_walk_speed_override: Cell<u32>,
 }
 
 /// Captures an actual role instance, never an authored ID to look up after battle.
@@ -201,7 +208,11 @@ impl RoleController {
             script_action: RefCell::new(None),
             script_held: Cell::new(false),
             script_movement: RefCell::new(None),
+            script_follow_planner: RefCell::new(None),
             script_height_navigation: RefCell::new(None),
+            script_pose: Cell::new(None),
+            script_kind: Cell::new(0),
+            script_walk_speed_override: Cell::new(0),
         };
         if asset_mgr.game().is_pal3_family() {
             // Native roles bind their initial clip even when authored absent.
@@ -423,6 +434,7 @@ impl RoleController {
         let loaded = self.try_play_anim(name, mode);
         let anim = self.active_anim();
         let component = anim.inner::<AnimatedMeshComponent>();
+        component.set_playback_rate(1.);
         component.set_hold_enabled(false);
         component.set_playback_paused(!self.is_active());
         component.set_capture_animation_events(true);
@@ -479,57 +491,272 @@ impl RoleController {
         let transform = self.entity.transform();
         let transform = transform.borrow();
         let matrix = transform.matrix();
-        let direction = Vec3::normalized(&Vec3::new(matrix[0][2], 0., matrix[2][2]));
-        self.script_movement.replace(Some(ScriptBackStep::new(
-            transform.position(),
-            direction,
-            distance,
-        )));
+        let direction = Vec3::normalized(&Vec3::new(matrix[0][2], -0., matrix[2][2]));
+        let logical = transform.position();
+        let position = self.script_pose.get().map_or(logical, |pose| {
+            Vec3::new(logical.x, pose.physical.y, logical.z)
+        });
+        self.script_movement
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                ScriptStraightMotion::new(ScriptVelocity {
+                    current: Vec3::new_zeros(),
+                    desired: Vec3::new_zeros(),
+                    acceleration: Vec3::new_zeros(),
+                })
+            })
+            .request_back_step(position, direction, distance);
     }
 
     pub(crate) fn cancel_script_movement(&self) {
-        self.script_movement.replace(None);
+        if let Some(movement) = self.script_movement.borrow_mut().as_mut() {
+            movement.stop();
+        }
+    }
+
+    /// Installs ordinary work2; path requests and monster replanning are external.
+    pub fn start_script_route(&self, route: ScriptRoute, speed: f32, force: f32) {
+        self.script_movement
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                ScriptStraightMotion::new(ScriptVelocity {
+                    current: Vec3::new_zeros(),
+                    desired: Vec3::new_zeros(),
+                    acceleration: Vec3::new_zeros(),
+                })
+            })
+            .request_route(route, speed, force);
+    }
+
+    /// Requires a verified scene planner; no SCE or monster caller is enabled here.
+    pub fn start_script_follow(
+        &self,
+        target: Vec3,
+        layer: u32,
+        forced: bool,
+        settings: [f32; 2],
+        planner: Rc<dyn ScriptFollowPlanner>,
+    ) -> anyhow::Result<()> {
+        let pose = self
+            .script_pose
+            .get()
+            .ok_or_else(|| anyhow::anyhow!("PAL3 follow requires an initialized physical pose"))?;
+        anyhow::ensure!(
+            self.script_height_navigation.borrow().is_some(),
+            "PAL3 follow requires bound ground navigation"
+        );
+        let logical = self.entity.transform().borrow().position();
+        let position = Vec3::new(logical.x, pose.physical.y, logical.z);
+        let mut initial = ScriptStraightMotion::new(ScriptVelocity {
+            current: Vec3::new_zeros(),
+            desired: Vec3::new_zeros(),
+            acceleration: Vec3::new_zeros(),
+        });
+        let mut movement = self.script_movement.borrow_mut();
+        movement.as_mut().unwrap_or(&mut initial).request_follow(
+            position,
+            target,
+            self.nav_layer() as u32,
+            layer,
+            forced,
+            settings,
+            planner.as_ref(),
+        )?;
+        if movement.is_none() {
+            *movement = Some(initial);
+        }
+        self.script_follow_planner.replace(Some(planner));
+        Ok(())
     }
 
     pub(super) fn set_script_height_navigation(&self, nav: Rc<Nav>) {
         self.script_height_navigation.replace(Some(nav));
     }
 
+    pub(super) fn set_script_movement_source(&self, kind: u8, walk_speed_override: u32) {
+        self.script_kind.set(kind);
+        self.script_walk_speed_override.set(walk_speed_override);
+    }
+
+    #[cfg(test)]
+    pub(super) fn script_movement_source(&self) -> (u8, u32) {
+        (
+            self.script_kind.get(),
+            self.script_walk_speed_override.get(),
+        )
+    }
+
+    pub(super) fn set_script_pose(&self, pose: ScriptMotionPose) {
+        self.entity
+            .transform()
+            .borrow_mut()
+            .set_position(&pose.logical);
+        self.script_pose.set(Some(pose));
+    }
+
+    pub(crate) fn place_script_grid(&self, cell: (i32, i32)) -> Option<Vec3> {
+        let target = self
+            .script_height_navigation
+            .borrow()
+            .as_ref()?
+            .role_grid_position(self.nav_layer(), cell)?;
+        self.place_script_position(target)
+    }
+
+    pub(super) fn place_script_position(&self, target: Vec3) -> Option<Vec3> {
+        let navigation = self.script_height_navigation.borrow();
+        let nav = navigation.as_ref()?;
+        let logical = self.entity.transform().borrow().position();
+        let mut pose = self.script_pose.get().unwrap_or(ScriptMotionPose {
+            physical: Vec3::new(logical.x, 0., logical.z),
+            ground: Vec3::new_zeros(),
+            logical,
+            previous: Vec3::new_zeros(),
+        });
+        pose.place(target, false, |position| {
+            nav.role_ground_height(self.nav_layer(), position)
+        });
+        self.set_script_pose(pose);
+        Some(pose.logical)
+    }
+
     pub(crate) fn stop_script_work(&self) {
         self.cancel_script_movement();
-        self.idle();
+        if let Some(mut pose) = self.script_pose.get() {
+            pose.previous = pose.physical;
+            self.script_pose.set(Some(pose));
+        }
+        self.clear_script_action();
+        if !self.select_script_locomotion(0) {
+            self.idle();
+        }
+        self.state.replace(RoleState::Idle);
+    }
+
+    pub(crate) fn select_script_locomotion(&self, mode: i32) -> bool {
+        let (preferred, fallback, rate) = super::script_movement::locomotion_animation(
+            &self.model_name(),
+            self.script_kind.get(),
+            mode,
+        );
+        let state = self.state();
+        let mut selected = false;
+        for name in preferred.into_iter().chain(std::iter::once(fallback)) {
+            if self.active_animation_name() == name {
+                selected = true;
+                break;
+            }
+            if !self.prepare_anim(name) {
+                continue;
+            }
+            let animation = self.animations.get(name).unwrap().value().clone();
+            let previous = self.active_animation();
+            if self.play_anim_mesh_internal(
+                name.into(),
+                animation,
+                RoleAnimationRepeatMode::Loop,
+                true,
+            ) {
+                previous
+                    .inner::<AnimatedMeshComponent>()
+                    .set_capture_animation_events(false);
+                selected = true;
+                break;
+            }
+        }
+        let animation = self.active_animation();
+        let component = animation.inner::<AnimatedMeshComponent>();
+        component.set_playback_rate(rate);
+        if selected {
+            let action = self.script_action.borrow();
+            component.set_capture_animation_events(action.is_some());
+            component.set_playback_paused(
+                !self.is_active()
+                    || action
+                        .as_ref()
+                        .is_some_and(|action| action.phase == ScriptActionPhase::Held),
+            );
+        }
+        self.state.replace(state);
+        selected
     }
 
     fn advance_script_movement(&self, delta_sec: f32) {
-        let position = self.entity.transform().borrow().position();
-        let candidate = self
-            .script_movement
-            .borrow_mut()
-            .as_mut()
-            .and_then(|work| work.advance(position, delta_sec));
-        if let Some(mut candidate) = candidate {
-            let height = self
-                .script_height_navigation
-                .borrow()
-                .as_ref()
-                .map(|nav| nav.role_ground_height(self.nav_layer(), &candidate));
-            if let Some(height) = height {
-                let held = self
-                    .script_action
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|action| action.phase == ScriptActionPhase::Held);
-                // Native 412170..4121c8 keeps the old pose and retires non-action work.
-                if !held && (f64::from(height) - f64::from(position.y)).abs() > 45. {
-                    self.stop_script_work();
-                    return;
+        let forward = {
+            let transform = self.entity.transform();
+            let transform = transform.borrow();
+            let matrix = transform.matrix();
+            Vec3::new(matrix[0][2], matrix[1][2], matrix[2][2])
+        };
+        let logical = self.entity.transform().borrow().position();
+        let native_pose = self.script_pose.get();
+        let mut pose = native_pose.unwrap_or(ScriptMotionPose {
+            physical: logical,
+            ground: logical,
+            logical,
+            previous: logical,
+        });
+        pose.physical.x = logical.x;
+        pose.physical.z = logical.z;
+        pose.logical = logical;
+        let held = self
+            .script_action
+            .borrow()
+            .as_ref()
+            .is_some_and(|action| action.phase == ScriptActionPhase::Held);
+        let navigation = self.script_height_navigation.borrow();
+        let nav = navigation.as_ref();
+        let follow_planner = self.script_follow_planner.borrow().clone();
+        let mut candidate = None;
+        let mut rolled_back;
+        {
+            let mut movement = self.script_movement.borrow_mut();
+            let Some(movement) = movement.as_mut() else {
+                return;
+            };
+            rolled_back = movement.advance_with_follow_navigation(
+                &mut pose,
+                if self.script_kind.get() == 0xff {
+                    ScriptMotionMode::Party
+                } else {
+                    ScriptMotionMode::Npc
+                },
+                delta_sec,
+                native_pose.is_none() || nav.is_none(),
+                !held,
+                forward,
+                self.nav_layer() as u32,
+                follow_planner.as_deref(),
+                |position| {
+                    candidate = Some(position);
+                    true
+                },
+                |position| nav.unwrap().role_ground_height(self.nav_layer(), position),
+            );
+            if native_pose.is_none() {
+                if let Some(mut position) = candidate {
+                    if let Some(nav) = nav {
+                        position.y = nav.role_ground_height(self.nav_layer(), &position);
+                        if !held && (f64::from(position.y) - f64::from(logical.y)).abs() > 45. {
+                            movement.retire();
+                            rolled_back = true;
+                            position = logical;
+                        }
+                    }
+                    pose.logical = position;
                 }
-                candidate.y = height;
             }
+        }
+        if native_pose.is_some() {
+            self.set_script_pose(pose);
+        } else if candidate.is_some() {
             self.entity
                 .transform()
                 .borrow_mut()
-                .set_position(&candidate);
+                .set_position(&pose.logical);
+        }
+        if rolled_back {
+            self.idle();
         }
     }
 
@@ -572,14 +799,14 @@ impl RoleController {
             .get(&anim_name)
             .map(|anim| anim.value().clone());
         if let Some(anim) = cached {
-            return self.play_anim_mesh_internal(anim_name, anim, repeat_mode);
+            return self.play_anim_mesh_internal(anim_name, anim, repeat_mode, false);
         }
         let rendering = self.entity.get_rendering_component();
         if let Some(anim) =
             self.asset_mgr
                 .load_role_anim(self.entity.clone(), &self.model_name(), &anim_name)
         {
-            if self.play_anim_mesh_internal(anim_name, anim, repeat_mode) {
+            if self.play_anim_mesh_internal(anim_name, anim, repeat_mode, false) {
                 return true;
             }
         }
@@ -593,7 +820,7 @@ impl RoleController {
         anim: ComRc<IAnimatedMeshComponent>,
         repeat_mode: RoleAnimationRepeatMode,
     ) {
-        if !self.play_anim_mesh_internal(anim_name, anim, repeat_mode) {
+        if !self.play_anim_mesh_internal(anim_name, anim, repeat_mode, false) {
             if let Some(previous) = self.animations.get(self.active_anim_name.borrow().as_str()) {
                 previous.inner::<AnimatedMeshComponent>().on_loading();
             }
@@ -606,6 +833,7 @@ impl RoleController {
         anim_name: String,
         anim: ComRc<IAnimatedMeshComponent>,
         repeat_mode: RoleAnimationRepeatMode,
+        preserve_script_action: bool,
     ) -> bool {
         if !anim
             .inner::<AnimatedMeshComponent>()
@@ -613,7 +841,9 @@ impl RoleController {
         {
             return false;
         }
-        self.clear_script_action();
+        if !preserve_script_action {
+            self.clear_script_action();
+        }
         if self.asset_mgr.game().is_pal3_family() {
             anim.inner::<AnimatedMeshComponent>()
                 .set_playback_paused(!self.is_active());
@@ -653,6 +883,14 @@ impl RoleController {
     pub fn replay_anim(&self) {
         self.playback_id.set(self.playback_id.get().wrapping_add(1));
         self.active_anim().value().play(true);
+    }
+
+    pub(crate) fn replay_anim_preserving_events(&self) {
+        self.playback_id.set(self.playback_id.get().wrapping_add(1));
+        self.state.replace(RoleState::PlayingAnimation);
+        self.active_anim()
+            .inner::<AnimatedMeshComponent>()
+            .replay_preserving_animation_events();
     }
 
     pub fn run(&self) {
@@ -720,6 +958,7 @@ impl RoleController {
             self.idle_anim_name.clone(),
             animation,
             RoleAnimationRepeatMode::Loop,
+            false,
         ) {
             self.entity.set_rendering_component(previous);
             return false;
@@ -818,7 +1057,17 @@ impl IComponentImpl for RoleController {
         }
     }
 
-    fn on_unloading(&self) {}
+    fn on_unloading(&self) {
+        if self.asset_mgr.game().is_pal3_family() {
+            // Native 412680 drops the path/follow owner, not retained work/velocity.
+            self.set_native_presence(0);
+            self.script_follow_planner.take();
+            self.script_height_navigation.take();
+            if let Some(movement) = self.script_movement.borrow_mut().as_mut() {
+                movement.release_scene_route();
+            }
+        }
+    }
 
     fn on_updating(&self, delta_sec: f32) -> crosscom::Void {
         if self.is_active() {
@@ -1013,6 +1262,8 @@ pub fn create_animated_mesh_from_mv3<P: AsRef<Path>>(
     }
     animated_mesh.set_morph_targets(morph_targets, hold_time);
     animated_mesh.set_animation_events(events);
+    // gbVisNode's eight-slot ring leaves one slot empty and rejects new overflow.
+    animated_mesh.set_animation_event_capacity(7);
 
     Ok(ComRc::from_object(animated_mesh))
 }
@@ -1992,6 +2243,171 @@ pub(crate) mod actor_animation_tests {
         (ComRc::from_object(role), mesh)
     }
 
+    fn clock_clip(entity: ComRc<IEntity>) -> ComRc<IAnimatedMeshComponent> {
+        let (_, clip) = fixture_for_entity(entity);
+        clip.inner::<AnimatedMeshComponent>()
+            .set_attachment_sampler(Rc::new(|_, time| {
+                let mut matrix = Mat44::new_identity();
+                matrix[0][3] = time;
+                Some(matrix)
+            }));
+        clip
+    }
+
+    #[test]
+    fn script_locomotion_preserves_action_and_work_and_scales_only_the_body_clock() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let entity = CoreEntity::create("locomotion".into(), true);
+            let (controller, _) = fixture_for_game(entity.clone(), game);
+            let role = controller.inner::<RoleController>();
+            let clip = clock_clip(entity);
+            role.animations.insert("z4".into(), clip.clone());
+            role.play_script_action("attack", 2);
+            role.on_updating(0.125);
+            role.start_script_back_step(75.);
+            let action = format!("{:?}", role.script_action.borrow());
+            let work = format!("{:?}", role.script_movement.borrow());
+            let state = role.state();
+            assert!(role.select_script_locomotion(2));
+            assert_eq!(format!("{:?}", role.script_action.borrow()), action);
+            assert_eq!(format!("{:?}", role.script_movement.borrow()), work);
+            assert_eq!(role.state(), state);
+            let component = clip.inner::<AnimatedMeshComponent>();
+            component.on_updating(0.125);
+            component.on_updating(0.);
+            assert_eq!(
+                role.attachment_transform("clock").unwrap()[0][3],
+                0.125 * 2.4
+            );
+            role.on_updating(0.125);
+            assert_eq!(role.script_action.borrow().as_ref().unwrap().elapsed, 0.25);
+            let playback = role.playback_id();
+            assert!(role.select_script_locomotion(1));
+            assert_eq!(role.playback_id(), playback);
+            assert!(!component.set_playback_rate(f32::NAN));
+            assert!(!component.set_playback_rate(-1.));
+            component.on_updating(0.125);
+            component.on_updating(0.);
+            assert_eq!(
+                role.attachment_transform("clock").unwrap()[0][3],
+                0.125 * 2.4 + 0.125
+            );
+            role.play_script_action("z4", 2);
+            component.on_updating(0.125);
+            component.on_updating(0.);
+            assert_eq!(role.attachment_transform("clock").unwrap()[0][3], 0.125);
+        }
+    }
+
+    #[test]
+    fn script_locomotion_keeps_held_actions_and_new_clips_paused() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let entity = CoreEntity::create("held locomotion".into(), true);
+            let (controller, attack) = fixture_for_game(entity.clone(), game);
+            let clip = clock_clip(entity);
+            let role = controller.inner::<RoleController>();
+            role.animations.insert("z4".into(), clip.clone());
+            attack
+                .inner::<AnimatedMeshComponent>()
+                .set_animation_events(vec![AnimationEvent::new("hold".into(), 0.)]);
+            role.play_script_action("attack", -2);
+            attack.inner::<AnimatedMeshComponent>().on_updating(0.);
+            role.on_updating(0.);
+            role.start_script_back_step(75.);
+            let action = format!("{:?}", role.script_action.borrow());
+            assert!(role.select_script_locomotion(2));
+            clip.inner::<AnimatedMeshComponent>().on_updating(5.);
+            assert_eq!(role.attachment_transform("clock").unwrap()[0][3], 0.);
+            assert_eq!(format!("{:?}", role.script_action.borrow()), action);
+            assert!(role.script_held.get());
+            assert!(role.script_task_active());
+        }
+    }
+
+    #[test]
+    fn script_stop_selects_native_default_once_and_missing_preferred_uses_cached_fallback() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            for name in ["z0", "z1"] {
+                let entity = CoreEntity::create("stop clock".into(), true);
+                let (controller, _) = fixture_for_game(entity.clone(), game);
+                let clip = clock_clip(entity);
+                let role = controller.inner::<RoleController>();
+                role.animations.insert(name.into(), clip.clone());
+                role.start_script_back_step(75.);
+                role.stop_script_work();
+                assert_eq!(role.active_animation_name(), name);
+                let component = clip.inner::<AnimatedMeshComponent>();
+                component.on_updating(0.125);
+                component.on_updating(0.);
+                let playback = role.playback_id();
+                role.stop_script_work();
+                assert_eq!(role.playback_id(), playback);
+                assert_eq!(role.attachment_transform("clock").unwrap()[0][3], 0.125);
+                assert!(!role.script_task_active());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; original MV3/MSH clips, CPU rendering only"]
+    fn original_locomotion_clips_use_native_prefix_selection_and_cached_stop_clock() {
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        ));
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let assets = Rc::new(AssetManager::new_for_game(
+                Rc::new(AlphaFactory::default()),
+                vfs.clone(),
+                game,
+            ));
+            for (model, default, running) in [("101", "c01", "c03"), ("252", "z1", "z3")] {
+                let entity =
+                    create_mv3_entity(assets.clone(), model, default, "clip asset".into(), true)
+                        .unwrap();
+                let owner = RoleController::get_role_controller(entity).unwrap();
+                let role = owner.inner::<RoleController>();
+                role.set_native_presence(1);
+                role.set_script_movement_source(if model == "101" { 0xff } else { 1 }, 0);
+                assert!(role.select_script_locomotion(2), "{model}");
+                assert_eq!(role.active_animation_name(), running, "{model}");
+                let clip = role.active_animation();
+                let component = clip.inner::<AnimatedMeshComponent>();
+                component.set_attachment_sampler(Rc::new(|_, time| {
+                    let mut matrix = Mat44::new_identity();
+                    matrix[0][3] = time;
+                    Some(matrix)
+                }));
+                component.on_updating(0.015625);
+                component.on_updating(0.);
+                let rate = if model == "101" { 1. } else { 2.4 };
+                assert_eq!(
+                    role.attachment_transform("clock").unwrap()[0][3],
+                    0.015625 * rate
+                );
+                role.stop_script_work();
+                assert_eq!(role.active_animation_name(), default, "{model}");
+                let clip = role.active_animation();
+                let component = clip.inner::<AnimatedMeshComponent>();
+                component.set_attachment_sampler(Rc::new(|_, time| {
+                    let mut matrix = Mat44::new_identity();
+                    matrix[0][3] = time;
+                    Some(matrix)
+                }));
+                component.on_updating(0.015625);
+                component.on_updating(0.);
+                let playback = role.playback_id();
+                role.stop_script_work();
+                assert_eq!(role.playback_id(), playback, "{model}");
+                assert_eq!(
+                    role.attachment_transform("clock").unwrap()[0][3],
+                    0.015625,
+                    "{model}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn pal3_role_active_preserves_clip_clock_and_queued_movement() {
         for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
@@ -2175,6 +2591,684 @@ pub(crate) mod actor_animation_tests {
         ))
     }
 
+    fn placement_navigation() -> Rc<Nav> {
+        use crate::openpal3::loaders::nav_loader::{NavFile, NavMap, NavMapPoint};
+        Rc::new(Nav::new(
+            NavFile {
+                version: 2,
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new(-192., 0., -192.),
+                    max_coord: Vec3::new(579.25, 0., 583.75),
+                    width: 64,
+                    height: 64,
+                    map: vec![
+                        vec![
+                            NavMapPoint {
+                                height: 10.,
+                                distance_to_border: 2
+                            };
+                            64
+                        ];
+                        64
+                    ],
+                }],
+                unknown2: vec![],
+            },
+            true,
+        ))
+    }
+
+    #[test]
+    fn explicit_script_stop_resets_candidate_to_physical_pose_without_republishing() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let entity = CoreEntity::create("stop".into(), true);
+            let (controller, _) = fixture_for_game(entity.clone(), game);
+            let role = controller.inner::<RoleController>();
+            role.set_script_pose(ScriptMotionPose {
+                physical: Vec3::new(10., 0., 20.),
+                ground: Vec3::new(10., 10., 20.),
+                logical: Vec3::new(10., 11., 20.),
+                previous: Vec3::new(99., 0., 99.),
+            });
+            role.start_script_back_step(75.);
+            role.stop_script_work();
+            let pose = role.script_pose.get().unwrap();
+            assert_eq!(
+                [pose.previous.x, pose.previous.y, pose.previous.z],
+                [10., 0., 20.]
+            );
+            assert_eq!(pose.ground.y, 10.);
+            assert_eq!(pose.logical.y, 11.);
+            assert_eq!(entity.transform().borrow().position().y, 11.);
+            assert!(!role.script_movement.borrow().as_ref().unwrap().active());
+        }
+    }
+
+    #[test]
+    fn script_grid_placement_keeps_physical_height_and_inactive_action_and_movement_work() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let entity = CoreEntity::create("placement".into(), true);
+            let (controller, _) = fixture_for_game(entity.clone(), game);
+            let role = controller.inner::<RoleController>();
+            role.set_script_height_navigation(placement_navigation());
+            role.set_script_pose(ScriptMotionPose {
+                physical: Vec3::new(100., 30., 200.),
+                ground: Vec3::new_zeros(),
+                logical: Vec3::new(100., -45.5, 200.),
+                previous: Vec3::new_zeros(),
+            });
+            role.play_script_action("attack", 2);
+            role.start_script_back_step(75.);
+            role.set_native_presence(0);
+            let playback = role.playback_id();
+            let action = format!("{:?}", role.script_action.borrow());
+            let work = format!("{:?}", role.script_movement.borrow());
+            for (cell, expected) in [
+                ((22, 22), Vec3::new(78., 11., 78.)),
+                ((-1, 22), Vec3::new(-198., 11., 78.)),
+                ((64, 0), Vec3::new(582., 1., -186.)),
+                ((0, 0), Vec3::new(-186., 11., -186.)),
+            ] {
+                let actual = role.place_script_grid(cell).unwrap();
+                assert_eq!(
+                    [actual.x, actual.y, actual.z],
+                    [expected.x, expected.y, expected.z]
+                );
+                let pose = role.script_pose.get().unwrap();
+                assert_eq!(pose.physical.y, 30.);
+                assert_eq!(pose.previous.y, 30.);
+                assert_eq!(pose.ground.y, expected.y - 1.);
+                assert_eq!(entity.transform().borrow().position().y, expected.y);
+                assert_eq!(role.playback_id(), playback);
+                assert_eq!(format!("{:?}", role.script_action.borrow()), action);
+                assert_eq!(format!("{:?}", role.script_movement.borrow()), work);
+                assert_eq!(role.presence(), 0);
+                role.on_updating(1.);
+                assert_eq!(entity.transform().borrow().position().y, expected.y);
+            }
+        }
+    }
+
+    #[test]
+    fn script_pose_backsteps_publish_lift_and_never_use_rendered_height_as_physical_y() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let entity = CoreEntity::create("physical-backstep".into(), true);
+            let (controller, _) = fixture_for_game(entity.clone(), game);
+            let role = controller.inner::<RoleController>();
+            role.set_script_height_navigation(placement_navigation());
+            role.set_script_pose(ScriptMotionPose {
+                physical: Vec3::new(10., 0., 30.),
+                ground: Vec3::new(10., 10., 30.),
+                logical: Vec3::new(10., 11., 30.),
+                previous: Vec3::new_zeros(),
+            });
+            role.start_script_back_step(75.);
+            role.on_updating(0.125);
+            let pose = role.script_pose.get().unwrap();
+            assert_eq!(pose.physical.y, 0.);
+            assert_eq!(pose.previous.y, 0.);
+            assert_eq!(pose.ground.y, 10.);
+            assert_eq!(pose.logical.y, 11.);
+            assert_eq!(entity.transform().borrow().position().y, 11.);
+            assert!(role.script_task_active());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ROUTE_GROUND_OWNER_ORACLE from original work2 actor frames"]
+    fn script_route_owner_updates_match_original_ground_frames_for_both_titles() {
+        use crate::openpal3::loaders::nav_loader::{NavFile, NavMap, NavMapPoint};
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ROUTE_GROUND_OWNER_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let point = |v: &serde_json::Value| {
+            Vec3::new(
+                v[0].as_f64().unwrap() as f32,
+                v[1].as_f64().unwrap() as f32,
+                v[2].as_f64().unwrap() as f32,
+            )
+        };
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            for (index, case) in native["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain(native["snaps"].as_array().unwrap())
+                .enumerate()
+                .filter(|(_, case)| case["accept"] == true)
+            {
+                let entity = CoreEntity::create("native-route-owner".into(), true);
+                let (controller, _) = fixture_for_game(entity.clone(), game);
+                let role = controller.inner::<RoleController>();
+                let state = &case["requested"]["state"];
+                let step = case["step"].as_f64().unwrap() as f32;
+                role.set_script_height_navigation(Rc::new(Nav::new(
+                    NavFile {
+                        version: 2,
+                        maps: vec![NavMap {
+                            layer_triggers: None,
+                            min_coord: Vec3::new(-192., 0., -192.),
+                            max_coord: Vec3::new(579.25, 0., 583.75),
+                            width: 64,
+                            height: 64,
+                            map: (0..64)
+                                .map(|z| {
+                                    vec![
+                                        NavMapPoint {
+                                            height: if z >= 22 { 10. + step } else { 10. },
+                                            distance_to_border: 2,
+                                        };
+                                        64
+                                    ]
+                                })
+                                .collect(),
+                        }],
+                        unknown2: vec![],
+                    },
+                    true,
+                )));
+                role.set_script_movement_source(if case["primary"] == 2 { 0xff } else { 1 }, 0);
+                role.set_script_pose(ScriptMotionPose {
+                    physical: point(&state["position"]),
+                    ground: point(&state["ground"]),
+                    logical: point(&state["logical"]),
+                    previous: point(&state["previous"]),
+                });
+                role.script_movement
+                    .replace(Some(ScriptStraightMotion::new(ScriptVelocity {
+                        current: point(&state["velocity"]),
+                        desired: point(&state["desired"]),
+                        acceleration: point(&state["acceleration"]),
+                    })));
+                let route: Vec<_> = case["route"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(point)
+                    .collect();
+                role.start_script_route(
+                    ScriptRoute::new(&route).unwrap(),
+                    state["speed"].as_f64().unwrap() as f32,
+                    state["force"].as_f64().unwrap() as f32,
+                );
+                for (frame_index, frame) in case["frames"].as_array().unwrap().iter().enumerate() {
+                    let forward = point(&frame["forward"]);
+                    {
+                        let transform = entity.transform();
+                        let mut transform = transform.borrow_mut();
+                        let mut matrix = transform.matrix().clone();
+                        matrix[0][0] = forward.z;
+                        matrix[2][0] = -forward.x;
+                        matrix[0][2] = forward.x;
+                        matrix[1][2] = forward.y;
+                        matrix[2][2] = forward.z;
+                        transform.set_matrix(matrix);
+                    }
+                    role.on_updating(case["delta"].as_f64().unwrap() as f32);
+                    let pose = role.script_pose.get().unwrap();
+                    let expected = &frame["after"]["state"];
+                    for (actual, name) in [
+                        (pose.physical, "position"),
+                        (pose.ground, "ground"),
+                        (pose.logical, "logical"),
+                        (pose.previous, "previous"),
+                    ] {
+                        assert_eq!(
+                            bits(actual),
+                            bits(point(&expected[name])),
+                            "{} {name}: route {index} frame {frame_index}",
+                            game.config_key()
+                        );
+                    }
+                    assert_eq!(
+                        bits(entity.transform().borrow().position()),
+                        bits(pose.logical)
+                    );
+                    assert_eq!(role.script_task_active(), expected["movement"] == 2);
+                    let movement = role.script_movement.borrow();
+                    let movement = movement.as_ref().unwrap();
+                    for (actual, name) in [
+                        (movement.velocity.current, "velocity"),
+                        (movement.velocity.desired, "desired"),
+                        (movement.velocity.acceleration, "acceleration"),
+                    ] {
+                        assert_eq!(
+                            bits(actual),
+                            bits(point(&expected[name])),
+                            "{} {name}: route {index} frame {frame_index}",
+                            game.config_key()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn follow_requires_bound_pose_and_navigation_without_installing_empty_work() {
+        use super::super::script_movement::TestFollowPlanner;
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let entity = CoreEntity::create("follow-gates".into(), true);
+            let (controller, _) = fixture_for_game(entity, game);
+            let role = controller.inner::<RoleController>();
+            let planner = Rc::new(TestFollowPlanner {
+                terrain: "clear".into(),
+                clearance: 2,
+                events: Default::default(),
+            });
+            assert!(
+                role.start_script_follow(
+                    Vec3::new(78., 0., 78.),
+                    0,
+                    false,
+                    [80., 800.],
+                    planner.clone()
+                )
+                .is_err()
+            );
+            role.set_script_height_navigation(script_height_navigation(0.));
+            assert!(
+                role.start_script_follow(
+                    Vec3::new(78., 0., 78.),
+                    0,
+                    false,
+                    [80., 800.],
+                    planner.clone()
+                )
+                .is_err()
+            );
+            role.set_script_pose(ScriptMotionPose {
+                physical: Vec3::new(18., 0., 18.),
+                ground: Vec3::new(18., 0., 18.),
+                logical: Vec3::new(18., 1., 18.),
+                previous: Vec3::new(18., 0., 18.),
+            });
+            assert!(
+                role.start_script_follow(
+                    Vec3::new(78., 0., 78.),
+                    1,
+                    false,
+                    [80., 800.],
+                    planner.clone()
+                )
+                .is_err()
+            );
+            assert!(role.script_movement.borrow().is_none());
+            assert!(role.script_follow_planner.borrow().is_none());
+            assert!(planner.events.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn unloading_releases_follow_navigation_and_invalidates_retained_role_for_both_titles() {
+        use super::super::script_movement::TestFollowPlanner;
+        use crate::openpal3::combat::lifecycle::BattleReturn;
+
+        for (game, action, overflow) in [crate::GameType::PAL3, crate::GameType::PAL3A]
+            .into_iter()
+            .flat_map(|game| {
+                [
+                    BattleReturn::ContinueStory {
+                        restore_input: true,
+                    },
+                    BattleReturn::ContinueStory {
+                        restore_input: false,
+                    },
+                    BattleReturn::GameOver,
+                ]
+                .map(|action| (game, action))
+            })
+            .flat_map(|(game, action)| [false, true].map(|overflow| (game, action, overflow)))
+        {
+            let entity = CoreEntity::create("unloaded-follow-owner".into(), true);
+            let (controller, mesh) = fixture_for_game(entity.clone(), game);
+            entity.add_component(
+                IRoleController::uuid(),
+                controller.query_interface::<IComponent>().unwrap(),
+            );
+            entity.load();
+            let role = controller.inner::<RoleController>();
+            role.set_native_presence(255);
+            let nav = script_height_navigation(0.);
+            let old_nav = Rc::downgrade(&nav);
+            role.set_script_height_navigation(nav);
+            let position = Vec3::new(18., 0., 18.);
+            role.set_script_pose(ScriptMotionPose {
+                physical: position,
+                ground: position,
+                logical: Vec3::new(18., 1., 18.),
+                previous: position,
+            });
+            let planner = Rc::new(TestFollowPlanner {
+                terrain: "open".into(),
+                clearance: 3,
+                events: RefCell::new(Vec::new()),
+            });
+            let old_planner = Rc::downgrade(&planner);
+            let encounter = super::EncounterRoleOwner::new(controller.clone());
+            role.start_script_follow(
+                Vec3::new(78., 0., 78.),
+                0,
+                true,
+                [80., 800.],
+                planner.clone(),
+            )
+            .unwrap();
+            drop(planner);
+            let mut animation = ActorAnimation::start(controller.clone(), "attack").unwrap();
+            let component = mesh.inner::<AnimatedMeshComponent>();
+            if overflow {
+                component.set_animation_event_capacity(7);
+                component.set_animation_events(
+                    (0..8)
+                        .map(|_| AnimationEvent::new("work".into(), 0.25))
+                        .collect(),
+                );
+            }
+            component.on_updating(0.5);
+            component.on_updating(0.5);
+            assert_eq!(component.animation_events_overflowed(), overflow);
+            assert!(role.script_task_active());
+            let transform = entity.transform().borrow().matrix().clone();
+            entity.unload();
+            assert!(old_planner.upgrade().is_none());
+            assert!(old_nav.upgrade().is_none());
+            assert_eq!(role.presence(), 0);
+            assert!(!role.script_task_active());
+            encounter.finish(action);
+            assert_eq!(role.presence(), 0);
+            assert!(!role.script_task_active());
+            assert!(matches!(
+                animation.poll(),
+                Err(crate::openpal3::combat::actor_animation::ActorAnimationError::Invalidated)
+            ));
+            role.on_updating(1.);
+            assert_eq!(
+                entity.transform().borrow().matrix().floats(),
+                transform.floats()
+            );
+            assert!(
+                role.start_script_follow(
+                    Vec3::new(78., 0., 78.),
+                    0,
+                    true,
+                    [80., 800.],
+                    Rc::new(TestFollowPlanner {
+                        terrain: "open".into(),
+                        clearance: 3,
+                        events: RefCell::new(Vec::new()),
+                    }),
+                )
+                .is_err()
+            );
+            assert!(role.script_follow_planner.borrow().is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_TRACKED_ROUTE_ORACLE from original refresh frames"]
+    fn controller_follow_requests_bind_synchronous_refresh_for_both_titles() {
+        use super::super::script_movement::{ScriptFollowPath, TestFollowPlanner};
+        use crate::openpal3::loaders::nav_loader::{NavFile, NavMap, NavMapPoint};
+        struct RetainFirst {
+            first: Cell<bool>,
+            grid: TestFollowPlanner,
+        }
+        impl ScriptFollowPlanner for RetainFirst {
+            fn visible(&self, position: Vec3, target: Vec3, layer: u32) -> bool {
+                !self.first.replace(false) && self.grid.visible(position, target, layer)
+            }
+            fn rebuild(
+                &self,
+                position: Vec3,
+                target: Vec3,
+                layer: u32,
+            ) -> anyhow::Result<ScriptFollowPath> {
+                self.grid.rebuild(position, target, layer)
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_TRACKED_ROUTE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let point = |v: &serde_json::Value| {
+            Vec3::new(
+                v[0].as_f64().unwrap() as f32,
+                v[1].as_f64().unwrap() as f32,
+                v[2].as_f64().unwrap() as f32,
+            )
+        };
+        let raw = |v: &serde_json::Value| {
+            Vec3::new(
+                f32::from_bits(v[0].as_u64().unwrap() as u32),
+                f32::from_bits(v[1].as_u64().unwrap() as u32),
+                f32::from_bits(v[2].as_u64().unwrap() as u32),
+            )
+        };
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            for case in native["frames"].as_array().unwrap() {
+                let entity = CoreEntity::create("tracked-owner".into(), true);
+                let (controller, _) = fixture_for_game(entity.clone(), game);
+                let role = controller.inner::<RoleController>();
+                role.set_script_height_navigation(Rc::new(Nav::new(
+                    NavFile {
+                        version: 2,
+                        maps: vec![NavMap {
+                            layer_triggers: None,
+                            min_coord: Vec3::new_zeros(),
+                            max_coord: Vec3::new(96., 0., 96.),
+                            width: 8,
+                            height: 8,
+                            map: vec![
+                                vec![
+                                    NavMapPoint {
+                                        height: 0.,
+                                        distance_to_border: 3
+                                    };
+                                    8
+                                ];
+                                8
+                            ],
+                        }],
+                        unknown2: vec![],
+                    },
+                    true,
+                )));
+                let position = point(&case["position"]);
+                role.set_script_pose(ScriptMotionPose {
+                    physical: position,
+                    ground: position,
+                    logical: Vec3::new(position.x, 1., position.z),
+                    previous: position,
+                });
+                role.set_script_movement_source(if case["primary"] == 2 { 0xff } else { 1 }, 0);
+                {
+                    let forward = point(&case["forward"]);
+                    let transform = entity.transform();
+                    let mut transform = transform.borrow_mut();
+                    let mut matrix = transform.matrix().clone();
+                    matrix[0][2] = forward.x;
+                    matrix[1][2] = forward.y;
+                    matrix[2][2] = forward.z;
+                    transform.set_matrix(matrix);
+                }
+                role.start_script_route(
+                    ScriptRoute::new(
+                        &case["path"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(point)
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap(),
+                    80.,
+                    800.,
+                );
+                {
+                    let mut movement = role.script_movement.borrow_mut();
+                    let movement = movement.as_mut().unwrap();
+                    movement.velocity.current = raw(&case["before"]["velocity"]);
+                    movement.velocity.desired = raw(&case["before"]["saved_velocity"]);
+                    movement.velocity.acceleration = raw(&case["before"]["acceleration"]);
+                }
+                let planner = Rc::new(RetainFirst {
+                    first: Cell::new(true),
+                    grid: TestFollowPlanner {
+                        terrain: case["terrain"].as_str().unwrap().into(),
+                        clearance: 3,
+                        events: Default::default(),
+                    },
+                });
+                role.start_script_follow(
+                    point(&case["target"]),
+                    0,
+                    false,
+                    [80., 800.],
+                    planner.clone(),
+                )
+                .unwrap();
+                role.advance_script_movement(case["delta"].as_f64().unwrap() as f32);
+                let movement = role.script_movement.borrow();
+                let movement = movement.as_ref().unwrap();
+                for (actual, key) in [
+                    (movement.velocity.current, "velocity"),
+                    (movement.velocity.desired, "saved_velocity"),
+                    (movement.velocity.acceleration, "acceleration"),
+                ] {
+                    assert_eq!(
+                        bits(actual),
+                        bits(raw(&case["after"][key])),
+                        "{} {key}: {case}",
+                        game.config_key()
+                    );
+                }
+                assert_eq!(movement.active(), case["after"]["work"] == 2, "{case}");
+                let expected: Vec<_> = case["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|e| {
+                        let kind = e["kind"].as_str().unwrap();
+                        ["visibility", "plan"].contains(&kind).then_some(kind)
+                    })
+                    .collect();
+                assert_eq!(*planner.grid.events.borrow(), expected, "{case}");
+                let candidate = case["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .first()
+                    .map(raw)
+                    .unwrap_or(position);
+                assert_eq!(
+                    bits(role.script_pose.get().unwrap().physical),
+                    bits(candidate),
+                    "{case}"
+                );
+                assert_eq!(entity.transform().borrow().position().y, 1.);
+            }
+        }
+    }
+
+    #[test]
+    fn script_route_installation_preserves_held_action_and_playing_action_pauses_work() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let entity = CoreEntity::create("held-route-owner".into(), true);
+            let (controller, mesh) = fixture_for_game(entity.clone(), game);
+            let role = controller.inner::<RoleController>();
+            mesh.inner::<AnimatedMeshComponent>()
+                .set_animation_events(vec![AnimationEvent::new("hold".into(), 0.)]);
+            role.play_script_action("attack", -2);
+            mesh.inner::<AnimatedMeshComponent>().on_updating(0.);
+            role.on_updating(0.);
+            let action = format!("{:?}", role.script_action.borrow());
+            role.start_script_route(
+                ScriptRoute::new(&[Vec3::new_zeros(), Vec3::new(0., 0., 100.)]).unwrap(),
+                80.,
+                800.,
+            );
+            assert_eq!(format!("{:?}", role.script_action.borrow()), action);
+            assert!(role.script_task_active());
+            role.on_updating(0.125);
+            assert_eq!(entity.transform().borrow().position().z, 10.);
+            assert_eq!(format!("{:?}", role.script_action.borrow()), action);
+            role.play_script_action("attack", 1);
+            let position = entity.transform().borrow().position();
+            role.on_updating(0.125);
+            assert_eq!(entity.transform().borrow().position().z, position.z);
+            assert!(role.script_movement.borrow().as_ref().unwrap().active());
+            role.stop_script_work();
+            assert!(!role.script_task_active());
+            assert!(role.script_action.borrow().is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_ROLE_SET_POS_ORACLE from registered original SCE21 controls"]
+    fn script_grid_placement_matches_original_registered_role_set_pos() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_ROLE_SET_POS_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let point = |v: &serde_json::Value| {
+            Vec3::new(
+                f32::from_bits(v[0].as_u64().unwrap() as u32),
+                f32::from_bits(v[1].as_u64().unwrap() as u32),
+                f32::from_bits(v[2].as_u64().unwrap() as u32),
+            )
+        };
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            for case in native["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|case| case["present"] == true)
+            {
+                let entity = CoreEntity::create("native-placement".into(), true);
+                let (controller, _) = fixture_for_game(entity.clone(), game);
+                let role = controller.inner::<RoleController>();
+                role.set_script_height_navigation(placement_navigation());
+                role.set_script_pose(ScriptMotionPose {
+                    physical: Vec3::new(100., 30., 200.),
+                    ground: Vec3::new_zeros(),
+                    logical: Vec3::new(100., -45.5, 200.),
+                    previous: Vec3::new_zeros(),
+                });
+                if case["work"] == 8 {
+                    role.start_script_back_step(75.);
+                }
+                role.set_native_presence(case["gate"].as_u64().unwrap() as u32);
+                let work = format!("{:?}", role.script_movement.borrow());
+                role.place_script_grid((
+                    case["target"][0].as_i64().unwrap() as i32,
+                    case["target"][1].as_i64().unwrap() as i32,
+                ))
+                .unwrap();
+                let pose = role.script_pose.get().unwrap();
+                for (actual, expected) in [
+                    (pose.physical, point(&case["physical"])),
+                    (pose.logical, point(&case["logical"])),
+                    (pose.previous, point(&case["previous"])),
+                ] {
+                    assert_eq!(
+                        [actual.x.to_bits(), actual.y.to_bits(), actual.z.to_bits()],
+                        [
+                            expected.x.to_bits(),
+                            expected.y.to_bits(),
+                            expected.z.to_bits()
+                        ],
+                        "{case}"
+                    );
+                }
+                assert_eq!(format!("{:?}", role.script_movement.borrow()), work);
+            }
+        }
+    }
+
     #[test]
     fn script_back_step_resamples_height_and_retires_only_beyond_native_limit() {
         for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
@@ -2267,6 +3361,205 @@ pub(crate) mod actor_animation_tests {
     }
 
     #[test]
+    fn script_back_step_live_retirement_preserves_velocity_owner_and_stop_preserves_acceleration() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            for (kind, retired_z, retired_velocity) in [(0, 2., 80.), (0xff, -8., 0.)] {
+                let entity = CoreEntity::create("retirement".into(), true);
+                let (controller, _) = fixture_for_game(entity.clone(), game);
+                let role = controller.inner::<RoleController>();
+                role.set_script_height_navigation(placement_navigation());
+                role.set_script_movement_source(kind, 0);
+                role.set_script_pose(ScriptMotionPose {
+                    physical: Vec3::new_zeros(),
+                    ground: Vec3::new(0., 10., 0.),
+                    logical: Vec3::new(0., 11., 0.),
+                    previous: Vec3::new_zeros(),
+                });
+                let mut motion = ScriptStraightMotion::new(ScriptVelocity {
+                    current: Vec3::new_zeros(),
+                    desired: Vec3::new_zeros(),
+                    acceleration: Vec3::new_zeros(),
+                });
+                motion
+                    .request(Vec3::new_zeros(), Vec3::new(0., 0., 75.), 80., 800.)
+                    .unwrap();
+                role.script_movement.replace(Some(motion));
+                role.on_updating(0.125);
+                assert_eq!(role.script_pose.get().unwrap().physical.z, 10.);
+                let mut matrix = Mat44::new_identity();
+                matrix[0][0] = -1.;
+                matrix[2][2] = -1.;
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .set_matrix(matrix)
+                    .set_position(&Vec3::new(0., 11., 10.));
+                role.start_script_back_step(10.);
+                role.on_updating(0.5);
+                assert_eq!(role.script_pose.get().unwrap().physical.z, -8.);
+                role.on_updating(0.125);
+                assert_eq!(role.script_pose.get().unwrap().physical.z, retired_z);
+                assert!(!role.script_task_active());
+                assert_eq!(
+                    role.script_movement
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .velocity
+                        .current
+                        .z,
+                    retired_velocity
+                );
+                role.stop_script_work();
+                let motion = role.script_movement.borrow();
+                let motion = motion.as_ref().unwrap();
+                assert_eq!(motion.velocity.current.z, 0.);
+                assert_eq!(motion.velocity.desired.z, 0.);
+                assert_eq!(motion.velocity.acceleration.z, 80.);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ROLE_MOTION_REPLACEMENT_ORACLE from original replacement frames"]
+    fn script_back_step_unified_owner_matches_native_replacement_frames() {
+        use serde_json::Value;
+        let native: Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ROLE_MOTION_REPLACEMENT_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let point = |v: &Value| {
+            Vec3::new(
+                v[0].as_f64().unwrap() as f32,
+                v[1].as_f64().unwrap() as f32,
+                v[2].as_f64().unwrap() as f32,
+            )
+        };
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let mut count = 0;
+            for case in native["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|case| case["accept"] == true)
+            {
+                count += 1;
+                let entity = CoreEntity::create("replacement".into(), true);
+                let (controller, _) = fixture_for_game(entity.clone(), game);
+                let role = controller.inner::<RoleController>();
+                role.set_script_height_navigation(placement_navigation());
+                role.set_script_movement_source(if case["primary"] == 2 { 0xff } else { 0 }, 0);
+                let initial = &case["before"]["state"];
+                let pose = ScriptMotionPose {
+                    physical: point(&initial["position"]),
+                    ground: point(&initial["ground"]),
+                    logical: point(&initial["logical"]),
+                    previous: point(&initial["previous"]),
+                };
+                role.set_script_pose(pose);
+                let (speed, force) = if case["mode"] == 2 {
+                    (200., 1200.)
+                } else if case["primary"] == 2 {
+                    (100., 800.)
+                } else {
+                    (80., 800.)
+                };
+                let mut motion = ScriptStraightMotion::new(ScriptVelocity {
+                    current: point(&initial["velocity"]),
+                    desired: point(&initial["desired"]),
+                    acceleration: point(&initial["acceleration"]),
+                });
+                motion
+                    .request(pose.physical, Vec3::new(80., 0., 150.), speed, force)
+                    .unwrap();
+                role.script_movement.replace(Some(motion));
+                let check = |expected: &Value| {
+                    let pose = role.script_pose.get().unwrap();
+                    let motion = role.script_movement.borrow();
+                    let motion = motion.as_ref().unwrap();
+                    let state = &expected["state"];
+                    for (actual, field) in [
+                        (pose.physical, "position"),
+                        (pose.ground, "ground"),
+                        (pose.logical, "logical"),
+                        (pose.previous, "previous"),
+                        (motion.velocity.current, "velocity"),
+                        (motion.velocity.desired, "desired"),
+                        (motion.velocity.acceleration, "acceleration"),
+                    ] {
+                        assert_eq!(
+                            bits(actual),
+                            bits(point(&state[field])),
+                            "{} {field}: {case}",
+                            game.config_key()
+                        );
+                    }
+                    assert_eq!(motion.active(), state["movement"] != 0, "{case}");
+                    assert_eq!(
+                        bits(entity.transform().borrow().position()),
+                        bits(pose.logical),
+                        "{case}"
+                    );
+                };
+                check(&case["requested"]);
+                for frame in case["frames"].as_array().unwrap() {
+                    match frame["event"].as_str() {
+                        Some("back") => {
+                            let logical = entity.transform().borrow().position();
+                            let mut matrix = Mat44::new_identity();
+                            matrix[0][0] = -1.;
+                            matrix[0][2] = -0.;
+                            matrix[2][2] = -1.;
+                            entity
+                                .transform()
+                                .borrow_mut()
+                                .set_matrix(matrix)
+                                .set_position(&logical);
+                            role.start_script_back_step(10.);
+                        }
+                        Some("near" | "far") => {
+                            let physical = role.script_pose.get().unwrap().physical;
+                            role.script_movement
+                                .borrow_mut()
+                                .as_mut()
+                                .unwrap()
+                                .request(physical, point(&frame["point"]), speed, force)
+                                .unwrap();
+                        }
+                        Some("same") => {
+                            let physical = role.script_pose.get().unwrap().physical;
+                            let cell = &frame["point"];
+                            role.script_movement
+                                .borrow_mut()
+                                .as_mut()
+                                .unwrap()
+                                .request_grid(
+                                    physical,
+                                    Vec3::new(-192., 0., -192.),
+                                    (
+                                        cell[0].as_i64().unwrap() as i32,
+                                        cell[1].as_i64().unwrap() as i32,
+                                    ),
+                                    speed,
+                                    force,
+                                )
+                                .unwrap();
+                        }
+                        Some("stop") => role.stop_script_work(),
+                        None => {}
+                        _ => unreachable!(),
+                    }
+                    check(&frame["issued"]);
+                    role.on_updating(case["delta"].as_f64().unwrap() as f32);
+                    check(&frame["after"]);
+                }
+            }
+            assert_eq!(count, 72);
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ROLE_POSE_TRANSITION_ORACLE from local original pose controls"]
     fn script_back_step_height_matches_original_pose_transitions() {
         let native: serde_json::Value = serde_json::from_slice(
@@ -2304,14 +3597,19 @@ pub(crate) mod actor_animation_tests {
                 let (controller, mesh) = fixture_for_game(entity.clone(), game);
                 let role = controller.inner::<RoleController>();
                 let before = point(&case["before"]["state"]["logical"]);
+                role.set_script_pose(ScriptMotionPose {
+                    physical: point(&case["before"]["state"]["position"]),
+                    ground: point(&case["before"]["state"]["ground"]),
+                    logical: before,
+                    previous: point(&case["before"]["state"]["previous"]),
+                });
                 entity
                     .transform()
                     .borrow_mut()
                     .set_position(&before)
                     .look_at(&Vec3::new(before.x + 1., before.y, before.z + 1.));
                 role.set_nav_layer(1);
-                // This is the matched logical/render height, not a NAV interpolation oracle.
-                role.set_script_height_navigation(script_height_navigation(124.25));
+                role.set_script_height_navigation(script_height_navigation(123.25));
                 let operation = case["operation"].as_str().unwrap();
                 if operation == "held_back" {
                     mesh.inner::<AnimatedMeshComponent>()
@@ -2332,6 +3630,18 @@ pub(crate) mod actor_animation_tests {
                     assert!((actual.x - expected.x).abs() < 0.00002, "{title}: {case}");
                     assert_eq!(actual.y, expected.y, "{title}: {case}");
                     assert!((actual.z - expected.z).abs() < 0.00002, "{title}: {case}");
+                    let pose = role.script_pose.get().unwrap();
+                    for (actual, field) in [
+                        (pose.physical, "position"),
+                        (pose.ground, "ground"),
+                        (pose.logical, "logical"),
+                        (pose.previous, "previous"),
+                    ] {
+                        let expected = point(&frame["state"][field]);
+                        assert!((actual.x - expected.x).abs() < 0.00002, "{field}: {case}");
+                        assert_eq!(actual.y, expected.y, "{field}: {case}");
+                        assert!((actual.z - expected.z).abs() < 0.00002, "{field}: {case}");
+                    }
                     assert_eq!(
                         role.script_movement
                             .borrow()
@@ -2871,6 +4181,33 @@ pub(crate) mod actor_animation_tests {
     }
 
     #[test]
+    fn battle_event_overflow_rejects_dispatch_until_playback_restarts() {
+        let (role, mesh) = fixture();
+        let mut animation = ActorAnimation::start(role.clone(), "attack").unwrap();
+        let component = mesh.inner::<AnimatedMeshComponent>();
+        component.set_animation_event_capacity(7);
+        component.set_animation_events(
+            (0..8)
+                .map(|_| AnimationEvent::new("work".into(), 0.25))
+                .collect(),
+        );
+        component.on_updating(0.5);
+        component.on_updating(0.5);
+        assert!(matches!(
+            animation.poll(),
+            Err(ActorAnimationError::EventQueueOverflow)
+        ));
+        assert_eq!(component.take_animation_events().len(), 7);
+        assert!(matches!(
+            animation.poll(),
+            Err(ActorAnimationError::EventQueueOverflow)
+        ));
+        let mut replay = ActorAnimation::start(role, "attack").unwrap();
+        assert!(!component.animation_events_overflowed());
+        assert!(replay.poll().unwrap().events.is_empty());
+    }
+
+    #[test]
     fn replacing_playback_invalidates_queued_events_and_old_binding_cannot_disable_new_one() {
         let (role, mesh) = fixture();
         let mut old = ActorAnimation::start(role.clone(), "attack").unwrap();
@@ -3014,6 +4351,84 @@ pub(crate) mod actor_animation_tests {
         assert!(entity.get_rendering_component().is_none());
         assert!(role.prepare_anim("j05"));
         entity.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_MODEL_MESSAGE_QUEUE_ORACLE; CPU models"]
+    fn original_constructed_message_queue_matches_loaded_mesh_capture() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_MODEL_MESSAGE_QUEUE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        for model in ["101", "102"] {
+            let entity =
+                create_mv3_entity(assets.clone(), model, "c01", "queued-actor".into(), true)
+                    .unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            controller.inner::<RoleController>().set_active(true);
+            controller
+                .inner::<RoleController>()
+                .set_auto_play_idle(false);
+            entity.load();
+            for case in native["cases"].as_array().unwrap() {
+                let mut animation = ActorAnimation::start_loop(controller.clone(), "z01").unwrap();
+                let body = controller.inner::<RoleController>().active_animation();
+                let component = body.inner::<AnimatedMeshComponent>();
+                let mut pushed = 0;
+                let operations = case["operations"].as_array().unwrap();
+                component.set_animation_events(
+                    operations
+                        .iter()
+                        .filter(|operation| operation["kind"] == "push")
+                        .enumerate()
+                        .map(|(index, operation)| {
+                            AnimationEvent::new(
+                                operation["id"].as_u64().unwrap().to_string(),
+                                index as f32 * 0.0001,
+                            )
+                        })
+                        .collect(),
+                );
+                assert!(!component.animation_events_overflowed());
+                let mut observed = vec![];
+                for operation in operations {
+                    if operation["kind"] == "push" {
+                        component.add_morph_last_time(if pushed == 0 { 0.00005 } else { 0.0001 });
+                        component.on_updating(0.);
+                        pushed += 1;
+                    } else {
+                        observed.push(
+                            component
+                                .pop_animation_event()
+                                .map(|event| event.name.parse::<u64>().unwrap()),
+                        );
+                    }
+                }
+                assert_eq!(
+                    serde_json::json!(observed),
+                    case["result"],
+                    "{model}: {case}"
+                );
+                let overflowed = pushed > observed.iter().filter(|event| event.is_some()).count();
+                assert_eq!(component.animation_events_overflowed(), overflowed);
+                if overflowed {
+                    assert!(matches!(
+                        animation.poll(),
+                        Err(ActorAnimationError::EventQueueOverflow)
+                    ));
+                } else {
+                    assert!(animation.poll().unwrap().events.is_empty());
+                }
+            }
+            entity.unload();
+        }
     }
 
     #[test]

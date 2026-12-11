@@ -445,6 +445,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_SCRIPT_OBJECT_MODEL_RECOVERY_ORACLE"]
+    fn model_recovery_matches_original_cached_grid_phases() {
+        check_model_switch_cached_phases("PAL3_SCRIPT_OBJECT_MODEL_RECOVERY_ORACLE");
+    }
+
+    #[test]
     #[ignore = "requires PAL3_SCRIPT_OBJECT_MODEL_RESOURCE_ORACLE"]
     fn model_replacements_match_original_resource_caches_and_grid_phases() {
         use super::super::{alpha_test_factory, cvd_script_model_box};

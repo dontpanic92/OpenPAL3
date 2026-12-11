@@ -276,9 +276,13 @@ impl HitReaction {
         let actor = battle.actor(slot).unwrap();
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
         let current = controller.inner::<RoleController>().active_animation_name();
-        let animation =
-            ActorAnimation::start(controller.clone(), reaction_clip(slot, actor, &current))
-                .map_err(|error| anyhow::anyhow!("Cannot start hit reaction: {error:?}"))?;
+        let clip = reaction_clip(slot, actor, &current);
+        let animation = if clip == current {
+            ActorAnimation::rewind_current(controller.clone())
+        } else {
+            ActorAnimation::start(controller.clone(), clip)
+        }
+        .map_err(|error| anyhow::anyhow!("Cannot start hit reaction: {error:?}"))?;
         Ok(Self {
             slot,
             role_id: actor.role_id,
@@ -293,6 +297,12 @@ impl HitReaction {
             sound: party_reaction_sound(slot, actor.vitals.defending),
             phase: Phase::Reaction(animation),
         })
+    }
+
+    pub(super) fn relinquish_capture(&mut self) {
+        if let Phase::Reaction(animation) = &mut self.phase {
+            animation.relinquish_capture();
+        }
     }
 
     pub fn advance(&mut self, battle: &BattleState, group_valid: bool) -> Result<ReactionStep> {

@@ -126,6 +126,36 @@ impl ScriptPathRestorePose {
     }
 }
 
+/// Type33 copies saved position/metadata without republishing its retained grid footprint.
+#[derive(Debug)]
+pub struct ScriptPathPositionRestoration {
+    pub object: ScriptPathObject,
+    pub position: Vec3,
+}
+
+impl ScriptPathPositionRestoration {
+    pub fn new(initial: &ScnNode, restored: &ScnNode) -> Result<Self> {
+        ensure!(
+            initial.node_type as u8 == 33 && restored.node_type as u8 == 33,
+            "Unverified PAL3 position-only restoration kind"
+        );
+        ensure!(
+            [
+                restored.position.x,
+                restored.position.y,
+                restored.position.z
+            ]
+            .iter()
+            .all(|value| value.is_finite()),
+            "Invalid PAL3 restored position"
+        );
+        Ok(Self {
+            object: ScriptPathObject::restored_for_node(restored),
+            position: restored.position,
+        })
+    }
+}
+
 /// Type5/type7/type34 projection of 42b5b0, not a save reader or live owner.
 /// Apply saved metadata, erase, publish, then final_position without rerasterizing.
 #[derive(Debug)]
@@ -608,6 +638,48 @@ impl ScriptPathCell {
     }
 }
 
+/// Native 4215b0 grid visibility, using the same occupancy predicate as path search.
+pub fn script_line_visible(
+    start: Coord,
+    end: Coord,
+    mut cell: impl FnMut(Coord) -> Option<ScriptPathCell>,
+) -> bool {
+    if !cell(start).is_some_and(|cell| cell.walkable)
+        || !cell(end).is_some_and(|cell| cell.walkable)
+    {
+        return false;
+    }
+    let dx = (i64::from(end.0) - i64::from(start.0)).abs();
+    let dz = (i64::from(end.1) - i64::from(start.1)).abs();
+    let step_x = if end.0 >= start.0 { 1 } else { -1 };
+    let step_z = if end.1 >= start.1 { 1 } else { -1 };
+    let steep = dz > dx;
+    let major = dx.max(dz);
+    let minor = dx.min(dz);
+    let mut error = 2 * minor - major;
+    let mut position = start;
+    for _ in 0..major {
+        if !cell(position).is_some_and(|cell| cell.walkable) {
+            return false;
+        }
+        if error >= 0 {
+            if steep {
+                position.0 += step_x;
+            } else {
+                position.1 += step_z;
+            }
+            error -= 2 * major;
+        }
+        if steep {
+            position.1 += step_z;
+        } else {
+            position.0 += step_x;
+        }
+        error += 2 * minor;
+    }
+    true
+}
+
 struct Node {
     position: Coord,
     cost: f64,
@@ -783,6 +855,106 @@ pub fn find_script_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_visibility_checks_endpoints_first_and_same_cell_twice() {
+        let mut queries = vec![];
+        assert!(!script_line_visible((0, 0), (2, 1), |position| {
+            queries.push(position);
+            Some(ScriptPathCell::from_object(
+                if position == (2, 1) { 0 } else { 2 },
+                None,
+            ))
+        }));
+        assert_eq!(queries, [(0, 0), (2, 1)]);
+        queries.clear();
+        assert!(script_line_visible((0, 0), (0, 0), |position| {
+            queries.push(position);
+            Some(ScriptPathCell::from_object(2, None))
+        }));
+        assert_eq!(queries, [(0, 0), (0, 0)]);
+    }
+
+    #[test]
+    fn script_visibility_ties_are_directional_and_do_not_check_orthogonal_neighbors() {
+        let cell = |position| {
+            Some(ScriptPathCell::from_object(
+                if position == (1, 0) { 0 } else { 2 },
+                None,
+            ))
+        };
+        assert!(script_line_visible((0, 0), (2, 1), cell));
+        assert!(!script_line_visible((2, 1), (0, 0), cell));
+        assert!(script_line_visible((0, 0), (1, 1), |position| {
+            Some(ScriptPathCell::from_object(
+                if matches!(position, (0, 1) | (1, 0)) {
+                    0
+                } else {
+                    2
+                },
+                None,
+            ))
+        }));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_SCRIPT_VISIBILITY_ORACLE from original 4215b0/421020"]
+    fn script_visibility_matches_original_traces_and_occupancy_predicates() {
+        use serde::Deserialize;
+        #[derive(Deserialize)]
+        struct Object {
+            active: bool,
+            kind: u8,
+            pass_state: bool,
+            substate: u32,
+        }
+        #[derive(Deserialize)]
+        struct Case {
+            start: [i32; 2],
+            end: [i32; 2],
+            width: i32,
+            height: i32,
+            clearances: Vec<u8>,
+            occupied: Vec<[i32; 2]>,
+            object: Option<Object>,
+            visible: bool,
+            queries: Vec<[i32; 2]>,
+        }
+        #[derive(Deserialize)]
+        struct Oracle {
+            cases: Vec<Case>,
+        }
+        let oracle: Oracle = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_VISIBILITY_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!oracle.cases.is_empty());
+        for (index, case) in oracle.cases.into_iter().enumerate() {
+            let object = case.object.map(|object| ScriptPathObject {
+                active: object.active,
+                kind: object.kind,
+                pass_state: object.pass_state,
+                substate: object.substate,
+            });
+            let mut queries = vec![];
+            let visible = script_line_visible(
+                (case.start[0], case.start[1]),
+                (case.end[0], case.end[1]),
+                |(x, z)| {
+                    queries.push([x, z]);
+                    if x < 0 || z < 0 || x >= case.width || z >= case.height {
+                        return None;
+                    }
+                    Some(ScriptPathCell::from_object(
+                        case.clearances[(z * case.width + x) as usize],
+                        case.occupied.contains(&[x, z]).then_some(object).flatten(),
+                    ))
+                },
+            );
+            assert_eq!(visible, case.visible, "visibility {index}");
+            assert_eq!(queries, case.queries, "visibility query order {index}");
+        }
+    }
 
     fn native_initial_fixture(
         case: &serde_json::Value,
@@ -1065,6 +1237,60 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_SCRIPT_OBJECT_RESTORE_POSITION_ORACLE from original type33 restoration"]
+    fn position_only_restoration_preserves_original_grids_and_predicates() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_RESTORE_POSITION_ORACLE").unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        for (case_index, case) in native["cases"].as_array().unwrap().iter().enumerate() {
+            let (nodes, initial) = native_initial_fixture(&case["initial"], ("fixture", "x"));
+            let slot = case["slot"].as_u64().unwrap() as usize;
+            let bytes: Vec<u8> = case["source"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect();
+            let restored = crate::openpal3::loaders::scn_loader::read_script_node_fixture(&bytes);
+            let plan = ScriptPathPositionRestoration::new(&nodes[slot], &restored).unwrap();
+            assert!(case["footprints"].as_array().unwrap().is_empty());
+            assert_eq!(
+                case["position"],
+                serde_json::json!([
+                    plan.position.x.to_bits(),
+                    plan.position.y.to_bits(),
+                    plan.position.z.to_bits()
+                ])
+            );
+            let ScriptInitialNavigation {
+                grids,
+                clearances,
+                mut objects,
+            } = initial;
+            objects[slot].as_mut().unwrap().predicate = plan.object;
+            for layer in 0..2 {
+                for z in 0..8 {
+                    for x in 0..8 {
+                        let index = (z * 8 + x) as usize;
+                        let owner = grids[layer].object_at((x, z));
+                        assert_eq!(case["grids"][layer][index], owner.unwrap_or(255));
+                        let cell = ScriptPathCell::from_object(
+                            clearances[layer][index],
+                            owner.map(|slot| objects[slot as usize].as_ref().unwrap().predicate),
+                        );
+                        assert_eq!(
+                            case["walkable"][layer][index], cell.walkable,
+                            "case {case_index}, layer {layer}, ({x},{z})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_SCRIPT_OBJECT_RESTORE_ORACLE from local original object restoration"]
     fn restored_navigation_matches_original_shaped_grids() {
         let native: serde_json::Value = serde_json::from_slice(
@@ -1222,6 +1448,31 @@ mod tests {
         }
         restored.position.z = f32::NAN;
         assert!(ScriptPathRestoration::new(&initial, &restored, current, 0).is_err());
+    }
+
+    #[test]
+    fn position_only_restoration_ignores_unused_pose_and_rejects_unverified_identity() {
+        let mut initial = crate::openpal3::scene::mechanism_tests::node(91, 33, u16::MAX);
+        initial.position.x = f32::NAN;
+        initial.rotation = f32::NAN;
+        let mut restored = initial.clone();
+        restored.position = Vec3::new(60., 17., -12.);
+        restored.active = 0;
+        restored.w24 = 0xffa5;
+        restored.d84 = 0;
+        restored.b88.clear();
+        let plan = ScriptPathPositionRestoration::new(&initial, &restored).unwrap();
+        assert_eq!(plan.position.x, 60.);
+        assert!(!plan.object.active);
+        assert!(plan.object.pass_state);
+        restored.node_type = 34;
+        assert!(ScriptPathPositionRestoration::new(&initial, &restored).is_err());
+        restored.node_type = 33;
+        restored.nav_layer ^= 1;
+        assert!(ScriptPathPositionRestoration::new(&initial, &restored).is_ok());
+        restored.nav_layer = initial.nav_layer;
+        restored.position.z = f32::NAN;
+        assert!(ScriptPathPositionRestoration::new(&initial, &restored).is_err());
     }
 
     #[test]

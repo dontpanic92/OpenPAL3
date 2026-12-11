@@ -29,7 +29,7 @@ struct HudArtwork {
     bars: [ComRc<ISprite>; 4],
     sword: [ComRc<ISprite>; 2],
     number: ComRc<ISprite>,
-    statuses: [ComRc<ISprite>; 6],
+    statuses: [ComRc<ISprite>; 7],
 }
 
 struct TimelineArtwork {
@@ -44,6 +44,7 @@ struct SpellArtwork {
     selection: ComRc<ISprite>,
 }
 
+pub(super) const COMMAND_PANEL: [f32; 4] = [10., 225., 266., 481.];
 pub(super) const COMMANDS: [(&str, [f32; 4]); 9] = [
     ("attack", [53., 156., 99., 202.]),
     ("skill", [57., 97., 103., 143.]),
@@ -55,6 +56,58 @@ pub(super) const COMMANDS: [(&str, [f32; 4]); 9] = [
     ("protect", [90., 121., 136., 167.]),
     ("defence", [111., 153., 157., 199.]),
 ];
+
+#[derive(Default)]
+pub(super) struct CommandButtons {
+    pub states: [usize; 9],
+    pub audio: Vec<super::audio_playback::AudioCue>,
+}
+
+impl CommandButtons {
+    fn update(
+        &mut self,
+        enabled: [bool; 9],
+        hovered: [bool; 9],
+        input: super::spell_selection::SpellMouseInput,
+        mut permitted: bool,
+    ) -> Option<usize> {
+        let mut chosen = None;
+        // Native 445c60 visits children backwards; disabled buttons do not consume input.
+        for index in (0..9).rev() {
+            let state = &mut self.states[index];
+            if !enabled[index] {
+                *state = 0;
+                if hovered[index] && input.clicked {
+                    self.audio.push(super::audio_playback::AudioCue {
+                        name: "wa004".into(),
+                    });
+                }
+            } else if !permitted {
+                *state = 0;
+            } else {
+                if *state != 2 {
+                    *state = usize::from(hovered[index]);
+                }
+                if hovered[index] && input.clicked {
+                    *state = 2;
+                }
+                if *state == 2 && !input.held {
+                    *state = usize::from(hovered[index]);
+                    if hovered[index] {
+                        chosen = Some(index);
+                        self.audio.push(super::audio_playback::AudioCue {
+                            name: "wa001".into(),
+                        });
+                    }
+                }
+                if hovered[index] {
+                    permitted = false;
+                }
+            }
+        }
+        chosen
+    }
+}
 
 pub(crate) struct BattleUiSkin {
     background: ComRc<ISprite>,
@@ -196,7 +249,34 @@ impl BattleUiSkin {
         self.stats.combat_role(role).map(|role| role.name.as_str())
     }
 
-    pub(super) fn spell_panel(&self, ui: &imgui::Ui, scale: f32, selected: usize) -> Option<usize> {
+    pub(super) fn spell_tabs_input(
+        &self,
+        ui: &imgui::Ui,
+        scale: f32,
+        logical_click: bool,
+    ) -> Option<usize> {
+        let mut clicked = None;
+        for (tab, name) in super::spell_selection::TABS.iter().enumerate() {
+            let x = 40. + tab as f32 * 32.;
+            ui.set_cursor_pos([x * scale, 27. * scale]);
+            ui.invisible_button(format!("##spell-tab-{name}"), [32. * scale; 2]);
+            if logical_click
+                && ui.is_item_hovered_with_flags(
+                    imgui::ItemHoveredFlags::ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM
+                        | if ui.io().want_capture_mouse {
+                            imgui::ItemHoveredFlags::empty()
+                        } else {
+                            imgui::ItemHoveredFlags::ALLOW_WHEN_OVERLAPPED
+                        },
+                )
+            {
+                clicked = Some(tab);
+            }
+        }
+        clicked
+    }
+
+    pub(super) fn spell_panel(&self, ui: &imgui::Ui, scale: f32, selected: usize) {
         let origin = ui.window_pos();
         self.image(
             ui,
@@ -210,8 +290,7 @@ impl BattleUiSkin {
             [249., 206.],
             u32::MAX,
         );
-        let mut clicked = None;
-        for (tab, name) in super::spell_selection::TABS.iter().enumerate() {
+        for tab in 0..super::spell_selection::TABS.len() {
             let x = 40. + tab as f32 * 32.;
             self.image(
                 ui,
@@ -225,12 +304,7 @@ impl BattleUiSkin {
                 [32., 32.],
                 u32::MAX,
             );
-            ui.set_cursor_pos([x * scale, 27. * scale]);
-            if ui.invisible_button(format!("##spell-tab-{name}"), [32. * scale; 2]) {
-                clicked = Some(tab);
-            }
         }
-        clicked
     }
 
     pub(super) fn spell_scroll(&self, ui: &imgui::Ui, scale: f32, pieces: &[(usize, [i32; 4])]) {
@@ -590,9 +664,38 @@ impl BattleUiSkin {
         selected
     }
 
-    /// Original 0x5196c0 child rectangles; viewport anchoring remains provisional.
-    pub(super) fn commands(&self, ui: &imgui::Ui, enabled: [bool; 9], scale: f32) -> Option<usize> {
+    fn command_hovered(ui: &imgui::Ui, scale: f32) -> [bool; 9] {
         let origin = ui.cursor_screen_pos();
+        COMMANDS.map(|(_, rect)| {
+            ui.is_mouse_hovering_rect(
+                [origin[0] + rect[0] * scale, origin[1] + rect[1] * scale],
+                [origin[0] + rect[2] * scale, origin[1] + rect[3] * scale],
+            )
+        })
+    }
+
+    pub(super) fn command_input(
+        &self,
+        ui: &imgui::Ui,
+        enabled: [bool; 9],
+        scale: f32,
+        controls: &mut CommandButtons,
+        input: super::spell_selection::SpellMouseInput,
+        permitted: bool,
+    ) -> Option<usize> {
+        controls.update(enabled, Self::command_hovered(ui, scale), input, permitted)
+    }
+
+    /// Original 0x5196c0 child rectangles relative to the command panel.
+    pub(super) fn commands(
+        &self,
+        ui: &imgui::Ui,
+        enabled: [bool; 9],
+        scale: f32,
+        controls: &CommandButtons,
+    ) {
+        let origin = ui.cursor_screen_pos();
+        let hovered = Self::command_hovered(ui, scale);
         self.image(
             ui,
             &self.background,
@@ -605,44 +708,33 @@ impl BattleUiSkin {
             [256., 256.],
             u32::MAX,
         );
-        let mut chosen = None;
         for (index, ((name, rect), enabled)) in COMMANDS.iter().zip(enabled).enumerate() {
             ui.set_cursor_screen_pos([origin[0] + rect[0] * scale, origin[1] + rect[1] * scale]);
             let _disabled = ui.begin_disabled(!enabled);
-            if ui.invisible_button(
+            ui.invisible_button(
                 format!("##battle-command-{name}"),
                 [(rect[2] - rect[0]) * scale, (rect[3] - rect[1]) * scale],
-            ) {
-                chosen = Some(index);
-            }
-            let hovered =
-                ui.is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED);
-            let state = if !enabled {
-                3
-            } else if ui.is_item_active() {
-                2
-            } else if hovered {
-                1
-            } else {
-                0
-            };
-            self.image(
-                ui,
-                &self.buttons[index][state],
-                [
-                    origin[0] + rect[0] * scale,
-                    origin[1] + rect[1] * scale,
-                    origin[0] + rect[2] * scale,
-                    origin[1] + rect[3] * scale,
-                ],
-                [rect[2] - rect[0], rect[3] - rect[1]],
-                u32::MAX,
             );
-            if hovered && !enabled {
+            let state = controls.states[index];
+            // Native 43ad40 paints disabled suffix3 over the normal suffix0.
+            for state in [Some(state), (!enabled).then_some(3)].into_iter().flatten() {
+                self.image(
+                    ui,
+                    &self.buttons[index][state],
+                    [
+                        origin[0] + rect[0] * scale,
+                        origin[1] + rect[1] * scale,
+                        origin[0] + rect[2] * scale,
+                        origin[1] + rect[3] * scale,
+                    ],
+                    [rect[2] - rect[0], rect[3] - rect[1]],
+                    u32::MAX,
+                );
+            }
+            if hovered[index] && !enabled {
                 ui.tooltip_text("Unavailable: unsupported command or actor is not ready.");
             }
         }
-        chosen
     }
 }
 
@@ -653,6 +745,560 @@ fn rgba_color(color: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_SPELL_PHYSICAL_MOUSE_ORACLE"]
+    fn shipped_spell_tabs_paint_the_new_selection_on_the_activation_frame() {
+        use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_PHYSICAL_MOUSE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = BattleUiSkin::load(
+            &assets,
+            &SpriteUploader::new(&cache),
+            Rc::new(RefCell::new(Textures)),
+        )
+        .unwrap();
+        let texture = |sprite: &ComRc<ISprite>| imgui::TextureId::from(sprite.com_id() as usize);
+        let textures: Vec<_> = skin.spells.tabs.iter().flatten().map(texture).collect();
+        for case in native["tabs"].as_array().unwrap() {
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = size;
+                context.io_mut().config_input_trickle_event_queue = false;
+                context.fonts().build_rgba32_texture();
+                let scale = (size[0] / 800.).min(size[1] / 600.);
+                let origin = [
+                    ((size[0] - 800. * scale) / 2. + 2. * scale).floor(),
+                    ((size[1] - 600. * scale) / 2. + 278. * scale).floor(),
+                ];
+                let mut selected = if case["selected"] == true { 3 } else { 0 };
+                let mut mouse = super::super::spell_selection::SpellMouse::default();
+                for _ in 0..2 {
+                    let ui = context.frame();
+                    ui.window("native spell tab frame")
+                        .position(origin, imgui::Condition::Always)
+                        .size([249. * scale, 206. * scale], imgui::Condition::Always)
+                        .build(|| {});
+                    context.render();
+                }
+                for (frame, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+                    context.io_mut().add_mouse_pos_event([
+                        origin[0] + (136. + step["mouse"][0].as_f64().unwrap() as f32) * scale,
+                        origin[1] + (27. + step["mouse"][1].as_f64().unwrap() as f32) * scale,
+                    ]);
+                    context
+                        .io_mut()
+                        .add_mouse_button_event(imgui::MouseButton::Left, step["down"] == true);
+                    let ui = context.frame();
+                    let logical_click = mouse
+                        .update(
+                            ui.is_mouse_down(imgui::MouseButton::Left),
+                            step["now"].as_u64().unwrap() as u32,
+                        )
+                        .clicked;
+                    assert_eq!(logical_click, step["logical"][3] == 1);
+                    let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+                    let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+                    let mut clicked = None;
+                    ui.window("native spell tab frame")
+                        .title_bar(false)
+                        .resizable(false)
+                        .movable(false)
+                        .scrollable(false)
+                        .position(origin, imgui::Condition::Always)
+                        .size([249. * scale, 206. * scale], imgui::Condition::Always)
+                        .build(|| {
+                            if case["visible"] == true {
+                                clicked = skin.spell_tabs_input(
+                                    ui,
+                                    scale,
+                                    logical_click && step["enabled"] == true,
+                                );
+                                skin.spell_panel(ui, scale, clicked.unwrap_or(selected));
+                            }
+                        });
+                    if let Some(tab) = clicked {
+                        selected = tab;
+                    }
+                    drop(_border);
+                    drop(_padding);
+                    let draw = context.render();
+                    let notified = step["events"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|event| event[0] == 1001);
+                    assert_eq!(
+                        clicked,
+                        notified.then_some(3),
+                        "{case}: frame {frame} {size:?}"
+                    );
+                    if case["visible"] != true {
+                        continue;
+                    }
+                    let painted: Vec<_> = draw
+                        .draw_lists()
+                        .flat_map(|list| {
+                            list.commands().filter_map(|command| match command {
+                                imgui::DrawCmd::Elements { cmd_params, .. }
+                                    if textures.contains(&cmd_params.texture_id) =>
+                                {
+                                    Some(cmd_params.texture_id)
+                                }
+                                _ => None,
+                            })
+                        })
+                        .collect();
+                    let expected: Vec<_> = skin
+                        .spells
+                        .tabs
+                        .iter()
+                        .enumerate()
+                        .map(|(tab, sprites)| texture(&sprites[usize::from(tab == selected)]))
+                        .collect();
+                    assert_eq!(painted, expected, "frame {frame} at {size:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn command_button_waits_for_logical_release_without_replaying_the_hold() {
+        let mut controls = CommandButtons::default();
+        let mut mouse = super::super::spell_selection::SpellMouse::default();
+        let mut events = Vec::new();
+        for (frame, (down, state)) in [
+            (false, 1),
+            (true, 1),
+            (true, 2),
+            (false, 2),
+            (false, 2),
+            (false, 1),
+            (false, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let chosen = controls.update(
+                std::array::from_fn(|i| i == 0),
+                std::array::from_fn(|i| i == 0),
+                mouse.update(down, 1000 + frame as u32 * 16),
+                true,
+            );
+            assert_eq!(controls.states[0], state);
+            if let Some(chosen) = chosen {
+                events.push((frame, chosen));
+            }
+        }
+        assert_eq!(events, [(5, 0)]);
+        assert_eq!(
+            controls
+                .audio
+                .into_iter()
+                .map(|cue| cue.name)
+                .collect::<Vec<_>>(),
+            ["wa001"]
+        );
+    }
+
+    #[test]
+    fn overlapping_buttons_use_reverse_priority_but_disabled_clicks_do_not_consume_input() {
+        for protect in [false, true] {
+            let mut controls = CommandButtons::default();
+            let mut mouse = super::super::spell_selection::SpellMouse::default();
+            let mut events = Vec::new();
+            for (frame, down) in [false, true, false, false, false].into_iter().enumerate() {
+                if let Some(chosen) = controls.update(
+                    std::array::from_fn(|i| i == 0 || (i == 7 && protect)),
+                    std::array::from_fn(|i| i == 0 || i == 7),
+                    mouse.update(down, 1000 + frame as u32 * 16),
+                    true,
+                ) {
+                    events.push(chosen);
+                }
+            }
+            assert_eq!(events, [if protect { 7 } else { 0 }]);
+            let sounds: Vec<_> = controls.audio.into_iter().map(|cue| cue.name).collect();
+            assert_eq!(
+                sounds,
+                if protect {
+                    vec!["wa001"]
+                } else {
+                    vec!["wa004", "wa001"]
+                }
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_COMMAND_BUTTON_INPUT_ORACLE from local original executable"]
+    fn command_buttons_match_original_physical_and_reverse_child_dispatch() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_COMMAND_BUTTON_INPUT_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        check_original_command_buttons(&native);
+        if let Ok(path) = std::env::var("PAL3_WHEEL_GLOBAL_MODAL_ORACLE") {
+            let native = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            check_original_command_buttons(&native);
+        }
+    }
+
+    fn check_original_command_buttons(native: &serde_json::Value) {
+        let ids = [
+            0x103, 0x104, 0x105, 0x106, 0x108, 0x10a, 0x10b, 0x10c, 0x109,
+        ];
+        for (case, wheel) in native["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| (c, false))
+            .chain(
+                native["wheel_cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (c, true)),
+            )
+        {
+            let mut controls = CommandButtons::default();
+            let mut mouse = super::super::spell_selection::SpellMouse::default();
+            let index = case["command"].as_u64().unwrap_or(0) as usize;
+            let enabled = std::array::from_fn(|i| {
+                if wheel {
+                    case["enabled"][i].as_bool().unwrap()
+                } else {
+                    i == index && case["enabled"].as_bool().unwrap()
+                }
+            });
+            for frame in case["steps"].as_array().unwrap() {
+                let input = mouse.update(
+                    frame["down"].as_bool().unwrap_or(false),
+                    frame["now"].as_u64().unwrap() as u32,
+                );
+                let point = frame["mouse"]
+                    .as_array()
+                    .map_or(if wheel { [76., 179.] } else { [20., 20.] }, |v| {
+                        [v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32]
+                    });
+                let hovered = std::array::from_fn(|i| {
+                    let rect = if wheel {
+                        COMMANDS[i].1
+                    } else {
+                        [0., 0., 46., 46.]
+                    };
+                    (wheel || i == index)
+                        && point[0] >= rect[0]
+                        && point[0] < rect[2]
+                        && point[1] >= rect[1]
+                        && point[1] < rect[3]
+                });
+                let chosen = if frame["visible"].as_bool().unwrap_or(true) {
+                    controls.update(
+                        enabled,
+                        hovered,
+                        input,
+                        frame["input_enabled"].as_bool().unwrap_or(true),
+                    )
+                } else {
+                    None
+                };
+                let expected = (frame["mailbox"][3] == 1).then(|| {
+                    ids.iter()
+                        .position(|&id| frame["mailbox"][0].as_u64().unwrap() == id)
+                        .unwrap()
+                });
+                assert_eq!(chosen, expected, "{case}");
+                if wheel {
+                    assert_eq!(
+                        controls.states,
+                        std::array::from_fn(|i| frame["states"][i].as_u64().unwrap() as usize),
+                        "{frame}"
+                    );
+                } else {
+                    assert_eq!(
+                        controls.states[index],
+                        frame["state"].as_u64().unwrap() as usize,
+                        "{frame}"
+                    );
+                }
+                let sounds: Vec<_> = controls.audio.drain(..).map(|cue| cue.name).collect();
+                let expected: Vec<_> = frame["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e["kind"] == "sound")
+                    .map(|e| e["name"].as_str().unwrap())
+                    .collect();
+                assert_eq!(sounds, expected, "{frame}");
+            }
+        }
+    }
+
+    fn check_original_wheel_art(skin: &BattleUiSkin, native: &serde_json::Value, size: [f32; 2]) {
+        let texture = |sprite: &ComRc<ISprite>| imgui::TextureId::from(sprite.com_id() as usize);
+        let artwork: Vec<_> = std::iter::once(texture(&skin.background))
+            .chain(skin.buttons.iter().flatten().map(texture))
+            .collect();
+        for case in native["wheel_cases"].as_array().unwrap() {
+            let mut controls = CommandButtons::default();
+            let mut mouse = super::super::spell_selection::SpellMouse::default();
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = size;
+            context.fonts().build_rgba32_texture();
+            let scale = (size[0] / 800.).min(size[1] / 600.);
+            let origin = [
+                ((size[0] - 800. * scale) / 2. + COMMAND_PANEL[0] * scale).floor(),
+                ((size[1] - 600. * scale) / 2. + COMMAND_PANEL[1] * scale).floor(),
+            ];
+            for _ in 0..2 {
+                context.frame();
+                context.render();
+            }
+            let enabled = std::array::from_fn(|i| case["enabled"][i].as_bool().unwrap());
+            for frame in case["steps"].as_array().unwrap() {
+                let down = frame["down"].as_bool().unwrap_or(false);
+                let input = mouse.update(down, frame["now"].as_u64().unwrap() as u32);
+                let point = frame["mouse"].as_array().map_or([76., 179.], |v| {
+                    [v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32]
+                });
+                context.io_mut().add_mouse_pos_event([
+                    (origin[0] + point[0] * scale).ceil(),
+                    (origin[1] + point[1] * scale).ceil(),
+                ]);
+                context
+                    .io_mut()
+                    .add_mouse_button_event(imgui::MouseButton::Left, down);
+                let ui = context.frame();
+                let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+                let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+                let mut chosen = None;
+                ui.window("native wheel replay")
+                    .title_bar(false)
+                    .movable(false)
+                    .resizable(false)
+                    .scroll_bar(false)
+                    .scrollable(false)
+                    .position(origin, imgui::Condition::Always)
+                    .size([256. * scale; 2], imgui::Condition::Always)
+                    .build(|| {
+                        if frame["visible"].as_bool().unwrap_or(true) {
+                            chosen = skin.command_input(
+                                ui,
+                                enabled,
+                                scale,
+                                &mut controls,
+                                input,
+                                frame["input_enabled"].as_bool().unwrap_or(true),
+                            );
+                            skin.commands(ui, enabled, scale, &controls);
+                        }
+                    });
+                drop(_border);
+                drop(_padding);
+                let draw = context.render();
+                assert_eq!(chosen.is_some(), frame["mailbox"][3] == 1, "{frame}");
+                assert_eq!(
+                    controls.states,
+                    std::array::from_fn(|i| frame["states"][i].as_u64().unwrap() as usize),
+                    "{frame} {size:?}"
+                );
+                let painted: Vec<_> = draw
+                    .draw_lists()
+                    .flat_map(|list| {
+                        list.commands().filter_map(|command| match command {
+                            imgui::DrawCmd::Elements { cmd_params, .. }
+                                if artwork.contains(&cmd_params.texture_id) =>
+                            {
+                                Some(cmd_params.texture_id)
+                            }
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                let expected: Vec<_> = if frame["visible"].as_bool().unwrap_or(true) {
+                    std::iter::once(texture(&skin.background))
+                        .chain(frame["images"].as_array().unwrap().iter().map(|image| {
+                            let code = image.as_u64().unwrap() as usize - 100;
+                            texture(&skin.buttons[code / 10][code % 10])
+                        }))
+                        .collect()
+                } else {
+                    vec![]
+                };
+                assert_eq!(painted, expected, "{frame} {size:?}");
+                let sounds: Vec<_> = controls.audio.drain(..).map(|cue| cue.name).collect();
+                let expected: Vec<_> = frame["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e["kind"] == "sound")
+                    .map(|e| e["name"].as_str().unwrap())
+                    .collect();
+                assert_eq!(sounds, expected, "{frame} {size:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original assets via PAL3_ASSET_PATH"]
+    fn shipped_command_buttons_layer_disabled_art_over_idle_without_changing_clicks() {
+        use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = BattleUiSkin::load(
+            &assets,
+            &SpriteUploader::new(&cache),
+            Rc::new(RefCell::new(Textures)),
+        )
+        .unwrap();
+        let texture = |sprite: &ComRc<ISprite>| imgui::TextureId::from(sprite.com_id() as usize);
+        let artwork: Vec<_> = std::iter::once(texture(&skin.background))
+            .chain(skin.buttons.iter().flatten().map(texture))
+            .collect();
+        for path in [
+            std::env::var("PAL3_COMMAND_BUTTON_INPUT_ORACLE"),
+            std::env::var("PAL3_WHEEL_GLOBAL_MODAL_ORACLE"),
+        ]
+        .into_iter()
+        .filter_map(Result::ok)
+        {
+            let native = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                check_original_wheel_art(&skin, &native, size);
+            }
+        }
+        for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = size;
+            context.fonts().build_rgba32_texture();
+            let scale = (size[0] / 800.).min(size[1] / 600.);
+            let origin = [
+                ((size[0] - 800. * scale) / 2. + COMMAND_PANEL[0] * scale).floor(),
+                ((size[1] - 600. * scale) / 2. + COMMAND_PANEL[1] * scale).floor(),
+            ];
+            let outside = [1., 100.];
+            let inside = [origin[0] + 76. * scale, origin[1] + 179. * scale];
+            let mut controls = CommandButtons::default();
+            let mut mouse = super::super::spell_selection::SpellMouse::default();
+            for (frame, (point, down, enabled, state, expected_click)) in [
+                (outside, false, true, 0, None),
+                (outside, false, true, 0, None),
+                (outside, false, true, 0, None),
+                (inside, false, true, 1, None),
+                (inside, true, true, 1, None),
+                (inside, true, true, 2, None),
+                (outside, true, true, 2, None),
+                (inside, true, true, 2, None),
+                (inside, false, true, 2, None),
+                (inside, false, true, 2, None),
+                (inside, false, true, 1, Some(0)),
+                (inside, true, false, 0, None),
+                (inside, false, false, 0, None),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                context.io_mut().add_mouse_pos_event(point);
+                context
+                    .io_mut()
+                    .add_mouse_button_event(imgui::MouseButton::Left, down);
+                let ui = context.frame();
+                let input = mouse.update(down, (ui.time() * 1000.) as u32);
+                let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+                let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+                let mut chosen = None;
+                ui.window("native button paint")
+                    .title_bar(false)
+                    .movable(false)
+                    .resizable(false)
+                    .scroll_bar(false)
+                    .scrollable(false)
+                    .position(origin, imgui::Condition::Always)
+                    .size([256. * scale; 2], imgui::Condition::Always)
+                    .build(|| {
+                        chosen = skin.command_input(
+                            ui,
+                            std::array::from_fn(|index| index == 0 && enabled),
+                            scale,
+                            &mut controls,
+                            input,
+                            true,
+                        );
+                        skin.commands(
+                            ui,
+                            std::array::from_fn(|index| index == 0 && enabled),
+                            scale,
+                            &controls,
+                        );
+                    });
+                drop(_border);
+                drop(_padding);
+                let draw = context.render();
+                assert_eq!(chosen, expected_click, "frame {frame} at {size:?}");
+                if frame < 2 {
+                    continue;
+                }
+                let mut expected = vec![texture(&skin.background)];
+                for (index, buttons) in skin.buttons.iter().enumerate() {
+                    let enabled = index == 0 && enabled;
+                    expected.push(texture(&buttons[if enabled { state } else { 0 }]));
+                    if !enabled {
+                        expected.push(texture(&buttons[3]));
+                    }
+                }
+                let painted: Vec<_> = draw
+                    .draw_lists()
+                    .flat_map(|list| {
+                        list.commands().filter_map(|command| match command {
+                            imgui::DrawCmd::Elements { cmd_params, .. }
+                                if artwork.contains(&cmd_params.texture_id) =>
+                            {
+                                Some(cmd_params.texture_id)
+                            }
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                assert_eq!(painted, expected, "frame {frame} at {size:?}");
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires original assets via PAL3_ASSET_PATH"]
@@ -708,11 +1354,12 @@ mod tests {
             context.set_ini_filename(None);
             context.io_mut().display_size = size;
             context.fonts().build_rgba32_texture();
-            for mask in [63, 63, 10, 0] {
+            for mask in [127, 127, 64, 10, 0] {
                 actor.cannot_evade = mask & 1 != 0;
                 actor.double_damage = mask & 2 != 0;
                 actor.reflect = mask & 4 != 0;
                 actor.physical_barrier = mask & 8 != 0;
+                actor.magic_barrier = mask & 64 != 0;
                 actor.vitals.invulnerable = mask & 16 != 0;
                 actor.poison_immune = mask & 32 != 0;
                 context.io_mut().delta_time = 10.;
@@ -776,6 +1423,7 @@ mod tests {
             }
             let mut party = actor.clone();
             party.poison_immune = true;
+            party.magic_barrier = true;
             let mut enemy = party.clone();
             enemy.role_id = Some(706);
             let mut actors = std::array::from_fn(|_| None);
@@ -818,7 +1466,7 @@ mod tests {
                         }
                     }
                 }
-                assert_eq!(icons, usize::from(stage == 1), "{size:?} stage{stage}");
+                assert_eq!(icons, usize::from(stage == 1) * 2, "{size:?} stage{stage}");
                 assert!(commands.ready_actors().any(|slot| slot == 0));
                 assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 100);
             }
@@ -1096,6 +1744,7 @@ mod tests {
         active.double_damage = true;
         active.reflect = true;
         active.physical_barrier = true;
+        active.magic_barrier = true;
         active.vitals.invulnerable = true;
         active.poison_immune = true;
         active.vitals.enabled = false;
@@ -1108,6 +1757,7 @@ mod tests {
                     actor.double_damage = false;
                     actor.reflect = false;
                     actor.physical_barrier = false;
+                    actor.magic_barrier = false;
                     actor.vitals.invulnerable = false;
                     actor.poison_immune = false;
                     actor

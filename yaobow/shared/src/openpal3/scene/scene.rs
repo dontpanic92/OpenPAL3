@@ -2337,8 +2337,16 @@ impl ScnScene {
 
             let dir = Vec3::new(to.x / dist, 0., to.z / dist);
             let mut new_position = Vec3::add(&position, &Vec3::scalar_mul(step, &dir));
-            let nav_coord = self.scene_coord_to_nav_coord(layer, &new_position);
-            new_position.y = self.get_height(layer, nav_coord);
+            if self.nav.native {
+                if let Some(position) = controller.place_script_position(new_position) {
+                    new_position = position;
+                } else {
+                    new_position.y = self.nav.role_ground_height(layer, &new_position) + 1.;
+                }
+            } else {
+                let nav_coord = self.scene_coord_to_nav_coord(layer, &new_position);
+                new_position.y = self.get_height(layer, nav_coord);
+            }
 
             let look_at = Vec3::new(target.x, new_position.y, target.z);
             entity
@@ -2701,10 +2709,10 @@ impl ScnScene {
             .load_role(&model_name, "C01", entity_name, false)
             .unwrap();
         if self.nav.native {
-            RoleController::get_role_controller(entity.clone())
-                .unwrap()
-                .inner::<RoleController>()
-                .set_script_height_navigation(self.nav.clone());
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            role.set_script_height_navigation(self.nav.clone());
+            role.set_script_movement_source(0xff, 0);
         }
         entity
     }
@@ -2723,7 +2731,7 @@ impl ScnScene {
             let entity = entity;
             let layer = (role.nav_layer as usize).min(self.nav.layer_count().saturating_sub(1));
             let fixed_height = self.nav.native && role.b1 != 2 && role.dw58 == 3;
-            let height = if fixed_height {
+            let ground_height = if fixed_height {
                 f32::from_bits(role.dw60)
             } else if self.nav.native {
                 self.nav
@@ -2735,6 +2743,12 @@ impl ScnScene {
                 );
                 self.get_height(layer, nav_coord)
             };
+            let height = ground_height
+                + if self.nav.native && !fixed_height {
+                    1.
+                } else {
+                    0.
+                };
             // Role model's authored forward is +Z (SOUTH); apply the role's
             // facing (degrees, 0x44) on top of that base. Sign mirrors
             // SceCommandRoleTurnFace (`-degree.to_radians()`). The base is a
@@ -2769,6 +2783,18 @@ impl ScnScene {
                 }
                 if self.nav.native {
                     rc.set_script_height_navigation(self.nav.clone());
+                    rc.set_script_movement_source(role.b1, role.move_speed);
+                    let physical = Vec3::new(role.position_x, 0., role.position_z);
+                    rc.set_script_pose(super::script_movement::ScriptMotionPose {
+                        physical,
+                        ground: if fixed_height {
+                            Vec3::new_zeros()
+                        } else {
+                            Vec3::new(role.position_x, ground_height, role.position_z)
+                        },
+                        logical: Vec3::new(role.position_x, height, role.position_z),
+                        previous: physical,
+                    });
                     rc.set_native_presence(u32::from(role.flag_0x54 as u8));
                 } else if auto_patrol || role.sce_proc_id != 0 {
                     rc.set_active(true);
@@ -3356,9 +3382,10 @@ pub(crate) mod encounter_owner_tests {
         )
         .unwrap();
         assert_eq!(native["cases"].as_array().unwrap().len(), 216);
-        let ground = native["cases"][0]["initialized"]["logical"][1]
+        let logical_ground = native["cases"][0]["initialized"]["logical"][1]
             .as_f64()
             .unwrap() as f32;
+        let ground = logical_ground - 1.;
         for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
             let assets = Rc::new(AssetManager::new_for_game(
                 Rc::new(super::super::mechanism_tests::UnusedFactory),
@@ -3412,6 +3439,10 @@ pub(crate) mod encounter_owner_tests {
                 let entity = scene.load_role(0).unwrap();
                 let controller = RoleController::get_role_controller(entity.clone()).unwrap();
                 let role = controller.inner::<RoleController>();
+                assert_eq!(
+                    role.script_movement_source(),
+                    (case["kind"].as_u64().unwrap() as u8, 20)
+                );
                 let expected_y = case["initialized"]["logical"][1].as_f64().unwrap() as f32;
                 let position = entity.transform().borrow().position();
                 assert_eq!(
@@ -3426,14 +3457,19 @@ pub(crate) mod encounter_owner_tests {
                     scene.step_patrols(10.);
                     let position = entity.transform().borrow().position();
                     assert_eq!([position.x, position.y, position.z], [10., expected_y, 30.]);
+                } else if role.has_patrol() {
+                    scene.scene.add_entity(entity.clone());
+                    scene.step_patrols(0.125);
+                    assert_eq!(entity.transform().borrow().position().y, logical_ground);
+                    role.place_script_position(Vec3::new(10., 0., 30.)).unwrap();
                 }
                 role.start_script_back_step(75.);
                 controller.on_updating(0.);
                 let accepted = case["presence"] != 0
-                    && (f64::from(ground) - f64::from(expected_y)).abs() <= 45.;
+                    && (f64::from(logical_ground) - f64::from(expected_y)).abs() <= 45.;
                 assert_eq!(
                     entity.transform().borrow().position().y,
-                    if accepted { ground } else { expected_y },
+                    if accepted { logical_ground } else { expected_y },
                     "{}: {case}",
                     game.config_key(),
                 );
@@ -3454,9 +3490,22 @@ pub(crate) mod encounter_owner_tests {
                         },
                     );
                     controller.on_updating(0.);
-                    assert_eq!(entity.transform().borrow().position().y, ground + 10.);
+                    assert_eq!(
+                        entity.transform().borrow().position().y,
+                        logical_ground + 10.
+                    );
                     assert!(role.script_task_active());
                 }
+                let busy = role.script_task_active();
+                let presence = role.presence();
+                let placement = role.place_script_grid((0, 2)).unwrap();
+                assert_eq!(
+                    [placement.x, placement.y, placement.z],
+                    [6., logical_ground + if accepted { 10. } else { 0. }, 30.],
+                    "{case}",
+                );
+                assert_eq!(role.script_task_active(), busy, "{case}");
+                assert_eq!(role.presence(), presence, "{case}");
             }
         }
     }
@@ -3670,6 +3719,23 @@ impl Nav {
         }
         self.get_with_floor_block(layer, x as i32, z as i32, (block, block))
             .map_or(0., |point| point.height)
+    }
+
+    pub(super) fn role_grid_position(&self, layer: usize, cell: (i32, i32)) -> Option<Vec3> {
+        let map = self.nav_file.maps.get(layer)?;
+        let height = if cell.0 >= 0 && cell.1 >= 0 {
+            map.map
+                .get(cell.1 as usize)
+                .and_then(|row| row.get(cell.0 as usize))
+                .map_or(0., |point| point.height)
+        } else {
+            0.
+        };
+        Some(Vec3::new(
+            ((f64::from(cell.0) + 0.5) * 12. + f64::from(map.min_coord.x)) as f32,
+            height,
+            ((f64::from(cell.1) + 0.5) * 12. + f64::from(map.min_coord.z)) as f32,
+        ))
     }
 
     pub fn new(nav_file: NavFile, native: bool) -> Self {
