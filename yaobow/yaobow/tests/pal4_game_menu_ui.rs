@@ -95,6 +95,7 @@ fn catalog() -> Rc<GameplayCatalog> {
     for (id, skill, category) in [
         (3000, 7200, 0),
         (3001, 7201, 0),
+        (3003, 7200, 0),
         (3013, 7213, 0),
         (3100, 0, 3),
         (3182, 7294, 2),
@@ -107,7 +108,11 @@ fn catalog() -> Rc<GameplayCatalog> {
                 description: "A recovery description longer than twenty four characters".into(),
                 detail: String::new(),
                 category,
-                target: if id == 3182 { 0 } else { 1 },
+                target: if id == 3182 {
+                    0
+                } else {
+                    if id == 3003 { 3 } else { 1 }
+                },
                 model: String::new(),
                 texture: String::new(),
                 usable_by: [true; 4],
@@ -221,8 +226,28 @@ impl Harness {
     }
 
     fn in_namespace(namespace: &str) -> Self {
+        Self::with_catalog(namespace, catalog())
+    }
+
+    fn with_catalog(namespace: &str, catalog: Rc<GameplayCatalog>) -> Self {
         let host = ScriptHost::new();
         host.set_script_assets(install_script_assets());
+        host.add_binding(
+            "yaobow.openpal4.game_menu",
+            [
+                include_str!("../scripts/openpal4/game_menu.p7"),
+                r#"
+                pub fn record_row_art(menu: &GameMenu) {
+                    let mut sprites: array<&native.Sprite> = [];
+                    for i in Range(0,16) {
+                        sprites.push(&native.Sprite(if i == 2 { 9002 } else { if i == 1 { 9001 } else { 0 } },0.0,0.0,1.0,1.0));
+                    }
+                    menu.property_rows = &ListArt(sprites); menu.equipment_rows = menu.property_rows;
+                }
+                "#,
+            ]
+            .concat(),
+        );
         host.load_source(r#"
             import radiance;
             import scripting_services;
@@ -240,6 +265,13 @@ impl Harness {
                 names.push(name); parents.push(-1); rects.push(gui.Rect(x,y,w,h));
                 layout.names = names; layout.parents = parents; layout.rects = rects;
             }
+            fn reparent(layout: &native_layout.NativeLayout, child: string, parent: string) {
+                let mut parents: array<int> = [];
+                for i in Range(0,layout.parents.len()) {
+                    parents.push(if layout.names[i] == child { layout.find(parent) } else { layout.parents[i] });
+                }
+                layout.parents = parents;
+            }
             pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &game_menu.GameMenu {
                 let menu = game_menu.make(game, input, null, null, null, null, null, null, null);
                 anchor(menu.portrait, "BtnSystem", 715.0,15.0,68.0,68.0);
@@ -256,9 +288,17 @@ impl Harness {
                 anchor(menu.properties, "PropertyWindow",338.0,0.0,379.0,240.0);
                 anchor(menu.properties, "PropCure",724.0,221.0,65.0,65.0);
                 anchor(menu.properties, "PropMaterial",724.0,388.0,65.0,65.0);
+                anchor(menu.properties, "PropScenario",724.0,444.0,65.0,65.0);
                 anchor(menu.properties, "PropertyDescription",387.0,250.0,292.0,99.0);
                 anchor(menu.properties, "PropertyProp",387.0,381.0,292.0,73.0);
                 anchor(menu.equipment, "List",379.0,35.0,304.0,135.0);
+                anchor(menu.equipment, "StaticRoleName",415.0,1.0,206.0,27.0);
+                anchor(menu.equipment, "BtnLeftArrow",379.0,0.0,30.0,30.0);
+                anchor(menu.equipment, "BtnRightArrow",651.0,0.0,30.0,30.0);
+                anchor(menu.equipment, "BtnEquipmentClass0",724.0,221.0,65.0,65.0);
+                anchor(menu.equipment, "BtnEquipmentClass4",724.0,444.0,65.0,65.0);
+                anchor(menu.equipment, "StaticDescription",387.0,196.0,292.0,73.0);
+                anchor(menu.equipment, "StaticProperty",387.0,299.0,292.0,73.0);
                 anchor(menu.equipment, "PropertyClassImage",0.0,0.0,51.0,236.0);
                 anchor(menu.equipment, "PanelList",338.0,0.0,379.0,199.0);
                 anchor(menu.equipment, "touxiang",12.0,333.0,169.0,185.0);
@@ -294,18 +334,25 @@ impl Harness {
                 for role in Range(0,4) {
                     let x = 19.0+(role as float)*166.0;
                     anchor(menu.actions.targets,"PanelRole"+digits[role],x,86.0,166.0,336.0);
+                    anchor(menu.actions.targets,"BtnRole"+digits[role],x+17.0,126.0,129.0,257.0);
                     anchor(menu.actions.targets,"StaticHp"+digits[role],x+50.0,313.0,80.0,14.0);
+                    reparent(menu.actions.targets,"StaticHp"+digits[role],"PanelRole"+digits[role]);
                 }
+                anchor(menu.actions.targets,"PanelClose",282.0,411.0,129.0,54.0);
+                anchor(menu.actions.targets,"BtnClose",328.0,418.0,40.0,40.0);
+                reparent(menu.actions.targets,"BtnClose","PanelClose");
                 menu
             }
             pub fn tick(menu: &game_menu.GameMenu) -> int { menu.tick(); menu.selected }
             pub fn first(menu: &game_menu.GameMenu) -> int { menu.first }
+            pub fn scroll(menu: &game_menu.GameMenu) -> float { menu.scroll_y }
             pub fn action_mode(menu: &game_menu.GameMenu) -> int { menu.actions.mode }
+            pub fn action_item(menu: &game_menu.GameMenu) -> int { menu.actions.item }
+            pub fn record_row_art(menu: &game_menu.GameMenu) { game_menu.record_row_art(menu); }
             pub fn frame(menu: &game_menu.GameMenu, ui: &radiance.IUiHost, x: float, y: float, down: bool) -> int {
                 menu.paint_at(ui, x, y, down); menu.selected
             }
         "#).expect("PAL4 menu must compile");
-        let catalog = catalog();
         let mut session = Pal4Session::from_state(
             shared::openpal4::states::persistent_state::Pal4PersistentState::new(namespace.into()),
         );
@@ -1013,7 +1060,7 @@ fn native_inventory_click_opens_actions_then_requires_an_explicit_use_target() {
     );
     assert!(recorder.calls.borrow().iter().any(|call| {
         matches!(call, UiCall::TextAt { s, r, g, b, .. }
-            if s == "Item 3000" && *r == 0.5 && *g == 0.5 && *b == 0.5)
+            if s == "Item 3000" && *r == 0. && *g == 0. && *b == 0.)
     }));
     h.frame(ui.clone(), 410.0, 45.0, true);
     h.frame(ui.clone(), 200.0, 400.0, false);
@@ -1025,10 +1072,17 @@ fn native_inventory_click_opens_actions_then_requires_an_explicit_use_target() {
     h.click(&ui, 440., 60.);
     assert_eq!(h.action_mode(), 1);
     assert_eq!(h.bridge.item_quantity(3000), 2);
-    h.click(&ui, 80., 150.);
+    h.click(&ui, 246., 150.);
     assert_eq!(h.bridge.item_quantity(3000), 1);
     assert_eq!(h.state.borrow().state().player(0).unwrap().hp, 210);
-    assert_eq!(h.action_mode(), -1);
+    assert_eq!(h.action_mode(), 1);
+    h.click(&ui, 246., 150.);
+    assert_eq!(
+        h.bridge.item_quantity(3000),
+        1,
+        "no effect must not spend stock"
+    );
+    assert_eq!(h.action_mode(), 3);
 }
 
 #[test]
@@ -1080,11 +1134,771 @@ fn item_targets_capture_input_cancel_in_layers_and_use_the_clicked_party_member(
         h.frame(ui.clone(), 0., 0., false);
         click(410., 45.);
         click(440., 60.);
-        click(220., 150.);
+        click(386., 150.);
         assert_eq!(h.bridge.item_quantity(3000), 1);
-        let session = h.state.borrow();
-        assert_eq!(session.state().player(0).unwrap().hp, 10);
-        assert_eq!(session.state().player(1).unwrap().hp, 210);
+        assert_eq!(
+            h.action_mode(),
+            1,
+            "remaining stock keeps the selector open"
+        );
+        assert_eq!(h.state.borrow().state().player(0).unwrap().hp, 10);
+        assert_eq!(h.state.borrow().state().player(1).unwrap().hp, 210);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| { matches!(call, UiCall::TextAt { s, .. } if s == "210/210") }),
+            "the retained selector must refresh resources"
+        );
+        h.key(29);
+        assert_eq!(h.bridge.active_tab(), 1);
+        h.state.borrow_mut().state_mut().grant_menu(1, false);
+        click(246., 150.);
+        assert_eq!(h.bridge.item_quantity(3000), 1);
+        assert_eq!(h.state.borrow().state().player(0).unwrap().hp, 10);
+        h.state.borrow_mut().state_mut().grant_menu(1, true);
+        let x = ox + 246. * scale;
+        let y = 150. * scale;
+        h.frame(ui.clone(), x, y, true);
+        h.frame(ui.clone(), x, y, true);
+        assert_eq!(
+            h.bridge.item_quantity(3000),
+            1,
+            "held input must not repeat use"
+        );
+        h.frame(ui.clone(), x, y, false);
+        assert_eq!(h.bridge.item_quantity(3000), 0);
+        assert_eq!(h.state.borrow().state().player(0).unwrap().hp, 210);
+        assert_eq!(h.action_mode(), -1, "exhausting stock closes the selector");
+        h.frame(ui.clone(), x, y, false);
+        assert_eq!(h.bridge.item_quantity(3000), 0);
+    }
+}
+
+#[test]
+fn whole_party_recovery_requires_target_confirmation_and_spends_one_copy_per_use() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let h = Harness::new();
+        let catalog = h.state.borrow().catalog();
+        {
+            let mut session = h.state.borrow_mut();
+            let state = session.state_mut();
+            state.add_property(3003, 2, &catalog).unwrap();
+            state.set_in_team(1, true);
+            state.player_mut(1).hp = 20;
+            state.set_in_team(2, true);
+            state.player_mut(2).hp = 0;
+            state.player_mut(3).hp = 35;
+        }
+        h.key(38);
+        h.key(28);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        let click = |x, y| h.click(&ui, ox + x * scale, y * scale);
+        let snapshot = || serde_json::to_value(h.state.borrow().state()).unwrap();
+        let before = snapshot();
+        click(410., 45.);
+        click(440., 60.);
+        assert_eq!(h.action_mode(), 1);
+        assert_eq!(
+            snapshot(),
+            before,
+            "opening a party selector cannot spend stock"
+        );
+        h.key(38);
+        assert_eq!(h.action_mode(), 0);
+        assert_eq!(
+            snapshot(),
+            before,
+            "cancelling must not apply any party effect"
+        );
+        h.frame(ui.clone(), 0., 0., false);
+        click(440., 60.);
+        click(400., 150.);
+        assert_eq!(h.action_mode(), 1);
+        assert_eq!(
+            snapshot(),
+            before,
+            "dead portraits cannot confirm party use"
+        );
+        click(80., 150.);
+        assert_eq!(h.bridge.item_quantity(3003), 1);
+        assert_eq!(h.action_mode(), 1);
+        for (role, hp) in [(0, 210), (1, 210), (2, 0), (3, 35)] {
+            assert_eq!(h.state.borrow().state().player(role).unwrap().hp, hp);
+        }
+        let before = snapshot();
+        click(220., 150.);
+        assert_eq!(h.action_mode(), 3);
+        assert_eq!(
+            snapshot(),
+            before,
+            "a full party must not spend another copy"
+        );
+        click(400., 320.);
+        {
+            let mut session = h.state.borrow_mut();
+            session.state_mut().player_mut(1).hp = 20;
+        }
+        click(410., 45.);
+        click(440., 60.);
+        click(80., 150.);
+        assert_eq!(h.state.borrow().state().player(1).unwrap().hp, 210);
+        assert_eq!(h.bridge.item_quantity(3003), 0);
+        assert_eq!(h.action_mode(), -1);
+    }
+}
+
+#[test]
+fn item_hover_refreshes_details_without_clicking_or_overriding_stationary_keyboard_input() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        for tab in [1, 2] {
+            let mut custom = catalog();
+            let definitions = Rc::get_mut(&mut custom).unwrap();
+            for item in definitions.properties.values_mut() {
+                item.description = format!("Property detail {}", item.id);
+            }
+            for item in definitions.equipment.values_mut() {
+                item.description = format!("Equipment detail {}", item.id);
+            }
+            let h = Harness::with_catalog("OpenPAL4", custom);
+            h.state.borrow_mut().state_mut().add_equipment(3501, 1);
+            h.key(38);
+            h.key(27 + tab);
+            let (recorder, ui) = RecordingUiHost::create();
+            recorder.set_display_size(width, height);
+            let id = h.host.intern(ui);
+            let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+            h.host.root(ui.clone());
+            let first = h.bridge.inventory_item(tab, -1, 0);
+            let second = h.bridge.inventory_item(tab, -1, 1);
+            assert!(first > 0 && second > 0 && first != second);
+            let prefix = if tab == 1 { "Property" } else { "Equipment" };
+            let draw = |x, y, item| {
+                recorder.calls.borrow_mut().clear();
+                h.frame(ui.clone(), ox + x * scale, y * scale, false);
+                let expected = format!("{prefix} detail {item}");
+                assert!(
+                    recorder.calls.borrow().iter().any(|call| matches!(
+                        call, UiCall::TextAt { s, .. } if s == &expected
+                    )),
+                    "tab {tab} pointer ({x},{y}) must show {expected}"
+                );
+            };
+            draw(0., 0., first);
+            let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+            draw(410., 75., second);
+            draw(670., 140., second);
+            draw(500., 10., second);
+            draw(200., 300., second);
+            draw(-20., 300., second);
+            draw(410., 150., second);
+            draw(410., 75., second);
+            assert_eq!(h.action_mode(), -1);
+            assert!(matches!(
+                h.host
+                    .call_returning_data("tick", vec![h.menu.clone()])
+                    .unwrap(),
+                Data::Int(0)
+            ));
+            h.key(40);
+            draw(410., 75., first);
+            draw(410., 75., first);
+            draw(411., 75., second);
+            if tab == 1 {
+                assert_eq!(second, 3001);
+                h.key(0);
+                draw(411., 75., second);
+                assert_eq!(h.action_mode(), -1);
+            }
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                before,
+                "hovering and browsing must not spend inventory or change party resources"
+            );
+            h.click(&ui, ox + 411. * scale, 75. * scale);
+            assert_eq!(h.action_mode(), 0);
+            draw(500., 45., second);
+            h.key(38);
+            draw(500., 45., second);
+            draw(501., 45., first);
+            draw(410., 75., second);
+            if tab == 1 {
+                h.click(&ui, ox + 750. * scale, 245. * scale);
+                draw(750., 245., h.bridge.inventory_item(1, 0, 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn native_hover_initialization_survives_leave_blank_space_keyboard_and_modal_capture() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        for tab in [1, 2] {
+            let h = Harness::new();
+            h.state.borrow_mut().state_mut().add_equipment(3501, 1);
+            h.host
+                .call_void("record_row_art", vec![h.menu.clone()])
+                .unwrap();
+            if tab == 2 {
+                h.state.borrow_mut().state_mut().set_in_team(0, false);
+                h.state.borrow_mut().state_mut().set_in_team(1, true);
+                assert!(h.bridge.open(tab));
+                h.key(-1);
+            } else {
+                h.key(38);
+                h.key(27 + tab);
+            }
+            let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+            let (recorder, ui) = RecordingUiHost::create();
+            recorder.set_display_size(width, height);
+            let id = h.host.intern(ui);
+            let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+            h.host.root(ui.clone());
+            let draw = |x, y, row: Option<i32>| {
+                recorder.calls.borrow_mut().clear();
+                h.frame(ui.clone(), ox + x * scale, y * scale, false);
+                let calls = recorder.calls.borrow();
+                let images: Vec<_> = calls
+                    .iter()
+                    .filter_map(|call| match call {
+                        UiCall::ImageRect {
+                            texture_com_id: 9002,
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            ..
+                        } => Some([*x0, *y0, *x1, *y1]),
+                        _ => None,
+                    })
+                    .collect();
+                let expected: Vec<_> = row
+                    .map(|row| {
+                        let x = if tab == 1 { 377. } else { 379. };
+                        let y = 35. + row as f64 * 27.;
+                        [
+                            (ox + x * scale) as f32,
+                            (y * scale) as f32,
+                            (ox + 651. * scale) as f32,
+                            ((y + 27.) * scale) as f32,
+                        ]
+                    })
+                    .into_iter()
+                    .collect();
+                assert_eq!(images, expected, "tab {tab}, pointer ({x},{y})");
+            };
+            draw(0., 0., Some(0));
+            draw(410., 75., Some(1));
+            draw(670., 140., Some(1));
+            draw(500., 10., Some(1));
+            draw(200., 300., Some(1));
+            draw(-20., 300., Some(1));
+            draw(410., 150., Some(1));
+            h.key(40);
+            draw(410., 150., Some(0));
+            draw(410., 75., Some(1));
+            h.key(40);
+            draw(410., 75., Some(0));
+            draw(411., 75., Some(1));
+            h.click(&ui, ox + 411. * scale, 75. * scale);
+            assert_eq!(h.action_mode(), 0);
+            draw(500., 45., Some(1));
+            h.key(38);
+            draw(500., 45., Some(1));
+            draw(501., 45., Some(0));
+            if tab == 1 {
+                h.click(&ui, ox + 750. * scale, 245. * scale);
+                draw(750., 245., Some(0));
+                draw(410., 150., Some(0));
+                h.click(&ui, ox + 750. * scale, 480. * scale);
+                draw(750., 480., None);
+                draw(410., 150., None);
+                h.click(&ui, ox + 750. * scale, 245. * scale);
+                draw(750., 245., Some(0));
+            }
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn pointer_selection_brush_is_press_driven_and_independent_of_keyboard_hover() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        for tab in [1, 2] {
+            let h = Harness::new();
+            h.state.borrow_mut().state_mut().add_equipment(3501, 1);
+            h.host
+                .call_void("record_row_art", vec![h.menu.clone()])
+                .unwrap();
+            h.key(38);
+            h.key(27 + tab);
+            let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+            let first = h.bridge.inventory_item(tab, -1, 0);
+            let second = h.bridge.inventory_item(tab, -1, 1);
+            assert!(first > 0 && second > 0 && first != second);
+            let (recorder, ui) = RecordingUiHost::create();
+            recorder.set_display_size(width, height);
+            let id = h.host.intern(ui);
+            let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+            h.host.root(ui.clone());
+            let draw = |x, y, down, row: Option<i32>| {
+                recorder.calls.borrow_mut().clear();
+                h.frame(ui.clone(), ox + x * scale, y * scale, down);
+                let images: Vec<_> = recorder
+                    .calls
+                    .borrow()
+                    .iter()
+                    .filter_map(|call| match call {
+                        UiCall::ImageRect {
+                            texture_com_id: 9001,
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            ..
+                        } => Some([*x0, *y0, *x1, *y1]),
+                        _ => None,
+                    })
+                    .collect();
+                let expected: Vec<_> = row
+                    .map(|row| {
+                        let x = if tab == 1 { 377. } else { 379. };
+                        let y = 35. + row as f64 * 27.;
+                        [
+                            (ox + x * scale) as f32,
+                            (y * scale) as f32,
+                            (ox + 651. * scale) as f32,
+                            ((y + 27.) * scale) as f32,
+                        ]
+                    })
+                    .into_iter()
+                    .collect();
+                assert_eq!(
+                    images, expected,
+                    "tab {tab} {width}x{height}, pointer ({x},{y}), down={down}"
+                );
+            };
+            draw(0., 0., false, None);
+            h.key(42);
+            draw(0., 0., false, None);
+            draw(410., 45., false, None);
+            draw(410., 75., true, Some(1));
+            assert_eq!(h.action_mode(), -1, "press must not activate an action");
+            draw(200., 400., false, Some(1));
+            assert_eq!(h.action_mode(), -1, "release outside must not open actions");
+            h.key(40);
+            draw(200., 400., false, Some(1));
+            draw(410., 150., true, None);
+            draw(410., 150., false, None);
+            draw(410., 45., true, Some(0));
+            draw(410., 45., false, Some(0));
+            assert_eq!(h.action_mode(), 0);
+            draw(500., 75., false, Some(0));
+            h.key(38);
+            draw(500., 75., false, Some(0));
+            h.key(42);
+            draw(500., 75., false, Some(0));
+            h.click(&ui, ox + 410. * scale, 75. * scale);
+            h.key(38);
+            draw(0., 0., false, Some(1));
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                before
+            );
+            {
+                let mut session = h.state.borrow_mut();
+                let quantity = session.state().equipment_count(first);
+                session.state_mut().remove_equipment(first, quantity);
+            }
+            draw(0., 0., false, Some(0));
+            {
+                let mut session = h.state.borrow_mut();
+                let quantity = session.state().equipment_count(second);
+                session.state_mut().remove_equipment(second, quantity);
+            }
+            draw(0., 0., false, None);
+            if tab == 1 {
+                draw(410., 45., true, Some(0));
+                draw(200., 400., false, Some(0));
+                h.click(&ui, ox + 750. * scale, 245. * scale);
+                draw(750., 245., false, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn equipment_character_switch_rebuilds_cursors_and_scroll_but_preserves_category_and_stock() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let definitions = Rc::get_mut(&mut custom).unwrap();
+        for id in 3510..3516 {
+            let mut item = definitions.equipment[&3501].clone();
+            item.id = id;
+            item.name = format!("Sword {id}");
+            definitions.equipment.insert(id, item);
+        }
+        for item in definitions.equipment.values_mut() {
+            item.description = format!("Gear detail {}", item.id);
+        }
+        let h = Harness::with_catalog("OpenPAL4", custom);
+        {
+            let mut session = h.state.borrow_mut();
+            for role in 0..4 {
+                session
+                    .state_mut()
+                    .set_in_team(role, role == 0 || role == 3);
+            }
+            for id in 3510..3516 {
+                session.state_mut().add_equipment(id, 1);
+            }
+        }
+        h.host
+            .call_void("record_row_art", vec![h.menu.clone()])
+            .unwrap();
+        h.key(38);
+        h.key(29);
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        let frame = |x, y, down| {
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), ox + x * scale, y * scale, down);
+        };
+        let assert_rows =
+            |role, category, hovered: Option<i32>, marked: Option<i32>, offset: f64| {
+                let calls = recorder.calls.borrow();
+                for (texture, row) in [(9001, marked), (9002, hovered)] {
+                    let images: Vec<_> = calls
+                        .iter()
+                        .filter_map(|call| match call {
+                            UiCall::ImageRect {
+                                texture_com_id,
+                                x0,
+                                y0,
+                                x1,
+                                y1,
+                                ..
+                            } if *texture_com_id == texture => Some([*x0, *y0, *x1, *y1]),
+                            _ => None,
+                        })
+                        .collect();
+                    let expected: Vec<_> = row
+                        .map(|row| {
+                            let y = 35. + row as f64 * 27. - offset;
+                            [
+                                (ox + 379. * scale) as f32,
+                                (y * scale) as f32,
+                                (ox + 651. * scale) as f32,
+                                ((y + 27.) * scale) as f32,
+                            ]
+                        })
+                        .into_iter()
+                        .collect();
+                    assert_eq!(
+                        images, expected,
+                        "role {role}, category {category}, texture {texture}"
+                    );
+                }
+                assert!(calls.iter().any(|call| matches!(call,
+                UiCall::TextAt { s, .. } if s == &format!("Role {role}"))));
+                let details: Vec<_> = calls
+                    .iter()
+                    .filter_map(|call| match call {
+                        UiCall::TextAt { s, .. } if s.starts_with("Gear detail ") => {
+                            Some(s.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let expected: Vec<_> = hovered
+                    .map(|row| format!("Gear detail {}", h.bridge.inventory_item(2, category, row)))
+                    .into_iter()
+                    .collect();
+                assert_eq!(details, expected);
+                let scroll = h
+                    .host
+                    .call_returning_data("scroll", vec![h.menu.clone()])
+                    .unwrap();
+                assert!(matches!(scroll, Data::Float(value) if (value-offset).abs()<0.001));
+            };
+        let browse = || {
+            recorder.set_mouse_wheel(-0.5);
+            frame(410., 150., false);
+            recorder.set_mouse_wheel(0.);
+            frame(410., 75., true);
+            frame(200., 400., false);
+            h.key(42);
+            frame(200., 400., false);
+        };
+        for category in [-1, 0] {
+            if category == 0 {
+                h.click(&ui, ox + 750. * scale, 245. * scale);
+            }
+            browse();
+            assert_rows(0, category, Some(2), Some(1), 6.75);
+            h.click(&ui, ox + 410. * scale, 75. * scale);
+            assert_eq!(h.action_mode(), 0);
+            h.key(5);
+            frame(200., 400., false);
+            assert_rows(0, category, Some(1), Some(1), 6.75);
+            h.key(38);
+            frame(200., 400., false);
+            h.key(42);
+            h.key(5);
+            frame(200., 400., false);
+            assert_rows(3, category, Some(0), None, 0.);
+            browse();
+            assert_rows(3, category, Some(2), Some(1), 6.75);
+            frame(390., 15., true);
+            assert_rows(3, category, Some(2), Some(1), 6.75);
+            frame(390., 15., false);
+            assert_rows(0, category, Some(0), None, 0.);
+        }
+        h.click(&ui, ox + 750. * scale, 480. * scale);
+        h.key(5);
+        frame(200., 400., false);
+        assert_rows(3, 4, None, None, 0.);
+        h.click(&ui, ox + 665. * scale, 15. * scale);
+        frame(665., 15., false);
+        assert_rows(0, 4, None, None, 0.);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+        h.state.borrow_mut().state_mut().set_in_team(3, false);
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        h.click(&ui, ox + 750. * scale, 245. * scale);
+        browse();
+        h.key(5);
+        h.key(17);
+        frame(200., 400., false);
+        assert_rows(0, 0, Some(2), Some(1), 6.75);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn target_selector_packs_present_roles_and_centers_the_completed_close_click() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        for roles in [&[1][..], &[1, 3], &[0, 2, 3], &[0, 1, 2, 3]] {
+            let h = Harness::new();
+            {
+                let mut session = h.state.borrow_mut();
+                for role in 0..4 {
+                    session.state_mut().set_in_team(role, roles.contains(&role));
+                    session.state_mut().player_mut(role).hp = (role as i32 + 1) * 10;
+                }
+            }
+            h.key(38);
+            h.key(28);
+            let (recorder, ui) = RecordingUiHost::create();
+            recorder.set_display_size(width, height);
+            let id = h.host.intern(ui);
+            let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+            h.host.root(ui.clone());
+            h.frame(ui.clone(), 0., 0., false);
+            let click = |x, y| h.click(&ui, ox + x * scale, y * scale);
+            click(410., 45.);
+            click(440., 60.);
+            assert_eq!(h.action_mode(), 1);
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let first_slot = if roles.len() < 3 { 1 } else { 0 };
+            {
+                let calls = recorder.calls.borrow();
+                for role in 0..4 {
+                    let label = format!("{}/210", (role + 1) * 10);
+                    let position = calls.iter().find_map(|call| match call {
+                        UiCall::TextAt { s, x, y, .. } if s == &label => Some((*x, *y)),
+                        _ => None,
+                    });
+                    if let Some(ordinal) = roles.iter().position(|&member| member == role) {
+                        let x = 69. + (first_slot + ordinal) as f64 * 166.;
+                        assert_eq!(
+                            position,
+                            Some(((ox + x * scale) as f32, (313. * scale) as f32))
+                        );
+                    } else {
+                        assert_eq!(
+                            position, None,
+                            "absent roles must not leave resource labels"
+                        );
+                    }
+                }
+            }
+            let left = 19. + first_slot as f64 * 166.;
+            click(left + 5., 150.);
+            assert_eq!(h.action_mode(), 1);
+            assert_eq!(
+                h.bridge.item_quantity(3000),
+                2,
+                "panel margins are not role buttons"
+            );
+            let last = *roles.last().unwrap();
+            click(left + (roles.len() - 1) as f64 * 166. + 80., 150.);
+            assert_eq!(h.bridge.item_quantity(3000), 1);
+            for role in 0..4 {
+                assert_eq!(
+                    h.state.borrow().state().player(role).unwrap().hp,
+                    if role == last {
+                        210
+                    } else {
+                        (role as i32 + 1) * 10
+                    },
+                    "the shifted portrait must still target its own member"
+                );
+            }
+            let close_x = left + (roles.len() as f64 * 166. - 129.) / 2. + 66.;
+            h.frame(ui.clone(), ox + close_x * scale, 438. * scale, true);
+            assert_eq!(h.action_mode(), 1, "pressing close alone must not dismiss");
+            h.frame(ui.clone(), ox + close_x * scale, 438. * scale, false);
+            assert_eq!(h.action_mode(), 0);
+            assert_eq!(h.bridge.item_quantity(3000), 1);
+        }
+    }
+}
+
+#[test]
+fn discard_confirmation_wraps_without_losing_item_highlighting() {
+    let host = ScriptHost::new();
+    host.set_script_assets(install_script_assets());
+    host.load_source(r#"
+        import radiance;
+        import yaobow.openpal4.item_actions;
+        import radiance_scripting.ui as gui;
+        pub fn draw(ui: &radiance.IUiHost, name: string, scale: float, width: float, height: float) {
+            item_actions.confirmation_text(ui,gui.Rect(22.0,18.0,width,height),
+                "确定要丢弃所有",name,80.0,25.0,scale);
+        }
+    "#).unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    let id = host.intern(ui);
+    let ui = host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    host.root(ui.clone());
+    for scale in [1.0, 1.5, 2.0] {
+        for name in [
+            "短名",
+            "很长的物品名称需要跨行而且保持金色",
+            "第一行\n第二行",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        ] {
+            recorder.calls.borrow_mut().clear();
+            host.call_void(
+                "draw",
+                vec![
+                    ui.clone(),
+                    Data::string(name),
+                    Data::Float(scale),
+                    Data::Float(232.),
+                    Data::Float(37.),
+                ],
+            )
+            .unwrap();
+            let calls = recorder.calls.borrow();
+            let runs: Vec<_> = calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt {
+                        x, y, r, g, b, s, ..
+                    } => Some((*x, *y, *r, *g, *b, s.as_str())),
+                    _ => None,
+                })
+                .collect();
+            let mut plain = String::new();
+            let mut highlighted = String::new();
+            for (x, y, r, g, b, text) in &runs {
+                assert_eq!(*r, 1.);
+                assert!(*x >= (80. + 22. * scale) as f32);
+                assert!(*y >= (25. + 18. * scale) as f32);
+                assert!(*y < (25. + 55. * scale) as f32);
+                let width: f64 = text
+                    .chars()
+                    .map(|ch| if ch.is_ascii() { 6.5 } else { 13. })
+                    .sum();
+                assert!((*x as f64 + width * scale) <= 80. + 254. * scale + 0.001);
+                if *b == 0. {
+                    assert!((*g - 187. / 255.).abs() < 0.0001);
+                    highlighted.push_str(text);
+                } else {
+                    assert_eq!((*g, *b), (1., 1.));
+                    plain.push_str(text);
+                }
+            }
+            assert_eq!(highlighted, name.replace('\n', ""));
+            assert_eq!(plain, "确定要丢弃所有吗？");
+            if name.len() > 20 {
+                assert!(
+                    runs.iter()
+                        .any(|(_, y, ..)| *y > (25. + 18. * scale) as f32)
+                );
+            }
+        }
+        recorder.calls.borrow_mut().clear();
+        host.call_void(
+            "draw",
+            vec![
+                ui.clone(),
+                Data::string("很长的物品名称需要跨行而且保持金色"),
+                Data::Float(scale),
+                Data::Float(26.),
+                Data::Float(13.),
+            ],
+        )
+        .unwrap();
+        let calls = recorder.calls.borrow();
+        let text: String = calls
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::TextAt { s, .. } => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            text, "确定",
+            "hidden rows must not be submitted outside the message area"
+        );
     }
 }
 
@@ -1250,6 +2064,99 @@ fn inventory_actions_recheck_permissions_stock_and_target_eligibility() {
 }
 
 #[test]
+fn inventory_columns_and_colors_follow_equipment_role_requirements_not_selection_or_stock() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        for (role, level) in [(0, 1), (0, 4), (1, 99), (3, 5)] {
+            let mut custom = catalog();
+            let definitions = Rc::get_mut(&mut custom).unwrap();
+            definitions.equipment.get_mut(&3501).unwrap().level_limits = [1, 0, 0, 2];
+            definitions.equipment.get_mut(&3502).unwrap().level_limits = [4, 0, 0, 7];
+            let h = Harness::with_catalog("OpenPAL4", custom.clone());
+            {
+                let mut session = h.state.borrow_mut();
+                for member in 0..4 {
+                    session.state_mut().set_in_team(member, member == role);
+                }
+                session.state_mut().player_mut(role).level = level;
+                session.state_mut().add_equipment(3501, 2);
+                session.state_mut().add_equipment(3502, 2);
+            }
+            h.key(38);
+            h.key(29);
+            assert_eq!(h.bridge.inventory_count(2, -1), 2);
+            let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+            let (recorder, ui) = RecordingUiHost::create();
+            recorder.set_display_size(width, height);
+            let id = h.host.intern(ui);
+            let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+            h.host.root(ui.clone());
+            let draw = |tab, x, y| {
+                recorder.calls.borrow_mut().clear();
+                h.frame(ui.clone(), ox + x * scale, y * scale, false);
+                let calls = recorder.calls.borrow();
+                for row in 0..h.bridge.inventory_count(tab, -1) {
+                    let item = h.bridge.inventory_item(tab, -1, row);
+                    let requirement = if tab == 2 {
+                        custom.equipment[&item].level_limits[role]
+                    } else {
+                        0
+                    };
+                    let gray = if tab == 2 && (requirement <= 0 || level < requirement) {
+                        0.5
+                    } else {
+                        0.
+                    };
+                    let value = if tab == 1 {
+                        h.bridge.item_quantity(item).to_string()
+                    } else if requirement > 0 {
+                        requirement.to_string()
+                    } else {
+                        "--".into()
+                    };
+                    for (text, x) in [
+                        (
+                            h.bridge.item_name(item).to_owned(),
+                            if tab == 1 { 380. } else { 382. },
+                        ),
+                        (value, 609.),
+                    ] {
+                        assert!(
+                            calls.iter().any(|call| matches!(
+                                call, UiCall::TextAt { s, x: actual_x, y: actual_y, r, g, b, .. }
+                                if s == &text && *actual_x == (ox+x*scale) as f32
+                                    && *actual_y == ((38.+row as f64*27.)*scale) as f32
+                                    && (*r,*g,*b) == (gray,gray,gray)
+                            )),
+                            "tab {tab} role {role} level {level} row {row}: {text} must use gray {gray}"
+                        );
+                    }
+                }
+            };
+            draw(2, 0., 0.);
+            draw(2, 410., 75.);
+            h.key(42);
+            draw(2, 410., 75.);
+            h.click(&ui, ox + 410. * scale, 75. * scale);
+            draw(2, 500., 45.);
+            assert_eq!(h.action_mode(), 0, "disabled rows still allow item actions");
+            h.key(38);
+            h.key(28);
+            draw(1, 0., 0.);
+            h.key(42);
+            draw(1, 410., 75.);
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
 fn equipment_labels_follow_native_slot_order_and_show_element_stats() {
     let h = Harness::new();
     let catalog = h.state.borrow().catalog();
@@ -1338,24 +2245,67 @@ fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
             Data::Int(value) => value,
             other => panic!("unexpected first row {other:?}"),
         };
+        let scroll = || match h
+            .host
+            .call_returning_data("scroll", vec![h.menu.clone()])
+            .unwrap()
+        {
+            Data::Float(value) => value,
+            other => panic!("unexpected scroll offset {other:?}"),
+        };
         h.key(38);
         h.key(28);
         h.frame(ui.clone(), 0., 0., false);
         h.click(&ui, ox + 750. * scale, 420. * scale);
         assert_eq!(first(), 0);
-        recorder.mouse_wheel_delta.set(-1.);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        let original_y = recorder
+            .calls
+            .borrow()
+            .iter()
+            .find_map(|call| match call {
+                UiCall::TextAt { s, y, .. } if s == "Material 3120" => Some(*y),
+                _ => None,
+            })
+            .unwrap();
+        recorder.mouse_wheel_delta.set(-0.5);
         h.frame(ui.clone(), ox + 410. * scale, 45. * scale, false);
         recorder.mouse_wheel_delta.set(0.);
-        assert_eq!(first(), 1);
+        assert_eq!(first(), 0);
+        assert!(
+            (scroll() - 9.45).abs() < 0.001,
+            "wheel deltas retain sub-row precision"
+        );
         h.key(-1);
         h.frame(ui.clone(), 0., 0., false);
-        assert_eq!(first(), 1, "an idle tick must preserve pointer scrolling");
+        assert!(
+            (scroll() - 9.45).abs() < 0.001,
+            "an idle tick must preserve pixel scrolling"
+        );
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(
+            recorder.calls.borrow().iter().any(|call| {
+                matches!(call,UiCall::TextAt { s,y,.. } if s=="Material 3120"
+                && (*y-(original_y-9.45*scale as f32)).abs()<0.001)
+            }),
+            "row text must move with the continuous content offset"
+        );
+        h.click(&ui, ox + 410. * scale, 30. * scale);
+        assert_eq!(
+            h.action_mode(),
+            -1,
+            "a clipped row must not capture clicks above the list"
+        );
         h.click(&ui, ox + 667. * scale, 210. * scale);
-        assert_eq!(first(), 2);
+        assert_eq!(first(), 1);
+        assert!((scroll() - 28.35).abs() < 0.001);
         h.frame(ui.clone(), ox + 667. * scale, 95. * scale, true);
         h.frame(ui.clone(), ox + 667. * scale, 190. * scale, true);
         h.frame(ui.clone(), ox + 667. * scale, 190. * scale, false);
         assert_eq!(first(), 7);
+        assert_eq!(scroll(), 189.);
         assert_eq!(h.bridge.item_quantity(3120), 1);
         h.key(40);
         assert_eq!(
@@ -1363,6 +2313,7 @@ fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
             0,
             "keyboard navigation must reveal the selected row"
         );
+        assert_eq!(scroll(), 0.);
         recorder.calls.borrow_mut().clear();
         h.frame(ui.clone(), 0., 0., false);
         let row_y = |name: &str| {
@@ -1389,6 +2340,41 @@ fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
                 .any(|call| { matches!(call, UiCall::FillRect { x0, .. } if *x0 > 0.) }),
             "inventory selection must use native atlas artwork"
         );
+        recorder.mouse_wheel_delta.set(-0.5);
+        h.frame(ui.clone(), ox + 410. * scale, 45. * scale, false);
+        recorder.mouse_wheel_delta.set(0.);
+        h.click(&ui, ox + 410. * scale, 65. * scale);
+        let captured = h
+            .host
+            .call_returning_data("action_item", vec![h.menu.clone()])
+            .unwrap();
+        assert!(
+            matches!(captured,Data::Int(value) if value == h.bridge.inventory_item(1,3,1) as i64),
+            "fractionally scrolled row clicks must use the visible item, not an unshifted row"
+        );
+        h.key(38);
+        assert_eq!(h.action_mode(), -1);
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 667. * scale, 150. * scale);
+        assert_eq!(
+            scroll(),
+            189.,
+            "track paging uses the viewport height and clamps at the end"
+        );
+        for id in 3120..3133 {
+            h.state
+                .borrow_mut()
+                .state_mut()
+                .add_property(id, -1, &catalog)
+                .unwrap();
+        }
+        h.key(-1);
+        assert_eq!(
+            scroll(),
+            0.,
+            "inventory shrink must clamp an old pixel offset"
+        );
+        assert_eq!(first(), 0);
     }
 }
 

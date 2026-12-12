@@ -807,7 +807,7 @@ save/reload. Existing user saves are not modified.
 This is a bounded presentation pass, not complete native UI parity. The original
 Windows executable could not run on this macOS host, so no new original-runtime
 screenshot or physical OS-input comparison is claimed. Native list
-header/padding, pixel-continuous scroll behavior, Chinese punctuation rules
+header/padding, Chinese punctuation rules
 and explicit accessory-slot selection still require
 follow-up. Magic, Forging,
 Quest and the on-screen world-map picker remain unimplemented.
@@ -829,13 +829,15 @@ Earth pearl 3067.
 
 The p7 item-action presenter now uses those original layouts/atlases. A
 completed list-row click captures the item ID and role without immediately
-consuming or equipping it. Single-party-target recovery opens the original
+consuming or equipping it. Single- and whole-party recovery open the original
 portrait selector; selecting a present, eligible living member performs the
-authoritative transaction. Whole-party recovery and portable save use their
-existing targetless paths. Unsupported adventure effects remain disabled.
+authoritative transaction. Whole-party recovery affects all eligible members
+but spends only one copy. Portable save retains its targetless path.
+Unsupported adventure effects remain disabled.
 Full resources do not hide a valid target, but a no-effect use still fails
-without spending stock. Successful target use closes the selector after one
-transaction; repeat-use and other native callback details are not claimed.
+without spending stock. Successful targeted use keeps the selector open
+while copies remain, allowing the next click to choose the same or another
+eligible party member. Using the last copy closes the selector.
 
 Popup/target/confirmation input cannot reach the toolbar, close control,
 category list, scrolling or preview drag underneath. Escape cancels one
@@ -864,9 +866,122 @@ head equip/unequip, weapon protection, and persistence of discarded quantities
 and the unequipped snapshot after deliberately changing live equipment.
 Existing user saves are untouched. Original Windows-runtime comparison is
 still unavailable on this host. Exact dynamic dialog/selector placement,
-repeat-use behavior, long rich-text wrapping (overlong confirmation names
-currently fall back to plain measured wrapping) and the
+native punctuation-aware rich-text wrapping and the
 remaining list/typography details are not certified as pixel/input parity.
+
+The repeat-use follow-up is grounded in the owned original executable:
+the `use_property` binding at `0x004702e7` selects handler `0x00472850`,
+which opens the role selector with callback `0x00472930`. After applying
+the effect and removing one copy (`0x004729d1..0x004729e3`), the callback
+looks up the remaining inventory record. Only the absent-record branch
+at `0x004729e8..0x00472a09` invokes the selector helper with three zero
+arguments to close it. When stock remains, it refreshes the item's quantity
+instead. Selector click dispatch `0x004b6300..0x004b6342` invokes the callback
+and refreshes the role panels without automatically closing the selector.
+Unsupported/no-effect transactions still cannot spend stock, and portable-save
+handling is unchanged.
+
+The ordinary-use dispatcher at `0x0047287a..0x004728f0` opens the selector
+without bypassing it for whole-party items; its exceptions are Earth pearl
+3067 and portable-save item 3182. Callback `0x0047297a..0x004729bb` checks
+target 3 and applies the effect across party slots before the shared
+one-copy consumption at `0x004729d1`. The pointer Use action now routes
+target 3 through the same selection/repeat/exhaustion flow as target 1,
+instead of immediately healing the party when the popup button is clicked.
+Existing keyboard quick-use remains unchanged. This introduces no new
+effect implementation or revival support; living/present/usable-by checks
+and atomic party recovery still come from the authoritative state layer.
+
+All 23 menu/UI tests pass with expanded 1x/1.5x/2x cases for retained
+selection, resource refresh, a different second target, exhaustion closure,
+continued modal input capture, permission revocation between uses and
+held-input protection. A full-resource second click verifies no-effect
+stock preservation. Affected all-target checks, binary build, formatting and
+whitespace checks pass. Live authenticated 2560x1782 Q01/Q01 acceptance with
+two copies of property 3000 heals Yun Tianhe from 10 to 310, retains the
+selector with one copy, then heals Han Lingsha from 20 to 320 without reopening
+the popup and closes the selector at zero copies. Money remains 6754.
+Screenshots confirm refreshed gauges and selector retention/closure; the
+owned log has no runtime errors. The owned process, discovery credentials,
+temporary configuration and unchanged exclusively reserved save fixture
+were removed.
+
+The whole-party follow-up passes all 24 menu/UI tests, affected all-target
+checks, binary build, formatting and whitespace checks. Its focused
+1x/1.5x/2x cases cover opening/cancelling without mutation, dead-portrait
+rejection, one-copy recovery across multiple party members, retained
+selection, a full-party no-effect attempt, confirming from a full-resource
+member when another member needs recovery, and last-copy closure.
+Live authenticated 2560x1782 Q01/Q01 acceptance uses the owned database's
+target-3 property 3004 (`龙胆草`, skill 7204: 500 HP).
+Opening, cancelling and clicking the dead third member preserve two copies
+and all resources. The first valid confirmation changes HP 10/20 to 510/520
+and leaves one copy with the selector open; the second changes both to 1000
+and closes it at zero stock. The dead member remains at zero, the absent
+member at 40, and money at 6754. Screenshots confirm the selector and gauge
+updates; the owned log has no runtime errors. The owned process,
+configuration/discovery credentials and unchanged exclusively reserved save
+fixture were removed.
+
+Target-selector layout follows the original refresh at
+`0x004b6531..0x004b6873`: one member occupies authored slot 1, two occupy
+slots 1 and 2, and three/four occupy consecutive slots starting at 0.
+Present members are packed without reserving holes for absent role IDs.
+The constructor at `0x004b5fb3..0x004b5fe2` captures each panel's and
+`BtnRole` overlay's original position separately. Both now move to their
+destination slots, with all panel descendants (portrait, resource labels
+and gauges) retaining their own relative geometry. Absent members' sibling
+`BtnRole` overlays are hidden too. Target clicks use the authored 129x257
+overlay, not the surrounding 166x336 decorative panel.
+
+The original refresh also sets `PanelClose`'s X coordinate to the midpoint
+between the first panel's left edge and the last panel's right edge, minus
+half the close panel's width (`0x004b6836..0x004b686d`; multiplier at
+`0x00842d90` is 0.5). Its button moves with it. A completed close-button
+click returns to the action popup without spending an item; pressing alone
+does not dismiss the selector. Existing Escape/outside cancellation remains
+unchanged. This does not yet change the action popup's own placement.
+
+All 25 menu/UI tests pass. Focused 1x/1.5x/2x cases cover one to four present
+members, sparse role IDs, moved resource labels, decorative-margin
+rejection, stable target identity after packing and completed close clicks.
+Affected all-target checks, binary build, formatting and whitespace checks
+pass. Live authenticated 2560x1782 Q01/Q01 acceptance with only Han Lingsha
+and Murong Ziying present confirms that portraits, hover overlays, resource
+labels/gauges and close artwork move together into slots 1/2. Clicking the
+left panel's margin leaves two copies untouched; clicking Han Lingsha's
+shifted portrait heals only her from 20 to 320 and leaves one copy.
+The selector stays visible during the shifted close button's press and
+returns to the popup on release, without additional spending. Absent
+members' HP remains 10/30, Murong Ziying remains at 40 and money at 6754.
+Retained screenshots cover selection, recovery, close press and closure;
+the owned log has no runtime errors. The owned process, temporary
+configuration/discovery credentials and unchanged exclusively reserved save
+fixture were removed.
+
+Discard confirmations now preserve the RGB 255/187/0 item-name span when it
+crosses a line boundary instead of falling back to plain white text.
+The prefix and suffix remain white. Wrapping uses measured SystemBold glyph
+advances across all three spans; color boundaries neither force line breaks
+nor reset the current line width. Explicit newlines are honored, glyph runs
+are clipped to the original message rectangle, and rows starting below it
+are not submitted. `IUiHost::text_line_height_native` exposes the same
+font-derived line advance used by `text_at_native`, so multiline spans do
+not approximate SystemBold's line spacing with its 13-pixel em size.
+This fixes highlight retention; it does not claim the original runtime's
+Chinese punctuation/word-breaking rules.
+
+The follow-up passes 23 menu/UI tests and all 13 UI-host smoke tests, affected
+all-target checks, binary build and formatting. Focused recording cases
+cover short/long Chinese names, ASCII names, explicit newlines, constrained
+height and 1x/1.5x/2x scaling. Real ImGui smoke checks exercise line-height
+queries inside/outside a frame, DPI independence and invalid sizes.
+Live authenticated 2560x1782 Q01/Q01 acceptance verifies the production
+short-name confirmation's white/gold colors and cancellation without
+changing stock or money. The long-name cases are synthetic recording tests,
+not an original Windows-runtime visual comparison. The owned process,
+temporary configuration/discovery credentials and exclusively reserved
+save fixture were removed; the final log contains no runtime errors.
 
 ### Native bitmap level labels
 
@@ -909,6 +1024,308 @@ The final live log has no runtime errors. Both owned helpers, discovery
 credentials, temporary configuration and exclusively reserved slot 96 were
 removed; existing saves were untouched. Original Windows-runtime screenshot
 and physical OS-input comparison remain unavailable on this host.
+
+### Continuous inventory-list scrolling
+
+The owned `CEGUIBase.dll` routine `MultiColumnList::configureScrollbars`
+at RVA `0x00076e10` sets the document size to the summed row heights,
+page size to the list render-area height, and step size to
+`max(1, page_height * 0.1)`. `MultiColumnList::onMouseWheel` at RVA
+`0x00078700` subtracts `step_size * wheel_delta` from the floating-point
+scroll position; it does not round to row indices. The Oiram list renderer
+at RVA `0x00091d8b..0x00091da9` reads that floating-point position when
+placing row separators, consistent with partially visible rows.
+
+Property and equipment lists now retain a continuous native-canvas pixel
+offset. Wheel deltas retain their magnitude (including fractional detents),
+arrows use the native 10%-of-page step, track clicks page by the viewport
+height, and thumb dragging maps continuously over the document range.
+The first visible row is derived from the offset, not used as the scroll
+unit. Row artwork, text and hit rectangles use the same shifted coordinates;
+the extra partially visible row is painted inside the viewport clip.
+Clipped portions cannot open an item action outside the viewport.
+Keyboard navigation reveals a fully visible selected row, category changes
+reset the offset, and inventory shrink clamps it to the new document end.
+
+The 23 menu/UI tests pass with expanded 1x/1.5x/2x scroll coverage:
+half-detents, nonintegral offsets, idle preservation, clipped and shifted
+row clicks, arrow/page/thumb behavior, keyboard reveal and stock shrink.
+Affected all-target checks, binary build, formatting and whitespace checks
+pass. Live authenticated 2560x1782 Q01/Q01 acceptance shows partial rows
+after a half-detent, drag-to-end clamping, and keyboard return to the
+selected first item without changing stock or money. The final live log
+has no runtime errors; the owned process, credentials/configuration and
+exclusively reserved save fixture were removed.
+
+Exact native header visibility/height, frame/content insets and column
+padding remain separate follow-up work. The native Oiram geometry routines
+at RVAs `0x00093450`, `0x00093ad0` and `0x00093da0` have been located,
+but their runtime header configuration is not yet fully established.
+The current scroll page size therefore uses the existing authored list
+rectangle; this is not a claim of complete viewport pixel parity.
+
+Further owned-binary tracing establishes that CEGUI's list constructor
+at RVA `0x0007443d` defaults `ShowHeader` to true. The property-menu builder
+adds empty-label columns with widths 0.5 and 0.4 at
+`0x0047091c..0x004709bc`, then assigns `zi0:mingcheng` and `zi0:shuliang`
+header artwork at `0x00470a66..0x00470b51`. Oiram's child layout multiplies
+the font line spacing by 1.5 for header height (`0x00093c0c`); its frame-size
+routine stores four 2-pixel extents (`0x00093da0`).
+These findings are not implemented yet: the equipment builder, full
+render-area/row-origin formulas and column clipping must be reconciled
+before changing layout and scroll limits together.
+Both shipped list widgets also set `ItemHeightExtent` to 8. The Oiram
+`OLDefaultItem::getPixelSize` routine at RVA `0x00090580` includes the
+owner's extra-height field (`+0x7c4`) in addition to font and row-separator
+metrics; the whole row height must not be used as font line spacing.
+
+Property and equipment details now follow real row hover, not only clicks.
+The original builders bind `EventHoverRowChanged` at `0x0047052e` and
+`0x0044ea48`. The property callback `0x00472830` obtains `getHoverItem`
+through `0x00472ce0`, then refreshes description/effect text and its model
+through `0x00472d10` / `0x00472f70`. The equipment callback at `0x004522b0`
+similarly calls `0x00452260`, then `0x00451430` / `0x00451e20` for details
+and preview. CEGUI's `MultiColumnList::onMouseMove` at RVA `0x00078790`
+updates the hover-row cursor when the pointer reaches another row.
+
+The p7 menu tracks hover separately from click/keyboard selection.
+Pointer motion over an actual clipped row updates the description, effect
+and model together without opening an action popup or mutating game state.
+Keyboard navigation/quick-use takes over from the displayed row, and a
+stationary pointer does not immediately undo that navigation. Category
+changes initialize the first available hover row. Equipment character changes
+rebuild that cursor as documented below; property character changes still clear it.
+Inventory shrink rejects a nonexistent hover index. Modal actions and
+captured scrollbar/model drags cannot change the
+underlying hovered detail. This slice does not claim complete parity of
+native hover/selection artwork or all null-hover/window-leave transitions.
+
+All 26 menu/UI tests pass, including focused property/equipment cases at
+1x/1.5x/2x for hover-only detail changes, separate click selection, keyboard
+handoff under a stationary pointer, renewed pointer motion, modal capture,
+category reset and full persistent-state preservation. Affected all-target
+checks, binary build, formatting and whitespace checks pass.
+Live authenticated 2560x1782 Q01/Q01 acceptance confirms click-free switches
+between original properties 3004/3000 and weapons 3501/3502 (models WTA/WTB),
+with matching descriptions, effects and distinct model previews. Keyboard
+Up returns to the first property while the pointer stays over the second;
+moving again restores its hover details. An open popup retains its own
+item's details while the pointer crosses another row. Property stock stays
+2/2, equipment stock 1/1, party resources unchanged and money 6754.
+Retained screenshots cover these transitions, and the owned log has no
+runtime errors. The owned process, temporary configuration/helper,
+discovery credentials and unchanged exclusively reserved fixture were
+removed.
+
+The list hover artwork now uses that same retained row cursor rather than
+independently testing the physical pointer every frame. In the owned CEGUI
+`onMouseMove` routine, a blank-space miss returns without changing the row
+(`0x00078801..0x00078808`). The Oiram renderer tests each row against the
+list's `+0x4c0` hover index, then draws its `+0x700` hover image
+(`0x00091f99..0x00092005`). Native `upHoverItem` / `downHoverItem`
+(`0x00077b50` / `0x00077be0`) also call `setHoverRowIndex`, so the artwork
+must follow keyboard browsing, not remain under a stationary mouse.
+
+Pointer hover is resolved before row artwork/text submission, preventing
+a one-frame mismatch with descriptions and previews. Moving into blank
+list space retains the last highlighted item; keyboard navigation moves
+the highlight together with its details, and modal actions retain the
+underlying row instead of erasing its hover art. Category/role reset and
+stock-shrink validation still apply. Click-selection artwork remains
+separate. Initial-row and pointer-leave behavior are resolved by the later
+full setter trace below. Property role-refresh behavior, complete selected/disabled
+input semantics and exact list geometry remain separate follow-ups.
+
+All 27 menu/UI tests pass. The new recording test observes actual image
+rectangles at 1x/1.5x/2x for both lists: initial-row state, same-frame row
+entry, blank-space retention, keyboard movement with stationary pointers,
+renewed pointer movement, modal capture and category reset. Full persistent
+state stays unchanged. Affected all-target checks, binary build, formatting
+and whitespace checks pass. Live authenticated 2560x1782 acceptance uses
+original properties 3004/3000 and equipment 3501/3502; saved screenshots and
+pixel comparisons of row-artwork strips verify retention, keyboard movement
+and modal capture. Modal comparisons use an already-clicked baseline so
+selection-brush changes cannot produce false failures. Matching text and
+distinct model previews were visually checked. Inventory, party resources
+and money remain unchanged; the owned log has no runtime errors. The owned
+process, credentials/configuration/helper and unchanged exclusive fixture
+were removed, with screenshots retained.
+
+Equipment list numbers now show the selected character's required equip
+level, not backpack stock. The native builder at
+`0x004507f2..0x00450834` compares the character's level with the equipment's
+per-role limit; `0x00450942..0x00450963` formats that limit for the second
+column. Incompatible gear uses the literal `"--"` at `0x008a6cd8`, assigned
+by `0x00450bd6..0x00450bf2`. Both name and level cells receive the disabled
+flag at `0x0045090d` / `0x00450a00`, or unconditional disablement at
+`0x00450b74` / `0x00450c59` for the incompatible group.
+
+This flag is not selection: CEGUI's `ListboxItem::isDisabled` at RVA
+`0x00047700` reads `+0x1a5`, whereas `isSelected` reads `+0x1a4`.
+Oiram's item text renderer at RVA `0x00090663` branches on the disabled
+flag. Its list constructor at `0x00091aae..0x00091b07` initializes disabled
+text to RGB 0.5 and normal text to black. Property rows use enabled
+`OLDefaultItem` construction (`0x00471257`, Oiram RVA `0x00090550`) and
+must not turn gray just because their row is selected.
+
+The IDL/Rust menu bridge now exposes the catalog's per-role equip limit
+without changing stock or equip permissions. Both equipment cells use gray
+only for an incompatible or underleveled character; eligible gear and
+property rows retain black text through hover, keyboard selection and
+popups. Property numbers still show quantities. The existing popup's Equip
+guard remains authoritative; gray rows can still be browsed without
+silently equipping or spending inventory. Full native selection behavior,
+disabled-row input semantics, row ordering/partitioning and list
+header/column geometry remain separate follow-ups.
+
+All 28 menu/UI tests pass, including a new 1x/1.5x/2x matrix of eligible,
+underleveled and incompatible roles, exact level thresholds, distinct
+per-role limits, stock values different from requirements, both text cells,
+selection/hover/modal preservation and unchanged persistent state.
+The fixture explicitly retains two recent equipment types; bulk grants
+beyond the six-entry New-equipment history would otherwise evict one.
+Affected all-target checks, binary build, formatting and whitespace checks
+pass. Live authenticated 2560x1782 acceptance shows original weapons
+3501/3502 as levels 1/4 with stock 8/9: Tianhe level 1 has one black and one
+gray row; Lingsha has gray `"--"` rows; Ziying level 4 has black 1/4 rows.
+An attempted disabled Equip changes no resources. Property stock remains
+2/2 with black text before/after keyboard selection. Screenshots were
+visually checked and cropped glyph pixels distinguish enabled black text
+from disabled text; alpha-blended gray over blue artwork is not expected to
+produce neutral RGB screenshot pixels. Inventory, party resources and
+money 6754 stay unchanged. The owned process, temporary configuration/helper,
+credentials and unchanged exclusive fixture were removed; screenshots and
+an error-free live log remain.
+
+Pointer-selection artwork is now independent of the keyboard/hover cursor.
+CEGUI's list constructor at RVA `0x000743e0` initializes hover to -1 and
+selects mode 0 (`0x000744ab`); its mode table at `0x0007698c` maps this to
+single-row selection at `0x000767fa`. Original property/equipment items
+start unselected. The native left-button handler at `0x00078460` clears
+existing selected flags through `0x000772e0` before hit testing, then
+dispatches through `0x00077440` / `0x00077530` to set the hit row's
+`+0x1a4` flags. Selection therefore appears on press, survives a release
+outside, and clears on a blank-body press. Keyboard up/down instead changes
+the `+0x4c0` hover index, not the selected flags.
+
+The menu no longer paints an initial white selection brush or moves it
+with keyboard browsing. A separate item-identity marker drives that brush;
+the existing keyboard/action cursor and completed-click popup latch remain
+unchanged. Blank-body presses and category resets clear the marker, modal
+capture preserves it, and inventory shrink cannot transfer it to an
+unrelated item at the same index. This does not claim complete native
+selection parity across every role refresh or inventory-rebuild path.
+
+All 29 menu/UI tests pass. The new image-call test covers both lists at
+1x/1.5x/2x: no initial/keyboard-only brush, same-frame press selection,
+release outside without activation, independent keyboard hover, blank
+clearing, popup capture/cancel, category reset, identity-preserving row
+compaction and removal of the marked item. Browsing leaves persistent state
+unchanged. Affected all-target checks, binary build, formatting and
+whitespace checks pass. Live authenticated 2560x1782 acceptance uses original
+properties 3004/3000 and equipment 3501/3502: screenshot strip comparisons
+verify keyboard-only browsing, press-before-release selection, release
+outside retention and blank-press clearing. Visual inspection confirms
+the equipment hover/model on the first row while the second retains the
+white pointer-selection brush. Inventory, money and party resources remain
+unchanged. The owned process, hash-verified exclusive fixture and temporary
+configuration/helper/credentials were removed; screenshots and an error-free
+live log remain.
+
+The full native leave trace resolves an initially misleading clear attempt.
+Oiram's `OLMultiColumnList::onMouseLeaves` override at RVA `0x000927a0`
+calls the base handler and then `setHoverRowIndex(-1)` at
+`0x000927ae..0x000927b2`. However, CEGUI's actual setter at
+`0x00074759..0x0007475b` rejects negative indices and jumps directly to its
+epilogue at `0x000748b0`, before changing row flags/index or dispatching
+`EventHoverRowChanged`. The different-child branch in `onMouseMove`
+(`0x00078835..0x00078842`) also only calls this guarded setter with -1;
+it does not directly clear the stored cursor. Both attempted clears are
+therefore no-ops in the owned DLL. `System::injectMouseMove`
+(`0x000dea04..0x000dea30`) dispatches leave/enter when its target changes,
+but that does not bypass the setter guard. Do not clear the retained
+highlight, description or preview merely on a pointer-leave/child transition.
+
+Nonempty native list rebuilds do explicitly establish a first hover row.
+The equipment refresh at `0x0044fc40` resets its list at `0x0044fddb`,
+then calls `setHoverRowIndex(0)` at `0x0044fe00` when rows exist.
+The property refresh at `0x004710f0` either restores an existing row when
+its restore flag allows it or sets row 0 at `0x004720ac..0x004720b0`.
+Callers such as `0x00472238` and `0x00472ccc` pass false for restoration.
+The menu now initializes hover to the first row on tab entry and category
+reset, rather than waiting for pointer movement. Empty lists have no
+highlight. Automatic party-role repair happens before cursor initialization,
+so a forced menu for a sparse party cannot immediately erase the new cursor.
+This changes hover artwork only; it does not create pointer-selection art
+or activate an action. Equipment character-switch rebuilds are verified
+below; property character controls remain separately scoped.
+
+All 29 menu/UI tests pass. Expanded 1x/1.5x/2x recording cases cover initial
+hover, forced equipment entry with role 0 absent, populated/empty category
+resets, retained artwork/details through blank space, scrollbar, header,
+preview and outside-canvas movement, stationary-pointer keyboard handoff,
+and modal capture. Full persistent state remains unchanged. Affected
+all-target checks, binary build, formatting and whitespace checks pass.
+Live authenticated 2560x1782 acceptance uses original properties 3004/3000
+and equipment 3501/3502: screenshot strip comparisons verify that first-row
+hover already matches pointer entry, movement transfers it to row 2, all
+tested leave/child/modal transitions retain it, and keyboard Up returns to
+row 1. Category reset restores row 1 and an empty category has no stale
+brush. Screenshots were visually inspected; inventory, party resources and
+money 6754 remain unchanged, and the live log has no runtime errors.
+The owned process, hash-verified exclusive fixture and temporary
+configuration/helper/credentials were removed; screenshots and log remain.
+
+Equipment character switches now rebuild the list cursors rather than
+leaving a scrolled, pointer-selected row attached to the next character.
+The original left/right controls bind callbacks `0x00452360` /
+`0x00452430` at `0x0044ebc6` / `0x0044ec2d`. These skip missing or
+out-of-team characters, return without refreshing when the resulting
+character is unchanged, and call the equipment refresh `0x0044fc40` at
+`0x00452409` / `0x004524d9` with the existing category. Both then refresh
+details through `0x0044fe70`. The shared character helpers at
+`0x004963a0` / `0x004963b0` wrap strictly over 0..3; equipment's role 4
+branches handle an invalid/uninitialized sentinel, not an extra aggregate
+character reachable through these arrows.
+
+The refresh destroys the previous rows through CEGUI's
+`resetList_impl` (RVA `0x000792e0`, item destruction at `0x00079378`)
+and directly resets its hover index to -1 at `0x000793f8`. Unlike a
+rejected `setHoverRowIndex(-1)` call, this genuinely resets row state.
+`onListContentsChanged` (`0x00078350`) configures scrollbars with an empty
+document through `0x00076e10`; `setScrollPosition` (`0x00090050`) clamps
+the old offset to zero before rows are rebuilt. New items have no selected
+flag, and the game explicitly restores hover to row 0 when the rebuilt
+list is nonempty (`0x0044fe00`).
+
+The p7 equipment screen preserves its category but resets keyboard/hover
+to the first item, clears the pointer-selection marker and resets scroll
+offset/drag state when the character actually changes. Empty categories
+stay unhighlighted. Keyboard and completed-click arrow input share this
+path; modal actions still block it. A cycle that finds no different
+present character leaves the view untouched. Preview identity remains
+authoritative: changing to a different first item refreshes its model,
+without forcibly restarting rotation when the item identity is unchanged.
+Property character navigation and inventory-mutation restore paths are
+not changed by this slice.
+
+All 30 menu/UI tests pass. A focused 1x/1.5x/2x matrix covers sparse 0/3
+parties, New/Weapon category preservation, 6.75-pixel partial scrolling,
+independent hovered and pointer-selected rows, modal capture, keyboard and
+completed-click left/right switching, empty categories, single-character
+no-op cycles, descriptions and full persistent-state equality. Affected
+all-target checks, binary build, formatting and whitespace checks pass.
+Live authenticated 2560x1782 acceptance uses original weapons 3501..3506
+with only Tianhe/Ziying in the party: screenshot comparisons verify E skips
+absent characters, clears the white brush, resets scrolling and returns
+the highlight to the first weapon; completed left-arrow clicks do the
+same in reverse, whereas pressing alone does not. New/Weapon category art
+persists, modal E is blocked and an empty Accessory category stays empty.
+Visual inspection confirms the description/model changes from the browsed
+iron sword back to the first wooden sword. Inventory, money 6754 and party
+resources stay unchanged; the live log has no runtime errors. The owned
+process, hash-verified exclusive fixture and temporary
+configuration/helper/credentials were removed; screenshots and log remain.
 
 ### Metadata pickups, chest settlement and reward notices
 

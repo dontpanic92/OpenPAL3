@@ -943,6 +943,14 @@ impl IUiHostImpl for HostFacade {
             });
         }
     }
+    fn text_line_height_native(&self, _font_idx: i32, size: f32) -> f32 {
+        if size.is_finite() && size > 0. {
+            size
+        } else {
+            0.
+        }
+    }
+
     fn text_width_native(&self, _font_idx: i32, size: f32, s: &str) -> f32 {
         let measured = self.inner.char_size.borrow().0;
         s.lines()

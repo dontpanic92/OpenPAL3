@@ -1568,6 +1568,16 @@ impl IUiHostImpl for ImguiUiHost {
         });
     }
 
+    fn text_line_height_native(&self, font_idx: i32, size: f32) -> f32 {
+        if !size.is_finite() || size <= 0. {
+            return 0.;
+        }
+        with_frame("text_line_height_native", |f| {
+            native_text_font(f.ui, font_idx, size).2
+        })
+        .unwrap_or(0.)
+    }
+
     fn text_width_native(&self, font_idx: i32, size: f32, s: &str) -> f32 {
         if !size.is_finite() || size <= 0. {
             return 0.;

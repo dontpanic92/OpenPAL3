@@ -47,17 +47,17 @@ struct Canvas(ui: &radiance.IUiHost, x: float, y: float, scale: float) {
 }
 
 struct ListArt(images: array<&native.Sprite>) {
-    fn paint(self: &Self, c: &Canvas, list: gui.Rect, first: int, count: int, visible: int,
-        selected: int, x: float, y: float, down: bool, dragging: bool) {
+    fn paint(self: &Self, c: &Canvas, list: gui.Rect, first: int, offset: float, count: int, visible: int,
+        selected: int, hovered: int, x: float, y: float, down: bool, dragging: bool) {
         let width = list.w - 32.0;
         c.ui.clip_rect(c.x + list.x * c.scale, c.y + list.y * c.scale,
             c.x + (list.x + width) * c.scale, c.y + (list.y + list.h) * c.scale, () => {
-            for row in Range(0, visible) {
+            for row in Range(0, visible+1) {
                 if first + row >= count { continue; }
-                let r = gui.Rect(list.x, list.y + (row as float) * 27.0, width, 27.0);
+                let r = gui.Rect(list.x, list.y + ((first+row) as float) * 27.0-offset, width, 27.0);
                 self.images[0].draw(c.ui, gui.Rect(r.x, r.y + r.h - 4.0, r.w, 4.0), c.x, c.y, c.scale);
                 if selected == first + row { self.images[1].draw(c.ui, r, c.x, c.y, c.scale); }
-                if native.contains(r, x, y) { self.images[2].draw(c.ui, r, c.x, c.y, c.scale); }
+                if hovered == first + row { self.images[2].draw(c.ui, r, c.x, c.y, c.scale); }
             }
         });
         let up = list_arrow(list, false); let bottom = list_arrow(list, true);
@@ -65,7 +65,7 @@ struct ListArt(images: array<&native.Sprite>) {
         self.images[3].draw(c.ui, track, c.x, c.y, c.scale);
         self.images[if native.contains(up,x,y) { if down { 6 } else { 5 } } else { 4 }].draw(c.ui,up,c.x,c.y,c.scale);
         self.images[if native.contains(bottom,x,y) { if down { 9 } else { 8 } } else { 7 }].draw(c.ui,bottom,c.x,c.y,c.scale);
-        let thumb = list_thumb(list,first,count,visible);
+        let thumb = list_thumb(list,offset,count);
         let state = dragging || native.contains(thumb,x,y);
         let part = if state { 13 } else { 10 };
         self.images[part].draw(c.ui,gui.Rect(thumb.x,thumb.y,thumb.w,2.0),c.x,c.y,c.scale);
@@ -80,11 +80,13 @@ fn list_arrow(list: gui.Rect, bottom: bool) -> gui.Rect {
 fn list_track(list: gui.Rect) -> gui.Rect {
     gui.Rect(list.x+list.w-32.0,list.y+24.0,32.0,max(0.0,list.h-47.0))
 }
-fn list_thumb(list: gui.Rect, first: int, count: int, visible: int) -> gui.Rect {
+fn list_limit(list: gui.Rect, count: int) -> float {
+    max(0.0,(count as float)*27.0-list.h)
+}
+fn list_thumb(list: gui.Rect, offset: float, count: int) -> gui.Rect {
     let track = list_track(list);
-    let height = min(track.h,max(13.0,track.h*(visible as float)/(max(visible,count) as float)));
-    let range = max(1,count-visible);
-    gui.Rect(track.x+4.0,track.y+(track.h-height)*(first as float)/(range as float),24.0,height)
+    let height = min(track.h,max(13.0,track.h*list.h/max(list.h,(count as float)*27.0)));
+    gui.Rect(track.x+4.0,track.y+(track.h-height)*offset/max(1.0,list_limit(list,count)),24.0,height)
 }
 fn list_art(layout: &native.NativeLayout, template: string) -> &ListArt {
     let images: array<string> = ["xian","MultiListSelectionBrush","xuanzhekuang","tiao",
@@ -110,9 +112,10 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     levels: &native.BitmapFont,
     pub role: int, pub category: int, pub selected: int,
     previous_tab: int, held: int, mouse_held: bool, guard_click: bool,
-    hud_role: int, clock: float,
+    hud_role: int, clock: float, pointer_x: float, pointer_y: float, hovered: int, marked_item: int,
     preview_item: int, preview_yaw: float, preview_start: float, dragging_preview: bool,
-    property_rows: &ListArt, equipment_rows: &ListArt, pub first: int, scroll_drag: bool, scroll_offset: float,
+    property_rows: &ListArt, equipment_rows: &ListArt, pub first: int, pub scroll_y: float,
+    scroll_drag: bool, scroll_offset: float,
     pub feedback: string,
 ) {
     pub fn install_system(self: &Self, layout: ?&scripting_services.IUiLayoutHandle,
@@ -125,11 +128,14 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn reset_selection(self: &Self) {
         self.actions.reset();
+        if !self.game.member_present(self.role) { self.next_role(1); }
         self.category = -1; self.selected = 0; self.held = -1;
+        self.hovered = if self.game.inventory_count(self.game.active_tab(),-1) > 0 { 0 } else { -1 };
+        self.marked_item = 0;
         self.feedback = ""; self.guard_click = true;
         self.dragging_preview = false;
         self.preview_item = 0;
-        self.first = 0; self.scroll_drag = false;
+        self.first = 0; self.scroll_y = 0.0; self.scroll_drag = false;
     }
     pub fn tick(self: &Self) -> int {
         let before = self.game.active_tab();
@@ -156,12 +162,19 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         }
         if self.input.key_pressed(17) { self.next_role(-1); }
         if self.input.key_pressed(5) { self.next_role(1); }
+        let browsing = self.input.key_pressed(39) || self.input.key_pressed(40)
+            || self.input.key_pressed(41) || self.input.key_pressed(42)
+            || self.input.key_pressed(0) || self.input.key_pressed(44);
+        if browsing {
+            if self.hovered >= 0 { self.selected = self.hovered; }
+        }
         if self.input.key_pressed(40) && self.selected > 0 { self.selected = self.selected - 1; }
         if self.input.key_pressed(42) { self.selected = self.selected + 1; }
         let page_size = self.page_size();
         if self.input.key_pressed(39) { self.selected = max(0, self.selected - page_size); }
         if self.input.key_pressed(41) { self.selected = self.selected + page_size; }
         self.ensure_selection();
+        if browsing { self.hovered = self.selected; }
         if self.input.key_pressed(39) || self.input.key_pressed(40)
             || self.input.key_pressed(41) || self.input.key_pressed(42) { self.show_selection(); }
         if self.game.active_tab() > 0 && (self.input.key_pressed(0) || self.input.key_pressed(44)) { self.act(); }
@@ -172,7 +185,17 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let mut candidate = self.role;
         for i in Range(0, 4) {
             candidate = (candidate + direction + 4) % 4;
-            if self.game.member_present(candidate) { self.role = candidate; return; }
+            if self.game.member_present(candidate) {
+                if candidate == self.role { return; }
+                self.role = candidate; self.hovered = -1;
+                if self.game.active_tab() == 2 {
+                    self.selected = 0;
+                    self.hovered = if self.game.inventory_count(2,self.category) > 0 { 0 } else { -1 };
+                    self.marked_item = 0;
+                    self.first = 0; self.scroll_y = 0.0; self.scroll_drag = false;
+                }
+                return;
+            }
         }
     }
     fn ensure_selection(self: &Self) {
@@ -180,10 +203,27 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let count = self.game.inventory_count(self.game.active_tab(), self.category);
         if self.selected >= count { self.selected = max(0, count - 1); }
         if self.selected < 0 { self.selected = 0; }
-        self.first = min(self.first,max(0,count-self.page_size()));
+        if self.hovered >= count { self.hovered = -1; }
+        if self.marked_item > 0 && self.game.item_quantity(self.marked_item) <= 0 { self.marked_item = 0; }
+        self.clamp_scroll();
+    }
+    fn item_list(self: &Self) -> gui.Rect {
+        if self.game.active_tab() == 2 { self.equipment.rect("List") } else { self.properties.rect("PropertyList") }
+    }
+    fn clamp_scroll(self: &Self) {
+        let count = self.game.inventory_count(self.game.active_tab(),self.category);
+        self.scroll_y = max(0.0,min(list_limit(self.item_list(),count),self.scroll_y));
+        let mut low = 0; let mut high = count;
+        while low < high {
+            let middle = (low+high+1)/2;
+            if (middle as float)*27.0 <= self.scroll_y { low = middle; } else { high = middle-1; }
+        }
+        self.first = low;
     }
     fn show_selection(self: &Self) {
-        self.first = max(min(self.first,self.selected),self.selected-self.page_size()+1);
+        let top = (self.selected as float)*27.0;
+        self.scroll_y = max(min(self.scroll_y,top),top+27.0-self.item_list().h);
+        self.clamp_scroll();
     }
     fn act(self: &Self) {
         let tab = self.game.active_tab();
@@ -361,6 +401,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             }
         }
         self.mouse_held = down;
+        self.pointer_x = x; self.pointer_y = y;
         if !down { self.held = -1; }
     }
     fn paint_status(self: &Self, c: &Canvas) {
@@ -391,7 +432,9 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         for i in Range(0, 6) {
             let name = if tab == 1 { property_categories[i] } else { equipment_categories[i] };
             if self.hit(2200 + i, layout.rect(name), true, x, y, press, release) {
-                self.category = i - 1; self.selected = 0; self.first = 0;
+                self.category = i - 1; self.selected = 0; self.first = 0; self.scroll_y = 0.0;
+                self.hovered = if self.game.inventory_count(tab,self.category) > 0 { 0 } else { -1 };
+                self.marked_item = 0;
                 self.scroll_drag = false; self.feedback = "";
             }
         }
@@ -406,55 +449,75 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let page_size = self.page_size();
         let rows = if tab == 1 { self.property_rows } else { self.equipment_rows };
         let track = list_track(list);
-        let thumb = list_thumb(list,self.first,count,page_size);
-        if press && native.contains(thumb,x,y) && count > page_size {
+        let thumb = list_thumb(list,self.scroll_y,count);
+        let limit = list_limit(list,count);
+        let step = max(1.0,list.h*0.1);
+        if press && native.contains(thumb,x,y) && limit > 0.0 {
             self.scroll_drag = true; self.scroll_offset = y-thumb.y; self.held = -1;
         }
         if !down { self.scroll_drag = false; }
         if self.scroll_drag {
             let span = track.h-thumb.h;
             if span > 0.0 {
-                let position = (y-self.scroll_offset-track.y)/span*((count-page_size) as float);
-                let mut low = 0; let mut high = count-page_size;
-                while low < high {
-                    let middle = (low+high)/2;
-                    if position > (middle as float)+0.5 { low = middle+1; } else { high = middle; }
-                }
-                self.first = low;
+                self.scroll_y = (y-self.scroll_offset-track.y)/span*limit;
             }
         } else {
             if self.hit(2500,list_arrow(list,false),true,x,y,press,release) {
-                self.first = max(0,self.first-1);
+                self.scroll_y = self.scroll_y-step;
             }
             if self.hit(2501,list_arrow(list,true),true,x,y,press,release) {
-                self.first = min(max(0,count-page_size),self.first+1);
+                self.scroll_y = self.scroll_y+step;
             }
             if press && native.contains(track,x,y) && !native.contains(thumb,x,y) {
-                self.first = max(0,min(max(0,count-page_size),
-                    self.first+if y < thumb.y { -page_size } else { page_size }));
+                self.scroll_y = self.scroll_y+if y < thumb.y { -list.h } else { list.h };
             }
         }
         if native.contains(list, x, y) {
             let wheel = c.ui.mouse_wheel();
-            if wheel > 0.0 { self.first = max(0,self.first-1); }
-            if wheel < 0.0 { self.first = min(max(0,count-page_size),self.first+1); }
+            self.scroll_y = self.scroll_y-wheel*step;
         }
-        rows.paint(c,list,self.first,count,page_size,self.selected,x,y,down,self.scroll_drag);
-        for row in Range(0, page_size) {
+        self.clamp_scroll();
+        let over_list = !self.scroll_drag && !self.dragging_preview
+            && native.contains(gui.Rect(list.x,list.y,list.w-32.0,list.h),x,y);
+        let selecting = press && over_list;
+        if selecting { self.marked_item = 0; }
+        let mut marked = -1;
+        for row in Range(0,page_size+1) {
+            let index = self.first+row;
+            let id = self.game.inventory_item(tab,self.category,index);
+            if id <= 0 { continue; }
+            let bounds = gui.Rect(list.x,list.y+(index as float)*27.0-self.scroll_y,list.w-32.0,27.0);
+            if over_list && native.contains(bounds,x,y) {
+                // A stationary pointer must not undo keyboard browsing.
+                if x != self.pointer_x || y != self.pointer_y { self.hovered = index; }
+                if selecting { self.marked_item = id; }
+            }
+            if self.marked_item == id { marked = index; }
+        }
+        rows.paint(c,list,self.first,self.scroll_y,count,page_size,marked,self.hovered,x,y,down,self.scroll_drag);
+        c.ui.clip_rect(c.x+list.x*c.scale,c.y+list.y*c.scale,
+            c.x+(list.x+list.w-32.0)*c.scale,c.y+(list.y+list.h)*c.scale,() => {
+        for row in Range(0, page_size+1) {
             let index = self.first + row;
             let id = self.game.inventory_item(tab, self.category, index);
             if id <= 0 { continue; }
-            let bounds = gui.Rect(list.x, list.y + (row as float) * 27.0, list.w-32.0, 27.0);
-            let gray = if self.selected == index { 0.5 } else { 0.0 };
+            let bounds = gui.Rect(list.x, list.y + (index as float)*27.0-self.scroll_y, list.w-32.0, 27.0);
+            let level = if tab == 2 { self.game.equipment_level_limit(self.role,id) } else { 0 };
+            let gray = if tab == 2 && (level <= 0 || self.game.member_value(self.role,0) < level) { 0.5 } else { 0.0 };
+            let value = if tab == 1 { number(self.game.item_quantity(id)) }
+                else { if level > 0 { number(level) } else { "--" } };
             c.text_gray(gui.Rect(bounds.x + 3.0, bounds.y + 3.0, bounds.w - 50.0, 17.0), self.game.item_name(id), 13.0, gray);
-            c.text_gray(gui.Rect(bounds.x + bounds.w - 42.0, bounds.y + 3.0, 40.0, 17.0), number(self.game.item_quantity(id)), 13.0, gray);
-            if self.hit(2400 + row, bounds, !self.scroll_drag, x, y, press, release) {
+            c.text_gray(gui.Rect(bounds.x + bounds.w - 42.0, bounds.y + 3.0, 40.0, 17.0), value, 13.0, gray);
+            if self.hit(2400 + row, bounds, !self.scroll_drag
+                && native.contains(gui.Rect(list.x,list.y,list.w-32.0,list.h),x,y), x, y, press, release) {
                 self.selected = index; self.feedback = "";
+                self.hovered = index;
                 self.actions.open(tab,self.role,id,x,y);
                 self.dragging_preview = false;
             }
         }
-        let id = self.game.inventory_item(tab, self.category, self.selected);
+        });
+        let id = self.game.inventory_item(tab, self.category, if self.hovered >= 0 { self.hovered } else { self.selected });
         if id > 0 {
             c.formatted(layout, if tab == 1 { "PropertyDescription" } else { "StaticDescription" },
                 self.game.item_description(id), if tab == 1 { 10.0 } else { 9.0 });
@@ -546,8 +609,8 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
     return &GameMenu(game, input, status_art, property_art, equipment_art,
         native.make(portrait), native.make(toolbar), native.make(frame), native.make(info),
         system_menu.make(game, input),item_actions.make(game,input),native.bitmap_font(equipment_art,"Level_font"),
-        0, -1, 0, -1, -1, false, true, -1, 0.0, 0, 0.0, 0.0, false,
-        property_rows,equipment_rows,0,false,0.0,"");
+        0, -1, 0, -1, -1, false, true, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0.0, 0.0, false,
+        property_rows,equipment_rows,0,0.0,false,0.0,"");
 }
 
 fn two_digits(value: int) -> string {

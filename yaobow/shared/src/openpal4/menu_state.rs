@@ -361,6 +361,14 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             .or_else(|| self.catalog.equipment.get(&id).map(|item| item.price))
             .unwrap_or(0)
     }
+    fn equipment_level_limit(&self, role: i32, id: i32) -> i32 {
+        self.catalog
+            .equipment
+            .get(&id)
+            .and_then(|equipment| equipment.level_limits.get(role as usize))
+            .copied()
+            .unwrap_or(0)
+    }
     fn equipped_item(&self, role: i32, position: i32) -> i32 {
         let session = self.session.borrow();
         let Some(player) = session.state().player(role as usize) else {

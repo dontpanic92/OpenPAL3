@@ -54,7 +54,8 @@ pub struct ItemActions(
     fn use(self: &Self) {
         if !self.enabled() { return; }
         if self.tab == 2 { self.finish(self.game.equip(self.role,self.item),"当前无法操作"); return; }
-        if self.game.item_target(self.item) == 1 {
+        let target = self.game.item_target(self.item);
+        if target == 1 || target == 3 {
             self.mode = 1; self.held = -1;
         } else { self.finish(self.game.use_item(self.role,self.item),"目前无法使用"); }
     }
@@ -98,19 +99,45 @@ pub struct ItemActions(
         ox: float, oy: float, scale: float) {
         let prefix = "确定要丢弃"+if self.tab == 1 { "所有" } else { "" };
         let name = self.game.item_name(self.item);
-        let prefix_width = ui.text_width_native(0,13.0,prefix);
-        let name_width = ui.text_width_native(0,13.0,name);
-        if prefix_width+name_width+ui.text_width_native(0,13.0,"吗？") > r.w {
-            self.message_text(ui,r,prefix+name+"吗？",ox,oy,scale);
-            return;
+        confirmation_text(ui,r,prefix,name,ox,oy,scale);
+    }
+    fn target_count(self: &Self) -> int {
+        let mut count = 0;
+        for role in Range(0,4) { if self.game.member_present(role) { count = count+1; } }
+        count
+    }
+    fn target_slot(self: &Self, role: int) -> int {
+        let mut slot = if self.target_count() < 3 { 1 } else { 0 };
+        for i in Range(0,role) { if self.game.member_present(i) { slot = slot+1; } }
+        slot
+    }
+    fn target_rect(self: &Self, name: string) -> gui.Rect {
+        let r = self.targets.rect(name);
+        let mut node = self.targets.find(name);
+        while node >= 0 {
+            let ancestor = self.targets.names[node];
+            if ancestor == "PanelClose" && self.target_count() > 0 {
+                let count = self.target_count();
+                let first = if count < 3 { 1 } else { 0 };
+                let left = self.targets.rect("PanelRole"+number(first));
+                let right = self.targets.rect("PanelRole"+number(first+count-1));
+                let close = self.targets.rect("PanelClose");
+                return gui.Rect(r.x+(left.x+right.x+right.w-close.w)/2.0-close.x,r.y,r.w,r.h);
+            }
+            for role in Range(0,4) {
+                let panel = "PanelRole"+number(role);
+                let button = "BtnRole"+number(role);
+                if ancestor == panel || ancestor == button {
+                    let from = self.targets.rect(ancestor);
+                    let to = self.targets.rect(if ancestor == panel {
+                        "PanelRole"+number(self.target_slot(role))
+                    } else { "BtnRole"+number(self.target_slot(role)) });
+                    return gui.Rect(r.x+to.x-from.x,r.y+to.y-from.y,r.w,r.h);
+                }
+            }
+            node = self.targets.parents[node];
         }
-        ui.clip_rect(ox+r.x*scale,oy+r.y*scale,ox+(r.x+r.w)*scale,oy+(r.y+r.h)*scale,() => {
-            ui.text_at_native(0,ox+r.x*scale,oy+r.y*scale,13.0*scale,0.0,0.0,1.0,1.0,1.0,1.0,prefix);
-            ui.text_at_native(0,ox+(r.x+prefix_width)*scale,oy+r.y*scale,13.0*scale,
-                0.0,0.0,1.0,187.0/255.0,0.0,1.0,name);
-            ui.text_at_native(0,ox+(r.x+prefix_width+name_width)*scale,oy+r.y*scale,
-                13.0*scale,0.0,0.0,1.0,1.0,1.0,1.0,"吗？");
-        });
+        r
     }
     fn draw(self: &Self, ui: &radiance.IUiHost, layout: &native.NativeLayout,
         ox: float, oy: float, scale: float, x: float, y: float, down: bool, dialog: bool) {
@@ -125,7 +152,8 @@ pub struct ItemActions(
                 let mut node = id; let mut visible = true;
                 while node >= 0 {
                     for role in Range(0,4) {
-                        if layout.names[node] == "PanelRole"+number(role) && !self.game.member_present(role) {
+                        if (layout.names[node] == "PanelRole"+number(role)
+                            || layout.names[node] == "BtnRole"+number(role)) && !self.game.member_present(role) {
                             visible = false;
                         }
                     }
@@ -133,7 +161,7 @@ pub struct ItemActions(
                 }
                 if !visible { continue; }
             }
-            let r = layout.rects[id];
+            let r = if dialog { layout.rects[id] } else { self.target_rect(name) };
             let over = native.contains(r,x,y) && handle.draw_is_interactive(i);
             let state = if over { if down { 2 } else { 1 } } else { 0 };
             let image = if state == 2 {
@@ -174,7 +202,7 @@ pub struct ItemActions(
             for role in Range(0,4) {
                 if !self.game.member_present(role) { continue; }
                 let suffix = number(role);
-                let panel = self.targets.rect("PanelRole"+suffix);
+                let panel = self.target_rect("PanelRole"+suffix);
                 if native.contains(panel,x,y) { inside = true; }
                 let labels: array<string> = ["StaticHp","StaticRage","StaticMp"];
                 let fields: array<int> = [1,16,3];
@@ -183,17 +211,23 @@ pub struct ItemActions(
                 for i in Range(0,3) {
                     let current = self.game.member_value(role,fields[i]);
                     let maximum = self.game.member_value(role,maxima[i]);
-                    self.text(ui,self.targets.rect(labels[i]+suffix),number(current)+"/"+number(maximum),
+                    self.text(ui,self.target_rect(labels[i]+suffix),number(current)+"/"+number(maximum),
                         ox,oy,scale,0.0,false);
-                    let r = self.targets.rect(gauges[i]+suffix);
+                    let r = self.target_rect(gauges[i]+suffix);
                     let fraction = if maximum <= 0 { 0.0 } else { max(0.0,min(1.0,(current as float)/(maximum as float))) };
                     ui.fill_rect(ox+(r.x+r.w*fraction)*scale,oy+r.y*scale,
                         ox+(r.x+r.w)*scale,oy+(r.y+r.h)*scale,0.0,0.0,0.0,1.0);
                 }
-                if self.game.can_target(role,self.item) && self.hit(10+role,panel,x,y,press,release) {
-                    self.role = role; self.finish(self.game.use_item(role,self.item),"目前无法使用");
+                if self.game.can_target(role,self.item)
+                    && self.hit(10+role,self.target_rect("BtnRole"+suffix),x,y,press,release) {
+                    self.role = role;
+                    let ok = self.game.use_item(role,self.item);
+                    self.finish(ok,"目前无法使用");
+                    if ok && self.game.item_quantity(self.item) > 0 { self.mode = 1; }
                 }
             }
+            if native.contains(self.target_rect("PanelClose"),x,y) { inside = true; }
+            if self.hit(14,self.target_rect("BtnClose"),x,y,press,release) { self.cancel(); }
             if press && !inside { self.cancel(); }
         } else { if mode == 2 || mode == 3 {
             let dx = 263.5; let dy = 230.0;
@@ -212,6 +246,41 @@ pub struct ItemActions(
         } } }
         if !down { self.held = -1; }
     }
+}
+
+pub fn confirmation_text(ui: &radiance.IUiHost, r: gui.Rect, prefix: string, name: string,
+    ox: float, oy: float, scale: float) {
+    if r.w <= 0.0 || r.h <= 0.0 || scale <= 0.0 { return; }
+    let segments: array<string> = [prefix,name,"吗？"];
+    let line_height = ui.text_line_height_native(0,13.0);
+    if line_height <= 0.0 { return; }
+    ui.clip_rect(ox+r.x*scale,oy+r.y*scale,ox+(r.x+r.w)*scale,oy+(r.y+r.h)*scale,() => {
+        let mut x = 0.0; let mut y = 0.0;
+        for segment in Range(0,segments.len()) {
+            let value = segments[segment];
+            let mut run = ""; let mut width = 0.0;
+            for i in Range(0,value.len_chars()) {
+                let ch = value.char_at(i)!;
+                let advance = ui.text_width_native(0,13.0,ch);
+                if ch == "\n" || (x+width > 0.0 && x+width+advance > r.w) {
+                    if run != "" {
+                        ui.text_at_native(0,ox+(r.x+x)*scale,oy+(r.y+y)*scale,13.0*scale,
+                            0.0,0.0,1.0,if segment == 1 { 187.0/255.0 } else { 1.0 },
+                            if segment == 1 { 0.0 } else { 1.0 },1.0,run);
+                    }
+                    x = 0.0; y = y+line_height; run = ""; width = 0.0;
+                }
+                if y >= r.h { break; }
+                if ch != "\n" { run = run+ch; width = width+advance; }
+            }
+            if run != "" {
+                ui.text_at_native(0,ox+(r.x+x)*scale,oy+(r.y+y)*scale,13.0*scale,
+                    0.0,0.0,1.0,if segment == 1 { 187.0/255.0 } else { 1.0 },
+                    if segment == 1 { 0.0 } else { 1.0 },1.0,run);
+            }
+            x = x+width;
+        }
+    });
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &ItemActions {

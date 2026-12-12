@@ -925,6 +925,7 @@ interface IUiHost: IUnknown {
                         float width, float line_space,
                         float r, float g, float b, float a, &str s);
     float text_width_native(int font_idx, float size, &str s);
+    float text_line_height_native(int font_idx, float size);
 }
 
 // Engine-owned immediate-mode UI layer. Decoupled from `IDirector`:

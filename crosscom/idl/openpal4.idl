@@ -136,6 +136,8 @@ interface IPal4MenuState: IUnknown {
     &str item_description(int id);
     &str item_effect(int id);
     int item_price(int id);
+    // Per-role equip level; nonpositive means incompatible.
+    int equipment_level_limit(int role, int id);
     int equipped_item(int role, int position);
     bool can_equip(int role, int id);
     bool equip(int role, int id);

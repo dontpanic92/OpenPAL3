@@ -473,6 +473,9 @@ fn native_text_wraps_measured_glyphs_and_preserves_explicit_line_breaks() {
         pub fn width(ui: &radiance.IUiHost) -> float {
             ui.text_width_native(1, 13.0, "AB中文\nC")
         }
+        pub fn line_height(ui: &radiance.IUiHost) -> float {
+            ui.text_line_height_native(1,13.0)
+        }
     "#,
     )
     .unwrap();
@@ -480,6 +483,10 @@ fn native_text_wraps_measured_glyphs_and_preserves_explicit_line_breaks() {
     let id = host.intern(ui);
     let ui = host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
     host.call_void("draw", vec![ui.clone()]).unwrap();
+    let height = host
+        .call_returning_data("line_height", vec![ui.clone()])
+        .unwrap();
+    assert!(matches!(height, p7::interpreter::context::Data::Float(value) if value == 13.));
     let width = host.call_returning_data("width", vec![ui]).unwrap();
     assert!(matches!(width, p7::interpreter::context::Data::Float(value) if value == 39.));
     let lines: Vec<_> = recorder
@@ -533,7 +540,9 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
         "#,
     )
     .unwrap();
-    let id = host.intern(ImguiUiHost::create());
+    let bridge = ImguiUiHost::create();
+    assert_eq!(bridge.text_line_height_native(-1, 13.), 0.);
+    let id = host.intern(bridge.clone());
     let ui_box = host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
     let mut context = imgui::Context::create();
     context.set_ini_filename(None);
@@ -550,6 +559,11 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
             let mut frame = ImguiFrameState::new(ui, &mut textures, &fonts, dpi);
             let mut draw = || {
                 with_imgui_frame(&mut frame, || {
+                    assert_eq!(bridge.text_line_height_native(-1, 13.), 13.);
+                    assert_eq!(bridge.text_line_height_native(-1, 26.), 26.);
+                    for invalid in [0., -1., f32::NAN, f32::INFINITY] {
+                        assert_eq!(bridge.text_line_height_native(-1, invalid), 0.);
+                    }
                     host.call_void("frame", vec![ui_box.clone()]).unwrap();
                 });
             };
