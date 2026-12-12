@@ -68,6 +68,8 @@ impl KeyboardInput {
             winuser::VK_LEFT => Key::Left,
             winuser::VK_RIGHT => Key::Right,
             winuser::VK_SPACE => Key::Space,
+            winuser::VK_RETURN => Key::Enter,
+            winuser::VK_TAB => Key::Tab,
             _ => return,
         };
 

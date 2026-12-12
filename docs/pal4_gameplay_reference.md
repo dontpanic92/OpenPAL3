@@ -351,7 +351,7 @@ The functional p7 menu is `yaobow\yaobow\scripts\openpal4\game_menu.p7`.
 It reads and mutates the authoritative session through `IPal4MenuState`;
 there is no separate script-owned inventory or stat model. Escape opens/closes
 the menu during free movement. Inside the menu, 1/2/3 select status/items/
-equipment, Q/E change party member, arrows select items/change pages, and
+equipment, Q/E change the equipment party member, arrows select items/change pages, and
 Space confirms a supported use/equip action. Mouse controls use press/release
 latching in a shared letterboxed 800x600 coordinate system.
 
@@ -433,9 +433,16 @@ Background-only frame widgets (`BackgroundImage` / `olBackgroundImage`) also
 produce draw commands. Named image replacement reuses each layout's uploaded
 imagesets for leader and party portrait variants.
 
-Keyboard controls remain available. Native inventory rows use release selection
-and double-click or Space to perform a supported action; wheel and arrow keys
-change list pages, and the header arrows / Q/E change the selected party member.
+Keyboard controls remain available. Item rows open actions on completed clicks
+or Enter; Space remains a direct-action convenience. Up/Down browse rows and
+the wheel scrolls continuously. Property Left/Right page the list; equipment
+Left/Right act only in header focus. Up from equipment row zero enters that
+focus, Down returns to row zero, and header Enter is inert. Equipment header
+arrows / Q/E also change the selected party member.
+Tab toggles equipped-name navigation when a nonweapon slot is occupied.
+Its arrow keys and Enter follow the original index behavior documented below,
+including the feet/first-accessory mismatch.
+The property screen has category-title artwork and no character controls.
 The first category is the native recent-items view, not an all-items alias.
 Rage now reads the saved current resource and drives the native gauge.
 Playtime uses the session clocks described below.
@@ -737,9 +744,13 @@ at `0x005893a5` points to the no-op `0x004ee840`: this is **not** an ordinary
 stat skill. Inventory use at `0x004728a3` explicitly recognizes item 3182 and
 calls `0x00473740`. That handler removes one copy through `0x004c6a30` before
 dispatching `show_save_ui` (descriptor `0x008a66a4`). Cancellation does not
-refund it. The bridge now opens the existing native System save page and
-spends one copy, with live availability, story locks and menu grants checked
-before either change. No file is written merely by opening the page.
+refund it. The bridge opens a save-only browser with transient property-menu
+source context and spends one copy, with live availability, story locks and
+menu grants checked before either change. Actual browser dismissal returns
+to the same property category with a non-restoring rebuild; cancelling a
+save confirmation or completing a save does not dismiss the browser.
+No file is written merely by opening the page. See the portable-save
+return trace below for the callback and validation evidence.
 Unknown or modified attached effects are not silently ignored.
 
 Earth-pearl property 3067 is a separate native special case despite its
@@ -840,10 +851,13 @@ while copies remain, allowing the next click to choose the same or another
 eligible party member. Using the last copy closes the selector.
 
 Popup/target/confirmation input cannot reach the toolbar, close control,
-category list, scrolling or preview drag underneath. Escape cancels one
-prompt layer before closing the main menu; outside dismissal does not click
-through. Target selection and destructive confirmation require completed
-pointer clicks, with no Enter/Space default for discard. Discard removes the
+category list, scrolling or preview drag underneath. Escape cancels the
+active prompt before closing the main menu; target-selector dismissal
+returns directly to the list without reopening item actions. Outside
+selector clicks are captured without dismissing it. Target selection accepts
+completed pointer clicks or explicit Enter on the focused member.
+Destructive confirmation requires completed pointer clicks, with no
+Enter/Space default for discard. Discard removes the
 whole current property stack through the property-history helper, or one
 backpack equipment copy through the equipment-instance helper. Conditions,
 stock, active tab and menu permissions are rechecked when submitting, so a
@@ -938,9 +952,11 @@ The original refresh also sets `PanelClose`'s X coordinate to the midpoint
 between the first panel's left edge and the last panel's right edge, minus
 half the close panel's width (`0x004b6836..0x004b686d`; multiplier at
 `0x00842d90` is 0.5). Its button moves with it. A completed close-button
-click returns to the action popup without spending an item; pressing alone
-does not dismiss the selector. Existing Escape/outside cancellation remains
-unchanged. This does not yet change the action popup's own placement.
+click dismisses the selector without spending an item or reopening the
+action popup; pressing alone does not dismiss it. Escape also dismisses
+directly, while outside clicks remain captured. These dismissal semantics
+are verified in the later selector follow-up below. The action popup's own
+placement is unchanged.
 
 All 25 menu/UI tests pass. Focused 1x/1.5x/2x cases cover one to four present
 members, sparse role IDs, moved resource labels, decorative-margin
@@ -1094,7 +1110,7 @@ and model together without opening an action popup or mutating game state.
 Keyboard navigation/quick-use takes over from the displayed row, and a
 stationary pointer does not immediately undo that navigation. Category
 changes initialize the first available hover row. Equipment character changes
-rebuild that cursor as documented below; property character changes still clear it.
+rebuild that cursor as documented below; the property screen has no character controls.
 Inventory shrink rejects a nonexistent hover index. Modal actions and
 captured scrollbar/model drags cannot change the
 underlying hovered detail. This slice does not claim complete parity of
@@ -1258,7 +1274,7 @@ highlight. Automatic party-role repair happens before cursor initialization,
 so a forced menu for a sparse party cannot immediately erase the new cursor.
 This changes hover artwork only; it does not create pointer-selection art
 or activate an action. Equipment character-switch rebuilds are verified
-below; property character controls remain separately scoped.
+below; the property screen's hidden character controls are documented separately below.
 
 All 29 menu/UI tests pass. Expanded 1x/1.5x/2x recording cases cover initial
 hover, forced equipment entry with role 0 absent, populated/empty category
@@ -1326,6 +1342,764 @@ iron sword back to the first wooden sword. Inventory, money 6754 and party
 resources stay unchanged; the live log has no runtime errors. The owned
 process, hash-verified exclusive fixture and temporary
 configuration/helper/credentials were removed; screenshots and log remain.
+
+The property screen does not share the equipment character selector.
+Its constructor `0x00470250` clears EBP at `0x00470275`, then looks up
+`PropertyLeftArrowButton` / `PropertyRightArrowButton` at
+`0x00470864` / `0x00470885` and passes zero to `Window::setVisible`
+at `0x00470883` / `0x00470894`. Import `0x008421bc` resolves to that
+visibility setter, not `setEnabled`. Unlike equipment, these controls
+are not retained as character buttons or given character callbacks.
+The three property action bindings are `use_property`,
+`discard_property` and `after_use_property`; the property keyboard
+handler at `0x004734c0` handles Escape, Up, Down and Enter, not Q/E.
+The p7 property screen now suppresses both arrow draw commands and hit
+actions, and ignores Q/E without disturbing hover, pointer selection or
+the current role. Equipment switching and explicit item-use targeting
+remain unchanged.
+
+`PropertyText` is a category image, not the current character's name.
+The native refresh switches through `0x00472150` for categories 0..4,
+using the image-name branches at `0x0047188a`, `0x004719ff`,
+`0x00471b6b`, `0x00471cd7` and `0x00471e43`; New uses `0x00471f6d`.
+Import `0x00842140` is `CEGUI::StaticImage::setImage`, called with
+imageset `zi0`. In New/Recovery/Attack/Auxiliary/Material/Story order,
+the original images are `xinzenga`, `huifu`, `gongjiwupin`,
+`fuzhuwuping`, `cailiao` and `juqing`. The menu captures these six
+sprites once and draws the current category at the authored absolute
+`PropertyText` bounds `(484,9,92,20)`, including empty categories,
+instead of painting a character name over the header.
+
+All 31 menu/UI tests pass. The new 1x/1.5x/2x matrix covers all six title
+choices and bounds, populated/empty categories, sparse-party Q/E and
+hidden-arrow clicks, retained hover/pointer brushes, action-popup access
+and full persistent-state equality. Affected all-target checks, binary
+build, formatting and whitespace checks pass. Live authenticated
+2560x1782 acceptance with original assets and an exclusively reserved
+slot verifies all six distinct titles, no character arrows or name on
+the property header, unchanged list/header/details through Q/E and
+arrow-region clicks, popup access, and working equipment switching from
+Tianhe to Ziying. Screenshot comparisons allow at most one RGB level
+for background blending; title artwork and hidden controls were also
+visually inspected. Inventory, money 6754 and party resources remain
+unchanged, with no runtime errors in the live log. The owned process,
+hash-verified fixture and temporary configuration/helper/credentials
+were removed; screenshots and log remain. Item-use/equipment cursor
+restoration, list geometry/order and rich wrapping are addressed separately
+below; popup origin constraints are verified in the later popup follow-up.
+
+Successful property discard now follows the native non-restoring list
+rebuild. The confirmation binds callback `0x00473410` at `0x00472ac8`.
+That callback obtains the current hover item through `0x00472ce0`
+(`0x00842150` imports `getHoverItem`), ignores missing items or a result
+other than 1, deletes the property stack, then calls `0x004710f0` with
+the current category and restore=false at `0x0047344a..0x00473452`.
+The builder calls `resetList` at `0x00471182`, destroying the old rows
+and their selected flags and resetting the empty document's scrollbar. It hovers row 0 when
+nonempty (`0x004720a3..0x004720b0`); empty lists clear their details via
+`0x0047211b`. The old scroll position is reapplied only when restore=true
+(`0x004720b6..0x004720cd`).
+
+Do not treat that restore flag as simply preserving the old hover.
+The builder saves `getFirstSelectedItem` at `0x00471132`, then obtains
+its row with `getItemGridReference` at `0x00471168`. A restoring rebuild
+uses that row if still in range, otherwise row 0, and separately
+reapplies the scrollbar position. Item-use/equipment callers still
+require separate tracing before adopting those semantics.
+
+The p7 action layer requests a list rebuild only after successful
+property discard. The menu consumes it before the next list paint,
+preserving category but clearing the pointer marker and scroll/drag,
+and placing both keyboard and hover cursors on the first remaining row.
+Empty categories remain unhighlighted with no stale details/model.
+Cancelled and rejected confirmations do not request a rebuild.
+Equipment discard and item-use behavior are unchanged by this slice.
+
+All 32 menu/UI tests pass. The new 1x/1.5x/2x matrix covers a scrolled
+14-row category at a fractional 36.45-pixel offset, cancellation,
+live-permission rejection, successful stack deletion, first-row details,
+independent marker clearing, keyboard reset and deletion of the last row.
+Persistent-state comparisons match only the intended discard operations.
+Affected all-target checks, binary build, formatting and whitespace
+checks pass. Live authenticated 2560x1782 acceptance uses original
+materials 3127..3140 and attack item 3056: cancellation and pressing
+Confirm without release preserve stock; completed confirmation removes
+only the 3132 stack, returns to the first material with no white marker,
+restores its description/model and leaves the Material category intact.
+Keyboard Down then reaches the second row. Discarding the sole attack
+item leaves an empty, safe category with its title retained and preview
+cleared. Screenshot comparisons and visual inspection pass; only those
+two intended stacks are consumed, while party resources, money 6754 and
+other inventory remain unchanged. The live log has no runtime errors.
+The owned process, hash-verified exclusive fixture and temporary
+configuration/helper/credentials were removed; screenshots and log remain.
+
+Successful party-target item use also rebuilds the property list without
+restoring its old cursors or scroll, even while the target selector stays
+open for another use. The original use handler supplies callback
+`0x00472930` to the selector at `0x004728b6..0x004728f0`. That callback
+applies the effect, consumes one item at `0x004729e3`, then either
+rebinds the remaining property through `0x004c6c60` or closes the
+exhausted selector through `0x004b61a0`. Both branches join at
+`0x00472a22` and call `0x004710f0(category,false)` at `0x00472a2a`.
+Thus retaining the selector does not imply retaining its underlying
+property-list selection.
+
+The p7 target-confirmation path now requests the same non-restoring
+rebuild after a successful single-target or whole-party use. The menu
+resets scroll, keyboard/hover cursors and pointer marking through the
+existing rebuild consumer, but the selector retains its original item
+ID and remaining stock. Repeated confirmation therefore keeps using
+that item, not the newly highlighted first property. Failed uses do
+not request a rebuild. The separate `after_use_property` callback at
+`0x00472c50` is registered at `0x004703af..0x004703f6`. Its emitter is
+SaveWindow closure in adventure mode, not selector cancellation, as
+verified in the following dismissal trace.
+Keyboard quick-use and equipment mutation refresh are unchanged.
+
+All 33 menu/UI tests pass. The new 1x/1.5x/2x matrix covers both target
+kinds in a long recovery category at a 36.45-pixel scroll offset:
+each successful use returns the underlying list to row 0 with no
+pointer marker, while the retained selector spends the original
+non-first item twice and leaves the first item's stock untouched.
+Descriptions, keyboard cursor and full persistent-state snapshots
+match the authoritative recovery operations. Affected all-target
+checks, binary build, formatting and whitespace checks pass.
+
+Live authenticated 2560x1782 acceptance uses original single-target
+item 3006 and whole-party item 3004 in an isolated recovery fixture
+with 9999 HP/MP caps so both uses remain eligible. Screenshot
+comparisons and visual inspection verify first-row highlighting and
+scroll reset beneath the retained selector, marker clearing,
+exhaustion closure, restored first-row description/model and subsequent
+keyboard Down reaching row 2. Pressing without release spends nothing.
+Only the two intended copies of each item are consumed: Tianhe gains
+75 MP per single-target use, and Tianhe/Ziying each gain 500 HP per
+whole-party use. All other party fields, inventory and money 6754
+remain unchanged; the live log has no runtime errors. The owned
+process, hash-verified exclusive fixture and temporary
+configuration/credentials were removed; screenshots and log remain.
+
+Target-selector cancellation is distinct from successful-use rebuilds.
+The constructor binds Close to `0x004b6350` at
+`0x004b5eed..0x004b5f29`; its root KeyDown handler dispatches through
+`0x004b68d0` to `0x004b68a0`, where Escape scan code 1 invokes the same
+virtual hide operation. Both reach selector `0x004b6290(false,0)`,
+release its callback/property context through `0x004b62d0`, clear
+CEGUI modal state and detach the root through `0x004bad80`. They do not
+reopen item actions or rebuild the underlying property list.
+
+The selector root has a KeyDown subscription but no outside-mouse
+dismissal subscription; base constructor `0x004ba940..0x004bacad`
+loads the layout without installing one. Owned CEGUIBase
+`System::getTargetWindow` RVA `0x000df250` routes non-descendant hits
+back to the active modal root at `0x000df299..0x000df2b5`. Outside
+clicks therefore neither dismiss the selector nor reach the menu below.
+The p7 presenter now preserves this capture and dismisses directly on
+Escape or a completed Close click. Cancellation preserves category,
+fractional scroll, independent pointer marker, hover/details and keyboard
+cursor; after a prior successful use, it preserves that use's rebuilt list.
+
+The `after_use_property` string at `0x008aec2c`, referenced through
+`0x008aec0c`, instead belongs to SaveWindow's hide path:
+constructor `0x0044c490` installs vtable `0x00844790`, whose show/hide
+method `0x0044c500` emits the event at `0x0044c59a..0x0044c5b4`
+when the game mode is 2. Property callback `0x00472c50` checks that
+its window remains attached before handling portable-save item 3182.
+This is not evidence for resetting property rows on selector cancellation.
+Portable-save return is implemented and verified separately in the
+portable-save browser lifecycle trace below.
+
+All 33 menu/UI tests pass, including expanded 1x/1.5x/2x target-1/3 cases
+that dismiss a scrolled non-first item using both Escape and Close,
+capture outside toolbar clicks and preserve all cursors, brushes, details
+and persistent state. Sparse-party close cases still require completed
+clicks. Existing repeated-use rebuild and original-item identity checks
+continue to pass, as do affected all-target checks, binary build,
+formatting and whitespace checks.
+
+Live authenticated 2560x1782 acceptance with owned PID 49165 and original
+assets verifies outside capture and direct Escape/Close dismissal at a
+fractional scroll offset. List brushes/scroll, description, category title
+and subsequent keyboard Down match their pre-selector references.
+Comparisons allow at most two RGB levels of background-blending variation.
+After one use of original item 3006, Escape preserves the rebuilt first-row
+list without reopening the popup; the intentionally changed quantity column
+is excluded from that pre-use image comparison. Only its stock changes
+from 2 to 1 and Tianhe's MP from 10 to 85; all other party fields,
+inventory and money 6754 remain unchanged. The owned process and
+hash-verified exclusive fixture/configuration/credentials were removed;
+screenshots and log remain.
+
+Property-list Enter opens item actions rather than immediately using an
+item. Native key handler `0x004734c0` handles scan code `0x1c` at
+`0x0047357d..0x0047359a`, supplies floats `(400,100)` and invokes
+popup builder `0x00472270`. That builder obtains the hovered property
+through `0x00472ce0` at `0x004722aa`, not the first selected row.
+The p7 menu now opens the hovered item's popup at that fixed native
+position without changing stock, selection, details or fractional scroll.
+Empty categories do not open phantom actions.
+
+The shared popup's native keyboard handler `0x004b46e0` activates its
+focused button on Enter through `0x004aec00`; Up/Down delegate through
+`0x004af140`. Popup initialization checks button disabled state through
+IAT `0x008421a8` (`Window::isDisabled`). The p7 popup now supports
+Up/Down focus navigation, skips unavailable actions and dispatches Enter
+to the focused Use/Equip or Discard action. Moving or pressing the pointer
+over an available action transfers focus, while a stationary pointer does
+not undo keyboard navigation. Enter on Discard opens confirmation only;
+it never accepts the destructive dialog's default.
+
+The engine previously had no Enter key. `Key::Enter` is appended at script
+code 51, preserving every existing concrete key code. Winit maps both main
+and numpad Enter, Win32 maps `VK_RETURN`, named automation accepts
+`Enter`/`Return`, and the input service exposes the new code to p7.
+Existing Space/GamePadSouth quick-use shortcuts are unchanged; their
+direct-use behavior is not claimed as native keyboard parity.
+Party-selector keyboard controls and equipment-list Enter activation are
+verified in the following slices.
+
+All 34 menu/UI tests and the physical main/numpad Enter press/release test
+pass. The new 1x/1.5x/2x matrix covers a hovered non-first item at 36.45-pixel
+scroll, fixed popup placement, stationary-pointer keyboard handoff,
+explicit target confirmation, disabled material Use, inert destructive
+Enter and empty categories. Full state comparisons match only the intended
+recovery operation. Affected radiance/radiance_scripting/shared/yaobow
+all-target checks, binary build, formatting and whitespace checks pass.
+Win32 mapping is added but not executed on this macOS host.
+
+Live authenticated 2560x1782 acceptance with owned PID 50874 and original
+assets verifies named Enter/Return through the actual engine-to-p7 bridge.
+Screenshots confirm popup `(400,100)`, Up/Down focus artwork and pointer/
+keyboard handoff, the explicit party selector, both discard confirmations
+and safe empty Story-category activation. Only original item 3006 changes
+from two copies to one and Tianhe's MP from 10 to 85; all other party
+fields, inventory and money 6754 remain unchanged. The live log has no
+runtime errors. The owned process, hash-verified exclusive save fixture,
+configuration and discovery credentials were removed; screenshots/log remain.
+
+The party selector now accepts native Left/Right and Enter. Its KeyDown
+wrapper `0x004b68d0` dispatches through `0x004b68a0` to
+`0x004aed90`: scan codes `0xcb`/`0xcd` cycle buttons through
+`0x004aeef0`/`0x004aee70`, wrapping and skipping hidden/disabled
+controls, while `0x1c` clicks the focused button through `0x004aec00`.
+The selector's refresh repopulates its listener with present-role buttons
+at `0x004b64fe..0x004b650a`; the Close control is not part of this cycle.
+Role-panel refresh `0x004b5710` does not disable dead-role buttons, so
+present dead members remain focusable rather than being silently skipped.
+Existing authoritative target eligibility is unchanged: confirming a dead
+member cannot consume an item.
+
+Refresh `0x004b6360` resets the listener index to zero at `0x004b63a9`.
+After a keyboard action, wrapper `0x004b68e4` reapplies the listener's
+focus artwork. Thus successful repeated use retains the original item
+but returns keyboard focus to the first present selector member, not the
+previously confirmed target. The p7 implementation follows that lifecycle
+and shares one eligibility-checked confirmation path between pointer and
+keyboard input. Moving/pressing a role overlay transfers pointer focus;
+stationary pointer coordinates do not override subsequent keyboard focus.
+Keyboard focus uses the original hover artwork, and an unrelated held
+mouse button does not turn it into pressed artwork.
+
+All 36 menu/UI tests pass. New 1x/1.5x/2x cases cover sparse two-/three-member
+parties, single-target and whole-party recovery, absent-role skipping,
+focusable dead members with rejected confirmation, both wrap directions,
+pointer/keyboard handoff, first-member repeat reset and stock exhaustion.
+Full state snapshots match the authoritative recovery operations.
+Permission revocation and no-effect Enter also preserve stock. Affected
+all-target checks, binary build, formatting and whitespace checks pass.
+
+Live authenticated 2560x1782 acceptance with owned PID 52043 uses present
+roles 0/2/3 with role 2 dead. Screenshots and region comparisons verify
+focus artwork, wrapping through the packed panels, stationary-pointer
+handoff and selector closure on exhaustion. Four uses of original item 3006
+give Tianhe three 75-MP gains and Ziying one; two uses of whole-party item
+3004 give each living member 1000 HP total while the dead member stays at
+zero. Only those two intended stocks are exhausted; every other inventory
+and party field and money 6754 remain unchanged. The live log has no runtime
+errors. The owned process, hash-verified exclusive save fixture,
+configuration and discovery credentials were removed; screenshots/log remain.
+
+Equipment-list Enter also opens the hovered item's actions at `(400,100)`,
+not an immediate equip transaction. Native equipment key handler
+`0x00452e10` handles scan code `0x1c` at `0x00453059..0x0045307d`;
+in list-focus mode it passes that fixed point to popup builder `0x00452850`.
+The builder calls hovered-equipment getter `0x00452260` at `0x0045287e`.
+That getter uses IAT `0x00842150` (`getHoverItem`) at `0x00452263`,
+then resolves item userdata at offset `0x138`. No hovered item means no
+popup. The mouse callback `0x00452290` uses the same builder with the
+event position instead.
+
+The p7 Enter path now handles both property and equipment lists, capturing
+the current tab, hovered item and character before opening the shared
+popup. Opening/cancelling does not equip or rebuild the underlying list.
+Explicit focused Enter uses the existing authoritative equip transaction;
+unavailable Equip is skipped, while Discard still requires its separate
+completed confirmation. Character/tab shortcuts cannot change the captured
+action while the popup is open.
+
+All 37 menu/UI tests pass. The new 1x/1.5x/2x matrix covers characters 0/3,
+allowed and unavailable equipment, independent hovered/keyboard-selected
+rows, a fractional 33.75-pixel equipment scroll, fixed popup placement,
+cancel preservation, modal capture, canonical equip state, destructive
+Enter safety and empty accessory categories. The equipment viewport is
+135 pixels high, so its half-wheel increment is 6.75 pixels rather than
+the property viewport's 9.45. Affected all-target checks, binary build,
+formatting and whitespace checks pass.
+
+Live authenticated 2560x1782 acceptance with owned PID 53400 and original
+assets verifies the popup, fractional-scroll cancellation and captured
+character/tab. Explicit Enter equips original sword 3504 only to Tianhe,
+reducing its stock from two to one; saved equipment and complete inventory
+match. Ziying at level 1 cannot equip that level-14 sword: popup navigation
+skips Equip, and another Enter cannot accept Discard. Empty accessory Enter
+is inert. All party resource fields and money 6754 remain unchanged.
+The live log has no runtime errors. The owned process, hash-verified
+exclusive fixture/result saves, configuration and discovery credentials
+were removed; the baseline save is unchanged and screenshots/log remain.
+
+This verifies the current list-browsing Enter path, not the native
+equipment keyboard-focus modes. Native Up at row zero transfers focus to
+the character/header arrows through `0x004530b0(true)`; Down returns to the
+list, and Left/Right in header focus activate character arrows. Enter is
+inert in header focus. Tab transfers to the equipped-slot listener at
+`0x00452e4c..0x00452ec6`; its Enter path
+`0x00453267..0x00453286` activates the selected equipped-name control.
+Header and equipped-slot focus, plus equipment Discard, Equip and Unequip
+callback refresh, are verified in the following slices. Native row
+ordering/partition remains separately unfinished.
+
+Successful equipment Discard rebuilds the list without restoring scroll
+or hover. Native confirmation callback `0x0044fba0` returns immediately for
+cancel result 2 at `0x0044fba9..0x0044fbab`; confirmation removes one copy at
+`0x0044fbfd` and calls rebuild `0x0044fc40` at `0x0044fc12`.
+Rebuild calls `resetList` at `0x0044fddb`, then `getRowCount` and
+`setHoverRowIndex(0)` at `0x0044fdf2..0x0044fe00` when rows remain.
+The callback refreshes details from the newly hovered equipment at
+`0x0044fc19..0x0044fc33`, not the discarded item.
+
+The shared p7 successful-discard notification now also applies to equipment.
+Before the next list paint, it resets keyboard cursor, hover and scroll to
+the first row and clears the pointer-selection marker. This applies both
+when another copy keeps the row present and when removing the final copy
+removes the row. Empty categories clear list hover and item details.
+Cancellation and rejected transactions preserve their prior browsing state.
+
+All 38 menu/UI tests pass. New 1x/1.5x/2x cases cover a hovered non-first
+row at 33.75-pixel scroll with a different keyboard cursor, cancelled and
+permission-rejected confirmation, one-/two-copy stocks, subsequent keyboard
+Down and empty headgear-category activation. Full persistent-state snapshots
+match only the canonical discard operations. The test layout now includes
+the previously unused Head category control. Affected all-target checks,
+binary build, formatting and whitespace checks pass.
+
+Live authenticated 2560x1782 acceptance with owned PID 55024 and original
+assets verifies retained scroll/brush/details on cancellation, first-row
+reset and marker removal after discarding sword 3504 from stock 2 to 1
+and then to 0, and keyboard Down starting from the reset first row.
+Discarding both copies of original headgear 3558 clears its list and details;
+Enter on the empty category is inert. Image comparisons allow at most two
+RGB levels of background-blending variation. Saved inventory matches exactly,
+all equipped slots remain unchanged, and every party resource field and money
+6754 are unchanged. The live log has no runtime errors. The owned process,
+hash-verified exclusive fixture/result saves, configuration and discovery
+credentials were removed; the baseline save is unchanged and screenshots/log
+remain.
+
+Equip and Unequip must not blindly share this refresh policy. Native Equip
+callback `0x0044f970` rebuilds at `0x0044fa0d` but then passes the original
+equipped definition to `0x0044fe70` at `0x0044fa1c`. That helper updates
+character information and item details through `0x00451430`, not the preview
+helper `0x00451e20` used by the hover callback `0x004522b0`.
+The resulting detail/preview lifecycle is verified in the following slice.
+Equipped-name Unequip callback `0x00452500` instead saves scroll and hover at
+`0x0045257a..0x0045259b`, rebuilds at `0x004525a3`, then restores both via
+`setScrollPosition`/`setHoverRowIndex` at `0x004525b6..0x004525c0`.
+These paths, native row ordering and legacy Space/GamePadSouth convenience
+refresh behavior are not certified by the Discard slice.
+
+Successful popup Equip now follows the native callback's split refresh:
+reset keyboard cursor, list hover, scroll and selection marker to the first
+row, recreate that row's preview, then retain the newly equipped item's
+description/effects rather than overwriting them with the first row's.
+Rebuild `0x0044fc40` clears the preview through `0x00452b50`, resets the
+list, and sets hover zero. Hover callback `0x004522b0` refreshes details
+through `0x00451430` and preview through `0x00451e20`. Equip's final
+`0x0044fa1c` call replaces the details with the equipped definition but
+does not replace that first-row preview. The p7 implementation uses a
+one-shot successful-equip notification and an independent retained detail
+item; failed/rejected equip and popup cancellation do not rebuild.
+
+The retained details last until an actual hover refresh or list/character
+rebuild. Original CEGUI `MultiColumnList::onMouseMove` at RVA `0x78790`
+compares the new row against current hover at `0x7881b..0x78823` and does
+not dispatch a hover update for same-row motion. Therefore moving inside
+row zero, leaving/reentering that same row and opening/cancelling its popup
+preserve the equipped item's details, even when Enter now targets row zero.
+Keyboard navigation to another row or pointer entry into another row
+restores ordinary hover-driven details. Character/category changes and
+successful Discard clear the retained item. Legacy Space/GamePadSouth
+direct-equip actions keep their previous browsing/feedback behavior rather
+than silently adopting the native popup rebuild; they clear any obsolete
+retained details after their own successful operation.
+
+All 39 menu/UI tests pass. New 1x/1.5x/2x cases cover a hovered non-first
+item at 33.75-pixel scroll with an independent keyboard cursor, live
+permission rejection, cancellation, one-/two-copy equipment stocks,
+canonical replacements and returned old weapons. They check first-row
+preview identity separately from the retained equipped description, including
+an item no longer in backpack stock, same-row pointer motion, first-row popup
+target/cancellation, keyboard/pointer handoff, role/category rebuilds,
+subsequent Discard and an empty category. Full persistent-state snapshots
+match only the intended authoritative transactions. All existing tests,
+affected all-target checks, binary build, formatting and whitespace checks
+pass.
+
+Live authenticated 2560x1782 acceptance with owned PID 56571 and original
+assets verifies cancellation retention, first-row reset and preserved item
+3504 details after equipping its last backpack copy. The displayed preview
+remains first-row wooden sword 3501, while description and equipped-name
+control identify the newly equipped iron sword 3504. Same-row pointer
+motion and first-row popup cancellation preserve that split; keyboard
+navigation, character/category rebuilds and Discard refresh details as
+expected. Region comparisons allow at most two RGB levels of background
+blending variation. Four explicit swaps (3504, 3501, 3502, 3503) affect only
+Tianhe; one subsequent Discard removes one returned 3501 copy. Saved
+inventory and every equipped slot match the expected transfers, all party
+resource fields and money 6754 are unchanged, and the log has no runtime
+errors. The owned process, hash-verified exclusive fixture/result saves,
+configuration and discovery credentials were removed; the baseline save
+is unchanged and screenshots/log remain.
+
+This verifies Equip callback refresh within the existing grouped-backpack
+list, not native equipment row ordering/partition, comparison-stat
+presentation or empty-list preview fallback. Those remain separately scoped.
+Unequip restoration and header/equipped-slot focus are verified in the
+following slices.
+
+Completed equipped-name Unequip now follows native callback `0x00452500`:
+save scroll and hovered row index, clear/rebuild the list, restore scroll
+through `setScrollPosition` at `0x004525b6` and the old index through
+`setHoverRowIndex` at `0x004525c0`. It does not restore pointer selection or
+find the previously hovered item by identity. Returning equipment can
+insert a row above that index, so the restored row's description and preview
+can legitimately change while its screen position stays fixed.
+
+The p7 handler now processes completed slot clicks before painting item rows,
+details and character information. Only a successful authoritative Unequip
+clears the selection marker and retained Equip detail, restarts the restored
+preview, and synchronizes keyboard browsing to the restored hover. Scroll
+retains its fractional value, subject to normal bounds clamping. If old hover
+was negative and the returned item creates the category's first row, the
+rebuild's first-row hover survives: native CEGUI rejects the later negative
+restore. An unrelated empty category stays empty. Incomplete clicks, rejected
+transactions, empty equipped slots and forbidden weapon clicks do not rebuild
+or mutate state.
+
+The weapon restriction is independently confirmed by original equipped-name
+refresh `0x004511b0`: `0x004513ee..0x00451404` calls IAT `0x008421c0`
+(`Window::setEnabled`) with false for the first control and true for occupied
+nonweapon controls. Empty controls are disabled at
+`0x00451339..0x00451341`. The p7 implementation retains this restriction.
+
+All 40 menu/UI tests pass. The new 1x/1.5x/2x matrix covers insertion above a
+fractionally scrolled viewport, increasing an existing stack, a returned item
+excluded by the active category, an empty matching category gaining its first
+row and an unrelated empty category. It verifies completed-click-frame details,
+hover index rather than old item identity, marker removal, preview identity,
+keyboard Down from the restored row, incomplete-click/permission/weapon safety
+and repeated empty-slot clicks. Full persistent-state snapshots match the
+canonical Unequip transaction, including instance and grant history. Affected
+all-target checks, binary build, formatting and whitespace checks pass.
+
+Live authenticated 2560x1782 acceptance with owned PID 57901 and original
+assets verifies headgear 3558 returning above the scrolled viewport while
+retaining the old row index and fractional offset, clearing its selection
+marker and advancing keyboard Down from the restored row. A second member's
+3558 return increments the existing stack without changing row identities.
+Body 3586 returned while browsing weapons leaves that filtered list unchanged;
+feet 3622 returned while browsing empty accessories leaves the category empty.
+Incomplete slot presses and weapon clicks do not mutate inventory. Image-region
+comparisons allow at most two RGB levels of background-blending variation.
+Saved inventory and all equipped slots match exactly, all party resource fields
+and money 6754 are unchanged, and the live log has no runtime errors. The owned
+process, hash-verified exclusive fixture/result saves, configuration and
+discovery credentials were removed; the baseline save is unchanged and
+screenshots/log remain.
+
+This verifies refresh in the current grouped-backpack representation, not
+native row ordering/partition, comparison-stat presentation or empty-list
+preview fallback. Header/equipped-slot focus is verified below.
+
+Equipment list/header directional focus now follows original KeyDown handler
+`0x00452e10`. Up on hovered row zero enters header mode through
+`0x00452f26..0x00452f2a`; repeated Up there is inert. Left/Right are consumed
+without paging in list mode (`0x00452fdb..0x00453056`), but activate the
+corresponding actor arrow in header mode. Header Enter is explicitly rejected
+at `0x0045305e..0x00453063`. The prior equipment page shortcut was removed;
+property paging and legacy Space/South direct actions remain unchanged.
+
+Header entry highlights the right arrow (`0x004530da..0x004530f5`).
+Directional actor activation clears the opposite arrow and retains header
+focus even though a changed actor rebuilds browsing at row zero
+(`0x00452fe9..0x0045304a`). Actor traversal still skips absent members and
+wraps through the current four-member implementation. Pointer motion can
+change list hover/details without clearing this independent header state:
+the hover callback `0x004522b0` only refreshes details/preview. Down from
+header clears both arrow highlights and sets hover zero
+(`0x00452f69..0x00452f7a`); it does not explicitly scroll. The inspected CEGUI
+`setHoverRowIndex` at RVA `0x00074730` changes row art and emits its event,
+without ensuring visibility. A manually scrolled viewport can therefore
+retain its fractional offset while Enter targets offscreen row zero.
+
+List-listener activation calls `0x004530a0`, resetting header mode through
+`0x004530b0(false)`; its vtable starts at `0x008448a4`. Category changes
+reattach that listener at `0x0045233f..0x00452353`; actual pointer/Q/E actor
+changes remove/readd it at `0x004523ac..0x004523f4` and
+`0x0045247c..0x004524c4`. Those paths and menu/tab resets return to list mode.
+The native handler checks row count before directional/header Enter handling
+(`0x00452ec9..0x00452ed9`), so an empty category cannot enter header mode.
+No new key mapping or persistent-state mutation is needed for this slice.
+
+All 41 menu/UI tests pass, with affected all-target checks, binary build,
+formatting and whitespace checks. The new 1x/1.5x/2x test covers list
+Left/Right inactivity, Up/Down transitions, inert header Enter, independent
+pointer hover, sparse-party wrapping, modal capture, preserved fractional
+scroll, pointer/category/Q/E focus resets, empty categories, unchanged
+property paging and full persistent-state equality. Existing equipment
+refresh tests now reach row five with five native Down presses instead of
+the removed Right-page shortcut.
+
+Live authenticated 2560x1782 acceptance with owned PID 59618 and original
+assets verifies right-arrow focus art, both actor directions and wrapping,
+pointer detail updates without leaving header focus, header Enter capture,
+Down returning to the row-zero popup without moving the fractionally
+scrolled scrollbar, pointer/category/tab resets and empty-category safety.
+Stable name/row/description controls and scrollbar foreground regions match
+exactly where no change is expected; animated background/frame-gap pixels
+are excluded. Saved inventory, every equipped slot, party resource fields
+and money 6754 are unchanged. The log has no runtime errors. The owned
+process, hash-verified exclusive fixture/result saves, configuration and
+discovery credentials were removed; the baseline save is unchanged and
+screenshots/log remain.
+
+Tab/equipped-slot navigation is verified in the next slice.
+Comparison-stat presentation, native row ordering/partition and empty-list
+preview fallback remain separately unverified.
+
+Tab/equipped-name navigation now follows native list handler
+`0x00452e4c..0x00452ec6` and slot listener `0x00453130..0x00453489`.
+Tab overlays the slot listener only when an occupied nonweapon control is
+enabled. Entry and keyboard Enter restart at the first enabled control in
+the raw `ImageRoleEquip1..6` array (`0x004532a0..0x00453359`).
+Weapon and empty controls stay disabled. With none left, the listener
+returns to list mode. Tab from slot mode pops that listener without
+rebuilding the inventory or changing its hover, pointer marker, details,
+preview or fractional scroll.
+
+Native initialization has two distinct index orders. Controls 1..6 receive
+script equipment positions `[0,2,3,1,4,5]` at
+`0x0044e950..0x0044e9b2`: weapon, body, feet, head and the two accessories.
+The navigation vector is deliberately registered as controls
+`[1,2,5,4,3,6]` at `0x0044f5da..0x0044f63b`, corresponding to the left
+column followed by the right column. Up/Down delegate through
+`0x004af140` to `0x004aee70` / `0x004aeef0`, wrapping in that vector and
+skipping disabled controls. Left/Right move between vector indices 0/3,
+1/4 and 2/5, rejecting a disabled partner without horizontal wrapping
+(`0x004531d5..0x00453264`).
+
+Importantly, activation and Enter do **not** use that vector. Enter
+`0x0045326c..0x0045327a` indexes the raw control array with the current
+numeric index, then invokes its click callback; it subsequently restarts
+first-enabled focus. Consequently a navigation-highlighted feet control
+(vector index 4) targets the first accessory (raw index 4), and a
+navigation-highlighted first accessory (vector index 2) targets feet
+(raw index 2). A freshly activated feet-only control instead starts with
+raw index 2 and can be removed immediately. Navigating first changes
+that index. The p7 implementation preserves this evidenced native quirk,
+rather than silently making Enter spatially intuitive. Disabled/empty
+raw targets are inert but still restart first-enabled focus.
+
+Pointer focus is also separate from forced-hover artwork. Base MouseMove
+`0x004af050` and the slot-specific callback `0x00453440` clear forced
+highlights without retargeting the numeric index; MouseButtonUp
+`0x004af0e0` sets the index in navigation-vector order. Constructor
+`0x004aef70` subscribes these to IAT `0x00842118`
+(`EventMouseMove`) and `0x00842104` (`EventMouseButtonUp`); the additional
+slot MouseMove hook is installed at `0x004533b0`. Pointer motion over a
+different slot therefore must not redirect keyboard Enter. Mouse release
+can retarget even without a completed click, but Unequip still requires a
+completed click or explicit Enter and rechecks authoritative permissions.
+
+Tab entry clears header arrow artwork without clearing the underlying
+header-focus flag. Popping the slot listener does not reactivate/reset the
+list listener (`0x004ae810`), so a header-to-slot-to-header round trip leaves
+Enter inert until Down returns to list mode. Category, actor and menu/tab
+rebuilds reset slot focus. Keyboard Unequip shares the verified canonical
+transaction and numeric-hover/fractional-scroll restoration with pointer
+Unequip; only explicit keyboard activation restarts first-enabled slot
+focus afterward.
+
+`Key::Tab` is appended at script code 52, preserving existing key codes.
+Winit maps physical Tab, Win32 maps `VK_TAB`, the named parser accepts
+case-insensitive Tab, and the scripting service forwards code 52. The
+physical/named menu-key press/release test passes on macOS; Win32 mapping
+has not been executed on this host.
+
+All 43 menu/UI tests pass, including new 1x/1.5x/2x tests for wrap/skip,
+horizontal rejection, initial/raw versus navigation indices, permission
+rejection, last removal, weapon-only Tab, modal capture, independent
+pointer motion/release, unchanged browsing, canonical full-state equality
+and category/actor/tab/header restoration. Affected radiance,
+radiance_scripting, shared and yaobow all-target checks, binary build,
+formatting and whitespace checks pass.
+
+Live authenticated 2560x1782 acceptance with owned PID 61721 and original
+assets verifies slot artwork and both native index orders using head 3558,
+body 3586, feet 3622 and accessories 3648/3651. Saved inventory and all
+equipped slots match each explicit transfer, including highlighted feet
+removing accessory 3648, empty raw-target rejection and last-slot return.
+Pointer motion does not redirect Enter; incomplete mouse release retargets
+without removal; a completed feet click restores browsing and leaves the
+native vector-index Enter behavior intact. Tab/header/category/actor/menu
+restoration and popup Tab capture also pass. Stable control/marker regions
+match exactly where no change is expected. Party resources and money 6754
+are unchanged, and the log has no runtime errors. The owned process,
+hash-verified exclusive fixture/result saves, configuration and discovery
+credentials were removed; the baseline save is unchanged and screenshots/
+log remain.
+
+The action popup's final origin-constraint trace is now complete. Both
+mouse builders pass the event point into the shared popup
+`0x004b4460`; keyboard activation keeps the verified `(400,100)` point.
+After sizing at `0x004b4760`, the shared builder calls
+`Window::screenToWindow(Vector2)` via IAT `0x00842340` at
+`0x004b4491`, then `Window::setPosition(Vector2)` via IAT
+`0x00842028` at `0x004b449f`. These resolve to CEGUIBase RVAs
+`0x000f2510` and `0x000f1620`. The conversion subtracts the receiving
+root's origin and converts according to its metrics mode; it is not an
+edge-avoidance operation.
+
+The complete setter chain is CEGUIBase RVAs `0x000f1620` ->
+`0x000f45a0` -> `0x000f59d0` -> `0x000f5650`. The unified-area updater
+compares/clamps the pixel **size** against the window's min/max sizes at
+`0x000f57a4..0x000f580d`, but copies the supplied origin unchanged at
+`0x000f5897..0x000f58ad`. Its moved notification does not constrain the
+origin either: OIRAMLOOK's `OLStaticImage` vtable at RVA `0x00169318`,
+slot `+0x40`, forwards through `0x0013606a` / import `0x001651b8`
+to `Window::onMoved`, CEGUIBase RVA `0x000f6d10`, which invalidates
+rendering and dispatches the event without changing the position.
+
+The owned `layouts/menuWindow.xml` confirms `PanelMenu` is
+`OiramLook/StaticImage`, not a draggable FrameWindow. Its authored width
+is 76; `BtnModel` is `(6,5,63,28)` with `ClippedByParent=False`.
+Two cloned actions give the existing 66-pixel panel height. Nothing in
+this path implements the p7 popup's former X `[0,724]` / Y `[0,458]`
+clamp or reserves the toolbar's Y 524 boundary. `ItemActions::open`
+therefore now preserves the supplied origin; painting and hit testing
+continue to share that position. This removes an unsupported constraint,
+not a newly discovered in-game route to arbitrary screen coordinates:
+current inventory-row clicks and keyboard points already fit inside the
+former bounds. Parent clipping and subpixel raster alignment are distinct
+from origin constraints and are not certified by this slice.
+
+All 44 menu/UI tests pass. The new shared-builder regression covers both
+tabs at 1x/1.5x/2x, including a toolbar-overlapping origin, negative and
+screen-edge origins, exact painted label positions, a completed Discard
+click at the unmodified position, modal toolbar capture, cancelled
+confirmation and full persistent-state equality. Off-list points are
+explicit test injection, not claimed reachable inventory interactions.
+The affected yaobow all-target check, binary build, formatting and
+whitespace checks pass.
+
+Live authenticated 2560x1782 acceptance with owned PID 63812 and original
+assets verifies reachable property `(650,218)` and equipment `(650,165)`
+event-point popups, fixed keyboard `(400,100)` popups, fractional-scroll
+preservation, disabled Equip rejection, action hit regions and cancelled
+Discard capture. Non-selection list foreground regions match exactly;
+rows intentionally changed by pointer selection are excluded from that
+comparison. Saved inventory, every player's gear/resources, recency,
+instance counter, menu grants, script globals and money 6754 are unchanged.
+The initial scene transition exceeded the agent's five-second reply
+timeout but completed; subsequent state/save/input checks were responsive.
+The game log has no panic/error/runtime-error records. The owned process,
+exclusive fixture/result saves, configuration, helper and discovery
+credentials were removed after hash verification; every pre-existing save
+is unchanged and screenshots/log remain.
+
+### Portable-save browser return lifecycle
+
+The original SaveWindow constructor `0x0044c490` installs vtable
+`0x00844790`; its show/hide method `0x0044c500` emits
+`after_use_property` at `0x0044c59a..0x0044c5b4` on hide in adventure
+mode 2. Attached-property callback `0x00472c50` checks attachment through
+`0x004bae00` (the root's parent pointer, not a visibility flag), looks up
+portable-save item 3182, updates the category's cached item reference or
+clears it when exhausted, and calls `0x004710f0(category,false)`.
+The active category is preserved, but the rebuild does not restore scroll
+or selection: a nonempty list gets hover row 0 and scroll 0; an empty list
+has no actionable row.
+
+This event is tied to actual browser closure, not any save confirmation.
+SaveWindow slot handler `0x0044cd60` asks for confirmation for both empty
+and occupied slots, using original GameString 231 and 109 respectively.
+Confirmation callback `0x0044d090` saves only for result 1, then refreshes
+the browser through `0x0044cab0` without hiding it. Cancellation likewise
+does not hide it. SaveWindow's key handler is `0x0044cec0`; the nearby
+LoadWindow callbacks `0x0044bb60`/`0x0044bbe0` must not be used as save
+completion evidence.
+
+The session now tracks portable-save source context transiently, not in
+saves. It rejects toolbar/menu navigation, non-Save system actions and
+audio changes while that browser is active, and refuses closure while a
+save is pending. Actual Escape or completed frame-close dismissal returns
+to Property, clears the context and triggers the non-restoring rebuild.
+The existing property category and fractional browsing position remain
+untouched while the browser is open. Loading resets the context; ordinary
+System entry still closes normally instead of returning to inventory.
+Portable empty slots now require confirmation too, without changing
+ordinary System's pre-existing empty-slot behavior.
+
+The presenter reuses the existing save-browser composition, hides the
+System sidebar controls and their separate `kuang` background, and keeps
+Property selected on the toolbar. Original `SystemSetting.xml` places the
+four button pictures in `duihuakuang0:xitonganniu` on that background;
+hiding only the button subtrees leaves their pictures visible. Portable
+confirmation wording follows GameString 231/109 without their rich-text
+markup. Full standalone SaveWindow composition, original confirmation
+highlighting/FormatEditbox behavior, and property cached-item row ordering
+remain separate parity work. In particular, row 0 here means the first
+row in the existing inventory representation, not a newly certified
+native ordering or cached-item partition.
+
+All 45 menu/UI tests and 11 session tests pass. The new scaled
+1x/1.5x/2x cases cover a last-copy empty support category and a long
+support list at fractional scroll 206.55, category retention while open,
+empty/occupied confirmation cancellation, completed frame-close and
+Escape return, row-0 keyboard retargeting, pointer-marker clearing,
+sidebar background visibility, canonical navigation/audio guards and
+full persistent-state equality after the one intended consumption.
+Session tests additionally cover pending-save closure protection,
+successful/failed completion remaining in the browser, and stale
+context removal on state restoration. Affected shared/yaobow all-target
+checks, binary build, formatting and whitespace checks pass.
+
+Authenticated 2560x1782 live acceptance used owned PIDs 66401 and 68199
+with original assets, original support-item definitions and original
+level/gear-derived resource caps. It verified scrolled native popup use,
+one-copy consumption, blocked toolbar/sidebar input, cancelled overwrite
+confirmation, an explicit successful UI save to exclusively owned slot
+96, result acknowledgement remaining in the browser, same-category
+row-0 return, reload while the portable browser was open, ordinary
+System closure afterward, and last-stock empty-category safety through
+both Escape and completed frame-close input. The final rebuilt binary
+also verifies that the baked sidebar pictures disappear in portable
+mode and remain visible in ordinary System mode. Exact saved inventory,
+every player's gear/resources, recency, instance counter, grants/globals
+and money 6754 match the intended consumption. No UI panic/runtime-error
+records were observed. Both owned processes and hash-verified fixture/
+result saves, configuration, helper and discovery credentials were
+removed; every pre-existing save is unchanged and screenshots/logs remain.
 
 ### Metadata pickups, chest settlement and reward notices
 

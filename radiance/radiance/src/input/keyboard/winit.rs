@@ -105,6 +105,32 @@ fn map_keycode(code: KeyCode) -> Key {
         KeyCode::ArrowLeft => Key::Left,
         KeyCode::ArrowRight => Key::Right,
         KeyCode::Space => Key::Space,
+        KeyCode::Enter | KeyCode::NumpadEnter => Key::Enter,
+        KeyCode::Tab => Key::Tab,
         _ => Key::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_keys_deliver_press_and_release_to_their_named_states() {
+        for (code, key, name) in [
+            (KeyCode::Enter, Key::Enter, "Enter"),
+            (KeyCode::NumpadEnter, Key::Enter, "Return"),
+            (KeyCode::Tab, Key::Tab, "TaB"),
+        ] {
+            let mut states = vec![KeyState::default(); Key::Unknown as usize + 1];
+            apply_key(&mut states, ElementState::Pressed, code);
+            assert!(states[key as usize].is_down());
+            assert!(states[key as usize].pressed());
+            assert_eq!(Key::from_name(name), Some(key));
+            assert!(!states[Key::Unknown as usize].pressed());
+            apply_key(&mut states, ElementState::Released, code);
+            assert!(!states[key as usize].is_down());
+            assert!(states[key as usize].released());
+        }
     }
 }

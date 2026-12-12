@@ -161,6 +161,7 @@ interface IPal4MenuState: IUnknown {
     float audio_volume(bool music);
     bool set_audio_volume(bool music, float volume);
     bool save_audio_settings();
+    bool portable_save_active();
 }
 [uuid(d8800081-5242-4c84-a965-c48c94c81102)]
 class Pal4MenuState: IPal4MenuState {}

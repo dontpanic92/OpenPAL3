@@ -214,7 +214,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
     }
 
     fn set_audio_volume(&self, music: bool, volume: f32) -> bool {
-        if !self.action_allowed(6) {
+        if !self.action_allowed(6) || self.portable_save_active() {
             return false;
         }
         if music {
@@ -225,7 +225,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
     }
 
     fn save_audio_settings(&self) -> bool {
-        if !self.persist_audio.get() || !self.action_allowed(6) {
+        if !self.persist_audio.get() || !self.action_allowed(6) || self.portable_save_active() {
             return false;
         }
         let mut config = crate::config::YaobowConfig::load();
@@ -238,6 +238,10 @@ impl IPal4MenuStateImpl for Pal4MenuState {
                 false
             }
         }
+    }
+
+    fn portable_save_active(&self) -> bool {
+        self.session.borrow().portable_save_active()
     }
 
     fn preview_texture(&self, id: i32, width: f32, height: f32, yaw: f32) -> i32 {
@@ -431,7 +435,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         }
         let mut session = self.session.borrow_mut();
         if self.catalog.is_portable_save_item(id) {
-            if !session.request_menu(6, false) {
+            if !session.request_portable_save() {
                 return false;
             }
             // Native use spends the item when opening save UI, even if cancelled.

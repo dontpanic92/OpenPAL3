@@ -111,10 +111,13 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     pub actions: &item_actions.ItemActions,
     levels: &native.BitmapFont,
     pub role: int, pub category: int, pub selected: int,
-    previous_tab: int, held: int, mouse_held: bool, guard_click: bool,
+    previous_tab: int, held: int, mouse_held: bool, guard_click: bool, header_arrow: int,
+    slot_focus: int, slot_highlight: int,
+    portable_save: bool,
     hud_role: int, clock: float, pointer_x: float, pointer_y: float, hovered: int, marked_item: int,
-    preview_item: int, preview_yaw: float, preview_start: float, dragging_preview: bool,
-    property_rows: &ListArt, equipment_rows: &ListArt, pub first: int, pub scroll_y: float,
+    detail_item: int, preview_item: int, preview_yaw: float, preview_start: float, dragging_preview: bool,
+    property_rows: &ListArt, equipment_rows: &ListArt, property_titles: array<&native.Sprite>,
+    pub first: int, pub scroll_y: float,
     scroll_drag: bool, scroll_offset: float,
     pub feedback: string,
 ) {
@@ -129,39 +132,100 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     fn reset_selection(self: &Self) {
         self.actions.reset();
         if !self.game.member_present(self.role) { self.next_role(1); }
-        self.category = -1; self.selected = 0; self.held = -1;
+        self.category = -1; self.selected = 0; self.held = -1; self.header_arrow = 0;
+        self.slot_focus = -1; self.slot_highlight = -1;
         self.hovered = if self.game.inventory_count(self.game.active_tab(),-1) > 0 { 0 } else { -1 };
-        self.marked_item = 0;
+        self.marked_item = 0; self.detail_item = 0;
         self.feedback = ""; self.guard_click = true;
         self.dragging_preview = false;
         self.preview_item = 0;
         self.first = 0; self.scroll_y = 0.0; self.scroll_drag = false;
     }
     pub fn tick(self: &Self) -> int {
+        self.sync_tab();
         let before = self.game.active_tab();
         if self.input.key_pressed(38) || self.input.key_pressed(43) {
             if self.actions.cancel() { self.guard_click = true; return 0; }
             if before == 6 { if self.system.cancel() { return 0; } }
             if before >= 0 { self.game.close(); } else { self.game.open(0); }
-            self.reset_selection();
+            self.sync_tab();
             return 0;
         }
         let tab = self.game.active_tab();
         if tab < 0 { self.previous_tab = -1; return 0; }
-        if tab != self.previous_tab {
-            self.reset_selection(); self.previous_tab = tab;
-            if tab == 6 { self.system.reset(); }
-        }
         if tab == 6 { self.system.tick(); return 0; }
         if self.actions.active() { self.actions.tick(); return 0; }
         self.ensure_selection();
+        if tab == 2 {
+            if self.input.key_pressed(52) {
+                if self.slot_focus >= 0 {
+                    self.slot_focus = -1; self.slot_highlight = -1;
+                } else {
+                    let header = self.header_arrow;
+                    self.focus_equipment();
+                    if self.slot_focus < 0 { self.header_arrow = header; }
+                    if self.slot_focus >= 0 && self.header_arrow != 0 { self.header_arrow = -1; }
+                }
+                return 0;
+            }
+            if self.slot_focus >= 0 {
+                if self.input.key_pressed(40) { self.move_equipment(-1); return 0; }
+                if self.input.key_pressed(42) { self.move_equipment(1); return 0; }
+                if self.input.key_pressed(39) || self.input.key_pressed(41) {
+                    let target = self.slot_focus + if self.input.key_pressed(39) { -3 } else { 3 };
+                    if target >= 0 && target < 6 {
+                        let control = slot_control(target);
+                        if self.slot_enabled(control) {
+                            self.slot_focus = target; self.slot_highlight = control;
+                        }
+                    }
+                    return 0;
+                }
+                if self.input.key_pressed(51) {
+                    // Native Enter indexes the control array, not the reordered navigation vector.
+                    self.unequip_slot(slot_position(self.slot_focus));
+                    self.focus_equipment();
+                    return 0;
+                }
+            }
+        }
+        if tab == 2 && self.game.inventory_count(tab,self.category) > 0 {
+            if self.header_arrow != 0 && self.slot_focus < 0 {
+                if self.input.key_pressed(39) {
+                    self.next_role(-1); self.header_arrow = 1; return 0;
+                }
+                if self.input.key_pressed(41) {
+                    self.next_role(1); self.header_arrow = 2; return 0;
+                }
+                if self.input.key_pressed(42) {
+                    self.header_arrow = 0; self.selected = 0; self.hovered = 0;
+                    self.detail_item = 0; self.preview_item = 0;
+                    return 0;
+                }
+                if self.input.key_pressed(40) || self.input.key_pressed(51) { return 0; }
+            } else {
+                if self.input.key_pressed(40) && self.hovered == 0 {
+                    self.header_arrow = 2; return 0;
+                }
+            }
+        }
+        if tab == 2 && (self.input.key_pressed(39) || self.input.key_pressed(41)) { return 0; }
+        if (tab == 1 || tab == 2) && self.input.key_pressed(51) {
+            if self.hovered >= 0 {
+                let id = self.game.inventory_item(tab,self.category,self.hovered);
+                if id > 0 { self.actions.open(tab,self.role,id,400.0,100.0); }
+            }
+            return 0;
+        }
         for i in Range(0, 3) {
             if self.input.key_pressed(27 + i) {
                 if self.game.open(i) { self.reset_selection(); self.previous_tab = i; }
             }
         }
-        if self.input.key_pressed(17) { self.next_role(-1); }
-        if self.input.key_pressed(5) { self.next_role(1); }
+        if self.game.active_tab() != 1 {
+            if self.input.key_pressed(17) { self.next_role(-1); }
+            if self.input.key_pressed(5) { self.next_role(1); }
+        }
         let browsing = self.input.key_pressed(39) || self.input.key_pressed(40)
             || self.input.key_pressed(41) || self.input.key_pressed(42)
             || self.input.key_pressed(0) || self.input.key_pressed(44);
@@ -174,11 +238,33 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         if self.input.key_pressed(39) { self.selected = max(0, self.selected - page_size); }
         if self.input.key_pressed(41) { self.selected = self.selected + page_size; }
         self.ensure_selection();
-        if browsing { self.hovered = self.selected; }
+        if browsing {
+            if self.hovered != self.selected { self.detail_item = 0; }
+            self.hovered = self.selected;
+        }
         if self.input.key_pressed(39) || self.input.key_pressed(40)
             || self.input.key_pressed(41) || self.input.key_pressed(42) { self.show_selection(); }
         if self.game.active_tab() > 0 && (self.input.key_pressed(0) || self.input.key_pressed(44)) { self.act(); }
         0
+    }
+    fn sync_tab(self: &Self) {
+        let tab = self.game.active_tab();
+        if tab == self.previous_tab { return; }
+        let category = self.category;
+        let returning = self.portable_save && tab == 1;
+        let portable = tab == 6 && self.game.portable_save_active();
+        if portable {
+            self.actions.reset(); self.held = -1; self.guard_click = true;
+            self.scroll_drag = false; self.dragging_preview = false;
+        } else {
+            self.reset_selection();
+            if returning {
+                self.category = category;
+                self.hovered = if self.game.inventory_count(1,category) > 0 { 0 } else { -1 };
+            }
+        }
+        self.portable_save = portable; self.previous_tab = tab;
+        if tab == 6 { self.system.reset(); }
     }
     fn page_size(self: &Self) -> int { if self.game.active_tab() == 2 { 5 } else { 7 } }
     fn next_role(self: &Self, direction: int) {
@@ -187,11 +273,12 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             candidate = (candidate + direction + 4) % 4;
             if self.game.member_present(candidate) {
                 if candidate == self.role { return; }
-                self.role = candidate; self.hovered = -1;
+                self.role = candidate; self.hovered = -1; self.header_arrow = 0;
+                self.slot_focus = -1; self.slot_highlight = -1;
                 if self.game.active_tab() == 2 {
                     self.selected = 0;
                     self.hovered = if self.game.inventory_count(2,self.category) > 0 { 0 } else { -1 };
-                    self.marked_item = 0;
+                    self.marked_item = 0; self.detail_item = 0;
                     self.first = 0; self.scroll_y = 0.0; self.scroll_drag = false;
                 }
                 return;
@@ -201,11 +288,59 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     fn ensure_selection(self: &Self) {
         if !self.game.member_present(self.role) { self.next_role(1); }
         let count = self.game.inventory_count(self.game.active_tab(), self.category);
+        if self.actions.rebuild_list {
+            self.actions.rebuild_list = false;
+            if self.actions.tab == self.game.active_tab() {
+                self.selected = 0; self.hovered = if count > 0 { 0 } else { -1 };
+                self.marked_item = 0;
+                self.first = 0; self.scroll_y = 0.0; self.scroll_drag = false;
+                // Native Equip restores row-zero preview but retains the equipped item's details.
+                self.detail_item = self.actions.equipped_detail;
+                if self.detail_item > 0 {
+                    self.preview_item = 0; self.dragging_preview = false;
+                }
+            }
+            self.actions.equipped_detail = 0;
+        }
         if self.selected >= count { self.selected = max(0, count - 1); }
         if self.selected < 0 { self.selected = 0; }
         if self.hovered >= count { self.hovered = -1; }
         if self.marked_item > 0 && self.game.item_quantity(self.marked_item) <= 0 { self.marked_item = 0; }
         self.clamp_scroll();
+    }
+    fn slot_enabled(self: &Self, control: int) -> bool {
+        control > 0 && self.game.equipped_item(self.role,slot_position(control)) > 0
+    }
+    fn focus_equipment(self: &Self) {
+        self.slot_focus = -1; self.slot_highlight = -1;
+        for control in Range(0,6) {
+            if self.slot_enabled(control) {
+                self.slot_focus = control; self.slot_highlight = control;
+                return;
+            }
+        }
+        self.header_arrow = 0;
+    }
+    fn move_equipment(self: &Self, direction: int) {
+        let mut candidate = self.slot_focus;
+        for i in Range(0,6) {
+            candidate = (candidate+direction+6)%6;
+            let control = slot_control(candidate);
+            if self.slot_enabled(control) {
+                self.slot_focus = candidate; self.slot_highlight = control;
+                return;
+            }
+        }
+    }
+    fn unequip_slot(self: &Self, position: int) {
+        if self.game.unequip(self.role,position) {
+            let count = self.game.inventory_count(2,self.category);
+            if self.hovered < 0 && count > 0 { self.hovered = 0; }
+            self.selected = max(0,self.hovered);
+            self.marked_item = 0; self.detail_item = 0;
+            self.preview_item = 0; self.dragging_preview = false; self.scroll_drag = false;
+            self.ensure_selection();
+        }
     }
     fn item_list(self: &Self) -> gui.Rect {
         if self.game.active_tab() == 2 { self.equipment.rect("List") } else { self.properties.rect("PropertyList") }
@@ -230,8 +365,9 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let id = self.game.inventory_item(tab, self.category, self.selected);
         let ok = if tab == 1 { self.game.use_item(self.role, id) }
             else { if tab == 2 { self.game.equip(self.role, id) } else { false } };
+        if ok { self.detail_item = 0; }
         self.feedback = if ok { "操作成功" } else { "条件不符或效果尚未支持" };
-        self.ensure_selection();
+        if self.game.active_tab() == tab { self.ensure_selection(); }
     }
     fn hit(self: &Self, key: int, rect: gui.Rect, enabled: bool,
         x: float, y: float, press: bool, release: bool) -> bool {
@@ -248,7 +384,8 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             }
             if name == "StaticRoleName" { return false; }
         }
-        if kind == 1 && name == "PropertyText" { return false; }
+        if kind == 1 && (name == "PropertyText" || name == "PropertyLeftArrowButton"
+            || name == "PropertyRightArrowButton") { return false; }
         if kind == 0 {
             let mut node = id;
             while node >= 0 {
@@ -278,10 +415,20 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             let name = layout.names[id];
             let mut enabled = true;
             let mut selected = false;
+            let mut slot_hover = false;
+            if kind == 2 {
+                for control in Range(0,6) {
+                    if name == "ImageRoleEquip"+number(control+1) {
+                        enabled = self.slot_enabled(control);
+                        slot_hover = self.slot_focus >= 0 && self.slot_highlight == control;
+                    }
+                }
+            }
             if kind == 4 {
                 for t in Range(0, 7) {
                     if name == tab_names[t] {
-                        enabled = self.game.tab_enabled(t); selected = self.game.active_tab() == t;
+                        enabled = self.game.tab_enabled(t);
+                        selected = (if self.game.portable_save_active() { 1 } else { self.game.active_tab() }) == t;
                     }
                 }
             }
@@ -294,8 +441,10 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                 }
             }
             let over = native.contains(rect, x, y) && art.draw_is_interactive(i);
+            let header_hover = kind == 2 && ((name == "BtnLeftArrow" && self.header_arrow == 1)
+                || (name == "BtnRightArrow" && self.header_arrow == 2));
             let state = if !enabled { 3 } else { if over && down { 2 }
-                else { if selected { 4 } else { if over { 1 } else { 0 } } } };
+                else { if selected { 4 } else { if over || header_hover || slot_hover { 1 } else { 0 } } } };
             let mut texture = art.draw_texture_com_id(i);
             let mut u0 = art.draw_u0(i); let mut v0 = art.draw_v0(i);
             let mut u1 = art.draw_u1(i); let mut v1 = art.draw_v1(i);
@@ -370,23 +519,26 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                 }
             }
         } else {
-            self.ensure_selection();
+            if tab != 6 { self.ensure_selection(); }
             ui.fill_rect(0.0, 0.0, viewport.w, viewport.h, 0.0, 0.0, 0.0, 0.55);
             let layout = if tab == 0 { self.status } else { if tab == 1 { self.properties } else { self.equipment } };
             if tab != 6 { self.draw(c, self.info, 6, x, y, down); }
             let blocked = self.actions.active() || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
+            let toolbar_blocked = blocked || self.game.portable_save_active();
             self.draw(c, self.frame, 5, if blocked { -1.0 } else { x }, y, down && !blocked);
             if tab != 6 { self.draw(c, layout, tab, if blocked { -1.0 } else { x }, y, down && !blocked); }
-            self.draw(c, self.toolbar, 4, if blocked { -1.0 } else { x }, y, down);
+            self.draw(c, self.toolbar, 4, if toolbar_blocked { -1.0 } else { x }, y, down && !toolbar_blocked);
             if tab != 6 {
                 c.label(self.info,"staticMoney", number(self.game.money()), 13.0);
                 c.label(self.info,"staticTimeInfo", play_time(self.game.play_seconds(false)), 13.0);
                 c.label(self.info,"staticGameTimeInfo", play_time(self.game.play_seconds(true)), 13.0);
             }
-            if self.hit(2001, self.frame.rect("btnClose"), !blocked, x, y, press, release) { self.game.close(); }
+            if self.hit(2001, self.frame.rect("btnClose"), !blocked, x, y, press, release) {
+                self.game.close(); self.sync_tab();
+            }
             let tabs: array<string> = ["Role", "Property", "Equipment", "Magic", "Forging", "Task", "System"];
             for t in Range(0, 7) {
-                if blocked { continue; }
+                if toolbar_blocked { continue; }
                 if self.hit(2100 + t, self.toolbar.rect(tabs[t]), self.game.tab_enabled(t), x, y, press, release) {
                     if self.game.open(t) { self.reset_selection(); }
                 }
@@ -427,23 +579,46 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn paint_items(self: &Self, c: &Canvas, layout: &native.NativeLayout, tab: int,
         x: float, y: float, press: bool, release: bool, down: bool) {
+        let slots: array<string> = ["ImageRoleEquip1", "ImageRoleEquip4", "ImageRoleEquip2",
+            "ImageRoleEquip3", "ImageRoleEquip5", "ImageRoleEquip6"];
+        // Returning equipment can change the item at the restored hover index.
+        if tab == 2 {
+            for i in Range(0,6) {
+                if self.game.equipped_item(self.role,i) > 0 {
+                    if i != 0 && native.contains(layout.rect(slots[i]),x,y) {
+                        if x != self.pointer_x || y != self.pointer_y { self.slot_highlight = -1; }
+                        if release && self.slot_focus >= 0 {
+                            for index in Range(0,6) {
+                                if slot_position(slot_control(index)) == i { self.slot_focus = index; }
+                            }
+                        }
+                    }
+                    if self.hit(2600+i,layout.rect(slots[i]),i != 0,x,y,press,release) {
+                        self.unequip_slot(i);
+                    }
+                }
+            }
+        }
         let property_categories: array<string> = ["NewProp", "PropCure", "Attack", "Auxiliary", "PropMaterial", "PropScenario"];
         let equipment_categories: array<string> = ["BtnEquipmentClass5", "BtnEquipmentClass0", "BtnEquipmentClass1", "BtnEquipmentClass2", "BtnEquipmentClass3", "BtnEquipmentClass4"];
         for i in Range(0, 6) {
             let name = if tab == 1 { property_categories[i] } else { equipment_categories[i] };
             if self.hit(2200 + i, layout.rect(name), true, x, y, press, release) {
+                self.header_arrow = 0;
+                self.slot_focus = -1; self.slot_highlight = -1;
                 self.category = i - 1; self.selected = 0; self.first = 0; self.scroll_y = 0.0;
                 self.hovered = if self.game.inventory_count(tab,self.category) > 0 { 0 } else { -1 };
-                self.marked_item = 0;
+                self.marked_item = 0; self.detail_item = 0;
                 self.scroll_drag = false; self.feedback = "";
             }
         }
-        let left = if tab == 1 { "PropertyLeftArrowButton" } else { "BtnLeftArrow" };
-        let right = if tab == 1 { "PropertyRightArrowButton" } else { "BtnRightArrow" };
-        if self.hit(2300, layout.rect(left), true, x, y, press, release) { self.next_role(-1); }
-        if self.hit(2301, layout.rect(right), true, x, y, press, release) { self.next_role(1); }
-        let header = if tab == 1 { "PropertyText" } else { "StaticRoleName" };
-        c.text(layout.rect(header), self.game.member_name(self.role), 13.0);
+        if tab == 1 {
+            self.property_titles[self.category+1].draw(c.ui,layout.rect("PropertyText"),c.x,c.y,c.scale);
+        } else {
+            if self.hit(2300, layout.rect("BtnLeftArrow"), true, x, y, press, release) { self.next_role(-1); }
+            if self.hit(2301, layout.rect("BtnRightArrow"), true, x, y, press, release) { self.next_role(1); }
+            c.text(layout.rect("StaticRoleName"), self.game.member_name(self.role), 13.0);
+        }
         let list = layout.rect(if tab == 1 { "PropertyList" } else { "List" });
         let count = self.game.inventory_count(tab, self.category);
         let page_size = self.page_size();
@@ -489,7 +664,10 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             let bounds = gui.Rect(list.x,list.y+(index as float)*27.0-self.scroll_y,list.w-32.0,27.0);
             if over_list && native.contains(bounds,x,y) {
                 // A stationary pointer must not undo keyboard browsing.
-                if x != self.pointer_x || y != self.pointer_y { self.hovered = index; }
+                if x != self.pointer_x || y != self.pointer_y {
+                    if self.hovered != index { self.detail_item = 0; }
+                    self.hovered = index;
+                }
                 if selecting { self.marked_item = id; }
             }
             if self.marked_item == id { marked = index; }
@@ -511,6 +689,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             if self.hit(2400 + row, bounds, !self.scroll_drag
                 && native.contains(gui.Rect(list.x,list.y,list.w-32.0,list.h),x,y), x, y, press, release) {
                 self.selected = index; self.feedback = "";
+                if self.hovered != index { self.detail_item = 0; }
                 self.hovered = index;
                 self.actions.open(tab,self.role,id,x,y);
                 self.dragging_preview = false;
@@ -518,11 +697,12 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         }
         });
         let id = self.game.inventory_item(tab, self.category, if self.hovered >= 0 { self.hovered } else { self.selected });
-        if id > 0 {
+        let detail = if tab == 2 && self.detail_item > 0 { self.detail_item } else { id };
+        if detail > 0 {
             c.formatted(layout, if tab == 1 { "PropertyDescription" } else { "StaticDescription" },
-                self.game.item_description(id), if tab == 1 { 10.0 } else { 9.0 });
+                self.game.item_description(detail), if tab == 1 { 10.0 } else { 9.0 });
             c.formatted(layout, if tab == 1 { "PropertyProp" } else { "StaticProperty" },
-                self.game.item_effect(id), if tab == 1 { 10.0 } else { 9.0 });
+                self.game.item_effect(detail), if tab == 1 { 10.0 } else { 9.0 });
         }
         if tab == 2 {
             let level = self.game.member_value(self.role,0);
@@ -533,16 +713,11 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                 let field = if i < 5 { i + 5 } else { i + 6 };
                 c.formatted(layout, "StaticAttr" + number(i + 1), number(self.game.member_value(self.role, field)), 8.0);
             }
-            let slots: array<string> = ["ImageRoleEquip1", "ImageRoleEquip4", "ImageRoleEquip2",
-                "ImageRoleEquip3", "ImageRoleEquip5", "ImageRoleEquip6"];
             for i in Range(0, 6) {
                 let r = layout.rect(slots[i]);
                 let equipped = self.game.equipped_item(self.role, i);
                 if equipped > 0 {
                     c.text(gui.Rect(r.x + 24.0, r.y + 4.0, r.w - 24.0, r.h - 4.0), self.game.item_name(equipped), 13.0);
-                    if self.hit(2600+i,r,i != 0,x,y,press,release) {
-                        self.game.unequip(self.role,i); self.ensure_selection();
-                    }
                 }
             }
         }
@@ -604,15 +779,28 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
     let equipment_art = native.make(equipment);
     let property_rows = list_art(property_art,"PropertyText");
     let equipment_rows = list_art(equipment_art,"StaticRoleName");
+    let title_images: array<string> = ["xinzenga","huifu","gongjiwupin","fuzhuwuping","cailiao","juqing"];
+    let mut property_titles: array<&native.Sprite> = [];
+    for i in Range(0,title_images.len()) {
+        property_titles.push(native.capture(property_art,"PropertyText","zi0",title_images[i]));
+    }
     let roles: array<string> = ["tianhe1", "hanlinsha1", "liumenli1", "ziying1"];
     for i in Range(0, 4) { status_art.image("RolePanel" + number(i + 1), 0, "kuang0", roles[i]); }
     return &GameMenu(game, input, status_art, property_art, equipment_art,
         native.make(portrait), native.make(toolbar), native.make(frame), native.make(info),
         system_menu.make(game, input),item_actions.make(game,input),native.bitmap_font(equipment_art,"Level_font"),
-        0, -1, 0, -1, -1, false, true, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0.0, 0.0, false,
-        property_rows,equipment_rows,0,0.0,false,0.0,"");
+        0, -1, 0, -1, -1, false, true, 0, -1, -1, false, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0, 0.0, 0.0, false,
+        property_rows,equipment_rows,property_titles,0,0.0,false,0.0,"");
 }
 
+fn slot_position(control: int) -> int {
+    let positions: array<int> = [0,2,3,1,4,5];
+    positions[control]
+}
+fn slot_control(index: int) -> int {
+    let controls: array<int> = [0,1,4,3,2,5];
+    controls[index]
+}
 fn two_digits(value: int) -> string {
     return if value < 10 { "0" + number(value) } else { number(value) };
 }

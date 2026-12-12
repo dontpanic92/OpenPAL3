@@ -87,6 +87,7 @@ pub struct Pal4SessionTransient {
     active_dialog_choices: RefCell<Option<Vec<String>>>,
     menu_tab: Cell<Option<i32>>,
     menu_forced: Cell<bool>,
+    portable_save: Cell<bool>,
     menu_input_cooldown: Cell<u8>,
     menu_host_available: Cell<bool>,
     /// `true` while a `giShowWorldMap` continuation is waiting for
@@ -248,7 +249,8 @@ impl Pal4Session {
     }
 
     pub fn request_menu(&self, tab: i32, forced: bool) -> bool {
-        if !matches!(tab, 0..=2 | 6)
+        if self.portable_save_active()
+            || !matches!(tab, 0..=2 | 6)
             || self.camera_input_blocked()
             || !self.state.menu_enabled(tab)
             || !self.transient.menu_host_available.get()
@@ -260,8 +262,24 @@ impl Pal4Session {
         true
     }
 
+    pub fn portable_save_active(&self) -> bool {
+        self.transient.portable_save.get()
+    }
+
+    pub(crate) fn request_portable_save(&self) -> bool {
+        if self.menu_tab() != Some(1) || self.menu_forced() || !self.request_menu(6, false) {
+            return false;
+        }
+        self.transient.portable_save.set(true);
+        true
+    }
+
     pub(crate) fn request_system_action(&self, action: SystemAction) -> bool {
-        if self.menu_tab() != Some(6) || self.system_busy() || self.menu_forced() {
+        if self.menu_tab() != Some(6)
+            || self.system_busy()
+            || self.menu_forced()
+            || (self.portable_save_active() && !matches!(action, SystemAction::Save(_)))
+        {
             return false;
         }
         self.transient.system_action.set(Some(action));
@@ -287,7 +305,13 @@ impl Pal4Session {
     }
 
     pub fn close_menu(&self) {
-        self.transient.menu_tab.set(None);
+        if self.portable_save_active() && self.system_busy() {
+            return;
+        }
+        let returning = self.transient.portable_save.replace(false);
+        self.transient
+            .menu_tab
+            .set(if returning { Some(1) } else { None });
         self.transient.menu_forced.set(false);
         // Cover render-time mouse dismissal and the following controller tick.
         self.transient.menu_input_cooldown.set(2);
@@ -712,6 +736,63 @@ mod tests {
         assert_eq!(session.take_system_action(), None);
         assert_eq!(session.menu_tab(), None);
         assert_eq!(session.system_message(), "");
+    }
+
+    #[test]
+    fn portable_save_returns_only_when_closed_and_never_survives_state_restoration() {
+        for result in ["saved", "save failed"] {
+            let mut session = Pal4Session::new();
+            session.set_menu_host_available(true);
+            assert!(!session.request_portable_save());
+            assert!(session.request_menu(1, true));
+            assert!(!session.request_portable_save());
+            assert!(session.request_menu(1, false));
+            let state = serde_json::to_value(session.state()).unwrap();
+            assert!(session.request_portable_save());
+            assert!(!session.request_menu(2, false));
+            assert!(!session.request_menu(6, true));
+            assert!(!session.request_system_action(SystemAction::Load(1)));
+            assert!(!session.request_system_action(SystemAction::Title));
+            assert!(!session.request_system_action(SystemAction::Exit));
+            assert!(session.request_system_action(SystemAction::Save(1)));
+            session.close_menu();
+            assert_eq!(
+                session.menu_tab(),
+                Some(6),
+                "pending save cannot be dismissed"
+            );
+            session.take_system_action();
+            session.finish_system_action(result.into());
+            assert_eq!(
+                session.menu_tab(),
+                Some(6),
+                "completion does not hide SaveWindow"
+            );
+            session.close_menu();
+            assert_eq!(session.menu_tab(), Some(1));
+            assert!(!session.portable_save_active());
+            assert!(session.menu_input_blocked());
+            assert_eq!(serde_json::to_value(session.state()).unwrap(), state);
+            assert!(session.request_menu(6, false));
+            session.close_menu();
+            assert_eq!(
+                session.menu_tab(),
+                None,
+                "ordinary System has no return context"
+            );
+            assert!(session.request_menu(1, false));
+            assert!(session.request_portable_save());
+            session.restore_saved_state(session.state().clone());
+            assert!(!session.portable_save_active());
+            assert_eq!(session.menu_tab(), None);
+            assert!(session.request_menu(6, false));
+            session.close_menu();
+            assert_eq!(
+                session.menu_tab(),
+                None,
+                "load must discard the old return context"
+            );
+        }
     }
 
     #[test]

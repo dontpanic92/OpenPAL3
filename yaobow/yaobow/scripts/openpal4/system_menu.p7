@@ -67,7 +67,7 @@ pub struct SystemMenu(
             if state == 1 { self.modal = 1; }
             else { self.feedback = "该存档无法读取。"; self.modal = 4; }
         } else {
-            if state == 0 { self.submit(0); } else { self.modal = 0; }
+            if state == 0 && !self.game.portable_save_active() { self.submit(0); } else { self.modal = 0; }
         }
         self.held = -1;
     }
@@ -115,6 +115,10 @@ pub struct SystemMenu(
         let mut node = id;
         while node >= 0 {
             let ancestor = self.layout.names[node];
+            if self.game.portable_save_active() && (ancestor == "kuang" || ancestor == "BtnSaveData"
+                || ancestor == "BtnLoadData" || ancestor == "BtnSystemSetting" || ancestor == "BtnExit") {
+                return false;
+            }
             if ancestor == "SaveWindow0" { return self.mode < 2; }
             if ancestor == "SettingWindow0" { return self.mode == 2; }
             if ancestor == "SettingWindow1" || ancestor == "SettingWindow2" { return false; }
@@ -187,7 +191,7 @@ pub struct SystemMenu(
         let blocked = self.modal >= 0 || self.waiting;
         let buttons: array<string> = ["BtnSaveData","BtnLoadData","BtnSystemSetting","BtnExit"];
         for i in Range(0,4) {
-            if !blocked {
+            if !blocked && !self.game.portable_save_active() {
                 if self.hit(3000+i,self.layout.rect(buttons[i]),x,y,press,release) {
                     self.set_mode(i); self.feedback = ""; self.held = -1;
                 }
@@ -270,8 +274,15 @@ pub struct SystemMenu(
             self.panel(ui,gui.Rect(dx,dy,273.0,73.0),0,ox,oy,scale);
             self.panel(ui,gui.Rect(dx,dy+73.0,273.0,34.0),1,ox,oy,scale);
             let messages: array<string> = ["覆盖此存档？","读取存档？\n未保存的进度将丢失。","返回标题？\n未保存的进度将丢失。","退出游戏？\n未保存的进度将丢失。"];
+            let message = if self.modal == 4 { self.feedback } else {
+                if self.modal == 0 && self.game.portable_save_active() {
+                    if self.game.slot_state(self.page*10+self.selected+1) == 0 {
+                        "确定要储存进度吗？"
+                    } else { "确定要覆盖这个进度吗？" }
+                } else { messages[self.modal] }
+            };
             self.text(ui,gui.Rect(dx+22.0,dy+18.0,232.0,45.0),
-                if self.modal==4 { self.feedback } else { messages[self.modal] },ox,oy,scale,true);
+                message,ox,oy,scale,true);
             self.draw(ui,self.dialog,ox+dx*scale,oy+dy*scale,scale,x-dx,y-dy,down,true);
             let yes=self.dialog.rect(if self.modal==4 { "BtOk" } else { "BtYes" });
             let no=self.dialog.rect("BtNo");
