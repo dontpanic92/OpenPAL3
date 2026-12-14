@@ -134,6 +134,11 @@ existing direct automation save/load routes.
 
 `action: "tap"` emits one frame of `pressed + released + is_down` and
 naturally goes back to `up` next frame. `down` / `up` are sticky.
+Another explicit `down` while already held supplies a one-frame repeat
+pulse without another legacy `pressed` edge. PAL4 Settings arrows opt
+into those pulses; ordinary Save/Load arrow navigation does not.
+Holding a synthetic key alone does not run an automatic repeat timer:
+send further `down` events to model host repeats, then `up` to release.
 
 PAL4 `script_running` also remains true during a native chest's opening/reward
 sequence or a standalone object-camera task, even when `current_script_fn` is

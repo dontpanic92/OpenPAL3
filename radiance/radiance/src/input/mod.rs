@@ -220,6 +220,7 @@ pub struct KeyState {
     is_down: bool,
     pressed: bool,
     released: bool,
+    repeated: bool,
 }
 
 impl KeyState {
@@ -228,6 +229,7 @@ impl KeyState {
             is_down,
             pressed,
             released,
+            repeated: false,
         }
     }
 
@@ -247,9 +249,19 @@ impl KeyState {
         self.released
     }
 
+    pub fn repeated(&self) -> bool {
+        self.repeated
+    }
+
+    pub(crate) fn record_press(&mut self, repeated: bool) {
+        self.pressed |= !repeated;
+        self.repeated |= repeated;
+    }
+
     pub(crate) fn reset_action(&mut self) {
         self.pressed = false;
         self.released = false;
+        self.repeated = false;
     }
 
     pub(crate) fn set_down(&mut self, down: bool) {
@@ -268,4 +280,23 @@ impl KeyState {
 pub(crate) trait InputEngineInternal: InputEngine {
     fn update(&mut self, delta_sec: f32);
     fn as_input_engine(&self) -> Rc<RefCell<dyn InputEngine>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeat_pulses_preserve_press_edges_and_reset_between_frames() {
+        let mut state = KeyState::new(true, false, false);
+        state.record_press(false);
+        state.record_press(true);
+        assert!(state.pressed() && state.repeated());
+        state.reset_action();
+        assert!(state.is_down() && !state.pressed() && !state.repeated());
+        state.record_press(true);
+        assert!(state.is_down() && !state.pressed() && state.repeated());
+        state.reset_action();
+        assert!(state.is_down() && !state.pressed() && !state.repeated());
+    }
 }

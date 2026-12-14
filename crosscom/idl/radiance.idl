@@ -866,6 +866,12 @@ interface IUiHost: IUnknown {
                     float x0, float y0, float x1, float y1,
                     float u0, float v0, float u1, float v1);
 
+    // Multiplicative RGBA tint; alpha also follows the current style scope.
+    void image_rect_tinted(int texture_com_id,
+                    float x0, float y0, float x1, float y1,
+                    float u0, float v0, float u1, float v1,
+                    float r, float g, float b, float a);
+
     // Clockwise radians around an absolute logical-pixel pivot.
     void image_rotated(int texture_com_id,
                     float x0, float y0, float x1, float y1,
@@ -924,8 +930,14 @@ interface IUiHost: IUnknown {
     void text_at_native(int font_idx, float x, float y, float size,
                         float width, float line_space,
                         float r, float g, float b, float a, &str s);
+    // Oiram FormatForSC plain-text punctuation wrapping; not rich-run formatting.
+    void text_at_native_sc(int font_idx, float x, float y, float size,
+                           float width, float line_space,
+                           float r, float g, float b, float a, &str s);
     float text_width_native(int font_idx, float size, &str s);
     float text_line_height_native(int font_idx, float size);
+    // CEGUI's int(value + 0.5) alignment, in framebuffer pixels.
+    float pixel_aligned_native(float value);
 }
 
 // Engine-owned immediate-mode UI layer. Decoupled from `IDirector`:

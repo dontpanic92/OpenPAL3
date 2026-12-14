@@ -28,6 +28,30 @@ pub struct Pal4MenuState {
 
 ComObject_Pal4MenuState!(super::Pal4MenuState);
 
+fn member_stat_name(field: i32) -> Option<&'static str> {
+    match field {
+        5..=9 => Some(
+            [
+                "CA_PHYSICAL",
+                "CA_TOUGHNESS",
+                "CA_SPEED",
+                "CA_LUCKY",
+                "CA_WILL",
+            ][(field - 5) as usize],
+        ),
+        11..=15 => Some(
+            [
+                "EFE_WATER",
+                "EFE_FIRE",
+                "EFE_THUNDER",
+                "EFE_AIR",
+                "EFE_EARTH",
+            ][(field - 11) as usize],
+        ),
+        _ => None,
+    }
+}
+
 impl Pal4MenuState {
     pub fn create(session: Rc<RefCell<Pal4Session>>) -> ComRc<IPal4MenuState> {
         Self::create_internal(
@@ -125,33 +149,39 @@ impl Pal4MenuState {
                 })
                 .collect();
         }
-        let mut ids: Vec<_> = session
-            .state()
-            .inventory_iter()
-            .filter_map(|(&id, &quantity)| {
-                if quantity <= 0 {
-                    return None;
-                }
-                let kind = if tab == 1 {
-                    self.catalog.properties.get(&id).map(|item| item.category)
-                } else if tab == 2 {
-                    self.catalog.equipment.get(&id).map(|item| match item.kind {
-                        EquipmentType::Sword
-                        | EquipmentType::DualSwords
-                        | EquipmentType::Zither => 0,
-                        EquipmentType::Head => 1,
-                        EquipmentType::Body => 2,
-                        EquipmentType::Feet => 3,
-                        EquipmentType::Accessory => 4,
-                    })
-                } else {
-                    None
-                };
-                kind.filter(|&kind| category == -1 || category == kind)
-                    .map(|_| id)
-            })
-            .collect();
-        ids.sort_unstable();
+        let mut ids: Vec<_> = if tab == 1 {
+            session.state().property_inventory_ids().collect()
+        } else {
+            let mut ids: Vec<_> = session
+                .state()
+                .inventory_iter()
+                .filter_map(|(&id, &quantity)| (quantity > 0).then_some(id))
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        ids.retain(|id| {
+            let kind = if tab == 1 {
+                self.catalog.properties.get(id).map(|item| item.category)
+            } else if tab == 2 {
+                self.catalog.equipment.get(id).map(|item| match item.kind {
+                    EquipmentType::Sword | EquipmentType::DualSwords | EquipmentType::Zither => 0,
+                    EquipmentType::Head => 1,
+                    EquipmentType::Body => 2,
+                    EquipmentType::Feet => 3,
+                    EquipmentType::Accessory => 4,
+                })
+            } else {
+                None
+            };
+            kind == Some(category)
+        });
+        if tab == 1 {
+            let cached = session.state().cached_property(category);
+            if let Some(index) = ids.iter().position(|&id| id == cached) {
+                ids[..=index].rotate_right(1);
+            }
+        }
         ids
     }
 }
@@ -274,7 +304,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         session.request_menu(tab, session.menu_forced())
     }
     fn close(&self) {
-        self.session.borrow().close_menu();
+        self.session.borrow_mut().close_menu();
     }
     fn member_present(&self, role: i32) -> bool {
         self.session
@@ -300,23 +330,12 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             2 => player.max_hp,
             3 => player.mp,
             4 => player.max_mp,
-            5 => player.effective_stats.integer("CA_PHYSICAL"),
-            6 => player.effective_stats.integer("CA_TOUGHNESS"),
-            7 => player.effective_stats.integer("CA_SPEED"),
-            8 => player.effective_stats.integer("CA_LUCKY"),
-            9 => player.effective_stats.integer("CA_WILL"),
+            5..=9 | 11..=15 => player
+                .effective_stats
+                .integer(member_stat_name(field).unwrap()),
             10 => player.experience,
             16 => player.rage,
             17 => super::states::persistent_state::PlayerState::MAX_RAGE,
-            11..=15 => player.effective_stats.integer(
-                [
-                    "EFE_WATER",
-                    "EFE_FIRE",
-                    "EFE_THUNDER",
-                    "EFE_AIR",
-                    "EFE_EARTH",
-                ][(field - 11) as usize],
-            ),
             _ => 0,
         }
     }
@@ -334,6 +353,27 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             .get(index as usize)
             .copied()
             .unwrap_or(0)
+    }
+    fn equipment_item(&self, role: i32, category: i32, index: i32) -> i32 {
+        if !(0..super::states::persistent_state::PLAYER_COUNT as i32).contains(&role) {
+            return 0;
+        }
+        let mut ids: Vec<_> = self
+            .inventory_ids(2, category)
+            .into_iter()
+            .enumerate()
+            .collect();
+        ids.sort_by_key(|(recency, id)| {
+            let limit = self.catalog.equipment[id].level_limits[role as usize];
+            // New appends compatible handles oldest first, but prepends incompatible ones.
+            let tie = if category == -1 && limit > 0 {
+                std::cmp::Reverse(*recency)
+            } else {
+                std::cmp::Reverse(0)
+            };
+            (limit <= 0, limit.max(0), tie)
+        });
+        ids.get(index as usize).map_or(0, |(_, id)| *id)
     }
     fn item_quantity(&self, id: i32) -> i32 {
         self.session.borrow().state().equipment_count(id)
@@ -372,6 +412,29 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             .and_then(|equipment| equipment.level_limits.get(role as usize))
             .copied()
             .unwrap_or(0)
+    }
+    fn equipment_comparison_delta(&self, role: i32, id: i32, field: i32) -> i32 {
+        let Some(name) = member_stat_name(field) else {
+            return 0;
+        };
+        let session = self.session.borrow();
+        let Some(player) = session.state().player(role as usize) else {
+            return 0;
+        };
+        if !self.catalog.can_equip(role as usize, player.level, id) {
+            return 0;
+        }
+        let mut equipment = player.equipment.clone();
+        let position = equipment.script_slot(self.catalog.equipment[&id].kind);
+        *equipment.at_mut(position) = Some(id);
+        let mut predicted = player.base_stats.integer(name);
+        for id in equipment.ids() {
+            let Some(item) = self.catalog.equipment.get(&id) else {
+                return 0;
+            };
+            predicted = predicted.saturating_add(item.stats.integer(name));
+        }
+        predicted.saturating_sub(player.effective_stats.integer(name))
     }
     fn equipped_item(&self, role: i32, position: i32) -> i32 {
         let session = self.session.borrow();
@@ -430,21 +493,28 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             .can_use_property(role as usize, id, &self.catalog)
     }
     fn use_item(&self, role: i32, id: i32) -> bool {
+        self.use_item_in_category(role, id, -1)
+    }
+    fn use_item_in_category(&self, role: i32, id: i32, category: i32) -> bool {
         if !self.can_use(role, id) {
             return false;
         }
         let mut session = self.session.borrow_mut();
         if self.catalog.is_portable_save_item(id) {
-            if !session.request_portable_save() {
+            if !session.request_portable_save_in_category(category) {
                 return false;
             }
             // Native use spends the item when opening save UI, even if cancelled.
             session.state_mut().remove_equipment(id, 1);
             return true;
         }
-        session
+        let used = session
             .state_mut()
-            .use_property(role as usize, id, &self.catalog)
+            .use_property(role as usize, id, &self.catalog);
+        if used {
+            session.state_mut().record_property_use(category, id);
+        }
+        used
     }
     fn item_target(&self, id: i32) -> i32 {
         self.catalog

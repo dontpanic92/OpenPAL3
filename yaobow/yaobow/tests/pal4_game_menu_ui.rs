@@ -29,6 +29,7 @@ mod comdef {
 
 struct TestInput {
     key: Rc<Cell<i32>>,
+    repeated: Rc<Cell<i32>>,
 }
 radiance_scripting::ComObject_InputService!(crate::TestInput);
 impl IInputServiceImpl for TestInput {
@@ -37,6 +38,9 @@ impl IInputServiceImpl for TestInput {
     }
     fn key_pressed(&self, key: i32) -> bool {
         self.key.get() == key
+    }
+    fn key_pressed_or_repeated(&self, key: i32) -> bool {
+        self.key.get() == key || self.repeated.get() == key
     }
     fn mouse_x(&self) -> f32 {
         0.0
@@ -216,8 +220,10 @@ struct Harness {
     host: Rc<ScriptHost>,
     menu: Data,
     key: Rc<Cell<i32>>,
+    repeated: Rc<Cell<i32>>,
     state: Rc<RefCell<Pal4Session>>,
     bridge: ComRc<shared::openpal4::comdef::IPal4MenuState>,
+    audio_save_attempts: Rc<Cell<usize>>,
 }
 
 impl Harness {
@@ -232,13 +238,39 @@ impl Harness {
     fn with_catalog(namespace: &str, catalog: Rc<GameplayCatalog>) -> Self {
         let host = ScriptHost::new();
         host.set_script_assets(install_script_assets());
+        let audio_save_attempts = Rc::new(Cell::new(0));
+        let attempts = audio_save_attempts.clone();
+        host.with_ctx_mut(|ctx| {
+            ctx.register_host_function("test.pal4_audio_save_attempt".into(), move |_ctx| {
+                attempts.set(attempts.get() + 1);
+                Ok(())
+            });
+        });
+        let system_source = include_str!("../scripts/openpal4/system_menu.p7")
+            .replace("self.game.save_audio_settings()", "record_audio_save(self)");
         host.add_binding(
             "yaobow.openpal4.system_menu",
             [
-                include_str!("../scripts/openpal4/system_menu.p7"),
+                system_source.as_str(),
                 r#"
+                @intrinsic(name="test.pal4_audio_save_attempt")
+                fn audio_save_attempt();
+                fn record_audio_save(menu: &SystemMenu) -> bool {
+                    audio_save_attempt();
+                    menu.game.save_audio_settings()
+                }
                 pub fn sidebar_background_visible(menu: &SystemMenu) -> bool {
                     menu.visible(menu.layout.find("kuang"))
+                }
+                pub fn record_portable_marker(menu: &SystemMenu) {
+                    menu.portable_marker = &native.Sprite(9010,0.0,0.0,1.0,1.0);
+                }
+                pub fn record_system_marker(menu: &SystemMenu) {
+                    menu.marker = &native.Sprite(9011,0.0,0.0,1.0,1.0);
+                }
+                pub fn record_system_thumbs(menu: &SystemMenu) {
+                    menu.thumb = &native.Sprite(9300,0.0,0.0,1.0,1.0);
+                    menu.thumb_highlight = &native.Sprite(9301,0.0,0.0,1.0,1.0);
                 }
                 "#,
             ]
@@ -251,8 +283,11 @@ impl Harness {
                 r#"
                 pub fn record_row_art(menu: &GameMenu) {
                     let mut sprites: array<&native.Sprite> = [];
-                    for i in Range(0,16) {
-                        sprites.push(&native.Sprite(if i == 2 { 9002 } else { if i == 1 { 9001 } else { 0 } },0.0,0.0,1.0,1.0));
+                    for i in Range(0,19) {
+                        let id = if i == 0 { 9203 } else { if i == 1 { 9001 } else {
+                            if i == 2 { 9002 } else { if i == 16 { 9200 } else {
+                            if i == 17 { 9201 } else { if i == 18 { 9202 } else { 0 } } } } } };
+                        sprites.push(&native.Sprite(id,0.0,0.0,1.0,1.0));
                     }
                     menu.property_rows = &ListArt(sprites); menu.equipment_rows = menu.property_rows;
                 }
@@ -260,7 +295,7 @@ impl Harness {
                 pub fn slot_focus(menu: &GameMenu) -> int { menu.slot_focus }
                 pub fn slot_highlight(menu: &GameMenu) -> int { menu.slot_highlight }
                 pub fn open_actions(menu: &GameMenu, tab: int, item: int, x: float, y: float) {
-                    menu.actions.open(tab,menu.role,item,x,y);
+                    menu.open_item_actions(tab,item,x,y);
                 }
                 pub fn record_property_titles(menu: &GameMenu) {
                     let mut sprites: array<&native.Sprite> = [];
@@ -268,6 +303,13 @@ impl Harness {
                         sprites.push(&native.Sprite(9003+i,0.0,0.0,1.0,1.0));
                     }
                     menu.property_titles = sprites;
+                }
+                pub fn record_equipment_portraits(menu: &GameMenu) {
+                    let mut portraits: array<&native.Sprite> = [];
+                    for i in Range(0,4) {
+                        portraits.push(&native.Sprite(9100+i,0.125,0.25,0.75,0.875));
+                    }
+                    menu.equipment_portraits = portraits;
                 }
                 "#,
             ]
@@ -335,15 +377,28 @@ impl Harness {
                 anchor(menu.equipment, "PropertyClassImage",0.0,0.0,51.0,236.0);
                 anchor(menu.equipment, "PanelList",338.0,0.0,379.0,199.0);
                 anchor(menu.equipment, "touxiang",12.0,333.0,169.0,185.0);
+                for i in Range(0,4) {
+                    anchor(menu.equipment,"ImgRole"+if i == 0 { "0" } else { if i == 1 { "1" } else { if i == 2 { "2" } else { "3" } } },18.0,342.0,152.0,185.0);
+                }
                 anchor(menu.equipment, "ImageRoleEquip1",378.0,401.0,138.0,24.0);
                 anchor(menu.equipment, "ImageRoleEquip4",540.0,401.0,138.0,24.0);
                 anchor(menu.equipment, "ImageRoleEquip2",377.0,442.0,138.0,24.0);
                 anchor(menu.equipment, "ImageRoleEquip3",540.0,442.0,138.0,24.0);
                 anchor(menu.equipment, "ImageRoleEquip5",378.0,482.0,138.0,24.0);
                 anchor(menu.equipment, "ImageRoleEquip6",540.0,482.0,138.0,24.0);
-                let stat_names: array<string> = ["6","7","8","9","10"];
-                for i in Range(0,5) {
-                    anchor(menu.equipment, "StaticAttr"+stat_names[i],283.0,391.0+(i as float)*25.0,72.0,23.0);
+                let stat_names: array<string> = ["1","2","3","4","5","6","7","8","9","10"];
+                let stat_y: array<float> = [392.0,417.0,442.0,467.0,492.0,391.0,417.0,442.0,468.0,493.0];
+                for i in Range(0,10) {
+                    anchor(menu.equipment, "StaticAttr"+stat_names[i],if i < 5 { 189.0 } else { 283.0 },stat_y[i],72.0,23.0);
+                }
+                anchor(menu.system.portable, "List",79.0,81.0,636.0,393.0);
+                anchor(menu.system.portable, "BtnClose",754.0,554.0,40.0,40.0);
+                anchor(menu.system.portable, "ImgSelectMask",156.0,476.0,119.0,88.0);
+                anchor(menu.system.portable, "StaticMask",194.0,519.0,42.0,17.0);
+                let page_x: array<float> = [82.0,146.0,208.0,271.0,334.0,397.0,460.0,523.0,587.0,651.0];
+                let page_digits: array<string> = ["0","1","2","3","4","5","6","7","8","9"];
+                for page in Range(0,10) {
+                    anchor(menu.system.portable,"BtnLoad"+page_digits[page],page_x[page],499.0,64.0,51.0);
                 }
                 anchor(menu.system.layout, "List",43.0,38.0,636.0,393.0);
                 anchor(menu.system.layout, "kuang",720.0,163.0,80.0,374.0);
@@ -353,10 +408,13 @@ impl Harness {
                 anchor(menu.system.layout, "BtnExit",732.0,437.0,60.0,60.0);
                 anchor(menu.system.layout, "ScroolAudio1",254.0,38.0,323.0,38.0);
                 anchor(menu.system.layout, "ScroolAudio2",255.0,76.0,323.0,38.0);
+                anchor(menu.system.layout, "ImgDataMask",119.0,433.0,119.0,88.0);
+                anchor(menu.system.layout, "StaticDataMask",157.0,476.0,42.0,17.0);
+                let system_page_x: array<float> = [45.0,109.0,171.0,234.0,297.0,360.0,423.0,486.0,550.0,614.0];
                 for i in Range(0,10) {
                     anchor(menu.system.layout, "BtnData"+if i==0 { "0" } else {
                         let digits: array<string> = ["0","1","2","3","4","5","6","7","8","9"]; digits[i]
-                    },43.0+(i as float)*63.0,456.0,63.0,51.0);
+                    },system_page_x[i],456.0,64.0,51.0);
                 }
                 anchor(menu.system.dialog, "BtYes",43.0,77.0,60.0,26.0);
                 anchor(menu.system.dialog, "BtNo",172.0,77.0,60.0,26.0);
@@ -384,6 +442,16 @@ impl Harness {
             pub fn sidebar_background_visible(menu: &game_menu.GameMenu) -> bool {
                 system_menu.sidebar_background_visible(menu.system)
             }
+            pub fn record_portable_marker(menu: &game_menu.GameMenu) {
+                system_menu.record_portable_marker(menu.system)
+            }
+            pub fn record_system_marker(menu: &game_menu.GameMenu) {
+                system_menu.record_system_marker(menu.system)
+            }
+            pub fn record_system_thumbs(menu: &game_menu.GameMenu) {
+                system_menu.record_system_thumbs(menu.system)
+            }
+            pub fn save_page(menu: &game_menu.GameMenu) -> int { menu.system.page }
             pub fn scroll(menu: &game_menu.GameMenu) -> float { menu.scroll_y }
             pub fn action_mode(menu: &game_menu.GameMenu) -> int { menu.actions.mode }
             pub fn action_item(menu: &game_menu.GameMenu) -> int { menu.actions.item }
@@ -395,6 +463,7 @@ impl Harness {
             pub fn slot_highlight(menu: &game_menu.GameMenu) -> int { game_menu.slot_highlight(menu) }
             pub fn record_row_art(menu: &game_menu.GameMenu) { game_menu.record_row_art(menu); }
             pub fn record_property_titles(menu: &game_menu.GameMenu) { game_menu.record_property_titles(menu); }
+            pub fn record_equipment_portraits(menu: &game_menu.GameMenu) { game_menu.record_equipment_portraits(menu); }
             pub fn frame(menu: &game_menu.GameMenu, ui: &radiance.IUiHost, x: float, y: float, down: bool) -> int {
                 menu.paint_at(ui, x, y, down); menu.selected
             }
@@ -418,7 +487,11 @@ impl Harness {
         let bridge = Pal4MenuState::create(state.clone());
         bridge.inner::<Pal4MenuState>().set_available(true);
         let key = Rc::new(Cell::new(-1));
-        let input: ComRc<IInputService> = ComRc::from_object(TestInput { key: key.clone() });
+        let repeated = Rc::new(Cell::new(-1));
+        let input: ComRc<IInputService> = ComRc::from_object(TestInput {
+            key: key.clone(),
+            repeated: repeated.clone(),
+        });
         let game_id = host.intern(bridge.clone());
         let input_id = host.intern(input);
         let game = host
@@ -433,8 +506,10 @@ impl Harness {
             host,
             menu,
             key,
+            repeated,
             state,
             bridge,
+            audio_save_attempts,
         }
     }
     fn key(&self, key: i32) {
@@ -478,10 +553,12 @@ impl Harness {
 struct SystemSaves(std::path::PathBuf);
 impl SystemSaves {
     fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self(std::env::temp_dir().join(format!(
-            "yaobow-pal4-system-{}-{}",
+            "yaobow-pal4-system-{}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         )))
     }
     fn namespace(&self) -> &str {
@@ -493,6 +570,166 @@ impl Drop for SystemSaves {
         if self.0.exists() {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+}
+
+#[test]
+fn system_page_labels_use_native_button_metrics_and_reparented_selection_marker() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0.0_f64, 1.0_f64),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        h.host
+            .call_void("record_system_marker", vec![h.menu.clone()])
+            .unwrap();
+        assert!(h.bridge.open(6));
+        h.key(-1);
+        let original = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        let assert_no_heading = || {
+            assert!(
+                !recorder.calls.borrow().iter().any(|call| matches!(
+                    call, UiCall::TextAt { x, y, .. }
+                    if *x >= (ox+51.*scale) as f32 && *x < (ox+720.*scale) as f32
+                        && *y >= 0. && *y < (35.*scale) as f32
+                )),
+                "System uses its authored vertical image title, not a second text heading"
+            );
+        };
+        let assert_page = |selected| {
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            assert_no_heading();
+            let calls = recorder.calls.borrow();
+            let page_x = [45., 109., 171., 234., 297., 360., 423., 486., 550., 614.];
+            for (page, left) in page_x.into_iter().enumerate() {
+                let text = format!("{}~{}", page * 10 + 1, page * 10 + 10);
+                let chosen = page == selected;
+                let (x, y, w, height) = if chosen {
+                    (left + 8., 474., 42., 17.)
+                } else {
+                    (left, 456., 64., 51.)
+                };
+                let left = ox + x * scale;
+                let right = ox + (x + w) * scale;
+                let top = y * scale;
+                let bottom = (y + height) * scale;
+                let expected_x =
+                    ((left.round() + right.round() - text.len() as f64 * 6.5 * scale) / 2.).round();
+                let expected_y = top + ((height - 13.) * scale / 2.).round();
+                let labels: Vec<_> = calls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, call)| matches!(call, UiCall::TextAt { s, .. } if s == &text))
+                    .collect();
+                assert_eq!(labels.len(), 1);
+                let (index, label) = labels[0];
+                assert!(
+                    matches!(
+                        label, UiCall::TextAt { x, y, size: Some(size), r, g, b, a, .. }
+                        if (*x as f64-expected_x).abs()<0.001 && (*y as f64-expected_y).abs()<0.001
+                            && (*size as f64-13.*scale).abs()<0.001
+                            && (*r,*g,*b,*a)==(0.,0.,0.,1.)
+                    ),
+                    "{text}, selected page {selected}: {label:?}"
+                );
+                assert!(matches!(
+                    calls[index - 1],
+                    UiCall::NativeTextStyle {
+                        font_idx: 1,
+                        width: 0.,
+                        line_space: 0.
+                    }
+                ));
+                let clip = calls[..index]
+                    .iter()
+                    .rev()
+                    .find_map(|call| match call {
+                        UiCall::ClipRect { x0, y0, x1, y1 } => Some([*x0, *y0, *x1, *y1]),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(
+                    clip.into_iter()
+                        .zip([left, top, right, bottom])
+                        .all(|(got, want)| (got as f64 - want).abs() < 0.001)
+                );
+            }
+            let marker: Vec<_> = calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::ImageRect {
+                        texture_com_id: 9011,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        ..
+                    } => Some([*x0, *y0, *x1, *y1]),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(marker.len(), 1);
+            assert!(
+                marker[0]
+                    .into_iter()
+                    .zip([
+                        ox + (page_x[selected] - 30.) * scale,
+                        431. * scale,
+                        ox + (page_x[selected] + 89.) * scale,
+                        519. * scale,
+                    ])
+                    .all(|(got, want)| (got as f64 - want).abs() < 0.001)
+            );
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                original
+            );
+        };
+        assert_page(0);
+        h.click(&ui, ox + 646. * scale, 481. * scale);
+        assert_page(9);
+        h.click(&ui, ox + 750. * scale, 300. * scale);
+        assert_page(9);
+        h.click(&ui, ox + 75. * scale, 481. * scale);
+        assert_page(0);
+        h.click(&ui, ox + 760. * scale, 385. * scale);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(!recorder.calls.borrow().iter().any(|call| matches!(
+            call,
+            UiCall::ImageRect {
+                texture_com_id: 9011,
+                ..
+            }
+        ) || matches!(call, UiCall::TextAt { s, .. } if s == "1~10")));
+        assert_no_heading();
+        h.click(&ui, ox + 760. * scale, 465. * scale);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert_no_heading();
+        for label in ["返回标题画面", "退出游戏"] {
+            assert!(
+                recorder
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == label))
+            );
+        }
+        h.click(&ui, ox + 750. * scale, 300. * scale);
+        assert_page(0);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            original
+        );
     }
 }
 
@@ -720,6 +957,8 @@ fn portable_save_holds_inventory_browsing_until_dismissed_then_rebuilds_the_same
             let mut custom = catalog();
             if quantity == 2 {
                 let definitions = Rc::get_mut(&mut custom).unwrap();
+                definitions.properties.get_mut(&3182).unwrap().description =
+                    "Portable detail".into();
                 for id in 3168..3182 {
                     let mut item = definitions.properties[&3100].clone();
                     item.id = id;
@@ -744,6 +983,9 @@ fn portable_save_holds_inventory_browsing_until_dismissed_then_rebuilds_the_same
             h.host
                 .call_void("record_row_art", vec![h.menu.clone()])
                 .unwrap();
+            h.host
+                .call_void("record_portable_marker", vec![h.menu.clone()])
+                .unwrap();
             h.key(38);
             h.key(28);
             let (recorder, ui) = RecordingUiHost::create();
@@ -762,17 +1004,18 @@ fn portable_save_holds_inventory_browsing_until_dismissed_then_rebuilds_the_same
             click(750., 360.);
             if quantity == 1 {
                 assert_eq!(h.bridge.inventory_count(1, 2), 1);
-                click(410., 50.);
+                click(410., 70.);
                 assert_eq!(h.action_mode(), 0);
-                click(440., 65.);
+                click(440., 85.);
             } else {
                 assert_eq!(h.bridge.inventory_item(1, 2, 14), 3182);
+                h.key(41);
                 h.key(41);
                 h.key(41);
                 recorder.set_mouse_wheel(0.5);
                 h.frame(ui.clone(), ox + 660. * scale, 150. * scale, false);
                 recorder.set_mouse_wheel(0.);
-                assert!(matches!(value("scroll"), Data::Float(y) if (y-206.55).abs()<0.001));
+                assert!(matches!(value("scroll"), Data::Float(y) if (y-233.85).abs()<0.001));
                 h.key(51);
                 assert_eq!(h.action_mode(), 0);
                 click(430., 115.);
@@ -781,13 +1024,141 @@ fn portable_save_holds_inventory_browsing_until_dismissed_then_rebuilds_the_same
             assert_eq!(h.bridge.item_quantity(3182), quantity - 1);
             assert_eq!(h.bridge.active_tab(), 6);
             h.key(-1);
+            recorder.calls.borrow_mut().clear();
             h.frame(ui.clone(), 0., 0., false);
+            let source_y = if quantity == 1 { 71. } else { 215.15 };
+            let first_width: f64 = 153. * scale;
+            let value_x = ox + 386. * scale + (first_width + 0.5).trunc();
+            assert!(
+                recorder.calls.borrow().iter().any(|call| matches!(
+                    call,
+                    UiCall::TextAt { x, y, s, .. }
+                        if (*x as f64-value_x).abs()<0.001
+                            && (*y as f64-source_y*scale).abs()<0.001
+                            && s == &quantity.to_string()
+                )),
+                "the translucent SaveWindow retains the pre-use inventory quantity"
+            );
+            assert!(
+                recorder.calls.borrow().iter().any(|call| matches!(
+                    call,
+                    UiCall::ClipRect { x0, y0, x1, y1 }
+                        if (*x0 as f64-(ox+79.*scale)).abs()<0.001
+                            && (*y0 as f64-81.*scale).abs()<0.001
+                            && (*x1 as f64-(ox+715.*scale)).abs()<0.001
+                            && (*y1 as f64-474.*scale).abs()<0.001
+                )),
+                "portable saves use the authored standalone list, not the System list"
+            );
+            assert!(
+                recorder.calls.borrow().iter().any(|call| matches!(
+                    call,
+                    UiCall::ImageRect { texture_com_id: 9010, x0, y0, x1, y1, .. }
+                        if (*x0 as f64-(ox+52.*scale)).abs()<0.001
+                            && (*y0 as f64-474.*scale).abs()<0.001
+                            && (*x1 as f64-(ox+171.*scale)).abs()<0.001
+                            && (*y1 as f64-562.*scale).abs()<0.001
+                )),
+                "the native page marker uses the verified (-30,-25) button offset"
+            );
             assert!(matches!(value("sidebar_background_visible"), Data::Int(0)));
+            let assert_label = |text: &str, x: f64, y: f64, clip: [f64; 4]| {
+                let calls = recorder.calls.borrow();
+                let labels: Vec<_> = calls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, call)| matches!(call, UiCall::TextAt { s, .. } if s == text))
+                    .collect();
+                assert_eq!(labels.len(), 1, "one label per native page button");
+                let (index, call) = labels[0];
+                assert!(
+                    matches!(call, UiCall::TextAt { x: px, y: py, size: Some(size), r, g, b, a, .. }
+                        if (*px as f64-x).abs()<0.001 && (*py as f64-y).abs()<0.001
+                            && (*size as f64-13.*scale).abs()<0.001
+                            && (*r,*g,*b,*a)==(0.,0.,0.,1.)),
+                    "{text}: native black system-font label at ({x},{y}), got {call:?}"
+                );
+                assert!(matches!(
+                    calls[index - 1],
+                    UiCall::NativeTextStyle {
+                        font_idx: 1,
+                        width: 0.,
+                        line_space: 0.
+                    }
+                ));
+                assert!(
+                    calls[..index]
+                        .iter()
+                        .rev()
+                        .find_map(|call| match call {
+                            UiCall::ClipRect { x0, y0, x1, y1 } => Some([*x0, *y0, *x1, *y1]),
+                            _ => None,
+                        })
+                        .unwrap()
+                        .iter()
+                        .zip(clip)
+                        .all(|(got, want)| (*got as f64 - want).abs() < 0.001)
+                );
+            };
+            assert_label(
+                "1~10",
+                (ox + 90. * scale).round(),
+                517. * scale + (2. * scale).round(),
+                [
+                    ox + 90. * scale,
+                    517. * scale,
+                    ox + 132. * scale,
+                    534. * scale,
+                ],
+            );
+            assert_label(
+                "91~100",
+                ((ox + 651. * scale).round() / 2. + (ox + 715. * scale).round() / 2.
+                    - 19.5 * scale)
+                    .round(),
+                499. * scale + (19. * scale).round(),
+                [
+                    ox + 651. * scale,
+                    499. * scale,
+                    ox + 715. * scale,
+                    550. * scale,
+                ],
+            );
             assert!(matches!(value("category"), Data::Int(c) if c == category));
             if quantity == 2 {
-                assert!(matches!(value("scroll"), Data::Float(y) if (y-206.55).abs()<0.001));
+                assert!(matches!(value("scroll"), Data::Float(y) if (y-233.85).abs()<0.001));
             }
             let expected = serde_json::to_value(h.state.borrow().state()).unwrap();
+            click(683., 525.);
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            assert_label(
+                "91~100",
+                (ox + 659. * scale).round(),
+                517. * scale + (2. * scale).round(),
+                [
+                    ox + 659. * scale,
+                    517. * scale,
+                    ox + 701. * scale,
+                    534. * scale,
+                ],
+            );
+            assert_label(
+                "1~10",
+                ((ox + 82. * scale).round() / 2. + (ox + 146. * scale).round() / 2. - 13. * scale)
+                    .round(),
+                499. * scale + (19. * scale).round(),
+                [
+                    ox + 82. * scale,
+                    499. * scale,
+                    ox + 146. * scale,
+                    550. * scale,
+                ],
+            );
+            click(178., 525.);
+            assert!(matches!(value("save_page"), Data::Int(1)));
+            click(110., 525.);
+            assert!(matches!(value("save_page"), Data::Int(0)));
             let gains = (h.bridge.audio_volume(true), h.bridge.audio_volume(false));
             for tab in [0, 1, 2, 6] {
                 assert!(
@@ -827,7 +1198,7 @@ fn portable_save_holds_inventory_browsing_until_dismissed_then_rebuilds_the_same
                 "confirmation cancel must not return to inventory"
             );
             if quantity == 2 {
-                assert!(matches!(value("scroll"), Data::Float(y) if (y-206.55).abs()<0.001));
+                assert!(matches!(value("scroll"), Data::Float(y) if (y-233.85).abs()<0.001));
                 h.key(38);
             } else {
                 h.frame(ui.clone(), 0., 0., false);
@@ -857,10 +1228,38 @@ fn portable_save_holds_inventory_browsing_until_dismissed_then_rebuilds_the_same
                 assert!(matches!(value("action_item"), Data::Int(id) if id == first as i64));
                 h.key(38);
             }
+            let mut expected_after_hide = expected.clone();
+            if quantity == 2 && category >= 0 {
+                expected_after_hide["property_use_cache"][category as usize] = 3182.into();
+            }
             assert_eq!(
                 serde_json::to_value(h.state.borrow().state()).unwrap(),
-                expected
+                expected_after_hide
             );
+            if quantity == 2 {
+                assert_eq!(
+                    first, 3182,
+                    "the used-item cache now prefixes this category"
+                );
+                h.frame(ui.clone(), ox + 200. * scale, 400. * scale, false);
+                assert!(matches!(value("first"), Data::Int(0)));
+                h.key(51);
+                assert_eq!(h.action_mode(), 0);
+                click(430., 115.);
+                assert_eq!(h.bridge.active_tab(), 6);
+                assert_eq!(h.bridge.item_quantity(3182), 0);
+                recorder.calls.borrow_mut().clear();
+                h.frame(ui.clone(), 0., 0., false);
+                assert!(
+                    recorder.calls.borrow().iter().any(|call| matches!(
+                        call, UiCall::TextAt { s, .. } if s == &custom.properties[&3182].description
+                    )),
+                    "cached focus retains its description even after its last copy is consumed"
+                );
+                h.key(38);
+                assert_eq!(h.bridge.active_tab(), 1);
+                assert!(matches!(value("category"), Data::Int(c) if c == category));
+            }
             assert!(
                 h.bridge.open(6),
                 "ordinary System navigation works after the return"
@@ -870,6 +1269,96 @@ fn portable_save_holds_inventory_browsing_until_dismissed_then_rebuilds_the_same
             h.key(38);
             assert_eq!(h.bridge.active_tab(), -1);
         }
+    }
+}
+
+#[test]
+fn portable_save_confirmations_preserve_native_highlighting_without_saving_or_dismissing() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        {
+            let mut session = h.state.borrow_mut();
+            let catalog = session.catalog();
+            session.state_mut().add_property(3182, 1, &catalog).unwrap();
+            session.state().try_save(2).unwrap();
+        }
+        let occupied = saves.0.join("Save").join("2.json");
+        let original = std::fs::read(&occupied).unwrap();
+        assert!(h.bridge.open(1));
+        assert!(h.bridge.use_item(0, 3182));
+        h.key(-1);
+        let expected = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.frame(ui.clone(), 0., 0., false);
+        for action in ["储存进度", "覆盖这个进度"] {
+            h.key(0);
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let runs: Vec<_> = recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt {
+                        x,
+                        y,
+                        r,
+                        g,
+                        b,
+                        a,
+                        s,
+                        ..
+                    } if ["确定要", action, "吗？"].contains(&s.as_str()) => {
+                        Some((*x, *y, *r, *g, *b, *a, s.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(runs.len(), 3);
+            let mut advance = 0.;
+            for (index, text) in ["确定要", action, "吗？"].iter().enumerate() {
+                let (x, y, r, g, b, a, s) = &runs[index];
+                assert_eq!(s, text);
+                assert!((*x as f64 - (ox + (285.5 + advance) * scale)).abs() < 0.001);
+                assert!((*y as f64 - 248. * scale).abs() < 0.001);
+                assert_eq!((*r, *a), (1., 1.));
+                if index == 1 {
+                    assert!((*g - 187. / 255.).abs() < 0.0001);
+                    assert_eq!(*b, 0.);
+                } else {
+                    assert_eq!((*g, *b), (1., 1.));
+                }
+                advance += text.chars().count() as f64 * 13.;
+            }
+            h.key(0);
+            h.key(51);
+            assert!(
+                !h.bridge.system_busy(),
+                "text repaint/keys cannot confirm a save"
+            );
+            h.click(&ui, ox + 774. * scale, 574. * scale);
+            assert_eq!(h.bridge.active_tab(), 6, "confirmation blocks native close");
+            h.click(&ui, ox + 455.5 * scale, 320. * scale);
+            assert_eq!(h.bridge.active_tab(), 6, "No keeps the browser open");
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                expected
+            );
+            h.key(42);
+        }
+        assert!(!saves.0.join("Save").join("1.json").exists());
+        assert_eq!(std::fs::read(occupied).unwrap(), original);
+        h.key(38);
+        assert_eq!(h.bridge.active_tab(), 1);
+        assert_eq!(h.bridge.item_quantity(3182), 0);
     }
 }
 
@@ -960,6 +1449,669 @@ fn system_load_rejects_bad_slots_and_exit_choices_require_confirmation() {
 }
 
 #[test]
+fn system_audio_host_repeats_step_without_press_edges_and_respect_capture() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        assert!(h.bridge.open(6));
+        h.key(-1);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        assert!(h.bridge.set_audio_volume(false, 0.5));
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 760. * scale, 385. * scale);
+        let repeat = |key| {
+            h.repeated.set(key);
+            h.key(-1);
+            h.repeated.set(-1);
+        };
+        repeat(42);
+        repeat(40);
+        assert_eq!(h.audio_save_attempts.get(), 0);
+        repeat(39);
+        assert_eq!(h.bridge.audio_volume(true), 0.4);
+        assert_eq!(h.bridge.audio_volume(false), 0.5);
+        assert_eq!(h.audio_save_attempts.get(), 1);
+        repeat(41);
+        assert_eq!(h.bridge.audio_volume(true), 0.4);
+        assert_eq!(h.audio_save_attempts.get(), 1);
+        h.key(38);
+        repeat(41);
+        assert_eq!(h.bridge.audio_volume(true), 0.5);
+        assert_eq!(h.audio_save_attempts.get(), 2);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        for _ in 0..3 {
+            h.key(-1);
+        }
+        assert_eq!(h.bridge.audio_volume(true), 0.5);
+        assert_eq!(h.audio_save_attempts.get(), 2);
+        h.frame(ui.clone(), ox + 415.5 * scale, 57. * scale, true);
+        repeat(41);
+        assert_eq!(h.bridge.audio_volume(true), 0.5);
+        assert_eq!(h.audio_save_attempts.get(), 2);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 750. * scale, 300. * scale);
+        repeat(39);
+        repeat(41);
+        assert_eq!(h.bridge.audio_volume(true), 0.5);
+        assert_eq!(h.audio_save_attempts.get(), 2);
+        h.click(&ui, ox + 760. * scale, 385. * scale);
+        repeat(42);
+        repeat(39);
+        assert_eq!(h.bridge.audio_volume(true), 0.5);
+        assert_eq!(h.bridge.audio_volume(false), 0.4);
+        assert_eq!(h.audio_save_attempts.get(), 3);
+        repeat(38);
+        assert_eq!(h.bridge.active_tab(), 6);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn system_audio_persistence_requires_commit_not_idle_focus_or_cancelled_drags() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        assert!(h.bridge.open(6));
+        h.key(-1);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        assert!(h.bridge.set_audio_volume(false, 0.5));
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 750. * scale, 300. * scale);
+        assert_eq!(h.audio_save_attempts.get(), 0);
+        h.click(&ui, ox + 760. * scale, 385. * scale);
+        for _ in 0..3 {
+            h.frame(ui.clone(), 0., 0., false);
+        }
+        assert_eq!(
+            h.audio_save_attempts.get(),
+            0,
+            "entering and painting Settings must not call the persistence backend"
+        );
+        h.key(42);
+        h.key(40);
+        h.frame(ui.clone(), ox + 415.5 * scale, 57. * scale, false);
+        h.frame(ui.clone(), 0., 0., false);
+        assert_eq!(h.audio_save_attempts.get(), 0);
+        h.key(41);
+        assert_eq!(h.audio_save_attempts.get(), 1);
+        for _ in 0..3 {
+            h.frame(ui.clone(), 0., 0., false);
+        }
+        assert_eq!(
+            h.audio_save_attempts.get(),
+            1,
+            "idle/error-modal frames must not repeat a failed persistence attempt"
+        );
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(h.bridge.set_audio_volume(true, 1.));
+        h.key(41);
+        assert_eq!(h.audio_save_attempts.get(), 1);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        h.frame(ui.clone(), ox + 415.5 * scale, 57. * scale, true);
+        h.frame(ui.clone(), ox + 500. * scale, 57. * scale, true);
+        assert!(h.bridge.audio_volume(true) > 0.5);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        assert_eq!(h.bridge.audio_volume(true), 0.5);
+        assert_eq!(h.audio_save_attempts.get(), 1);
+        h.click(&ui, ox + 300. * scale, 57. * scale);
+        assert_eq!(h.audio_save_attempts.get(), 2);
+        h.frame(ui.clone(), 0., 0., false);
+        assert_eq!(h.audio_save_attempts.get(), 2);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 750. * scale, 300. * scale);
+        h.click(&ui, ox + 760. * scale, 385. * scale);
+        h.frame(ui.clone(), 0., 0., false);
+        assert_eq!(h.audio_save_attempts.get(), 2);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn system_audio_pointer_leave_and_stationary_frames_keep_logical_focus_separate() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        h.host
+            .call_void("record_system_thumbs", vec![h.menu.clone()])
+            .unwrap();
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        assert!(h.bridge.open(6));
+        h.key(-1);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 760. * scale, 380. * scale);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        assert!(h.bridge.set_audio_volume(false, 0.5));
+        let paint = |x, y, down, expected| {
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), ox + x * scale, y * scale, down);
+            let textures: Vec<_> = recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::ImageRect { texture_com_id, .. }
+                        if [9300, 9301].contains(texture_com_id) =>
+                    {
+                        Some(*texture_com_id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(textures, expected);
+        };
+        paint(660., 200., false, vec![9301, 9300]);
+        paint(415.5, 57., false, vec![9301, 9300]);
+        paint(660., 200., false, vec![9300, 9300]);
+        h.key(40);
+        paint(660., 200., false, vec![9300, 9300]);
+        assert!(h.bridge.set_audio_volume(true, 0.));
+        h.key(39);
+        paint(660., 200., false, vec![9300, 9300]);
+        h.key(41);
+        assert!((h.bridge.audio_volume(true) - 0.1).abs() < 0.000002);
+        assert_eq!(h.bridge.audio_volume(false), 0.5);
+        h.key(38);
+        paint(660., 200., false, vec![9300, 9300]);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        h.key(42);
+        paint(416.5, 95., false, vec![9300, 9301]);
+        h.key(40);
+        paint(416.5, 95., false, vec![9301, 9300]);
+        paint(416.5, 95., false, vec![9301, 9300]);
+        paint(418.5, 95., false, vec![9301, 9301]);
+        paint(660., 200., false, vec![9301, 9300]);
+        paint(415.5, 57., false, vec![9301, 9300]);
+        h.key(42);
+        paint(415.5, 57., false, vec![9300, 9301]);
+        paint(417.5, 57., false, vec![9301, 9301]);
+        paint(660., 200., false, vec![9300, 9301]);
+        paint(415.5, 57., true, vec![9301, 9301]);
+        paint(660., 200., true, vec![9301, 9301]);
+        h.key(38);
+        paint(660., 200., false, vec![9300, 9301]);
+        assert_eq!(h.bridge.audio_volume(true), 0.5);
+        assert_eq!(h.bridge.audio_volume(false), 0.5);
+        assert_eq!(h.bridge.active_tab(), 6);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn system_audio_settings_entry_and_reentry_activate_music_focus_without_changing_gains() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        h.host
+            .call_void("record_system_thumbs", vec![h.menu.clone()])
+            .unwrap();
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        assert!(h.bridge.open(6));
+        h.key(-1);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        assert!(h.bridge.set_audio_volume(false, 0.75));
+        let focus = |expected| {
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let textures: Vec<_> = recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::ImageRect { texture_com_id, .. }
+                        if [9300, 9301].contains(texture_com_id) =>
+                    {
+                        Some(*texture_com_id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(textures, expected);
+        };
+        for return_y in [300., 245.] {
+            h.click(&ui, ox + 760. * scale, 380. * scale);
+            focus(vec![9301, 9300]);
+            assert_eq!(h.bridge.audio_volume(true), 0.5);
+            assert_eq!(h.bridge.audio_volume(false), 0.75);
+            h.key(42);
+            focus(vec![9300, 9301]);
+            h.click(&ui, ox + 760. * scale, return_y * scale);
+            h.click(&ui, ox + 760. * scale, 380. * scale);
+            focus(vec![9301, 9300]);
+            h.key(39);
+            assert!((h.bridge.audio_volume(true) - 0.4).abs() < 0.000002);
+            assert_eq!(h.bridge.audio_volume(false), 0.75);
+            h.key(38);
+            assert_eq!(h.bridge.active_tab(), 6);
+            assert!(h.bridge.set_audio_volume(true, 0.5));
+        }
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn system_audio_arrow_keys_focus_visible_sliders_and_step_ten_percent_without_bypassing_capture() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        h.host
+            .call_void("record_system_thumbs", vec![h.menu.clone()])
+            .unwrap();
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        assert!(h.bridge.open(6));
+        h.key(-1);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 760. * scale, 380. * scale);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        assert!(h.bridge.set_audio_volume(false, 0.75));
+        let gains = |music: f32, sound: f32| {
+            assert!((h.bridge.audio_volume(true) - music).abs() < 0.000002);
+            assert!((h.bridge.audio_volume(false) - sound).abs() < 0.000002);
+        };
+        let focus = |expected| {
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let textures: Vec<_> = recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::ImageRect { texture_com_id, .. }
+                        if [9300, 9301].contains(texture_com_id) =>
+                    {
+                        Some(*texture_com_id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(textures, expected);
+        };
+        h.key(40);
+        h.key(40);
+        gains(0.5, 0.75);
+        focus(vec![9301, 9300]);
+        h.key(39);
+        gains(0.4, 0.75);
+        focus(vec![9300, 9300]);
+        h.key(42);
+        h.key(41);
+        gains(0.4, 0.75);
+        h.key(38);
+        assert_eq!(h.bridge.active_tab(), 6);
+        h.key(41);
+        gains(0.5, 0.75);
+        h.key(38);
+        h.key(42);
+        h.key(42);
+        focus(vec![9300, 9301]);
+        h.key(39);
+        gains(0.5, 0.65);
+        h.key(38);
+        h.key(40);
+        h.key(41);
+        gains(0.6, 0.65);
+        h.key(38);
+        assert!(h.bridge.set_audio_volume(true, 0.));
+        h.key(39);
+        h.key(41);
+        gains(0.1, 0.65);
+        h.key(38);
+        assert!(h.bridge.set_audio_volume(true, 1.));
+        h.key(41);
+        h.key(39);
+        gains(0.9, 0.65);
+        h.key(38);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        h.frame(ui.clone(), ox + 415.5 * scale, 57. * scale, true);
+        h.key(42);
+        h.key(41);
+        gains(0.5, 0.65);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        focus(vec![9300, 9300]);
+        h.click(&ui, ox + 760. * scale, 300. * scale);
+        h.key(41);
+        h.key(42);
+        gains(0.5, 0.65);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn system_audio_thumb_grabs_preserve_offsets_and_apply_release_positions() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        assert!(h.bridge.open(6));
+        h.key(-1);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 760. * scale, 380. * scale);
+        assert!(h.bridge.set_audio_volume(false, 0.6));
+        let check_gain = |expected: f32| {
+            assert!((h.bridge.audio_volume(true) - expected).abs() < 0.000002);
+            assert_eq!(h.bridge.audio_volume(false), 0.6);
+        };
+        for grab in [1., 12.5, 24.] {
+            assert!(h.bridge.set_audio_volume(true, 0.5));
+            let x = 403. + grab;
+            h.frame(ui.clone(), ox + x * scale, 57. * scale, true);
+            check_gain(0.5);
+            h.frame(ui.clone(), ox + (x + 29.8) * scale, 57. * scale, true);
+            check_gain(0.6);
+            h.frame(ui.clone(), ox + (x + 59.6) * scale, 57. * scale, false);
+            check_gain(0.7);
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+        }
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        h.frame(ui.clone(), ox + 415.5 * scale, 57. * scale, true);
+        h.frame(ui.clone(), ox + 700. * scale, 150. * scale, true);
+        check_gain(1.);
+        h.frame(ui.clone(), ox + 100. * scale, 150. * scale, true);
+        check_gain(0.);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        check_gain(0.5);
+        assert_eq!(
+            h.bridge.active_tab(),
+            6,
+            "Escape cancels capture, not the menu"
+        );
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn system_audio_track_steps_once_and_wheel_uses_signed_fractional_steps() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        h.host
+            .call_void("record_system_thumbs", vec![h.menu.clone()])
+            .unwrap();
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        assert!(h.bridge.open(6));
+        h.key(-1);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 760. * scale, 380. * scale);
+        assert!(h.bridge.set_audio_volume(true, 0.5));
+        assert!(h.bridge.set_audio_volume(false, 0.75));
+        h.key(42);
+        let check_gain = |expected: f32| {
+            assert!((h.bridge.audio_volume(true) - expected).abs() < 0.000002);
+            assert_eq!(h.bridge.audio_volume(false), 0.75);
+        };
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), ox + 260. * scale, 57. * scale, true);
+        check_gain(0.49);
+        for _ in 0..3 {
+            h.frame(ui.clone(), ox + 570. * scale, 57. * scale, true);
+            check_gain(0.49);
+        }
+        assert!(
+            !recorder
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s.contains("保存失败"))),
+            "a held track gesture must not attempt persistence before release"
+        );
+        assert!(
+            !recorder.calls.borrow().iter().any(|call| matches!(
+                call,
+                UiCall::ImageRect {
+                    texture_com_id: 9301, y0,
+                    ..
+                } if *y0 == (38. * scale) as f32
+            )),
+            "holding the music track does not push its unfocused thumb or start a drag"
+        );
+        h.frame(ui.clone(), ox + 570. * scale, 57. * scale, false);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 570. * scale, 57. * scale);
+        check_gain(0.5);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        for (delta, expected) in [(2.5, 0.525), (-0.5, 0.52), (-1000., 0.), (1000., 1.)] {
+            recorder.set_mouse_wheel(delta);
+            h.frame(ui.clone(), ox + 300. * scale, 57. * scale, false);
+            check_gain(expected);
+            h.frame(ui.clone(), ox + 300. * scale, 57. * scale, false);
+            check_gain(expected);
+            recorder.set_mouse_wheel(0.);
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+        }
+        recorder.set_mouse_wheel(-2.);
+        h.frame(ui.clone(), ox + 650. * scale, 200. * scale, false);
+        check_gain(1.);
+        h.frame(ui.clone(), ox + 300. * scale, 95. * scale, false);
+        assert!((h.bridge.audio_volume(false) - 0.73).abs() < 0.000002);
+        assert_eq!(h.bridge.audio_volume(true), 1.);
+        recorder.set_mouse_wheel(0.);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn system_audio_thumbs_use_native_size_travel_hover_and_captured_art_without_an_extra_track() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let h = Harness::in_namespace(saves.namespace());
+        h.host
+            .call_void("record_system_thumbs", vec![h.menu.clone()])
+            .unwrap();
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        assert!(h.bridge.open(6));
+        h.key(-1);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 760. * scale, 380. * scale);
+        let thumbs = || {
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::ImageRect {
+                        texture_com_id,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        ..
+                    } if [9300, 9301].contains(texture_com_id) => {
+                        Some((*texture_com_id, [*x0, *y0, *x1, *y1]))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for gain in [0., 0.5, 1.] {
+            assert!(h.bridge.set_audio_volume(true, gain));
+            assert!(h.bridge.set_audio_volume(false, 1. - gain));
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let expected: Vec<_> = [(254., 38., gain), (255., 76., 1. - gain)]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (x, y, value))| {
+                    let left = x + value as f64 * 298.;
+                    (
+                        if index == 0 { 9301 } else { 9300 },
+                        [
+                            (ox + left * scale) as f32,
+                            (y * scale) as f32,
+                            (ox + (left + 25.) * scale) as f32,
+                            ((y + 38.) * scale) as f32,
+                        ],
+                    )
+                })
+                .collect();
+            assert_eq!(thumbs(), expected);
+            assert!(
+                !recorder
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|call| matches!(call, UiCall::TextAt { .. })),
+                "idle Settings uses authored image labels, without duplicate titles, endpoint captions or helper text"
+            );
+            assert!(
+                !recorder.calls.borrow().iter().any(|call| matches!(
+                    call, UiCall::FillRect { x0, y0, x1, y1, .. }
+                    if *x0 >= (ox+254.*scale) as f32 && *x1 <= (ox+578.*scale) as f32
+                        && *y0 >= (38.*scale) as f32 && *y1 <= (114.*scale) as f32
+                )),
+                "the authored transparent container must not acquire an opaque track"
+            );
+        }
+        h.key(42);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), ox + 564. * scale, 57. * scale, false);
+        assert_eq!(thumbs()[0].0, 9301, "the thumb itself highlights on hover");
+        assert_eq!(thumbs()[1].0, 9301);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), ox + 260. * scale, 57. * scale, false);
+        assert_eq!(thumbs()[0].0, 9300);
+        assert_eq!(thumbs()[1].0, 9301);
+        h.frame(ui.clone(), ox + 564. * scale, 57. * scale, true);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), ox + 100. * scale, 200. * scale, true);
+        assert_eq!(
+            thumbs()[0].0,
+            9301,
+            "captured dragging retains pushed artwork outside the widget"
+        );
+        assert_eq!(thumbs()[1].0, 9301);
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
+        assert_eq!(
+            h.bridge.audio_volume(true),
+            1.,
+            "Escape still restores the original gain"
+        );
+        h.frame(ui.clone(), ox + 400. * scale, 57. * scale, true);
+        h.frame(ui.clone(), ox + 400. * scale, 57. * scale, false);
+        recorder.calls.borrow_mut().clear();
+        let x = 254. + h.bridge.audio_volume(true) as f64 * 298. + 12.;
+        h.frame(ui.clone(), ox + x * scale, 57. * scale, false);
+        assert!(
+            thumbs().iter().all(|(texture, _)| *texture == 9300),
+            "a persistence-error modal blocks underlying hover artwork"
+        );
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
 fn system_audio_sliders_clamp_independently_and_surface_persistence_failure() {
     let saves = SystemSaves::new();
     let h = Harness::in_namespace(saves.namespace());
@@ -971,7 +2123,7 @@ fn system_audio_sliders_clamp_independently_and_surface_persistence_failure() {
     let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
     h.frame(ui.clone(), 0., 0., false);
     h.click(&ui, 760., 380.);
-    h.frame(ui.clone(), 400., 52., true);
+    h.frame(ui.clone(), 564., 52., true);
     h.frame(ui.clone(), 200., 52., true);
     h.frame(ui.clone(), 200., 52., false);
     assert_eq!(h.bridge.audio_volume(true), 0.);
@@ -986,7 +2138,7 @@ fn system_audio_sliders_clamp_independently_and_surface_persistence_failure() {
     assert!(!h.bridge.set_audio_volume(false, f32::NAN));
     h.key(38);
     assert_eq!(h.bridge.active_tab(), 6);
-    h.frame(ui.clone(), 400., 95., true);
+    h.frame(ui.clone(), 565., 95., true);
     h.frame(ui.clone(), 60., 560., true);
     assert_eq!(
         h.bridge.active_tab(),
@@ -1180,14 +2332,14 @@ fn property_enter_opens_hovered_actions_at_native_position_and_navigates_without
         recorder.set_mouse_wheel(0.);
         h.frame(ui.clone(), ox + 410. * scale, 150. * scale, true);
         h.frame(ui.clone(), ox + 200. * scale, 400. * scale, false);
-        let item = h.bridge.inventory_item(1, 0, 5);
+        let item = h.bridge.inventory_item(1, 0, 4);
         assert!(item > 0 && item != 3000);
         let mut expected = h.state.borrow().state().clone();
         h.key(51);
         assert_eq!(h.action_mode(), 0);
         assert!(matches!(
             h.host.call_returning_data("scroll", vec![h.menu.clone()]).unwrap(),
-            Data::Float(value) if (value-36.45).abs()<0.001
+            Data::Float(value) if (value-34.15).abs()<0.001
         ));
         recorder.calls.borrow_mut().clear();
         h.frame(ui.clone(), ox + 200. * scale, 400. * scale, false);
@@ -1212,6 +2364,7 @@ fn property_enter_opens_hovered_actions_at_native_position_and_navigates_without
         );
         click(246., 150.);
         assert!(expected.use_property(0, item, &custom));
+        expected.record_property_use(0, item);
         assert_eq!(
             serde_json::to_value(h.state.borrow().state()).unwrap(),
             serde_json::to_value(&expected).unwrap()
@@ -1312,6 +2465,7 @@ fn selector_keyboard_wraps_present_roles_and_rebuilds_focus_after_each_use() {
                 let last = *roles.last().unwrap();
                 h.key(51);
                 assert!(expected.use_property(first, 3000, &custom));
+                expected.record_property_use(0, 3000);
                 assert_eq!(snapshot(), serde_json::to_value(&expected).unwrap());
                 h.key(39);
                 h.key(41);
@@ -1324,6 +2478,7 @@ fn selector_keyboard_wraps_present_roles_and_rebuilds_focus_after_each_use() {
                 h.frame(ui.clone(), ox + last_x * scale, 150. * scale, false);
                 h.key(51);
                 assert!(expected.use_property(first, 3000, &custom));
+                expected.record_property_use(0, 3000);
                 assert_eq!(
                     snapshot(),
                     serde_json::to_value(&expected).unwrap(),
@@ -1332,9 +2487,11 @@ fn selector_keyboard_wraps_present_roles_and_rebuilds_focus_after_each_use() {
                 h.key(39);
                 h.key(51);
                 assert!(expected.use_property(last, 3000, &custom));
+                expected.record_property_use(0, 3000);
                 assert_eq!(snapshot(), serde_json::to_value(&expected).unwrap());
                 h.key(51);
                 assert!(expected.use_property(first, 3000, &custom));
+                expected.record_property_use(0, 3000);
                 assert_eq!(
                     snapshot(),
                     serde_json::to_value(&expected).unwrap(),
@@ -1753,7 +2910,7 @@ fn equipment_header_directional_focus_preserves_pointer_browsing_and_blocks_list
             .host
             .call_returning_data("scroll", vec![h.menu.clone()])
             .unwrap();
-        assert!(matches!(scroll, Data::Float(value) if (value-33.75).abs()<0.001));
+        assert!(matches!(scroll, Data::Float(value) if (value-27.25).abs()<0.001));
         h.key(42);
         assert_eq!(value("tick"), 0);
         assert_eq!(
@@ -1907,11 +3064,11 @@ fn equipment_enter_preserves_hovered_actions_until_explicit_captured_role_confir
                             _ => None,
                         })
                         .collect();
-                    assert_eq!(ys, vec![((35. + 3. * 27. - 33.75) * scale) as f32]);
+                    assert_eq!(ys, vec![((65. + 3. * 27. - 58.45) * scale) as f32]);
                 }
                 assert!(matches!(
                     h.host.call_returning_data("scroll", vec![h.menu.clone()]).unwrap(),
-                    Data::Float(value) if (value-33.75).abs()<0.001
+                    Data::Float(value) if (value-58.45).abs()<0.001
                 ));
                 assert!(matches!(
                     h.host
@@ -2011,7 +3168,7 @@ fn equipment_equip_rebuilds_browsing_but_retains_equipped_details_until_hover_ch
                             })
                             .collect();
                         let expected: Vec<_> = row
-                            .map(|row| ((35. + row as f64 * 27. - offset) * scale) as f32)
+                            .map(|row| ((65. + row as f64 * 27. - offset) * scale) as f32)
                             .into_iter()
                             .collect();
                         assert_eq!(ys, expected, "brush {texture} at {width}x{height}");
@@ -2060,7 +3217,7 @@ fn equipment_equip_rebuilds_browsing_but_retains_equipped_details_until_hover_ch
             assert_eq!(h.action_mode(), 0);
             h.state.borrow_mut().state_mut().grant_menu(2, true);
             h.key(38);
-            assert_browsing(Some(3), Some(3), 33.75, Some(item));
+            assert_browsing(Some(3), Some(3), 58.45, Some(item));
             assert!(matches!(
                 h.host
                     .call_returning_data("tick", vec![h.menu.clone()])
@@ -2084,10 +3241,10 @@ fn equipment_equip_rebuilds_browsing_but_retains_equipped_details_until_hover_ch
                     .unwrap(),
                 Data::Int(0)
             ));
-            h.frame(ui.clone(), ox + 410. * scale, 45. * scale, false);
-            h.frame(ui.clone(), ox + 411. * scale, 45. * scale, false);
+            h.frame(ui.clone(), ox + 410. * scale, 70. * scale, false);
+            h.frame(ui.clone(), ox + 411. * scale, 70. * scale, false);
             assert_browsing(Some(0), None, 0., Some(item));
-            click(410., 45.);
+            click(410., 70.);
             assert_eq!(h.action_mode(), 0);
             assert!(matches!(
                 h.host
@@ -2099,7 +3256,7 @@ fn equipment_equip_rebuilds_browsing_but_retains_equipped_details_until_hover_ch
             assert_browsing(Some(0), Some(0), 0., Some(item));
             h.key(42);
             assert_browsing(Some(1), Some(0), 0., Some(3502));
-            h.frame(ui.clone(), ox + 410. * scale, 45. * scale, false);
+            h.frame(ui.clone(), ox + 410. * scale, 70. * scale, false);
             assert_browsing(Some(0), Some(0), 0., Some(3501));
             h.key(51);
             h.key(51);
@@ -2325,6 +3482,72 @@ fn native_portrait_opens_menu_and_native_close_consumes_input_at_multiple_sizes(
 }
 
 #[test]
+fn property_and_equipment_descriptions_use_native_special_character_wrapping() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let saves = SystemSaves::new();
+        let mut definitions = catalog();
+        let custom = Rc::get_mut(&mut definitions).unwrap();
+        let description = "甲".repeat(22) + "，乙";
+        for item in custom.properties.values_mut() {
+            item.description = description.clone();
+        }
+        for item in custom.equipment.values_mut() {
+            item.description = description.clone();
+        }
+        let h = Harness::with_catalog(saves.namespace(), definitions);
+        let original = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        for (tab, top, spacing) in [(1, 250., 10.), (2, 196., 9.)] {
+            assert!(h.bridge.open(tab));
+            h.key(-1);
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let calls = recorder.calls.borrow();
+            let lines: Vec<_> = calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { x, y, s, .. } if s.contains('甲') => {
+                        Some((*x, *y, s.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(lines.len(), 22);
+            for (index, (x, y, text)) in lines.iter().take(21).enumerate() {
+                let expected_x = ox + (387. + index as f64 * (13. + 13. / 21.)) * scale;
+                assert!((*x as f64 - expected_x).abs() < 0.001);
+                assert_eq!(*y, (top * scale) as f32);
+                assert_eq!(*text, "甲");
+            }
+            assert_eq!(
+                lines[21],
+                (
+                    (ox + 387. * scale) as f32,
+                    ((top + 13. + spacing) * scale) as f32,
+                    "甲，乙",
+                )
+            );
+            assert!(calls.iter().any(|call| matches!(
+                call, UiCall::NativeTextStyle { font_idx: 1, width, line_space }
+                    if (*width as f64-292.*scale).abs()<0.001
+                        && (*line_space as f64-spacing*scale).abs()<0.001
+            )));
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                original
+            );
+        }
+    }
+}
+
+#[test]
 fn native_inventory_click_opens_actions_then_requires_an_explicit_use_target() {
     let h = Harness::new();
     let (recorder, ui) = RecordingUiHost::create();
@@ -2355,14 +3578,14 @@ fn native_inventory_click_opens_actions_then_requires_an_explicit_use_target() {
         matches!(call, UiCall::TextAt { s, r, g, b, .. }
             if s == "Item 3000" && *r == 0. && *g == 0. && *b == 0.)
     }));
-    h.frame(ui.clone(), 410.0, 45.0, true);
+    h.frame(ui.clone(), 410.0, 70.0, true);
     h.frame(ui.clone(), 200.0, 400.0, false);
     assert_eq!(h.bridge.item_quantity(3000), 2);
-    h.frame(ui.clone(), 410.0, 45.0, true);
-    h.frame(ui.clone(), 410.0, 45.0, false);
+    h.frame(ui.clone(), 410.0, 70.0, true);
+    h.frame(ui.clone(), 410.0, 70.0, false);
     assert_eq!(h.bridge.item_quantity(3000), 2);
     assert_eq!(h.action_mode(), 0);
-    h.click(&ui, 440., 60.);
+    h.click(&ui, 440., 85.);
     assert_eq!(h.action_mode(), 1);
     assert_eq!(h.bridge.item_quantity(3000), 2);
     h.click(&ui, 246., 150.);
@@ -2400,8 +3623,8 @@ fn item_targets_capture_outside_input_dismiss_without_popup_and_use_the_clicked_
         h.host.root(ui.clone());
         h.frame(ui.clone(), 0., 0., false);
         let click = |x, y| h.click(&ui, ox + x * scale, y * scale);
-        click(410., 45.);
-        click(440., 60.);
+        click(410., 70.);
+        click(440., 85.);
         assert_eq!(h.action_mode(), 1);
         h.key(29);
         h.key(42);
@@ -2421,14 +3644,14 @@ fn item_targets_capture_outside_input_dismiss_without_popup_and_use_the_clicked_
         assert_eq!(h.action_mode(), -1);
         assert_eq!(h.bridge.item_quantity(3000), 2);
         h.frame(ui.clone(), 0., 0., false);
-        click(410., 45.);
+        click(410., 70.);
         assert_eq!(h.action_mode(), 0);
         h.key(38);
         assert_eq!(h.action_mode(), -1);
         assert_eq!(h.bridge.active_tab(), 1);
         h.frame(ui.clone(), 0., 0., false);
-        click(410., 45.);
-        click(440., 60.);
+        click(410., 70.);
+        click(440., 85.);
         click(386., 150.);
         assert_eq!(h.bridge.item_quantity(3000), 1);
         assert_eq!(
@@ -2528,13 +3751,13 @@ fn selector_dismissal_preserves_rows_and_targeted_use_rebuilds_without_retargeti
             h.frame(ui.clone(), ox + 410. * scale, 150. * scale, false);
             recorder.set_mouse_wheel(0.);
             click(410., 150.);
-            let item = h.bridge.inventory_item(1, 0, 5);
+            let item = h.bridge.inventory_item(1, 0, 4);
             assert!(item > 0 && item != 3000);
             click(440., 165.);
             assert_eq!(h.action_mode(), 1);
             assert!(matches!(
                 h.host.call_returning_data("scroll", vec![h.menu.clone()]).unwrap(),
-                Data::Float(value) if (value-36.45).abs()<0.001
+                Data::Float(value) if (value-34.15).abs()<0.001
             ));
             let before = serde_json::to_value(h.state.borrow().state()).unwrap();
             for escape in [true, false] {
@@ -2569,7 +3792,7 @@ fn selector_dismissal_preserves_rows_and_targeted_use_rebuilds_without_retargeti
                                 _ => None,
                             })
                             .collect();
-                        assert_eq!(ys, vec![((35. + 5. * 27. - 36.45) * scale) as f32]);
+                        assert_eq!(ys, vec![((65. + 4. * 27. - 34.15) * scale) as f32]);
                     }
                     assert!(calls.iter().any(|call| matches!(
                         call, UiCall::TextAt { s, .. } if s == &format!("Recovery detail {item}")
@@ -2577,13 +3800,13 @@ fn selector_dismissal_preserves_rows_and_targeted_use_rebuilds_without_retargeti
                 }
                 assert!(matches!(
                     h.host.call_returning_data("scroll", vec![h.menu.clone()]).unwrap(),
-                    Data::Float(value) if (value-36.45).abs()<0.001
+                    Data::Float(value) if (value-34.15).abs()<0.001
                 ));
                 assert!(matches!(
                     h.host
                         .call_returning_data("tick", vec![h.menu.clone()])
                         .unwrap(),
-                    Data::Int(5)
+                    Data::Int(4)
                 ));
                 assert_eq!(
                     serde_json::to_value(h.state.borrow().state()).unwrap(),
@@ -2596,6 +3819,7 @@ fn selector_dismissal_preserves_rows_and_targeted_use_rebuilds_without_retargeti
             for remaining in [1, 0] {
                 click(250., 150.);
                 assert!(expected.use_property(0, item, &custom));
+                expected.record_property_use(0, item);
                 assert_eq!(h.bridge.item_quantity(item), remaining);
                 assert_eq!(h.bridge.item_quantity(3000), 2);
                 assert_eq!(h.action_mode(), if remaining > 0 { 1 } else { -1 });
@@ -2620,7 +3844,7 @@ fn selector_dismissal_preserves_rows_and_targeted_use_rebuilds_without_retargeti
                         _ => None,
                     })
                     .collect();
-                assert_eq!(ys, vec![(35. * scale) as f32]);
+                assert_eq!(ys, vec![(65. * scale) as f32]);
                 let details: Vec<_> = calls
                     .iter()
                     .filter_map(|call| match call {
@@ -2630,7 +3854,14 @@ fn selector_dismissal_preserves_rows_and_targeted_use_rebuilds_without_retargeti
                         _ => None,
                     })
                     .collect();
-                assert_eq!(details, vec!["Recovery detail 3000"]);
+                assert_eq!(
+                    details,
+                    vec![if remaining > 0 {
+                        custom.properties[&item].description.as_str()
+                    } else {
+                        "Recovery detail 3033"
+                    }]
+                );
                 assert!(matches!(
                     h.host
                         .call_returning_data("scroll", vec![h.menu.clone()])
@@ -2682,8 +3913,8 @@ fn whole_party_recovery_requires_target_confirmation_and_spends_one_copy_per_use
         let click = |x, y| h.click(&ui, ox + x * scale, y * scale);
         let snapshot = || serde_json::to_value(h.state.borrow().state()).unwrap();
         let before = snapshot();
-        click(410., 45.);
-        click(440., 60.);
+        click(410., 70.);
+        click(440., 85.);
         assert_eq!(h.action_mode(), 1);
         assert_eq!(
             snapshot(),
@@ -2698,8 +3929,8 @@ fn whole_party_recovery_requires_target_confirmation_and_spends_one_copy_per_use
             "cancelling must not apply any party effect"
         );
         h.frame(ui.clone(), 0., 0., false);
-        click(410., 45.);
-        click(440., 60.);
+        click(410., 70.);
+        click(440., 85.);
         click(400., 150.);
         assert_eq!(h.action_mode(), 1);
         assert_eq!(
@@ -2726,12 +3957,340 @@ fn whole_party_recovery_requires_target_confirmation_and_spends_one_copy_per_use
             let mut session = h.state.borrow_mut();
             session.state_mut().player_mut(1).hp = 20;
         }
-        click(410., 45.);
-        click(440., 60.);
+        click(410., 70.);
+        click(440., 85.);
         click(80., 150.);
         assert_eq!(h.state.borrow().state().player(1).unwrap().hp, 210);
         assert_eq!(h.bridge.item_quantity(3003), 0);
         assert_eq!(h.action_mode(), -1);
+    }
+}
+
+#[test]
+fn native_list_columns_clip_long_names_separately_and_exclude_the_left_frame_from_popup_hits() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let definitions = Rc::get_mut(&mut custom).unwrap();
+        for item in definitions.properties.values_mut() {
+            item.name = format!("{} {}", item.id, "Long name ".repeat(12));
+        }
+        for item in definitions.equipment.values_mut() {
+            item.name = format!("{} {}", item.id, "Long name ".repeat(12));
+        }
+        let h = Harness::with_catalog("OpenPAL4", custom);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        for tab in [1, 2] {
+            assert!(h.bridge.open(tab));
+            h.key(-1);
+            let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+            let first = h.bridge.inventory_item(tab, -1, 0);
+            let name = h.bridge.item_name(first).to_owned();
+            let value = if tab == 1 {
+                h.bridge.item_quantity(first).to_string()
+            } else {
+                h.bridge.equipment_level_limit(0, first).to_string()
+            };
+            let (left, owner_width, first_fraction, second_fraction) = if tab == 1 {
+                (377., 306., 0.5, 0.4)
+            } else {
+                (379., 304., 0.6, 0.35)
+            };
+            let column_width = |fraction: f64| (owner_width * scale * fraction + 0.5_f64).trunc();
+            let first_width = column_width(first_fraction);
+            let second_width = column_width(second_fraction);
+            let body_x = ox + (left + 2.) * scale;
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            {
+                let calls = recorder.calls.borrow();
+                for (text, start, span) in [
+                    (&name, body_x, first_width),
+                    (&value, body_x + first_width, second_width),
+                ] {
+                    let index = calls
+                        .iter()
+                        .position(|call| {
+                            matches!(
+                                call, UiCall::TextAt { s, x, y, .. }
+                                if s == text && (*x-(start+7.*scale) as f32).abs()<0.001
+                                    && (*y-(71.*scale) as f32).abs()<0.001
+                            )
+                        })
+                        .expect("each cell has its own native column origin and seven-pixel inset");
+                    let clip = calls[..index]
+                        .iter()
+                        .rposition(|call| matches!(call, UiCall::ClipRect { .. }))
+                        .unwrap();
+                    assert!(
+                        matches!(
+                            calls[clip], UiCall::ClipRect { x0, y0, x1, y1 }
+                            if (x0-start as f32).abs()<0.001 && (x1-(start+span) as f32).abs()<0.001
+                                && y0 == (65.*scale) as f32 && y1 == (92.*scale) as f32
+                        ),
+                        "long names must stop at their own column, not extend into the value column"
+                    );
+                }
+                assert!(
+                    calls.iter().any(|call| matches!(
+                        call, UiCall::ClipRect { x0, y0, x1, y1 }
+                        if *x0 == body_x as f32 && *x1 == (ox+651.*scale) as f32
+                            && *y0 == (63.*scale) as f32
+                            && *y1 == ((if tab == 1 { 222. } else { 168. })*scale) as f32
+                    )),
+                    "the outer list clip also excludes the scrollbar and left frame"
+                );
+            }
+            h.click(&ui, ox + (left + 1.) * scale, 70. * scale);
+            assert_eq!(
+                h.action_mode(),
+                -1,
+                "the native click event excludes the frame"
+            );
+            h.click(&ui, ox + (left + 3.) * scale, 70. * scale);
+            assert_eq!(
+                h.action_mode(),
+                0,
+                "row hits are not restricted to the text inset"
+            );
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+            h.click(&ui, ox + 650. * scale, 70. * scale);
+            assert_eq!(
+                h.action_mode(),
+                0,
+                "the visible part of the second column remains interactive"
+            );
+            h.key(38);
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn native_list_dividers_follow_columns_and_remain_below_row_brushes_in_empty_lists() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let h = Harness::new();
+        h.host
+            .call_void("record_row_art", vec![h.menu.clone()])
+            .unwrap();
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        for tab in [1, 2] {
+            assert!(h.bridge.open(tab));
+            h.key(-1);
+            let draw = |hovered, selected| {
+                recorder.calls.borrow_mut().clear();
+                h.frame(ui.clone(), 0., 0., false);
+                let calls = recorder.calls.borrow();
+                let mut dividers = Vec::new();
+                let mut brushes = Vec::new();
+                for (index, call) in calls.iter().enumerate() {
+                    if let UiCall::ImageRect {
+                        texture_com_id,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        ..
+                    } = call
+                    {
+                        if *texture_com_id == 9200 {
+                            dividers.push((index, [*x0, *y0, *x1, *y1]));
+                        } else if *texture_com_id == 9001 || *texture_com_id == 9002 {
+                            brushes.push((index, *texture_com_id));
+                        }
+                    }
+                }
+                let (left, first, second, bottom) = if tab == 1 {
+                    (379., 153., 122.4, 222.)
+                } else {
+                    (381., 182.4, 106.4, 168.)
+                };
+                let first: f64 = first * scale;
+                let second: f64 = second * scale;
+                let first = (first + 0.5).trunc();
+                let second = (second + 0.5).trunc();
+                let expected: Vec<_> = [(37., 59.), (63., bottom)]
+                    .into_iter()
+                    .flat_map(|(top, bot)| {
+                        [first, first + second].into_iter().map(move |column| {
+                            [
+                                (ox + (left - 2.) * scale + column) as f32,
+                                (top * scale) as f32,
+                                (ox + left * scale + column) as f32,
+                                (bot * scale) as f32,
+                            ]
+                        })
+                    })
+                    .collect();
+                assert_eq!(
+                    dividers.iter().map(|(_, rect)| *rect).collect::<Vec<_>>(),
+                    expected,
+                    "each divider ends on its accumulated column edge, not its center"
+                );
+                let last = dividers.last().unwrap().0;
+                assert!(brushes.iter().all(|(index, _)| *index > last));
+                assert_eq!(brushes.iter().any(|(_, id)| *id == 9002), hovered);
+                assert_eq!(brushes.iter().any(|(_, id)| *id == 9001), selected);
+                let clip = calls[..dividers[2].0]
+                    .iter()
+                    .rposition(|call| matches!(call, UiCall::ClipRect { .. }))
+                    .unwrap();
+                assert!(
+                    matches!(
+                        calls[clip], UiCall::ClipRect { x0, x1, y0, y1 }
+                        if x0 == (ox+left*scale) as f32 && x1 == (ox+651.*scale) as f32
+                            && y0 == (63.*scale) as f32 && y1 == (bottom*scale) as f32
+                    ),
+                    "overflowing final-column imagery must remain inside the row clip"
+                );
+            };
+            draw(true, false);
+            h.click(&ui, ox + 410. * scale, 70. * scale);
+            assert_eq!(h.action_mode(), 0);
+            draw(true, true);
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+            h.click(&ui, ox + 750. * scale, 300. * scale);
+            assert_eq!(h.bridge.inventory_count(tab, 1), 0);
+            draw(false, false);
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn native_list_header_and_vertical_geometry_separate_paint_and_hit_origins() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let h = Harness::new();
+        h.host
+            .call_void("record_row_art", vec![h.menu.clone()])
+            .unwrap();
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        for tab in [1, 2] {
+            assert!(h.bridge.open(tab));
+            h.key(-1);
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let calls = recorder.calls.borrow();
+            let (left, list_w, list_h, f0, f1) = if tab == 1 {
+                (379., 306., 189., 0.5, 0.4)
+            } else {
+                (381., 304., 135., 0.6, 0.35)
+            };
+            let c0 = (list_w * f0 * scale + 0.5_f64).trunc() / scale;
+            let c1 = (list_w * f1 * scale + 0.5_f64).trunc() / scale;
+            let label = |id| {
+                calls.iter().find_map(|call| match call {
+                    UiCall::ImageRect {
+                        texture_com_id,
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        ..
+                    } if *texture_com_id == id => Some([*x0, *y0, *x1, *y1]),
+                    _ => None,
+                })
+            };
+            let expect_label = |seg_x: f64, seg_w: f64| {
+                let lx = seg_x + (seg_w - 42.) * 0.5;
+                [
+                    (ox + lx * scale) as f32,
+                    (39.5 * scale) as f32,
+                    (ox + (lx + 37.) * scale) as f32,
+                    (56.5 * scale) as f32,
+                ]
+            };
+            assert_eq!(label(9201), Some(expect_label(left, c0)));
+            assert_eq!(label(9202), Some(expect_label(left + c0, c1)));
+            let header_sep = calls.iter().any(|call| {
+                matches!(
+                    call,
+                    UiCall::ImageRect { texture_com_id: 9203, x0, y0, x1, y1, .. }
+                    if *x0 == (ox + left * scale) as f32
+                        && *y0 == (59. * scale) as f32
+                        && *x1 == (ox + 651. * scale) as f32
+                        && *y1 == (63. * scale) as f32
+                )
+            });
+            assert!(header_sep, "header bottom gy0:xian must span y=59..63");
+            let hover_y = calls.iter().find_map(|call| match call {
+                UiCall::ImageRect {
+                    texture_com_id: 9002,
+                    y0,
+                    y1,
+                    ..
+                } => Some((*y0, *y1)),
+                _ => None,
+            });
+            assert_eq!(
+                hover_y,
+                Some(((65. * scale) as f32, (92. * scale) as f32)),
+                "Oiram renderer adds +2px to row paint Y (63 + 2 = 65)"
+            );
+            let paint_clip = calls.iter().any(|call| {
+                matches!(
+                    call,
+                    UiCall::ClipRect { x0, y0, x1, y1 }
+                    if *x0 == (ox + left * scale) as f32
+                        && *y0 == (63. * scale) as f32
+                        && *x1 == (ox + 651. * scale) as f32
+                        && *y1 == ((35. + list_h - 2.) * scale) as f32
+                )
+            });
+            assert!(
+                paint_clip,
+                "body clip must start at y=63 and end at list.y+list.h-2"
+            );
+            drop(calls);
+
+            // Header and header-separator clicks must not open row 0.
+            h.click(&ui, ox + (left + 10.) * scale, 45. * scale);
+            assert_eq!(h.action_mode(), -1);
+            h.click(&ui, ox + (left + 10.) * scale, 61. * scale);
+            assert_eq!(h.action_mode(), -1);
+            // Unshifted getItemAtPoint row 0 top (y=63.5, above +2px paint brush at 65) opens row 0.
+            h.click(&ui, ox + (left + 10.) * scale, 63.5 * scale);
+            assert_eq!(h.action_mode(), 0);
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+            assert_eq!(
+                serde_json::to_value(h.state.borrow().state()).unwrap(),
+                before
+            );
+        }
     }
 }
 
@@ -2760,8 +4319,16 @@ fn item_hover_refreshes_details_without_clicking_or_overriding_stationary_keyboa
             let id = h.host.intern(ui);
             let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
             h.host.root(ui.clone());
-            let first = h.bridge.inventory_item(tab, -1, 0);
-            let second = h.bridge.inventory_item(tab, -1, 1);
+            let first = if tab == 2 {
+                h.bridge.equipment_item(0, -1, 0)
+            } else {
+                h.bridge.inventory_item(tab, -1, 0)
+            };
+            let second = if tab == 2 {
+                h.bridge.equipment_item(0, -1, 1)
+            } else {
+                h.bridge.inventory_item(tab, -1, 1)
+            };
             assert!(first > 0 && second > 0 && first != second);
             let prefix = if tab == 1 { "Property" } else { "Equipment" };
             let draw = |x, y, item| {
@@ -2777,13 +4344,13 @@ fn item_hover_refreshes_details_without_clicking_or_overriding_stationary_keyboa
             };
             draw(0., 0., first);
             let before = serde_json::to_value(h.state.borrow().state()).unwrap();
-            draw(410., 75., second);
+            draw(410., 100., second);
             draw(670., 140., second);
             draw(500., 10., second);
             draw(200., 300., second);
             draw(-20., 300., second);
             draw(410., 150., second);
-            draw(410., 75., second);
+            draw(410., 100., second);
             assert_eq!(h.action_mode(), -1);
             assert!(matches!(
                 h.host
@@ -2792,13 +4359,13 @@ fn item_hover_refreshes_details_without_clicking_or_overriding_stationary_keyboa
                 Data::Int(0)
             ));
             h.key(40);
-            draw(410., 75., first);
-            draw(410., 75., first);
-            draw(411., 75., second);
+            draw(410., 100., first);
+            draw(410., 100., first);
+            draw(411., 100., second);
             if tab == 1 {
                 assert_eq!(second, 3001);
                 h.key(0);
-                draw(411., 75., second);
+                draw(411., 100., second);
                 assert_eq!(h.action_mode(), -1);
             }
             assert_eq!(
@@ -2806,13 +4373,13 @@ fn item_hover_refreshes_details_without_clicking_or_overriding_stationary_keyboa
                 before,
                 "hovering and browsing must not spend inventory or change party resources"
             );
-            h.click(&ui, ox + 411. * scale, 75. * scale);
+            h.click(&ui, ox + 411. * scale, 100. * scale);
             assert_eq!(h.action_mode(), 0);
-            draw(500., 45., second);
+            draw(500., 70., second);
             h.key(38);
-            draw(500., 45., second);
-            draw(501., 45., first);
-            draw(410., 75., second);
+            draw(500., 70., second);
+            draw(501., 70., first);
+            draw(410., 100., second);
             if tab == 1 {
                 h.click(&ui, ox + 750. * scale, 245. * scale);
                 draw(750., 245., h.bridge.inventory_item(1, 0, 0));
@@ -2869,8 +4436,8 @@ fn native_hover_initialization_survives_leave_blank_space_keyboard_and_modal_cap
                     .collect();
                 let expected: Vec<_> = row
                     .map(|row| {
-                        let x = if tab == 1 { 377. } else { 379. };
-                        let y = 35. + row as f64 * 27.;
+                        let x = if tab == 1 { 379. } else { 381. };
+                        let y = 65. + row as f64 * 27.;
                         [
                             (ox + x * scale) as f32,
                             (y * scale) as f32,
@@ -2883,7 +4450,7 @@ fn native_hover_initialization_survives_leave_blank_space_keyboard_and_modal_cap
                 assert_eq!(images, expected, "tab {tab}, pointer ({x},{y})");
             };
             draw(0., 0., Some(0));
-            draw(410., 75., Some(1));
+            draw(410., 100., Some(1));
             draw(670., 140., Some(1));
             draw(500., 10., Some(1));
             draw(200., 300., Some(1));
@@ -2891,16 +4458,16 @@ fn native_hover_initialization_survives_leave_blank_space_keyboard_and_modal_cap
             draw(410., 150., Some(1));
             h.key(40);
             draw(410., 150., Some(0));
-            draw(410., 75., Some(1));
+            draw(410., 100., Some(1));
             h.key(40);
-            draw(410., 75., Some(0));
-            draw(411., 75., Some(1));
-            h.click(&ui, ox + 411. * scale, 75. * scale);
+            draw(410., 100., Some(0));
+            draw(411., 100., Some(1));
+            h.click(&ui, ox + 411. * scale, 100. * scale);
             assert_eq!(h.action_mode(), 0);
-            draw(500., 45., Some(1));
+            draw(500., 70., Some(1));
             h.key(38);
-            draw(500., 45., Some(1));
-            draw(501., 45., Some(0));
+            draw(500., 70., Some(1));
+            draw(501., 70., Some(0));
             if tab == 1 {
                 h.click(&ui, ox + 750. * scale, 245. * scale);
                 draw(750., 245., Some(0));
@@ -2935,8 +4502,16 @@ fn pointer_selection_brush_is_press_driven_and_independent_of_keyboard_hover() {
             h.key(38);
             h.key(27 + tab);
             let before = serde_json::to_value(h.state.borrow().state()).unwrap();
-            let first = h.bridge.inventory_item(tab, -1, 0);
-            let second = h.bridge.inventory_item(tab, -1, 1);
+            let first = if tab == 2 {
+                h.bridge.equipment_item(0, -1, 0)
+            } else {
+                h.bridge.inventory_item(tab, -1, 0)
+            };
+            let second = if tab == 2 {
+                h.bridge.equipment_item(0, -1, 1)
+            } else {
+                h.bridge.inventory_item(tab, -1, 1)
+            };
             assert!(first > 0 && second > 0 && first != second);
             let (recorder, ui) = RecordingUiHost::create();
             recorder.set_display_size(width, height);
@@ -2964,8 +4539,8 @@ fn pointer_selection_brush_is_press_driven_and_independent_of_keyboard_hover() {
                     .collect();
                 let expected: Vec<_> = row
                     .map(|row| {
-                        let x = if tab == 1 { 377. } else { 379. };
-                        let y = 35. + row as f64 * 27.;
+                        let x = if tab == 1 { 379. } else { 381. };
+                        let y = 65. + row as f64 * 27.;
                         [
                             (ox + x * scale) as f32,
                             (y * scale) as f32,
@@ -2983,8 +4558,8 @@ fn pointer_selection_brush_is_press_driven_and_independent_of_keyboard_hover() {
             draw(0., 0., false, None);
             h.key(42);
             draw(0., 0., false, None);
-            draw(410., 45., false, None);
-            draw(410., 75., true, Some(1));
+            draw(410., 70., false, None);
+            draw(410., 100., true, Some(1));
             assert_eq!(h.action_mode(), -1, "press must not activate an action");
             draw(200., 400., false, Some(1));
             assert_eq!(h.action_mode(), -1, "release outside must not open actions");
@@ -2992,15 +4567,15 @@ fn pointer_selection_brush_is_press_driven_and_independent_of_keyboard_hover() {
             draw(200., 400., false, Some(1));
             draw(410., 150., true, None);
             draw(410., 150., false, None);
-            draw(410., 45., true, Some(0));
-            draw(410., 45., false, Some(0));
+            draw(410., 70., true, Some(0));
+            draw(410., 70., false, Some(0));
             assert_eq!(h.action_mode(), 0);
-            draw(500., 75., false, Some(0));
+            draw(500., 100., false, Some(0));
             h.key(38);
-            draw(500., 75., false, Some(0));
+            draw(500., 100., false, Some(0));
             h.key(42);
-            draw(500., 75., false, Some(0));
-            h.click(&ui, ox + 410. * scale, 75. * scale);
+            draw(500., 100., false, Some(0));
+            h.click(&ui, ox + 410. * scale, 100. * scale);
             h.key(38);
             draw(0., 0., false, Some(1));
             assert_eq!(
@@ -3020,7 +4595,7 @@ fn pointer_selection_brush_is_press_driven_and_independent_of_keyboard_hover() {
             }
             draw(0., 0., false, None);
             if tab == 1 {
-                draw(410., 45., true, Some(0));
+                draw(410., 70., true, Some(0));
                 draw(200., 400., false, Some(0));
                 h.click(&ui, ox + 750. * scale, 245. * scale);
                 draw(750., 245., false, None);
@@ -3097,7 +4672,7 @@ fn property_category_titles_replace_character_controls_without_disturbing_browsi
                         })
                         .collect();
                     let expected: Vec<_> = row
-                        .map(|row| ((35. + row as f64 * 27.) * scale) as f32)
+                        .map(|row| ((65. + row as f64 * 27.) * scale) as f32)
                         .into_iter()
                         .collect();
                     assert_eq!(ys, expected, "brush {texture} at {width}x{height}");
@@ -3111,7 +4686,7 @@ fn property_category_titles_replace_character_controls_without_disturbing_browsi
                 assert_eq!(h.action_mode(), -1);
             };
         draw(0, Some(0), None);
-        h.frame(ui.clone(), ox + 410. * scale, 75. * scale, true);
+        h.frame(ui.clone(), ox + 410. * scale, 100. * scale, true);
         draw(0, Some(1), Some(1));
         for key in [5, 17] {
             h.key(key);
@@ -3132,7 +4707,7 @@ fn property_category_titles_replace_character_controls_without_disturbing_browsi
             h.click(&ui, ox + 750. * scale, y * scale);
             draw(title, populated.then_some(0), None);
         }
-        h.click(&ui, ox + 410. * scale, 45. * scale);
+        h.click(&ui, ox + 410. * scale, 70. * scale);
         assert_eq!(h.action_mode(), 0, "item actions remain available");
         h.key(38);
         assert_eq!(h.action_mode(), -1);
@@ -3208,9 +4783,9 @@ fn equipment_character_switch_rebuilds_cursors_and_scroll_but_preserves_category
                         .collect();
                     let expected: Vec<_> = row
                         .map(|row| {
-                            let y = 35. + row as f64 * 27. - offset;
+                            let y = 65. + row as f64 * 27. - offset;
                             [
-                                (ox + 379. * scale) as f32,
+                                (ox + 381. * scale) as f32,
                                 (y * scale) as f32,
                                 (ox + 651. * scale) as f32,
                                 ((y + 27.) * scale) as f32,
@@ -3235,7 +4810,12 @@ fn equipment_character_switch_rebuilds_cursors_and_scroll_but_preserves_category
                     })
                     .collect();
                 let expected: Vec<_> = hovered
-                    .map(|row| format!("Gear detail {}", h.bridge.inventory_item(2, category, row)))
+                    .map(|row| {
+                        format!(
+                            "Gear detail {}",
+                            h.bridge.equipment_item(role, category, row)
+                        )
+                    })
                     .into_iter()
                     .collect();
                 assert_eq!(details, expected);
@@ -3249,7 +4829,7 @@ fn equipment_character_switch_rebuilds_cursors_and_scroll_but_preserves_category
             recorder.set_mouse_wheel(-0.5);
             frame(410., 150., false);
             recorder.set_mouse_wheel(0.);
-            frame(410., 75., true);
+            frame(410., 100., true);
             frame(200., 400., false);
             h.key(42);
             frame(200., 400., false);
@@ -3259,12 +4839,12 @@ fn equipment_character_switch_rebuilds_cursors_and_scroll_but_preserves_category
                 h.click(&ui, ox + 750. * scale, 245. * scale);
             }
             browse();
-            assert_rows(0, category, Some(2), Some(1), 6.75);
-            h.click(&ui, ox + 410. * scale, 75. * scale);
+            assert_rows(0, category, Some(2), Some(1), 5.45);
+            h.click(&ui, ox + 410. * scale, 100. * scale);
             assert_eq!(h.action_mode(), 0);
             h.key(5);
             frame(200., 400., false);
-            assert_rows(0, category, Some(1), Some(1), 6.75);
+            assert_rows(0, category, Some(1), Some(1), 5.45);
             h.key(38);
             frame(200., 400., false);
             h.key(42);
@@ -3272,9 +4852,9 @@ fn equipment_character_switch_rebuilds_cursors_and_scroll_but_preserves_category
             frame(200., 400., false);
             assert_rows(3, category, Some(0), None, 0.);
             browse();
-            assert_rows(3, category, Some(2), Some(1), 6.75);
+            assert_rows(3, category, Some(2), Some(1), 5.45);
             frame(390., 15., true);
-            assert_rows(3, category, Some(2), Some(1), 6.75);
+            assert_rows(3, category, Some(2), Some(1), 5.45);
             frame(390., 15., false);
             assert_rows(0, category, Some(0), None, 0.);
         }
@@ -3296,7 +4876,7 @@ fn equipment_character_switch_rebuilds_cursors_and_scroll_but_preserves_category
         h.key(5);
         h.key(17);
         frame(200., 400., false);
-        assert_rows(0, 0, Some(2), Some(1), 6.75);
+        assert_rows(0, 0, Some(2), Some(1), 5.45);
         assert_eq!(
             serde_json::to_value(h.state.borrow().state()).unwrap(),
             before
@@ -3329,8 +4909,8 @@ fn target_selector_packs_present_roles_and_centers_the_completed_close_click() {
             h.host.root(ui.clone());
             h.frame(ui.clone(), 0., 0., false);
             let click = |x, y| h.click(&ui, ox + x * scale, y * scale);
-            click(410., 45.);
-            click(440., 60.);
+            click(410., 70.);
+            click(440., 85.);
             assert_eq!(h.action_mode(), 1);
             recorder.calls.borrow_mut().clear();
             h.frame(ui.clone(), 0., 0., false);
@@ -3537,7 +5117,7 @@ fn property_discard_rebuilds_cursors_and_scroll_only_after_successful_confirmati
                     })
                     .collect();
                 let expected: Vec<_> = row
-                    .map(|row| ((35. + row as f64 * 27. - offset) * scale) as f32)
+                    .map(|row| ((65. + row as f64 * 27. - offset) * scale) as f32)
                     .into_iter()
                     .collect();
                 assert_eq!(ys, expected, "brush {texture} at {width}x{height}");
@@ -3573,14 +5153,14 @@ fn property_discard_rebuilds_cursors_and_scroll_only_after_successful_confirmati
         h.frame(ui.clone(), ox + 410. * scale, 150. * scale, false);
         recorder.set_mouse_wheel(0.);
         click(410., 150.);
-        let discarded = h.bridge.inventory_item(1, 3, 5);
+        let discarded = h.bridge.inventory_item(1, 3, 4);
         assert!(discarded > 0);
         click(440., 195.);
         assert_eq!(h.action_mode(), 2);
-        assert_rows(3, Some(5), Some(5), 36.45);
+        assert_rows(3, Some(4), Some(4), 34.15);
         click(453.5, 320.);
         assert_eq!(h.action_mode(), 0);
-        assert_rows(3, Some(5), Some(5), 36.45);
+        assert_rows(3, Some(4), Some(4), 34.15);
         assert_eq!(
             serde_json::to_value(h.state.borrow().state()).unwrap(),
             serde_json::to_value(&expected).unwrap()
@@ -3592,7 +5172,7 @@ fn property_discard_rebuilds_cursors_and_scroll_only_after_successful_confirmati
         h.state.borrow_mut().state_mut().grant_menu(1, true);
         click(393.5, 320.);
         assert_eq!(h.action_mode(), -1);
-        assert_rows(3, Some(5), Some(5), 36.45);
+        assert_rows(3, Some(4), Some(4), 34.15);
         assert_eq!(
             serde_json::to_value(h.state.borrow().state()).unwrap(),
             serde_json::to_value(&expected).unwrap()
@@ -3617,8 +5197,8 @@ fn property_discard_rebuilds_cursors_and_scroll_only_after_successful_confirmati
         click(750., 245.);
         for remaining in [1, 0] {
             let discarded = h.bridge.inventory_item(1, 0, 0);
-            click(410., 45.);
-            click(440., 90.);
+            click(410., 70.);
+            click(440., 115.);
             click(328.5, 320.);
             assert_eq!(h.action_mode(), -1);
             assert_rows(0, (remaining > 0).then_some(0), None, 0.);
@@ -3686,7 +5266,7 @@ fn equipment_discard_rebuilds_after_success_but_preserves_failed_and_cancelled_b
                         })
                         .collect();
                     let expected: Vec<_> = row
-                        .map(|row| ((35. + row as f64 * 27. - offset) * scale) as f32)
+                        .map(|row| ((65. + row as f64 * 27. - offset) * scale) as f32)
                         .into_iter()
                         .collect();
                     assert_eq!(ys, expected, "brush {texture} at {width}x{height}");
@@ -3734,10 +5314,10 @@ fn equipment_discard_rebuilds_after_success_but_preserves_failed_and_cancelled_b
             let discarded = h.bridge.inventory_item(2, 0, 3);
             let count = h.bridge.inventory_count(2, 0);
             open_discard();
-            assert_rows(0, Some(3), Some(3), 33.75);
+            assert_rows(0, Some(3), Some(3), 58.45);
             click(453.5, 320.);
             assert_eq!(h.action_mode(), 0);
-            assert_rows(0, Some(3), Some(3), 33.75);
+            assert_rows(0, Some(3), Some(3), 58.45);
             h.key(51);
             h.state.borrow_mut().state_mut().grant_menu(2, false);
             click(328.5, 320.);
@@ -3745,7 +5325,7 @@ fn equipment_discard_rebuilds_after_success_but_preserves_failed_and_cancelled_b
             h.state.borrow_mut().state_mut().grant_menu(2, true);
             click(393.5, 320.);
             assert_eq!(h.action_mode(), -1);
-            assert_rows(0, Some(3), Some(3), 33.75);
+            assert_rows(0, Some(3), Some(3), 58.45);
             assert!(matches!(
                 h.host
                     .call_returning_data("tick", vec![h.menu.clone()])
@@ -3806,8 +5386,8 @@ fn discard_requires_a_checkmark_and_removes_a_property_stack_but_one_equipment_c
     let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
     h.host.root(ui.clone());
     h.frame(ui.clone(), 0., 0., false);
-    h.click(&ui, 410., 45.);
-    h.click(&ui, 440., 90.);
+    h.click(&ui, 410., 70.);
+    h.click(&ui, 440., 115.);
     assert_eq!(h.action_mode(), 2);
     h.frame(ui.clone(), 0., 0., false);
     assert!(recorder.calls.borrow().iter().any(|call| {
@@ -3826,7 +5406,7 @@ fn discard_requires_a_checkmark_and_removes_a_property_stack_but_one_equipment_c
     assert_eq!(h.bridge.active_tab(), 1);
     h.click(&ui, 263.5 + 190., 320.);
     assert_eq!(h.action_mode(), 0);
-    h.click(&ui, 440., 90.);
+    h.click(&ui, 440., 115.);
     h.click(&ui, 263.5 + 65., 320.);
     assert_eq!(h.bridge.item_quantity(3000), 0);
     assert_eq!(h.bridge.item_quantity(3001), 2);
@@ -3839,8 +5419,8 @@ fn discard_requires_a_checkmark_and_removes_a_property_stack_but_one_equipment_c
     );
     assert_eq!(h.action_mode(), -1);
 
-    h.click(&ui, 410., 45.);
-    h.click(&ui, 440., 90.);
+    h.click(&ui, 410., 70.);
+    h.click(&ui, 440., 115.);
     h.state.borrow_mut().state_mut().grant_menu(1, false);
     h.click(&ui, 263.5 + 65., 320.);
     assert_eq!(h.action_mode(), 3);
@@ -3856,8 +5436,8 @@ fn discard_requires_a_checkmark_and_removes_a_property_stack_but_one_equipment_c
     h.key(29);
     h.state.borrow_mut().state_mut().add_equipment(3502, 2);
     h.frame(ui.clone(), 0., 0., false);
-    h.click(&ui, 410., 45.);
-    h.click(&ui, 440., 90.);
+    h.click(&ui, 410., 70.);
+    h.click(&ui, 440., 115.);
     h.click(&ui, 263.5 + 65., 320.);
     assert_eq!(h.bridge.item_quantity(3502), 2);
     assert_eq!(h.bridge.equipped_item(0, 0), 3501);
@@ -3943,7 +5523,7 @@ fn equipped_name_unequip_restores_scroll_and_hover_index_without_retaining_selec
                         })
                         .collect();
                     let expected: Vec<_> = row
-                        .map(|row| ((35. + row as f64 * 27. - offset) * scale) as f32)
+                        .map(|row| ((65. + row as f64 * 27. - offset) * scale) as f32)
                         .into_iter()
                         .collect();
                     assert_eq!(
@@ -3992,7 +5572,7 @@ fn equipped_name_unequip_restores_scroll_and_hover_index_without_retaining_selec
                     _ => 476.,
                 },
             );
-            let offset = if populated { 33.75 } else { 0. };
+            let offset = if populated { 58.45 } else { 0. };
             if populated {
                 for _ in 0..5 {
                     h.key(42);
@@ -4094,8 +5674,9 @@ fn equipment_popup_and_name_click_transfer_copies_without_creating_new_grants() 
     h.host.root(ui.clone());
     h.frame(ui.clone(), 0., 0., false);
     let before = serde_json::to_value(h.state.borrow().state()).unwrap();
-    h.click(&ui, 410., 45.);
-    h.click(&ui, 440., 60.);
+    h.click(&ui, 750., 300.);
+    h.click(&ui, 410., 70.);
+    h.click(&ui, 440., 85.);
     assert_eq!(h.bridge.equipped_item(0, 1), 3558);
     assert_eq!(h.bridge.item_quantity(3558), 1);
     h.click(&ui, 560., 413.);
@@ -4175,6 +5756,401 @@ fn inventory_actions_recheck_permissions_stock_and_target_eligibility() {
 }
 
 #[test]
+fn new_equipment_preserves_oldest_compatible_ties_and_newest_incompatible_rows() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let definitions = Rc::get_mut(&mut custom).unwrap();
+        for (id, limits) in [
+            (3700, [3, 0, 0, 0]),
+            (3701, [3, 2, 0, 0]),
+            (3702, [0, 2, 0, 0]),
+            (3703, [7, 0, 0, 0]),
+            (3704, [7, 5, 0, 0]),
+            (3705, [0, 5, 0, 0]),
+        ] {
+            let mut item = definitions.equipment[&3501].clone();
+            item.id = id;
+            item.name = format!("TieGear {id}");
+            item.level_limits = limits;
+            definitions.equipment.insert(id, item);
+        }
+        let h = Harness::with_catalog("OpenPAL4", custom);
+        {
+            let mut session = h.state.borrow_mut();
+            session.state_mut().remove_equipment(3502, 1);
+            session.state_mut().set_in_team(1, true);
+            session.state_mut().player_mut(0).level = 4;
+            session.state_mut().player_mut(1).level = 3;
+            for id in [3704, 3702, 3701, 3705, 3703, 3700] {
+                session.state_mut().add_equipment(id, 1);
+            }
+        }
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let recent = h.state.borrow().state().recent_inventory_ids(true);
+        assert_eq!(recent, [3700, 3703, 3705, 3701, 3702, 3704]);
+        h.key(38);
+        h.key(29);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        for (role, expected, normal) in [
+            (
+                0,
+                [3701, 3700, 3704, 3703, 3705, 3702],
+                [3700, 3701, 3703, 3704, 3702, 3705],
+            ),
+            (
+                1,
+                [3702, 3701, 3704, 3705, 3700, 3703],
+                [3701, 3702, 3704, 3705, 3700, 3703],
+            ),
+        ] {
+            if role == 1 {
+                h.click(&ui, ox + 665. * scale, 15. * scale);
+            }
+            assert_eq!(
+                (0..6)
+                    .map(|row| h.bridge.equipment_item(role, -1, row))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(
+                (0..6)
+                    .map(|row| h.bridge.equipment_item(role, 0, row))
+                    .collect::<Vec<_>>(),
+                normal,
+                "normal-category tie policy is unchanged"
+            );
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let names: Vec<_> = recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { s, y, .. }
+                        if s.starts_with("TieGear ")
+                            && *y >= (63. * scale) as f32
+                            && *y < (168. * scale) as f32 =>
+                    {
+                        Some(s.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                names,
+                expected[..4]
+                    .iter()
+                    .map(|id| format!("TieGear {id}"))
+                    .collect::<Vec<_>>()
+            );
+            let preview = h
+                .host
+                .call_returning_data("preview_item", vec![h.menu.clone()])
+                .unwrap();
+            assert!(matches!(preview, Data::Int(id) if id == expected[0] as i64));
+            h.key(51);
+            let action = h
+                .host
+                .call_returning_data("action_item", vec![h.menu.clone()])
+                .unwrap();
+            assert!(matches!(action, Data::Int(id) if id == expected[0] as i64));
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+            h.click(&ui, ox + 410. * scale, 100. * scale);
+            let action = h
+                .host
+                .call_returning_data("action_item", vec![h.menu.clone()])
+                .unwrap();
+            assert!(matches!(action, Data::Int(id) if id == expected[1] as i64));
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+        }
+        assert_eq!(
+            (0..6)
+                .map(|row| h.bridge.inventory_item(2, -1, row))
+                .collect::<Vec<_>>(),
+            recent
+        );
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+        h.click(&ui, ox + 390. * scale, 15. * scale);
+        h.key(0);
+        assert_eq!(h.bridge.equipped_item(0, 0), 3701);
+        assert_eq!(h.bridge.item_quantity(3701), 0);
+        assert_eq!(h.bridge.item_quantity(3700), 1);
+    }
+}
+
+#[test]
+fn new_equipment_orders_compatible_levels_without_rewriting_acquisition_history() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let definitions = Rc::get_mut(&mut custom).unwrap();
+        for (id, limits) in [
+            (3700, [8, 2, 0, 0]),
+            (3701, [0, 6, 0, 0]),
+            (3702, [3, 0, 0, 0]),
+            (3703, [1, 9, 0, 0]),
+            (3704, [6, 1, 0, 0]),
+            (3705, [0, 0, 0, 0]),
+        ] {
+            let mut item = definitions.equipment[&3501].clone();
+            item.id = id;
+            item.name = format!("NewOrder {id}");
+            item.level_limits = limits;
+            definitions.equipment.insert(id, item);
+        }
+        let h = Harness::with_catalog("OpenPAL4", custom);
+        {
+            let mut session = h.state.borrow_mut();
+            session.state_mut().remove_equipment(3502, 1);
+            session.state_mut().set_in_team(1, true);
+            session.state_mut().player_mut(0).level = 4;
+            session.state_mut().player_mut(1).level = 7;
+            for id in 3700..=3705 {
+                session.state_mut().add_equipment(id, 1);
+            }
+        }
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let recent = h.state.borrow().state().recent_inventory_ids(true);
+        assert_eq!(recent, [3705, 3704, 3703, 3702, 3701, 3700]);
+        h.key(38);
+        h.key(29);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        for (role, expected) in [
+            (0, vec![3703, 3702, 3704, 3700, 3705, 3701]),
+            (1, vec![3704, 3700, 3701, 3703, 3705, 3702]),
+        ] {
+            if role == 1 {
+                h.click(&ui, ox + 665. * scale, 15. * scale);
+            }
+            assert_eq!(
+                (0..h.bridge.inventory_count(2, -1))
+                    .map(|row| h.bridge.equipment_item(role, -1, row))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let names: Vec<_> = recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { s, y, .. }
+                        if s.starts_with("NewOrder ")
+                            && *y >= (63. * scale) as f32
+                            && *y < (168. * scale) as f32 =>
+                    {
+                        Some(s.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                names,
+                expected
+                    .iter()
+                    .take(4)
+                    .map(|id| format!("NewOrder {id}"))
+                    .collect::<Vec<_>>()
+            );
+            let preview = h
+                .host
+                .call_returning_data("preview_item", vec![h.menu.clone()])
+                .unwrap();
+            assert!(matches!(preview, Data::Int(id) if id == expected[0] as i64));
+            h.key(51);
+            let action = h
+                .host
+                .call_returning_data("action_item", vec![h.menu.clone()])
+                .unwrap();
+            assert!(matches!(action, Data::Int(id) if id == expected[0] as i64));
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+            h.click(&ui, ox + 410. * scale, 100. * scale);
+            let action = h
+                .host
+                .call_returning_data("action_item", vec![h.menu.clone()])
+                .unwrap();
+            assert!(matches!(action, Data::Int(id) if id == expected[1] as i64));
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+        }
+        assert_eq!(
+            (0..h.bridge.inventory_count(2, -1))
+                .map(|row| h.bridge.inventory_item(2, -1, row))
+                .collect::<Vec<_>>(),
+            recent
+        );
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+        h.click(&ui, ox + 390. * scale, 15. * scale);
+        h.key(0);
+        assert_eq!(h.bridge.equipped_item(0, 0), 3703);
+        assert_eq!(h.bridge.item_quantity(3703), 0);
+        assert_eq!(h.bridge.item_quantity(3704), 1);
+    }
+}
+
+#[test]
+fn equipment_categories_order_role_requirements_and_keep_paint_preview_and_actions_consistent() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let definitions = Rc::get_mut(&mut custom).unwrap();
+        for (id, limits, kind) in [
+            (3700, [8, 2, 0, 0], EquipmentType::Sword),
+            (3701, [0, 6, 0, 0], EquipmentType::Sword),
+            (3702, [3, 0, 0, 0], EquipmentType::Sword),
+            (3703, [1, 9, 0, 0], EquipmentType::Sword),
+            (3704, [6, 1, 0, 0], EquipmentType::Sword),
+            (3706, [5, 2, 0, 0], EquipmentType::Head),
+            (3707, [2, 1, 0, 0], EquipmentType::Head),
+        ] {
+            let mut item = definitions.equipment[&3501].clone();
+            item.id = id;
+            item.name = format!("OrderGear {id}");
+            item.level_limits = limits;
+            item.kind = kind;
+            definitions.equipment.insert(id, item);
+        }
+        let h = Harness::with_catalog("OpenPAL4", custom);
+        {
+            let mut session = h.state.borrow_mut();
+            session.state_mut().remove_equipment(3502, 1);
+            session.state_mut().set_in_team(1, true);
+            session.state_mut().player_mut(0).level = 4;
+            session.state_mut().player_mut(1).level = 7;
+            for id in [3700, 3701, 3702, 3703, 3704, 3706, 3707] {
+                session.state_mut().add_equipment(id, 1);
+            }
+        }
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let recent: Vec<_> = (0..h.bridge.inventory_count(2, -1))
+            .map(|row| h.bridge.inventory_item(2, -1, row))
+            .collect();
+        h.key(38);
+        h.key(29);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 750. * scale, 245. * scale);
+        for (role, expected) in [
+            (0, vec![3703, 3702, 3704, 3700, 3701]),
+            (1, vec![3704, 3700, 3701, 3703, 3702]),
+        ] {
+            assert_eq!(
+                (0..h.bridge.inventory_count(2, 0))
+                    .map(|row| h.bridge.equipment_item(role, 0, row))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            if role == 1 {
+                h.click(&ui, ox + 665. * scale, 15. * scale);
+            }
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let names: Vec<_> = recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { s, y, .. }
+                        if s.starts_with("OrderGear ")
+                            && *y >= (63. * scale) as f32
+                            && *y < (168. * scale) as f32 =>
+                    {
+                        Some(s.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                names,
+                expected
+                    .iter()
+                    .take(4)
+                    .map(|id| format!("OrderGear {id}"))
+                    .collect::<Vec<_>>(),
+                "role {role}: compatible levels ascend before incompatible equipment"
+            );
+            let preview = h
+                .host
+                .call_returning_data("preview_item", vec![h.menu.clone()])
+                .unwrap();
+            assert!(matches!(preview, Data::Int(id) if id == expected[0] as i64));
+            h.key(51);
+            let action = h
+                .host
+                .call_returning_data("action_item", vec![h.menu.clone()])
+                .unwrap();
+            assert!(matches!(action, Data::Int(id) if id == expected[0] as i64));
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+            h.click(&ui, ox + 410. * scale, 100. * scale);
+            let action = h
+                .host
+                .call_returning_data("action_item", vec![h.menu.clone()])
+                .unwrap();
+            assert!(
+                matches!(action, Data::Int(id) if id == expected[1] as i64),
+                "role {role}: second displayed row must open its own action, got {action:?}"
+            );
+            h.key(38);
+            h.frame(ui.clone(), 0., 0., false);
+        }
+        assert_eq!(
+            (0..h.bridge.inventory_count(2, -1))
+                .map(|row| h.bridge.inventory_item(2, -1, row))
+                .collect::<Vec<_>>(),
+            recent
+        );
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+        for (role, category, row) in [(-1, 0, 0), (4, 0, 0), (0, 0, -1), (0, 0, 5), (0, 3, 0)] {
+            assert_eq!(h.bridge.equipment_item(role, category, row), 0);
+        }
+        h.click(&ui, ox + 750. * scale, 300. * scale);
+        h.key(0);
+        assert_eq!(h.bridge.equipped_item(1, 1), 3707);
+        assert_eq!(h.bridge.item_quantity(3707), 0);
+        assert_eq!(h.bridge.item_quantity(3706), 1);
+        assert_eq!(h.bridge.equipped_item(0, 0), 3501);
+    }
+}
+
+#[test]
 fn inventory_columns_and_colors_follow_equipment_role_requirements_not_selection_or_stock() {
     for (width, height, ox, scale) in [
         (800, 600, 0., 1.),
@@ -4210,7 +6186,11 @@ fn inventory_columns_and_colors_follow_equipment_role_requirements_not_selection
                 h.frame(ui.clone(), ox + x * scale, y * scale, false);
                 let calls = recorder.calls.borrow();
                 for row in 0..h.bridge.inventory_count(tab, -1) {
-                    let item = h.bridge.inventory_item(tab, -1, row);
+                    let item = if tab == 2 {
+                        h.bridge.equipment_item(role as i32, -1, row)
+                    } else {
+                        h.bridge.inventory_item(tab, -1, row)
+                    };
                     let requirement = if tab == 2 {
                         custom.equipment[&item].level_limits[role]
                     } else {
@@ -4228,18 +6208,17 @@ fn inventory_columns_and_colors_follow_equipment_role_requirements_not_selection
                     } else {
                         "--".into()
                     };
+                    let name_x: f64 = if tab == 1 { 386. } else { 388. };
+                    let first_width: f64 = (if tab == 1 { 153. } else { 182.4 }) * scale;
                     for (text, x) in [
-                        (
-                            h.bridge.item_name(item).to_owned(),
-                            if tab == 1 { 380. } else { 382. },
-                        ),
-                        (value, 609.),
+                        (h.bridge.item_name(item).to_owned(), name_x),
+                        (value, name_x + (first_width + 0.5).trunc() / scale),
                     ] {
                         assert!(
                             calls.iter().any(|call| matches!(
                                 call, UiCall::TextAt { s, x: actual_x, y: actual_y, r, g, b, .. }
                                 if s == &text && *actual_x == (ox+x*scale) as f32
-                                    && *actual_y == ((38.+row as f64*27.)*scale) as f32
+                                    && *actual_y == ((71.+row as f64*27.)*scale) as f32
                                     && (*r,*g,*b) == (gray,gray,gray)
                             )),
                             "tab {tab} role {role} level {level} row {row}: {text} must use gray {gray}"
@@ -4248,11 +6227,11 @@ fn inventory_columns_and_colors_follow_equipment_role_requirements_not_selection
                 }
             };
             draw(2, 0., 0.);
-            draw(2, 410., 75.);
+            draw(2, 410., 100.);
             h.key(42);
-            draw(2, 410., 75.);
-            h.click(&ui, ox + 410. * scale, 75. * scale);
-            draw(2, 500., 45.);
+            draw(2, 410., 100.);
+            h.click(&ui, ox + 410. * scale, 100. * scale);
+            draw(2, 500., 70.);
             assert_eq!(h.action_mode(), 0, "disabled rows still allow item actions");
             h.key(38);
             h.key(28);
@@ -4265,6 +6244,575 @@ fn inventory_columns_and_colors_follow_equipment_role_requirements_not_selection
             );
         }
     }
+}
+
+#[test]
+fn property_use_cache_promotes_once_after_target_use_and_survives_restore() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let h = Harness::new();
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .add_property(3003, 3, &catalog())
+            .unwrap();
+        {
+            let mut session = h.state.borrow_mut();
+            for id in [3001, 3000] {
+                session
+                    .state_mut()
+                    .add_property(id, -2, &catalog())
+                    .unwrap();
+                session.state_mut().add_property(id, 2, &catalog()).unwrap();
+            }
+        }
+        h.key(38);
+        h.key(28);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 750. * scale, 245. * scale);
+        let original = serde_json::to_value(h.state.borrow().state()).unwrap();
+        h.key(42);
+        h.key(42);
+        h.key(51);
+        h.key(51);
+        assert_eq!(h.action_mode(), 1);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            original
+        );
+        h.key(51);
+        assert_eq!(h.bridge.item_quantity(3003), 2);
+        let mut expected = h.state.borrow().state().clone();
+        assert_eq!(expected.cached_property(0), 3003);
+        let rows: Vec<_> = (0..h.bridge.inventory_count(1, 0))
+            .map(|index| h.bridge.inventory_item(1, 0, index))
+            .collect();
+        assert_eq!(rows, [3003, 3000, 3001]);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(recorder.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { s, x, y, .. }
+            if s == "Item 3003" && (*x as f64-(ox+386.*scale)).abs()<0.001
+                && (*y as f64-71.*scale).abs()<0.001
+        )));
+        h.key(38);
+        h.key(38);
+        let saved = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let restored = serde_json::from_value(saved.clone()).unwrap();
+        let mut session = Pal4Session::from_state(restored);
+        session.install_catalog(catalog()).unwrap();
+        session.set_menu_host_available(true);
+        *h.state.borrow_mut() = session;
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            saved
+        );
+        assert_eq!(h.bridge.inventory_item(1, 0, 0), 3003);
+        assert_eq!(h.bridge.inventory_item(1, -1, 0), 3000);
+        assert!(h.bridge.open(1));
+        assert!(!h.bridge.use_item_in_category(0, 3001, 0));
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            saved
+        );
+        assert!(h.bridge.discard(3003));
+        expected.discard_item(3003, &catalog()).unwrap();
+        assert_eq!(h.bridge.inventory_item(1, 0, 0), 3000);
+        assert_eq!(h.state.borrow().state().cached_property(0), 0);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .add_property(3003, 1, &catalog())
+            .unwrap();
+        assert_eq!(h.bridge.inventory_item(1, 0, 0), 3003);
+        assert_eq!(h.state.borrow().state().cached_property(0), 0);
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .add_property(3013, 1, &catalog())
+            .unwrap();
+        assert_eq!(h.bridge.inventory_item(1, 0, 0), 3013);
+    }
+}
+
+#[test]
+fn property_base_order_is_full_first_acquisition_order_not_new_recency() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let h = Harness::new();
+        {
+            let mut session = h.state.borrow_mut();
+            for id in [3120, 3125, 3121, 3126, 3122, 3127, 3123, 3124] {
+                session.state_mut().add_property(id, 2, &catalog()).unwrap();
+            }
+            session
+                .state_mut()
+                .add_property(3120, 1, &catalog())
+                .unwrap();
+        }
+        let rows = |category| {
+            (0..h.bridge.inventory_count(1, category))
+                .map(|index| h.bridge.inventory_item(1, category, index))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(3),
+            [3124, 3123, 3127, 3122, 3126, 3121, 3125, 3120, 3100]
+        );
+        assert_eq!(rows(-1), [3120, 3124, 3123, 3127, 3122, 3126]);
+        h.key(38);
+        h.key(28);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 750. * scale, 410. * scale);
+        recorder.calls.borrow_mut().clear();
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        h.frame(ui.clone(), 0., 0., false);
+        for (row, id) in [3124, 3123, 3127].into_iter().enumerate() {
+            assert!(recorder.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::TextAt { s, x, y, .. }
+                if s == &format!("Material {id}")
+                    && (*x as f64-(ox+386.*scale)).abs()<0.001
+                    && (*y as f64-((71.+row as f64*27.)*scale)).abs()<0.001
+            )));
+        }
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+        let restored = serde_json::from_value(before).unwrap();
+        let mut session = Pal4Session::from_state(restored);
+        session.install_catalog(catalog()).unwrap();
+        session.set_menu_host_available(true);
+        *h.state.borrow_mut() = session;
+        assert_eq!(
+            rows(3),
+            [3124, 3123, 3127, 3122, 3126, 3121, 3125, 3120, 3100]
+        );
+        assert!(h.bridge.open(1));
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .record_property_use(3, 3125);
+        assert_eq!(
+            rows(3),
+            [3125, 3124, 3123, 3127, 3122, 3126, 3121, 3120, 3100]
+        );
+        assert!(h.bridge.discard(3125));
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .add_property(3125, 1, &catalog())
+            .unwrap();
+        assert_eq!(h.state.borrow().state().cached_property(3), 0);
+        assert_eq!(
+            rows(3),
+            [3125, 3124, 3123, 3127, 3122, 3126, 3121, 3120, 3100]
+        );
+    }
+}
+
+#[test]
+fn portable_property_use_cache_changes_only_when_the_browser_hides() {
+    let h = Harness::new();
+    for id in [3120, 3121] {
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .add_property(id, 1, &catalog())
+            .unwrap();
+    }
+    h.state
+        .borrow_mut()
+        .state_mut()
+        .add_property(3182, 2, &catalog())
+        .unwrap();
+    assert!(h.bridge.open(1));
+    assert!(h.bridge.use_item_in_category(0, 3182, 2));
+    assert_eq!(h.state.borrow().state().cached_property(2), 0);
+    let before_hide = h.state.borrow().state().clone();
+    let restored = serde_json::from_value(serde_json::to_value(&before_hide).unwrap()).unwrap();
+    h.bridge.close();
+    assert_eq!(h.state.borrow().state().cached_property(2), 3182);
+    assert_eq!(h.bridge.inventory_item(1, 2, 0), 3182);
+    let mut session = Pal4Session::from_state(restored);
+    session.install_catalog(catalog()).unwrap();
+    session.set_menu_host_available(true);
+    *h.state.borrow_mut() = session;
+    assert_eq!(h.state.borrow().state().cached_property(2), 0);
+    assert!(h.bridge.open(1));
+    h.bridge.close();
+    assert_eq!(h.state.borrow().state().cached_property(2), 0);
+    assert!(h.bridge.open(1));
+    assert!(h.bridge.use_item_in_category(0, 3182, 2));
+    h.bridge.close();
+    assert_eq!(h.state.borrow().state().cached_property(2), 0);
+    assert_eq!(h.bridge.inventory_item(1, 2, 0), 0);
+    assert!(
+        !h.state
+            .borrow()
+            .state()
+            .property_inventory_ids()
+            .any(|id| id == 3182)
+    );
+    h.state
+        .borrow_mut()
+        .state_mut()
+        .add_property(3122, 1, &catalog())
+        .unwrap();
+    let recent: Vec<_> = (0..h.bridge.inventory_count(1, -1))
+        .map(|index| h.bridge.inventory_item(1, -1, index))
+        .collect();
+    assert_eq!(recent, [3122, 3121, 3120, 3000, 3001, 3100]);
+    h.state
+        .borrow_mut()
+        .state_mut()
+        .add_property(3182, 1, &catalog())
+        .unwrap();
+    assert_eq!(h.bridge.inventory_count(1, 2), 1);
+}
+
+#[test]
+fn equipment_portrait_tint_follows_resolved_eligibility_and_retained_details() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let definitions = Rc::get_mut(&mut custom).unwrap();
+        definitions.equipment.get_mut(&3502).unwrap().level_limits[0] = 2;
+        let mut incompatible = definitions.equipment[&3501].clone();
+        incompatible.id = 3500;
+        incompatible.level_limits[0] = 0;
+        definitions.equipment.insert(3500, incompatible);
+        let h = Harness::with_catalog("OpenPAL4", custom.clone());
+        {
+            let mut session = h.state.borrow_mut();
+            session.state_mut().set_in_team(3, true);
+            session.state_mut().add_equipment(3500, 1);
+        }
+        h.host
+            .call_void("record_equipment_portraits", vec![h.menu.clone()])
+            .unwrap();
+        h.key(38);
+        h.key(29);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 750. * scale, 245. * scale);
+        let portrait = |role, ineligible, x, y| {
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), x, y, false);
+            let calls = recorder.calls.borrow();
+            let portraits: Vec<_> = calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TintedImageRect {
+                        texture_com_id,
+                        rect,
+                        uv,
+                        color,
+                    } => Some((*texture_com_id, *rect, *uv, *color)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(portraits.len(), 1, "{portraits:?}");
+            let (texture, rect, uv, color) = portraits[0];
+            assert_eq!(texture, 9100 + role);
+            for (actual, expected) in rect.into_iter().zip([
+                ox + 18. * scale,
+                342. * scale,
+                ox + 170. * scale,
+                527. * scale,
+            ]) {
+                assert!((actual as f64 - expected).abs() < 0.001);
+            }
+            assert_eq!(uv, [0.125, 0.25, 0.75, 0.875]);
+            assert_eq!(
+                color,
+                if ineligible {
+                    [147. / 255., 185. / 255., 222. / 255., 1.]
+                } else {
+                    [1.; 4]
+                }
+            );
+        };
+        let original = serde_json::to_value(h.state.borrow().state()).unwrap();
+        portrait(0, true, 0., 0.);
+        h.key(42);
+        portrait(0, true, 0., 0.);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            original
+        );
+        h.state.borrow_mut().state_mut().player_mut(0).level = 2;
+        let mut expected = h.state.borrow().state().clone();
+        let (x, y) = (ox + 410. * scale, 100. * scale);
+        portrait(0, true, 0., 0.);
+        h.key(40);
+        portrait(0, false, 0., 0.);
+        portrait(0, true, x, y);
+        h.key(40);
+        portrait(0, false, x, y);
+        h.key(51);
+        h.key(51);
+        expected.equip_from_inventory(0, 3502, &custom).unwrap();
+        assert_eq!(h.bridge.equipped_item(0, 0), 3502);
+        assert_eq!(h.bridge.equipment_item(0, 0, 0), 3501);
+        assert_eq!(h.bridge.equipment_item(0, 0, 1), 3500);
+        portrait(0, false, x, y);
+        h.key(42);
+        portrait(0, true, x, y);
+        h.key(17);
+        portrait(3, false, x, y);
+        h.key(17);
+        portrait(0, false, x, y);
+        h.key(42);
+        portrait(0, true, x, y);
+        h.click(&ui, ox + 750. * scale, 300. * scale);
+        portrait(0, false, 0., 0.);
+        h.click(&ui, ox + 750. * scale, 245. * scale);
+        portrait(0, false, 0., 0.);
+        h.key(42);
+        portrait(0, true, 0., 0.);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+}
+
+#[test]
+fn equipment_comparisons_use_native_signed_runs_and_retained_detail_lifecycle() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let definitions = Rc::get_mut(&mut custom).unwrap();
+        for role in definitions.roles.values_mut() {
+            role.stats.integers.extend([
+                ("CA_TOUGHNESS".into(), 20),
+                ("EFE_WATER".into(), 10),
+                ("EFE_FIRE".into(), 11),
+            ]);
+        }
+        for ((role, _), level) in &mut definitions.levels {
+            level.stats = definitions.roles[role].stats.clone();
+        }
+        definitions
+            .equipment
+            .get_mut(&3501)
+            .unwrap()
+            .stats
+            .integers
+            .extend([
+                ("CA_TOUGHNESS".into(), 8),
+                ("EFE_WATER".into(), 5),
+                ("EFE_FIRE".into(), 2),
+            ]);
+        let candidate = definitions.equipment.get_mut(&3502).unwrap();
+        candidate.level_limits[0] = 2;
+        candidate.stats.integers.extend([
+            ("CA_PHYSICAL".into(), 20),
+            ("CA_TOUGHNESS".into(), 3),
+            ("EFE_WATER".into(), 1),
+            ("EFE_FIRE".into(), 2),
+        ]);
+        let unowned = candidate.clone();
+        let mut other = candidate.clone();
+        other.id = 3503;
+        other.stats.integers.insert("CA_PHYSICAL".into(), 5);
+        definitions.equipment.insert(3503, other);
+        definitions.equipment.insert(
+            3504,
+            EquipmentDefinition {
+                id: 3504,
+                ..unowned
+            },
+        );
+        let h = Harness::with_catalog("OpenPAL4", custom.clone());
+        {
+            let mut session = h.state.borrow_mut();
+            session.state_mut().set_in_team(3, true);
+            session
+                .state_mut()
+                .add_player_equip(3, 3501, &custom)
+                .unwrap();
+            session.state_mut().add_equipment(3503, 1);
+        }
+        h.key(38);
+        h.key(29);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 750. * scale, 245. * scale);
+        let signs = |expected: &[(&str, f64, f64, bool)]| {
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), 0., 0., false);
+            let calls = recorder.calls.borrow();
+            let actual: Vec<_> = calls
+                .iter()
+                .enumerate()
+                .filter(|(_, call)| {
+                    matches!(
+                        call, UiCall::TextAt { s, .. }
+                            if (s.starts_with('+') || s.starts_with('-')) && s != "--"
+                    )
+                })
+                .collect();
+            assert_eq!(
+                actual.len(),
+                expected.len(),
+                "native signed runs: {actual:?}"
+            );
+            for ((index, call), (text, x, y, positive)) in actual.into_iter().zip(expected) {
+                let color = if *positive {
+                    [20., 84., 208.]
+                } else {
+                    [204., 48., 0.]
+                };
+                assert!(
+                    matches!(call, UiCall::TextAt { s, x: px, y: py, size: Some(size), r,g,b,a }
+                    if s == text && (*px as f64-(ox+(x+19.5)*scale)).abs()<0.001
+                        && (*py as f64-y*scale).abs()<0.001
+                        && (*size as f64-13.*scale).abs()<0.001
+                        && (*r-color[0]/255.).abs()<0.0001 && (*g-color[1]/255.).abs()<0.0001
+                        && (*b-color[2]/255.).abs()<0.0001 && *a == 1.),
+                    "{call:?}"
+                );
+                assert!(matches!(
+                    calls[index - 1],
+                    UiCall::NativeTextStyle { font_idx: 0, .. }
+                ));
+            }
+        };
+        let original = serde_json::to_value(h.state.borrow().state()).unwrap();
+        signs(&[]);
+        assert_eq!(h.bridge.equipment_comparison_delta(0, 3502, 5), 0);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            original
+        );
+        h.state.borrow_mut().state_mut().player_mut(0).level = 2;
+        let mut expected = h.state.borrow().state().clone();
+        signs(&[
+            ("+10", 189., 392., true),
+            ("-5", 189., 417., false),
+            ("-4", 283., 391., false),
+        ]);
+        {
+            let calls = recorder.calls.borrow();
+            for (text, x, y) in [
+                (" 34", 189., 392.),
+                (" 28", 189., 417.),
+                (" 15", 283., 391.),
+                (" 13", 283., 417.),
+            ] {
+                assert!(calls.iter().any(|call| matches!(call, UiCall::TextAt { s,x:px,y:py,r:0.,g:0.,b:0.,a:1.,.. }
+                    if s==text && (*px as f64-(ox+x*scale)).abs()<0.001 && (*py as f64-y*scale).abs()<0.001)));
+            }
+        }
+        assert!(!h.bridge.can_equip(0, 3504));
+        assert_eq!(h.bridge.equipment_comparison_delta(0, 3504, 5), 10);
+        for (role, id, field) in [
+            (-1, 3502, 5),
+            (4, 3502, 5),
+            (1, 3502, 5),
+            (0, 3000, 5),
+            (0, 3502, 10),
+        ] {
+            assert_eq!(h.bridge.equipment_comparison_delta(role, id, field), 0);
+        }
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+        h.key(51);
+        h.key(51);
+        expected.equip_from_inventory(0, 3502, &custom).unwrap();
+        assert_eq!(h.bridge.equipped_item(0, 0), 3502);
+        assert_eq!(h.bridge.inventory_item(2, 0, 0), 3501);
+        assert_eq!(h.bridge.equipment_comparison_delta(0, 3501, 5), -10);
+        signs(&[]);
+        h.key(42);
+        signs(&[("-15", 189., 392., false)]);
+        h.key(17);
+        signs(&[]);
+        h.key(17);
+        signs(&[
+            ("-10", 189., 392., false),
+            ("+5", 189., 417., true),
+            ("+4", 283., 391., true),
+        ]);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+    }
+}
+
+#[test]
+fn equipment_comparisons_follow_native_accessory_replacement_without_matching_definition_ids() {
+    let mut custom = catalog();
+    let definitions = Rc::get_mut(&mut custom).unwrap();
+    for (id, physical) in [(3667, 2), (3668, 8), (3669, 4)] {
+        let mut item = definitions.equipment[&3502].clone();
+        item.id = id;
+        item.kind = EquipmentType::Accessory;
+        item.stats.integers.insert("CA_PHYSICAL".into(), physical);
+        definitions.equipment.insert(id, item);
+    }
+    let h = Harness::with_catalog("OpenPAL4", custom.clone());
+    for (equipped, delta) in [(None, 4), (Some(3667), 4), (Some(3668), 2)] {
+        if let Some(id) = equipped {
+            h.state
+                .borrow_mut()
+                .state_mut()
+                .add_player_equip(0, id, &custom)
+                .unwrap();
+        }
+        let expected = serde_json::to_value(h.state.borrow().state()).unwrap();
+        assert_eq!(h.bridge.equipment_comparison_delta(0, 3669, 5), delta);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            expected
+        );
+    }
+    h.state.borrow_mut().state_mut().add_equipment(3668, 1);
+    let expected = serde_json::to_value(h.state.borrow().state()).unwrap();
+    assert_eq!(h.bridge.equipment_comparison_delta(0, 3668, 5), 6);
+    assert_eq!(
+        serde_json::to_value(h.state.borrow().state()).unwrap(),
+        expected
+    );
 }
 
 #[test]
@@ -4290,10 +6838,15 @@ fn equipment_labels_follow_native_slot_order_and_show_element_stats() {
             .borrow_mut()
             .state_mut()
             .player_mut(0)
-            .effective_stats
+            .base_stats
             .integers
             .insert(field.into(), 17 + index as i32);
     }
+    h.state
+        .borrow_mut()
+        .state_mut()
+        .recalculate_player(0, &catalog)
+        .unwrap();
     h.key(38);
     h.key(29);
     let (recorder, ui) = RecordingUiHost::create();
@@ -4316,11 +6869,12 @@ fn equipment_labels_follow_native_slot_order_and_show_element_stats() {
         );
     }
     for index in 0..5 {
-        let text = (17 + index).to_string();
+        let text = format!(" {}", 17 + index);
+        let expected_y = [391., 417., 442., 468., 493.][index as usize];
         assert!(
             calls.iter().any(|call| {
                 matches!(call, UiCall::TextAt { s, x, y, .. }
-                if s == &text && *x == 283. && *y == 391. + index as f32 * 25.)
+                if s == &text && *x == 283. && *y == expected_y)
             }),
             "missing elemental equipment stat {index}"
         );
@@ -4376,30 +6930,30 @@ fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
             .borrow()
             .iter()
             .find_map(|call| match call {
-                UiCall::TextAt { s, y, .. } if s == "Material 3120" => Some(*y),
+                UiCall::TextAt { s, y, .. } if s == "Material 3132" => Some(*y),
                 _ => None,
             })
             .unwrap();
         recorder.mouse_wheel_delta.set(-0.5);
-        h.frame(ui.clone(), ox + 410. * scale, 45. * scale, false);
+        h.frame(ui.clone(), ox + 410. * scale, 70. * scale, false);
         recorder.mouse_wheel_delta.set(0.);
         assert_eq!(first(), 0);
         assert!(
-            (scroll() - 9.45).abs() < 0.001,
+            (scroll() - 8.15).abs() < 0.001,
             "wheel deltas retain sub-row precision"
         );
         h.key(-1);
         h.frame(ui.clone(), 0., 0., false);
         assert!(
-            (scroll() - 9.45).abs() < 0.001,
+            (scroll() - 8.15).abs() < 0.001,
             "an idle tick must preserve pixel scrolling"
         );
         recorder.calls.borrow_mut().clear();
         h.frame(ui.clone(), 0., 0., false);
         assert!(
             recorder.calls.borrow().iter().any(|call| {
-                matches!(call,UiCall::TextAt { s,y,.. } if s=="Material 3120"
-                && (*y-(original_y-9.45*scale as f32)).abs()<0.001)
+                matches!(call,UiCall::TextAt { s,y,.. } if s=="Material 3132"
+                && (*y-(original_y-8.15*scale as f32)).abs()<0.001)
             }),
             "row text must move with the continuous content offset"
         );
@@ -4410,13 +6964,13 @@ fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
             "a clipped row must not capture clicks above the list"
         );
         h.click(&ui, ox + 667. * scale, 210. * scale);
-        assert_eq!(first(), 1);
-        assert!((scroll() - 28.35).abs() < 0.001);
+        assert_eq!(first(), 0);
+        assert!((scroll() - 24.45).abs() < 0.001);
         h.frame(ui.clone(), ox + 667. * scale, 95. * scale, true);
         h.frame(ui.clone(), ox + 667. * scale, 190. * scale, true);
         h.frame(ui.clone(), ox + 667. * scale, 190. * scale, false);
         assert_eq!(first(), 7);
-        assert_eq!(scroll(), 189.);
+        assert_eq!(scroll(), 215.);
         assert_eq!(h.bridge.item_quantity(3120), 1);
         h.key(40);
         assert_eq!(
@@ -4439,7 +6993,7 @@ fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
                 .unwrap()
         };
         assert_eq!(
-            row_y("Material 3121") - row_y("Material 3120"),
+            row_y("Material 3131") - row_y("Material 3132"),
             27. * scale as f32,
             "native row pitch includes rounded SimSun line spacing, separator and item extent"
         );
@@ -4452,9 +7006,9 @@ fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
             "inventory selection must use native atlas artwork"
         );
         recorder.mouse_wheel_delta.set(-0.5);
-        h.frame(ui.clone(), ox + 410. * scale, 45. * scale, false);
+        h.frame(ui.clone(), ox + 410. * scale, 70. * scale, false);
         recorder.mouse_wheel_delta.set(0.);
-        h.click(&ui, ox + 410. * scale, 65. * scale);
+        h.click(&ui, ox + 410. * scale, 95. * scale);
         let captured = h
             .host
             .call_returning_data("action_item", vec![h.menu.clone()])
@@ -4467,11 +7021,12 @@ fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
         assert_eq!(h.action_mode(), -1);
         h.frame(ui.clone(), 0., 0., false);
         h.click(&ui, ox + 667. * scale, 150. * scale);
-        assert_eq!(
-            scroll(),
-            189.,
-            "track paging uses the viewport height and clamps at the end"
+        assert!(
+            (scroll() - 171.15).abs() < 0.001,
+            "track paging uses the viewport height"
         );
+        h.click(&ui, ox + 667. * scale, 195. * scale);
+        assert_eq!(scroll(), 215., "track paging clamps at the end");
         for id in 3120..3133 {
             h.state
                 .borrow_mut()

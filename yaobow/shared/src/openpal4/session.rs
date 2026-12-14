@@ -88,6 +88,7 @@ pub struct Pal4SessionTransient {
     menu_tab: Cell<Option<i32>>,
     menu_forced: Cell<bool>,
     portable_save: Cell<bool>,
+    portable_property_category: Cell<Option<i32>>,
     menu_input_cooldown: Cell<u8>,
     menu_host_available: Cell<bool>,
     /// `true` while a `giShowWorldMap` continuation is waiting for
@@ -274,6 +275,16 @@ impl Pal4Session {
         true
     }
 
+    pub(crate) fn request_portable_save_in_category(&self, category: i32) -> bool {
+        if !self.request_portable_save() {
+            return false;
+        }
+        self.transient
+            .portable_property_category
+            .set(Some(category));
+        true
+    }
+
     pub(crate) fn request_system_action(&self, action: SystemAction) -> bool {
         if self.menu_tab() != Some(6)
             || self.system_busy()
@@ -304,11 +315,16 @@ impl Pal4Session {
         self.transient.system_message = message;
     }
 
-    pub fn close_menu(&self) {
+    pub fn close_menu(&mut self) {
         if self.portable_save_active() && self.system_busy() {
             return;
         }
         let returning = self.transient.portable_save.replace(false);
+        if returning {
+            if let Some(category) = self.transient.portable_property_category.take() {
+                self.state.record_property_use(category, 3182);
+            }
+        }
         self.transient
             .menu_tab
             .set(if returning { Some(1) } else { None });
@@ -696,7 +712,7 @@ mod tests {
 
     #[test]
     fn menu_requests_respect_grants_and_block_closing_input_without_changing_script_lock() {
-        let session = Pal4Session::new();
+        let mut session = Pal4Session::new();
         assert!(!session.request_menu(1, false));
         session.set_menu_host_available(true);
         assert!(session.request_menu(1, true));
@@ -736,6 +752,29 @@ mod tests {
         assert_eq!(session.take_system_action(), None);
         assert_eq!(session.menu_tab(), None);
         assert_eq!(session.system_message(), "");
+    }
+
+    #[test]
+    fn portable_property_use_cache_waits_for_hide_and_does_not_leak_through_restore() {
+        let mut session = Pal4Session::new();
+        session.set_menu_host_available(true);
+        session.state_mut().add_equipment(3182, 2);
+        assert!(session.request_menu(1, false));
+        assert!(session.request_portable_save_in_category(2));
+        session.state_mut().remove_equipment(3182, 1);
+        let before_hide = session.state().clone();
+        assert!(session.request_system_action(SystemAction::Save(96)));
+        session.close_menu();
+        assert_eq!(session.state().cached_property(2), 0);
+        session.take_system_action();
+        session.finish_system_action("save failed".into());
+        assert_eq!(session.state().cached_property(2), 0);
+        session.close_menu();
+        assert_eq!(session.state().cached_property(2), 3182);
+        session.restore_saved_state(before_hide);
+        session.close_menu();
+        assert_eq!(session.state().cached_property(2), 0);
+        assert!(!session.portable_save_active());
     }
 
     #[test]

@@ -159,6 +159,10 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     recent_properties: Vec<i32>,
     #[serde(default)]
+    property_acquisition_order: Vec<i32>,
+    #[serde(default)]
+    property_use_cache: [i32; 5],
+    #[serde(default)]
     recent_equipment: Vec<RecentEquipment>,
     #[serde(default)]
     next_equipment_instance: u64,
@@ -227,6 +231,8 @@ impl Pal4PersistentState {
             effect_activations: HashMap::new(),
             model_activations: HashMap::new(),
             recent_properties: Vec::new(),
+            property_acquisition_order: Vec::new(),
+            property_use_cache: [0; 5],
             recent_equipment: Vec::new(),
             next_equipment_instance: 0,
             script_globals: Vec::new(),
@@ -855,6 +861,28 @@ impl Pal4PersistentState {
 
     // --- Inventory / equipment ----------------------------------------
 
+    pub fn property_inventory_ids(&self) -> impl Iterator<Item = i32> + '_ {
+        self.property_acquisition_order.iter().rev().copied()
+    }
+
+    pub fn cached_property(&self, category: i32) -> i32 {
+        self.property_use_cache
+            .get(category as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn record_property_use(&mut self, category: i32, id: i32) {
+        let cached = if self.inventory.get(&id).copied().unwrap_or(0) > 0 {
+            id
+        } else {
+            0
+        };
+        if let Some(value) = self.property_use_cache.get_mut(category as usize) {
+            *value = cached;
+        }
+    }
+
     pub fn add_equipment(&mut self, equip_id: i32, count: i32) {
         let before = self.equipment_count(equip_id);
         self.change_equipment_count(equip_id, count);
@@ -905,6 +933,7 @@ impl Pal4PersistentState {
         *entry = entry.saturating_add(count).max(0);
         if *entry == 0 {
             self.inventory.remove(&equip_id);
+            self.forget_property_stack(equip_id);
         }
     }
 
@@ -922,12 +951,16 @@ impl Pal4PersistentState {
             catalog.properties.contains_key(&id),
             "unknown PAL4 property {id}"
         );
-        let quantity = self.equipment_count(id).saturating_add(count).clamp(0, 99);
+        let before = self.equipment_count(id);
+        let quantity = before.saturating_add(count).clamp(0, 99);
         if quantity == 0 {
             self.inventory.remove(&id);
-            self.recent_properties.retain(|&recent| recent != id);
+            self.forget_property_stack(id);
         } else {
             self.inventory.insert(id, quantity);
+            if before == 0 {
+                self.property_acquisition_order.push(id);
+            }
             if count > 0 {
                 self.recent_properties.retain(|&recent| recent != id);
                 if self.recent_properties.len() >= 6 {
@@ -937,6 +970,17 @@ impl Pal4PersistentState {
             }
         }
         Ok(())
+    }
+
+    fn forget_property_stack(&mut self, id: i32) {
+        self.property_acquisition_order.retain(|&item| item != id);
+        self.recent_properties.retain(|&recent| recent != id);
+        // Native caches hold bag-record handles, which do not survive reacquisition.
+        for cached in &mut self.property_use_cache {
+            if *cached == id {
+                *cached = 0;
+            }
+        }
     }
 
     pub fn has_equipment(&self, equip_id: i32) -> bool {
@@ -1345,7 +1389,7 @@ mod tests {
     }
 
     #[test]
-    fn recent_properties_refresh_cap_and_clear_only_when_exhausted() {
+    fn property_base_order_and_recency_have_distinct_saved_stack_lifetimes() {
         use crate::openpal4::gameplay::PropertyDefinition;
         let mut catalog = catalog();
         for id in 3000..3008 {
@@ -1372,6 +1416,11 @@ mod tests {
         for id in 3000..3008 {
             state.add_property(id, 2, &catalog).unwrap();
         }
+        let original_order: Vec<_> = (3000..3008).rev().collect();
+        assert_eq!(
+            state.property_inventory_ids().collect::<Vec<_>>(),
+            original_order
+        );
         assert_eq!(
             state.recent_inventory_ids(false),
             [3007, 3006, 3005, 3004, 3003, 3002]
@@ -1380,19 +1429,40 @@ mod tests {
         state.add_property(3003, 1, &catalog).unwrap();
         assert_eq!(state.equipment_count(3003), 99);
         assert_eq!(
+            state.property_inventory_ids().collect::<Vec<_>>(),
+            original_order
+        );
+        assert_eq!(
             state.recent_inventory_ids(false),
             [3003, 3007, 3006, 3005, 3004, 3002]
         );
         state.add_property(3003, -1, &catalog).unwrap();
         assert_eq!(state.recent_inventory_ids(false)[0], 3003);
+        assert_eq!(
+            state.property_inventory_ids().collect::<Vec<_>>(),
+            original_order
+        );
         state.add_property(3003, -98, &catalog).unwrap();
         state.add_property(3000, 0, &catalog).unwrap();
-        let restored: Pal4PersistentState =
+        let mut restored: Pal4PersistentState =
             serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(
             restored.recent_inventory_ids(false),
             [3007, 3006, 3005, 3004, 3002]
         );
+        assert_eq!(
+            restored.property_inventory_ids().collect::<Vec<_>>(),
+            [3007, 3006, 3005, 3004, 3002, 3001, 3000]
+        );
+        restored.add_property(3003, 1, &catalog).unwrap();
+        assert_eq!(
+            restored.property_inventory_ids().collect::<Vec<_>>(),
+            [3003, 3007, 3006, 3005, 3004, 3002, 3001, 3000]
+        );
+        let unchanged = serde_json::to_value(&restored).unwrap();
+        assert!(restored.add_property(9999, 1, &catalog).is_err());
+        restored.add_property(3003, 0, &catalog).unwrap();
+        assert_eq!(serde_json::to_value(&restored).unwrap(), unchanged);
     }
 
     #[test]

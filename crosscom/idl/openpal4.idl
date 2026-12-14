@@ -131,6 +131,8 @@ interface IPal4MenuState: IUnknown {
     int play_seconds(bool current_session);
     int inventory_count(int tab, int category);
     int inventory_item(int tab, int category, int index);
+    // Role-aware backpack presentation, including New; acquisition history is unchanged.
+    int equipment_item(int role, int category, int index);
     int item_quantity(int id);
     &str item_name(int id);
     &str item_description(int id);
@@ -138,11 +140,15 @@ interface IPal4MenuState: IUnknown {
     int item_price(int id);
     // Per-role equip level; nonpositive means incompatible.
     int equipment_level_limit(int role, int id);
+    // Read-only backpack replacement preview; same stat fields as member_value.
+    int equipment_comparison_delta(int role, int id, int field);
     int equipped_item(int role, int position);
     bool can_equip(int role, int id);
     bool equip(int role, int id);
     bool can_use(int role, int id);
     bool use_item(int role, int id);
+    // Native use-cache belongs to the displayed category; New uses -1.
+    bool use_item_in_category(int role, int id, int category);
     int item_target(int id);
     bool can_target(int role, int id);
     bool can_discard(int id);

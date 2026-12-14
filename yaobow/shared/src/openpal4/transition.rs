@@ -87,7 +87,7 @@ pub(crate) fn finish_menu_restore(
     let snapshot = vm.vm_context_mut().session_mut().restore_saved_state(state);
     vm.g.borrow_mut().restore_globals(&snapshot.script_globals);
     OpenPAL4Director::apply_snapshot(vm.vm_context_mut(), &snapshot);
-    vm.vm_context.session().close_menu();
+    vm.vm_context_mut().session_mut().close_menu();
     log::info!("Game loaded from slot {slot} (System menu)");
 }
 

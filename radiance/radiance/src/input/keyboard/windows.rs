@@ -8,11 +8,11 @@ impl KeyboardInput {
         let mut action: Box<dyn FnMut(Key)>;
         match msg.message {
             winuser::WM_KEYDOWN => {
-                // The 31 lsb == 0 represents the key was up before this WM_KEYDOWN
+                // Bit 30 distinguishes host repeats from the initial press.
                 let pressed = (msg.lParam & 0x40000000) == 0;
                 action = Box::new(move |key| {
                     states[key as usize].set_down(true);
-                    states[key as usize].set_pressed(pressed);
+                    states[key as usize].record_press(!pressed);
                 });
             }
             winuser::WM_KEYUP => {

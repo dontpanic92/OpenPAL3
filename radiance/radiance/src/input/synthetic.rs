@@ -30,6 +30,8 @@ struct SyntheticKey {
     held: bool,
     /// Set by `tap` / `down`; cleared by [`SyntheticInputBridge::end_frame`].
     pressed: bool,
+    /// Another explicit `down` while held; separate from the initial press edge.
+    repeated: bool,
     /// Set by `up` / `tap`; cleared by [`SyntheticInputBridge::end_frame`].
     released: bool,
     /// `true` if this slot was modified before the next `end_frame`;
@@ -60,13 +62,15 @@ impl SyntheticInputBridge {
         }
     }
 
-    /// Begin a held key. Subsequent `get_key_state` calls report
-    /// `is_down = true` and `pressed = true` for this frame.
+    /// Begin a held key, or deliver a repeat when it is already held.
+    /// Repeats do not create another `pressed` edge.
     pub fn press_down(&self, key: Key) {
         let mut keys = self.keys.borrow_mut();
         let slot = &mut keys[key as usize];
         if !slot.held {
             slot.pressed = true;
+        } else {
+            slot.repeated = true;
         }
         slot.held = true;
         slot.dirty = true;
@@ -126,6 +130,7 @@ impl SyntheticInputBridge {
             }
             slot.pressed = false;
             slot.released = false;
+            slot.repeated = false;
             if !slot.held {
                 slot.dirty = false;
             }
@@ -143,11 +148,15 @@ impl InputEngine for SyntheticInputBridge {
             return inner;
         }
 
-        KeyState::new(
+        let mut state = KeyState::new(
             inner.is_down() || synth.held,
             inner.pressed() || synth.pressed,
             inner.released() || synth.released,
-        )
+        );
+        if inner.repeated() || synth.repeated {
+            state.record_press(true);
+        }
+        state
     }
 
     fn get_axis_state(&self, axis: Axis) -> AxisState {
@@ -201,11 +210,20 @@ mod tests {
         let s = b.get_key_state(Key::F);
         assert!(s.is_down());
         assert!(s.pressed());
+        assert!(!s.repeated());
 
         b.end_frame();
         let s = b.get_key_state(Key::F);
         assert!(s.is_down(), "held key stays down across end_frame");
         assert!(!s.pressed());
+        assert!(!s.repeated());
+
+        b.press_down(Key::F);
+        let s = b.get_key_state(Key::F);
+        assert!(s.is_down() && s.repeated() && !s.pressed());
+        b.end_frame();
+        let s = b.get_key_state(Key::F);
+        assert!(s.is_down() && !s.repeated() && !s.pressed());
 
         b.release(Key::F);
         let s = b.get_key_state(Key::F);
@@ -225,6 +243,27 @@ mod tests {
         b.end_frame();
         let s = b.get_key_state(Key::Space);
         assert!(!s.is_down() && !s.pressed() && !s.released());
+    }
+
+    #[test]
+    fn synthetic_overlay_preserves_inner_repeat_pulses() {
+        struct RepeatingInput;
+        impl InputEngine for RepeatingInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                let mut state = KeyState::new(true, false, false);
+                state.record_press(true);
+                state
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                AxisState::default()
+            }
+        }
+        let b = SyntheticInputBridge::new(Rc::new(RefCell::new(RepeatingInput)));
+        b.press_down(Key::Right);
+        assert!(b.get_key_state(Key::Right).repeated());
+        b.end_frame();
+        let state = b.get_key_state(Key::Right);
+        assert!(state.repeated() && !state.pressed());
     }
 
     #[test]

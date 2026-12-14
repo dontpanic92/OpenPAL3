@@ -50,6 +50,9 @@ fn apply_key(states: &mut [KeyState], state: ElementState, code: KeyCode) {
     let key = map_keycode(code);
     match state {
         ElementState::Pressed => {
+            if states[key as usize].is_down() {
+                states[key as usize].record_press(true);
+            }
             states[key as usize].set_down(true);
             states[key as usize].set_pressed(true);
         }
@@ -114,6 +117,21 @@ fn map_keycode(code: KeyCode) -> Key {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_repeat_is_a_pulse_not_continuous_held_state() {
+        let mut states = vec![KeyState::default(); Key::Unknown as usize + 1];
+        apply_key(&mut states, ElementState::Pressed, KeyCode::ArrowRight);
+        assert!(states[Key::Right as usize].pressed());
+        assert!(!states[Key::Right as usize].repeated());
+        states[Key::Right as usize].reset_action();
+        assert!(states[Key::Right as usize].is_down());
+        assert!(!states[Key::Right as usize].repeated());
+        apply_key(&mut states, ElementState::Pressed, KeyCode::ArrowRight);
+        assert!(states[Key::Right as usize].repeated());
+        states[Key::Right as usize].reset_action();
+        assert!(!states[Key::Right as usize].repeated());
+    }
 
     #[test]
     fn menu_keys_deliver_press_and_release_to_their_named_states() {

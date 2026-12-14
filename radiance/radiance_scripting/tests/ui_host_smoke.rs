@@ -20,6 +20,7 @@
 //! 4. `button` returns `bool` (encoded as `int 0/1` across the C ABI)
 //!    so scripts can branch on click.
 
+use p7::interpreter::context::Data;
 use radiance_scripting::ScriptHost;
 use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
@@ -34,6 +35,37 @@ pub fn entry(ui: &radiance.IUiHost) -> int {
     0
 }
 "#;
+
+#[test]
+fn tinted_sprite_preserves_color_geometry_and_uv_across_script_bridge() {
+    let host = ScriptHost::new();
+    host.load_source(
+        r#"
+        import radiance;
+        pub fn entry(ui: &radiance.IUiHost) {
+            ui.image_rect_tinted(-17, 18.0, 342.0, 170.0, 527.0,
+                0.125, 0.25, 0.75, 0.875, 0.5, 0.75, 1.0, 0.25);
+        }
+    "#,
+    )
+    .unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    let id = host.intern(ui);
+    host.call_void(
+        "entry",
+        vec![host.foreign_box("radiance.comdef.IUiHost", id).unwrap()],
+    )
+    .unwrap();
+    assert_eq!(
+        *recorder.calls.borrow(),
+        vec![UiCall::TintedImageRect {
+            texture_com_id: -17,
+            rect: [18., 342., 170., 527.],
+            uv: [0.125, 0.25, 0.75, 0.875],
+            color: [0.5, 0.75, 1., 0.25],
+        }]
+    );
+}
 
 #[test]
 fn rotated_sprite_preserves_pivot_angle_and_atlas_uv_across_script_bridge() {
@@ -508,6 +540,175 @@ fn native_text_wraps_measured_glyphs_and_preserves_explicit_line_breaks() {
 }
 
 #[test]
+fn native_sc_post_wrap_uses_reserved_widths_and_does_not_cross_hard_breaks() {
+    let (recorder, ui) = RecordingUiHost::create();
+    for scale in [1., 1.5, 2.] {
+        for (text, width, expected) in [
+            (
+                "AB\"\"\u{754c}",
+                32.5,
+                vec![
+                    (0., 0, "A"),
+                    (13., 0, "B"),
+                    (26., 0, "\""),
+                    (0., 1, "\""),
+                    (9.75, 1, "\u{754c}"),
+                ],
+            ),
+            (
+                "AB\"\"\u{754c}",
+                32.49,
+                vec![(0., 0, "A"), (13., 0, "B"), (0., 1, "\"\"\u{754c}")],
+            ),
+            (
+                "AB\"\"\n\"\u{754c}",
+                32.5,
+                vec![(0., 0, "AB\"\""), (0., 1, "\"\u{754c}")],
+            ),
+        ] {
+            recorder.calls.borrow_mut().clear();
+            ui.text_at_native_sc(
+                1,
+                10. * scale,
+                20. * scale,
+                13. * scale,
+                width * scale,
+                10. * scale,
+                0.,
+                0.,
+                0.,
+                1.,
+                text,
+            );
+            let calls = recorder.calls.borrow();
+            let runs: Vec<_> = calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { x, y, s, .. } => Some((*x, *y, s.as_str())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                runs,
+                expected
+                    .into_iter()
+                    .map(|(x, line, text)| (
+                        (10. + x) * scale,
+                        (20. + line as f32 * 23.) * scale,
+                        text,
+                    ))
+                    .collect::<Vec<_>>(),
+                "{text:?}, width {width}, scale {scale}"
+            );
+        }
+    }
+    recorder.calls.borrow_mut().clear();
+    ui.text_at_native(
+        1,
+        10.,
+        20.,
+        13.,
+        32.5,
+        10.,
+        0.,
+        0.,
+        0.,
+        1.,
+        "AB\"\"\u{754c}",
+    );
+    let lines: Vec<_> = recorder
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|call| match call {
+            UiCall::TextAt { s, .. } => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, ["AB\"\"", "\u{754c}"]);
+}
+
+#[test]
+fn native_sc_wrapping_repairs_only_authored_punctuation_at_soft_boundaries() {
+    let host = ScriptHost::new();
+    host.load_source(
+        r#"
+        import radiance;
+        pub fn draw(ui: &radiance.IUiHost, which: int, scale: float) {
+            let texts: array<string> = ["甲乙丙丁，戊","甲乙丙（丁戊","甲乙丙，，，丁",
+                "甲乙ABCD，丁","甲乙（\n，丙","甲乙丙丁","（甲，乙","甲，乙","甲乙丙丁,戊"];
+            let widths: array<float> = [52.0,52.0,52.0,39.0,52.0,52.0,13.0,0.0,52.0];
+            ui.text_at_native_sc(1,10.0*scale,20.0*scale,13.0*scale,widths[which]*scale,
+                10.0*scale,0.0,0.0,0.0,1.0,texts[which]);
+        }
+        pub fn plain(ui: &radiance.IUiHost) {
+            ui.text_at_native(1,10.0,20.0,13.0,52.0,10.0,0.0,0.0,0.0,1.0,"甲乙丙丁，戊");
+        }
+        "#,
+    )
+    .unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    let id = host.intern(ui);
+    let ui = host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    let expected: &[&[&str]] = &[
+        &["甲乙丙", "丁，戊"],
+        &["甲乙丙", "（丁戊"],
+        &["甲乙", "丙，，，", "丁"],
+        &["甲乙AB", "CD，丁"],
+        &["甲乙（", "，丙"],
+        &["甲乙丙丁"],
+        &["（", "甲", "，", "乙"],
+        &["甲，乙"],
+        &["甲乙丙丁", ",戊"],
+    ];
+    for scale in [1., 1.5, 2.] {
+        for (case, expected) in expected.iter().enumerate() {
+            recorder.calls.borrow_mut().clear();
+            host.call_void(
+                "draw",
+                vec![ui.clone(), Data::Int(case as i64), Data::Float(scale)],
+            )
+            .unwrap();
+            let calls = recorder.calls.borrow();
+            let mut lines: Vec<(f32, f32, String)> = Vec::new();
+            for call in calls.iter() {
+                if let UiCall::TextAt { x, y, s, .. } = call {
+                    match lines.last_mut() {
+                        Some((_, top, text)) if *top == *y => text.push_str(s),
+                        _ => lines.push((*x, *y, s.clone())),
+                    }
+                }
+            }
+            assert_eq!(
+                lines,
+                expected
+                    .iter()
+                    .enumerate()
+                    .map(|(line, text)| (
+                        (10. * scale) as f32,
+                        ((20. + 23. * line as f64) * scale) as f32,
+                        text.to_string()
+                    ))
+                    .collect::<Vec<_>>(),
+                "case {case}, scale {scale}"
+            );
+        }
+    }
+    recorder.calls.borrow_mut().clear();
+    host.call_void("plain", vec![ui]).unwrap();
+    let lines: Vec<_> = recorder
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|call| match call {
+            UiCall::TextAt { s, .. } => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, ["甲乙丙丁", "，戊"]);
+}
+
+#[test]
 fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
     use radiance_scripting::services::ui_host::{ImguiFrameState, ImguiUiHost, with_imgui_frame};
 
@@ -533,6 +734,8 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
             });
             ui.style_alpha(0.25, () => {
                 ui.image_rect(2, 300.0, 0.0, 310.0, 10.0, 0.0, 0.0, 1.0, 1.0);
+                ui.image_rect_tinted(4, 340.0, 0.0, 350.0, 10.0, 0.125, 0.25, 0.75, 0.875,
+                    147.0/255.0, 185.0/255.0, 222.0/255.0, 0.5);
             });
             ui.image_rect(3, 320.0, 0.0, 330.0, 10.0, 0.0, 0.0, 1.0, 1.0);
         }
@@ -548,10 +751,82 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
     context.set_ini_filename(None);
     context.io_mut().display_size = [800.0, 600.0];
     context.io_mut().delta_time = 1.0 / 60.0;
+    context.fonts().add_font(&[imgui::FontSource::TtfData {
+        data: include_bytes!("../../radiance-assets/src/embed/fonts/SourceHanSerif-Regular.ttf"),
+        size_pixels: 13.,
+        config: None,
+    }]);
     context.fonts().build_rgba32_texture();
     context.fonts().tex_id = imgui::TextureId::new(1);
     let fonts = context.fonts().fonts().to_vec();
     let mut textures = NoTextures;
+
+    for scale in [1., 1.5, 2.] {
+        for dpi in [1., 2.] {
+            let mut reference = Vec::new();
+            for formatted in [false, true] {
+                let ui = context.frame();
+                let mut frame = ImguiFrameState::new(ui, &mut textures, &fonts, dpi);
+                with_imgui_frame(&mut frame, || {
+                    let a = bridge.text_width_native(-1, 13. * scale, "A");
+                    let quote = bridge.text_width_native(-1, 13. * scale, "\"");
+                    let wide = bridge.text_width_native(-1, 13. * scale, "W");
+                    assert!(wide > quote && wide <= 2. * a + quote);
+                    let reserved = 2. * a + 2. * quote;
+                    if formatted {
+                        bridge.text_at_native_sc(
+                            -1,
+                            40.,
+                            150.,
+                            13. * scale,
+                            reserved + quote,
+                            10. * scale,
+                            0.,
+                            0.,
+                            0.,
+                            1.,
+                            "AA\"\"W",
+                        );
+                    } else {
+                        for (x, line, text) in [
+                            (0., 0., "A"),
+                            (a + quote, 0., "A"),
+                            (reserved, 0., "\""),
+                            (0., 1., "\""),
+                            (quote * 1.5, 1., "W"),
+                        ] {
+                            bridge.text_at_native(
+                                -1,
+                                40. + x,
+                                150. + line * 23. * scale,
+                                13. * scale,
+                                0.,
+                                0.,
+                                0.,
+                                0.,
+                                0.,
+                                1.,
+                                text,
+                            );
+                        }
+                    }
+                });
+                let data = context.render();
+                let mut vertices = Vec::new();
+                for list in data.draw_lists() {
+                    for vertex in list.vtx_buffer() {
+                        vertices.push((vertex.pos, vertex.uv, vertex.col));
+                    }
+                }
+                assert!(!vertices.is_empty());
+                if formatted {
+                    assert_eq!(vertices, reference, "SC runs at scale {scale}, DPI {dpi}");
+                } else {
+                    reference = vertices;
+                }
+            }
+        }
+    }
 
     for in_window in [false, true] {
         for dpi in [1.0, 2.0] {
@@ -561,6 +836,18 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
                 with_imgui_frame(&mut frame, || {
                     assert_eq!(bridge.text_line_height_native(-1, 13.), 13.);
                     assert_eq!(bridge.text_line_height_native(-1, 26.), 26.);
+                    assert_eq!(
+                        bridge.pixel_aligned_native(28.5),
+                        if dpi == 1. { 29. } else { 28.5 }
+                    );
+                    assert_eq!(
+                        bridge.pixel_aligned_native(12.25),
+                        if dpi == 1. { 12. } else { 12.5 }
+                    );
+                    assert_eq!(
+                        bridge.pixel_aligned_native(-0.75),
+                        if dpi == 1. { 0. } else { -0.5 }
+                    );
                     for invalid in [0., -1., f32::NAN, f32::INFINITY] {
                         assert_eq!(bridge.text_line_height_native(-1, invalid), 0.);
                     }
@@ -587,6 +874,13 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
                     "sprite opacity must follow the style scope and restore afterward"
                 );
             }
+            assert!(data.draw_lists().any(|list| {
+                list.vtx_buffer().iter().any(|vertex| {
+                    vertex.pos == [340. * dpi, 0.]
+                        && vertex.col == [147, 185, 222, 32]
+                        && vertex.uv == [0.125, 0.25]
+                })
+            }));
             assert!(data.draw_lists().any(|list| {
                 list.commands().any(|command| {
                     matches!(command, imgui::DrawCmd::Elements { cmd_params, .. }

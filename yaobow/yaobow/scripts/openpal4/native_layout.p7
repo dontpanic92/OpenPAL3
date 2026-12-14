@@ -3,6 +3,14 @@ import radiance;
 import radiance_scripting.ui as geometry;
 
 pub struct Sprite(pub texture: int, u0: float, v0: float, u1: float, v1: float) {
+    pub fn draw_tinted(self: &Self, ui: &radiance.IUiHost, r: geometry.Rect, ox: float, oy: float,
+        scale: float, red: float, green: float, blue: float) {
+        if self.texture != 0 {
+            ui.image_rect_tinted(self.texture, ox + r.x * scale, oy + r.y * scale,
+                ox + (r.x + r.w) * scale, oy + (r.y + r.h) * scale,
+                self.u0, self.v0, self.u1, self.v1,red,green,blue,1.0);
+        }
+    }
     pub fn draw(self: &Self, ui: &radiance.IUiHost, r: geometry.Rect, ox: float, oy: float, scale: float) {
         if self.texture != 0 {
             ui.image_rect(self.texture, ox + r.x * scale, oy + r.y * scale,

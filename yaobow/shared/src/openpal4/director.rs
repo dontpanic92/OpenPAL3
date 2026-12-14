@@ -867,7 +867,7 @@ impl IDirectorImpl for OpenPAL4Director {
                 )
             };
             {
-                let session = session.borrow();
+                let mut session = session.borrow_mut();
                 if session
                     .menu_tab()
                     .is_some_and(|tab| !session.state().menu_enabled(tab))

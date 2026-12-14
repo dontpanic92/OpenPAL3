@@ -65,6 +65,9 @@ impl radiance_scripting::comdef::services::IInputServiceImpl for TestInput {
     fn key_pressed(&self, key: i32) -> bool {
         key == 38 && self.0.get()
     }
+    fn key_pressed_or_repeated(&self, key: i32) -> bool {
+        self.key_pressed(key)
+    }
     fn key_down(&self, _: i32) -> bool {
         false
     }

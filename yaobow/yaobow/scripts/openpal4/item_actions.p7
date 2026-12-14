@@ -10,6 +10,7 @@ pub struct ItemActions(
     pub dialog: &native.NativeLayout,
     panels: array<&native.Sprite>, buttons: array<&native.Sprite>,
     pub mode: int, pub tab: int, pub item: int, pub role: int,
+    category: int,
     pub rebuild_list: bool, pub equipped_detail: int,
     pub x: float, pub y: float, focus: int,
     pointer_x: float, pointer_y: float, pointer_ready: bool, target_keyboard: bool, held: int, message: string,
@@ -35,8 +36,9 @@ pub struct ItemActions(
         self.mode = -1; self.held = -1; self.rebuild_list = false; self.equipped_detail = 0;
     }
     pub fn active(self: &Self) -> bool { self.mode >= 0 }
-    pub fn open(self: &Self, tab: int, role: int, item: int, x: float, y: float) {
+    pub fn open(self: &Self, tab: int, role: int, item: int, x: float, y: float, category: int) {
         self.tab = tab; self.role = role; self.item = item;
+        self.category = category;
         self.x = x; self.y = y;
         self.mode = 0; self.held = -1;
         self.focus = if self.enabled() { 0 } else { if self.game.can_discard(item) { 1 } else { -1 } };
@@ -68,7 +70,7 @@ pub struct ItemActions(
     fn confirm_target(self: &Self, role: int) {
         if role < 0 || role >= 4 || !self.game.can_target(role,self.item) { return; }
         self.role = role;
-        let ok = self.game.use_item(role,self.item);
+        let ok = self.game.use_item_in_category(role,self.item,self.category);
         self.rebuild_list = ok;
         self.finish(ok,"目前无法使用");
         if ok && self.game.item_quantity(self.item) > 0 {
@@ -87,7 +89,7 @@ pub struct ItemActions(
         if target == 1 || target == 3 {
             self.mode = 1; self.held = -1;
             self.reset_target_focus(); self.target_keyboard = false;
-        } else { self.finish(self.game.use_item(self.role,self.item),"目前无法使用"); }
+        } else { self.finish(self.game.use_item_in_category(self.role,self.item,self.category),"目前无法使用"); }
     }
     pub fn tick(self: &Self) {
         if self.mode == 1 {
@@ -360,7 +362,7 @@ pub fn confirmation_text(ui: &radiance.IUiHost, r: gui.Rect, prefix: string, nam
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &ItemActions {
-    &ItemActions(game,input,native.make(null),native.make(null),native.make(null),[],[],-1,-1,0,0,false,0,0.0,0.0,-1,0.0,0.0,false,false,-1,"")
+    &ItemActions(game,input,native.make(null),native.make(null),native.make(null),[],[],-1,-1,0,0,-1,false,0,0.0,0.0,-1,0.0,0.0,false,false,-1,"")
 }
 
 fn number(n: int) -> string {

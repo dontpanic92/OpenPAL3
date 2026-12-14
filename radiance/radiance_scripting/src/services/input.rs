@@ -33,6 +33,11 @@ impl IInputServiceImpl for InputService {
             .pressed()
     }
 
+    fn key_pressed_or_repeated(&self, keycode: i32) -> bool {
+        let state = self.input.borrow().get_key_state(key_from_i32(keycode));
+        state.pressed() || state.repeated()
+    }
+
     fn mouse_x(&self) -> f32 {
         // The current InputEngine trait exposes keys and axes but no mouse position.
         0.0
@@ -153,5 +158,39 @@ fn key_from_i32(keycode: i32) -> Key {
         51 => Key::Enter,
         52 => Key::Tab,
         _ => Key::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use radiance::input::{Axis, AxisState, KeyState, SyntheticInputBridge};
+
+    struct IdleInput;
+    impl InputEngine for IdleInput {
+        fn get_key_state(&self, _: Key) -> KeyState {
+            KeyState::default()
+        }
+        fn get_axis_state(&self, _: Axis) -> AxisState {
+            AxisState::default()
+        }
+    }
+
+    #[test]
+    fn host_repeat_query_does_not_change_legacy_synthetic_press_edges() {
+        let inner = Rc::new(RefCell::new(IdleInput));
+        let bridge = Rc::new(RefCell::new(SyntheticInputBridge::new(inner)));
+        let service = InputService::create(bridge.clone());
+        bridge.borrow().press_down(Key::Right);
+        assert!(service.key_pressed(41) && service.key_pressed_or_repeated(41));
+        bridge.borrow().end_frame();
+        assert!(service.key_down(41));
+        assert!(!service.key_pressed(41) && !service.key_pressed_or_repeated(41));
+        bridge.borrow().press_down(Key::Right);
+        assert!(!service.key_pressed(41) && service.key_pressed_or_repeated(41));
+        bridge.borrow().end_frame();
+        assert!(service.key_down(41) && !service.key_pressed_or_repeated(41));
+        bridge.borrow().release(Key::Right);
+        assert!(!service.key_down(41) && !service.key_pressed_or_repeated(41));
     }
 }

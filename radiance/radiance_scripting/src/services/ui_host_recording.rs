@@ -218,6 +218,12 @@ pub enum UiCall {
         u1: f32,
         v1: f32,
     },
+    TintedImageRect {
+        texture_com_id: i32,
+        rect: [f32; 4],
+        uv: [f32; 4],
+        color: [f32; 4],
+    },
     RotatedImage {
         texture_com_id: i32,
         rect: [f32; 4],
@@ -759,6 +765,29 @@ impl IUiHostImpl for HostFacade {
             v1,
         });
     }
+    fn image_rect_tinted(
+        &self,
+        texture_com_id: i32,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        u0: f32,
+        v0: f32,
+        u1: f32,
+        v1: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) {
+        self.inner.record(UiCall::TintedImageRect {
+            texture_com_id,
+            rect: [x0, y0, x1, y1],
+            uv: [u0, v0, u1, v1],
+            color: [r, g, b, a],
+        });
+    }
     fn image_rotated(
         &self,
         texture_com_id: i32,
@@ -943,6 +972,55 @@ impl IUiHostImpl for HostFacade {
             });
         }
     }
+    fn text_at_native_sc(
+        &self,
+        font_idx: i32,
+        x: f32,
+        y: f32,
+        size: f32,
+        width: f32,
+        line_space: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        s: &str,
+    ) {
+        let measured = self.inner.char_size.borrow().0;
+        let lines = super::ui_host::native_sc_text_runs(s, width, |ch| {
+            if measured > 0. {
+                measured
+            } else if ch.is_ascii() {
+                size * 0.5
+            } else {
+                size
+            }
+        });
+        self.inner.record(UiCall::NativeTextStyle {
+            font_idx,
+            width,
+            line_space,
+        });
+        for (line, runs) in lines.into_iter().enumerate() {
+            for (offset, text) in runs {
+                self.inner.record(UiCall::TextAt {
+                    x: x + offset,
+                    y: y + line as f32 * (size + line_space),
+                    size: Some(size),
+                    r,
+                    g,
+                    b,
+                    a,
+                    s: text,
+                });
+            }
+        }
+    }
+
+    fn pixel_aligned_native(&self, value: f32) -> f32 {
+        super::ui_host::native_pixel_alignment(value, 1.)
+    }
+
     fn text_line_height_native(&self, _font_idx: i32, size: f32) -> f32 {
         if size.is_finite() && size > 0. {
             size

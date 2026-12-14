@@ -720,6 +720,469 @@ creation, overwrite cancel/accept, successful position restoration, failed
 scene loading with the original world still rendered, unwritable destinations,
 audio persistence, and return-to-title. Existing user saves are not overwritten.
 
+#### Native audio-slider artwork
+
+The owned `SystemSetting.xml` places `ScroolAudio1` at (254,38), size
+323x38, and `ScroolAudio2` at (255,76), also 323x38. Both use a
+transparent `gy0:touming` container and `gy0:huakuai` /
+`gy0:huakuai2` normal/highlight thumb images. These images are 25x38
+in the shipped 800x600-auto-scaled `gy_0.imageset`. The tapered tracks
+already belong to the authored background; an extra filled line is not
+part of the widget.
+
+Oiram `OLSlider::refreshThumb` at RVA `0x00100860..0x001008a4`
+sets the thumb height to its whole parent height and its absolute width
+to the normal image width. `updateThumb` at `0x00100b30` uses the
+parent-minus-thumb width for travel and reverses the slider value.
+The game's System initialization at `0x004807d7..0x00480811` passes
+`1-gain` to CEGUI's `Slider::setCurrentValue`, so the visible thumb
+still moves right as gain increases. Its native-canvas left edge is
+`slider_x+gain*(slider_width-25)`.
+
+`OLSliderThumb::drawNormal` at `0x00102d10` and `drawHover` at
+`0x00102da0` draw their respective images over the full thumb rectangle.
+The pushed renderer at `0x000459c0` dispatches through the thumb's
+hover-renderer vtable slot, retaining the highlight during a captured
+drag even outside the widget. The p7 System screen now preserves these
+dimensions, travel and normal/hover/pushed artwork. Modal blocking
+suppresses underlying hover. The synthetic filled track was removed.
+
+Both focused audio-menu tests pass: the new 1x/1.5x/2x recording regression
+covers minimum/midpoint/maximum positions, full-height imagery, hover only
+over the thumb, outside-widget captured highlighting, cancellation,
+modal suppression, no extra filled track and unchanged canonical gameplay
+state. The existing independent-gain, clamping, capture and persistence-error
+regression also passes. Affected all-target checks, binary build, formatting
+and whitespace checks pass. Owned original-asset PID 97085 at 2560x1782
+verified both sliders' normal, hover, dragged-to-minimum and Escape-restored
+artwork without persisting an audio change. All ten user saves, fixture 96
+and the isolated audio configuration remained hash-identical; party,
+inventory and money were unchanged. The process, helper, fixture,
+configuration and credentials were removed; screenshots and logs remain.
+
+That artwork slice did not certify native slider input semantics.
+The pointer follow-up below replaces direct-position dragging and verifies
+track/wheel steps. Arrow controls for the supported sliders are implemented
+below, followed by entry/reentry focus; complete mixed-pointer focus
+presentation and native commit timing remain open.
+That artwork slice did not certify System typography or endpoint captions;
+the authored Settings-label follow-up below removes the fabricated overlays.
+Unsupported settings remain outside this change.
+
+#### Native audio-pointer gestures
+
+CEGUIBase `Thumb::onMouseButtonDown` at RVA `0x000a9030` captures
+the pointer's position within the thumb into fields `+0x778/+0x77c`.
+`onMouseMove` subtracts that grab offset at `0x000a8e3c` before
+clamping and publishing a new position. Pressing anywhere in the thumb
+must therefore preserve the gain, not jump to the pointer divided by
+the whole 323-pixel slider width. The p7 control now retains this offset
+and uses the actual 298-pixel thumb travel. A final pointer movement
+on the release frame is included. Captured motion outside the slider
+clamps to either endpoint.
+
+The base `Slider` constructor initializes `d_clickStep` (`+0x4b8`)
+to 0.01 at `0x00093916`. `onMouseButtonDown` at `0x00093d30`
+uses the direction from Oiram `OLSlider::getAdjustDirectionFromPoint`
+(`0x00100c30`) to adjust that single step. A click left/right of the
+thumb decreases/increases gain by 1%; holding the track neither starts
+a thumb drag nor follows the pointer or repeats the step. The exact
+right edge returns direction zero. `Slider::onMouseWheel` at
+`0x00093d90` subtracts `clickStep*wheel_delta` from its reversed
+stored value, so positive wheel motion increases gain by
+`0.01*delta`, including fractional deltas.
+
+The p7 renderer now distinguishes track gestures from thumb dragging,
+including their pressed artwork, and handles wheel input only over the
+relevant slider and outside a modal/captured gesture. Existing capture,
+Escape rollback, independent gains and explicit persistence-error feedback
+remain. Completed pointer gestures and wheel input use the existing
+configuration writer; this does not establish original config commit timing.
+
+All four focused audio-menu tests pass. Two new 1x/1.5x/2x regressions
+cover left/center/right thumb grabs without jumps, exact travel deltas,
+release-frame motion, endpoint clamping, outside capture and cancellation,
+single track steps without held repeat/drag artwork, signed/fractional
+wheel increments, modal/outside-wheel suppression and unchanged canonical
+gameplay state. A logically held track gesture also must not attempt
+persistence in the recording test. The existing artwork and
+gain/clamp/capture/persistence-error tests pass. Affected all-target checks,
+binary build, formatting and whitespace checks pass.
+
+Owned original-asset PID 98347 at 2560x1782 verified no-jump grabbing,
+drag/release, sound-drag cancellation, single left/right track increments,
+fractional wheel changes, clamping, outside-wheel no-op, and persisted
+independent gains in an isolated configuration. The requested 0.7 drag
+lands at 0.69998646 through the real fractional-coordinate input path;
+subsequent 1% and 2.5%-wheel deltas were checked against that measured
+baseline rather than rounding it to 0.7. Both gains were restored to 0.5
+before cleanup. All ten user saves, the real user configuration and
+fixture 96 remained hash-identical; party, inventory and money were
+unchanged. Only the owned audio configuration was intentionally written.
+All owned processes, helper, fixture, configuration and credentials were
+removed; screenshots and logs, including earlier helper failures, remain.
+
+The first live helper's exact-0.7 assertion was too strict for real
+coordinate conversion. A later pre-release-config assertion also observed
+publication before the helper's explicit release; the final live check
+certifies completed-gesture values, not publication timing. That live
+input/publication lifecycle remains a follow-up despite the logically
+held recording test passing. Native keyboard handlers
+`0x00481add..0x00481b52` use a separate 0.1 step (constant at
+`0x00842e50`), not the pointer's 0.01. The supported-slider arrow
+follow-up is below; transitions to unsupported settings remain gated.
+
+#### Supported audio-slider arrow controls
+
+The original System settings-activation routine initializes the keyboard controller's
+slider pointer to music at `0x0047f50e..0x0047f51d`.
+Handler `0x004818f0` keeps Up at the first music slider, moves sound
+back to music (`0x00481941..0x00481979`), and moves Down from music
+to sound (`0x004819f8..0x00481a38`). Its Left/Right branches
+`0x00481add..0x00481b52` add/subtract the separate 0.1 constant
+from the reversed slider value. Thus these keys change the selected
+channel's gain by 10%, not the pointer's 1%.
+
+The p7 System settings screen now starts with music as its logical audio
+focus. Up/Down choose the two supported sliders without wrapping;
+Left/Right adjust only that channel, clamp to 0..1, and surface explicit
+configuration-save failures. Focus changes and clamped no-op adjustments
+do not write configuration. This first keyboard slice enabled the thumb
+highlight after an arrow; the activation follow-up below restores its
+immediate appearance on entry. Captured pointer gestures, modals and pending
+actions block these keys. Other System modes retain their existing key
+handling rather than changing a hidden audio channel.
+
+Native Down from sound enters the other settings-control graph. Those
+controls are not implemented/visible here, so Down is deliberately clamped
+to the final supported slider instead of focusing an invisible control.
+At this stage the pointer-only idle presentation was preserved until
+keyboard use. The initial-activation limitation is resolved below;
+complete mixed-pointer hover behavior, held-key repeat, unsupported-control
+navigation and original gain/config commit/cancel timing remain open.
+
+All five focused audio-menu tests pass. The new 1x/1.5x/2x regression
+covers focus/10%-step isolation, endpoint no-ops, highlight and modal
+suppression, captured-drag key blocking/cancellation, other-mode isolation
+and unchanged canonical gameplay state; all four pointer/artwork/persistence
+regressions also pass. Affected all-target checks, binary build, formatting
+and whitespace checks pass.
+
+Owned original-asset PID 99564 at 2560x1782 verified named arrow
+down/up events, music/sound selection and visible focus, independent
+persisted 0.1 gain changes, no configuration write for focus-only changes,
+the supported bottom clamp, captured-drag key blocking and cancellation,
+and no audio changes from load-mode arrows. Both isolated gains were
+restored to 0.5. All ten user saves, the real user configuration and
+fixture 96 remained hash-identical; party, inventory and money were
+unchanged. Only the owned audio configuration was intentionally written.
+The process, helper, fixture, configuration and credentials were removed;
+screenshots and logs remain in session artifacts.
+
+#### Audio focus on Settings entry and reentry
+
+The original Settings action at `0x00480d40` calls the entry routine
+`0x00480d50`, which invokes `0x0047f4c0` at `0x00480d79` and displays
+the `xitongsheding` title. That activation routine, not just the System
+constructor, resets the focused slider to music (`0x0047f50e..0x0047f51d`)
+and registers the settings controller at object `+0x40`
+(`0x0047f532..0x0047f543`). Its constructor assigns vtable `0x00844be0`
+at `0x0047d871`. Controller registration `0x004ae650` immediately
+calls virtual slot `+0x0c` (including `0x004ae7f7..0x004ae7f9`),
+which resolves to `0x00481be0`. That feedback routine clears the other
+control hover flags and sets the focused slider thumb's `+0x4b1` flag.
+Thus music is visibly highlighted immediately on every Settings entry;
+it must not wait for an arrow or retain sound focus across reentry.
+
+The p7 mode transition now resets logical audio focus to music and enables
+its highlight whenever Settings is selected. Entering or reentering
+does not change gains or attempt configuration persistence. Existing
+arrow steps, supported-control gating, modal/pointer capture and
+cancellation safeguards remain unchanged. This establishes activation;
+the supported-thumb pointer follow-up is below. Held-key repeat remains open.
+
+All six focused audio-menu tests pass. The new 1x/1.5x/2x regression
+first failed on the missing initial highlight, then passed with immediate
+music focus, sound selection, reentry through both Load and Save, first-key
+music-channel routing, unchanged gains on activation and unchanged
+canonical gameplay state. Artwork/track regressions now distinguish the
+focused thumb from actual hover or captured-push feedback. Affected
+all-target checks, binary build, formatting and whitespace checks pass.
+
+Owned original-asset PID 1057 at 2560x1782 verified immediate music
+highlight without an arrow, Down to sound, reentry from Load and Save,
+and reopening the whole menu. Configuration hashes stayed unchanged for
+focus-only entry/navigation; the first Left after every reentry changed
+only music by 0.1. Both isolated gains were restored to 0.5. All ten
+user saves, real user configuration and fixture 96 remained hash-identical;
+party, inventory and money were unchanged. Screenshots were visually
+reviewed. An earlier owned helper used an incomplete equipment fixture
+and failed to load; its required `accessories` array was supplied before
+the passing run. Both owned processes and all owned helper, fixture,
+configuration and credential files were cleaned up; logs/screenshots remain.
+
+Publication timing remains a separate follow-up. Original handlers
+`0x00481720` and `0x00481780` inline-read the sliders' `+0x4b0`
+current values, invert them and update live audio-owner fields; a missing
+imported getter does not imply deferred gain publication. This does not
+locate the original configuration writer or resolve the earlier
+synthetic pre-release observation. No rollback or persistence policy
+was changed in this activation slice.
+
+#### Audio thumb hover is separate from logical focus
+
+The owned CEGUIBase `ButtonBase::onMouseMove` at RVA `0x000448e0`
+calls `updateInternalState` (`0x000445e0`), which recomputes the
+thumb's `+0x4b1` hover flag from the pointer target and capture/push
+state. `Thumb::onMouseMove` delegates to this base handler at
+`0x000a8d51`. `ButtonBase::onMouseLeaves` explicitly clears that flag
+at `0x000449d0`; it does not change System's logical slider selection.
+System Up/Down transitions directly clear/set the old/new thumb flags
+(`0x00481949..0x00481979`, `0x00481a06..0x00481a38`), whereas Up
+on music jumps directly to the return at `0x00481ba4`. Left/Right
+call the value setter without an unconditional focus-highlight write.
+Thus keyboard selection is not a permanent OR condition for highlighting.
+
+The p7 screen now keeps per-thumb highlight flags separately from its
+logical audio focus. Enter/move/leave pointer transitions update those
+flags, while unchanged pointer positions do not overwrite newly selected
+keyboard feedback on every painted frame. Moving within a thumb can
+restore its hover after keyboard navigation cleared it; both thumbs can
+then highlight until that pointer leaves. Leaving the keyboard-selected
+thumb clears its highlight without retargeting the next volume key.
+Clamped navigation and Left/Right do not synthesize a fresh highlight.
+Immediate music highlight on Settings entry, pushed artwork outside a
+captured thumb, modal suppression, rollback and persistence policy remain.
+
+All seven focused audio tests pass, with affected all-target checks,
+binary build, formatting and whitespace checks. The new three-scale
+regression first failed on the sticky keyboard highlight, then passed
+pointer leave/reentry, logical-channel retention, first-Up/endpoint no-ops,
+stationary-pointer keyboard transitions, renewed movement, simultaneous
+highlights and outside-capture cancellation. The existing capture test
+now expects leaving the cancelled thumb to clear its hover rather than
+reasserting keyboard highlight. Canonical gameplay state stays unchanged.
+
+Owned original-asset PID 2211 at 2560x1782 verified these pointer/key
+sequences through screenshots with automated highlight-color checks and
+visual review. First Left after leaving music still persisted only music;
+after visiting music with sound selected, Left still changed only sound.
+Focus/pointer-only sequences and cancelled dragging kept the observed
+isolated configuration bytes stable. These historical hash-only checks
+did not detect identical rewrites, as diagnosed below. Both gains were
+restored to 0.5. All ten user
+saves, the real configuration and fixture 96 remained hash-identical;
+party, inventory and money were unchanged. The engine log was clean,
+and the owned process, helper, fixture, configuration and credentials
+were removed. Logs/screenshots remain in session artifacts.
+
+This closes the supported-thumb mixed-pointer hover slice, not all native
+settings-controller behavior. Held-key repeat, unsupported focus nodes,
+the original configuration/cancel lifecycle and the earlier synthetic
+pre-release publication observation remain open.
+
+#### Authored Settings labels without fabricated text overlays
+
+The owned `SystemSetting.xml` uses the image-only `cucunyouxi` widget
+for its vertical page title (local rectangle 0,0 to 51,236); Settings
+selects the `zi0:xitongsheding` image. Within `SettingWindow0`, `zi`
+uses the `maimai0:yinyue` image for both music/sound labels at local
+69,36 to 130,111. The sliders have transparent container/thumb images
+and no text children or endpoint-caption properties. The panel's
+`Savewindowblanknew` header is also image-based, not a second title widget.
+
+Idle Settings now retains those authored images without the additional
+horizontal text title, minimum/maximum captions or implementation-status
+helper paragraph. This deliberately changes only Settings presentation:
+unsupported controls remain hidden and their navigation stays gated.
+Audio interactions, explicit persistence-error modals, ordinary Save/Load
+presentation and portable-save composition are unchanged.
+
+All seven focused audio tests pass, along with affected all-target checks,
+binary build, formatting and whitespace checks. The existing three-scale
+artwork regression now rejects idle text commands at minimum/midpoint/maximum;
+it failed before the change. Thumb geometry, focused/hover/captured artwork,
+canonical state and the separate persistence-error regression still pass.
+
+Owned original-asset PID 3527 at 2560x1782 verified midpoint, opposite
+minimum/maximum endpoints, restoration and Settings reentry. Visually
+reviewed screenshots retain the vertical title and music/sound image labels,
+without the duplicate title, endpoint captions or helper overlay. Both
+isolated gains were restored to 0.5; the observed post-entry idle/reentry
+hashes stayed stable. The writer-attempt audit below establishes why
+those historical hash-only checks cannot certify absence of writes.
+All ten user saves, real user configuration and fixture 96 remained
+hash-identical; party, inventory and money were unchanged. The engine
+log was clean. The owned process, helper, fixture, configuration and
+credentials were removed; logs/screenshots remain in session artifacts.
+Native persistence/cancel timing and held-key repeat remain unresolved;
+this label slice makes no input or persistence-policy change.
+
+#### Remaining System mode headings
+
+The owned layout's `cucunyouxi` is an image-only 51x236 vertical
+title, not a second horizontal text caption. Native Load
+`0x004808c8..0x00480a14` selects `zi0:duquyouxi`; Save
+`0x00480b9c..0x00480ce9` selects `zi0:chucunyouxi`. Both call the
+same image object at window `+0xb4` through IAT `0x00842140`.
+The dump's target `0x0129cff0` resolves to the owned CEGUIBase
+export `StaticImage::setImage(String const&, String const&)`.
+The base System activation at `0x0047f85b..0x0047f905` similarly
+selects `zi0:xitong`.
+
+The remaining fabricated horizontal Save/Load/Exit captions have
+been removed. Their vertical title-image changes, page/slot labels,
+existing Exit controls, confirmations and cancellation remain intact.
+Settings already omitted that overlay; portable saving was already
+excluded. This does not certify the existing Exit page's complete
+composition, implement unsupported Settings controls or change any
+audio/persistence policy.
+
+All ten focused System tests pass. The existing three-scale page-label
+regression now rejects text in the horizontal header band across all
+four modes, preserves page labels and selection markers through
+Save/Load navigation, verifies the existing Exit action labels and
+returns from Exit to Load without changing canonical state. The new
+assertion failed before the four-line overlay removal. Affected
+all-target check, binary build, formatting and whitespace checks pass.
+
+Owned original-asset PID 6851 at 2560x1782 verified Save, Load, Exit,
+an explicitly cancelled return-to-title confirmation and mode reentry.
+The three vertical title-image regions are distinct, and Save/Load
+reentry regions are byte-identical to their initial images. Reviewed
+screenshots retain those titles without the extra horizontal captions.
+Party/resources, inventory, money, leader, quest progress, script
+globals and the private configuration stayed unchanged. All ten user
+saves, the real config and the exclusive fixture remained hash-identical.
+The owned process, helper, fixture, config and discovery credentials
+were removed; clean engine logs and screenshots remain.
+
+Two earlier runs (PIDs 6588/6702) also visited Settings. Their heading
+and reentry checks passed, but the whole-file private-config no-write
+assertion failed: the diagnostic checkpoints place the rewrite at
+Settings entry while reported master/music/sound values remain
+0/0.5/0.5. These are not certified quiet-config acceptance runs.
+All user data stayed unchanged and both runs were cleaned up with
+no engine panic/error records. The following audit identifies the
+rewrite source; the paint-only heading change itself did not alter it.
+
+#### Settings persistence guards and eager p7 boolean evaluation
+
+The private-config rewrite is an implementation bug, not evidence of
+native publication timing. Owned diagnostic PID 7797 observed unchanged
+configuration bytes through Save, Load and Settings button-down, then a
+formatting-only rewrite on Settings button-up with no semantic TOML
+changes. Temporary writer backtraces identified
+`Pal4MenuState::save_audio_settings`: 53 attempts over roughly four
+seconds, continuing every Settings frame with gains still 0/0.5/0.5.
+The temporary instrumentation has been removed.
+
+p7 generates both operands before emitting its boolean `And`/`Or`
+instruction (`p7/src/bytecode/codegen/expression/operations.rs`).
+Consequently, `save_audio && !self.game.save_audio_settings()` invokes
+the writer even when `save_audio` is false. This also explains the
+earlier observed publication before an explicitly held gesture ended.
+Byte hashes alone miss subsequent rewrites of already-normalized TOML.
+Both System writer sites now use explicit nested conditionals: paint
+requires the existing commit flag, and keyboard persistence requires
+an accepted setter. No compiler/language change or new native timing
+policy is introduced; existing accepted-gesture saving, drag rollback
+and explicit persistence-error modals are preserved.
+
+A test-only intrinsic counts attempted calls before delegating to the
+real backend, whose persistence-disabled fixture previously concealed
+this side effect. The new three-scale regression failed before the
+guard fix (four attempts during entry/idle instead of zero). It now
+verifies entry/idle, focus, clamped keys, cancelled capture, single
+keyboard/pointer commits, no repeated attempts behind an error modal,
+mode reentry and unchanged canonical state. All eleven focused System
+tests, affected all-target check/build, formatting and whitespace
+checks pass.
+
+Owned original-asset PID 8906 at 2560x1782 verified both file hash and
+modification time through entry, focus-only input, held/cancelled drags,
+normalized-config idle, clamped keys and Settings reentry. A completed
+drag persisted only music; the next sound key persisted only sound,
+and wheel steps restored both gains to 0.5. No unrelated semantic
+configuration fields changed. Screenshots retain native labels and
+capture/focus feedback. The first post-fix run (PID 8784) passed quiet
+entry/capture/cancel checks but rejected the drag target with an overly
+strict floating-point tolerance; the accepted run permits the expected
+physical-pixel rounding (0.002 gain tolerance, observed difference
+about 0.001). File no-write assertions remain exact.
+
+Canonical party/resources, inventory, money, leader and quest progress
+were unchanged. All ten user saves, real user configuration and fixture
+96 stayed hash-identical; the engine log is clean. Both owned processes,
+their fixtures, private configs and credentials were removed; logs and
+screenshots remain in session artifacts. This closes the unintended
+entry/idle writer and resolves the synthetic pre-release discrepancy,
+not the original game's still-unproven configuration/cancel lifecycle,
+held-key repeat or unsupported Settings controls.
+
+#### Host-driven repeat pulses for supported Settings arrows
+
+The original Windows message dispatcher `0x00411450` maps
+`WM_KEYDOWN` to `0x004114af` (jump table `0x004119b4` /
+`0x004119a0`). The virtual-key translator `0x00411c80` is a
+stateless map lookup. The arrow arms at
+`0x004114d6..0x0041155f` forward key downs through IAT `0x00842268`
+without testing the message's previous-state/repeat bit. That import
+resolves to CEGUIBase `System::injectKeyDown`, RVA `0x000def00`.
+It dispatches through the active window's key-down handler at
+`0x000def57..0x000def97`, without suppressing a held arrow.
+System's `0x004818f0` handler therefore navigates or steps the selected
+slider on delivered host repeats, not a separately established
+game-owned repeat timer. No native delay/rate constant is inferred.
+
+The engine now retains a separate per-frame repeat pulse. Windows
+records `WM_KEYDOWN` bit 30 without replacing the initial press edge;
+winit preserves its existing pressed-event behavior while also
+identifying repeated downs. Frame reset clears repeats while retaining
+held state. Synthetic input OR-merges physical repeats and reports an
+explicit second `down` as a repeat, without changing its legacy press
+edge. `IInputService::key_pressed_or_repeated` exposes this through
+regenerated bindings; only supported System Settings arrows opt in.
+Escape, activation, ordinary Save/Load navigation and other existing
+consumers keep their existing queries. No timer, repeat acceleration
+or new gain-publication policy is introduced.
+
+The three-scale p7 regression failed before opting the System arrows
+in. It now covers repeat-only Up/Down channel selection and 10% gain
+steps, error-modal suppression, no spontaneous idle repetition,
+captured-thumb blocking/cancel, mode guards, reentry and canonical
+state preservation. Seven focused engine input tests, one real COM
+input-service test and all twelve System regressions pass, together
+with affected all-target check/build, formatting and whitespace checks.
+The low-level tests cover initial-plus-repeat accumulation, reset,
+held-only frames, physical-repeat overlay merging and unchanged
+legacy synthetic edges. The dependent PAL3 input mock implements the
+new query too; all seven PAL3 menu tests and the combined PAL3/PAL4
+all-target check pass (the existing performance profile stays ignored).
+
+Owned original-asset PID 12481 at 2560x1782 verified explicit repeated
+downs increase music 0.5 -> 0.6 -> 0.7 and decrease sound
+0.5 -> 0.4 -> 0.3. Held-without-event, release, focus-only input,
+captured repeats/cancellation, clamped repeats and reentry leave
+configuration hash and modification time exactly unchanged.
+An ordinary Load page's marker/label crop stays pixel-identical
+after a repeated down, proving that consumer did not gain repeat
+activation. Both private gains were restored to 0.5, with no unrelated
+semantic configuration changes. Reviewed screenshots retain the
+expected per-channel highlight. Party/resources, inventory, money,
+leader/position, scene/block, quest progress and observed script globals
+were unchanged. All ten user saves, real user config and exclusive
+fixture 96 stayed hash-identical; the engine log is clean.
+The owned process, fixture, helper, private config and credentials
+were removed; logs/screenshots remain in session artifacts.
+
+This is frame-sampled host-repeat support, not a claim that multiple
+ordered key messages within one frame are preserved individually.
+No Windows runtime acceptance was available on this macOS host;
+the Windows adapter uses the tested shared pulse accumulator.
+The original configuration/cancel lifecycle, unsupported Settings
+focus continuation and burst-event ordering remain open.
+
 ### Verified adventure-item effects
 
 The next native trace used only the owned original game's executable mapping,
@@ -818,10 +1281,115 @@ save/reload. Existing user saves are not modified.
 This is a bounded presentation pass, not complete native UI parity. The original
 Windows executable could not run on this macOS host, so no new original-runtime
 screenshot or physical OS-input comparison is claimed. Native list
-header/padding, Chinese punctuation rules
+header/padding, cross-run rich-text punctuation rules
 and explicit accessory-slot selection still require
 follow-up. Magic, Forging,
 Quest and the on-screen world-map picker remain unimplemented.
+
+#### Description-only FormatForSC wrapping
+
+The owned PropertyWindow explicitly sets `FormatForSC=True` on
+PropertyDescription and PropertyProp; EquipmentWindow does the same for
+StaticDescription and StaticProperty. Those four plain-description/effect
+widgets now opt into `IUiHost::text_at_native_sc`. Other native text and
+confirmation/color-run rendering retain their existing paths.
+
+Oiram's RichTextFrame constructor at RVA `0x5700` enables AutoBreak but
+initializes FormatForSC false through `0x5850`. The split helper at `0x63f0`
+checks that flag at `0x6441`. Its initial boundary check and inline second
+check each move one character back from the fitted prefix when that prefix
+ends in a forbidden opening mark or the remainder begins with a forbidden
+closing mark. The replacement StableWidthText retains the old prefix width
+(`0x65a1..0x65c2`, `0x6766..0x678c`), so the shortened prefix is not greedily
+filled again. The native font splitter at CEGUIBase RVA `0xb3b70` allows
+advances exactly equal to the available width.
+
+The exact punctuation sets are initialized at Oiram RVAs `0x5560`/`0x5600`
+from GBK strings at `0x1c0c68`/`0x1c0c90`, converted by TextUtils::AnsiToUtf8.
+Their String globals are `0x1cac30` (leading-forbidden) and `0x1ca9d8`
+(trailing-forbidden). These are not general Unicode line-break classes:
+for example, ASCII double quote is in both sets, while ASCII comma is not
+the full-width Chinese comma. The formatter uses the measured native face,
+repairs at most twice, preserves explicit newlines and existing ASCII
+character splitting, and guarantees progress in pathologically narrow
+areas instead of repeatedly producing an empty prefix. That narrow-area
+guard is not a claim about the original widget's degenerate retry behavior.
+
+This is not full rich-text parity. Cross-color/multi-glyph lines, general
+non-opt-in rich-text frames, and optional `XmlAutoBreakProcessor` activation
+remain separate work. The latter's `WrapDelimiters` global at `0x1cace0`
+initializes from the full-width colon at `0x1c0d20`; its existence does not
+justify inventing English word grouping. The owned game's Oiram loaded base is
+`0x00fe0000`. Its direct `RichTextFrame::setFormatForSC` import is IAT
+`0x008426a8`, called at `0x004b174f`; that owner's use still needs tracing
+before applying this rule to unrelated screens.
+
+#### Plain-description post-wrap settlement and StableWidthText spacing
+
+Tracing Oiram's `RichTextFrame::formatText` (`0x58e0`) showed that after
+`autoBreak` (`0x5bb0`) it unconditionally runs `reformatLines` (`0x5fb0` at
+`0x591f`) before `collectLineGlyphs` (`0x5db0`). `reformatLines` inspects each
+adjacent `DocLine` boundary once: when the current line's first text glyph
+starts with a leading-forbidden mark (`0x6065..0x60ab`, global `0x101cac30`),
+the previous line does not end in a hard line-break (`0x60ad..0x60c0`), and
+the previous line's cached width plus the moved character's width is `<=` the
+available width (`0x61b1..0x61d4`), it appends that single character to the
+previous `DocLine` (`addGlyph` `0x5280` at `0x61dd`) and replaces the current
+first glyph with a `StableWidthText` remainder that retains the original first
+glyph's width (`0x616b..0x618e`). No repeated greedy refill occurs at the same
+boundary.
+
+Crucially, `StableWidthText` (`0x4e20`) does not render as a tightly packed
+string: `cacheGlyph` (`0x4e50..0x4f81`) and `getTextWidth` (`0x4f90..0x5068`)
+use CEGUI `TextFormatting = 8` (`getFormattedTextExtent` RVA `0xb75a0` ->
+`0xb76bb` returning `max(natural, rect_width)`, and `drawTextLineAverageWidth`
+RVA `0xb5e30` dispatched from `0xb3fbb`), dividing surplus width evenly across
+all `N` characters (`surplus / N`) rather than `N - 1`. `DocLine::cacheLines`
+(`0x5480`) advances each glyph by its reserved width (`0x54cf..0x54fb`), so a
+moved punctuation suffix starts at the previous run's reserved width rather
+than its natural shortened string width.
+
+`ui_host::native_sc_text_runs` and both production (`text_at_native_sc`) and
+recording hosts now emit positioned runs matching this bounded plain-text
+model for the four opt-in description/effect widgets, preserving original
+`NativeTextStyle` metadata, native line height, finite-coordinate checks, and
+unchanged opt-out `text_at_native` behavior.
+
+All 16 `ui_host_smoke` tests (including `native_sc_post_wrap_uses_reserved_widths_and_does_not_cross_hard_breaks`
+and production ImGui `SourceHanSerif-Regular.ttf` vertex-equality checks at
+1x/1.5x/2x and 1x/2x DPI) and all 67 `pal4_game_menu_ui` tests passed, along
+with `cargo check`, `cargo build`, `cargo fmt --all -- --check`, and
+`git diff --check`.
+
+Authenticated original-asset acceptance with owned PID 17248 at 2560x1782
+verified item 3000's distributed shortened first line (ink right edge 667.135,
+`效。` on line 2), exact pixel identity on Property -> Equipment -> popup ->
+cancel -> Property reentry, unchanged canonical state and script globals,
+clean engine log, and identical SHA-256/mtime fingerprints for all user saves,
+user config, and owned resources. The owned process, fixture, private config,
+discovery credentials, and helper were removed; logs and screenshots remain.
+(Note: the narrow leading-quote post-wrap move does not naturally trigger on
+authored 292px item 3000 text, so that edge behavior is verified by the
+recorder and production ImGui unit regressions rather than claimed from live
+item 3000 text.)
+
+The bridge regression covers closing/opening marks, two repairs, native-set
+versus ASCII punctuation, exact-width fits, explicit breaks, narrow/no-wrap
+areas and unchanged opt-out rendering at 1x/1.5x/2x. The menu regression
+checks both Property and Equipment descriptions, native line spacing and
+unchanged canonical state at those scales. All 54 menu tests and 15 UI-host
+smoke tests passed, with the affected all-target check, binary build,
+formatting and whitespace checks.
+
+Authenticated original-asset acceptance with owned PID91518 at 2560x1782
+verified actual item3000's description: the first line ends with 疗 and the
+second reads 效。, keeping the full stop with its preceding character.
+The initial load reply timed out but was observed without replay. Browsing
+and closing changed no party resources, inventory or money; no use/save
+command or confirmation was issued. All ten original saves and the
+exclusive fixture remained hash-identical, and no panic/runtime errors
+were logged. The owned process, fixture, configuration, discovery
+credentials and helper were removed; the screenshot and acceptance log remain.
 
 ### Native inventory action prompts and unequipping
 
@@ -1073,12 +1641,11 @@ selected first item without changing stock or money. The final live log
 has no runtime errors; the owned process, credentials/configuration and
 exclusively reserved save fixture were removed.
 
-Exact native header visibility/height, frame/content insets and column
-padding remain separate follow-up work. The native Oiram geometry routines
-at RVAs `0x00093450`, `0x00093ad0` and `0x00093da0` have been located,
-but their runtime header configuration is not yet fully established.
-The current scroll page size therefore uses the existing authored list
-rectangle; this is not a claim of complete viewport pixel parity.
+The current scroll page size still uses the authored list rectangle;
+this is not a claim of complete viewport pixel parity. Subsequent tracing
+establishes header visibility/font provenance and the horizontal cell
+geometry below. Header/vertical paint, hit and page metrics still need
+to change together.
 
 Further owned-binary tracing establishes that CEGUI's list constructor
 at RVA `0x0007443d` defaults `ShowHeader` to true. The property-menu builder
@@ -1087,13 +1654,175 @@ adds empty-label columns with widths 0.5 and 0.4 at
 header artwork at `0x00470a66..0x00470b51`. Oiram's child layout multiplies
 the font line spacing by 1.5 for header height (`0x00093c0c`); its frame-size
 routine stores four 2-pixel extents (`0x00093da0`).
-These findings are not implemented yet: the equipment builder, full
-render-area/row-origin formulas and column clipping must be reconciled
-before changing layout and scroll limits together.
+The property builder's subsequent calls at `0x00470b7a..0x00470b98`
+disable sorting, user column sizing/dragging and user sort control;
+they do not hide the header. Oiram's render-area routine `0x00093450`
+accounts for header/separator height and frame extents before row drawing.
+CEGUIBase `insertColumn` at RVA `0x00075cc0` converts owner-relative
+widths through `relativeToAbsoluteX` and then header `absoluteToRelativeX`.
+Those conversions use each passed window's own pixel size
+(`0x000f3ac0` / `0x000f3b40`), with PixelAlignOffset rounding before
+the header-relative division (`0x000f3910`); the 0.5/0.4 values must
+not simply be multiplied by the row viewport's content width.
+The horizontal column widths/insets/clipping are now implemented below.
+The header and vertical render-area/row-origin formulas must still be
+reconciled before changing row Y positions and scroll limits together.
 Both shipped list widgets also set `ItemHeightExtent` to 8. The Oiram
 `OLDefaultItem::getPixelSize` routine at RVA `0x00090580` includes the
 owner's extra-height field (`+0x7c4`) in addition to font and row-separator
 metrics; the whole row height must not be used as font line spacing.
+
+#### Native list horizontal cells
+
+The equipment builder replaces its XML columns too. It adds column 0
+with width 0.6 at `0x0044ed9b..0x0044edb4`, then column 1 with width
+0.35 at `0x0044efbc..0x0044efd3`. Its label images are
+`zi0:mingcheng` and `zi0:dengji` (the property labels are
+`zi0:mingcheng` / `zi0:shuliang`). All three original label images
+are 37x17. The factors multiply the list owner's pixel width, not
+the reduced row viewport width. Native insertion at CEGUIBase
+`0x00075d39..0x00075d57` initializes each column's text formatting
+to zero, left-aligned; neither menu imports/overrides
+`setItemTextFormatting`.
+
+The native rectangle layout is important when reading these routines:
+CEGUIBase `Rect::getHeight` at RVA `0x00014670` subtracts member 0
+from member 4, whereas `getWidth` at `0x00014660` subtracts member 8
+from member 12. The members are **top, bottom, left, right**, not
+left/top/right/bottom. Oiram `OLDefaultItem::draw` at
+`0x000906f9..0x00090729` adds 7 to the text area's left edge and
+subtracts 7 from its right edge. The cell's intersected clip is passed
+separately to `cacheText`; left-aligned unwrapped names must not draw
+through the neighboring quantity/level cell.
+
+With the authored visible vertical scrollbar, Oiram's
+`getListRenderArea` gives left inset 2 and right edge
+`owner_width-scrollbar_width` (32-pixel scrollbar). Thus Property's
+horizontal row area is X 379..651, width 272; Equipment's is
+381..651, width 270. At native 1x, Property column widths round to
+153/122 and Equipment to 182/106. The text starts at X 386/539 and
+388/570 respectively. The last column can extend beyond the viewport:
+it is clipped, not fitted back into the available row width.
+CEGUIBase `configureScrollbars` at `0x00076e10..0x00076e64` sets
+visibility from the stored flags; it does not automatically expose a
+horizontal scrollbar for this overflow.
+
+The p7 renderer now uses these owner-relative widths, rounded through
+`IUiHost::pixel_aligned_native` in host/display coordinates before
+converting back to canvas units. This matters at fractional scales:
+Property's 153-pixel first column becomes 230 pixels at 1.5x, not
+229.5. Each name/value has its own cell clip and seven-pixel text inset,
+inside the shared row-viewport clip. Row artwork also excludes the
+two-pixel left frame. Popup click routing excludes that frame, matching
+the native `onMouseClicked` render-area containment test at CEGUIBase
+`0x00078666..0x000786b3`; retained pointer hover is deliberately not
+narrowed with it, since `onMouseMove` uses `getItemAtPoint` without
+that containment test.
+
+All 55 menu tests pass, including the new three-scale long-name,
+per-cell clipping, rounded-width, frame/body/value-column click and full
+canonical no-op regression. Existing equipment eligibility colors,
+hover/selection artwork and portable-save underlay tests use the corrected
+coordinates, including its fractional-scale quantity position. Affected
+all-target checks, binary build, formatting and whitespace checks pass.
+Owned original-asset PID 94353 at 2560x1782 verified original Property
+names/quantities and Equipment names/level limits, inert frame clicks,
+real popups from both columns, cancellation and unchanged party,
+inventory and money. No use/equip/discard/save command was sent.
+All ten user saves and the exclusive fixture remained hash-identical;
+the process, fixture 96, helper, configuration, credentials and database
+dump were removed. Screenshots, a readable comparison crop and logs remain
+in session artifacts.
+
+This is the horizontal cell slice, not completed header/vertical geometry
+or header artwork. Column-separator artwork is implemented separately below.
+Further tracing proves the default font is `system`
+(`0x004bc222..0x004bc25f`), with fallback through
+`Window::getFont` at CEGUIBase `0x000f0b40`; it does not inherit a
+parent's font. The renderer adds a two-pixel row paint offset at Oiram
+`0x00091e99` and reduces the render-area bottom by four at
+`0x00091c34`, whereas row hit lookup at CEGUIBase `0x00077360`
+uses the original area. Header height, these different vertical origins,
+row text baseline, clipping and page/scroll limits must be implemented
+as a separate coherent change; existing vertical coordinates remain
+unchanged here.
+
+Native column-divider artwork now uses the authored `gy0:xian2` image
+(2x24, atlas position 979,0), not the identically named `MultiList0`
+image. Oiram `OLMultiColumnList::populateRenderCache` at
+`0x00091c7c..0x00091d13` accumulates column pixel widths from the
+render-area left minus half the image width and one further pixel.
+Each divider therefore occupies X `body_left+sum(column_widths)-2`
+through `body_left+sum(column_widths)`, over the current body height.
+The early guard at `0x00091be6` checks column count, not row count:
+empty lists retain their dividers. The renderer submits these images
+before row separators (`0x00091d15` onward), selection
+(`0x00091f33`) and hover (`0x00091f99..0x00092005`). The p7 renderer
+preserves that order and the body clip, so the overflowing final divider
+cannot paint over the scrollbar. Sprite capture retains the full atlas
+UV rectangle independently of the template widget's height.
+
+All 56 menu tests pass, including the new three-scale divider position,
+layer order, overflow clip, empty-category and canonical no-op regression.
+Affected all-target checks, binary build, formatting and whitespace checks
+pass. Owned original-asset PID 95815 at 2560x1782 verified both populated
+lists, selected-row popups and empty categories. The divider remains visible
+in the empty body and beneath row highlights; popup opening/cancellation
+preserves party, inventory and money. No use/equip/discard/save command
+was sent. All ten user saves and fixture 96 remained hash-identical.
+The process, fixture, helper, configuration and credentials were removed;
+screenshots, the comparison crop and logs remain in session artifacts.
+
+#### Native list header and vertical geometry
+
+Owned `OIRAMLOOK.dll` and `CEGUIBase.dll` disassembly establishes the complete
+vertical geometry for both `PropertyList` (`377, 35, 306, 189`) and Equipment
+`List` (`379, 35, 304, 135`), using the `system` dynamic font (`simsun.ttc`,
+Size 13; `CEGUIBase.dll` `0x0b6acd..0x0b6b23` computes `d_lineSpacing = 14.828125`
+and `d_height = ascender`):
+
+- **Row height (`OLDefaultItem::getPixelSize`, `0x090580..0x090634`):**
+  `PixelAligned(d_lineSpacing) + rowSegHeight(4) + ItemHeightExtent(8)` =
+  `15 + 4 + 8 = 27px`.
+- **Header rectangle (`performChildWindowLayout`, `0x093ad0..0x093c69`):**
+  `(list.x + 2, list.y + 2, list.w - 36, PixelAligned(1.5 * d_lineSpacing))`
+  (`22px` height at 1x/1.5x/2x).
+- **Header artwork (`OLListHeaderSegment::renderSegmentImagery`, `0x081a30..0x081e3d`):**
+  clipped to the header rectangle; draws `gy0:xian2` (`2px` wide) at
+  `seg_right - 2` (aligning with the body column dividers) and centers each
+  `37x17` label image (`zi0:mingcheng` + `zi0:shuliang` for Property;
+  `zi0:mingcheng` + `zi0:dengji` for Equipment) inside `[seg_left - 5, seg_right]`
+  (`img_x = seg_x + (seg_w - 42) * 0.5`, `img_y = header.y + 2.5`).
+- **Header bottom separator (`OLMultiColumnList_render`, `0x091d15..0x091d76`):**
+  draws `gy0:xian` (`4px` tall) at `y = list.y + 24..28` across `list.w - 34`.
+- **Split hit/page vs paint vertical areas:**
+  `getListRenderArea` (`0x093450..0x093560`) starts at `top = list.y + 28`
+  (`63`) and ends at `bottom = list.y + list.h + 2` (`page_h = list.h - 26`:
+  `163` for Property / `6` full rows, `109` for Equipment / `4` full rows),
+  which governs `configureScrollbars` (`0x076e10`), page/step/thumb sizing,
+  `onMouseClicked` containment, and unshifted `getItemAtPoint` (`0x077360`)
+  row hits. `OLMultiColumnList_render` subtracts `4px` from `bottom`
+  (`0x091c34`, `paint_h = list.h - 30`: `63..222` / `63..168`), draws row
+  separators `gy0:xian` at `body.y + (row + 1) * 27 - scroll_y - 4`
+  (`0x091d8b..0x091e55`), and adds `+2px` to row brush and cell paint origins
+  (`0x091e99`, `body.y + row * 27 - scroll_y + 2`). `OLDefaultItem::draw`
+  (`0x090640..0x090755`) offsets cell text by `ItemHeightExtent - (lineSpacing - fontHeight) * 0.5`
+  (`+6px` in `game_menu.p7::list_cell`).
+
+All 68 `pal4_game_menu_ui` tests (including the new 3-scale
+`native_list_header_and_vertical_geometry_separate_paint_and_hit_origins`
+regression and updated pre-header coordinate assertions), `cargo check`,
+`cargo build`, `cargo fmt --all -- --check`, and `git diff --check` passed.
+
+Authenticated original-asset acceptance with owned PID 21000 at 2560x1782
+verified rendered `名称`/`数量` (Property, 6 rows) and `名称`/`等级`
+(Equipment, 4 rows) headers, aligned splitters, header bottom separator,
+centered row text inside `xuanzhekuang`, inert header clicks (`y = 45`),
+working unshifted row-0 top hits (`y = 63.5`), unchanged canonical state and
+script globals, clean engine log, and identical SHA-256/mtime fingerprints for
+all user saves, user config, and owned resources. The owned process, fixture,
+private config, discovery credentials, and helper were removed; logs and
+screenshots remain.
 
 Property and equipment details now follow real row hover, not only clicks.
 The original builders bind `EventHoverRowChanged` at `0x0047052e` and
@@ -2027,6 +2756,507 @@ exclusive fixture/result saves, configuration, helper and discovery
 credentials were removed after hash verification; every pre-existing save
 is unchanged and screenshots/log remain.
 
+### Equipment comparison stat runs
+
+The original equipment detail updater `0x00451430` copies current role
+stats, temporarily replaces one equipment slot, recomputes projected
+stats, then restores the original slot and recomputes again
+(`0x00451958..0x00451990`). Each of the ten displayed deltas is
+projected minus current: physical, toughness, speed, luck, will, then
+water, fire, thunder, air and earth. Candidate eligibility requires a
+positive per-role minimum level at item `+0x168+role*4` and a role level
+meeting that minimum. An incompatible, under-level or absent candidate
+leaves the baseline alone; comparison is not an inventory-ownership or
+menu-action permission check.
+
+The format strings at `0x008a6d90`, `0x008a6d18` and `0x008a6d10`
+specify a black current-value run with one leading space, immediately
+followed by a signed delta when nonzero. Positive deltas are opaque
+RGB `(20,84,208)` blue, negative deltas `(204,48,0)` red; both runs use
+`systemBold`. There is no intervening space and no neutral suffix.
+The owned EquipmentWindow layout uses 72x23 `OiramLook/FormatEditbox`
+controls: the first five start at X 189 and Y 392/417/442/467/492;
+the elemental five at X 283 and Y 391/417/442/468/493.
+
+Replacement helper `0x0042e5e0` first finds an already-equipped matching
+native instance identifier (`item+0x190`), not merely its definition ID.
+Otherwise `0x0042e540` selects weapon/head/body/feet, or the first empty
+accessory slot, falling back to accessory slot 4 when both are occupied.
+A backpack copy matching the definition in accessory slot 5 must still
+compare against slot 4 when both slots are full. The actual Equip callback
+also uses this helper and immediately writes the returned position, with
+no additional accessory chooser; see the action verification below.
+
+`IPal4MenuState::equipment_comparison_delta` computes the current plain
+equipment projection immutably, using the existing equipment-slot policy
+and base-plus-equipment stat pipeline. It neither temporarily equips gear
+nor changes inventory, instances, resources or recency. The p7 painter
+measures the current-value run before placing the colored suffix and
+clips both to the authored rectangle. After popup Equip, retained details
+refer to the instance just equipped, so comparisons remain neutral even
+when the rebuilt row-0 preview is another item. An actual hover change or
+role/category rebuild restores ordinary candidate comparison.
+
+All 48 PAL4 menu tests pass, including focused comparisons at
+1x/1.5x-letterboxed/2x, eligibility and invalid inputs, full canonical
+no-mutation checks, accessory replacement, retained equipped details and
+hover/role handoff. The affected all-target check, binary build,
+formatting and whitespace checks pass. The preceding UI-host pixel
+alignment slice also passed all 13 UI-host smoke tests.
+
+Clean original-asset acceptance with owned PID 79294 at 2560x1782
+verified Tianhe's current physical 168 with red -8 for item 3501, blue
++12 for 3503 and blue +24 for 3504. Item 3506 requires level 19 and
+shows no delta at level 14. Actually equipping 3504 produces physical
+192 and neutral retained details; changing hover restores red -24 and
+changing role resets the comparison. Pixel-color checks verify the
+colored and neutral runs in the real renderer. Canonical before/after
+snapshots match exactly except the intended equipment-instance,
+inventory and derived-stat transfer. Every pre-existing save remains
+hash-identical. The owned process, exclusive fixture/result saves,
+credentials, configuration and temporary helpers were removed; the clean
+log contains no panic/error/runtime-error records.
+
+This slice covers numeric comparison for the current grouped plain-gear
+model, not native row partition/order, forged-instance modifiers or
+general FormatEditbox wrapping/punctuation. The same native updater's
+portrait eligibility tint is verified separately below.
+
+### Normal backpack equipment level ordering
+
+The normal-category branch of the original Equipment builder
+`0x0044fea0` collects instances at `0x00450264..0x0045037b`.
+The selected role's requirement is `item + 0x168 + role*4`:
+`0x004502dd..0x004502f8` routes zero-limit items into the incompatible
+vector. Already-equipped instances take a separate branch through
+`0x004502fa..0x0045031e`; remaining compatible instances enter either
+the eligible or underleveled vector after the current-level comparison
+at `0x00450320..0x00450364`.
+
+The builder sorts both compatible vectors through `0x00453660`,
+called at `0x004504b3` and `0x004504c5`. Its comparator
+`0x00453910..0x00453934` reads the two selected-role requirements and
+returns strict signed less-than. This is ascending required level, not
+definition ID, price, stock or a calculated stat benefit. The first
+render loop emits the compatible rows with their numeric requirements
+at `0x0045079f..0x00450a23`; incompatible rows follow with `"--"` and
+unconditional disabled styling at `0x00450a30..0x00450c75`.
+
+The current grouped-backpack presentation now uses the read-only
+`IPal4MenuState::equipment_item(role, category, index)` lookup for normal
+Equipment categories. Positive limits ascend before incompatible rows;
+this places eligible levels before underleveled ones at any current
+character level without maintaining an independently stale level cache.
+Counts, stock, persistent acquisition/instance state and the generic
+Property lookup are unchanged. Paint, details, model preview, completed
+pointer clicks, Enter popups and the existing Space shortcut resolve
+through the same role-aware row helper. Invalid roles/indices return
+zero rather than selecting another row.
+
+The normal-category slice initially left New in raw history order;
+the follow-up below covers its compatible-row sorting. Its native
+collection branch also has distinct front insertions for
+incompatible/already-equipped instances; full history/instance and
+normal-category equal-level tie behavior remain separate work. The native sort does not establish
+an item-ID tie-breaker. This slice retains the current deterministic
+tie order rather than certifying it. Full owned/equipped instance rows,
+the equipped-instance prefix, forged modifiers and full native
+partition/order therefore remain open; no equipped definition is
+incorrectly promoted just because a duplicate instance is in the bag.
+
+All 63 menu/UI cases are verified across the full integration run and
+focused reruns. The new 1x/1.5x/2x regression uses conflicting ID/level
+orders for two roles, eligible/underleveled/incompatible rows, a second
+category, matching paint/preview/pointer/Enter targets, and a real
+Space equip transaction. It also checks unchanged canonical state and
+New history during browsing plus invalid-query guards. The existing
+portrait regression now follows role-aware row identities rather than
+the former numeric-ID ordering. Affected all-target check, binary
+build, formatting and whitespace checks pass.
+
+Owned original-asset PID 5583 verified the actual 3501/3502/3503/3526/3527
+weapon rows at 2560x1782. Tianhe shows levels 1/4/9 before the two
+incompatible rows; Lingsha instead shows 3526/3527 with levels 1/6
+before the three incompatible swords. Visually reviewed screenshots
+also verify first-row Enter popups, a disabled second-row Lingsha popup
+and return to Tianhe's original order. Party/resources, inventory,
+money, leader, quest progress and script globals stay unchanged.
+All ten user saves, the real config and the exclusive fixture remain
+hash-identical; the owned process, fixture, config, helper and discovery
+credentials were removed. Both the initial readiness-timeout attempt
+(PID 5466) and the successful run have no engine panic/error records.
+Read-only startup observation handled pending state/load replies
+without replaying the load.
+
+#### Required-level ordering in New Equipment
+
+The original builder's New branch is selected at
+`0x0044ff83..0x0044ff86`. It copies the inventory's New-handle vector
+through `0x00450d10`, then resolves each live instance at
+`0x0044ffbe..0x0044ffde`. Role-compatible, unequipped instances enter
+the eligible/underleveled vectors at `0x0045005f..0x004500a3`.
+The New branch jumps from `0x004500d6` to the same sorting block
+`0x00450493..0x004504c5` used by normal categories. Both compatible
+partitions therefore sort by the selected role's required level through
+`0x00453910`, rather than retaining acquisition order.
+
+The read-only `equipment_item` query now applies that existing
+required-level sort to New as well. Generic inventory/history queries,
+the persisted six-entry acquisition history, counts and Property rows
+are unchanged. Paint, details/preview, pointer actions, Enter and the
+existing Space shortcut already share this query. This first level-order
+slice retained the grouped backpack's deterministic equal-level/incompatible
+ordering. The follow-up below establishes New's tie/front-insertion mapping
+for distinct definitions; already-equipped prefixes, duplicate instance
+rows and forged modifiers remain separate work.
+
+The new three-scale regression failed before implementation, then
+passed conflicting recency/level orders for two roles, eligible,
+underleveled and incompatible rows, matching paint/preview/Enter/pointer
+targets, unchanged history/canonical state and an actual Space equip
+of the displayed first item. The full 65-case menu run passed 64;
+the dependent color regression still indexed generic recency instead
+of the displayed New rows. Its role/level/three-scale rerun passes
+after switching that expectation to the role-aware query, verifying
+all 65 cases across the full and focused runs. Affected all-target
+check, binary build, formatting and whitespace checks pass.
+
+Owned original-asset PID 10720 at 2560x1782 used oldest-first grants
+3501/3526/3503/3527/3502, deliberately conflicting with level order.
+Tianhe's New first three row crops are pixel-identical to the sorted
+Weapon category (3501/3502/3503, levels 1/4/9); Lingsha's first two
+match 3526/3527 (levels 1/6). Reviewed screenshots verify the matching
+details/models, first-row Enter popups, second-row pointer targets,
+Lingsha's level-disabled Equip action and exact Tianhe row restoration
+on role return. No equip/discard/save command was sent in the live run.
+Canonical party/resources, inventory, money, leader, quest progress
+and script globals stayed unchanged. All ten user saves, real user
+configuration and exclusive fixture 96 stayed hash-identical; the
+private configuration's hash and modification time also stayed fixed.
+The clean engine log and screenshots remain in session artifacts;
+the owned process, fixture, helper, config, discovery credentials and
+temporary database extract were removed.
+
+#### Equal-level New Equipment tie direction
+
+The original equipment-creation path at `0x004c3e0a..0x004c3e46`
+removes the oldest handle when the recent vector already contains six,
+then appends the new instance at its end (`0x004c3e46` and
+`0x004c3f12..0x004c3f99`). `0x00450d10..0x00450d76` copies this
+vector forward, so the New builder visits oldest first, not in the
+newest-first order exposed by the current generic inventory query.
+
+Both compatible branches append. At `0x00450085` the underleveled
+vector's end is frame slot `+0x50`; at `0x00450095` the eligible
+vector's end is `+0x28`. Their constructors at
+`0x0044ff21..0x0044ff2d` and `0x0044ff60..0x0044ff70` distinguish
+the allocator byte, begin, end and capacity members; argument pushes
+must be accounted for when reading these stack offsets. In contrast,
+the incompatible branch `0x0045001b..0x0045002b` inserts at its
+vector's **begin**, reversing acquisition order for those rows.
+
+The compatible sort `0x00453660` uses insertion sort for at most 16
+entries (`0x00453676..0x0045371c`). Only strict lower requirements
+shift previous rows; equal levels retain their input order. Each New
+partition has at most six handles, so compatible equal-level rows
+remain **oldest first**, whether eligible or underleveled. Incompatible
+rows remain **newest first**. This does not establish stable ties in
+larger normal-category vectors, which enter another sorting path.
+
+The read-only `equipment_item` lookup now preserves source positions
+and reverses their tie key only for positive-limit New rows. It does
+not reverse the whole New list or mutate generic/saved acquisition
+history. Normal-category ordering, row grouping, counts, stock,
+Property and persistence are unchanged. This certifies the current
+distinct-definition New presentation, not separate duplicate-instance
+rows, equipped prefixes or forged-instance modifiers; those still need
+the full owned-instance model.
+
+The new three-scale regression failed before the fix, then passed
+conflicting ID/acquisition orders, two roles, eligible and underleveled
+ties, newest-first incompatible rows, unchanged normal-category policy,
+matching paint/preview/Enter/pointer targets and an actual Space equip
+of the displayed oldest compatible row. Generic history and canonical
+state stay exact during browsing. Four older tests still used raw
+New recency for their UI expectations or assumed the newest head item
+was row zero; they now use role-aware displayed identities or select
+the intended Head category. The final **67-test menu suite passes**,
+as do affected all-target check, binary build, formatting and
+whitespace checks.
+
+Owned original-asset PID 14759 at 2560x1782 loaded six distinct handles
+oldest first: `3558/3604/3586/3572/3622/3635`. Tianhe's New rows are
+`3558/3586/3622/3635/3572/3604`; Lingsha's are
+`3604/3572/3635/3622/3586/3558`. Normal Head/Body/Feet name-mask
+references identify all six rows, including the scrolled sixth row.
+Cross-ordinal text matching allows fractional physical-pixel placement;
+this is not an exact cross-row raster-parity claim. Reviewed name panels
+and an Enter popup confirm the expected presentation. First-row Enter
+and second-row pointer popups were captured and cancelled without
+equipping or discarding. Category and role returns reproduce the exact
+New row-area pixels.
+
+Canonical party/resources, inventory, money, leader position, scene,
+quest progress and the full observed script-global array stay unchanged.
+All ten user saves, real/private configuration and exclusive fixture 96
+remain hash-and-mtime identical. The initial PID 14629 attempt stopped
+after a startup load-reply timeout; the accepted run waited for title
+frames and observed the single pending load without replaying it.
+Both engine logs are clean. Owned processes, fixture, helper, private
+configuration and discovery credentials were removed; screenshots and
+validation logs remain in session artifacts. Header/vertical geometry
+and the other unfinished parity work remain open.
+
+### Equipment accessory action destination
+
+The actual popup Equip callback `0x0044f970` resolves the current role
+and requested owned instance through `0x004c40c0`. Its call to
+`0x004abd30` plays `wa13.wav`; it is not a slot-selection dialog.
+At `0x0044f9d0` it calls `0x0042e5e0` on the role's equipment block
+at `role+0x920`. After validating the returned position as 0..5,
+`0x0044f9e4` writes the candidate's unique instance ID (`item+0x190`)
+directly to `role+0x920+position*4`. Recalculation follows at
+`0x0044f9eb..0x0044f9f7`, then the list and retained equipped details
+are rebuilt through `0x0044fc40` and `0x0044fe70`. No additional
+accessory choice intervenes between the helper and the instance write.
+
+`0x0042e5e0` first finds an exact already-equipped instance ID. For a
+backpack instance it falls through to `0x0042e540`: accessory position
+4 when empty, otherwise 5 when empty, otherwise 4. In particular,
+matching the definition of the item in position 5 does not make a
+different backpack instance replace position 5. This establishes the
+actual action policy independently of the comparison updater.
+
+The existing `PlayerEquipment::script_slot`, validated
+`equip_from_inventory` transaction and p7 `ItemActions::use` already
+implement this automatic backpack destination and close the popup on
+success. No production change or invented slot picker was needed.
+The existing focused accessory-comparison and six-slot script-equipment
+regressions both pass; no redundant regression was added for unchanged
+behavior.
+
+Owned original-asset acceptance with PID 92531 exercised the real
+Equipment row and popup Equip button in all four occupancy states.
+Fixtures used the original level-one `Role`/`UpgradeData` stats, eligible
+accessories 3648 (speed +15) and 3651 (will +35), and distinct owned
+instance IDs. Both empty chose position 4; only position 4 occupied chose
+5; only position 5 occupied chose 4. With both full, a backpack 3651
+replaced 3648 in position 4, leaving position 5's 3651 instance untouched:
+instance IDs `[1,2]` became `[3,2]`, speed 51 became 36, and will 53
+became 88. The replaced 3648 returned to the backpack and the popup
+closed immediately. Canonical snapshots matched exactly except the
+intended equipped instance/definition, backpack counts and derived stats
+(excluding elapsed time and world/camera pose).
+
+The final duplicate-definition result survived an actual save/load.
+Money, resources, other roles, grants, script globals and recency remained
+unchanged. All ten pre-existing saves stayed hash-identical; the owned
+process, exclusively reserved slots 96/97, configuration, credentials
+and temporary helper/database dumps were removed. Screenshots and clean
+game log were retained in session artifacts. This closes the accessory
+chooser uncertainty, not native equipment partition/order, complete
+owned-instance inventory or forged-instance modifiers.
+
+### Equipment portrait eligibility tint
+
+The constructor loop `0x0044e8a3..0x0044e8d3` binds
+`EquipmentWindow/ImgRole%d` for roles 0 through 3 to the pointer array
+at window `+0xe0`. These are the owned layout's
+`OiramLook/StaticImage` character portraits, not level labels or slot
+icons. Their original `gy0` images are `tou1`, `tou2`, `tou4`, `tou3`
+respectively. Each authored child rectangle is `(6,9,152,185)` inside
+`touxiang` at `(12,333)`, yielding global `(18,342,152,185)`.
+
+The detail updater's `0x004517f4..0x0045188f` branch checks the same
+positive per-role minimum and current-level threshold as numeric
+comparison. It calls CEGUI's four-corner
+`StaticImage::setImageColours` (CEGUIBase RVA `0x0009d110`) on the
+selected role portrait. All four corners receive opaque white for an
+eligible or absent candidate. Incompatible or under-level gear receives
+opaque RGB `(147,185,222)`: constructor float arguments
+`0x3f139394`, `0x3f39b9ba`, `0x3f5ededf`, `0x3f800000`.
+This is multiplicative image tint, not a translucent colored rectangle
+or a swap to disabled artwork.
+
+The p7 menu captures the original portrait sprites and paints only the
+selected role after resolving the current detail item. It therefore
+uses newly equipped retained details rather than the rebuilt row-0
+preview, and responds to actual hover, role and category changes.
+Equipment toolbar art remains above the deferred portrait.
+`IUiHost::image_rect_tinted` preserves the usual atlas UVs, texture
+resolution, logical-to-framebuffer DPI scaling and background draw list;
+its alpha multiplies the enclosing style alpha. Ordinary `image_rect`
+uses this same path with a white tint, preserving existing callers.
+
+All 49 PAL4 menu tests and 14 UI-host smoke tests pass. The new
+three-scale regression covers role-incompatible and under-level rows,
+pointer versus stationary-keyboard browsing, retained equipped details
+with an incompatible row-0 item, role/category and empty-list resets,
+original geometry/UVs and full persistent-state equality except the
+intended equip transaction. Real imgui draw-data checks verify tint,
+UVs, 1x/2x DPI and composed/restored alpha inside and outside windows.
+Both affected crates' all-target checks, the game binary build,
+formatting and whitespace checks pass.
+
+Original-asset acceptance with owned PID 82412 at 2560x1782 verified
+level-14 Tianhe's eligible 3504, under-level 3506 and incompatible 3526
+portraits. The two ineligible crops match exactly; 114482 pixels change
+from the eligible crop, including 58969 matching the native RGB
+multiplication within two channel levels. Level-1 Lingsha's valid 3526
+portrait remains pixel-identical after actually equipping it, despite the
+rebuilt preview showing incompatible sword 3504. Actual hover restores
+the tint; role change and an empty category restore white. Full tracked
+player, inventory, money, recency, instance-counter, menu-grant and script
+global snapshots match except the intended 3526 instance/stat transfer.
+The game log is clean. Every pre-existing save remains hash-identical;
+the owned process, exclusive fixture/result saves, credentials,
+configuration and temporary helpers were removed. Screenshots and log
+are retained.
+
+### Persisted Property used-item prefixes
+
+The original Property builder `0x004710f0` treats ordinary categories
+0 through 4 differently from New (native category 5, p7 category -1).
+At `0x0047119d`, getter `0x004c6c70` resolves the category's saved
+bag-record handle through `0x004c6b10`. A live cached record is inserted
+first; `0x004713ce..0x004713d2` skips that same record in the remaining
+category iteration. This is a used-item prefix, not pointer selection,
+last acquisition or ordinary ascending definition-ID order.
+
+Setter `0x004c6c60` writes the category's reference at manager
+`+0x58+category*4`. Ordinary target-use callback
+`0x00472930..0x00472a2a` first applies the effect and removes one item,
+then stores the remaining record's handle or zero before rebuilding.
+Browsing, acquisition and Discard do not select a new cached reference.
+The portable-save hide callback `0x00472c50` similarly stores remaining
+3182 or zero only when SaveWindow actually hides, not when it opens,
+refreshes after saving, or cancels an overwrite confirmation.
+The unsupported EarthBall special-use branch `0x00472895` also writes
+the cache; this evidence does not enable that unsupported action.
+
+These are persistent references: native save
+`0x004c7107..0x004c712c` writes five four-byte cache values interleaved
+with the category bags, and load `0x004c72e2..0x004c7307` reads them.
+Constructor `0x004c66f0` starts record handles at 1; reset
+`0x004c6823` clears cache entries to zero. A cache holds the bag-record
+identifier at record `+4`, not its definition ID: lookup
+`0x004c6ce0` compares those identifiers, while first acquisition
+`0x004c68f7..0x004c6928` allocates a fresh monotonically increasing
+handle. Removing a stack and reacquiring the same definition must not
+revive its old prefix.
+
+The current grouped-property model persists five normalized definition
+references in `property_use_cache`, invalidating matches whenever either
+inventory removal path exhausts a stack. This reproduces the cached
+record's lifetime without adding property-instance identity to unrelated
+systems. Category-aware menu use atomically updates the successful
+ordinary-use prefix; existing categoryless use retains New semantics.
+The popup/selector captures its opening category, rather than inferring
+one from the item definition. Portable use retains category context
+transiently and publishes the remaining-item prefix on actual hide;
+save/load and state restoration discard pending context.
+Read-only list construction moves a valid cache match to the front
+without duplicating it or altering quantity, recency or selection state.
+
+All 51 PAL4 menu tests and 12 PAL4-enabled session tests pass. New scaled
+coverage verifies target-confirm-only updates, one promoted row, unchanged
+New order, rejected-use guards, serialized restoration, exhaustion,
+Discard/reacquisition non-aliasing and hide-only portable behavior.
+Session coverage includes a busy/failed save and restoration before hide.
+Existing detail/cursor tests now expect the actual used-item prefix,
+including the cached portable item becoming row 0. The affected
+all-target check, binary build, formatting and whitespace checks pass.
+
+Original-asset acceptance with owned PID 84005 at 2560x1782 verified
+item 3001 moving ahead of 3000 after actual target use, quantity 2 to 1,
+and Tianhe HP 10 to 210. An actual owned-slot save/reload preserves that
+prefix and its pixel-identical detail crop. Portable item 3182 consumes
+one copy on opening while its category cache stays unset, then becomes
+the auxiliary category's first row only on hide. Canonical snapshots
+match exactly except the intended quantities, recovery and two cache
+entries; all other players, equipment, resources, recency, counters,
+money, grants and globals remain unchanged. The log is clean; every
+pre-existing save remains hash-identical. Owned process, exclusive
+fixture/result saves, credentials, configuration and temporary helper
+were removed, retaining screenshots and logs.
+
+At the end of the cached-prefix slice, base ordering remained separate.
+Native category indexing `0x004c6c00` traverses the property vector from
+the end; first acquisition appends a record and subsequent quantity
+increases at `0x004c6980` do not move it. New has an independent
+six-entry acquisition-recency vector. Replacing those ID-sorted
+base rows therefore required a distinct persisted first-insertion order,
+not reuse of the bounded acquisition history or of this use cache.
+Equipment row partition/order also remains pending.
+
+### Property category first-acquisition order
+
+The original manager allocates a record only on a stack's first
+acquisition: `0x004c68ef` skips allocation for an existing stack, while
+`0x004c68f7..0x004c6928` allocates its handle and inserts at the category
+vector's end. Existing-stack additions `0x004c6980..0x004c698f` update
+only quantity, capped at 99. Getter `0x004c6c00`, specifically
+`0x004c6c35..0x004c6c4e`, returns `count-1-index`, so ordinary category
+base order is reverse first insertion, not ID order or last top-up.
+Accessor `0x004c6c90` directly returns the category vector and does not
+sort it. Exhaustion `0x004c6aa3..0x004c6af3` removes the record; a
+subsequent acquisition allocates a fresh record at the end.
+
+Save helper `0x004c7050` writes records from begin to end in 12-byte
+steps (`0x004c708f..0x004c70a9`). Load helper `0x004c6e30` clears its
+destination then reads and appends records in file order
+(`0x004c6e9c`, `0x004c7028..0x004c703b`).
+Thus this order is saved independently of both the six-entry New list
+and the category's used-item cache.
+
+The persistent state now stores full `property_acquisition_order`.
+Only a zero-to-positive `add_property` creates a position; partial use,
+top-up, saturation and zero-count grants do not move it. Both stack
+deletion roots remove its position together with any cached reference,
+including portable-save consumption through the generic count path.
+Both roots also remove its New reference: leaving a dead portable stack
+in the six-entry history would evict a live entry on the next grant,
+incorrectly reducing the visible New list to five items.
+The menu traverses this order backwards, filters the displayed
+category, then prepends a live used-item cache exactly once.
+New continues using acquisition recency; equipment retains its
+existing ordering pending a separate native partition/instance slice.
+The ordered vector is serialized without reconstructing history from
+the bounded New list or rewriting any existing save files.
+
+All 52 menu tests and 19 persistent-state tests pass. New three-scale
+coverage uses nine material stacks acquired in a deliberately non-ID
+sequence, retains history beyond New's six entries, and verifies that a
+top-up changes New but not base order. Recorded rows, read-only canonical
+guards, used-item prefix composition, JSON restoration and
+Discard/reacquisition are covered. State coverage additionally exercises
+99-item saturation, partial consumption, exhaustion, zero/invalid grants
+and regranting a stack. The portable-cache test checks that last-copy
+generic consumption removes the stored position and a later grant
+preserves six live New entries and produces exactly one row after
+reacquisition. Existing scroll and selector-exhaustion tests
+now use the native reverse-insertion row identities instead of ID order.
+The affected all-target check, binary build, formatting and whitespace
+checks pass.
+
+Original-asset acceptance with owned PID 85953 at 2560x1782 verified
+category base rows `[3003,3000,3001]` against the separate New order
+starting with 3000. Actual target use of row-2 item 3001 consumes one
+copy and restores Tianhe HP from 10 to 210, producing cached rows
+`[3001,3003,3000]` without changing acquisition order. An actual owned
+save/reload preserves this ordering and pixel-identical description
+text. Confirmed Discard of the remaining cached stack removes its
+saved position and cached reference, restores base rows `[3003,3000]`,
+and exactly restores the original first-row description crop.
+Canonical transfers before use, after recovery and after Discard match
+all tracked inventory/history/cache, player/equipment/resource, money,
+counter, grant and global fields, apart from the intended mutations.
+Startup load timeouts were observed without replaying the load.
+The log is clean; every pre-existing save remains hash-identical.
+The owned process, exclusive fixture/result slots, credentials,
+configuration, bytecode cache and temporary helper were cleaned up;
+screenshots and validation logs remain.
+
 ### Portable-save browser return lifecycle
 
 The original SaveWindow constructor `0x0044c490` installs vtable
@@ -2065,12 +3295,12 @@ System sidebar controls and their separate `kuang` background, and keeps
 Property selected on the toolbar. Original `SystemSetting.xml` places the
 four button pictures in `duihuakuang0:xitonganniu` on that background;
 hiding only the button subtrees leaves their pictures visible. Portable
-confirmation wording follows GameString 231/109 without their rich-text
-markup. Full standalone SaveWindow composition, original confirmation
-highlighting/FormatEditbox behavior, and property cached-item row ordering
-remain separate parity work. In particular, row 0 here means the first
-row in the existing inventory representation, not a newly certified
-native ordering or cached-item partition.
+confirmation wording follows GameString 231/109; their color runs are now
+preserved by the confirmation presentation slice below. Full standalone
+SaveWindow composition, general FormatEditbox behavior, and property
+cached-item row ordering remain separate parity work. In particular,
+row 0 here means the first row in the existing inventory representation,
+not a newly certified native ordering or cached-item partition.
 
 All 45 menu/UI tests and 11 session tests pass. The new scaled
 1x/1.5x/2x cases cover a last-copy empty support category and a long
@@ -2100,6 +3330,245 @@ and money 6754 match the intended consumption. No UI panic/runtime-error
 records were observed. Both owned processes and hash-verified fixture/
 result saves, configuration, helper and discovery credentials were
 removed; every pre-existing save is unchanged and screenshots/logs remain.
+
+### Portable-save confirmation highlighting
+
+Original GameString 231 highlights `储存进度`, while GameString 109
+highlights `覆盖这个进度`, between white `确定要` and `吗？` runs.
+Both use `<colour red=255 green=187 blue=0 alpha=255>` and reset the
+suffix color with `<dc0>`. The portable save presenter now reuses the
+existing clipped native-font confirmation renderer to preserve those
+white/amber/white runs instead of stripping the message to a single
+white string. The short original messages fit the current message area;
+this is not a claim about unresolved FormatEditbox punctuation or
+word-breaking behavior. Ordinary System confirmations and all save/
+cancel callbacks are unchanged.
+
+All 46 menu/UI tests pass. The new 1x/1.5x/2x regression verifies both
+empty-slot and overwrite prompts, contiguous native-font positions,
+exact RGB/alpha values, cancellation remaining in the browser,
+Space/Enter not implicitly confirming the modal, unchanged canonical
+state after the entry consumption, no new empty-slot file, and byte-for-
+byte equality of the occupied private test save. Affected yaobow
+all-target checks, binary build, formatting and whitespace checks pass.
+
+Authenticated original-asset live acceptance with owned PID 69975 at
+2560x1782 verified the occupied-slot prompt against exclusively owned
+slot 96. Its text-area screenshot contains both amber action glyphs and
+white surrounding glyphs (444 amber / 153 white pixels under the
+recorded pixel predicates), and visual inspection confirms the
+highlighted phrase. Space/Enter do not submit the confirmation; No keeps
+the browser open, and subsequent Escape returns to Property. Exact
+saved players/resources/gear, inventory, recency, grants/globals,
+instance counter and money match only the one intended entry
+consumption. The occupied fixture and every pre-existing save remain
+hash-identical. Empty-slot wording/color is covered by the isolated
+recorded-host test, not a live action against an unreserved user slot.
+Initial load/state requests exceeded the five-second reply timeout;
+read-only observation resumed without replaying the load. No UI panic/
+runtime-error records were observed. The owned process, exclusive
+fixture/result saves, private configuration, helper and discovery
+credentials were removed after hash verification; screenshots/log remain.
+
+### Standalone portable-save composition
+
+Portable saving now uses a separate native layout rather than the System
+browser. The
+owned `layouts\savewindow.xml` is 24302 bytes and differs from
+`SystemSetting.xml`. SaveWindow initialization `0x0044c600` binds
+`BtnLoad0..9`, `BtnClose` and `List`. The asset's root is 800x600;
+`SaveWindow0` is `(79,45,640,520)`, its List is globally
+`(79,81,636,393)`, and its title uses `zi0:chucunjindu2`.
+Page controls start at `(82,499,64,51)`; their X offsets are authored
+individually, not a uniform 63-pixel grid. The native close control is
+`(754,554,40,40)`. Full-screen `kuang0:dise` and `gy0:youxiaanniub`
+are part of this layout, rather than substitutes from SystemSetting.
+
+Page refresh `0x0044cab0` reparents `ImgSelectMask` to the active
+`BtnLoad` through `0x0044cb23..0x0044cb2a`, disables parent clipping,
+and sets absolute X/Y offsets to -30/-25 through IAT `0x00842160`
+and `0x00842164`, resolved against owned CEGUIBase exports
+`Window::setXPosition` / `Window::setYPosition`. It copies the selected
+button text into the marker's StaticMask. The presenter now captures
+the original `jingquedianji0:huali` marker before the shared SaveRows
+installer makes its capture window transparent, and paints it at those
+verified offsets, without carrying over System's selected-button art.
+The general native-layout renderer already preserves AlwaysOnTop order.
+
+The original backdrop is translucent, not an opaque replacement screen.
+Owned `imagesets\kuang_0.imageset` maps `kuang0:dise` to the 16x16
+rectangle `(488,315)` in `kuang0.png` (atlas MD5
+`7310f3ebc8df2a3a3c434647f7eb32a3`). Decoding the complete atlas through
+the repository CPK reader verifies that every pixel in that rectangle
+is RGBA `(32,75,125,153)`.
+
+The `show_save_ui` subscriber registered at `0x0044c44c` uses functor
+vtable `0x0084448c`; invocation `0x004455e0` forwards to `0x004a9aa0`.
+Its show path looks up/creates the named SaveWindow and calls its
+show/hide vcall, without hiding sibling windows. Base `0x004bad80`
+attaches the root to its parent, removing an old parent if necessary.
+Its initial IAT `0x00842220` call is CEGUI String's
+`build_utf8_buff`, not a window visibility operation. Together with
+Property's retained attachment and the single subscriber, this
+establishes the Property underlay rather than merely inferring it
+from an attached root.
+
+The portable-use helper `0x00473280(false)` at
+`0x004733bb..0x00473409` removes three handles through the manager at
+`+0x19c`, clears Property's `+0x78/+0x7c/+0x80` handles and releases
+its `+0x84` object. The matching creation path references
+`ui\model\` / `_ui_flower`, not a Property window hide.
+Property rebuild `0x004710f0` formats quantity cells through `%d`
+at `0x004712ad`, `0x004714d2` and `0x0047174e`; they do not
+automatically become live inventory queries during the save overlay.
+The presenter therefore retains the visible pre-use row IDs,
+quantities, list count and detail item (including offscreen keyboard
+focus), paints Property and its toolbar read-only
+under the translucent native SaveWindow, and omits the 3D preview.
+It does not clamp away an exhausted source row or expose System
+actions. The existing actual-hide return remains the point at which
+the same category is rebuilt from current inventory.
+
+All 46 menu/UI regressions, affected all-target checks, binary build,
+formatting and whitespace checks pass. Expanded 1x/1.5x/2x tests
+verify native list bounds, page-marker image/offset, authored page
+button hit areas over a blocked Property toolbar, the pre-use quantity
+and offscreen detail even after last-stock consumption, modal capture of native close,
+same-category return and exact canonical/file invariants. Parallel
+private-save fixtures use an atomic suffix in addition to PID/time
+to prevent namespace collisions.
+
+Authenticated original-asset live acceptance with owned PID 73193
+at 2560x1782 verified the standalone title/frame, translucent Property
+underlay, native page marker, last-page navigation and selected slot
+96. Space/Enter and native close did not submit the highlighted
+overwrite prompt; explicit No retained the browser and exact state.
+Explicit confirmation overwrote only exclusively owned slot 96,
+retained the browser, and left players/resources/gear, inventory,
+recency, instance counter, grants/globals and money unchanged after
+the one-copy entry cost. After feedback dismissal, native close
+returned to Property; a second entry consumed the last copy, and its
+close safely rebuilt Property. Ordinary System retained its distinct
+sidebar/layout and closed the menu normally. Initial load exceeded
+the reply timeout but was not replayed. No UI panic/runtime errors
+were logged. The owned process, exclusive fixture/result saves,
+configuration and discovery credentials were removed after verifying
+every pre-existing save hash; screenshots/log remain.
+
+This completes the standalone-window composition slice, not all menu
+geometry: shared list/header/row metrics, ordinary System typography
+and FormatEditbox punctuation/word-breaking remain general menu-detail work.
+
+#### Portable-save page-label geometry
+
+The original `fonts\system.font` specifies auto-scaled SimSun at 13 px
+and native 800x600. SaveWindow's `BtnLoad0..9` use that font and opaque
+black Normal/Hover/Pushed/DisabledTextColour; selected `StaticMask`
+also specifies black TextColours. Its text is copied from the selected
+button by native `0x0044cab0`, rather than centered like the button.
+
+The owned OiramLook DLL's `OLButton::drawNormal` at RVA `0x17120`
+centers vertically using `Font::getLineSpacing` (`font+0xd0`) and
+pixel alignment, then calls `Font::drawText` with formatting 2.
+The inherited PushButton constructor at CEGUIBase RVA `0x87020`
+initializes its additional horizontal bias (`+0x75c`) to zero.
+CEGUIBase `Font::drawText` at RVA `0xb3c60` dispatches formatting 2
+to `0xb3ea7`: it pixel-aligns the rectangle edges and centers the
+measured advance between them, then pixel-aligns the resulting X.
+The exported PixelAlignOffset is 0.5; alignment uses integer
+truncation after adding it, not banker rounding.
+
+The selected marker is different. OiramLook's StaticText inherits
+CEGUIBase `getTextRenderArea` (RVA `0xa0140`); Static's constructor
+disables the frame and zeroes its insets. StaticText's constructor
+(`0x9f9b0`) defaults horizontal formatting to 0 (left), vertical
+formatting to 2 (center). Its cache builder (`0x9fca0`) centers the
+formatted line height inside the authored area. SaveWindow's
+`StaticMask` is `(38,43,42,17)` within the marker, therefore
+`(8,18,42,17)` relative to the selected button after reparenting.
+At 1x, the installed system-font line spacing of 14.828125 gives a
+one-pixel vertical offset inside that 17-pixel area.
+
+The presenter now reads authored button text and both text colors,
+measures native system-font advances/line height, centers unselected
+button labels, and positions/clips the selected label using the
+authored StaticMask rectangle. `IUiHost::pixel_aligned_native`
+performs the original rounding in framebuffer pixels, including
+HiDPI conversion; logical-pixel rounding would be wrong on Retina.
+This helper is necessary because the current p7 runtime has neither
+a float-to-int cast nor the documented but unimplemented checked
+conversion builtin. Ordinary System was unchanged in that slice; its page
+controls are covered separately below.
+
+The existing three-scale portable lifecycle regression checks first
+and last page label positions, selection handoff, black color,
+font index, clipping, and unchanged canonical state. The recorder's
+synthetic 13-pixel line spacing is measured through the same API;
+it is not substituted for the actual font's 14.828125. The real
+imgui host regression checks 1x/2x framebuffer alignment, including
+half-pixel ties and the original negative-coordinate truncation.
+
+All 46 PAL4 menu tests and 13 UI-host smoke tests passed, followed by
+the affected all-target check, binary build, formatting and whitespace
+checks. Authenticated original-asset acceptance with owned PID 77763
+at 2560x1782 verified first/last page labels and selection, then native
+close returning to Property. Only the single entry item was consumed;
+party/resources, remaining inventory and money stayed unchanged while
+browsing and closing. No save command or confirmation was issued, no
+panic/runtime errors were logged, and every pre-existing save plus
+the exclusively owned fixture remained hash-identical. The owned
+process, fixture, config, discovery credentials, helper and sampling
+dump were removed; screenshots/log remain.
+
+#### Ordinary System page labels and selection marker
+
+The original `SystemSetting.xml` uses the same opaque-black, 13-pixel
+system-font page buttons, but its selected label has an explicit native
+format override. Constructor `0x0047e1a3` binds `ImgDataMask` at `self+0xb0`,
+sets AlwaysOnTop and disables it. It binds `StaticDataMask` at `self+0x6c`;
+`0x0047e1fe..0x0047e204` calls `StaticText::setHorizontalFormatting(2)`.
+That is centered formatting, unlike portable SaveWindow's default
+left-aligned StaticMask. Both labels retain vertical centering.
+
+The native page callback `0x0047fd15..0x0047fd8c` removes the marker from
+its old parent, adds it to the selected `BtnData`, disables parent
+clipping, positions it at `(-30,-25)`, and copies the button's text into
+StaticDataMask. The authored marker is 119x88 and the child label is
+`(38,43,42,17)` within it: `(8,18,42,17)` relative to the selected button.
+The ten 64x51 buttons start at native X
+`45,109,171,234,297,360,423,486,550,614`, all at Y456. Their initial
+SelectedState is false; the moving marker, not a persistently pushed
+button image, indicates the chosen page.
+
+The presenter now captures System's huali marker before SaveRows changes
+its template image, draws it at the verified offset, and shares the
+measured/pixel-aligned page-label renderer with portable saves. Ordinary
+selected labels center in StaticDataMask; portable selected labels stay
+left-aligned. Unselected labels center in their authored button rectangles.
+Both use authored text/colors, native font advances and line height, and
+the appropriate clipping rectangles. Page navigation and save/load
+confirmation behavior are unchanged. This closes page-control typography,
+not every remaining ordinary System text/layout discrepancy.
+
+The new three-scale regression checks all ten labels with first/last
+selection in Save and Load, marker handoff, font/color/clipping, settings
+hiding the page controls, and unchanged canonical state. The first full
+run caught a p7 conditional/concatenation precedence mistake that omitted
+the portable button suffix; separating prefix selection from concatenation
+fixed it. All 53 menu tests then passed, including portable lifecycle and
+destructive-action guards, together with the affected all-target check,
+binary build, formatting and whitespace checks.
+
+Authenticated original-asset acceptance with owned PID88814 at 2560x1782
+verified first/last Save and Load pages, settings handoff, returning to
+Load, and closing normally. The initial fixture load exceeded its reply
+timeout and was observed to completion without replay. System was entered
+through its native toolbar hit area; numeric shortcuts only cover the
+first three tabs. Party/resources, inventory and money stayed unchanged.
+No save command or confirmation was issued, no panic/runtime errors were
+logged, and all ten pre-existing saves plus the exclusive fixture remained
+hash-identical. The owned process, fixture, configuration, discovery
+credentials and helper were removed; screenshots/log remain.
 
 ### Metadata pickups, chest settlement and reward notices
 

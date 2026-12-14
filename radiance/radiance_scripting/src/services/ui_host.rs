@@ -58,6 +58,121 @@ pub(crate) fn native_text_lines(
     lines
 }
 
+pub(crate) fn native_sc_text_runs(
+    text: &str,
+    width: f32,
+    advance: impl Fn(char) -> f32,
+) -> Vec<Vec<(f32, String)>> {
+    struct Line {
+        text: String,
+        reserved_width: f32,
+        hard_break: bool,
+        suffix: Option<char>,
+    }
+
+    // Oiram RichTextFrame's authored sets, not general Unicode line-break classes.
+    const LEADING_FORBIDDEN: &str = "，；、～！。\"”？）》…－·’：'」』";
+    const TRAILING_FORBIDDEN: &str = "“\"《（「『";
+    let chars: Vec<_> = text.chars().filter(|&ch| ch != '\r').collect();
+    let mut lines = Vec::new();
+    let (mut start, mut cursor, mut used) = (0, 0, 0.);
+    while cursor < chars.len() {
+        let ch = chars[cursor];
+        if ch == '\n' {
+            lines.push(Line {
+                text: chars[start..cursor].iter().collect(),
+                reserved_width: used,
+                hard_break: true,
+                suffix: None,
+            });
+            cursor += 1;
+            start = cursor;
+            used = 0.;
+            continue;
+        }
+        let step = advance(ch);
+        if width > 0. && used + step > width && cursor > start {
+            let mut split = cursor;
+            // procSplitGlyph repairs twice and reserves the original prefix width.
+            for _ in 0..2 {
+                if split - start <= 1
+                    || !(TRAILING_FORBIDDEN.contains(chars[split - 1])
+                        || LEADING_FORBIDDEN.contains(chars[split]))
+                {
+                    break;
+                }
+                split -= 1;
+            }
+            lines.push(Line {
+                text: chars[start..split].iter().collect(),
+                reserved_width: used,
+                hard_break: false,
+                suffix: None,
+            });
+            start = split;
+            cursor = split;
+            used = 0.;
+            continue;
+        }
+        cursor += 1;
+        used += step;
+    }
+    lines.push(Line {
+        text: chars[start..].iter().collect(),
+        reserved_width: used,
+        hard_break: false,
+        suffix: None,
+    });
+    for index in 1..lines.len() {
+        let Some(ch) = lines[index].text.chars().next() else {
+            continue;
+        };
+        if width > 0.
+            && !lines[index - 1].hard_break
+            && LEADING_FORBIDDEN.contains(ch)
+            && lines[index - 1].reserved_width + advance(ch) <= width
+        {
+            lines[index].text.replace_range(..ch.len_utf8(), "");
+            lines[index - 1].suffix = Some(ch);
+        }
+    }
+    lines
+        .into_iter()
+        .map(|line| {
+            let count = line.text.chars().count();
+            let measured: f32 = line.text.chars().map(&advance).sum();
+            // StableWidthText distributes surplus after every character, not just spaces.
+            let extra = (line.reserved_width - measured).max(0.) / count.max(1) as f32;
+            let mut runs = if extra > 0. {
+                let mut x = 0.;
+                line.text
+                    .chars()
+                    .map(|ch| {
+                        let run = (x, ch.to_string());
+                        x += advance(ch) + extra;
+                        run
+                    })
+                    .collect()
+            } else {
+                vec![(0., line.text)]
+            };
+            if let Some(ch) = line.suffix {
+                runs.push((line.reserved_width, ch.to_string()));
+            }
+            runs
+        })
+        .collect()
+}
+
+pub(super) fn native_pixel_alignment(value: f32, dpi_scale: f32) -> f32 {
+    let scale = if dpi_scale.is_finite() && dpi_scale > 0. {
+        dpi_scale
+    } else {
+        1.
+    };
+    (value * scale + 0.5).trunc() / scale
+}
+
 fn native_text_font(ui: &imgui::Ui, font_idx: i32, size: f32) -> (imgui::FontId, f32, f32) {
     let native = usize::try_from(font_idx)
         .ok()
@@ -1253,7 +1368,40 @@ impl IUiHostImpl for ImguiUiHost {
         u1: f32,
         v1: f32,
     ) {
-        let _ = with_frame("image_rect", |f| {
+        self.image_rect_tinted(
+            texture_com_id,
+            x0,
+            y0,
+            x1,
+            y1,
+            u0,
+            v0,
+            u1,
+            v1,
+            1.,
+            1.,
+            1.,
+            1.,
+        );
+    }
+
+    fn image_rect_tinted(
+        &self,
+        texture_com_id: i32,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        u0: f32,
+        v0: f32,
+        u1: f32,
+        v1: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    ) {
+        let _ = with_frame("image_rect_tinted", |f| {
             let texture_id = f
                 .textures
                 .borrow_mut()
@@ -1269,7 +1417,7 @@ impl IUiHostImpl for ImguiUiHost {
                 .add_image(texture_id, [x0 * s, y0 * s], [x1 * s, y1 * s])
                 .uv_min([u0, v0])
                 .uv_max([u1, v1])
-                .col([1.0, 1.0, 1.0, unsafe { (*imgui::sys::igGetStyle()).Alpha }])
+                .col([r, g, b, a * unsafe { (*imgui::sys::igGetStyle()).Alpha }])
                 .build();
         });
     }
@@ -1566,6 +1714,65 @@ impl IUiHostImpl for ImguiUiHost {
                 }
             }
         });
+    }
+
+    fn text_at_native_sc(
+        &self,
+        font_idx: i32,
+        x: f32,
+        y: f32,
+        size: f32,
+        width: f32,
+        line_space: f32,
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+        s: &str,
+    ) {
+        if ![x, y, size, width, line_space]
+            .iter()
+            .all(|v| v.is_finite())
+            || size <= 0.
+        {
+            return;
+        }
+        let formatted = with_frame("text_at_native_sc", |f| {
+            let (font, draw_size, line_height) = native_text_font(f.ui, font_idx, size);
+            let _font = f.ui.push_font(font);
+            let lines = native_sc_text_runs(s, width, |ch| {
+                let mut buffer = [0; 4];
+                f.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
+                    / f.ui.current_font_size()
+            });
+            (line_height, lines)
+        });
+        if let Some((line_height, lines)) = formatted {
+            for (line, runs) in lines.into_iter().enumerate() {
+                for (offset, text) in runs {
+                    self.text_at_native(
+                        font_idx,
+                        x + offset,
+                        y + line as f32 * (line_height + line_space),
+                        size,
+                        0.,
+                        line_space,
+                        r,
+                        g,
+                        b,
+                        a,
+                        &text,
+                    );
+                }
+            }
+        }
+    }
+
+    fn pixel_aligned_native(&self, value: f32) -> f32 {
+        with_frame("pixel_aligned_native", |f| {
+            native_pixel_alignment(value, f.dpi_scale)
+        })
+        .unwrap_or(value)
     }
 
     fn text_line_height_native(&self, font_idx: i32, size: f32) -> f32 {
