@@ -715,15 +715,23 @@ fn system_page_labels_use_native_button_metrics_and_reparented_selection_marker(
         recorder.calls.borrow_mut().clear();
         h.frame(ui.clone(), 0., 0., false);
         assert_no_heading();
-        for label in ["返回标题画面", "退出游戏"] {
+        for fabricated in ["返回标题画面", "退出游戏"] {
             assert!(
-                recorder
+                !recorder
                     .calls
                     .borrow()
                     .iter()
-                    .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == label))
+                    .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == fabricated)),
+                "native Exit opens CommonDialog directly without fabricated page buttons"
             );
         }
+        assert!(recorder.calls.borrow().iter().any(|call| matches!(
+            call,
+            UiCall::TextAt { s, r, g, b, .. }
+                if s == "标题界面" && *r == 1. && (*g - 187. / 255.).abs() < 0.0001 && *b == 0.
+        )));
+        h.key(38);
+        h.frame(ui.clone(), 0., 0., false);
         h.click(&ui, ox + 750. * scale, 300. * scale);
         assert_page(0);
         assert_eq!(
@@ -1434,17 +1442,28 @@ fn system_load_rejects_bad_slots_and_exit_choices_require_confirmation() {
     assert!(!h.bridge.system_busy());
     h.key(38);
     h.click(&ui, 750., 460.);
-    h.click(&ui, 300., 215.);
     assert!(!h.bridge.system_busy());
-    h.click(&ui, 263.5 + 200., 230. + 90.);
+    recorder.calls.borrow_mut().clear();
+    h.frame(ui.clone(), 0., 0., false);
+    assert!(recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::TextAt { s, x, y, r, g, b, .. }
+            if s == "确定要返回" && *x == 262. && *y == 258. && *r == 1. && *g == 1. && *b == 1.
+    )));
+    assert!(recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::TextAt { s, r, g, b, .. }
+            if s == "标题界面" && *r == 1. && (*g - 187. / 255.).abs() < 0.0001 && *b == 0.
+    )));
+    h.click(&ui, 240. + 200., 240. + 90.);
     assert!(!h.bridge.system_busy(), "cross cancels return-to-title");
-    h.click(&ui, 300., 285.);
+    h.click(&ui, 750., 460.);
     h.key(0);
     assert!(
         !h.bridge.system_busy(),
         "Space must not accept a destructive default"
     );
-    h.click(&ui, 263.5 + 65., 230. + 90.);
+    h.click(&ui, 240. + 65., 240. + 90.);
     assert!(h.bridge.system_busy());
 }
 

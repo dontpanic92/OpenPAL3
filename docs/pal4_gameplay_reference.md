@@ -1066,6 +1066,33 @@ All user data stayed unchanged and both runs were cleaned up with
 no engine panic/error records. The following audit identifies the
 rewrite source; the paint-only heading change itself did not alter it.
 
+#### Native System Exit confirmation (`BtnExit`)
+
+`SystemSetting.xml` has no two-choice Exit page. Disassembly of `pal4_dump.exe`
+`BtnExit` callback (`0x00480f80..0x00481088`) shows that clicking `BtnExit`
+hides the active Save/Load/Settings pages, sets mode `3`, and immediately opens
+`CommonDialog` type `3` at relative `(0.3, 0.4)` (`240, 240` on 800x600) using
+`Pal4db.db` `GameString` ID `217` (`0xd9`):
+`确定要返回<colour red=255 green=187 blue=0 alpha=255>标题界面</colour><dc0>吗？</dc0>`.
+The dialog callback (`0x00481090..0x0048110b`) sends `"close_system_ui"` and
+returns to the title screen when `result == 1` (Confirm), and otherwise hides
+the Exit panel and restores the controller.
+
+`system_menu.p7` now removes the fabricated `"返回标题画面"` / `"退出游戏"`
+page and opens `CommonDialog` directly on `BtnExit` at `(240, 240)` with the
+white/gold `GameString[217]` color runs (`item_actions.confirmation_text`).
+Confirm submits `SystemAction::Title`; Cancel (`BtNo`) and `Escape` dismiss
+without mutating state, and Space does not accept the destructive default.
+
+All 12 focused `system_*` tests in `pal4_game_menu_ui`, `cargo check`,
+`cargo build`, `cargo fmt --all -- --check`, and `git diff --check` passed.
+Isolated original-asset acceptance with owned PID 22374 at 2560x1782 visually
+verified the rendered `确定要返回标题界面吗？` dialog, cross and Escape
+cancellation, unchanged canonical state and script globals, clean engine log,
+and identical SHA-256/mtime fingerprints for all user saves, user config, and
+owned resources. Owned resources and helper were removed; logs and screenshots
+remain.
+
 #### Settings persistence guards and eager p7 boolean evaluation
 
 The private-config rewrite is an implementation bug, not evidence of

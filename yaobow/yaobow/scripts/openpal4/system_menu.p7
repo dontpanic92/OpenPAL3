@@ -61,6 +61,10 @@ pub struct SystemMenu(
         if mode == 2 {
             self.audio_focus = 0; self.music_highlight = true; self.sound_highlight = false; self.audio_hover = -1;
         }
+        if mode == 3 {
+            // Native BtnExit callback (0x00480f80) immediately opens CommonDialog type 3.
+            self.modal = 2;
+        }
         let images: array<string> = ["chucunyouxi","duquyouxi","xitongsheding","xitong"];
         self.layout.image("cucunyouxi",0,"zi0",images[mode]);
     }
@@ -366,22 +370,10 @@ pub struct SystemMenu(
                 }
             }
         }
-        if self.mode == 3 {
-            for i in Range(0,2) {
-                let r=gui.Rect(250.0,200.0+(i as float)*70.0,220.0,36.0);
-                let over=native.contains(r,x,y) && !blocked;
-                let state=if over { if down { 2 } else { 1 } } else { 0 };
-                if self.buttons.len()==3 { self.buttons[state].draw(ui,r,ox,oy,scale); }
-                self.text(ui,gui.Rect(r.x+55.0,r.y+10.0,r.w-60.0,20.0),
-                    if i==0 { "返回标题画面" } else { "退出游戏" },ox,oy,scale,true);
-                if !blocked {
-                    if self.hit(3300+i,r,x,y,press,release) { self.modal=2+i; self.held=-1; }
-                }
-            }
-        }
         if self.modal >= 0 {
             ui.fill_rect(ox,oy,ox+800.0*scale,oy+524.0*scale,0.0,0.0,0.0,0.35);
-            let dx=263.5; let dy=230.0;
+            let dx=if self.modal == 2 { 240.0 } else { 263.5 };
+            let dy=if self.modal == 2 { 240.0 } else { 230.0 };
             self.panel(ui,gui.Rect(dx,dy,273.0,73.0),0,ox,oy,scale);
             self.panel(ui,gui.Rect(dx,dy+73.0,273.0,34.0),1,ox,oy,scale);
             let messages: array<string> = ["覆盖此存档？","读取存档？\n未保存的进度将丢失。","返回标题？\n未保存的进度将丢失。","退出游戏？\n未保存的进度将丢失。"];
@@ -392,8 +384,12 @@ pub struct SystemMenu(
                         "储存进度"
                     } else { "覆盖这个进度" },ox,oy,scale);
             } else {
-                self.text(ui,message_area,if self.modal == 4 { self.feedback } else { messages[self.modal] },
-                    ox,oy,scale,true);
+                if self.modal == 2 {
+                    item_actions.confirmation_text(ui,message_area,"确定要返回","标题界面",ox,oy,scale);
+                } else {
+                    self.text(ui,message_area,if self.modal == 4 { self.feedback } else { messages[self.modal] },
+                        ox,oy,scale,true);
+                }
             }
             self.draw(ui,self.dialog,ox+dx*scale,oy+dy*scale,scale,x-dx,y-dy,down,true);
             let yes=self.dialog.rect(if self.modal==4 { "BtOk" } else { "BtYes" });
