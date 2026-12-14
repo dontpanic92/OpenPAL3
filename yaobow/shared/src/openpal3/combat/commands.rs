@@ -1,3 +1,5 @@
+use std::ops::Index;
+
 use super::{
     ai::{AiError, EnemyAction, EnemyAiProfile},
     battle::{AttackError, AttackReport, BattleState},
@@ -6,6 +8,7 @@ use super::{
         SpellPresentationStep, SpellTiming, begin_preparation, enemy_cast_animation,
         enemy_spell_rank,
     },
+    group_scheduler::{GroupRoot, next_generation},
     magic::{SpellError, SpellReport, SpellTargets},
     poison::PoisonTick,
     timeline::{ACTOR_SLOTS, READY_THRESHOLD},
@@ -51,6 +54,7 @@ pub enum CommandError {
     Busy,
     UnsupportedMultiHit,
     UnsupportedMagicSword,
+    UnsupportedCombinedAction(u32),
     InvalidClock,
     UnknownAction,
     NotStarted,
@@ -146,13 +150,21 @@ enum CommandKind {
     Spell,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpellPhase {
+    Preparing,
+    CastQueued,
+    Ready,
+    GroupFinished,
+}
+
 #[derive(Clone, Copy)]
 struct PendingSpell {
     profile: Option<EnemyAiProfile>,
     spell_id: u32,
     rank: u8,
     targets: SpellTargets,
-    ready: bool,
+    phase: SpellPhase,
     presentation: Option<SpellPresentation>,
 }
 
@@ -171,10 +183,97 @@ struct PendingCommand {
     spell: Option<PendingSpell>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct CommandSlot {
+    generation: Option<u32>,
+    command: Option<PendingCommand>,
+}
+
+struct CommandQueue {
+    slots: Vec<CommandSlot>,
+    generation: u32,
+    player_manager_slot: usize,
+    unsupported_modal: bool,
+}
+
+impl CommandQueue {
+    fn new() -> Self {
+        let mut queue = Self {
+            slots: vec![CommandSlot::default(); 1024],
+            generation: 0,
+            player_manager_slot: 1,
+            unsupported_modal: false,
+        };
+        // Entry513eb0 registers manager513840 before retiring its own slot0.
+        next_generation(&mut queue.generation);
+        queue.slots[1].generation = Some(next_generation(&mut queue.generation));
+        queue
+    }
+
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Option<PendingCommand>> {
+        self.slots.iter().map(|slot| &slot.command)
+    }
+
+    fn free_slot(&self) -> Option<usize> {
+        self.slots.iter().position(|slot| slot.generation.is_none())
+    }
+
+    fn set(&mut self, slot: usize, command: Option<PendingCommand>) {
+        assert_ne!(slot, self.player_manager_slot);
+        if command.is_some() {
+            assert!(self.slots[slot].generation.is_none() || self.slots[slot].command.is_some());
+            if self.slots[slot].generation.is_none() {
+                self.slots[slot].generation = Some(next_generation(&mut self.generation));
+            }
+            self.slots[slot].command = command;
+        } else {
+            self.slots[slot] = CommandSlot::default();
+        }
+    }
+
+    fn command_mut(&mut self, slot: usize) -> &mut PendingCommand {
+        self.slots[slot].command.as_mut().unwrap()
+    }
+
+    fn register_overload(&mut self) {
+        self.unsupported_modal = true;
+        if let Some(slot) = self.free_slot() {
+            self.slots[slot].generation = Some(next_generation(&mut self.generation));
+        }
+    }
+
+    #[cfg(test)]
+    fn set_player_manager_slot(&mut self, slot: usize) {
+        self.slots.swap(self.player_manager_slot, slot);
+        self.player_manager_slot = slot;
+    }
+
+    #[cfg(test)]
+    fn fill(&mut self, command: Option<PendingCommand>) {
+        for slot in 0..self.len() {
+            if slot != self.player_manager_slot {
+                self.set(slot, command);
+            }
+        }
+    }
+}
+
+impl Index<usize> for CommandQueue {
+    type Output = Option<PendingCommand>;
+
+    fn index(&self, slot: usize) -> &Self::Output {
+        &self.slots[slot].command
+    }
+}
+
 /// Command flow driven by native meter phases and explicit presentation signals.
 pub struct BattleCommands {
     battle: BattleState,
-    queue: [Option<PendingCommand>; 1024],
+    queue: CommandQueue,
     next_id: u64,
     active: bool,
     processed_turns: [i32; ACTOR_SLOTS],
@@ -183,11 +282,21 @@ pub struct BattleCommands {
     selection_source: Option<usize>,
 }
 
+impl GroupRoot for BattleCommands {
+    fn generation(&mut self) -> &mut u32 {
+        &mut self.queue.generation
+    }
+
+    fn overload(&mut self) {
+        self.queue.register_overload();
+    }
+}
+
 impl BattleCommands {
     pub fn new(battle: BattleState) -> Self {
         Self {
             battle,
-            queue: [None; 1024],
+            queue: CommandQueue::new(),
             next_id: 0,
             active: true,
             processed_turns: [0; ACTOR_SLOTS],
@@ -199,6 +308,20 @@ impl BattleCommands {
 
     pub fn battle(&self) -> &BattleState {
         &self.battle
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_player_manager_slot_for_test(&mut self, slot: usize) {
+        assert!(slot < self.queue.len());
+        self.queue.set_player_manager_slot(slot);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_command_slot_for_test(&mut self, id: ActionId, slot: usize) {
+        let current = self.find(id).unwrap();
+        assert_ne!(slot, self.queue.player_manager_slot);
+        assert!(current == slot || self.queue.slots[slot].generation.is_none());
+        self.queue.slots.swap(current, slot);
     }
 
     #[cfg(test)]
@@ -247,6 +370,13 @@ impl BattleCommands {
 
     pub(super) fn set_selection_source(&mut self, source: Option<usize>) -> bool {
         if self.selection_source == source {
+            if let Some(source) = source.filter(|&slot| {
+                !self.battle.actor(slot).is_some_and(|actor| {
+                    actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+                })
+            }) {
+                self.battle.timeline_mut().hold_actor(source, false);
+            }
             return true;
         }
         if source
@@ -307,7 +437,7 @@ impl BattleCommands {
         self.validate_attack_command(source, target, markers)?;
         let id = self.insert_command(source, target, CommandKind::Attack)?;
         let slot = self.find(id)?;
-        self.queue[slot].as_mut().unwrap().markers = markers;
+        self.queue.command_mut(slot).markers = markers;
         Ok(id)
     }
 
@@ -325,6 +455,9 @@ impl BattleCommands {
             .map_err(CommandError::Attack)?;
         if !self.battle.actor(target).unwrap().vitals.enabled {
             return Err(CommandError::Attack(AttackError::InvalidTarget));
+        }
+        if let Some(id) = self.battle.unsupported_attack_redirect(source) {
+            return Err(CommandError::UnsupportedCombinedAction(id));
         }
         let actor = self.battle.actor(source).unwrap();
         if markers.is_none() && source < 5 && actor.hit_divisor > 1 {
@@ -393,6 +526,27 @@ impl BattleCommands {
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<ActionId, CommandError> {
         self.validate_player_spell_command(source, spell_id, targets, data)?;
+        self.insert_player_spell(source, spell_id, targets, data)
+    }
+
+    pub(super) fn queue_player_spell_packet(
+        &mut self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<ActionId, CommandError> {
+        self.validate_player_spell_packet(source, spell_id, targets, data)?;
+        self.insert_player_spell(source, spell_id, targets, data)
+    }
+
+    fn insert_player_spell(
+        &mut self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<ActionId, CommandError> {
         let rank = self
             .battle
             .party_magic()
@@ -401,7 +555,9 @@ impl BattleCommands {
             .unwrap()
             .level
             .saturating_add(1);
-        self.insert_spell(source, None, spell_id, rank, targets)
+        let id = self.insert_spell(source, None, spell_id, rank, targets)?;
+        self.battle.bind_combined_actions(data);
+        Ok(id)
     }
 
     pub(super) fn validate_player_spell_command(
@@ -417,6 +573,37 @@ impl BattleCommands {
         self.battle
             .validate_player_spell(source, spell_id, targets, data, true)
             .map_err(CommandError::Spell)?;
+        self.validate_player_spell_owner(source, spell_id, data)
+    }
+
+    pub(super) fn validate_player_spell_packet(
+        &self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<(), CommandError> {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
+        self.battle
+            .validate_player_spell_packet(source, spell_id, targets, data)
+            .map_err(CommandError::Spell)?;
+        self.validate_player_spell_owner(source, spell_id, data)
+    }
+
+    fn validate_player_spell_owner(
+        &self,
+        source: usize,
+        spell_id: u32,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<(), CommandError> {
+        if let Some(id) = self
+            .battle
+            .unsupported_spell_redirect(source, spell_id, data)
+        {
+            return Err(CommandError::UnsupportedCombinedAction(id));
+        }
         if self.source_busy(source) {
             return Err(CommandError::Busy);
         }
@@ -442,12 +629,12 @@ impl BattleCommands {
         }
         let id = self.insert_command(source, source, CommandKind::Spell)?;
         let slot = self.find(id)?;
-        self.queue[slot].as_mut().unwrap().spell = Some(PendingSpell {
+        self.queue.command_mut(slot).spell = Some(PendingSpell {
             profile,
             spell_id,
             rank,
             targets,
-            ready: false,
+            phase: SpellPhase::Preparing,
             presentation: None,
         });
         Ok(id)
@@ -592,8 +779,45 @@ impl BattleCommands {
             return Err(CommandError::InvalidClock);
         }
         self.processed_turns = processed_turns;
+        let events = self.advance_slots(now, 0..self.queue.len(), silenced)?;
+        self.advance_timeline(now);
+        Ok(events)
+    }
+
+    pub(super) fn advance_before_player_manager(
+        &mut self,
+        now: f32,
+    ) -> Result<Vec<CommandEvent>, CommandError> {
+        self.advance_slots(now, 0..self.queue.player_manager_slot, [false; ACTOR_SLOTS])
+    }
+
+    pub(super) fn advance_after_player_manager(
+        &mut self,
+        now: f32,
+    ) -> Result<Vec<CommandEvent>, CommandError> {
+        let events = self.advance_slots(
+            now,
+            self.queue.player_manager_slot + 1..self.queue.len(),
+            [false; ACTOR_SLOTS],
+        )?;
+        self.advance_timeline(now);
+        Ok(events)
+    }
+
+    fn advance_slots(
+        &mut self,
+        now: f32,
+        slots: std::ops::Range<usize>,
+        silenced: [bool; ACTOR_SLOTS],
+    ) -> Result<Vec<CommandEvent>, CommandError> {
+        if !now.is_finite() || now < self.battle.timeline().time() {
+            return Err(CommandError::InvalidClock);
+        }
+        if self.queue.unsupported_modal {
+            return Err(CommandError::UnsupportedPresentation);
+        }
         let mut events = vec![];
-        for slot in 0..self.queue.len() {
+        for slot in slots {
             let Some(mut command) = self.queue[slot] else {
                 continue;
             };
@@ -603,12 +827,14 @@ impl BattleCommands {
                     command,
                     silenced[command.source],
                     &mut events,
-                );
+                )?;
                 continue;
             }
             if command.started {
                 if command.kind == CommandKind::Defend {
                     self.expire_defend(slot, command, &mut events);
+                } else if command.kind == CommandKind::Attack && command.presentation_done {
+                    self.complete(command.id)?;
                 }
                 continue;
             }
@@ -621,12 +847,17 @@ impl BattleCommands {
             };
             if let Err(reason) = validation {
                 self.release_pending_hold(command.source);
-                self.queue[slot] = None;
+                self.queue.set(slot, None);
                 events.push(CommandEvent::Cancelled {
                     id: command.id,
                     reason,
                 });
                 continue;
+            }
+            if command.kind == CommandKind::Attack {
+                if let Some(id) = self.battle.unsupported_attack_redirect(command.source) {
+                    return Err(CommandError::UnsupportedCombinedAction(id));
+                }
             }
             self.battle
                 .timeline_mut()
@@ -634,7 +865,7 @@ impl BattleCommands {
             self.battle.timeline_mut().reset_progress(command.source);
             command.started = true;
             command.captured_turn = self.processed_turns[command.source];
-            self.queue[slot] = Some(command);
+            self.queue.set(slot, Some(command));
             match command.kind {
                 CommandKind::Attack => events.push(CommandEvent::Started {
                     id: command.id,
@@ -651,13 +882,16 @@ impl BattleCommands {
                 CommandKind::Spell => unreachable!(),
             }
         }
+        Ok(events)
+    }
+
+    fn advance_timeline(&mut self, now: f32) {
         let enabled = std::array::from_fn(|slot| {
             self.battle
                 .actor(slot)
                 .is_some_and(|actor| actor.vitals.enabled)
         });
         assert!(self.battle.timeline_mut().advance_to(now, enabled));
-        Ok(events)
     }
 
     fn advance_spell_preparation(
@@ -666,21 +900,40 @@ impl BattleCommands {
         mut command: PendingCommand,
         silenced: bool,
         events: &mut Vec<CommandEvent>,
-    ) {
+    ) -> Result<(), CommandError> {
         let mut spell = command.spell.unwrap();
-        if spell.ready {
-            return;
+        match spell.phase {
+            SpellPhase::GroupFinished => return self.complete(command.id),
+            SpellPhase::Ready => return Ok(()),
+            SpellPhase::CastQueued => {
+                spell.phase = SpellPhase::Ready;
+                command.spell = Some(spell);
+                self.queue.set(slot, Some(command));
+                events.push(CommandEvent::SpellReady {
+                    id: command.id,
+                    source: command.source,
+                    spell_id: spell.spell_id,
+                });
+                return Ok(());
+            }
+            SpellPhase::Preparing => {}
         }
         if !command.started {
+            if let Some(id) = self
+                .battle
+                .unsupported_action_redirect(command.source, spell.spell_id)
+            {
+                return Err(CommandError::UnsupportedCombinedAction(id));
+            }
             let meter = self.battle.timeline().meter(command.source).unwrap();
             if meter.ready < READY_THRESHOLD {
                 self.release_pending_hold(command.source);
-                self.queue[slot] = None;
+                self.queue.set(slot, None);
                 events.push(CommandEvent::SpellCancelled {
                     id: command.id,
                     reason: SpellCancelReason::Interrupted,
                 });
-                return;
+                return Ok(());
             }
             let speed = self.battle.actor(command.source).unwrap().attributes.speed;
             begin_preparation(
@@ -705,13 +958,18 @@ impl BattleCommands {
         } else {
             let meter = self.battle.timeline().meter(command.source).unwrap();
             if meter.action >= READY_THRESHOLD {
-                spell.ready = true;
-                events.push(CommandEvent::SpellReady {
-                    id: command.id,
-                    source: command.source,
-                    spell_id: spell.spell_id,
-                });
-                None
+                // Native allocates 514ae0 before retiring 514870; an earlier
+                // free slot cannot execute until the next ascending scan.
+                let Some(cast_slot) = self.queue.free_slot() else {
+                    command.spell = Some(spell);
+                    self.queue.set(slot, Some(command));
+                    return Err(CommandError::QueueFull);
+                };
+                spell.phase = SpellPhase::CastQueued;
+                command.spell = Some(spell);
+                self.queue.set(cast_slot, Some(command));
+                self.queue.set(slot, None);
+                return Ok(());
             } else if !meter.preparing {
                 Some(SpellCancelReason::Interrupted)
             } else {
@@ -719,21 +977,47 @@ impl BattleCommands {
             }
         };
         if let Some(reason) = reason {
-            self.queue[slot] = None;
+            self.queue.set(slot, None);
             events.push(CommandEvent::SpellCancelled {
                 id: command.id,
                 reason,
             });
         } else {
             command.spell = Some(spell);
-            self.queue[slot] = Some(command);
+            self.queue.set(slot, Some(command));
         }
+        Ok(())
+    }
+
+    pub(super) fn command_targets(
+        &self,
+        id: ActionId,
+    ) -> Result<[bool; ACTOR_SLOTS], CommandError> {
+        let command = self.queue[self.find(id)?].unwrap();
+        Ok(match command.kind {
+            CommandKind::Attack => std::array::from_fn(|slot| slot == command.target),
+            CommandKind::Defend => [false; ACTOR_SLOTS],
+            CommandKind::Spell => match command.spell.unwrap().targets {
+                SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
+                SpellTargets::Group(mask) => mask,
+            },
+        })
     }
 
     pub(super) fn spell_action(&self, id: ActionId) -> Result<(usize, u32), CommandError> {
         let command = self.queue[self.find(id)?].unwrap();
         let spell = command.spell.ok_or(CommandError::WrongCommand)?;
         Ok((command.source, spell.spell_id))
+    }
+
+    pub(super) fn is_spell_preparing(&self, id: ActionId) -> bool {
+        self.find(id).ok().is_some_and(|slot| {
+            let command = self.queue[slot].unwrap();
+            command.started
+                && command
+                    .spell
+                    .is_some_and(|spell| matches!(spell.phase, SpellPhase::Preparing))
+        })
     }
 
     /// Start the native 0x514ae0 presentation group after SpellReady. The host
@@ -744,9 +1028,9 @@ impl BattleCommands {
         timing: SpellTiming,
     ) -> Result<(), CommandError> {
         let slot = self.find(id)?;
-        let command = self.queue[slot].as_mut().unwrap();
+        let command = self.queue.command_mut(slot);
         let spell = command.spell.as_mut().ok_or(CommandError::WrongCommand)?;
-        if !spell.ready {
+        if !matches!(spell.phase, SpellPhase::Ready) {
             return Err(CommandError::NotStarted);
         }
         if spell.presentation.is_some() {
@@ -856,7 +1140,7 @@ impl BattleCommands {
         } else {
             None
         };
-        self.queue[slot].as_mut().unwrap().spell = Some(spell);
+        self.queue.command_mut(slot).spell = Some(spell);
         Ok(CastingReport {
             presentation: step,
             effect,
@@ -958,11 +1242,14 @@ impl BattleCommands {
         if !command.started {
             return Err(CommandError::NotStarted);
         }
+        if command.presentation_done {
+            return Err(CommandError::PresentationAlreadyCompleted);
+        }
         if command.hit_consumed {
             return Err(CommandError::HitAlreadyConsumed);
         }
         command.hit_consumed = true;
-        self.queue[slot] = Some(command);
+        self.queue.set(slot, Some(command));
         self.battle
             .resolve_physical_with_theft_notice(command.source, command.target, allocate_notice)
             .map_err(CommandError::Attack)
@@ -994,6 +1281,9 @@ impl BattleCommands {
         if !command.started {
             return Err(CommandError::NotStarted);
         }
+        if command.presentation_done {
+            return Err(CommandError::PresentationAlreadyCompleted);
+        }
         let matched =
             u8::from(frame == markers.primary) | (u8::from(frame == markers.secondary) << 1);
         if matched == 0 {
@@ -1003,7 +1293,7 @@ impl BattleCommands {
             return Err(CommandError::HitAlreadyConsumed);
         }
         command.consumed_markers |= matched;
-        self.queue[slot] = Some(command);
+        self.queue.set(slot, Some(command));
         self.battle.advance_magic_sword_charge(command.source);
         let actor = self.battle.actor(command.source).unwrap();
         let count = if command.source >= 5 && frame != markers.primary {
@@ -1025,7 +1315,37 @@ impl BattleCommands {
             .map_err(CommandError::Attack)
     }
 
-    /// Native group completion releases the actor without resetting meters again.
+    pub(super) fn finish_melee_group(&mut self, id: ActionId) -> Result<(), CommandError> {
+        let slot = self.find(id)?;
+        let command = self.queue.command_mut(slot);
+        if command.kind != CommandKind::Attack {
+            return Err(CommandError::WrongCommand);
+        }
+        if !command.started {
+            return Err(CommandError::NotStarted);
+        }
+        if command.presentation_done {
+            return Err(CommandError::PresentationAlreadyCompleted);
+        }
+        command.presentation_done = true;
+        Ok(())
+    }
+
+    pub(super) fn finish_spell_group(&mut self, id: ActionId) -> Result<(), CommandError> {
+        let slot = self.find(id)?;
+        let command = self.queue.command_mut(slot);
+        let spell = command.spell.as_mut().ok_or(CommandError::WrongCommand)?;
+        if spell.phase == SpellPhase::GroupFinished {
+            return Err(CommandError::PresentationAlreadyCompleted);
+        }
+        if !command.started || spell.phase != SpellPhase::Ready || spell.presentation.is_none() {
+            return Err(CommandError::NotStarted);
+        }
+        spell.phase = SpellPhase::GroupFinished;
+        Ok(())
+    }
+
+    /// Retire an action and release its meter hold without resetting meters again.
     /// A completed/aborted animation need not have produced a hit.
     /// Defend completion ends presentation only; its guard command remains active.
     pub fn complete(&mut self, id: ActionId) -> Result<(), CommandError> {
@@ -1042,11 +1362,11 @@ impl BattleCommands {
                 return Err(CommandError::PresentationAlreadyCompleted);
             }
             command.presentation_done = true;
-            self.queue[slot] = Some(command);
+            self.queue.set(slot, Some(command));
             return Ok(());
         }
         self.battle.timeline_mut().hold_actor(command.source, false);
-        self.queue[slot] = None;
+        self.queue.set(slot, None);
         Ok(())
     }
 
@@ -1066,7 +1386,7 @@ impl BattleCommands {
         } else if !command.started {
             self.release_pending_hold(command.source);
         }
-        self.queue[slot] = None;
+        self.queue.set(slot, None);
         Ok(())
     }
 
@@ -1087,7 +1407,7 @@ impl BattleCommands {
             return Err(CommandError::GuardAlreadyActivated);
         }
         command.hit_consumed = true;
-        self.queue[slot] = Some(command);
+        self.queue.set(slot, Some(command));
         self.battle.set_defending(command.source, true);
         Ok(())
     }
@@ -1148,7 +1468,7 @@ impl BattleCommands {
             || self.processed_turns[command.source] > command.captured_turn
         {
             self.battle.set_defending(command.source, false);
-            self.queue[slot] = None;
+            self.queue.set(slot, None);
             events.push(CommandEvent::DefendEnded {
                 id: command.id,
                 source: command.source,
@@ -1175,7 +1495,7 @@ impl BattleCommands {
                     .filter(|command| command.kind == CommandKind::Defend && command.started)
                 {
                     self.battle.set_defending(command.source, false);
-                    self.queue[slot] = None;
+                    self.queue.set(slot, None);
                     events.push(CommandEvent::DefendEnded {
                         id: command.id,
                         source: command.source,
@@ -1212,30 +1532,29 @@ impl BattleCommands {
         target: usize,
         kind: CommandKind,
     ) -> Result<ActionId, CommandError> {
-        let slot = self
-            .queue
-            .iter()
-            .position(Option::is_none)
-            .ok_or(CommandError::QueueFull)?;
+        let slot = self.queue.free_slot().ok_or(CommandError::QueueFull)?;
         let next = self
             .next_id
             .checked_add(1)
             .ok_or(CommandError::IdExhausted)?;
         self.next_id = next;
         let id = ActionId(next);
-        self.queue[slot] = Some(PendingCommand {
-            id,
-            source,
-            target,
-            kind,
-            started: false,
-            hit_consumed: false,
-            captured_turn: 0,
-            presentation_done: false,
-            markers: None,
-            consumed_markers: 0,
-            spell: None,
-        });
+        self.queue.set(
+            slot,
+            Some(PendingCommand {
+                id,
+                source,
+                target,
+                kind,
+                started: false,
+                hit_consumed: false,
+                captured_turn: 0,
+                presentation_done: false,
+                markers: None,
+                consumed_markers: 0,
+                spell: None,
+            }),
+        );
         Ok(id)
     }
 
@@ -1289,6 +1608,204 @@ mod tests {
         actors[0] = Some(actor());
         actors[5] = Some(actor());
         BattleState::new(actors, Opening::PartyReady, 1, 0)
+    }
+
+    #[test]
+    fn live_root_slots_share_generations_with_groups_and_fail_closed_on_modal_dispatch() {
+        use super::super::group_scheduler::{GroupCallback, GroupScheduler};
+
+        let mut commands = BattleCommands::new(battle());
+        let action = commands.insert_command(0, 5, CommandKind::Attack).unwrap();
+        let slot = commands.find(action).unwrap();
+        assert_eq!((action, slot), (ActionId(1), 0));
+        assert_eq!(commands.queue.slots[slot].generation, Some(3));
+        commands.advance_to(0.).unwrap();
+        commands.advance_to(0.).unwrap();
+        assert_eq!(commands.queue.generation, 3);
+        let mut groups = GroupScheduler::default();
+        let group = groups.allocate(6, None, true, &mut commands).unwrap();
+        assert_eq!(group.generation, 4);
+        assert_eq!(
+            groups.register(group, GroupCallback::Function(()), 0., 0., &mut commands),
+            Some(0)
+        );
+        assert_eq!(commands.queue.generation, 5);
+        commands.queue.set(slot, None);
+        assert!(commands.queue.slots[slot].generation.is_none());
+        let replacement = commands.insert_command(0, 5, CommandKind::Attack).unwrap();
+        assert_eq!(commands.find(replacement).unwrap(), slot);
+        assert_eq!((replacement, commands.queue.generation), (ActionId(2), 6));
+        for _ in 1..246 {
+            groups.allocate(6, None, true, &mut commands).unwrap();
+        }
+        let before = commands.queue.generation;
+        let group = groups.allocate(6, None, true, &mut commands).unwrap();
+        assert_eq!(commands.queue.slots[2].generation, Some(before + 1));
+        assert_eq!(group.generation, before + 2);
+        assert_eq!(commands.queue.free_slot(), Some(3));
+        for _ in 247..256 {
+            groups.allocate(6, None, true, &mut commands).unwrap();
+        }
+        let before = commands.queue.generation;
+        let modal_slot = commands.queue.free_slot().unwrap();
+        assert!(groups.allocate(6, None, true, &mut commands).is_none());
+        assert_eq!(commands.queue.generation, before + 1);
+        assert_eq!(
+            commands.queue.slots[modal_slot].generation,
+            Some(before + 1)
+        );
+        let rng = *commands.battle.rng();
+        assert_eq!(
+            commands.advance_to(0.),
+            Err(CommandError::UnsupportedPresentation)
+        );
+        assert_eq!(*commands.battle.rng(), rng);
+        assert_eq!(commands.find(replacement).unwrap(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ROOT_FRAME_OWNER_ORACLE from local original root scans"]
+    fn original_root_scans_match_live_command_slot_and_shared_generation_ownership() {
+        use super::super::group_scheduler::{GroupCallback, GroupScheduler};
+
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_ROOT_FRAME_OWNER_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["cases"].as_array().unwrap() {
+            let mut commands = BattleCommands::new(battle());
+            let a = commands.insert_command(0, 5, CommandKind::Attack).unwrap();
+            let b = commands.insert_command(1, 5, CommandKind::Attack).unwrap();
+            let mut c = None;
+            let earlier_hole = case["earlier_hole"].as_bool().unwrap();
+            let mut groups = GroupScheduler::default();
+            for frame in case["frames"].as_array().unwrap() {
+                let mut calls = vec![];
+                for slot in 0..commands.queue.len() {
+                    if slot == commands.queue.player_manager_slot {
+                        calls.push(serde_json::json!({
+                            "name": "manager", "slot": slot,
+                            "generation": commands.queue.slots[slot].generation.unwrap(),
+                        }));
+                        continue;
+                    }
+                    let Some(command) = commands.queue[slot] else {
+                        continue;
+                    };
+                    let name = if command.id == a {
+                        "a"
+                    } else if command.id == b {
+                        "b"
+                    } else {
+                        assert_eq!(Some(command.id), c);
+                        "c"
+                    };
+                    calls.push(serde_json::json!({
+                        "name": name, "slot": slot,
+                        "generation": commands.queue.slots[slot].generation.unwrap(),
+                    }));
+                    if command.id == a && case["group_interleave"].as_bool().unwrap() {
+                        let group = groups.allocate(6, None, true, &mut commands).unwrap();
+                        assert_eq!(group.generation, 5);
+                        assert_eq!(
+                            groups.register(
+                                group,
+                                GroupCallback::Function(()),
+                                0.,
+                                0.,
+                                &mut commands,
+                            ),
+                            Some(0)
+                        );
+                    }
+                    if (command.id == a && !earlier_hole) || (command.id == b && earlier_hole) {
+                        c = Some(commands.insert_command(2, 5, CommandKind::Attack).unwrap());
+                    }
+                    commands.queue.set(slot, None);
+                }
+                assert_eq!(serde_json::Value::Array(calls), frame["calls"]);
+                assert_eq!(
+                    commands.queue.generation as u64,
+                    frame["generation"].as_u64().unwrap()
+                );
+                assert_eq!(
+                    commands
+                        .queue
+                        .slots
+                        .iter()
+                        .filter(|slot| slot.generation.is_some())
+                        .count() as u64,
+                    frame["root_count"].as_u64().unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn combined_attack_rejection_is_atomic_and_rechecked_only_before_start() {
+        use fileformats::pal3::gdb::CombinedActionDefinition;
+        let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
+            crate::openpal3::loaders::stats::test_data(),
+            vec![CombinedActionDefinition {
+                id: 508,
+                action: 0,
+                roles: [101, 104, 106, 107],
+                formations: [1, 2, 3, 4],
+                weapons: [2, 6, 5, 3],
+                conditions: [0, 26, 26, 26],
+            }],
+        );
+        let original = battle();
+        let actors = std::array::from_fn(|slot| {
+            if slot < 4 || slot == 5 {
+                let mut actor = original.actor(0).unwrap().clone();
+                if slot < 4 {
+                    actor.formation = slot as i32 + 1;
+                    actor.weapon_subtype = [2, 6, 5, 3][slot];
+                    actor.poison.active[0] = slot > 0;
+                }
+                Some(actor)
+            } else {
+                None
+            }
+        });
+        let mut commands = BattleCommands::new(
+            BattleState::new(actors, Opening::PartyReady, 1, 0).with_combined_actions(&data),
+        );
+        assert!(commands.set_selection_source(Some(0)));
+        let seed = commands.battle().rng().state();
+        assert_eq!(
+            commands.queue_attack(0, 5),
+            Err(CommandError::UnsupportedCombinedAction(508))
+        );
+        assert!(!commands.source_busy(0));
+        assert_eq!(commands.battle().rng().state(), seed);
+        assert_eq!(
+            commands.battle().timeline().meter(0).unwrap().ready,
+            READY_THRESHOLD
+        );
+        assert!(commands.battle().timeline().meter(0).unwrap().held());
+        assert!(super::super::ui::BattleUi::attack_targets(&commands, 0).is_empty());
+
+        assert!(commands.battle.set_poison(3, 0, false).unwrap());
+        let id = commands.queue_attack(0, 5).unwrap();
+        assert!(commands.battle.set_poison(3, 0, true).unwrap());
+        assert_eq!(
+            commands.advance_to(0.),
+            Err(CommandError::UnsupportedCombinedAction(508))
+        );
+        assert_eq!(
+            commands.battle().timeline().meter(0).unwrap().ready,
+            READY_THRESHOLD
+        );
+        assert!(commands.battle.set_poison(3, 0, false).unwrap());
+        let events = commands.advance_to(0.).unwrap();
+        assert!(
+            matches!(events.as_slice(), [CommandEvent::Started { id: started, .. }] if *started == id)
+        );
+        assert!(commands.battle.set_poison(3, 0, true).unwrap());
+        commands.advance_to(0.1).unwrap();
+        assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
     }
 
     fn caster() -> (
@@ -1386,6 +1903,326 @@ mod tests {
         };
         spell.resource_amounts[0] = -25;
         crate::openpal3::loaders::stats::test_data_with_magic(&[spell])
+    }
+
+    #[test]
+    fn melee_group_completion_keeps_its_root_and_hold_until_the_manager_relative_poll() {
+        for (root_slot, marked) in [(0, false), (0, true), (2, false), (2, true)] {
+            let mut commands = BattleCommands::new(battle());
+            let id = if marked {
+                commands
+                    .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
+                    .unwrap()
+            } else {
+                commands.queue_attack(0, 5).unwrap()
+            };
+            assert_eq!(
+                commands.finish_melee_group(id),
+                Err(CommandError::NotStarted)
+            );
+            commands.set_command_slot_for_test(id, root_slot);
+            commands.advance_to(0.).unwrap();
+            let rng = *commands.battle.rng();
+            let generation = commands.queue.generation;
+            commands.finish_melee_group(id).unwrap();
+            if marked {
+                assert_eq!(
+                    commands.hit_frame(id, AttackMarkers::NATIVE.primary),
+                    Err(CommandError::PresentationAlreadyCompleted)
+                );
+            } else {
+                assert_eq!(
+                    commands.hit(id),
+                    Err(CommandError::PresentationAlreadyCompleted)
+                );
+            }
+            assert_eq!(
+                commands.finish_melee_group(id),
+                Err(CommandError::PresentationAlreadyCompleted)
+            );
+            assert!(commands.command_targets(id).is_ok());
+            assert!(commands.battle.timeline().meter(0).unwrap().held());
+            commands.advance_before_player_manager(0.).unwrap();
+            assert_eq!(commands.command_targets(id).is_ok(), root_slot == 2);
+            assert_eq!(
+                commands.battle.timeline().meter(0).unwrap().held(),
+                root_slot == 2
+            );
+            commands.advance_after_player_manager(0.).unwrap();
+            assert!(commands.command_targets(id).is_err());
+            assert!(!commands.battle.timeline().meter(0).unwrap().held());
+            assert_eq!(commands.queue.generation, generation);
+            assert_eq!(*commands.battle.rng(), rng);
+        }
+    }
+
+    #[test]
+    fn casting_group_completion_waits_for_its_root_poll_without_releasing_early() {
+        let data = party_spell_data();
+        for root_slot in [0, 2] {
+            let mut commands = party_caster(0, 301, 3, 20);
+            let id = commands
+                .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+                .unwrap();
+            assert_eq!(
+                commands.finish_spell_group(id),
+                Err(CommandError::NotStarted)
+            );
+            commands.advance_to(0.).unwrap();
+            commands
+                .start_spell_presentation(id, spell_timing())
+                .unwrap();
+            commands.set_command_slot_for_test(id, root_slot);
+            let generation = commands.queue.generation;
+            let rng = *commands.battle.rng();
+            commands.finish_spell_group(id).unwrap();
+            assert_eq!(commands.queue.generation, generation);
+            assert!(commands.battle.timeline().meter(0).unwrap().held());
+            assert!(commands.spell_action(id).is_ok());
+            assert_eq!(
+                commands.finish_spell_group(id),
+                Err(CommandError::PresentationAlreadyCompleted)
+            );
+            assert!(
+                commands
+                    .advance_before_player_manager(0.)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(commands.spell_action(id).is_ok(), root_slot == 2);
+            assert_eq!(
+                commands.battle.timeline().meter(0).unwrap().held(),
+                root_slot == 2
+            );
+            assert!(
+                commands
+                    .advance_after_player_manager(0.)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(commands.spell_action(id).is_err());
+            assert!(!commands.battle.timeline().meter(0).unwrap().held());
+            assert_eq!(*commands.battle.rng(), rng);
+            assert_eq!(commands.battle.actor(0).unwrap().vitals.current.mp, 100);
+            assert_eq!(commands.queue.generation, generation);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_CASTING_ROOT_COMPLETION_ORACLE from local original composed root/group scans"]
+    fn original_casting_root_poll_matches_group_completion_and_actor_release_phases() {
+        use super::super::{
+            actor_tasks::ActorTaskQueue,
+            group_scheduler::{GroupCallback, GroupScheduler},
+        };
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_CASTING_ROOT_COMPLETION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["cases"].as_array().unwrap() {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let (mut commands, id) = if source < 5 {
+                let data = party_spell_data();
+                let mut commands = party_caster(source, 301, 3, 20);
+                let id = commands
+                    .queue_player_spell(source, 301, SpellTargets::Single(5), &data)
+                    .unwrap();
+                (commands, id)
+            } else {
+                let (mut commands, profile, data) = caster();
+                if source != 5 {
+                    let mut actors =
+                        std::array::from_fn(|slot| commands.battle.actor(slot).cloned());
+                    actors[source] = actors[5].take();
+                    commands =
+                        BattleCommands::new(BattleState::new(actors, Opening::EnemiesReady, 1, 0));
+                    commands.set_running(true);
+                }
+                let id = commands
+                    .queue_enemy_spell(source, &profile, 207, SpellTargets::Single(0), &data)
+                    .unwrap();
+                (commands, id)
+            };
+            commands.advance_to(0.).unwrap();
+            if source >= 5 {
+                commands
+                    .battle
+                    .timeline_mut()
+                    .set_progress(source, 0, READY_THRESHOLD, true);
+                commands.advance_to(0.).unwrap();
+            }
+            commands
+                .start_spell_presentation(id, spell_timing())
+                .unwrap();
+            commands.set_command_slot_for_test(id, case["command_slot"].as_u64().unwrap() as usize);
+            let mut groups = GroupScheduler::default();
+            let group = groups.allocate(14, None, false, &mut commands).unwrap();
+            for callback in 0..7 {
+                let kind = if callback == 6 {
+                    GroupCallback::ActorReturn(callback)
+                } else {
+                    GroupCallback::Function(callback)
+                };
+                groups
+                    .register(group, kind, -1., 0., &mut commands)
+                    .unwrap();
+            }
+            assert!(groups.start(group, 0.));
+            let mut tasks = ActorTaskQueue::<()>::default();
+            let mut allocated = true;
+            let mut published = false;
+            let rng = *commands.battle.rng();
+            let snapshot = |commands: &BattleCommands,
+                            groups: &GroupScheduler<usize>,
+                            tasks: &ActorTaskQueue<()>,
+                            allocated| {
+                serde_json::json!({
+                    "command_active": commands.spell_action(id).is_ok(),
+                    "held": commands.battle.timeline().meter(source).unwrap().held(),
+                    "group_allocated": allocated,
+                    "group_state": if groups.result(group).is_some() { 4 } else { 3 },
+                    "actor_owned": tasks.owner().is_some(),
+                    "actor_owner": tasks.owner().map_or(0, |(owner, _)| owner),
+                    "actor_tasks": tasks.tasks().len(),
+                })
+            };
+            for (frame, expected) in case["frames"].as_array().unwrap().iter().enumerate() {
+                let now = frame as f32 * 0.125;
+                commands.advance_before_player_manager(now).unwrap();
+                if allocated && commands.spell_action(id).is_err() {
+                    assert!(groups.retire(group));
+                    allocated = false;
+                }
+                let manager = snapshot(&commands, &groups, &tasks, allocated);
+                for key in ["command_active", "held"] {
+                    assert_eq!(
+                        manager[key], expected["manager"][key],
+                        "{source}/{frame}/{key}"
+                    );
+                }
+                commands.advance_after_player_manager(now).unwrap();
+                if allocated && commands.spell_action(id).is_err() {
+                    assert!(groups.retire(group));
+                    allocated = false;
+                }
+                assert_eq!(
+                    snapshot(&commands, &groups, &tasks, allocated),
+                    expected["root"]
+                );
+                groups.scan(now, |groups, call| {
+                    match call.kind.payload() {
+                        0 => assert!(tasks.acquire_group(u64::from(group.generation))),
+                        6 => tasks.release(u64::from(group.generation)).unwrap(),
+                        _ => {}
+                    }
+                    assert!(groups.finish(call, 0));
+                });
+                if !published && groups.result(group).is_some() {
+                    commands.finish_spell_group(id).unwrap();
+                    published = true;
+                }
+                assert_eq!(
+                    snapshot(&commands, &groups, &tasks, allocated),
+                    expected["groups"]
+                );
+            }
+            assert_eq!(*commands.battle.rng(), rng);
+            assert_eq!(
+                commands.battle.actor(source).unwrap().vitals.current.mp,
+                100
+            );
+        }
+    }
+
+    #[test]
+    fn combined_spell_rejection_precedes_preparation_and_does_not_redirect_started_casts() {
+        use fileformats::pal3::gdb::CombinedActionDefinition;
+        let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
+            party_spell_data(),
+            vec![CombinedActionDefinition {
+                id: 501,
+                action: 301,
+                roles: [101, 102, 0, 0],
+                formations: [0; 4],
+                weapons: [0; 4],
+                conditions: [-1, 26, -1, -1],
+            }],
+        );
+        for rank in [0, 3] {
+            let baseline = party_caster(0, 301, rank, 20);
+            let mut actors = std::array::from_fn(|slot| baseline.battle().actor(slot).cloned());
+            actors[4] = actors[0].clone();
+            actors[4].as_mut().unwrap().poison.active[0] = true;
+            let mut commands = BattleCommands::new(
+                BattleState::new(actors, Opening::PartyReady, 6, 200)
+                    .with_party_magic(baseline.battle().party_magic().unwrap().clone()),
+            );
+            commands.set_running(true);
+            assert!(commands.set_selection_source(Some(0)));
+            let seed = commands.battle().rng().state();
+            assert_eq!(
+                commands.queue_player_spell(0, 301, SpellTargets::Single(5), &data),
+                Err(CommandError::UnsupportedCombinedAction(501))
+            );
+            assert!(!commands.source_busy(0));
+            assert_eq!(commands.battle().rng().state(), seed);
+            assert!(commands.battle.set_poison(4, 0, false).unwrap());
+            let id = commands
+                .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+                .unwrap();
+            assert!(commands.battle.set_poison(4, 0, true).unwrap());
+            assert_eq!(
+                commands.advance_to(0.),
+                Err(CommandError::UnsupportedCombinedAction(501))
+            );
+            let meter = commands.battle().timeline().meter(0).unwrap();
+            assert_eq!(
+                (meter.ready, meter.action, meter.preparing, meter.held()),
+                (READY_THRESHOLD, 0, false, true)
+            );
+            assert!(commands.battle.set_poison(4, 0, false).unwrap());
+            assert!(
+                commands
+                    .advance_to(0.)
+                    .unwrap()
+                    .iter()
+                    .any(|event| matches!(
+                        event, CommandEvent::SpellPreparing { id: started, .. } if *started == id
+                    ))
+            );
+            assert!(commands.battle.set_poison(4, 0, true).unwrap());
+            commands.advance_to(0.016).unwrap();
+            assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+            assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
+        }
+    }
+
+    #[test]
+    fn fatal_selector_releases_the_meter_without_releasing_its_ui_index_or_pause() {
+        for source in 0..5 {
+            let baseline = battle();
+            let mut actors = std::array::from_fn(|_| None);
+            actors[source] = baseline.actor(0).cloned();
+            actors[5] = baseline.actor(5).cloned();
+            let mut commands =
+                BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+            assert!(commands.set_selection_source(Some(source)));
+            commands.set_paused(true);
+            commands.battle.timeline_mut().hold_actor(5, true);
+            commands.battle.mutate_hp_for_test(source, -10000);
+            assert!(commands.take_deaths()[source]);
+            assert!(commands.battle.timeline().meter(source).unwrap().held());
+            for _ in 0..2 {
+                assert!(commands.set_selection_source(Some(source)));
+                assert_eq!(commands.selection_source, Some(source));
+                assert!(!commands.battle.timeline().meter(source).unwrap().held());
+                assert!(commands.battle.timeline().meter(5).unwrap().held());
+                assert!(commands.battle.timeline().paused());
+                assert!(commands.queue_attack(source, 5).is_err());
+            }
+            assert!(commands.set_selection_source(None));
+            assert!(!commands.set_selection_source(Some(source)));
+        }
     }
 
     #[test]
@@ -1676,7 +2513,6 @@ mod tests {
             let id = commands
                 .queue_player_spell(source, spell, targets(spell), &data)
                 .unwrap_or_else(|error| panic!("party preparation {case}: {error:?}"));
-            let slot = commands.find(id).unwrap();
             commands.advance_to(0.0).unwrap();
             let meter = commands.battle().timeline().meter(source).unwrap();
             assert_eq!(
@@ -1693,7 +2529,8 @@ mod tests {
                 }),
                 "party preparation start {case}"
             );
-            if !commands.queue[slot].unwrap().spell.unwrap().ready {
+            let slot = commands.find(id).unwrap();
+            if commands.queue[slot].unwrap().spell.unwrap().phase == SpellPhase::Preparing {
                 match case["phase"].as_str().unwrap() {
                     "ready" => {
                         commands.battle.timeline_mut().set_progress(
@@ -1754,7 +2591,9 @@ mod tests {
                 "party preparation result {case}"
             );
             assert_eq!(
-                commands.queue[slot].is_some_and(|c| !c.spell.unwrap().ready),
+                commands.find(id).ok().is_some_and(|slot| {
+                    commands.queue[slot].unwrap().spell.unwrap().phase == SpellPhase::Preparing
+                }),
                 case["active"].as_bool().unwrap(),
                 "{case}"
             );
@@ -2115,6 +2954,151 @@ mod tests {
     }
 
     #[test]
+    fn resident_guard_expiry_defers_only_an_earlier_cast_callback() {
+        let data = party_spell_data();
+        for source in [0, 4] {
+            for rank in [0, 3] {
+                for expire_guard in [false, true] {
+                    let original = party_caster(source, 301, rank, 20);
+                    let other = if source == 0 { 4 } else { 0 };
+                    let mut actors =
+                        std::array::from_fn(|slot| original.battle.actor(slot).cloned());
+                    actors[other] = actors[source].clone();
+                    let mut commands = BattleCommands::new(
+                        BattleState::new(actors, Opening::PartyReady, 6, 200)
+                            .with_party_magic(original.battle.party_magic().unwrap().clone()),
+                    );
+                    let guard = commands.queue_defend(other).unwrap();
+                    commands.advance_to(0.).unwrap();
+                    commands.complete(guard).unwrap();
+                    let id = commands
+                        .queue_player_spell(source, 301, SpellTargets::Single(5), &data)
+                        .unwrap();
+                    if rank == 0 {
+                        commands.advance_to(0.).unwrap();
+                        commands.battle.timeline_mut().set_progress(
+                            source,
+                            0,
+                            READY_THRESHOLD,
+                            true,
+                        );
+                    }
+                    let mut turns = [0; ACTOR_SLOTS];
+                    turns[other] = i32::from(expire_guard);
+                    let events = commands.advance_to_with_turns(0., turns).unwrap();
+                    assert_eq!(
+                        events.iter().any(
+                            |event| matches!(event, CommandEvent::SpellReady { id: ready, .. } if *ready == id)
+                        ),
+                        !expire_guard
+                    );
+                    assert_eq!(commands.find(guard).is_ok(), !expire_guard);
+                    if expire_guard {
+                        assert_eq!(
+                            commands.start_spell_presentation(id, spell_timing()),
+                            Err(CommandError::NotStarted)
+                        );
+                        let meter = commands.battle.timeline().meter(source).unwrap();
+                        assert_eq!(
+                            (meter.ready, meter.action, meter.preparing, meter.held()),
+                            (0, READY_THRESHOLD, true, false)
+                        );
+                        assert_eq!(
+                            commands.advance_to(0.).unwrap(),
+                            vec![CommandEvent::SpellReady {
+                                id,
+                                source,
+                                spell_id: 301
+                            }]
+                        );
+                    }
+                    commands
+                        .start_spell_presentation(id, spell_timing())
+                        .unwrap();
+                    let meter = commands.battle.timeline().meter(source).unwrap();
+                    assert_eq!(
+                        (meter.ready, meter.action, meter.preparing, meter.held()),
+                        (0, 0, false, true)
+                    );
+                    assert!(commands.advance_to(0.).unwrap().is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn entry_manager_starts_earlier_actions_next_scan_but_later_actions_in_the_same_scan() {
+        let data = party_spell_data();
+        for occupied_earlier in [false, true] {
+            let original = party_caster(0, 301, 0, 20);
+            let mut actors = std::array::from_fn(|slot| original.battle.actor(slot).cloned());
+            actors[4] = actors[0].clone();
+            let mut commands = BattleCommands::new(
+                BattleState::new(actors, Opening::PartyReady, 6, 200)
+                    .with_party_magic(original.battle.party_magic().unwrap().clone()),
+            );
+            commands.set_running(true);
+            if occupied_earlier {
+                let guard = commands.queue_defend(4).unwrap();
+                commands.advance_to(0.).unwrap();
+                commands.complete(guard).unwrap();
+            }
+            assert!(commands.set_selection_source(Some(0)));
+            assert!(
+                commands
+                    .advance_before_player_manager(0.)
+                    .unwrap()
+                    .is_empty()
+            );
+            let id = commands
+                .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+                .unwrap();
+            assert!(commands.set_selection_source(None));
+            let events = commands.advance_after_player_manager(0.).unwrap();
+            assert_eq!(
+                events.iter().any(|event| matches!(
+                    event, CommandEvent::SpellPreparing { id: started, .. } if *started == id
+                )),
+                occupied_earlier
+            );
+            if !occupied_earlier {
+                let meter = commands.battle.timeline().meter(0).unwrap();
+                assert_eq!(
+                    (meter.ready, meter.action, meter.preparing, meter.held()),
+                    (READY_THRESHOLD, 0, false, true)
+                );
+                assert!(commands.advance_before_player_manager(0.016).unwrap().iter().any(
+                    |event| matches!(event, CommandEvent::SpellPreparing { id: started, .. } if *started == id)
+                ));
+            }
+            commands.set_paused(true);
+            commands.advance_after_player_manager(0.016).unwrap();
+            let meter = commands.battle.timeline().meter(0).unwrap();
+            assert_eq!(
+                (meter.ready, meter.action, meter.preparing, meter.held()),
+                (0, 0, true, false)
+            );
+        }
+    }
+
+    #[test]
+    fn full_cast_callback_pool_rejects_without_accepting_or_losing_the_cast() {
+        let (mut commands, profile, data) = caster();
+        let id = commands
+            .queue_enemy_spell(5, &profile, 215, SpellTargets::Single(0), &data)
+            .unwrap();
+        let pending = commands.queue[commands.find(id).unwrap()];
+        commands.queue.fill(pending);
+        assert_eq!(commands.advance_to(0.), Err(CommandError::QueueFull));
+        assert_eq!(commands.spell_action(id).unwrap(), (5, 215));
+        assert_eq!(
+            commands.start_spell_presentation(id, spell_timing()),
+            Err(CommandError::NotStarted)
+        );
+        assert!(!commands.battle.timeline().meter(5).unwrap().held());
+    }
+
+    #[test]
     fn fourth_spell_is_instant_but_interrupted_preparation_keeps_half_readiness() {
         let (mut commands, profile, data) = caster();
         let id = commands
@@ -2471,9 +3455,9 @@ mod tests {
                 .queue_enemy_spell(5, &profile, 207, SpellTargets::Single(0), &data)
                 .unwrap();
             let slot = commands.find(id).unwrap();
-            commands.queue[slot]
-                .as_mut()
-                .unwrap()
+            commands
+                .queue
+                .command_mut(slot)
                 .spell
                 .as_mut()
                 .unwrap()
@@ -2485,7 +3469,8 @@ mod tests {
                 false,
             );
             commands.advance_to(0.0).unwrap();
-            if !commands.queue[slot].unwrap().spell.unwrap().ready {
+            let slot = commands.find(id).unwrap();
+            if commands.queue[slot].unwrap().spell.unwrap().phase == SpellPhase::Preparing {
                 match case["phase"].as_str().unwrap() {
                     "ready" => {
                         commands
@@ -2543,7 +3528,9 @@ mod tests {
                 expected["preparing"].as_bool().unwrap(),
                 "{case}"
             );
-            let active = commands.queue[slot].is_some_and(|c| !c.spell.unwrap().ready);
+            let active = commands.find(id).ok().is_some_and(|slot| {
+                commands.queue[slot].unwrap().spell.unwrap().phase == SpellPhase::Preparing
+            });
             assert_eq!(active, case["active"].as_bool().unwrap(), "{case}");
         }
         for case in fixtures["presentations"].as_array().unwrap() {
@@ -3259,28 +4246,72 @@ mod tests {
     #[test]
     fn full_command_queue_rejects_without_consuming_an_id_or_readiness() {
         let mut commands = BattleCommands::new(battle());
-        commands.queue.fill(Some(PendingCommand {
-            id: ActionId(42),
-            source: 4,
-            target: 5,
-            kind: CommandKind::Attack,
-            started: false,
-            hit_consumed: false,
-            captured_turn: 0,
-            presentation_done: false,
-            markers: None,
-            consumed_markers: 0,
-            spell: None,
-        }));
+        for _ in 0..1023 {
+            commands.insert_command(4, 5, CommandKind::Attack).unwrap();
+        }
+        let next_id = commands.next_id;
+        let generation = commands.queue.generation;
         let rng = *commands.battle().rng();
         assert_eq!(commands.queue_attack(0, 5), Err(CommandError::QueueFull));
         assert_eq!(commands.queue_defend(0), Err(CommandError::QueueFull));
-        assert_eq!(commands.next_id, 0);
+        assert_eq!(commands.next_id, next_id);
+        assert_eq!(commands.queue.generation, generation);
         assert_eq!(*commands.battle().rng(), rng);
         assert_eq!(
             commands.battle().timeline().meter(0).unwrap().ready,
             READY_THRESHOLD
         );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_COMMAND_CAPACITY_ORACLE from local original allocation"]
+    fn original_command_capacity_reserves_the_player_manager_and_reuses_action_holes() {
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_COMMAND_CAPACITY_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let data = party_spell_data();
+        for case in native["cases"].as_array().unwrap() {
+            let original = party_caster(0, 301, 0, 20);
+            let mut actors = std::array::from_fn(|slot| original.battle.actor(slot).cloned());
+            actors[8] = actors[5].clone();
+            let mut commands = BattleCommands::new(
+                BattleState::new(actors, Opening::PartyReady, 6, 200)
+                    .with_party_magic(original.battle.party_magic().unwrap().clone()),
+            );
+            commands.set_player_manager_slot_for_test(
+                case["permanent_slot"].as_u64().unwrap() as usize,
+            );
+            assert!(commands.set_selection_source(Some(0)));
+            for _ in 0..case["occupied_actions"].as_u64().unwrap() {
+                commands.insert_command(4, 5, CommandKind::Attack).unwrap();
+            }
+            let request = |commands: &mut BattleCommands| match case["packet"][0].as_u64().unwrap()
+            {
+                0x103 => commands.queue_attack(0, 8),
+                0x105 => commands.queue_player_spell(0, 301, SpellTargets::Single(8), &data),
+                0x109 => commands.queue_defend(0),
+                _ => unreachable!(),
+            };
+            let seed = *commands.battle.rng();
+            let next_id = commands.next_id;
+            let magic = commands.battle.party_magic().unwrap().clone();
+            assert_eq!(request(&mut commands), Err(CommandError::QueueFull));
+            assert_eq!(commands.next_id, next_id);
+            assert_eq!(*commands.battle.rng(), seed);
+            assert_eq!(commands.battle.party_magic().unwrap(), &magic);
+            let meter = commands.battle.timeline().meter(0).unwrap();
+            assert_eq!(
+                (meter.ready, meter.action, meter.preparing, meter.held()),
+                (READY_THRESHOLD, 0, false, true)
+            );
+            let hole = case["freed_slot"].as_u64().unwrap() as usize;
+            commands.queue.set(hole, None);
+            let id = request(&mut commands).unwrap();
+            assert_eq!(commands.find(id).unwrap(), hole);
+            assert_eq!(request(&mut commands), Err(CommandError::Busy));
+            assert_eq!(commands.battle.actor(0).unwrap().vitals.current.mp, 100);
+        }
     }
 
     #[test]
@@ -3477,19 +4508,22 @@ mod tests {
             battle.timeline_mut().hold_actor(source, case.input.held);
             let mut commands = BattleCommands::new(battle);
             let id = ActionId(1);
-            commands.queue[0] = Some(PendingCommand {
-                id,
-                source,
-                target,
-                started: false,
-                hit_consumed: false,
-                kind: CommandKind::Attack,
-                captured_turn: 0,
-                presentation_done: false,
-                markers: None,
-                consumed_markers: 0,
-                spell: None,
-            });
+            commands.queue.set(
+                0,
+                Some(PendingCommand {
+                    id,
+                    source,
+                    target,
+                    started: false,
+                    hit_consumed: false,
+                    kind: CommandKind::Attack,
+                    captured_turn: 0,
+                    presentation_done: false,
+                    markers: None,
+                    consumed_markers: 0,
+                    spell: None,
+                }),
+            );
             commands.advance_to(0.0).unwrap();
             if case.input.done {
                 commands.complete(id).unwrap();

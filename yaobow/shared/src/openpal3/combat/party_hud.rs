@@ -19,15 +19,11 @@ pub(super) const STATUS_ART: [(u8, &str, [i32; 2]); 7] = [
 ];
 
 pub(super) fn status_icons(actor: &PhysicalActor) -> [bool; 7] {
-    [
-        actor.cannot_evade,
-        actor.double_damage,
-        actor.reflect,
-        actor.physical_barrier,
-        actor.magic_barrier,
-        actor.vitals.invulnerable,
-        actor.poison_immune,
-    ]
+    STATUS_ART.map(|(condition, _, _)| {
+        actor
+            .native_condition(i32::from(condition))
+            .expect("HUD status must have an owned condition")
+    })
 }
 
 pub(super) fn status_rect(slot: usize, index: usize) -> [i32; 4] {

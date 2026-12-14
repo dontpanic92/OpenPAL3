@@ -1,6 +1,12 @@
 use crate::openpal3::states::stats::Resources;
 
-use super::{native_integer, timeline::ACTOR_SLOTS};
+use super::{native_integer, resource_feedback::FeedbackKind, timeline::ACTOR_SLOTS};
+
+#[derive(Clone, Copy, Debug)]
+pub struct ResourceNotice {
+    pub kind: FeedbackKind,
+    pub duration: f32,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CombatVitals {
@@ -42,6 +48,20 @@ impl CombatVitals {
         self.change_hp_under_policy(delta, money, false)
     }
 
+    /// The publisher returns whether the native notice group was allocated.
+    /// Visibility suppresses HP notices, but not money-shield spending notices.
+    /// Successful publication caps the healing return; allocation failure does not.
+    pub fn change_hp_with_notices(
+        &mut self,
+        delta: i32,
+        money: &mut i32,
+        visible: bool,
+        publish: impl FnMut(ResourceNotice) -> bool,
+    ) -> i32 {
+        self.mutate_hp_with_notices(delta, money, false, visible, publish)
+            .nominal
+    }
+
     pub(super) fn change_hp_under_policy(
         &mut self,
         delta: i32,
@@ -53,9 +73,20 @@ impl CombatVitals {
 
     pub(super) fn mutate_hp(
         &mut self,
+        delta: i32,
+        money: &mut i32,
+        restore_hp: bool,
+    ) -> HpMutation {
+        self.mutate_hp_with_notices(delta, money, restore_hp, false, |_| false)
+    }
+
+    pub(super) fn mutate_hp_with_notices(
+        &mut self,
         mut delta: i32,
         money: &mut i32,
         restore_hp: bool,
+        visible: bool,
+        mut publish: impl FnMut(ResourceNotice) -> bool,
     ) -> HpMutation {
         if !self.enabled {
             self.current.hp = 0;
@@ -76,13 +107,26 @@ impl CombatVitals {
         if delta < 0 && self.money_shield {
             if *money >= delta.wrapping_neg() {
                 *money = money.wrapping_add(delta).max(0);
+                publish(ResourceNotice {
+                    kind: FeedbackKind::Money { amount: delta },
+                    duration: 3.,
+                });
                 return HpMutation {
                     nominal: 0,
                     applied: false,
                 };
             }
-            delta = delta.wrapping_add(*money);
+            let spent = *money;
+            delta = delta.wrapping_add(spent);
             *money = 0;
+            if spent > 0 {
+                publish(ResourceNotice {
+                    kind: FeedbackKind::Money {
+                        amount: spent.wrapping_neg(),
+                    },
+                    duration: 3.,
+                });
+            }
         }
         let before = self.current.hp;
         self.current.hp = clamp_resource(before.wrapping_add(delta), self.maximum.hp);
@@ -92,6 +136,23 @@ impl CombatVitals {
         if self.current.hp <= 0 {
             self.current.hp = 0;
             self.defending = false;
+        }
+        if visible {
+            let amount = if delta > 0 {
+                delta.min(self.maximum.hp.wrapping_sub(before))
+            } else {
+                delta
+            };
+            if publish(ResourceNotice {
+                kind: FeedbackKind::Number {
+                    amount,
+                    color: if delta > 0 { 0xff00ff00 } else { 0 },
+                },
+                duration: if delta > 0 { 2.5 } else { 2. },
+            }) && delta > 0
+            {
+                delta = amount;
+            }
         }
         let nominal = if delta > 0 {
             delta
@@ -109,23 +170,84 @@ impl CombatVitals {
 
     /// Native 0x4f3020: gains are not blocked by invulnerability or removal.
     pub fn change_qi(&mut self, delta: i32) -> i32 {
+        self.change_qi_with_notices(delta, false, |_| false)
+    }
+
+    /// Native notification-disabled mutations retain the discounted nominal return.
+    pub fn change_qi_with_notices(
+        &mut self,
+        delta: i32,
+        notify: bool,
+        mut publish: impl FnMut(ResourceNotice) -> bool,
+    ) -> i32 {
         if delta == 0 || !self.enabled {
             return 0;
         }
         let delta = discounted_cost(delta, self.qi_discount_percent);
+        let before = self.current.qi;
         self.current.qi = clamp_resource(self.current.qi.wrapping_add(delta), self.maximum.qi);
-        delta
+        notified_delta(
+            delta,
+            before,
+            self.maximum.qi,
+            notify,
+            0xfffbe0a2,
+            &mut publish,
+        )
     }
 
     /// Native 0x4f31c0: invulnerability blocks gains, but not spending.
     pub fn change_mp(&mut self, delta: i32) -> i32 {
+        self.change_mp_with_notices(delta, false, |_| false)
+    }
+
+    pub fn change_mp_with_notices(
+        &mut self,
+        delta: i32,
+        notify: bool,
+        mut publish: impl FnMut(ResourceNotice) -> bool,
+    ) -> i32 {
         if delta == 0 || !self.enabled || (self.invulnerable && delta > 0) {
             return 0;
         }
         let delta = discounted_cost(delta, self.mp_discount_percent);
+        let before = self.current.mp;
         self.current.mp = clamp_resource(self.current.mp.wrapping_add(delta), self.maximum.mp);
-        delta
+        notified_delta(
+            delta,
+            before,
+            self.maximum.mp,
+            notify,
+            0xfffaa8d5,
+            &mut publish,
+        )
     }
+}
+
+fn notified_delta(
+    delta: i32,
+    before: i32,
+    maximum: i32,
+    notify: bool,
+    color: u32,
+    publish: &mut impl FnMut(ResourceNotice) -> bool,
+) -> i32 {
+    if notify {
+        let amount = if delta > 0 {
+            delta.min(maximum.wrapping_sub(before))
+        } else if before.wrapping_add(delta) < 0 {
+            before.wrapping_neg()
+        } else {
+            delta
+        };
+        if publish(ResourceNotice {
+            kind: FeedbackKind::Number { amount, color },
+            duration: 2.5,
+        }) {
+            return amount;
+        }
+    }
+    delta
 }
 
 fn clamp_resource(value: i32, maximum: i32) -> i32 {
@@ -196,6 +318,171 @@ mod tests {
                 mp: 20,
             },
         )
+    }
+
+    #[test]
+    fn notice_allocation_changes_capped_returns_without_changing_resource_mutations() {
+        for allocated in [false, true] {
+            let mut actor = vitals();
+            let mut money = 0;
+            let mut notices = Vec::new();
+            assert_eq!(
+                actor.change_hp_with_notices(200, &mut money, true, |notice| {
+                    notices.push(notice);
+                    allocated
+                }),
+                if allocated { 70 } else { 200 }
+            );
+            assert_eq!(actor.current.hp, 100);
+            assert!(matches!(
+                notices[0].kind,
+                FeedbackKind::Number { amount: 70, .. }
+            ));
+            assert_eq!(
+                actor.change_qi_with_notices(-350, true, |_| allocated),
+                if allocated { -10 } else { -350 }
+            );
+            assert_eq!(
+                actor.change_mp_with_notices(200, true, |_| allocated),
+                if allocated { 30 } else { 200 }
+            );
+            assert_eq!((actor.current.qi, actor.current.mp), (0, 50));
+        }
+        let mut actor = vitals();
+        assert_eq!(
+            actor.change_qi_with_notices(-350, false, |_| unreachable!()),
+            -350
+        );
+        assert_eq!(
+            actor.change_mp_with_notices(200, false, |_| unreachable!()),
+            200
+        );
+    }
+
+    #[test]
+    fn shield_spending_precedes_unclamped_hp_notice_and_ignores_actor_visibility() {
+        for visible in [false, true] {
+            let mut actor = vitals();
+            actor.defending = true;
+            actor.money_shield = true;
+            let mut money = 10;
+            let mut notices = Vec::new();
+            assert_eq!(
+                actor.change_hp_with_notices(-350, &mut money, visible, |notice| {
+                    notices.push(notice);
+                    true
+                }),
+                -30
+            );
+            assert_eq!((actor.current.hp, money), (0, 0));
+            assert!(matches!(
+                notices[0].kind,
+                FeedbackKind::Money { amount: -10 }
+            ));
+            assert_eq!(notices.len(), if visible { 2 } else { 1 });
+            if visible {
+                assert!(matches!(
+                    notices[1].kind,
+                    FeedbackKind::Number { amount: -165, .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_RESOURCE_NOTICE_ORACLE"]
+    fn original_resource_notices_preserve_payload_order_allocation_and_returns() {
+        fn resource(value: &serde_json::Value) -> Resources {
+            Resources {
+                hp: value[0].as_i64().unwrap() as i32,
+                qi: value[1].as_i64().unwrap() as i32,
+                mp: value[2].as_i64().unwrap() as i32,
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_RESOURCE_NOTICE_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for case in native["cases"].as_array().unwrap() {
+            let input = &case["input"];
+            let expected = &case["result"];
+            let mut actor =
+                CombatVitals::new(resource(&input["maximum"]), resource(&input["current"]));
+            actor.enabled = input["enabled"].as_bool().unwrap();
+            actor.removed = input["removed"].as_bool().unwrap();
+            actor.invulnerable = input["invulnerable"].as_bool().unwrap();
+            actor.defending = input["defending"].as_bool().unwrap();
+            actor.money_shield = input["money_shield"].as_bool().unwrap();
+            actor.qi_discount_percent = input["qi_discount"].as_f64().unwrap() as f32;
+            actor.mp_discount_percent = input["mp_discount"].as_f64().unwrap() as f32;
+            let mut money = input["money"].as_i64().unwrap() as i32;
+            let delta = input["delta"].as_i64().unwrap() as i32;
+            let slot = input["slot"].as_i64().unwrap() as i32;
+            let mut allocations = Vec::new();
+            let mut notices = Vec::new();
+            let mut publish = |notice: ResourceNotice| {
+                let (group, callback, amount, payload) = match notice.kind {
+                    FeedbackKind::Number { amount, color } => {
+                        (6, "0x4fdb10", amount, [amount, slot, color as i32])
+                    }
+                    FeedbackKind::Money { amount } => (8, "0x4fdfc0", amount, [2, slot, amount]),
+                };
+                allocations.push(group);
+                if !input["allocate"].as_bool().unwrap() {
+                    return false;
+                }
+                notices.push(serde_json::json!({
+                    "callback": callback,
+                    "amount": amount,
+                    "slot": slot,
+                    "payload": payload,
+                    "duration": notice.duration,
+                }));
+                true
+            };
+            let returned = match input["resource"].as_str().unwrap() {
+                "hp" => {
+                    actor
+                        .mutate_hp_with_notices(
+                            delta,
+                            &mut money,
+                            input["restore"].as_bool().unwrap() && slot == 10,
+                            input["visible"].as_bool().unwrap(),
+                            &mut publish,
+                        )
+                        .nominal
+                }
+                "qi" => actor.change_qi_with_notices(
+                    delta,
+                    input["notify"].as_bool().unwrap(),
+                    &mut publish,
+                ),
+                "mp" => actor.change_mp_with_notices(
+                    delta,
+                    input["notify"].as_bool().unwrap(),
+                    &mut publish,
+                ),
+                other => panic!("unknown resource {other}"),
+            };
+            assert_eq!(
+                returned,
+                expected["returned"].as_i64().unwrap() as i32,
+                "{case}"
+            );
+            assert_eq!(actor.current, resource(&expected["current"]), "{case}");
+            assert_eq!(money, expected["money"].as_i64().unwrap() as i32, "{case}");
+            assert_eq!(
+                actor.defending,
+                expected["defending"].as_bool().unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                serde_json::json!(allocations),
+                expected["allocations"],
+                "{case}"
+            );
+            assert_eq!(serde_json::json!(notices), expected["notices"], "{case}");
+        }
     }
 
     #[test]

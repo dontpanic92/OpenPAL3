@@ -78,6 +78,2017 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_MELEE_ROOT_COMPLETION_ORACLE; actual models and native-art UI"]
+    fn shipped_melee_return_releases_tasks_then_retires_group_and_root_in_separate_phases() {
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_MELEE_ROOT_COMPLETION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        for case in native["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["reaction"] == false)
+        {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let mut host = live_admission_host(assets.clone(), source, 0);
+            let actors = std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
+            host.commands = BattleCommands::new(BattleState::new(
+                actors,
+                if source < 5 {
+                    Opening::PartyReady
+                } else {
+                    Opening::EnemiesReady
+                },
+                1,
+                0,
+            ));
+            host.commands.set_running(true);
+            for slot in 0..ACTOR_SLOTS {
+                if slot != source {
+                    host.commands
+                        .battle_mut_for_test()
+                        .timeline_mut()
+                        .set_progress(slot, 0, 0, false);
+                }
+            }
+            host.set_ui_skin(skin.clone(), &models).unwrap();
+            let id = host
+                .queue_attack_command(source, if source < 5 { 5 } else { 0 })
+                .unwrap();
+            host.commands
+                .set_command_slot_for_test(id, case["command_slot"].as_u64().unwrap() as usize);
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.fonts().build_rgba32_texture();
+            let mut phase = None;
+            let mut rng = None;
+            let mut complete = false;
+            for _ in 0..1200 {
+                let step = host.advance(1. / 60.).unwrap();
+                if phase.is_none()
+                    && host.melees[source]
+                        .as_ref()
+                        .and_then(|melee| melee.completion_state_for_test())
+                        .is_some()
+                {
+                    phase = Some(0);
+                    rng = Some(*host.commands.battle().rng());
+                }
+                if let Some(frame) = phase {
+                    let expected = &case["frames"][frame]["actor"];
+                    let (owned, tasks) = host.melees[source]
+                        .as_ref()
+                        .and_then(|melee| melee.completion_state_for_test())
+                        .unwrap_or_else(|| {
+                            (
+                                host.actor_tasks[source].owner().is_some(),
+                                host.actor_tasks[source].tasks().len(),
+                            )
+                        });
+                    assert_eq!(
+                        owned,
+                        expected["actor_owned"].as_bool().unwrap(),
+                        "{source}/{frame}"
+                    );
+                    assert_eq!(
+                        tasks as u64,
+                        expected["actor_tasks"].as_u64().unwrap(),
+                        "{source}/{frame}"
+                    );
+                    assert_eq!(
+                        host.commands.melee_presentation_slots(id).is_ok(),
+                        expected["command_active"].as_bool().unwrap(),
+                        "{source}/{frame}"
+                    );
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .timeline()
+                            .meter(source)
+                            .unwrap()
+                            .held(),
+                        expected["held"].as_bool().unwrap(),
+                        "{source}/{frame}"
+                    );
+                    assert_eq!(
+                        step.melees
+                            .iter()
+                            .any(|(slot, step)| *slot == source && step.finished),
+                        frame == 2
+                    );
+                    for size in [[800., 600.], [1200., 600.], [600., 800.], [1280., 960.]] {
+                        context.io_mut().display_size = size;
+                        host.draw_ui(context.frame(), &models);
+                        context.render();
+                        assert_ne!(host.ui.selected_source(), Some(source));
+                        assert!(host.ui.take_pending().is_none());
+                        assert_eq!(*host.commands.battle().rng(), rng.unwrap());
+                    }
+                    if frame == 3 {
+                        complete = true;
+                        break;
+                    }
+                    phase = Some(frame + 1);
+                }
+                host.arena.scene.update(1. / 60.);
+            }
+            assert!(complete, "{source}: never reached root retirement");
+            host.arena.scene.unload();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_MELEE_FATAL_ROOT_ORACLE; controlled fatal damage with actual models/native-art UI"]
+    fn shipped_fatal_melee_releases_reaction_before_group_and_root_retirement() {
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_MELEE_FATAL_ROOT_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        for case in native["cases"].as_array().unwrap() {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let mut host = live_admission_host(assets.clone(), source, 0);
+            let actors = std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
+            host.commands = BattleCommands::new(BattleState::new(
+                actors,
+                if source < 5 {
+                    Opening::PartyReady
+                } else {
+                    Opening::EnemiesReady
+                },
+                1,
+                0,
+            ));
+            host.commands.set_running(true);
+            for slot in 0..ACTOR_SLOTS {
+                if slot != source {
+                    host.commands
+                        .battle_mut_for_test()
+                        .timeline_mut()
+                        .set_progress(slot, 0, 0, false);
+                }
+            }
+            host.set_ui_skin(skin.clone(), &models).unwrap();
+            let id = host
+                .queue_attack_command(source, if source < 5 { 5 } else { 0 })
+                .unwrap();
+            host.commands
+                .set_command_slot_for_test(id, case["command_slot"].as_u64().unwrap() as usize);
+            host.advance(0.).unwrap();
+            assert!(host.melees[source].is_some());
+            host.commands
+                .battle_mut_for_test()
+                .mutate_hp_for_test(source, -10000);
+            host.receive_damage(source).unwrap();
+            let rng = *host.commands.battle().rng();
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.fonts().build_rgba32_texture();
+            for frame in 1..4 {
+                let report = host.advance(1. / 60.).unwrap();
+                let expected = &case["frames"][frame]["groups"];
+                assert!(host.blocked().is_none(), "{source}/{frame}");
+                assert!(report.melees.iter().all(|(_, step)| step.hits.is_empty()));
+                assert_eq!(
+                    host.commands.melee_presentation_slots(id).is_ok(),
+                    expected["command_active"].as_bool().unwrap(),
+                    "{source}/{frame}"
+                );
+                assert_eq!(
+                    host.commands
+                        .battle()
+                        .timeline()
+                        .meter(source)
+                        .unwrap()
+                        .held(),
+                    expected["held"].as_bool().unwrap(),
+                    "{source}/{frame}"
+                );
+                assert_eq!(host.melees[source].is_some(), frame == 1);
+                assert_eq!(host.actor_tasks[source].owner(), None);
+                assert!(!host.actor_tasks[source].is_idle());
+                assert!(report.reactions.iter().any(|(slot, _)| *slot == source));
+                assert_eq!(
+                    report.melees.iter().any(|(slot, step)| {
+                        *slot == source && step.released_reaction == Some(source)
+                    }),
+                    frame == 1
+                );
+                assert_eq!(
+                    report
+                        .melees
+                        .iter()
+                        .any(|(slot, step)| *slot == source && step.finished),
+                    frame == 2
+                );
+                for size in [[800., 600.], [1200., 600.], [600., 800.], [1280., 960.]] {
+                    context.io_mut().display_size = size;
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    assert_ne!(host.ui.selected_source(), Some(source));
+                    assert!(host.ui.take_pending().is_none());
+                }
+                assert_eq!(*host.commands.battle().rng(), rng);
+                host.arena.scene.update(1. / 60.);
+            }
+            host.arena.scene.unload();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; fatal UI notification with owned actor models"]
+    fn shipped_fatal_selected_source_retires_ui_before_reselection() {
+        use crate::openpal3::states::magic::MagicState;
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        for source in [0, 4] {
+            for phase in ["wheel", "list", "attack", "spell"] {
+                for kind in ["fatal-source", "nonfatal-source", "fatal-other"] {
+                    let mut host = casting_host(assets.clone(), source);
+                    host.time = 0.;
+                    let other = if source == 0 { 4 } else { 0 };
+                    let actors = std::array::from_fn(|slot| {
+                        host.commands
+                            .battle()
+                            .actor(slot)
+                            .cloned()
+                            .map(|mut actor| {
+                                if slot < 5 {
+                                    actor.vitals.current.hp = 100;
+                                    actor.vitals.maximum.hp = 100;
+                                }
+                                actor
+                            })
+                    });
+                    let mut magic = MagicState::default();
+                    assert!(magic.learn(source as i32, 301, &assets.stats_data()));
+                    host.commands = BattleCommands::new(
+                        BattleState::new(actors, Opening::PartyReady, 6, 0).with_party_magic(magic),
+                    );
+                    host.commands.set_running(true);
+                    host.enable_trial_casting(&assets).unwrap();
+                    host.set_ui_skin(skin.clone(), &models).unwrap();
+                    assert!(host.select_source(source));
+                    if matches!(phase, "list" | "spell") {
+                        assert!(host.ui.open_spells(&host.commands));
+                        if phase == "spell" {
+                            assert!(host.ui.begin_spell(&host.commands, 301));
+                        }
+                    } else if phase == "attack" {
+                        assert!(host.ui.begin_attack(&host.commands));
+                    }
+                    let victim = if kind == "fatal-other" { other } else { source };
+                    host.commands.battle_mut_for_test().mutate_hp_for_test(
+                        victim,
+                        if kind == "nonfatal-source" { -10 } else { -200 },
+                    );
+                    host.apply_death_presentations().unwrap();
+                    let magic = host.commands.battle().party_magic().unwrap().clone();
+                    let rng = *host.commands.battle().rng();
+                    let mut context = imgui::Context::create();
+                    context.set_ini_filename(None);
+                    context.io_mut().display_size = [800., 600.];
+                    context.io_mut().delta_time = 0.016;
+                    context.fonts().build_rgba32_texture();
+                    let updates = if matches!(phase, "list" | "attack") {
+                        2
+                    } else {
+                        1
+                    };
+                    for update in 0..updates {
+                        assert!(host.advance(0.).unwrap().ui_command.is_none());
+                        host.draw_ui(context.frame(), &models);
+                        context.render();
+                        if kind == "fatal-source" {
+                            assert_eq!(
+                                host.commands.battle().timeline().paused(),
+                                update + 1 < updates,
+                            );
+                            assert_eq!(
+                                host.ui.selected_scene_labels(&host.commands),
+                                [false; ACTOR_SLOTS]
+                            );
+                            assert_eq!(
+                                host.ui.selected_source(),
+                                (update + 1 < updates).then_some(source)
+                            );
+                            assert!(host.queued[source].is_none());
+                            assert!(host.casts[source].is_none());
+                            assert!(
+                                !host
+                                    .commands
+                                    .battle()
+                                    .timeline()
+                                    .meter(source)
+                                    .unwrap()
+                                    .held()
+                            );
+                            assert!(!host.select_defend());
+                            if host.ui.is_open() {
+                                host.ui.notify_death(source);
+                            }
+                        } else {
+                            assert_eq!(host.ui.selected_source(), Some(source));
+                        }
+                    }
+                    if kind == "fatal-source" {
+                        assert!(host.advance(0.).unwrap().ui_command.is_none());
+                        assert_eq!(host.ui.selected_source(), Some(other));
+                    }
+                    assert!(host.blocked().is_none());
+                    assert_eq!(host.commands.battle().party_magic().unwrap(), &magic);
+                    assert_eq!(*host.commands.battle().rng(), rng);
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        10000
+                    );
+                    host.arena.scene.unload();
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_SELECTED_REACTION_COMMAND_ORACLE; no GPU"]
+    fn shipped_selected_reaction_commands_preserve_tasks_and_admit_spells() {
+        check_shipped_selected_reaction_commands("PAL3_SELECTED_REACTION_COMMAND_ORACLE", 56, None);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH, published-spell MP and party-casting oracles; no GPU"]
+    fn shipped_published_spells_preserve_preparation_after_mp_loss() {
+        let callbacks: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_PARTY_CASTING_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        check_shipped_selected_reaction_commands(
+            "PAL3_PUBLISHED_SPELL_MP_ORACLE",
+            32,
+            Some(&callbacks),
+        );
+    }
+
+    fn check_shipped_selected_reaction_commands(
+        variable: &str,
+        expected_runs: usize,
+        mp_callbacks: Option<&serde_json::Value>,
+    ) {
+        use crate::openpal3::states::magic::MagicState;
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let native: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(std::env::var(variable).unwrap()).unwrap())
+                .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        let mut checked = 0;
+        let mut compared_frames = 0;
+        for size in [[800., 600.], [1200., 700.]] {
+            let scale = (size[0] / 800.0_f32).min(size[1] / 600.);
+            let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
+            let origin = [
+                (canvas[0] + 10. * scale).floor(),
+                (canvas[1] + 225. * scale).floor(),
+            ];
+            for case in native["cases"].as_array().unwrap() {
+                let source = case["source"].as_u64().unwrap() as usize;
+                let spell = case["spell"].as_u64().map(|id| id as u32);
+                let notice = case["notice"] == true || case["reaction"] == true;
+                let victim_selected = case["victim_selected"] != false;
+                let mut host = casting_host(assets.clone(), source);
+                host.time = 0.;
+                let actors = std::array::from_fn(|slot| {
+                    host.commands
+                        .battle()
+                        .actor(slot)
+                        .cloned()
+                        .map(|mut actor| {
+                            if slot < 5 {
+                                actor.vitals.current.hp = 100;
+                                actor.vitals.maximum.hp = 100;
+                            } else {
+                                actor.vitals.current.hp = if slot == 5 { 50 } else { 100 };
+                                actor.vitals.maximum.hp = 100;
+                            }
+                            // The native fixture leaves enemy meter rates zero.
+                            actor.attributes.speed = if slot < 5 { 20 } else { -4 };
+                            actor
+                        })
+                });
+                let mut battle = BattleState::new(actors, Opening::PartyReady, 6, 0);
+                if let Some(spell) = spell {
+                    let mut magic = MagicState::default();
+                    assert!(magic.learn(source as i32, spell, &assets.stats_data()));
+                    let mut value = serde_json::to_value(magic).unwrap();
+                    value["learned"][source][spell.to_string()]["level"] = case["rank"].clone();
+                    battle = battle.with_party_magic(serde_json::from_value(value).unwrap());
+                }
+                if case["other_ready"] == false {
+                    battle.timeline_mut().set_progress(4 - source, 0, 0, false);
+                }
+                host.commands = BattleCommands::new(battle);
+                host.commands.set_running(true);
+                host.enable_trial_casting(&assets).unwrap();
+                host.set_ui_skin(skin.clone(), &models).unwrap();
+                assert!(host.select_source(source));
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = size;
+                context.io_mut().delta_time = 0.016;
+                context.io_mut().config_input_trickle_event_queue = false;
+                context.fonts().build_rgba32_texture();
+                if spell.is_some() {
+                    // The original fixture supplies the remembered Wind tab.
+                    assert!(host.ui.open_spells(&host.commands));
+                    context
+                        .io_mut()
+                        .add_mouse_pos_event([canvas[0] + 154. * scale, canvas[1] + 321. * scale]);
+                    for index in 0..13 {
+                        context.io_mut().add_mouse_button_event(
+                            imgui::MouseButton::Left,
+                            index == 1 || index == 2,
+                        );
+                        host.draw_ui(context.frame(), &models);
+                        context.render();
+                    }
+                    host.ui.cancel();
+                    assert!(host.select_source(source));
+                    host.ui.take_audio();
+                }
+                let rng = *host.commands.battle().rng();
+                let magic = host.commands.battle().party_magic().cloned();
+                let mut admitted = Vec::new();
+                for (index, frame) in case["steps"].as_array().unwrap().iter().enumerate() {
+                    if let Some(change) = frame["hp_change"].as_object() {
+                        let victim = change["slot"].as_u64().unwrap() as usize;
+                        host.commands
+                            .battle_mut_for_test()
+                            .mutate_hp_for_test(victim, -10);
+                        if notice {
+                            host.receive_damage(victim).unwrap();
+                        }
+                    }
+                    if let Some(change) = frame["mp_change"].as_object() {
+                        let victim = change["slot"].as_u64().unwrap() as usize;
+                        host.commands
+                            .battle_mut_for_test()
+                            .actor_mut_for_test(victim)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp = change["amount"].as_i64().unwrap() as i32;
+                        assert_eq!(
+                            host.commands.validate_player_spell_command(
+                                source,
+                                spell.unwrap(),
+                                SpellTargets::Single(5),
+                                &assets.stats_data(),
+                            ),
+                            Err(CommandError::Spell(
+                                super::super::magic::SpellError::InsufficientMp,
+                            )),
+                            "fresh commands must still require affordable MP",
+                        );
+                    }
+                    let step = host.advance(0.).unwrap();
+                    if let Some(result) = step.ui_command {
+                        let id = result.unwrap_or_else(|error| {
+                            panic!(
+                                "source{source} spell{spell:?} {} notice{} selected{} rank{} frame{index}: {error:?}",
+                                case["phase"], case["notice"], case["victim_selected"], case["rank"],
+                            )
+                        });
+                        assert_eq!(index, case["published"].as_u64().unwrap() as usize + 1);
+                        if let Some(spell) = spell {
+                            assert_eq!(host.commands.spell_action(id).unwrap(), (source, spell));
+                        }
+                        assert_eq!(
+                            host.commands.command_targets(id).unwrap(),
+                            std::array::from_fn(|slot| slot == 5),
+                        );
+                        admitted.push(id);
+                    }
+                    let point = frame["mouse"].as_array().unwrap();
+                    let position = if point[0].as_f64().unwrap() > 300. {
+                        // The native hit provider supplies no scene hits.
+                        [size[0] - 1., 100.]
+                    } else {
+                        [
+                            origin[0] + point[0].as_f64().unwrap() as f32 * scale,
+                            origin[1] + point[1].as_f64().unwrap() as f32 * scale,
+                        ]
+                    };
+                    assert!(
+                        point[0].as_f64().unwrap() < 300.
+                            || !host
+                                .arena
+                                .target_hits(size, position)
+                                .into_iter()
+                                .any(|hit| hit)
+                    );
+                    context.io_mut().add_mouse_pos_event(position);
+                    context
+                        .io_mut()
+                        .add_mouse_button_event(imgui::MouseButton::Left, frame["down"] == true);
+                    host.draw_ui(context.frame(), &models);
+                    let draw = context.render();
+                    assert!(draw.total_vtx_count > 0);
+                    let expected = &frame["after_selector"];
+                    assert_eq!(
+                        host.ui.selected_source(),
+                        expected["source"]
+                            .as_i64()
+                            .and_then(|slot| usize::try_from(slot).ok()),
+                        "source{source} spell{spell:?} {} notice{} selected{} rank{} frame{index}",
+                        case["phase"],
+                        case["notice"],
+                        case["victim_selected"],
+                        case["rank"],
+                    );
+                    assert_eq!(
+                        host.ui.selected_scene_labels(&host.commands),
+                        std::array::from_fn(|slot| expected["labels"][slot] == 1),
+                        "labels source{source} spell{spell:?} frame{index}",
+                    );
+                    let audio = host.ui.take_audio();
+                    let mut expected_audio = Vec::new();
+                    if index == 0 {
+                        expected_audio.push("wa003");
+                    }
+                    expected_audio.extend(
+                        frame["events"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|event| event["kind"] == "sound")
+                            .map(|event| event["name"].as_str().unwrap()),
+                    );
+                    assert_eq!(
+                        audio
+                            .iter()
+                            .map(|cue| cue.name.as_str())
+                            .collect::<Vec<_>>(),
+                        expected_audio,
+                        "source{source} spell{spell:?} frame{index}",
+                    );
+                    compared_frames += 1;
+                }
+                assert_eq!(admitted.len(), 1);
+                assert!(host.blocked().is_none());
+                if spell.is_some() {
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .timeline()
+                            .meter(source)
+                            .unwrap()
+                            .preparing,
+                        case["rank"] == 0,
+                    );
+                    assert_eq!(host.casts[source].is_some(), case["rank"] == 3);
+                    assert_eq!(host.commands.battle().party_magic(), magic.as_ref());
+                } else {
+                    assert!(host.melees[source].is_some());
+                }
+                if notice && victim_selected {
+                    let role =
+                        RoleController::get_role_controller(host.arena.actor(source).unwrap())
+                            .unwrap();
+                    assert_eq!(
+                        role.inner::<RoleController>().active_animation_name(),
+                        "z05"
+                    );
+                    if spell.is_some() && case["rank"] == 0 {
+                        for _ in 0..8 {
+                            host.arena.actor(source).unwrap().update(10.);
+                            host.arena.actor(source).unwrap().update(0.);
+                            host.advance(0.).unwrap();
+                        }
+                        assert!(host.actor_tasks[source].is_idle());
+                        assert!(
+                            host.commands
+                                .battle()
+                                .timeline()
+                                .meter(source)
+                                .unwrap()
+                                .preparing
+                        );
+                        assert_eq!(
+                            role.inner::<RoleController>().active_animation_name(),
+                            "z061"
+                        );
+                    }
+                }
+                assert_eq!(*host.commands.battle().rng(), rng);
+                assert_eq!(
+                    host.commands
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .mp,
+                    if case["empty_mp"] == true { 0 } else { 10000 },
+                );
+                if case["empty_mp"] == true {
+                    use super::super::timeline::READY_THRESHOLD;
+                    let native = mp_callbacks.unwrap()["effects"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|callback| {
+                            callback["source"] == source
+                                && callback["elapsed"] == 0.
+                                && callback["idle"] == true
+                                && callback["valid_group"] == true
+                                && callback["enabled"] == true
+                                && callback["affordable"] == false
+                                && callback["aborted"] == false
+                        })
+                        .unwrap();
+                    let before = host.commands.battle().actor(5).unwrap().vitals.current.hp;
+                    host.cancel_selection();
+                    host.commands
+                        .battle_mut_for_test()
+                        .timeline_mut()
+                        .set_progress(4 - source, 0, 0, false);
+                    // This composes owned bodies with a supplied preparation threshold,
+                    // not the original full UI/manager/model/effect clock.
+                    host.commands
+                        .battle_mut_for_test()
+                        .timeline_mut()
+                        .set_progress(source, 0, READY_THRESHOLD, true);
+                    let mut effects = 0;
+                    let mut animated = false;
+                    let mut callback_ended = false;
+                    for _ in 0..900 {
+                        let step = host.advance(1. / 60.).unwrap();
+                        assert!(step.ui_command.is_none());
+                        for (slot, cast) in step.casts {
+                            assert_eq!(slot, source);
+                            animated |= cast.animation_started;
+                            if let Some(callback) = cast.callback {
+                                callback_ended |= callback.presentation.ended;
+                                effects += usize::from(callback.effect.is_some());
+                                assert!(!callback.presentation.start_animation);
+                                assert!(!callback.presentation.first_visual);
+                                assert!(!callback.presentation.second_visual);
+                            }
+                        }
+                        host.arena.scene.update(1. / 60.);
+                        if callback_ended && !host.has_pending_presentations() {
+                            break;
+                        }
+                    }
+                    assert!(
+                        !animated && callback_ended && !host.has_pending_presentations(),
+                        "source{source} reaction{notice} other{} animated{animated} effects{effects} callback{callback_ended} blocked{:?} queued{:?} casts{:?} tasks{:?} meter{:?}",
+                        case["other_ready"],
+                        host.blocked(),
+                        host.queued,
+                        host.casts.each_ref().map(Option::is_some),
+                        host.actor_tasks.each_ref().map(|tasks| tasks.is_idle()),
+                        host.commands.battle().timeline().meter(source),
+                    );
+                    assert_eq!(callback_ended, native["ended"] == true);
+                    assert_eq!(effects, native["dispatches"].as_u64().unwrap() as usize);
+                    assert_eq!(
+                        host.commands.battle().actor(5).unwrap().vitals.current.hp,
+                        before,
+                    );
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        0,
+                    );
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .party_magic()
+                            .unwrap()
+                            .progress(source as i32, 301)
+                            .unwrap()
+                            .uses,
+                        0,
+                    );
+                    assert!(host.commands.spell_action(admitted[0]).is_err());
+                }
+                host.arena.scene.unload();
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, expected_runs);
+        assert_eq!(
+            compared_frames,
+            if mp_callbacks.is_some() { 1120 } else { 1688 }
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_COMPLETED_GROUP_PACKET_ORACLE; no GPU"]
+    fn shipped_completed_group_packets_preserve_masks_and_return_before_publication() {
+        use crate::openpal3::states::magic::MagicState;
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_COMPLETED_GROUP_PACKET_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        let native_slot = |slot| match slot {
+            10 => 8,
+            8 => 11,
+            _ => slot,
+        };
+        let mut checked = 0;
+        let mut frames = 0;
+        for size in [[800., 600.], [1200., 700.]] {
+            let scale = (size[0] / 800.0_f32).min(size[1] / 600.);
+            let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
+            let origin = [
+                (canvas[0] + 10. * scale).floor(),
+                (canvas[1] + 225. * scale).floor(),
+            ];
+            for case in native["cases"].as_array().unwrap() {
+                let source = case["source"].as_u64().unwrap() as usize;
+                let reacting = case["reaction"] == true;
+                let rejected = case["kind"] == "all-dead";
+                let mut host = casting_host(assets.clone(), source);
+                host.time = 0.;
+                let actors = std::array::from_fn(|slot| {
+                    host.commands
+                        .battle()
+                        .actor(slot)
+                        .cloned()
+                        .map(|mut actor| {
+                            actor.attributes.speed = if slot < 5 { 20 } else { -4 };
+                            actor
+                        })
+                });
+                let mut magic = MagicState::default();
+                assert!(magic.learn(source as i32, 321, &assets.stats_data()));
+                let mut battle =
+                    BattleState::new(actors, Opening::PartyReady, 6, 0).with_party_magic(magic);
+                battle.timeline_mut().set_progress(4 - source, 0, 0, false);
+                host.commands = BattleCommands::new(battle);
+                host.commands.set_running(true);
+                host.enable_trial_casting(&assets).unwrap();
+                if case["kind"] == "revive" {
+                    let actor = host
+                        .commands
+                        .battle_mut_for_test()
+                        .actor_mut_for_test(10)
+                        .unwrap();
+                    actor.vitals.enabled = false;
+                    actor.vitals.current.hp = 0;
+                }
+                host.set_ui_skin(skin.clone(), &models).unwrap();
+                assert!(host.select_source(source));
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = size;
+                context.io_mut().delta_time = 0.016;
+                context.io_mut().config_input_trickle_event_queue = false;
+                context.fonts().build_rgba32_texture();
+                // Supply the native fixture's remembered Earth tab through real input.
+                assert!(host.ui.open_spells(&host.commands));
+                context
+                    .io_mut()
+                    .add_mouse_pos_event([canvas[0] + 186. * scale, canvas[1] + 321. * scale]);
+                for index in 0..13 {
+                    context
+                        .io_mut()
+                        .add_mouse_button_event(imgui::MouseButton::Left, index == 1 || index == 2);
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                }
+                host.ui.cancel();
+                assert!(host.select_source(source));
+                host.ui.take_audio();
+                let rng = *host.commands.battle().rng();
+                let magic = host.commands.battle().party_magic().cloned();
+                let completed = case["completed"].as_u64().unwrap() as usize;
+                let steps = case["steps"].as_array().unwrap();
+                let reaction_at = reacting.then(|| {
+                    steps
+                        .iter()
+                        .position(|frame| frame["after_selector"]["source_tasks"] == 1)
+                        .unwrap()
+                });
+                let mut published = None;
+                for (index, frame) in steps.iter().enumerate() {
+                    if reaction_at == Some(index) {
+                        host.receive_damage(source).unwrap();
+                    }
+                    if let Some(changes) = frame["role_changes"].as_object() {
+                        for slot in changes["slots"].as_array().unwrap() {
+                            let slot = slot.as_u64().unwrap() as usize;
+                            let slot = if slot == 8 { 10 } else { slot };
+                            let alive = changes["alive"] == true;
+                            let actor = host
+                                .commands
+                                .battle_mut_for_test()
+                                .actor_mut_for_test(slot)
+                                .unwrap();
+                            actor.vitals.enabled = alive;
+                            actor.vitals.current.hp = if alive { 100 } else { 0 };
+                        }
+                    }
+                    let report = host.advance(0.).unwrap();
+                    assert!(report.ui_command.is_none(), "{} frame{index}", case["kind"]);
+                    let point = frame["mouse"].as_array().unwrap();
+                    let position = if point[0].as_f64().unwrap() > 300. {
+                        [size[0] - 1., 100.]
+                    } else {
+                        [
+                            origin[0] + point[0].as_f64().unwrap() as f32 * scale,
+                            origin[1] + point[1].as_f64().unwrap() as f32 * scale,
+                        ]
+                    };
+                    assert!(
+                        point[0].as_f64().unwrap() < 300.
+                            || !host
+                                .arena
+                                .target_hits(size, position)
+                                .into_iter()
+                                .any(|hit| hit)
+                    );
+                    context.io_mut().add_mouse_pos_event(position);
+                    context
+                        .io_mut()
+                        .add_mouse_button_event(imgui::MouseButton::Left, frame["down"] == true);
+                    host.draw_ui(context.frame(), &models);
+                    assert!(context.render().total_vtx_count > 0);
+                    let expected = &frame["after_selector"];
+                    assert_eq!(host.ui.selected_source(), Some(source));
+                    assert_eq!(
+                        host.ui.selected_scene_labels(&host.commands),
+                        std::array::from_fn(|slot| expected["labels"][native_slot(slot)] == 1),
+                        "labels source{source} {} reaction{reacting} frame{index}",
+                        case["kind"],
+                    );
+                    let selected = host.ui.selected_scene_actors(&host.commands);
+                    for slot in 5..ACTOR_SLOTS {
+                        assert_eq!(
+                            selected[slot],
+                            expected["models"][native_slot(slot)] == 1,
+                            "model source{source} {} frame{index} slot{slot}",
+                            case["kind"],
+                        );
+                    }
+                    let mut sounds = if index == 0 { vec!["wa003"] } else { vec![] };
+                    sounds.extend(
+                        frame["events"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|event| event["kind"] == "sound")
+                            .map(|event| event["name"].as_str().unwrap()),
+                    );
+                    assert_eq!(
+                        host.ui
+                            .take_audio()
+                            .iter()
+                            .map(|cue| cue.name.as_str())
+                            .collect::<Vec<_>>(),
+                        sounds,
+                        "audio source{source} {} frame{index}",
+                        case["kind"],
+                    );
+                    if reaction_at.is_some_and(|start| index >= start) {
+                        assert!(!host.actor_tasks[source].is_idle());
+                        let role =
+                            RoleController::get_role_controller(host.arena.actor(source).unwrap())
+                                .unwrap();
+                        assert_eq!(
+                            role.inner::<RoleController>().active_animation_name(),
+                            "z05"
+                        );
+                    }
+                    frames += 1;
+                    if expected["pending"] == true {
+                        assert_eq!(index, completed + 1);
+                        published = Some(expected);
+                        break;
+                    }
+                }
+                assert_eq!(published.is_none(), rejected);
+                let report = host.advance(0.).unwrap();
+                if let Some(packet) = published {
+                    let id = report.ui_command.unwrap().unwrap_or_else(|error| {
+                        panic!(
+                            "source{source} {} reaction{reacting}: {error:?}",
+                            case["kind"]
+                        )
+                    });
+                    assert_eq!(host.commands.spell_action(id).unwrap(), (source, 321));
+                    assert_eq!(
+                        host.commands.command_targets(id).unwrap(),
+                        std::array::from_fn(|slot| {
+                            slot != 8
+                                && packet["packet_bytes"][0x1d + native_slot(slot)]
+                                    .as_u64()
+                                    .is_some_and(|bit| bit != 0)
+                        }),
+                    );
+                } else {
+                    assert!(report.ui_command.is_none());
+                }
+                assert!(host.blocked().is_none());
+                assert_eq!(*host.commands.battle().rng(), rng);
+                assert_eq!(host.commands.battle().party_magic(), magic.as_ref());
+                assert_eq!(
+                    host.commands
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .mp,
+                    10000,
+                );
+                if reacting {
+                    assert!(!host.actor_tasks[source].is_idle());
+                }
+                host.arena.scene.unload();
+                checked += 1;
+            }
+        }
+        assert_eq!((checked, frames), (32, 976));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and preparation retirement/model oracles; no GPU"]
+    fn shipped_preparation_idle_preserves_default_and_command_ownership() {
+        use super::super::timeline::READY_THRESHOLD;
+        use crate::openpal3::{scene::RoleAnimationRepeatMode, states::magic::MagicState};
+
+        fn queued_preparation_host(
+            assets: Rc<AssetManager>,
+            source: usize,
+        ) -> Box<BattlePresentationHost> {
+            let mut host = casting_host(assets.clone(), source);
+            host.time = 0.;
+            let mut magic = MagicState::default();
+            assert!(magic.learn(source as i32, 301, &assets.stats_data()));
+            let actors = std::array::from_fn(|slot| {
+                host.commands
+                    .battle()
+                    .actor(slot)
+                    .cloned()
+                    .map(|mut actor| {
+                        actor.vitals.current.hp = 100;
+                        actor.vitals.maximum.hp = 100;
+                        actor
+                    })
+            });
+            host.commands = BattleCommands::new(
+                BattleState::new(actors, Opening::PartyReady, 6, 0).with_party_magic(magic),
+            );
+            host.commands.set_running(true);
+            host.queue_player_spell_command(source, 301, SpellTargets::Single(5))
+                .unwrap();
+            host
+        }
+
+        let oracle = |name| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(std::env::var(name).unwrap()).unwrap()).unwrap()
+        };
+        let retirement = oracle("PAL3_PREPARATION_RETIREMENT_ORACLE");
+        let models = oracle("PAL3_PREPARATION_MODEL_FRAME_ORACLE");
+        let reactions = oracle("PAL3_PREPARATION_REACTION_MODEL_ORACLE");
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let mut retired = 0;
+        for case in retirement["cases"].as_array().unwrap() {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let outcome = case["outcome"].as_str().unwrap();
+            // Silence is a controlled condition leaf, not a live rendered status;
+            // unready commands are rejected before this host admits them.
+            if matches!(outcome, "silenced" | "unready") {
+                continue;
+            }
+            let mut host = queued_preparation_host(assets.clone(), source);
+            host.advance(0.).unwrap();
+            let controller =
+                RoleController::get_role_controller(host.arena.actor(source).unwrap()).unwrap();
+            let role = controller.inner::<RoleController>();
+            assert_eq!(case["initial"]["source_state"], 4);
+            assert_eq!(role.active_animation_name(), "z061");
+            let playback = host.actor_playback(source).unwrap();
+            match outcome {
+                "ready" => {
+                    host.commands
+                        .battle_mut_for_test()
+                        .timeline_mut()
+                        .set_progress(source, 0, READY_THRESHOLD, true);
+                }
+                "interrupted" => {
+                    host.commands
+                        .battle_mut_for_test()
+                        .timeline_mut()
+                        .set_progress(source, 5750, 0, false);
+                }
+                "enemies-gone" => {
+                    for target in [5, 10] {
+                        host.commands
+                            .battle_mut_for_test()
+                            .actor_mut_for_test(target)
+                            .unwrap()
+                            .vitals
+                            .enabled = false;
+                    }
+                }
+                "fatal" => {
+                    host.commands
+                        .battle_mut_for_test()
+                        .mutate_hp_for_test(source, -200);
+                    host.receive_damage(source).unwrap();
+                }
+                "active" => {}
+                _ => panic!("Unknown native retirement control"),
+            }
+            host.advance(0.).unwrap();
+            assert_eq!(
+                host.queued[source].is_some(),
+                case["final"]["preparation_active"] == true
+            );
+            assert_eq!(
+                host.commands
+                    .battle()
+                    .timeline()
+                    .meter(source)
+                    .unwrap()
+                    .preparing,
+                case["final"]["preparing"] == true,
+            );
+            match outcome {
+                "active" => assert_eq!(host.actor_playback(source).unwrap(), playback),
+                "ready" => {
+                    assert!(host.casts[source].is_some());
+                    assert!(host.preparation_idle_playback[source].is_none());
+                }
+                "fatal" => {
+                    for _ in 0..8 {
+                        host.arena.actor(source).unwrap().update(10.);
+                        host.arena.actor(source).unwrap().update(0.);
+                        host.advance(0.).unwrap();
+                    }
+                    assert_eq!(role.active_animation_name(), "z18");
+                }
+                _ => assert_eq!(role.active_animation_name(), "z04"),
+            }
+            assert!(host.blocked().is_none());
+            host.arena.scene.unload();
+            retired += 1;
+        }
+        assert_eq!(retired, 10);
+        for case in models["cases"].as_array().unwrap() {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let mut host = queued_preparation_host(assets.clone(), source);
+            host.advance(0.).unwrap();
+            let entity = host.arena.actor(source).unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let animation = controller.inner::<RoleController>().active_animation();
+            let mesh = animation.inner::<AnimatedMeshComponent>();
+            assert!(mesh.set_playback_rate(case["rate"].as_f64().unwrap() as f32));
+            let playback = host.actor_playback(source).unwrap();
+            assert_eq!(case["starts"].as_array().unwrap().len(), 1);
+            for frame in case["frames"].as_array().unwrap() {
+                assert_eq!(frame["selected"], 34);
+                assert_eq!(frame["state"], 1);
+                entity.update(case["render_delta"].as_f64().unwrap() as f32);
+                entity.update(0.);
+                host.advance(0.).unwrap();
+                assert_eq!(host.actor_playback(source).unwrap(), playback);
+                assert!(!mesh.is_to_hold());
+                assert!(!mesh.is_to_end());
+            }
+            host.arena.scene.unload();
+        }
+        for case in reactions["cases"].as_array().unwrap() {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let mut host = queued_preparation_host(assets.clone(), source);
+            host.advance(0.).unwrap();
+            let controller =
+                RoleController::get_role_controller(host.arena.actor(source).unwrap()).unwrap();
+            let mut plays = vec!["z061".to_owned()];
+            let mut over = None;
+            let mut finished = false;
+            for frame in 0..240 {
+                if frame == 2 {
+                    host.commands
+                        .battle_mut_for_test()
+                        .mutate_hp_for_test(source, -10);
+                    host.receive_damage(source).unwrap();
+                }
+                if frame > 0 {
+                    let report = host.advance(0.).unwrap();
+                    if report
+                        .reactions
+                        .iter()
+                        .any(|(slot, step)| *slot == source && step.over)
+                    {
+                        over = Some(frame);
+                        assert_eq!(
+                            controller.inner::<RoleController>().active_animation_name(),
+                            "z05"
+                        );
+                        assert!(host.preparation_idle_playback[source].is_none());
+                    }
+                    if report
+                        .reactions
+                        .iter()
+                        .any(|(slot, step)| *slot == source && step.finished)
+                    {
+                        assert_eq!(frame, over.unwrap() + 1);
+                        finished = true;
+                    }
+                }
+                let clip = controller.inner::<RoleController>().active_animation_name();
+                if plays.last() != Some(&clip) {
+                    plays.push(clip);
+                }
+                if finished {
+                    break;
+                }
+                host.arena
+                    .actor(source)
+                    .unwrap()
+                    .update(case["render_delta"].as_f64().unwrap() as f32);
+            }
+            assert!(finished);
+            assert_eq!(
+                plays,
+                case["plays"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|play| play["name"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>(),
+            );
+            let native_over = case["completed"].as_u64().unwrap() as usize;
+            assert_eq!(case["frames"][native_over]["pose"], 33);
+            assert_eq!(case["frames"][native_over + 1]["pose"], 34);
+            assert!(host.preparation_idle_playback[source].is_some());
+            host.arena.scene.unload();
+        }
+        for source in [0, 4] {
+            let mut host = queued_preparation_host(assets.clone(), source);
+            let id = host.queued[source].take().unwrap();
+            host.commands.cancel(id).unwrap();
+            let other = 4 - source;
+            host.queue_defend_command(other).unwrap();
+            host.queue_defend_command(source).unwrap();
+            host.advance(0.).unwrap();
+            for _ in 0..32 {
+                for slot in [source, other] {
+                    host.arena.actor(slot).unwrap().update(10.);
+                    host.arena.actor(slot).unwrap().update(0.);
+                }
+                host.advance(0.).unwrap();
+                if host.guards[source].is_none() && host.guards[other].is_none() {
+                    break;
+                }
+            }
+            assert!(host.guard_idle_playback[source].is_some());
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .set_progress(other, READY_THRESHOLD, 0, false);
+            host.advance(0.).unwrap();
+            assert!(host.guard_idle_playback[other].is_none());
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .set_progress(source, READY_THRESHOLD, 0, false);
+            host.queue_player_spell_command(source, 301, SpellTargets::Single(5))
+                .unwrap();
+            host.advance(0.).unwrap();
+            let controller =
+                RoleController::get_role_controller(host.arena.actor(source).unwrap()).unwrap();
+            let priority = models["guard_priority"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["source"] == source)
+                .unwrap();
+            assert_eq!(priority["preparing"], 34);
+            assert_eq!(
+                controller.inner::<RoleController>().active_animation_name(),
+                "z061"
+            );
+            assert!(
+                host.commands
+                    .battle()
+                    .actor(source)
+                    .unwrap()
+                    .vitals
+                    .defending
+            );
+            assert!(host.preparation_idle_playback[source].is_some());
+            assert!(host.guard_idle_playback[source].is_none());
+            host.advance(0.).unwrap();
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .cancel_action(source);
+            host.advance(0.).unwrap();
+            assert_eq!(priority["retired"], 42);
+            assert_eq!(
+                controller.inner::<RoleController>().active_animation_name(),
+                "z141"
+            );
+            assert!(host.preparation_idle_playback[source].is_none());
+            assert!(host.guard_idle_playback[source].is_some());
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .set_progress(source, READY_THRESHOLD, 0, false);
+            host.advance(0.).unwrap();
+            assert_eq!(
+                controller.inner::<RoleController>().active_animation_name(),
+                "z04"
+            );
+            assert!(host.guard_idle_playback[source].is_none());
+            host.arena.scene.unload();
+            for invalidation in [
+                "unload",
+                "role-replay",
+                "mesh-replay",
+                "reaction-role-replay",
+                "reaction-mesh-replay",
+                "finished-reaction-replay",
+            ] {
+                let mut host = queued_preparation_host(assets.clone(), source);
+                host.advance(0.).unwrap();
+                let controller =
+                    RoleController::get_role_controller(host.arena.actor(source).unwrap()).unwrap();
+                if invalidation.contains("reaction") {
+                    host.receive_damage(source).unwrap();
+                    if invalidation == "finished-reaction-replay" {
+                        host.advance(0.).unwrap();
+                        for _ in 0..8 {
+                            host.arena.actor(source).unwrap().update(10.);
+                            host.arena.actor(source).unwrap().update(0.);
+                            if host
+                                .advance(0.)
+                                .unwrap()
+                                .reactions
+                                .iter()
+                                .any(|(slot, step)| *slot == source && step.over)
+                            {
+                                break;
+                            }
+                        }
+                        assert!(host.actor_tasks[source].is_idle());
+                        assert!(host.idle_reactions[source].is_some());
+                    }
+                    assert!(host.preparation_idle_playback[source].is_none());
+                }
+                match invalidation {
+                    "unload" => host.arena.actor(source).unwrap().unload(),
+                    "role-replay" | "reaction-role-replay" | "finished-reaction-replay" => assert!(
+                        controller
+                            .inner::<RoleController>()
+                            .try_play_anim("z061", RoleAnimationRepeatMode::Loop)
+                    ),
+                    "mesh-replay" | "reaction-mesh-replay" => controller
+                        .inner::<RoleController>()
+                        .active_animation()
+                        .inner::<AnimatedMeshComponent>()
+                        .replay_preserving_animation_events(),
+                    _ => unreachable!(),
+                }
+                let before = host.time;
+                let meter = *host.commands.battle().timeline().meter(source).unwrap();
+                assert!(host.advance(0.016).is_err());
+                assert_eq!(host.time, before);
+                assert_eq!(
+                    *host.commands.battle().timeline().meter(source).unwrap(),
+                    meter
+                );
+                host.arena.scene.unload();
+            }
+            let mut host = queued_preparation_host(assets.clone(), source);
+            let controller =
+                RoleController::get_role_controller(host.arena.actor(source).unwrap()).unwrap();
+            assert_eq!(
+                controller.inner::<RoleController>().active_animation_name(),
+                "z04"
+            );
+            for _ in 0..2 {
+                let id = host.actor_tasks[source]
+                    .inject(ActorTaskMode::Interrupt, Phase::Reaction(None))
+                    .unwrap();
+                host.actor_tasks[source].finish(id).unwrap();
+            }
+            host.advance(0.).unwrap();
+            assert_eq!(
+                controller.inner::<RoleController>().active_animation_name(),
+                "z061"
+            );
+            assert!(!host.actor_tasks[source].is_idle());
+            assert!(!host.actor_idle()[source]);
+            host.arena.scene.unload();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and fatal Defend/nonfatal selector reaction oracles"]
+    fn shipped_fatal_defend_wheel_handoffs_start_only_live_guards() {
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let mut cases = Vec::new();
+        for variable in [
+            "PAL3_FATAL_DEFEND_WHEEL_ORACLE",
+            "PAL3_NONFATAL_SELECTOR_REACTION_ORACLE",
+        ] {
+            let native: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(std::env::var(variable).unwrap()).unwrap())
+                    .unwrap();
+            cases.extend(native["cases"].as_array().unwrap().iter().cloned());
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        let mut checked = 0;
+        for size in [[800., 600.], [1200., 700.]] {
+            let scale = (size[0] / 800.0_f32).min(size[1] / 600.);
+            let origin = [
+                ((size[0] - 800. * scale) / 2. + 10. * scale).floor(),
+                ((size[1] - 600. * scale) / 2. + 225. * scale).floor(),
+            ];
+            for case in &cases {
+                let source = case["source"].as_u64().unwrap() as usize;
+                let other = case["other"].as_u64().unwrap() as usize;
+                let expected_guard = if case["kind"] != "fatal-source" {
+                    Some(source)
+                } else if case["boundary"] == "pressed" && case["other_ready"] == true {
+                    Some(other)
+                } else {
+                    None
+                };
+                let mut host = casting_host(assets.clone(), source);
+                host.time = 0.;
+                let actors = std::array::from_fn(|slot| {
+                    host.commands
+                        .battle()
+                        .actor(slot)
+                        .cloned()
+                        .map(|mut actor| {
+                            if slot < 5 {
+                                actor.vitals.current.hp = 100;
+                                actor.vitals.maximum.hp = 100;
+                            }
+                            actor
+                        })
+                });
+                host.commands =
+                    BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 6, 0));
+                host.commands.set_running(true);
+                if case["other_ready"] == false {
+                    assert!(
+                        host.commands
+                            .battle_mut_for_test()
+                            .timeline_mut()
+                            .set_progress(other, 0, 0, false)
+                    );
+                }
+                host.set_ui_skin(skin.clone(), &models).unwrap();
+                assert!(host.select_source(source));
+                let rng = *host.commands.battle().rng();
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = size;
+                context.io_mut().delta_time = 0.016;
+                context.io_mut().config_input_trickle_event_queue = false;
+                context.fonts().build_rgba32_texture();
+                let mut admitted = Vec::new();
+                for (index, frame) in case["steps"].as_array().unwrap().iter().enumerate() {
+                    if let Some(change) = frame["hp_change"].as_object() {
+                        let victim = change["slot"].as_u64().unwrap() as usize;
+                        host.commands
+                            .battle_mut_for_test()
+                            .mutate_hp_for_test(victim, change["delta"].as_i64().unwrap() as i32);
+                        if matches!(
+                            case["kind"].as_str(),
+                            Some("nonfatal-source" | "nonfatal-other")
+                        ) && case["notice"] != true
+                        {
+                            // The original selector oracle suppresses nonfatal group6.
+                            host.apply_death_presentations().unwrap();
+                        } else {
+                            host.receive_damage(victim).unwrap();
+                        }
+                    }
+                    let step = host.advance(0.).unwrap();
+                    if let Some(command) = step.ui_command {
+                        let id = command.unwrap();
+                        assert_eq!(index, 6, "{case}");
+                        let slot = expected_guard.unwrap();
+                        assert_eq!(host.queued[slot], Some(id));
+                        admitted.push(id);
+                    }
+                    let point = frame["mouse"].as_array().unwrap();
+                    context.io_mut().add_mouse_pos_event([
+                        origin[0] + point[0].as_f64().unwrap() as f32 * scale,
+                        origin[1] + point[1].as_f64().unwrap() as f32 * scale,
+                    ]);
+                    context
+                        .io_mut()
+                        .add_mouse_button_event(imgui::MouseButton::Left, frame["down"] == true);
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    if case["owned_replay"] == true {
+                        assert_eq!(
+                            host.ui.selected_source(),
+                            frame["after_selector"]["source"]
+                                .as_i64()
+                                .and_then(|slot| usize::try_from(slot).ok()),
+                            "source{source} {} {} ready{} frame{index}",
+                            case["boundary"],
+                            case["kind"],
+                            case["other_ready"],
+                        );
+                        assert_eq!(
+                            host.ui.selected_scene_labels(&host.commands),
+                            std::array::from_fn(|slot| {
+                                frame["after_selector"]["labels"][slot] == 1
+                            }),
+                        );
+                    }
+                    let audio = host.ui.take_audio();
+                    if case["owned_replay"] == true {
+                        let mut expected = Vec::new();
+                        if index == 0 {
+                            expected.push("wa003");
+                        }
+                        expected.extend(
+                            frame["events"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter(|event| event["kind"] == "sound")
+                                .map(|event| event["name"].as_str().unwrap()),
+                        );
+                        assert_eq!(
+                            audio
+                                .iter()
+                                .map(|cue| cue.name.as_str())
+                                .collect::<Vec<_>>(),
+                            expected,
+                        );
+                    }
+                    assert!(host.blocked().is_none());
+                }
+                assert_eq!(admitted.len(), usize::from(expected_guard.is_some()));
+                if let Some(slot) = expected_guard {
+                    let role = RoleController::get_role_controller(host.arena.actor(slot).unwrap())
+                        .unwrap();
+                    assert_eq!(
+                        role.inner::<RoleController>().active_animation_name(),
+                        if case["notice"] == true && case["victim_selected"] == true {
+                            "z05"
+                        } else {
+                            "z14"
+                        },
+                    );
+                    assert!(host.guards[slot].is_some());
+                    let mut activations = 0;
+                    for _ in 0..8 {
+                        host.arena.actor(slot).unwrap().update(10.);
+                        host.arena.actor(slot).unwrap().update(0.);
+                        let step = host.advance(0.).unwrap();
+                        activations += step
+                            .guards
+                            .iter()
+                            .filter(|(source, guard)| *source == slot && guard.activated)
+                            .count();
+                        if step
+                            .guards
+                            .iter()
+                            .any(|(source, guard)| *source == slot && guard.finished)
+                        {
+                            break;
+                        }
+                    }
+                    assert_eq!(activations, 1);
+                    assert!(host.commands.battle().actor(slot).unwrap().vitals.defending);
+                    assert_eq!(
+                        role.inner::<RoleController>().active_animation_name(),
+                        "z141"
+                    );
+                }
+                for slot in [source, other] {
+                    if Some(slot) != expected_guard {
+                        assert!(host.queued[slot].is_none());
+                        assert!(host.guards[slot].is_none());
+                        assert!(!host.commands.battle().actor(slot).unwrap().vitals.defending);
+                    }
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(slot)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        10000
+                    );
+                }
+                assert_eq!(*host.commands.battle().rng(), rng);
+                host.arena.scene.unload();
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 88);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; UI-held real actor owners before admission"]
+    fn shipped_ui_selection_rejects_unloaded_owners_before_clocks() {
+        use crate::openpal3::states::magic::MagicState;
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        for source in [0, 4] {
+            for phase in [
+                "acquire",
+                "wheel",
+                "reaction",
+                "reaction-stale",
+                "list",
+                "attack",
+                "single",
+                "group",
+                "pending-attack",
+                "pending-single",
+                "pending-group",
+                "defend",
+            ] {
+                for invalidation in ["source", "target"] {
+                    if invalidation == "target"
+                        && matches!(
+                            phase,
+                            "acquire" | "wheel" | "reaction" | "reaction-stale" | "list" | "defend"
+                        )
+                    {
+                        continue;
+                    }
+                    let mut host = casting_host(assets.clone(), source);
+                    host.time = 0.;
+                    let group = if source == 0 { 316 } else { 321 };
+                    let mut magic = MagicState::default();
+                    for spell in [301, group] {
+                        assert!(magic.learn(source as i32, spell, &assets.stats_data()));
+                    }
+                    let actors =
+                        std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
+                    host.commands = BattleCommands::new(
+                        BattleState::new(actors, Opening::PartyReady, 6, 0).with_party_magic(magic),
+                    );
+                    host.commands.set_running(true);
+                    host.enable_trial_casting(&assets).unwrap();
+                    host.set_ui_skin(skin.clone(), &models).unwrap();
+                    if phase == "acquire" {
+                        host.arena.actor(source).unwrap().unload();
+                        assert!(!host.select_source(source));
+                        assert!(host.advance(0.016).unwrap().ui_command.is_none());
+                        assert_eq!(
+                            host.ui.selected_source(),
+                            Some(if source == 0 { 4 } else { 0 })
+                        );
+                        assert!(host.queued[source].is_none());
+                        host.arena.scene.unload();
+                        continue;
+                    }
+                    assert!(host.select_source(source));
+                    if phase.contains("single") || phase.contains("group") || phase == "list" {
+                        assert!(host.ui.open_spells(&host.commands));
+                        if phase != "list" {
+                            assert!(host.ui.begin_spell(
+                                &host.commands,
+                                if phase.contains("group") { group } else { 301 }
+                            ));
+                        }
+                    } else if phase.contains("attack") {
+                        assert!(host.ui.begin_attack(&host.commands));
+                    } else if phase == "defend" {
+                        assert!(host.select_defend());
+                    }
+                    if phase.starts_with("reaction") {
+                        host.commands
+                            .battle_mut_for_test()
+                            .mutate_hp_for_test(source, -10);
+                        host.receive_damage(source).unwrap();
+                    }
+                    let target = if phase.starts_with("pending-") {
+                        assert!(host.ui.choose_target(&host.commands, 5));
+                        5
+                    } else {
+                        host.ui
+                            .selected_scene_actors(&host.commands)
+                            .into_iter()
+                            .enumerate()
+                            .find(|&(slot, selected)| slot >= 5 && selected)
+                            .map_or(5, |(slot, _)| slot)
+                    };
+                    let magic = host.commands.battle().party_magic().unwrap().clone();
+                    let rng = *host.commands.battle().rng();
+                    if phase == "reaction-stale" {
+                        RoleController::get_role_controller(host.arena.actor(source).unwrap())
+                            .unwrap()
+                            .inner::<RoleController>()
+                            .replay_anim();
+                    } else {
+                        host.arena
+                            .actor(if invalidation == "source" {
+                                source
+                            } else {
+                                target
+                            })
+                            .unwrap()
+                            .unload();
+                    }
+                    let result = host.advance(0.016);
+                    assert_eq!(host.time, 0., "{source}/{phase}/{invalidation}");
+                    assert_eq!(host.commands.battle().timeline().time(), 0.);
+                    assert!(result.is_err(), "{source}/{phase}/{invalidation}");
+                    assert!(host.blocked().is_some());
+                    assert!(host.queued[source].is_none());
+                    assert!(!host.ui.is_open());
+                    assert_eq!(host.commands.battle().party_magic().unwrap(), &magic);
+                    assert_eq!(*host.commands.battle().rng(), rng);
+                    let meter = host.commands.battle().timeline().meter(source).unwrap();
+                    assert_eq!(
+                        (meter.ready, meter.action, meter.preparing),
+                        (11500, 0, false)
+                    );
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        10000
+                    );
+                    host.arena.scene.unload();
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; source/arena unload between admission and startup"]
+    fn shipped_deferred_commands_reject_unloaded_owners_before_starting() {
+        use crate::openpal3::states::magic::MagicState;
+
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        for source in [0, 4] {
+            for action in ["attack", "defend", "prepare", "instant", "single"] {
+                for invalidation in ["source", "target", "arena"] {
+                    if (action == "defend" && invalidation == "target")
+                        || (action == "single" && invalidation != "target")
+                    {
+                        continue;
+                    }
+                    let mut host = casting_host(assets.clone(), source);
+                    let spell = if action == "single" {
+                        301
+                    } else if source == 0 {
+                        316
+                    } else {
+                        321
+                    };
+                    let mut magic = MagicState::default();
+                    assert!(magic.learn(source as i32, spell, &assets.stats_data()));
+                    if action == "instant" {
+                        let mut value = serde_json::to_value(&magic).unwrap();
+                        value["learned"][source][spell.to_string()]["level"] = 3.into();
+                        magic = serde_json::from_value(value).unwrap();
+                    }
+                    let actors =
+                        std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
+                    host.commands = BattleCommands::new(
+                        BattleState::new(actors, Opening::PartyReady, 6, 0).with_party_magic(magic),
+                    );
+                    host.commands.set_running(true);
+                    host.enable_trial_casting(&assets).unwrap();
+                    assert!(host.select_source(source));
+                    assert!(match action {
+                        "attack" => host.select_attack_target(5),
+                        "defend" => host.select_defend(),
+                        _ => host.select_spell_target(spell, 5),
+                    });
+                    let id = host.advance(0.).unwrap().ui_command.unwrap().unwrap();
+                    assert_eq!(host.queued[source], Some(id));
+                    let time = host.commands.battle().timeline().time();
+                    let magic = host.commands.battle().party_magic().unwrap().clone();
+                    let rng = *host.commands.battle().rng();
+                    if invalidation == "arena" {
+                        host.arena.scene.unload();
+                    } else {
+                        host.arena
+                            .actor(if invalidation == "source" { source } else { 5 })
+                            .unwrap()
+                            .unload();
+                        assert!(host.arena.scene.is_active());
+                    }
+                    assert!(
+                        host.advance(0.016).is_err(),
+                        "{source}/{action}/{invalidation}"
+                    );
+                    assert!(host.blocked().is_some());
+                    assert_eq!(host.commands.battle().timeline().time(), time);
+                    assert_eq!(host.time, time);
+                    assert_eq!(host.queued[source], Some(id));
+                    assert_eq!(host.commands.battle().party_magic().unwrap(), &magic);
+                    assert_eq!(*host.commands.battle().rng(), rng);
+                    let meter = host.commands.battle().timeline().meter(source).unwrap();
+                    assert_eq!(
+                        (meter.ready, meter.action, meter.preparing),
+                        (11500, 0, false)
+                    );
+                    assert!(host.melees[source].is_none());
+                    assert!(host.guards[source].is_none());
+                    assert!(host.casts[source].is_none());
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        10000
+                    );
+                    host.arena.scene.unload();
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH; original actors and CPU host, not native GPU"]
     fn shipped_disabled_guard_rejects_stale_playback_and_unloaded_owners() {
         let assets = Rc::new(AssetManager::new(
@@ -261,6 +2272,8 @@ mod tests {
                     .unwrap()
             });
             let mut guard = Box::new(live_admission_host(assets.clone(), source, 0));
+            // These bounded guard oracles install the manager directly in slot0.
+            guard.commands.set_player_manager_slot_for_test(0);
             for slot in [0, 4, 5, 10].into_iter().filter(|&slot| slot != source) {
                 guard
                     .commands
@@ -709,6 +2722,7 @@ mod tests {
         for source in [0, 4] {
             for overflow in [false, true] {
                 let mut guard = Box::new(live_admission_host(assets.clone(), source, 0));
+                guard.commands.set_player_manager_slot_for_test(0);
                 guard.set_ui_skin(skin.clone(), &models).unwrap();
                 assert!(guard.select_source(source) && guard.select_defend());
                 guard.advance(0.).unwrap();
@@ -1060,7 +3074,7 @@ mod tests {
                     if missing_targets && slot >= 5 {
                         actor.vitals.removed = true;
                     } else if !missing_targets && slot == source {
-                        actor.vitals.current.mp = 0;
+                        actor.unsupported_equipment = true;
                     }
                     actor
                 })
@@ -1133,11 +3147,7 @@ mod tests {
                     .vitals
                     .current
                     .mp,
-                if missing_targets {
-                    actors[source].as_ref().unwrap().vitals.current.mp
-                } else {
-                    0
-                },
+                actors[source].as_ref().unwrap().vitals.current.mp,
             );
             assert_eq!(host.commands.battle().party_magic().unwrap(), state.magic());
             host.commands = BattleCommands::new(
@@ -1496,13 +3506,31 @@ mod tests {
         });
         for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
             for source in [0, 4] {
-                for (canceled, other_ready) in [(false, false), (false, true), (true, true)] {
+                'variants: for (canceled, other_ready, rank, manager_slot, fault) in [
+                    (false, false, 0, 0, None),
+                    (false, true, 0, 0, None),
+                    (true, true, 0, 0, None),
+                    (false, false, 3, 0, None),
+                    (false, true, 3, 0, None),
+                    (false, false, 0, 1, None),
+                    (false, true, 0, 1, None),
+                    (true, true, 0, 1, None),
+                    (false, false, 3, 1, None),
+                    (false, true, 3, 1, None),
+                    (false, false, 0, 1, Some((2, true))),
+                    (false, false, 0, 1, Some((2, false))),
+                    (false, false, 0, 1, Some((3, true))),
+                    (false, false, 0, 1, Some((3, false))),
+                ] {
                     let other = if source == 0 { 4 } else { 0 };
                     let spell = if source == 0 { 316 } else { 321 };
                     let mut host = casting_host(assets.clone(), source);
                     host.time = 0.;
                     let mut magic = MagicState::default();
                     assert!(magic.learn(source as i32, spell, &assets.stats_data()));
+                    let mut value = serde_json::to_value(&magic).unwrap();
+                    value["learned"][source][spell.to_string()]["level"] = rank.into();
+                    magic = serde_json::from_value(value).unwrap();
                     let actors =
                         std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
                     let mut battle =
@@ -1511,6 +3539,9 @@ mod tests {
                         assert!(battle.timeline_mut().set_progress(other, 0, 0, false));
                     }
                     host.commands = BattleCommands::new(battle);
+                    if manager_slot == 0 {
+                        host.commands.set_player_manager_slot_for_test(0);
+                    }
                     host.commands.set_running(true);
                     host.enable_trial_casting(&assets).unwrap();
                     host.set_ui_skin(skin.clone(), &models).unwrap();
@@ -1563,6 +3594,39 @@ mod tests {
                         }
                         assert!(host.ui.take_pending().is_none());
                     }
+                    let target_dead = manager_slot == 1 && other_ready;
+                    if target_dead {
+                        let hp = host.commands.battle().actor(10).unwrap().vitals.current.hp;
+                        let target = host
+                            .commands
+                            .battle_mut_for_test()
+                            .actor_mut_for_test(10)
+                            .unwrap();
+                        target.vitals.enabled = false;
+                        target.vitals.current.hp = 0;
+                        host.draw_ui(context.frame(), &models);
+                        context.render();
+                        assert_eq!(
+                            host.ui.selected_scene_actors(&host.commands),
+                            std::array::from_fn(|slot| slot == 5)
+                        );
+                        assert!(host.ui.take_pending().is_none());
+                        if canceled {
+                            let target = host
+                                .commands
+                                .battle_mut_for_test()
+                                .actor_mut_for_test(10)
+                                .unwrap();
+                            target.vitals.enabled = true;
+                            target.vitals.current.hp = hp;
+                            host.draw_ui(context.frame(), &models);
+                            context.render();
+                            assert_eq!(
+                                host.ui.selected_scene_actors(&host.commands),
+                                std::array::from_fn(|slot| [5, 10].contains(&slot))
+                            );
+                        }
+                    }
                     context.io_mut().add_mouse_pos_event([size[0] - 1., 100.]);
                     for frame in 0..4 {
                         context.io_mut().add_mouse_button_event(
@@ -1575,6 +3639,36 @@ mod tests {
                         );
                         host.draw_ui(context.frame(), &models);
                         let draw = context.render();
+                        if let Some((_, source_lost)) = fault.filter(|(at, _)| *at == frame) {
+                            let time = host.time;
+                            let clock = host.commands.battle().timeline().time();
+                            let magic = host.commands.battle().party_magic().unwrap().clone();
+                            let rng = *host.commands.battle().rng();
+                            host.arena
+                                .actor(if source_lost { source } else { 10 })
+                                .unwrap()
+                                .unload();
+                            assert!(host.advance(0.016).is_err());
+                            assert_eq!(host.time, time);
+                            assert_eq!(host.commands.battle().timeline().time(), clock);
+                            assert!(host.blocked().is_some());
+                            assert!(host.queued[source].is_none());
+                            assert!(host.casts[source].is_none());
+                            assert_eq!(host.commands.battle().party_magic().unwrap(), &magic);
+                            assert_eq!(*host.commands.battle().rng(), rng);
+                            assert_eq!(
+                                host.commands
+                                    .battle()
+                                    .actor(source)
+                                    .unwrap()
+                                    .vitals
+                                    .current
+                                    .mp,
+                                10000
+                            );
+                            host.arena.scene.unload();
+                            continue 'variants;
+                        }
                         if frame == 2 {
                             assert_eq!(
                                 host.ui.selected_scene_labels(&host.commands),
@@ -1620,6 +3714,59 @@ mod tests {
                     } else {
                         let id = step.ui_command.unwrap().unwrap();
                         assert_eq!(host.commands.spell_action(id).unwrap(), (source, spell));
+                        assert_eq!(
+                            host.commands.command_targets(id).unwrap(),
+                            std::array::from_fn(|slot| slot == 5 || (slot == 10 && !target_dead))
+                        );
+                        if manager_slot == 1 {
+                            let meter = host.commands.battle().timeline().meter(source).unwrap();
+                            assert_eq!(
+                                (meter.ready, meter.action, meter.preparing, meter.held()),
+                                (11500, 0, false, true),
+                            );
+                            assert!(host.casts[source].is_none());
+                            host.draw_ui(context.frame(), &models);
+                            context.render();
+                            assert_eq!(host.ui.selected_source(), None);
+                            assert!(host.advance(0.016).unwrap().ui_command.is_none());
+                        }
+                        if rank == 3 {
+                            let meter = host.commands.battle().timeline().meter(source).unwrap();
+                            assert_eq!(
+                                (meter.ready, meter.action, meter.preparing, meter.held()),
+                                (0, 0, false, true),
+                                "instant cast initialization holds the source and resets both meters"
+                            );
+                            assert!(host.casts[source].is_some());
+                            host.draw_ui(context.frame(), &models);
+                            context.render();
+                            let selected = (manager_slot == 1 && other_ready).then_some(other);
+                            assert_eq!(host.ui.selected_source(), selected);
+                            assert_eq!(
+                                host.ui.selected_scene_labels(&host.commands),
+                                std::array::from_fn(|slot| selected == Some(slot))
+                            );
+                            assert_eq!(
+                                host.commands.battle().timeline().paused(),
+                                selected.is_some()
+                            );
+                            assert_eq!(
+                                host.commands
+                                    .battle()
+                                    .timeline()
+                                    .meter(other)
+                                    .unwrap()
+                                    .held(),
+                                selected.is_some()
+                            );
+                            assert!(host.ui.take_pending().is_none());
+                            assert!(host.advance(0.016).unwrap().ui_command.is_none());
+                            assert_eq!(host.ui.selected_source(), other_ready.then_some(other));
+                            assert_eq!(host.commands.battle().timeline().paused(), other_ready);
+                            assert!(host.casts[source].is_some());
+                            host.arena.scene.unload();
+                            continue;
+                        }
                         assert!(
                             host.commands
                                 .battle()
@@ -1644,23 +3791,23 @@ mod tests {
                             .meter(source)
                             .unwrap()
                             .action;
-                        assert!(action > 0);
+                        assert_eq!(action == 0, manager_slot == 1 && other_ready);
                         for _ in 0..2 {
                             host.draw_ui(context.frame(), &models);
                             context.render();
                             assert_eq!(
                                 host.ui.selected_source(),
-                                None,
+                                (manager_slot == 1 && other_ready).then_some(other),
                                 "consuming the command cannot rescan another ready source"
                             );
-                            assert!(
-                                !host
-                                    .commands
+                            assert_eq!(
+                                host.commands
                                     .battle()
                                     .timeline()
                                     .meter(other)
                                     .unwrap()
-                                    .held()
+                                    .held(),
+                                manager_slot == 1 && other_ready,
                             );
                         }
                         assert!(host.advance(0.016).unwrap().ui_command.is_none());
@@ -1696,6 +3843,247 @@ mod tests {
                     }
                     host.arena.scene.unload();
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; real guard/cast actors and CPU host, not native GPU"]
+    fn shipped_guard_retirement_defers_only_an_earlier_spell_cast() {
+        use crate::openpal3::states::magic::MagicState;
+
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        for source in [0, 4] {
+            for rank in [0, 3] {
+                for expire_guard in [false, true] {
+                    let mut host = casting_host(assets.clone(), source);
+                    host.time = 0.;
+                    let other = if source == 0 { 4 } else { 0 };
+                    let spell = if source == 0 { 316 } else { 321 };
+                    let mut magic = MagicState::default();
+                    assert!(magic.learn(source as i32, spell, &assets.stats_data()));
+                    let mut value = serde_json::to_value(&magic).unwrap();
+                    value["learned"][source][spell.to_string()]["level"] = rank.into();
+                    let actors =
+                        std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
+                    host.commands = BattleCommands::new(
+                        BattleState::new(actors, Opening::PartyReady, 6, 0)
+                            .with_party_magic(serde_json::from_value(value).unwrap()),
+                    );
+                    host.commands.set_running(true);
+                    host.queue_defend_command(other).unwrap();
+                    host.advance(0.).unwrap();
+                    assert!(host.guards[other].is_some());
+                    let targets = super::super::spell_selection::targets(
+                        host.commands.battle(),
+                        assets.stats_data().magic(spell).unwrap().target_mode,
+                        5,
+                    )
+                    .unwrap();
+                    let id = host
+                        .queue_player_spell_command(source, spell, targets)
+                        .unwrap();
+                    if rank == 0 {
+                        host.advance(0.).unwrap();
+                        assert!(host.casts[source].is_none());
+                        host.commands
+                            .battle_mut_for_test()
+                            .timeline_mut()
+                            .set_progress(source, 0, super::super::timeline::READY_THRESHOLD, true);
+                    }
+                    // Exercise the host's real guard-expiry path without
+                    // manufacturing another command update before this one.
+                    host.turns_allowed = !expire_guard;
+                    host.advance(0.016).unwrap();
+                    assert_eq!(host.casts[source].is_some(), !expire_guard);
+                    if expire_guard {
+                        assert_eq!(host.queued[source], Some(id));
+                        assert_eq!(
+                            RoleController::get_role_controller(host.arena.actor(source).unwrap())
+                                .unwrap()
+                                .inner::<RoleController>()
+                                .active_animation_name(),
+                            "z04",
+                        );
+                        assert!(host.preparation_idle_playback[source].is_none());
+                        let meter = host.commands.battle().timeline().meter(source).unwrap();
+                        assert_eq!(
+                            (meter.ready, meter.action, meter.preparing, meter.held()),
+                            (0, super::super::timeline::READY_THRESHOLD, true, false)
+                        );
+                        host.advance(0.016).unwrap();
+                    }
+                    assert!(host.casts[source].is_some());
+                    assert_eq!(host.queued[source], None);
+                    let meter = host.commands.battle().timeline().meter(source).unwrap();
+                    assert_eq!(
+                        (meter.ready, meter.action, meter.preparing, meter.held()),
+                        (0, 0, false, true)
+                    );
+                    host.arena.scene.unload();
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_COMBINED_ACTION_ORACLE"]
+    fn shipped_combined_attack_stays_gated_in_the_physical_wheel_and_core() {
+        use super::super::ui_skin::BattleUiSkin;
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_COMBINED_ACTION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let controls = native["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["candidate"] == 508 && case["action"] == 0)
+            .collect::<Vec<_>>();
+        assert_eq!(controls.len(), 20);
+        let base = live_admission_host(assets.clone(), 0, 0);
+        let battle = |case: &serde_json::Value| {
+            let actors = std::array::from_fn(|slot| {
+                if slot >= 5 {
+                    return base.commands.battle().actor(slot).cloned();
+                }
+                let expected = &case["actors"][slot];
+                if expected["present"] != true {
+                    return None;
+                }
+                let mut actor = base.commands.battle().actor(0).unwrap().clone();
+                actor.role_id = Some(expected["role"].as_u64().unwrap() as u32);
+                actor.formation = expected["formation"].as_i64().unwrap() as i32;
+                actor.weapon_subtype = expected["weapon"].as_u64().unwrap() as u8;
+                actor.poison.active = std::array::from_fn(|i| expected["poison"][i] == true);
+                let conditions = expected["conditions"].as_array().unwrap();
+                actor.cannot_evade = conditions[13] == true;
+                actor.double_damage = conditions[18] == true;
+                actor.reflect = conditions[19] == true;
+                actor.physical_barrier = conditions[20] == true;
+                actor.magic_barrier = conditions[21] == true;
+                actor.vitals.invulnerable = conditions[22] == true;
+                actor.poison_immune = conditions[25] == true;
+                actor.vitals.enabled = expected["alive"] == true;
+                if !actor.vitals.enabled {
+                    actor.vitals.current.hp = 0;
+                }
+                Some(actor)
+            });
+            BattleState::new(actors, Opening::PartyReady, 1, 0).with_combined_actions(&data)
+        };
+        for case in native["controls"].as_array().unwrap() {
+            let unowned_condition = if case["kind"] == "wrong-condition" {
+                let rule = data
+                    .combined_actions()
+                    .iter()
+                    .find(|rule| case["candidate"] == rule.id)
+                    .unwrap();
+                let condition = rule.conditions[case["participant"].as_u64().unwrap() as usize];
+                (0..26).contains(&condition)
+                    && battle(case)
+                        .actor(case["source"].as_u64().unwrap() as usize)
+                        .unwrap()
+                        .native_condition(condition + 1)
+                        .is_none()
+            } else {
+                false
+            };
+            assert_eq!(
+                battle(case).unsupported_action_redirect(
+                    case["source"].as_u64().unwrap() as usize,
+                    case["action"].as_u64().unwrap() as u32,
+                ),
+                (case["eligible"] == true || unowned_condition)
+                    .then_some(case["candidate"].as_u64().unwrap() as u32),
+                "{case}"
+            );
+        }
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| if slot < 5 { "101" } else { "B06" }.to_owned());
+        for case in controls
+            .iter()
+            .filter(|case| case["kind"] == "eligible" || case["kind"] == "wrong-condition")
+        {
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                let mut host = Box::new(live_admission_host(assets.clone(), 0, 0));
+                host.commands = BattleCommands::new(battle(case));
+                host.commands.set_running(true);
+                host.ui
+                    .set_skin(skin.clone(), &host.commands, &models)
+                    .unwrap();
+                assert!(host.select_source(0));
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = size;
+                context.io_mut().delta_time = 0.016;
+                context.io_mut().config_input_trickle_event_queue = false;
+                context.fonts().build_rgba32_texture();
+                let scale = (size[0] / 800.).min(size[1] / 600.);
+                let origin = [
+                    ((size[0] - 800. * scale) / 2. + 10. * scale).floor(),
+                    ((size[1] - 600. * scale) / 2. + 225. * scale).floor(),
+                ];
+                for frame in 0..7 {
+                    context.io_mut().mouse_pos =
+                        [origin[0] + 76. * scale, origin[1] + 179. * scale];
+                    context.io_mut().mouse_down[0] = (1..=2).contains(&frame);
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    assert!(host.ui.take_pending().is_none());
+                }
+                let eligible = case["eligible"] == true;
+                assert_eq!(host.ui.selecting_scene_target(), !eligible);
+                let result = host
+                    .commands
+                    .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE);
+                if eligible {
+                    assert_eq!(result, Err(CommandError::UnsupportedCombinedAction(508)));
+                    assert!(host.commands.ready_actors().any(|slot| slot == 0));
+                } else {
+                    assert!(result.is_ok());
+                }
+                let meter = host.commands.battle().timeline().meter(0).unwrap();
+                assert_eq!((meter.ready, meter.action, meter.held()), (11500, 0, true));
+                assert!(host.melees.iter().all(Option::is_none));
+                assert_eq!(
+                    host.commands.battle().actor(5).unwrap().vitals.current.hp,
+                    10000
+                );
             }
         }
     }
@@ -1745,8 +4133,42 @@ mod tests {
             .to_owned()
         });
         for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-            for invulnerable in [false, true] {
-                let mut host = Box::new(live_admission_host(assets.clone(), 0, 0));
+            'variants: for (source, invulnerable, other_ready, manager_slot, fatal_at) in [
+                (0, false, false, 0, None),
+                (0, false, true, 0, None),
+                (0, true, false, 0, None),
+                (0, true, true, 0, None),
+                (4, false, false, 0, None),
+                (4, false, true, 0, None),
+                (4, true, false, 0, None),
+                (4, true, true, 0, None),
+                (0, false, false, 1, None),
+                (0, false, true, 1, None),
+                (0, true, false, 1, None),
+                (0, true, true, 1, None),
+                (4, false, false, 1, None),
+                (4, false, true, 1, None),
+                (4, true, false, 1, None),
+                (4, true, true, 1, None),
+                (0, false, false, 1, Some((2, false))),
+                (0, false, true, 1, Some((2, false))),
+                (4, false, false, 1, Some((2, false))),
+                (4, false, true, 1, Some((2, false))),
+                (0, false, false, 1, Some((3, false))),
+                (0, false, true, 1, Some((3, false))),
+                (4, false, false, 1, Some((3, false))),
+                (4, false, true, 1, Some((3, false))),
+                (0, false, false, 1, Some((2, true))),
+                (0, false, true, 1, Some((2, true))),
+                (4, false, false, 1, Some((2, true))),
+                (4, false, true, 1, Some((2, true))),
+                (0, false, false, 1, Some((3, true))),
+                (0, false, true, 1, Some((3, true))),
+                (4, false, false, 1, Some((3, true))),
+                (4, false, true, 1, Some((3, true))),
+            ] {
+                let other = if source == 0 { 4 } else { 0 };
+                let mut host = Box::new(live_admission_host(assets.clone(), source, 0));
                 if invulnerable {
                     let actors = std::array::from_fn(|slot| {
                         host.commands
@@ -1763,6 +4185,15 @@ mod tests {
                     host.commands =
                         BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
                     host.commands.set_running(true);
+                }
+                if manager_slot == 0 {
+                    host.commands.set_player_manager_slot_for_test(0);
+                }
+                if !other_ready {
+                    host.commands
+                        .battle_mut_for_test()
+                        .timeline_mut()
+                        .set_progress(other, 0, 0, false);
                 }
                 super::super::camera::configure_projection(
                     &mut host.arena.scene.camera_mut(),
@@ -1813,16 +4244,28 @@ mod tests {
                     "{mouse:?}"
                 );
                 host.set_ui_skin(skin.clone(), &models).unwrap();
-                assert!(host.select_source(0));
-                let source = host.commands.battle().actor(0).unwrap();
-                let anchor = host.arena.label_anchor(0, source.role_id).unwrap();
+                assert!(host.select_source(source));
+                let source_actor = host.commands.battle().actor(source).unwrap();
+                let anchor = host
+                    .arena
+                    .label_anchor(source, source_actor.role_id)
+                    .unwrap();
                 let (source_text, source_label_position) = host
                     .ui
-                    .scene_label(&host.commands, &host.arena.scene.camera(), size, 0, anchor)
+                    .scene_label(
+                        &host.commands,
+                        &host.arena.scene.camera(),
+                        size,
+                        source,
+                        anchor,
+                    )
                     .unwrap();
                 assert_eq!(
                     source_text,
-                    format!("{}/{}", source.vitals.current.hp, source.vitals.maximum.hp),
+                    format!(
+                        "{}/{}",
+                        source_actor.vitals.current.hp, source_actor.vitals.maximum.hp
+                    ),
                 );
                 let mut context = imgui::Context::create();
                 context.set_ini_filename(None);
@@ -1848,7 +4291,7 @@ mod tests {
                             host.ui.selected_scene_actors(&host.commands),
                             [false; ACTOR_SLOTS]
                         );
-                        assert!(host.ui.selected_scene_labels(&host.commands)[0]);
+                        assert!(host.ui.selected_scene_labels(&host.commands)[source]);
                         let [x, y] = source_label_position.map(|value| value as f32);
                         assert!(
                             draw.draw_lists().any(|list| {
@@ -1865,13 +4308,122 @@ mod tests {
                     }
                     assert!(host.ui.take_pending().is_none());
                 }
-                context.io_mut().add_mouse_pos_event(mouse);
-                for (index, down) in [false, true, true, false].into_iter().enumerate() {
-                    context
-                        .io_mut()
-                        .add_mouse_button_event(imgui::MouseButton::Left, down);
+                if !invulnerable {
+                    context.io_mut().add_mouse_pos_event(mouse);
                     host.draw_ui(context.frame(), &models);
                     context.render();
+                    assert!(host.ui.selected_scene_actors(&host.commands)[10]);
+                    let empty_mouse = [size[0] - 1., 0.];
+                    let hits = host.arena.target_hits(size, empty_mouse);
+                    assert!(!hits[5] && !hits[10]);
+                    context.io_mut().add_mouse_pos_event(empty_mouse);
+                    let hp = host.commands.battle().actor(10).unwrap().vitals.current.hp;
+                    let target = host
+                        .commands
+                        .battle_mut_for_test()
+                        .actor_mut_for_test(10)
+                        .unwrap();
+                    target.vitals.enabled = false;
+                    target.vitals.current.hp = 0;
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    assert_eq!(
+                        host.ui.selected_scene_actors(&host.commands),
+                        [false; ACTOR_SLOTS]
+                    );
+                    assert_eq!(
+                        host.ui.selected_scene_labels(&host.commands),
+                        [false; ACTOR_SLOTS]
+                    );
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    assert!(host.ui.selected_scene_actors(&host.commands)[5]);
+                    let target = host
+                        .commands
+                        .battle_mut_for_test()
+                        .actor_mut_for_test(10)
+                        .unwrap();
+                    target.vitals.enabled = true;
+                    target.vitals.current.hp = hp;
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    assert!(host.ui.selected_scene_actors(&host.commands)[5]);
+                    assert!(!host.ui.selected_scene_actors(&host.commands)[10]);
+                    assert!(host.ui.take_pending().is_none());
+                }
+                context.io_mut().add_mouse_pos_event(mouse);
+                for (index, down) in [false, true, true, false].into_iter().enumerate() {
+                    context.io_mut().add_mouse_button_event(
+                        if fatal_at.is_some_and(|(_, canceled)| canceled) {
+                            imgui::MouseButton::Right
+                        } else {
+                            imgui::MouseButton::Left
+                        },
+                        down,
+                    );
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    if fatal_at.is_some_and(|(at, _)| at == index) {
+                        let rng = *host.commands.battle().rng();
+                        let mp = host
+                            .commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp;
+                        host.commands
+                            .battle_mut_for_test()
+                            .mutate_hp_for_test(source, -10000);
+                        host.receive_damage(source).unwrap();
+                        assert_eq!(
+                            host.ui.selected_scene_labels(&host.commands),
+                            [false; ACTOR_SLOTS]
+                        );
+                        let updates = if index == 2 { 2 } else { 1 };
+                        for update in 0..updates {
+                            assert!(host.advance(0.).unwrap().ui_command.is_none());
+                            host.draw_ui(context.frame(), &models);
+                            context.render();
+                            assert_eq!(
+                                host.ui.selected_source(),
+                                (update + 1 < updates).then_some(source),
+                                "fatal source{source} at{index}, update{update}"
+                            );
+                            assert_eq!(
+                                host.commands.battle().timeline().paused(),
+                                update + 1 < updates,
+                            );
+                            assert!(
+                                !host
+                                    .commands
+                                    .battle()
+                                    .timeline()
+                                    .meter(source)
+                                    .unwrap()
+                                    .held()
+                            );
+                            assert!(host.queued[source].is_none());
+                            assert!(host.melees[source].is_none());
+                        }
+                        assert!(host.advance(0.).unwrap().ui_command.is_none());
+                        assert_eq!(host.ui.selected_source(), other_ready.then_some(other));
+                        assert_eq!(*host.commands.battle().rng(), rng);
+                        assert_eq!(
+                            host.commands
+                                .battle()
+                                .actor(source)
+                                .unwrap()
+                                .vitals
+                                .current
+                                .mp,
+                            mp
+                        );
+                        assert!(host.blocked().is_none());
+                        host.arena.scene.unload();
+                        continue 'variants;
+                    }
                     if index < 2 {
                         let slot = if invulnerable { 5 } else { 10 };
                         assert_eq!(
@@ -1922,7 +4474,7 @@ mod tests {
                         );
                     }
                     assert!(
-                        host.commands.ready_actors().any(|slot| slot == 0),
+                        host.commands.ready_actors().any(|slot| slot == source),
                         "drawing must not spend the turn"
                     );
                     if index == 2 {
@@ -1931,9 +4483,51 @@ mod tests {
                 }
                 let step = host.advance(0.).unwrap();
                 let id = step.ui_command.unwrap().unwrap();
+                if manager_slot == 1 {
+                    assert_eq!(
+                        host.commands.melee_presentation_slots(id),
+                        Err(CommandError::NotStarted)
+                    );
+                    let meter = host.commands.battle().timeline().meter(source).unwrap();
+                    assert_eq!(
+                        (meter.ready, meter.action, meter.preparing, meter.held()),
+                        (11500, 0, false, true)
+                    );
+                    assert!(host.melees[source].is_none());
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    assert_eq!(host.ui.selected_source(), None);
+                    assert!(host.advance(0.).unwrap().ui_command.is_none());
+                }
                 assert_eq!(
                     host.commands.melee_presentation_slots(id).unwrap(),
-                    (0, if invulnerable { 5 } else { 10 })
+                    (source, if invulnerable { 5 } else { 10 })
+                );
+                let meter = host.commands.battle().timeline().meter(source).unwrap();
+                assert_eq!(
+                    (meter.ready, meter.action, meter.preparing, meter.held()),
+                    (0, 0, false, true)
+                );
+                assert!(host.melees[source].is_some());
+                for _ in 0..2 {
+                    host.draw_ui(context.frame(), &models);
+                    context.render();
+                    assert_eq!(
+                        host.ui.selected_source(),
+                        (manager_slot == 1 && other_ready).then_some(other)
+                    );
+                    assert!(host.ui.take_pending().is_none());
+                }
+                host.advance(0.016).unwrap();
+                assert_eq!(host.ui.selected_source(), other_ready.then_some(other));
+                assert_eq!(host.commands.battle().timeline().paused(), other_ready);
+                host.draw_ui(context.frame(), &models);
+                context.render();
+                assert!(host.ui.take_pending().is_none());
+                let meter = host.commands.battle().timeline().meter(source).unwrap();
+                assert_eq!(
+                    (meter.ready, meter.action, meter.preparing, meter.held()),
+                    (0, 0, false, true)
                 );
                 assert_eq!(
                     host.commands.battle().actor(5).unwrap().vitals.current.hp,
@@ -2936,6 +5530,18 @@ mod tests {
                     host.commands.normalize_resources();
                 }
                 if matches!(frame, 6 | 8) {
+                    // This oracle supplies only over, not authored work messages.
+                    RoleController::get_role_controller(entity.clone())
+                        .unwrap()
+                        .inner::<RoleController>()
+                        .active_animation()
+                        .inner::<AnimatedMeshComponent>()
+                        .set_animation_events(vec![
+                            radiance::components::mesh::event::AnimationEvent::new(
+                                "over".into(),
+                                0.,
+                            ),
+                        ]);
                     entity.update(10.);
                     entity.update(0.);
                 }
@@ -2945,7 +5551,13 @@ mod tests {
                         expected["now"].as_f64().unwrap() as f32,
                         [true; ACTOR_SLOTS],
                         &data,
+                        false,
                     )
+                    .unwrap();
+                // This older oracle polls 514ae0 after its group/actor scans,
+                // rather than reproducing 513060's full root-first frame.
+                host.commands
+                    .advance_to(expected["now"].as_f64().unwrap() as f32)
                     .unwrap();
                 effects += usize::from(
                     step.callback
@@ -2975,6 +5587,638 @@ mod tests {
                 );
             }
             host.arena.scene.unload();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_CAMERA_SPELL_NAME_ORACLE"]
+    fn shipped_camera_records_control_owned_casting_banners_without_reopening_finished_names() {
+        use common::store_ext::StoreExt2;
+        use fileformats::pal3::camera::CameraCatalog;
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_CAMERA_SPELL_NAME_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        let catalog = CameraCatalog::read(
+            &assets
+                .vfs()
+                .read_to_end("/basedata/basedata/cbdata/flexcam.dat")
+                .unwrap(),
+        )
+        .unwrap();
+        let ordinary = catalog.group(0).unwrap()[0];
+        let suppressed = catalog.group(20).unwrap()[0];
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        for source in [0, 4, 5, 10] {
+            let mut final_rng = None;
+            for case in native["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|case| case["source"] == source)
+            {
+                for native_skin in [false, true] {
+                    let mut host = casting_host(assets.clone(), source);
+                    if source < 5 {
+                        let actors =
+                            std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
+                        let mut magic = crate::openpal3::states::magic::MagicState::default();
+                        assert!(magic.learn(source as i32, 301, &data));
+                        host.commands = BattleCommands::new(
+                            BattleState::new(actors, Opening::PartyReady, 1, 0)
+                                .with_party_magic(magic),
+                        );
+                        host.commands.set_running(true);
+                        for slot in 0..5 {
+                            if slot != source {
+                                host.commands
+                                    .battle_mut_for_test()
+                                    .timeline_mut()
+                                    .set_progress(slot, 0, 0, false);
+                            }
+                        }
+                    }
+                    if native_skin {
+                        host.set_ui_skin(skin.clone(), &models).unwrap();
+                    }
+                    let variant = case["variant"].as_str().unwrap();
+                    host.entry = EntryCamera::new(if case["frames"][0]["suppressed"] == true {
+                        suppressed
+                    } else {
+                        ordinary
+                    })
+                    .unwrap();
+                    host.entry
+                        .update_camera(&mut host.arena.scene.camera_mut(), host.time - 2.)
+                        .unwrap();
+                    assert!(
+                        host.entry
+                            .update_camera(&mut host.arena.scene.camera_mut(), host.time)
+                            .unwrap()
+                    );
+                    let spell = if source < 5 { 301 } else { 207 };
+                    let id = if source < 5 {
+                        host.commands
+                            .queue_player_spell(source, spell, SpellTargets::Single(5), &data)
+                            .unwrap()
+                    } else {
+                        let profile = EnemyAiProfile::from_role(data.combat_role(706).unwrap());
+                        host.commands
+                            .queue_enemy_spell(
+                                source,
+                                &profile,
+                                spell,
+                                SpellTargets::Single(0),
+                                &data,
+                            )
+                            .unwrap()
+                    };
+                    host.queued[source] = Some(id);
+                    let initial_mp = host
+                        .commands
+                        .battle()
+                        .actor(source)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .mp;
+                    let mut context = imgui::Context::create();
+                    context.set_ini_filename(None);
+                    context.fonts().build_rgba32_texture();
+                    let mut admitted = None;
+                    let mut switched = false;
+                    let mut effects = 0;
+                    let mut shows = 0;
+                    let mut hides = 0;
+                    let mut checked = [false; 2];
+                    for _ in 0..1200 {
+                        if admitted.is_some_and(|start| host.time - start >= 0.25) && !switched {
+                            if matches!(variant, "hidden_late" | "restore_after_hidden") {
+                                host.entry = EntryCamera::new(if variant == "hidden_late" {
+                                    suppressed
+                                } else {
+                                    ordinary
+                                })
+                                .unwrap();
+                                host.entry
+                                    .update_camera(
+                                        &mut host.arena.scene.camera_mut(),
+                                        host.time - 2.,
+                                    )
+                                    .unwrap();
+                                assert!(
+                                    host.entry
+                                        .update_camera(
+                                            &mut host.arena.scene.camera_mut(),
+                                            host.time
+                                        )
+                                        .unwrap()
+                                );
+                            }
+                            switched = true;
+                        }
+                        let step = host.advance(1. / 60.).unwrap();
+                        for (_, cast) in &step.casts {
+                            if cast.name.show || cast.name.finished {
+                                admitted.get_or_insert(host.time);
+                            }
+                            shows += usize::from(cast.name.show);
+                            hides += usize::from(cast.name.hide);
+                            effects += usize::from(
+                                cast.callback.as_ref().is_some_and(|c| c.effect.is_some()),
+                            );
+                        }
+                        let sample = usize::from(switched);
+                        if admitted.is_some() && !checked[sample] {
+                            let expected = case["frames"][if switched { 2 } else { 0 }]["widgets"]
+                                [usize::from(source >= 5)]["visible"]
+                                .as_bool()
+                                .unwrap();
+                            let rng = *host.commands.battle().rng();
+                            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                                context.io_mut().display_size = size;
+                                for _ in 0..2 {
+                                    host.ui.draw_spell_names(context.frame(), Some(&data));
+                                    let painted = context.render().total_vtx_count > 0;
+                                    assert_eq!(
+                                        painted, expected,
+                                        "{source}/{variant}/{native_skin}"
+                                    );
+                                }
+                            }
+                            assert_eq!(*host.commands.battle().rng(), rng);
+                            checked[sample] = true;
+                        }
+                        host.arena.scene.update(1. / 60.);
+                        if !host.has_pending_presentations()
+                            && host.commands.spell_action(id).is_err()
+                        {
+                            break;
+                        }
+                    }
+                    assert_eq!(checked, [true; 2]);
+                    assert_eq!(effects, 1);
+                    assert_eq!(shows, usize::from(case["frames"][0]["suppressed"] == false));
+                    assert_eq!(hides, shows);
+                    assert!(!host.has_pending_presentations());
+                    assert!(host.commands.spell_action(id).is_err());
+                    assert!(
+                        !host
+                            .commands
+                            .battle()
+                            .timeline()
+                            .meter(source)
+                            .unwrap()
+                            .held()
+                    );
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        initial_mp - data.magic(spell).unwrap().mp_cost,
+                    );
+                    let rng = *host.commands.battle().rng();
+                    assert_eq!(*final_rng.get_or_insert(rng), rng);
+                    host.ui.draw_spell_names(context.frame(), Some(&data));
+                    assert_eq!(context.render().total_vtx_count, 0);
+                    host.arena.scene.unload();
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_CAMERA_SPELL_NAME_ORACLE"]
+    fn shipped_ending_camera_preserves_the_previous_name_flag_until_after_the_group_scan() {
+        use super::super::{ending_music::EndingMusicState, timeline::READY_THRESHOLD};
+        use common::store_ext::StoreExt2;
+        use fileformats::pal3::camera::CameraCatalog;
+
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_CAMERA_SPELL_NAME_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let expected = &native["selection_before_first_name"];
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        let catalog = CameraCatalog::read(
+            &assets
+                .vfs()
+                .read_to_end("/basedata/basedata/cbdata/flexcam.dat")
+                .unwrap(),
+        )
+        .unwrap();
+        let mut host = casting_host(assets.clone(), 5);
+        host.entry = EntryCamera::new(catalog.group(20).unwrap()[0]).unwrap();
+        host.entry
+            .update_camera(&mut host.arena.scene.camera_mut(), 0.)
+            .unwrap();
+        let profile = EnemyAiProfile::from_role(data.combat_role(706).unwrap());
+        let id = host
+            .commands
+            .queue_enemy_spell(5, &profile, 207, SpellTargets::Single(0), &data)
+            .unwrap();
+        host.commands.advance_to(0.).unwrap();
+        host.commands
+            .battle_mut_for_test()
+            .timeline_mut()
+            .set_progress(5, 0, READY_THRESHOLD, true);
+        host.commands.advance_to(0.).unwrap();
+        host.casts[5] = Some(
+            CastingPresentation::new(
+                &mut host.commands,
+                id,
+                host.arena.actor(5).unwrap(),
+                ActorTaskQueue::default(),
+                0.,
+                &assets.combat_effect_links(),
+                &data,
+            )
+            .unwrap(),
+        );
+        // Supply ending admission while an already-ready cast awaits its first group scan.
+        host.ending = Some(
+            BattleEndingHost::new_defeat(&assets, &host.arena, 0., EndingMusicState::default())
+                .unwrap(),
+        );
+        assert!(
+            host.ending
+                .as_ref()
+                .unwrap()
+                .suppresses_spell_names()
+                .is_none()
+        );
+        let first = host.advance(1. / 60.).unwrap();
+        let cast = &first.casts[0].1;
+        assert_eq!(cast.name.finished, expected["name_finished"] == true);
+        assert!(!cast.name.show && !cast.name.hide);
+        assert_eq!(
+            host.ending.as_ref().unwrap().suppresses_spell_names(),
+            expected["after"].as_u64().map(|value| value != 0),
+        );
+        let second = host.advance(1. / 60.).unwrap();
+        assert!(
+            second
+                .casts
+                .iter()
+                .all(|(_, cast)| !cast.name.show && !cast.name.hide)
+        );
+        host.arena.scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH, PAL3_CASTING_MP_BOUNDARY_ORACLE and PAL3_CASTING_ROOT_COMPLETION_ORACLE; real models and native/fallback UI"]
+    fn shipped_casting_host_draws_and_retires_native_spell_names() {
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_CASTING_MP_BOUNDARY_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let root_native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_CASTING_ROOT_COMPLETION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        for source in [0, 4, 5, 10] {
+            let root_case = root_native["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["source"] == source && case["command_slot"] == 2)
+                .unwrap();
+            for (trial, native_skin, mp_mode) in [
+                (false, false, "normal"),
+                (true, false, "normal"),
+                (false, true, "normal"),
+                (true, true, "normal"),
+                (false, false, "recovered_before_start"),
+                (false, true, "recovered_before_start"),
+                (false, false, "recovered_after_rejection"),
+                (false, true, "recovered_after_rejection"),
+                (false, false, "lost_after_start"),
+                (false, true, "lost_after_start"),
+            ]
+            .into_iter()
+            .filter(|(_, _, mode)| source < 5 || *mode == "normal")
+            {
+                let mut host = casting_host(assets.clone(), source);
+                if source < 5 {
+                    let actors =
+                        std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
+                    let mut magic = crate::openpal3::states::magic::MagicState::default();
+                    assert!(magic.learn(source as i32, 301, &data));
+                    host.commands = BattleCommands::new(
+                        BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic),
+                    );
+                    host.commands.set_running(true);
+                    for slot in 0..5 {
+                        if slot != source {
+                            host.commands
+                                .battle_mut_for_test()
+                                .timeline_mut()
+                                .set_progress(slot, 0, 0, false);
+                        }
+                    }
+                }
+                if native_skin {
+                    host.set_ui_skin(skin.clone(), &models).unwrap();
+                }
+                let id = if source < 5 {
+                    host.commands
+                        .queue_player_spell(source, 301, SpellTargets::Single(5), &data)
+                        .unwrap()
+                } else {
+                    let profile = EnemyAiProfile::from_role(data.combat_role(706).unwrap());
+                    host.commands
+                        .queue_enemy_spell(source, &profile, 207, SpellTargets::Single(0), &data)
+                        .unwrap()
+                };
+                host.queued[source] = Some(id);
+                if matches!(
+                    mp_mode,
+                    "recovered_before_start" | "recovered_after_rejection"
+                ) {
+                    host.commands
+                        .battle_mut_for_test()
+                        .actor_mut_for_test(source)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .mp = 0;
+                }
+                let before_hp = host.commands.battle().actor(5).unwrap().vitals.current.hp;
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = [800., 600.];
+                context.fonts().build_rgba32_texture();
+                let mut shown = None;
+                let mut hidden = false;
+                let mut finished = false;
+                let mut changed_mp = false;
+                let mut animations = 0;
+                let mut effects = 0;
+                let mut group_completed = false;
+                for _ in 0..1200 {
+                    let step = host.advance(1. / 60.).unwrap();
+                    for (_, cast) in &step.casts {
+                        if cast.finished {
+                            assert!(!group_completed);
+                            group_completed = true;
+                            assert_eq!(
+                                host.commands.spell_action(id).is_ok(),
+                                root_case["frames"][1]["groups"]["command_active"]
+                                    .as_bool()
+                                    .unwrap(),
+                            );
+                            assert_eq!(
+                                host.commands
+                                    .battle()
+                                    .timeline()
+                                    .meter(source)
+                                    .unwrap()
+                                    .held(),
+                                root_case["frames"][1]["groups"]["held"].as_bool().unwrap(),
+                            );
+                            assert!(host.casts[source].is_none());
+                            assert!(host.actor_tasks[source].owner().is_none());
+                        }
+                        if cast.name.show {
+                            assert!(shown.replace(host.time).is_none());
+                            if mp_mode == "recovered_before_start" {
+                                assert!(cast.callback.is_none());
+                                host.commands
+                                    .battle_mut_for_test()
+                                    .actor_mut_for_test(source)
+                                    .unwrap()
+                                    .vitals
+                                    .current
+                                    .mp = 10000;
+                                changed_mp = true;
+                            }
+                        }
+                        if cast.name.hide {
+                            assert!(!hidden);
+                            hidden = true;
+                        }
+                        animations += usize::from(cast.animation_started);
+                        if let Some(callback) = &cast.callback {
+                            effects += usize::from(callback.effect.is_some());
+                            if mp_mode == "recovered_after_rejection" && callback.presentation.ended
+                            {
+                                assert!(!changed_mp && !callback.presentation.start_animation);
+                                host.commands
+                                    .battle_mut_for_test()
+                                    .actor_mut_for_test(source)
+                                    .unwrap()
+                                    .vitals
+                                    .current
+                                    .mp = 10000;
+                                changed_mp = true;
+                            }
+                            if mp_mode == "lost_after_start"
+                                && callback.presentation.start_animation
+                            {
+                                assert!(!changed_mp && callback.effect.is_none());
+                                host.commands
+                                    .battle_mut_for_test()
+                                    .actor_mut_for_test(source)
+                                    .unwrap()
+                                    .vitals
+                                    .current
+                                    .mp = 0;
+                                changed_mp = true;
+                            }
+                        }
+                    }
+                    let ui = context.frame();
+                    if trial {
+                        host.draw_trial_ui(ui, &models);
+                    } else {
+                        host.draw_ui(ui, &models);
+                    }
+                    let draw = context.render();
+                    let visible = draw.total_vtx_count > 0
+                        && draw.draw_lists().any(|list| {
+                            if native_skin {
+                                list.vtx_buffer().windows(4).any(|vertices| {
+                                    vertices[0].pos == [300., 30.]
+                                        && vertices[2].pos == [461., 87.]
+                                        && vertices[0].uv == [0., 1. - 56.5 / 64.]
+                                        && vertices[2].uv == [160.5 / 256., 1.]
+                                })
+                            } else {
+                                list.vtx_buffer().iter().any(|vertex| {
+                                    (308. ..480.).contains(&vertex.pos[0])
+                                        && (38. ..58.).contains(&vertex.pos[1])
+                                })
+                            }
+                        });
+                    assert_eq!(
+                        visible,
+                        shown.is_some_and(|start| f64::from(host.time) - f64::from(start) <= 1.),
+                        "source{source}, trial{trial}, native{native_skin}, mp{mp_mode}, t{}",
+                        host.time
+                    );
+                    host.arena.scene.update(1. / 60.);
+                    if !host.has_pending_presentations() && shown.is_some() {
+                        if host.commands.spell_action(id).is_ok() {
+                            assert!(group_completed);
+                            continue;
+                        }
+                        assert_eq!(
+                            host.commands
+                                .battle()
+                                .timeline()
+                                .meter(source)
+                                .unwrap()
+                                .held(),
+                            root_case["frames"][2]["root"]["held"].as_bool().unwrap(),
+                        );
+                        finished = true;
+                        break;
+                    }
+                }
+                assert!(
+                    finished && hidden && shown.is_some() && group_completed,
+                    "source{source}, trial{trial}, shown{shown:?}, hidden{hidden}, finished{finished}, t{}",
+                    host.time
+                );
+                assert!(host.casts[source].is_none());
+                assert!(host.commands.spell_action(id).is_err());
+                if mp_mode != "normal" {
+                    assert!(changed_mp);
+                    let expected = native["cases"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|case| case["source"] == source && case["variant"] == mp_mode)
+                        .unwrap()["frames"]
+                        .as_array()
+                        .unwrap()
+                        .last()
+                        .unwrap();
+                    assert_eq!(
+                        animations,
+                        expected["animations"].as_u64().unwrap() as usize
+                    );
+                    assert_eq!(effects, expected["dispatches"].as_u64().unwrap() as usize);
+                    let rejected = mp_mode == "recovered_after_rejection";
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .party_magic()
+                            .unwrap()
+                            .progress(source as i32, 301)
+                            .unwrap()
+                            .uses,
+                        u8::from(!rejected)
+                    );
+                    assert_eq!(
+                        host.commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp,
+                        if rejected {
+                            10000
+                        } else if mp_mode == "lost_after_start" {
+                            0
+                        } else {
+                            10000 - data.magic(301).unwrap().mp_cost
+                        }
+                    );
+                    if rejected {
+                        assert_eq!(
+                            host.commands.battle().actor(5).unwrap().vitals.current.hp,
+                            before_hp
+                        );
+                    }
+                }
+                host.arena.scene.unload();
+            }
         }
     }
 
@@ -3099,7 +6343,9 @@ mod tests {
                             injected = true;
                         }
                         host.arena.scene.update(1. / 60.);
-                        if !host.has_pending_presentations() {
+                        if !host.has_pending_presentations()
+                            && host.commands.spell_action(id).is_err()
+                        {
                             break;
                         }
                     }
@@ -3244,6 +6490,7 @@ pub struct BattlePresentationHost {
     reaction_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     idle_reactions: [Option<HitReaction>; ACTOR_SLOTS],
     guard_idle_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
+    preparation_idle_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     ending: Option<BattleEndingHost>,
     blocked: Option<String>,
     ui: BattleUi,
@@ -3295,6 +6542,7 @@ impl BattlePresentationHost {
             reaction_playback: [None; ACTOR_SLOTS],
             idle_reactions: std::array::from_fn(|_| None),
             guard_idle_playback: [None; ACTOR_SLOTS],
+            preparation_idle_playback: [None; ACTOR_SLOTS],
             ending: None,
             blocked: None,
             ui: BattleUi::default(),
@@ -3516,22 +6764,12 @@ impl BattlePresentationHost {
     }
 
     pub(crate) fn draw_trial_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {
-        if let Some((data, _)) = &self.trial_casting {
+        if self.trial_casting.is_some() {
             ui.window("PAL3 spell trial")
                 .always_auto_resize(true)
                 .build(|| {
                     ui.text("Experimental spell presentation");
                     ui.text("VFX, tint and spell audio are not rendered.");
-                    for (slot, cast) in self.casts.iter().enumerate() {
-                        if let Some(spell) = cast.as_ref().and_then(CastingPresentation::name_spell)
-                        {
-                            ui.text(format!(
-                                "{}: {}",
-                                names[slot],
-                                data.magic(spell).unwrap().name
-                            ));
-                        }
-                    }
                     for (slot, name) in names.iter().enumerate() {
                         if let Some(actor) = self.commands.battle().actor(slot) {
                             for (index, poison) in ["wind", "thunder", "water", "fire", "earth"]
@@ -3569,15 +6807,22 @@ impl BattlePresentationHost {
             self.arena
                 .target_hits(ui.io().display_size, ui.io().mouse_pos)
         });
-        self.ui.draw_with_actor_idle(
+        let source_cancelled = self.ui.draw_with_actor_idle(
             ui,
             &self.commands,
             names,
-            self.actor_idle(),
+            self.selector_actor_idle(),
             guard_supported,
             scene_hits,
         );
+        self.ui.draw_spell_names(
+            ui,
+            self.trial_casting.as_ref().map(|(data, _)| data.as_ref()),
+        );
         self.sync_selection_hold();
+        if source_cancelled {
+            self.commands.set_paused(self.round_limit_reached);
+        }
         for (slot, selected) in self
             .ui
             .selected_scene_labels(&self.commands)
@@ -3615,6 +6860,9 @@ impl BattlePresentationHost {
 
     fn actor_idle(&self) -> [bool; ACTOR_SLOTS] {
         std::array::from_fn(|slot| {
+            if self.actor_playback(slot).is_err() {
+                return false;
+            }
             if let Some(cast) = &self.casts[slot] {
                 return cast.actor_idle();
             }
@@ -3626,6 +6874,27 @@ impl BattlePresentationHost {
                 MeleePresentation::actor_idle,
             )
         })
+    }
+
+    fn selector_actor_idle(&self) -> [bool; ACTOR_SLOTS] {
+        let mut idle = self.actor_idle();
+        // Retain an existing selector through owned damage tasks, not new-source acquisition.
+        if let Some(source) = self.ui.selected_source() {
+            if self.has_valid_unowned_reaction(source) {
+                idle[source] = true;
+            }
+        }
+        idle
+    }
+
+    fn has_valid_unowned_reaction(&self, source: usize) -> bool {
+        self.reaction_playback[source].is_some()
+            && self.actor_tasks[source].owner().is_none()
+            && self.actor_tasks[source]
+                .tasks()
+                .iter()
+                .all(|task| matches!(task.payload, Phase::Reaction(_)))
+            && self.validate_reaction_playback(source).is_ok()
     }
 
     pub fn entry_finished(&self) -> bool {
@@ -3703,6 +6972,7 @@ impl BattlePresentationHost {
         }
         for slot in 0..ACTOR_SLOTS {
             self.validate_guard_idle(slot)?;
+            self.validate_preparation_idle(slot)?;
         }
         let ending = match (terminal.phase(), report) {
             (TerminalPhase::Victory, Some(report)) => BattleEndingHost::new_victory_with_handoffs(
@@ -3733,6 +7003,7 @@ impl BattlePresentationHost {
             self.restore_defeat_opacity()?;
         }
         self.ending = Some(ending);
+        self.preparation_idle_playback = [None; ACTOR_SLOTS];
         if terminal.phase() == TerminalPhase::Victory {
             self.guard_idle_playback = [None; ACTOR_SLOTS];
         }
@@ -3866,7 +7137,7 @@ impl BattlePresentationHost {
             || !self.turns_allowed
             || self.round_limit_reached
             || !self.arena.scene.is_active()
-            || !self.actor_idle()[source]
+            || (!self.actor_idle()[source] && !self.has_valid_unowned_reaction(source))
             || self.queued[source].is_some()
             || self.melees[source].is_some()
             || self.guards[source].is_some()
@@ -3878,7 +7149,7 @@ impl BattlePresentationHost {
             .trial_casting
             .as_ref()
             .ok_or(CommandError::UnsupportedPresentation)?;
-        BattleUi::validate_spell_selection(&self.commands, source, spell, targets, data)?;
+        BattleUi::validate_spell_packet(&self.commands, source, spell, targets, data)?;
         let link = links
             .get(spell)
             .ok_or(CommandError::UnsupportedPresentation)?;
@@ -3896,11 +7167,14 @@ impl BattlePresentationHost {
             .actor(source)
             .and_then(RoleController::get_role_controller)
             .ok_or(CommandError::UnsupportedPresentation)?;
+        if !controller.inner::<RoleController>().prepare_anim("z061") {
+            return Err(CommandError::UnsupportedPresentation);
+        }
         CastingAnimation::new(controller, "z06")
             .map_err(|_| CommandError::UnsupportedPresentation)?;
         let id = self
             .commands
-            .queue_player_spell(source, spell, targets, data)?;
+            .queue_player_spell_packet(source, spell, targets, data)?;
         self.queued[source] = Some(id);
         Ok(id)
     }
@@ -4092,8 +7366,44 @@ impl BattlePresentationHost {
         if !self.arena.scene.is_active() {
             bail!("Physical presentation arena is inactive");
         }
+        let ui_owners = self.ui.required_actor_owners(&self.commands);
         for slot in 0..ACTOR_SLOTS {
             self.validate_guard_idle(slot)?;
+            self.validate_preparation_idle(slot)?;
+            if ui_owners[slot]
+                && (self.ui.selected_source() == Some(slot)
+                    || self.commands.battle().actor(slot).is_some_and(|actor| {
+                        actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+                    }))
+            {
+                self.actor_playback(slot)
+                    .context("Invalidated UI actor owner")?;
+                self.validate_reaction_playback(slot)
+                    .context("Invalidated UI reaction owner")?;
+            }
+            if let Some(id) = self.queued[slot] {
+                self.actor_playback(slot)
+                    .context("Invalidated queued actor owner")?;
+                self.validate_reaction_playback(slot)?;
+                if let Some(reaction) = &self.idle_reactions[slot] {
+                    reaction.validate(self.commands.battle())?;
+                }
+                let targets = self.commands.command_targets(id).map_err(|error| {
+                    anyhow::anyhow!("Invalid queued command targets: {error:?}")
+                })?;
+                for (target, selected) in targets.into_iter().enumerate() {
+                    if selected
+                        && self.commands.battle().actor(target).is_some_and(|actor| {
+                            actor.vitals.enabled
+                                && !actor.vitals.removed
+                                && actor.vitals.current.hp > 0
+                        })
+                    {
+                        self.actor_playback(target)
+                            .context("Invalidated queued target owner")?;
+                    }
+                }
+            }
         }
         self.time = now;
         let mut report = PresentationHostStep::default();
@@ -4147,6 +7457,10 @@ impl BattlePresentationHost {
             report.entry_finished = self.entry_finished;
             return Ok(report);
         }
+        let mut events = self
+            .commands
+            .advance_before_player_manager(now)
+            .map_err(|error| anyhow::anyhow!("Cannot advance early battle commands: {error:?}"))?;
         self.ui.begin_command_frame();
         if !self.turns_allowed || self.round_limit_reached {
             self.cancel_selection();
@@ -4156,7 +7470,7 @@ impl BattlePresentationHost {
         }
         if self.ui.native_selected_source().is_some() {
             self.ui
-                .cancel_unavailable_source(&self.commands, self.actor_idle());
+                .cancel_unavailable_source(&self.commands, self.selector_actor_idle());
             self.sync_selection_hold();
         }
         if let Some(command) = self.ui.take_pending() {
@@ -4181,10 +7495,10 @@ impl BattlePresentationHost {
         self.sync_selection_hold();
         self.commands
             .set_paused(self.ui.is_open() || self.round_limit_reached);
-        let mut events = self.commands.expire_defends_for_mode(self.turns_allowed);
+        events.extend(self.commands.expire_defends_for_mode(self.turns_allowed));
         events.extend(
             self.commands
-                .advance_to(now)
+                .advance_after_player_manager(now)
                 .map_err(|error| anyhow::anyhow!("Cannot advance battle clock: {error:?}"))?,
         );
         let mut expired_guards = vec![];
@@ -4209,6 +7523,7 @@ impl BattlePresentationHost {
                     self.idle_reactions[source] = None;
                     self.reaction_playback[source] = None;
                     self.guard_idle_playback[source] = None;
+                    self.preparation_idle_playback[source] = None;
                 }
                 CommandEvent::Cancelled { id, .. } if self.queued.contains(&Some(id)) => {
                     let slot = self
@@ -4238,6 +7553,7 @@ impl BattlePresentationHost {
                     self.idle_reactions[source] = None;
                     self.reaction_playback[source] = None;
                     self.guard_idle_playback[source] = None;
+                    self.preparation_idle_playback[source] = None;
                 }
                 CommandEvent::DefendEnded { source, .. } => expired_guards.push(source),
                 CommandEvent::SpellPreparing { id, source, .. }
@@ -4270,6 +7586,7 @@ impl BattlePresentationHost {
                     self.idle_reactions[source] = None;
                     self.reaction_playback[source] = None;
                     self.guard_idle_playback[source] = None;
+                    self.preparation_idle_playback[source] = None;
                 }
                 CommandEvent::SpellCancelled { id, .. } if self.queued.contains(&Some(id)) => {
                     let source = self
@@ -4396,9 +7713,17 @@ impl BattlePresentationHost {
         delta_sec: f64,
         report: &mut PresentationHostStep,
     ) -> Result<()> {
+        // Native 4fc0a0 scans groups before 5054f0 publishes a new camera flag.
+        let names_suppressed = self
+            .ending
+            .as_ref()
+            .and_then(|ending| ending.suppresses_spell_names())
+            .unwrap_or_else(|| self.entry.suppresses_spell_names());
         self.apply_death_presentations()?;
         for slot in 0..ACTOR_SLOTS {
-            if self.melees[slot].is_none()
+            if self.melees[slot]
+                .as_ref()
+                .is_none_or(|melee| melee.death_released())
                 && self.guards[slot].is_none()
                 && self.casts[slot].is_none()
             {
@@ -4419,7 +7744,14 @@ impl BattlePresentationHost {
                     .trial_casting
                     .as_ref()
                     .context("Missing casting data")?;
-                let mut step = current.advance(&mut self.commands, self.time, at_rest, data)?;
+                let mut step = current.advance(
+                    &mut self.commands,
+                    self.time,
+                    at_rest,
+                    data,
+                    names_suppressed,
+                )?;
+                self.ui.advance_spell_name(slot, step.spell_id, step.name);
                 if let Some(reaction) = step.reaction.take() {
                     report.reactions.push((slot, reaction));
                 }
@@ -4486,8 +7818,10 @@ impl BattlePresentationHost {
                 self.commands.set_active(false);
                 self.commands.set_running(false);
             }
-            if step.finished {
+            if step.released_reaction.is_some() || (step.finished && !current.death_released()) {
                 self.actor_tasks[slot] = current.take_tasks();
+            }
+            if step.finished {
                 self.melees[slot] = None;
             }
             if step.cancelled {
@@ -4531,7 +7865,10 @@ impl BattlePresentationHost {
                 if melee.queued_reaction == Some(slot) {
                     continue;
                 }
-                if let Some(recipient) = &mut self.melees[slot] {
+                if let Some(recipient) = self.melees[slot]
+                    .as_mut()
+                    .filter(|melee| !melee.death_released())
+                {
                     recipient.receive_hit(&self.commands, hit)?;
                     continue;
                 }
@@ -4554,7 +7891,10 @@ impl BattlePresentationHost {
 
     fn receive_damage(&mut self, slot: usize) -> Result<()> {
         self.apply_death_presentations()?;
-        if let Some(recipient) = &mut self.melees[slot] {
+        if let Some(recipient) = self.melees[slot]
+            .as_mut()
+            .filter(|melee| !melee.death_released())
+        {
             recipient.receive_damage(&self.commands)
         } else if let Some(recipient) = &mut self.guards[slot] {
             recipient.receive_damage(&self.commands)
@@ -4568,6 +7908,7 @@ impl BattlePresentationHost {
     fn apply_death_presentations(&mut self) -> Result<()> {
         for (slot, died) in self.commands.take_deaths().into_iter().enumerate() {
             if died {
+                self.ui.notify_death(slot);
                 if let Some(guard) = &mut self.guards[slot] {
                     guard.cancel_for_death(&mut self.commands)?;
                     self.actor_tasks[slot] = guard.take_tasks();
@@ -4636,9 +7977,79 @@ impl BattlePresentationHost {
         Ok(())
     }
 
+    fn validate_preparation_idle(&self, slot: usize) -> Result<()> {
+        if self.preparation_idle_playback[slot]
+            .is_some_and(|playback| self.actor_playback(slot).ok() != Some(playback))
+        {
+            bail!("Invalidated preparation idle playback");
+        }
+        Ok(())
+    }
+
+    fn advance_preparation_idle(
+        &mut self,
+        slot: usize,
+        report: &mut PresentationHostStep,
+    ) -> Result<bool> {
+        let preparing = slot < 5
+            && self.queued[slot].is_some_and(|id| self.commands.is_spell_preparing(id))
+            && self.commands.battle().actor(slot).is_some_and(|actor| {
+                actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+            });
+        if !preparing && self.preparation_idle_playback[slot].is_none() {
+            return Ok(false);
+        }
+        self.validate_preparation_idle(slot)?;
+        self.validate_guard_idle(slot)?;
+        if let Some(reaction) = &self.idle_reactions[slot] {
+            reaction.validate(self.commands.battle())?;
+        }
+        let controller = RoleController::get_role_controller(
+            self.arena
+                .actor(slot)
+                .context("Missing preparation actor")?,
+        )
+        .context("Missing preparation controller")?;
+        let role = controller.inner::<RoleController>();
+        let clip = if preparing {
+            "z061"
+        } else {
+            super::reaction_presentation::idle_clip(
+                slot,
+                self.commands.battle().actor(slot).unwrap(),
+            )
+        };
+        if role.active_animation_name() != clip
+            && !role.try_play_anim(clip, crate::openpal3::scene::RoleAnimationRepeatMode::Loop)
+        {
+            bail!("Cannot select preparation default {clip}");
+        }
+        self.preparation_idle_playback[slot] = if preparing {
+            Some(self.actor_playback(slot)?)
+        } else {
+            None
+        };
+        self.guard_idle_playback[slot] = if !preparing && clip == "z141" {
+            Some(self.actor_playback(slot)?)
+        } else {
+            None
+        };
+        if self.idle_reactions[slot].take().is_some() {
+            report.reactions.push((
+                slot,
+                ReactionStep {
+                    finished: true,
+                    ..Default::default()
+                },
+            ));
+        }
+        Ok(true)
+    }
+
     fn queue_reaction(&mut self, slot: usize) -> Result<()> {
         self.validate_reaction_playback(slot)?;
         self.validate_guard_idle(slot)?;
+        self.validate_preparation_idle(slot)?;
         if let Some(reaction) = &self.idle_reactions[slot] {
             reaction.validate(self.commands.battle())?;
         }
@@ -4656,11 +8067,15 @@ impl BattlePresentationHost {
         self.reaction_playback[slot] = Some(self.actor_playback(slot)?);
         self.idle_reactions[slot] = None;
         self.guard_idle_playback[slot] = None;
+        self.preparation_idle_playback[slot] = None;
         Ok(())
     }
 
     fn advance_unowned(&mut self, slot: usize, report: &mut PresentationHostStep) -> Result<()> {
         if self.actor_tasks[slot].is_idle() {
+            if self.advance_preparation_idle(slot, report)? {
+                return Ok(());
+            }
             if let Some(reaction) = &mut self.idle_reactions[slot] {
                 let step = reaction.advance(self.commands.battle(), true)?;
                 if step.finished {
@@ -4697,6 +8112,11 @@ impl BattlePresentationHost {
         })?;
         if let Some(Phase::Reaction(reaction)) = event.completed {
             self.idle_reactions[slot] = reaction;
+        }
+        // A callback that finishes this scan does not select a default until
+        // the next scan; already-finished allocated tasks do permit it.
+        if event.dispatched.is_none() {
+            self.advance_preparation_idle(slot, report)?;
         }
         self.reaction_playback[slot] = if self.actor_tasks[slot].is_idle() {
             None

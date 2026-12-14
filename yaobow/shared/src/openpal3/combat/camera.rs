@@ -116,6 +116,10 @@ pub enum Ending {
 pub struct EndingCamera(EntryCamera);
 
 impl EndingCamera {
+    pub(super) fn suppresses_spell_names(&self) -> Option<bool> {
+        self.0.started.map(|_| self.0.suppresses_spell_names())
+    }
+
     pub fn load(assets: &AssetManager, ending: Ending) -> Result<Self> {
         if assets.game() != crate::GameType::PAL3 {
             bail!("Ending camera is only verified for PAL3");
@@ -159,6 +163,11 @@ impl EndingCamera {
 }
 
 impl EntryCamera {
+    pub(super) fn suppresses_spell_names(&self) -> bool {
+        // Native 5061a0 publishes record+64; completion does not clear it.
+        self.track.flags[12] != 0
+    }
+
     pub fn load(assets: &AssetManager) -> Result<Self> {
         if assets.game() != crate::GameType::PAL3 {
             bail!("Entry camera is only verified for PAL3");

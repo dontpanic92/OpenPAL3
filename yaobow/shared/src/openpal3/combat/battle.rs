@@ -59,6 +59,21 @@ pub struct PhysicalActor {
 }
 
 impl PhysicalActor {
+    /// One-based native IDs; an unowned condition is not equivalent to inactive.
+    pub(super) fn native_condition(&self, condition: i32) -> Option<bool> {
+        Some(match condition {
+            1..=5 => self.poison.active[(condition - 1) as usize],
+            14 => self.cannot_evade,
+            19 => self.double_damage,
+            20 => self.reflect,
+            21 => self.physical_barrier,
+            22 => self.magic_barrier,
+            23 => self.vitals.invulnerable,
+            26 => self.poison_immune,
+            _ => return None,
+        })
+    }
+
     pub fn new(level: i32, attributes: Attributes, current: Resources) -> Self {
         Self {
             role_id: None,
@@ -141,6 +156,10 @@ pub struct BattleState {
     must_fail: bool,
     pending_deaths: [bool; ACTOR_SLOTS],
     party_magic: Option<MagicState>,
+    combined_actions: Option<(
+        crate::GameType,
+        Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
+    )>,
 }
 
 impl BattleState {
@@ -169,6 +188,7 @@ impl BattleState {
             must_fail: false,
             pending_deaths: [false; ACTOR_SLOTS],
             party_magic: None,
+            combined_actions: None,
         }
     }
 
@@ -181,8 +201,115 @@ impl BattleState {
         self.party_magic.as_ref()
     }
 
+    pub(crate) fn with_combined_actions(
+        mut self,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Self {
+        self.bind_combined_actions(data);
+        self
+    }
+
+    pub(super) fn bind_combined_actions(
+        &mut self,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) {
+        self.combined_actions
+            .get_or_insert_with(|| (data.game(), data.combined_actions().to_vec()));
+    }
+
+    pub(super) fn unsupported_attack_redirect(&self, source: usize) -> Option<u32> {
+        self.unsupported_action_redirect(source, 0)
+    }
+
+    pub(super) fn unsupported_action_redirect(&self, source: usize, action: u32) -> Option<u32> {
+        let (game, rules) = self.combined_actions.as_ref()?;
+        self.unsupported_redirect_in_rules(source, action, *game, rules)
+    }
+
+    pub(super) fn unsupported_spell_redirect(
+        &self,
+        source: usize,
+        spell: u32,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Option<u32> {
+        self.unsupported_redirect_in_rules(source, spell, data.game(), data.combined_actions())
+    }
+
+    fn unsupported_redirect_in_rules(
+        &self,
+        source: usize,
+        action: u32,
+        game: crate::GameType,
+        rules: &[fileformats::pal3::gdb::CombinedActionDefinition],
+    ) -> Option<u32> {
+        if source >= 5 {
+            return None;
+        }
+        let role_slot = |role: u32| {
+            if game == crate::GameType::PAL3A {
+                role.checked_sub(101)
+                    .filter(|&slot| slot < 5)
+                    .map(|slot| slot as usize)
+            } else {
+                match role {
+                    101 => Some(0),
+                    102 => Some(4),
+                    104 => Some(1),
+                    105 | 106 => Some(2),
+                    107 => Some(3),
+                    _ => None,
+                }
+            }
+        };
+        rules.iter().find_map(|rule| {
+            if rule.action != action
+                || role_slot(rule.roles[0]) != Some(source)
+                || self
+                    .actor(source)?
+                    .role_id
+                    .is_some_and(|id| id != rule.roles[0])
+            {
+                return None;
+            }
+            rule.roles
+                .iter()
+                .enumerate()
+                .all(|(index, &role)| {
+                    if role == 0 {
+                        return true;
+                    }
+                    let Some(actor) = role_slot(role).and_then(|slot| self.actor(slot)) else {
+                        return false;
+                    };
+                    let formation = match rule.formations[index] {
+                        1..=6 => actor.formation as u8 == rule.formations[index],
+                        7 => matches!(actor.formation, 2 | 3 | 4),
+                        8 => matches!(actor.formation, 1 | 2 | 5),
+                        _ => true,
+                    };
+                    // Unowned condition consumers must not downgrade a possible
+                    // combined action to an ordinary action.
+                    let condition = index == 0
+                        || match rule.conditions[index] {
+                            0..=25 => actor
+                                .native_condition(rule.conditions[index] + 1)
+                                .unwrap_or(true),
+                            26 => actor.poison.active.contains(&true),
+                            _ => true,
+                        };
+                    formation && actor.weapon_subtype == rule.weapons[index] && condition
+                })
+                .then_some(rule.id)
+        })
+    }
+
     pub fn actor(&self, slot: usize) -> Option<&PhysicalActor> {
         self.actors.get(slot)?.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn actor_mut_for_test(&mut self, slot: usize) -> Option<&mut PhysicalActor> {
+        self.actors.get_mut(slot)?.as_mut()
     }
 
     pub fn timeline(&self) -> &InitiativeTimeline {
@@ -204,6 +331,11 @@ impl BattleState {
 
     pub(super) fn take_deaths(&mut self) -> [bool; ACTOR_SLOTS] {
         std::mem::take(&mut self.pending_deaths)
+    }
+
+    #[cfg(test)]
+    pub(super) fn mutate_hp_for_test(&mut self, slot: usize, delta: i32) {
+        self.apply_hp(slot, delta, 5);
     }
 
     pub(super) fn clear_victory_invulnerability(&mut self) {
@@ -558,6 +690,21 @@ impl BattleState {
         self.validate_spell_effect(source, spell_id, targets, data, admission)
     }
 
+    pub(super) fn validate_player_spell_packet(
+        &self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<Vec<usize>, SpellError> {
+        let caster = self.actor(source).ok_or(SpellError::InvalidActor)?;
+        if !caster.vitals.enabled || caster.vitals.removed || caster.vitals.current.hp <= 0 {
+            return Err(SpellError::InvalidActor);
+        }
+        // A confirmed packet's 514870 initialization does not recheck MP.
+        self.validate_player_spell(source, spell_id, targets, data, false)
+    }
+
     fn validate_spell_effect(
         &self,
         source: usize,
@@ -896,6 +1043,50 @@ mod tests {
         actor.normal_attack = 924;
         actor.qi_gain = 8;
         actor
+    }
+
+    #[test]
+    fn combined_barrier_requirements_use_owned_statuses_without_guessing_unknown_conditions() {
+        use fileformats::pal3::gdb::CombinedActionDefinition;
+        let rule = CombinedActionDefinition {
+            id: 505,
+            action: 4301,
+            roles: [106, 101, 104, 0],
+            formations: [6, 1, 2, 0],
+            weapons: [5, 2, 6, 0],
+            conditions: [0, 20, 21, -1],
+        };
+        for physical in [false, true] {
+            for magical in [false, true] {
+                for unknown in [false, true] {
+                    let mut rule = rule.clone();
+                    if unknown {
+                        rule.conditions[1] = 11;
+                    }
+                    let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
+                        crate::openpal3::loaders::stats::test_data(),
+                        vec![rule.clone()],
+                    );
+                    let mut actors = std::array::from_fn(|_| None);
+                    for (member, slot) in [2, 0, 1].into_iter().enumerate() {
+                        let mut actor = actor();
+                        actor.role_id = Some(rule.roles[member]);
+                        actor.formation = i32::from(rule.formations[member]);
+                        actor.weapon_subtype = rule.weapons[member];
+                        actors[slot] = Some(actor);
+                    }
+                    actors[0].as_mut().unwrap().physical_barrier = physical;
+                    actors[1].as_mut().unwrap().magic_barrier = magical;
+                    let battle = BattleState::new(actors, Opening::PartyReady, 1, 0)
+                        .with_combined_actions(&data);
+                    assert_eq!(
+                        battle.unsupported_action_redirect(2, 4301),
+                        (magical && (physical || unknown)).then_some(505),
+                        "physical={physical} magical={magical} unknown={unknown}",
+                    );
+                }
+            }
+        }
     }
 
     #[test]

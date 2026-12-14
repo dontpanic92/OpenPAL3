@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, bail};
 use fileformats::pal3::gdb::{
-    ItemDefinition, MagicDefinition, RoleDefinition, read_items, read_magic, read_roles,
+    CombinedActionDefinition, ItemDefinition, MagicDefinition, RoleDefinition,
+    read_combined_actions, read_items, read_magic, read_roles,
 };
 use ini::Ini;
 
@@ -12,6 +13,7 @@ pub struct StatsData {
     items: HashMap<u32, ItemDefinition>,
     magic: BTreeMap<u32, MagicDefinition>,
     combat_roles: BTreeMap<u32, RoleDefinition>,
+    combined_actions: Vec<CombinedActionDefinition>,
 }
 
 impl StatsData {
@@ -55,6 +57,7 @@ impl StatsData {
             items,
             magic,
             combat_roles,
+            combined_actions: read_combined_actions(database, game == crate::GameType::PAL3A)?,
         })
     }
 
@@ -92,6 +95,19 @@ impl StatsData {
     pub fn combat_role(&self, id: u32) -> Option<&RoleDefinition> {
         self.combat_roles.get(&id)
     }
+
+    pub fn combined_actions(&self) -> &[CombinedActionDefinition] {
+        &self.combined_actions
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_data_with_combined_actions(
+    mut data: StatsData,
+    rules: Vec<CombinedActionDefinition>,
+) -> StatsData {
+    data.combined_actions = rules;
+    data
 }
 
 #[cfg(test)]
@@ -153,6 +169,7 @@ pub(crate) fn test_data() -> StatsData {
         items,
         magic: BTreeMap::new(),
         combat_roles: BTreeMap::new(),
+        combined_actions: Vec::new(),
     }
 }
 
@@ -193,6 +210,54 @@ pub(crate) fn test_data_with_combat_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires original assets via PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn original_combined_action_catalog_uses_the_selected_titles_database() {
+        use common::store_ext::StoreExt2;
+        for (game, path, database) in [
+            (
+                crate::GameType::PAL3,
+                "PAL3_ASSET_PATH",
+                "PAL3_Softstar.gdb",
+            ),
+            (
+                crate::GameType::PAL3A,
+                "PAL3A_ASSET_PATH",
+                "PAL3A_Softstar.gdb",
+            ),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(path).unwrap(), None);
+            let database = vfs
+                .read_to_end(&format!("/basedata/basedata/cbdata/{database}"))
+                .unwrap();
+            let combat = vfs
+                .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap();
+            let data = StatsData::load_for_game(&database, &combat, game).unwrap();
+            if game == crate::GameType::PAL3 {
+                assert_eq!(data.combined_actions().len(), 10);
+                assert_eq!(
+                    data.combined_actions()
+                        .iter()
+                        .filter(|rule| rule.action == 0)
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    data.combined_actions()
+                        .iter()
+                        .find(|rule| rule.action == 0)
+                        .unwrap()
+                        .id,
+                    508
+                );
+            } else {
+                assert_eq!(data.combined_actions().len(), 10);
+                assert!(data.combined_actions().iter().all(|rule| rule.action != 0));
+            }
+        }
+    }
 
     #[test]
     fn pal3a_inventory_shares_stacking_without_pal3_story_weapon_and_linked_item_rules() {

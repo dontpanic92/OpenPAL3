@@ -2548,29 +2548,28 @@ impl ScnScene {
                 }
             } else if obj.name.to_lowercase().ends_with(".pol") {
                 model_kind = 2;
-                entity = Some(
-                    self.asset_mgr
-                        .load_object_item_pol(&obj.name, obj.index, visible)
-                        .unwrap(),
-                );
+                entity = self
+                    .asset_mgr
+                    .load_object_item_pol(&obj.name, obj.index, visible);
             } else if obj.name.to_lowercase().ends_with(".cvd") {
                 model_kind = 3;
-                entity = Some(
-                    self.asset_mgr
-                        .load_object_item_cvd(&obj.name, obj.index, visible)
-                        .unwrap(),
-                );
+                entity = self
+                    .asset_mgr
+                    .load_object_item_cvd(&obj.name, obj.index, visible);
             } else if obj.name.as_bytes()[0] as char == '+' {
                 model_kind = 4;
                 entity = self.build_scene_effect(obj);
             } else {
                 model_kind = 2;
-                entity = Some(
-                    self.asset_mgr
-                        .load_object_item_pol(&obj.name, obj.index, visible)
-                        .unwrap(),
-                );
+                entity = self
+                    .asset_mgr
+                    .load_object_item_pol(&obj.name, obj.index, visible);
             }
+        }
+
+        if entity.is_none() && matches!(model_kind, 2 | 3) {
+            model_kind = 0;
+            log::error!("Cannot load object: {}", obj.name);
         }
 
         if self.nav.native {

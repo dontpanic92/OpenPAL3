@@ -5,6 +5,55 @@ const ROLE_SIZE: usize = 852;
 const ITEM_SIZE: usize = 800;
 const MAGIC_SIZE: usize = 760;
 
+#[derive(Debug, Clone)]
+pub struct CombinedActionDefinition {
+    pub id: u32,
+    pub action: u32,
+    pub roles: [u32; 4],
+    pub formations: [u8; 4],
+    pub weapons: [u8; 4],
+    pub conditions: [i32; 4],
+}
+
+pub fn read_combined_actions(
+    bytes: &[u8],
+    pal3a: bool,
+) -> io::Result<Vec<CombinedActionDefinition>> {
+    let invalid = || io::Error::new(ErrorKind::InvalidData, "Invalid PAL3 GDB combined block");
+    if bytes.len() < 0xa0 || !bytes.starts_with(MAGIC) {
+        return Err(invalid());
+    }
+    let offset = u32::from_le_bytes(bytes[0x98..0x9c].try_into().unwrap()) as usize;
+    let count = u32::from_le_bytes(bytes[0x9c..0xa0].try_into().unwrap()) as usize;
+    if count == 0 && offset == 0 {
+        return Ok(vec![]);
+    }
+    let stride: usize = if pal3a { 636 } else { 632 };
+    let end = offset
+        .checked_add(count.checked_mul(stride).ok_or_else(invalid)?)
+        .ok_or_else(invalid)?;
+    if offset < 0xa0 {
+        return Err(invalid());
+    }
+    Ok(bytes
+        .get(offset..end)
+        .ok_or_else(invalid)?
+        .chunks_exact(stride)
+        .map(|record| CombinedActionDefinition {
+            id: u32::from_le_bytes(record[0x20..0x24].try_into().unwrap()),
+            action: u32::from_le_bytes(record[0x38..0x3c].try_into().unwrap()),
+            roles: std::array::from_fn(|i| {
+                u32::from_le_bytes(record[0x24 + i * 4..0x28 + i * 4].try_into().unwrap())
+            }),
+            formations: record[0x34..0x38].try_into().unwrap(),
+            weapons: record[0x3c..0x40].try_into().unwrap(),
+            conditions: std::array::from_fn(|i| {
+                i32::from_le_bytes(record[0x40 + i * 4..0x44 + i * 4].try_into().unwrap())
+            }),
+        })
+        .collect())
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct RoleDefinition {
     pub id: u32,
@@ -294,6 +343,37 @@ pub fn read_items(bytes: &[u8]) -> io::Result<Vec<ItemDefinition>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_action_records_use_each_titles_stride_and_reject_truncation() {
+        for (pal3a, stride) in [(false, 632), (true, 636)] {
+            let mut bytes = vec![0; 0xa0 + stride * 2];
+            bytes[..MAGIC.len()].copy_from_slice(MAGIC);
+            bytes[0x98..0x9c].copy_from_slice(&0xa0u32.to_le_bytes());
+            bytes[0x9c..0xa0].copy_from_slice(&2u32.to_le_bytes());
+            bytes[0xa0 + 0x38..0xa0 + 0x3c].copy_from_slice(&301u32.to_le_bytes());
+            let record = &mut bytes[0xa0 + stride..];
+            record[0x20..0x24].copy_from_slice(&508u32.to_le_bytes());
+            for (i, role) in [101u32, 104, 106, 107].into_iter().enumerate() {
+                record[0x24 + i * 4..0x28 + i * 4].copy_from_slice(&role.to_le_bytes());
+                record[0x40 + i * 4..0x44 + i * 4]
+                    .copy_from_slice(&(if i == 0 { -1i32 } else { 26 }).to_le_bytes());
+            }
+            record[0x34..0x38].copy_from_slice(&[1, 2, 3, 4]);
+            record[0x3c..0x40].copy_from_slice(&[2, 6, 5, 3]);
+            let rules = read_combined_actions(&bytes, pal3a).unwrap();
+            assert_eq!(rules.len(), 2);
+            assert_eq!(rules[0].action, 301);
+            assert_eq!(rules[1].action, 0);
+            assert_eq!(rules[1].roles, [101, 104, 106, 107]);
+            assert_eq!(rules[1].formations, [1, 2, 3, 4]);
+            assert_eq!(rules[1].weapons, [2, 6, 5, 3]);
+            assert_eq!(rules[1].conditions, [-1, 26, 26, 26]);
+            assert!(read_combined_actions(&bytes[..bytes.len() - 1], pal3a).is_err());
+            bytes[0x98..0x9c].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(read_combined_actions(&bytes, pal3a).is_err());
+        }
+    }
 
     #[test]
     fn reads_role_combat_metadata_and_signed_values_in_native_order() {

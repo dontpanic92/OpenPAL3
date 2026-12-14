@@ -14,6 +14,7 @@ use super::{
     battle::{AttackReport, BattleState, PhysicalActor},
     blink_travel::ActorBlinkTravel,
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
+    ending_group::EndingGroup,
     movement::{ActorTravel, TravelStep, apply_heading},
     reaction_presentation::{HitReaction, ReactionStep, idle_clip},
 };
@@ -35,6 +36,7 @@ pub(super) enum Phase {
     Guard(Option<super::guard_presentation::GuardPose>),
     Casting(super::casting::CastingAnimation),
     SourceDeath,
+    DeathReleased,
     Done,
     Cancelled,
 }
@@ -129,6 +131,9 @@ pub struct MeleePresentation {
     // Central transitions are separate from actor-owned playback and cancellation.
     phase: Phase,
     tasks: ActorTaskQueue<Phase>,
+    tail: EndingGroup,
+    released: bool,
+    finished: bool,
 }
 
 impl MeleePresentation {
@@ -338,6 +343,9 @@ impl MeleePresentation {
                 .playback_id(),
             phase,
             tasks,
+            tail: EndingGroup::new(commands.battle().timeline().time(), &[-1., -1.])?,
+            released: false,
+            finished: false,
         };
         presentation.queue_pending_phase()?;
         Ok(presentation)
@@ -400,7 +408,7 @@ impl MeleePresentation {
         if !delta_sec.is_finite() || delta_sec < 0. {
             bail!("Invalid melee presentation delta");
         }
-        if matches!(self.phase, Phase::Done | Phase::Cancelled) {
+        if self.finished || matches!(self.phase, Phase::Cancelled) {
             return Ok(MeleeStep {
                 finished: true,
                 cancelled: matches!(self.phase, Phase::Cancelled),
@@ -409,40 +417,52 @@ impl MeleePresentation {
         }
         let slots = commands.melee_presentation_slots(self.id);
         if !group_valid
-            || self.tasks.owner() != Some((self.id.task_owner(), true))
-            || !self.playback_valid()
+            || self.tasks.owner() != (!self.released).then_some((self.id.task_owner(), true))
+            || (!self.death_released() && !self.playback_valid())
             || slots != Ok((self.source, self.target))
         {
             return Ok(self.cancel(commands));
         }
-        if matches!(self.phase, Phase::SourceDeath) {
-            if commands
-                .battle()
-                .actor(self.source)
-                .is_none_or(|actor| actor.vitals.current.hp != 0 || actor.vitals.removed)
-            {
-                bail!("Invalidated source-death handoff");
+        if matches!(self.phase, Phase::SourceDeath | Phase::DeathReleased) {
+            let mut report = MeleeStep::default();
+            if matches!(self.phase, Phase::SourceDeath) {
+                if commands
+                    .battle()
+                    .actor(self.source)
+                    .is_none_or(|actor| actor.vitals.current.hp != 0 || actor.vitals.removed)
+                {
+                    bail!("Invalidated source-death handoff");
+                }
+                report.stop_sound = self
+                    .tasks
+                    .tasks()
+                    .iter()
+                    .find_map(|task| self.phase_travel_sound(&task.payload));
+                if !self.released {
+                    self.tasks.release(self.id.task_owner()).map_err(|error| {
+                        anyhow::anyhow!("Cannot release dying melee actor: {error:?}")
+                    })?;
+                    self.released = true;
+                }
+                self.phase = Phase::DeathReleased;
+                report.released_reaction = Some(self.source);
             }
-            // 0x5136d0 cancels group11; the next central scan runs attack,
-            // return and release before damage group6 admits its unowned reaction.
-            let stop_sound = self
-                .tasks
-                .tasks()
-                .iter()
-                .find_map(|task| self.phase_travel_sound(&task.payload));
-            self.tasks
-                .release(self.id.task_owner())
-                .map_err(|error| anyhow::anyhow!("Cannot release dying melee actor: {error:?}"))?;
-            commands
-                .cancel(self.id)
-                .map_err(|error| anyhow::anyhow!("Cannot retire dying melee command: {error:?}"))?;
-            self.phase = Phase::Done;
-            return Ok(MeleeStep {
-                finished: true,
-                released_reaction: Some(self.source),
-                stop_sound,
-                ..Default::default()
-            });
+            // Source cancellation finishes return/release, not the group or root.
+            // The unowned death reaction may already have replaced our playback.
+            self.tail.advance_to(
+                commands.battle().timeline().time(),
+                true,
+                true,
+                |_, _, _| Ok(true),
+            )?;
+            if !self.tail.active() {
+                commands.finish_melee_group(self.id).map_err(|error| {
+                    anyhow::anyhow!("Cannot publish dying melee completion: {error:?}")
+                })?;
+                self.finished = true;
+                report.finished = true;
+            }
+            return Ok(report);
         }
         if !commands
             .battle()
@@ -466,7 +486,33 @@ impl MeleePresentation {
         }
         let stop_sound = self.travel_sound();
         let mut report = MeleeStep::default();
-        let result = self.advance_phase(commands, delta_sec, allocate_theft_notice, &mut report);
+        let returned = matches!(self.phase, Phase::Done);
+        let tasks = &mut self.tasks;
+        let released = &mut self.released;
+        let owner = self.id.task_owner();
+        // Native group11's return callback polls the actor before the actor scan.
+        // Its release finishes this scan; group completion is recognized later.
+        self.tail.advance_to(
+            commands.battle().timeline().time(),
+            false,
+            true,
+            |index, _, _| match index {
+                0 => Ok(returned && tasks.is_idle()),
+                1 => {
+                    tasks.release(owner).map_err(|error| {
+                        anyhow::anyhow!("Cannot release returned melee actor: {error:?}")
+                    })?;
+                    *released = true;
+                    Ok(true)
+                }
+                _ => unreachable!(),
+            },
+        )?;
+        let result = if returned && self.tasks.is_idle() {
+            Ok(())
+        } else {
+            self.advance_phase(commands, delta_sec, allocate_theft_notice, &mut report)
+        };
         let source_died = commands
             .battle()
             .actor(self.source)
@@ -498,6 +544,12 @@ impl MeleePresentation {
             report.cancelled = true;
             report.stop_sound = stop_sound;
             report.failure = Some(error.to_string());
+        } else if !self.tail.active() {
+            commands
+                .finish_melee_group(self.id)
+                .map_err(|error| anyhow::anyhow!("Cannot publish melee completion: {error:?}"))?;
+            self.finished = true;
+            report.finished = true;
         }
         Ok(report)
     }
@@ -574,11 +626,6 @@ impl MeleePresentation {
             .any(|phase| matches!(phase, Phase::Attack(_)))
         {
             self.phase = Phase::StartReturn;
-        }
-        if matches!(self.phase, Phase::Done) {
-            self.tasks
-                .release(self.id.task_owner())
-                .map_err(|error| anyhow::anyhow!("Cannot release melee tasks: {error:?}"))?;
         }
         Ok(())
     }
@@ -702,11 +749,7 @@ impl MeleePresentation {
                     idle_clip(self.source, commands.battle().actor(self.source).unwrap()),
                 )?;
                 self.capture_playback();
-                commands
-                    .complete(self.id)
-                    .map_err(|error| anyhow::anyhow!("Cannot finish melee command: {error:?}"))?;
                 self.phase = Phase::Done;
-                result.finished = true;
             }
             Phase::RestoreBlinkRest => {
                 let controller = RoleController::get_role_controller(self.entity.clone()).unwrap();
@@ -716,11 +759,7 @@ impl MeleePresentation {
                 )
                 .map_err(|error| anyhow::anyhow!("Cannot restore blink rest: {error:?}"))?;
                 apply_heading(&mut self.entity.transform().borrow_mut(), self.rest_yaw);
-                commands
-                    .complete(self.id)
-                    .map_err(|error| anyhow::anyhow!("Cannot finish melee command: {error:?}"))?;
                 self.phase = Phase::Done;
-                result.finished = true;
             }
             Phase::Reaction(mut reaction) => {
                 let current = match &mut reaction {
@@ -739,6 +778,7 @@ impl MeleePresentation {
             | Phase::PendingBlinkApproach(_, _)
             | Phase::TravelComplete
             | Phase::SourceDeath
+            | Phase::DeathReleased
             | Phase::Done
             | Phase::Cancelled
             | Phase::Guard(_)
@@ -772,7 +812,7 @@ impl MeleePresentation {
     }
 
     pub(super) fn receive_damage(&mut self, commands: &BattleCommands) -> Result<()> {
-        if self.tasks.owner() != Some((self.id.task_owner(), true))
+        if self.tasks.owner() != (!self.released).then_some((self.id.task_owner(), true))
             || commands.melee_presentation_slots(self.id) != Ok((self.source, self.target))
             || !self.playback_valid()
         {
@@ -845,8 +885,18 @@ impl MeleePresentation {
         std::mem::take(&mut self.tasks)
     }
 
+    pub(super) fn death_released(&self) -> bool {
+        matches!(self.phase, Phase::DeathReleased)
+    }
+
     pub(super) fn actor_idle(&self) -> bool {
         self.tasks.is_idle()
+    }
+
+    #[cfg(test)]
+    pub(super) fn completion_state_for_test(&self) -> Option<(bool, usize)> {
+        matches!(self.phase, Phase::Done)
+            .then_some((self.tasks.owner().is_some(), self.tasks.tasks().len()))
     }
 
     pub(super) fn pending_approach(&self) -> Option<(usize, usize)> {
@@ -1066,6 +1116,9 @@ mod tests {
         assert_eq!(sounds, ["wd030"]);
         assert!(commands.battle().actor(5).unwrap().vitals.current.hp < 10000);
         assert_eq!(melee.tasks.owner(), None);
+        assert!(commands.melee_presentation_slots(melee.id).is_ok());
+        assert!(commands.battle().timeline().meter(2).unwrap().held());
+        commands.advance_to(0.).unwrap();
         assert!(commands.melee_presentation_slots(melee.id).is_err());
         assert_eq!(role.active_animation_name(), "z04");
         assert_eq!(role.model_alpha(), None);
@@ -1170,10 +1223,22 @@ mod tests {
         ));
         assert!(commands.melee_presentation_slots(melee.id).is_ok());
         let rest = melee.advance(&mut commands, 0., true, || true).unwrap();
-        assert!(rest.finished && !rest.cancelled);
+        assert!(!rest.finished && !rest.cancelled);
         assert!(rest.travel.is_none() && rest.hits.is_empty());
+        assert_eq!(melee.tasks.owner(), Some((melee.id.task_owner(), true)));
+        assert!(melee.tasks.is_idle());
+        assert!(commands.battle().timeline().meter(2).unwrap().held());
+        let release = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(!release.finished && release.hits.is_empty());
         assert_eq!(melee.tasks.owner(), None);
+        assert!(commands.melee_presentation_slots(melee.id).is_ok());
+        let complete = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(complete.finished && complete.hits.is_empty());
+        assert!(commands.melee_presentation_slots(melee.id).is_ok());
+        assert!(commands.battle().timeline().meter(2).unwrap().held());
+        commands.advance_to(0.).unwrap();
         assert!(commands.melee_presentation_slots(melee.id).is_err());
+        assert!(!commands.battle().timeline().meter(2).unwrap().held());
         assert_eq!(role.active_animation_name(), "z04");
         assert_eq!(role.model_alpha(), None);
         let transform = entity.transform();
@@ -1184,6 +1249,86 @@ mod tests {
         assert!((yaw - 37.).abs() < 0.0001);
         drop(transform);
         entity.unload();
+    }
+
+    #[test]
+    fn returned_melee_waits_for_reaction_tasks_and_preserves_a_post_release_reaction() {
+        let (mut commands, mut melee, entity, _) = blink_melee(2, false);
+        melee.tasks.clear(melee.id.task_owner()).unwrap();
+        melee.phase = Phase::Done;
+        melee.receive_damage(&commands).unwrap();
+        let rng = *commands.battle().rng();
+        for _ in 0..30 {
+            let idle = melee.tasks.is_idle();
+            let step = melee.advance(&mut commands, 0., true, || true).unwrap();
+            assert!(!step.finished && !step.cancelled && step.hits.is_empty());
+            assert!(commands.battle().timeline().meter(2).unwrap().held());
+            assert_eq!(melee.released, idle);
+            if melee.released {
+                break;
+            }
+            entity.update(0.1);
+        }
+        assert!(melee.released);
+        melee.receive_damage(&commands).unwrap();
+        assert_eq!(melee.tasks.owner(), None);
+        let step = melee.advance(&mut commands, 0., true, || true).unwrap();
+        assert!(step.finished && !step.cancelled && step.hits.is_empty());
+        assert!(step.reaction.is_some());
+        assert_eq!(melee.tasks.owner(), None);
+        assert!(!melee.tasks.is_idle());
+        assert!(commands.melee_presentation_slots(melee.id).is_ok());
+        commands.advance_to(0.).unwrap();
+        assert!(commands.melee_presentation_slots(melee.id).is_err());
+        assert!(!melee.tasks.is_idle());
+        assert_eq!(*commands.battle().rng(), rng);
+        entity.unload();
+    }
+
+    #[test]
+    fn fatal_melee_handoff_preserves_root_hold_before_and_after_actor_release() {
+        for already_released in [false, true] {
+            let (mut commands, mut melee, entity, controller) = blink_melee(2, false);
+            if already_released {
+                melee.tasks.clear(melee.id.task_owner()).unwrap();
+                melee.phase = Phase::Done;
+                melee.advance(&mut commands, 0., true, || true).unwrap();
+                assert!(melee.released);
+            }
+            commands
+                .battle_mut_for_test()
+                .actor_mut_for_test(2)
+                .unwrap()
+                .vitals
+                .current
+                .hp = 0;
+            commands.normalize_resources();
+            melee.receive_damage(&commands).unwrap();
+            let rng = *commands.battle().rng();
+            let step = melee.advance(&mut commands, 0., true, || true).unwrap();
+            assert_eq!(step.finished, already_released);
+            assert!(!step.cancelled);
+            assert_eq!(step.released_reaction, Some(2));
+            assert_eq!(melee.tasks.owner(), None);
+            assert!(melee.tasks.is_idle());
+            assert!(commands.melee_presentation_slots(melee.id).is_ok());
+            assert!(commands.battle().timeline().meter(2).unwrap().held());
+            if !already_released {
+                commands.advance_to(0.).unwrap();
+                assert!(commands.melee_presentation_slots(melee.id).is_ok());
+                assert!(commands.battle().timeline().meter(2).unwrap().held());
+                ActorAnimation::start_loop(controller, "z04").unwrap();
+                let complete = melee.advance(&mut commands, 0., true, || true).unwrap();
+                assert!(complete.finished && !complete.cancelled);
+                assert!(complete.released_reaction.is_none());
+                assert!(commands.melee_presentation_slots(melee.id).is_ok());
+            }
+            commands.advance_to(0.).unwrap();
+            assert!(commands.melee_presentation_slots(melee.id).is_err());
+            assert!(!commands.battle().timeline().meter(2).unwrap().held());
+            assert_eq!(*commands.battle().rng(), rng);
+            entity.unload();
+        }
     }
 
     #[test]

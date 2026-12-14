@@ -1489,6 +1489,10 @@ queued phase. Follow-navigation unload and retained encounter-owner tests
 remain intact; frozen initial scene navigation is still not a live follow
 planner.
 
+The following manager/preparation/cast/Attack controls directly install
+persistent `513840` in native command slot0. They verify that supplied
+placement, not battle entry's placement; see the entry-owned correction below.
+
 Twelve additional histories compose the physical wheel/Spell301 list,
 natural target completion and selector/global paint with actual `5137f0`
 manager scans, persistent `513840`, `515b20` command allocation, `4dc510`
@@ -1558,11 +1562,1406 @@ to suppress native selection.
 Combined-action count `479250` is supplied0; actor-state `50a8e0` is a recorded
 leaf rather than native model playback. Timeline drawing `4dbb20`/`4dbd40`,
 maintenance/HUD and prior widget/population/hit/device/audio/render leaves
-remain controlled, with model108 inactive. Raw rank3's instant path,
-`514ae0` presentation allocation and earlier/later-slot handoff, Attack
-initialization, real actor/model/render clocks, status/mode cancellation and
+remain controlled, with model108 inactive. Nonempty combined-action redirects,
+real actor/model/render clocks, status/mode cancellation and
 full-loop/global/modal/windowed/GPU/PAL3A-art acceptance remain separate.
 Ordinary encounter, full-pose and unsupported action/graphics gates stay closed.
+
+Preparation-to-cast controls now execute actual `514ae0`: source hold,
+group14 allocation, all seven callback registrations, `4fc940` kickoff,
+`4db710` reset of **both** meters, and `4fc9c0` persistent waiting. Eight
+physical histories cover272 native frames: sources0/4, raw rank0 versus
+instant raw rank3, and real earlier/later free callback slots. Rank0's
+completion threshold is supplied after its real preparation initialization;
+this is not a natural animation-clock completion test. The complete11-DWORD
+packet survives allocation. A later cast slot initializes in the preparation
+retirement pass; an earlier slot initializes on the next manager pass.
+While waiting, action remains11500/preparing/unheld and readiness remains0.
+First cast initialization holds the source and clears ready/action/preparing.
+Consequently, a speculative extra readiness tick or unconditional cast-delay
+fix would be wrong; the existing owned presentation startup already gives
+the correct meter state for the later-slot path.
+
+A second eight-history/272-frame control replaces the earlier-slot fixture's
+supplied no-op manager callback with actual resident guard `515760` in slot1.
+The guard initializes group19/three callbacks and persists while physical
+Spell selection allocates preparation in slot2. With the guard retained,
+cast3 runs immediately. A supplied other-role counter increase at row+590
+instead executes actual guard cleanup `4f3a30`/`515c50` before prep2 runs:
+cast1 then waits a pass. No callback-slot used flags are fabricated. Guard
+group activation/model bodies and the damage pipeline are not bound here.
+The existing owned command queue already retains guard entries after
+presentation completion, independently of group19's actor-task lifetime.
+The missing operation was preparation-to-cast **reallocation**, not a second
+generic pool. Spell preparation now allocates a `CastQueued` entry in the
+first free slot before retiring itself, preserving its logical action ID.
+The ascending command scan publishes `SpellReady` only when it actually
+reaches that new entry. Earlier holes wait a pass; later slots do not.
+Exhaustion returns `QueueFull` without accepting a nonexistent cast; native
+exhaustion/dialog behavior is not claimed.
+
+`PAL3_SPELL_CAST_SLOT_ORACLE` checks544 actual-art/core frames across four
+viewports for the four later-slot cases, including queued command, root,
+button, label/model, audio and exact preparation/cast meters. It starts the
+owned presentation from its own `SpellReady` event, not an oracle-supplied
+cast result. `PAL3_GUARD_SPELL_CAST_SLOT_ORACLE` adds1088 actual-art/core
+frames for all eight resident-guard cases, including earlier-slot waiting,
+using the owned guard queue and processed-turn input rather than supplied
+busy/readiness or cast results. Before the fix, the earlier-slot control at
+source0/rank0/frame29 reproduced cleared/held cast meters instead of native
+action11500/preparing/unheld. All16 native histories pass; the12 live-bound
+cases supply1632 cast-boundary art/core frames. The separate dummy-manager earlier
+fixture remains excluded because it has no live command owner.
+Presentation timing is supplied and never advanced in this
+bounded replay; native group14 actor/model/FX callback bodies are no-ops,
+not actual effect or group-completion acceptance.
+
+The actual asset-backed host test now covers32 variants/552 UI draws,
+including eight raw-rank3 cases with owned316/321, actual authored cast
+startup, cleared labels, held source and both meters reset in the admission
+update. Existing raw-rank0 pause-before-tick and cancel cases remain. Eight
+additional actual-actor host cases verify that real guard mode-expiry before
+casting defers an earlier slot, while a retained guard allows later-slot
+startup in the same update. These supply preparation completion and mode
+inputs; they are not a natural damage/turn pipeline acceptance test.
+Two portable regressions cover completed-but-resident guards and fail-closed
+cast allocation. Prior party/enemy preparation oracles resolve the stable
+action ID after handoff instead of assuming its storage slot never changes.
+The106 portable command/UI/follow/encounter regressions and eight targeted
+original-art/host tests pass, as do default and PAL3A-only checks.
+The older group14 ownership oracle now explicitly supplies its over-only
+model events at frames6/8, rather than accidentally including authored work
+messages from a large mesh-clock step. Its actor-idle mismatch reproduced
+with the old inline cast path as well; this corrects the controlled-input
+fixture, not production event delivery or natural render-clock acceptance.
+Shared PAL3A logic remains
+the default; PAL3A artwork, natural render/model clocks, windowed/GPU,
+ordinary encounters, full-pose and unsupported action/graphics acceptance
+remain gated. Follow still requires a genuine mutable navigation owner,
+never the scene's historical initial-navigation snapshot.
+
+Attack initialization now executes actual `513fd0` after physical wheel/target
+input, `513840` dispatch and `515b20` packet copying. Eight histories cover168
+native frames: sources0/4, another source ready/not-ready, and steady versus
+controlled callback completion. The actual no-combo `4eea70` branch holds the
+source, allocates group11, registers `4fe550/4fe660/4fece0/4fefb0/4fe600`,
+kicks the group, resets both meters and waits through `4fc9c0`. Actual
+`4fe550/50a8f0` acquisition and `4fe600` release run as well. Only the three
+middle camera/movement/hit/return callback bodies are controlled. In completion
+histories they write their own finished state; actual group scanning publishes
+completion, then the next manager pass cleans up and releases the hold.
+This is not natural movement, pose or damage completion acceptance.
+
+Sixteen separate original `4f7820` controls correct an earlier interpretation:
+this function validates packet shape, not full source/target combat state.
+A scalar target0..10 succeeds immediately, including absent/dead/excluded
+targets. Otherwise it scans mask bytes at packet+1d, requiring a selected role
+to be present, alive and clear of row+597/+598 exclusions. This does not justify
+relaxing the owned action's safer admission/effect-time rules.
+
+`PAL3_ATTACK_MANAGER_INITIALIZATION_ORACLE` binds the four steady histories
+to336 actual-art/core frames across four viewports. It queues actual owned
+Attack commands and advances their own manager/timeline, without supplying
+hold/reset results. The actual-actor physical target test now adds32 variants/
+448 UI draws across those viewports, sources0/4, overlapping eligible versus
+invulnerable targets, and another source ready/not-ready. Authored melee
+startup holds the source and resets both meters in the admission update.
+Repeated GUI draws cannot select another source; the next host update selects
+and pauses for it only when ready. That behavior matches this supplied-manager0
+initialization path; actual entry-owned ordering is corrected below.
+Shared PAL3A policy is unchanged. Controlled native completion cases
+remain excluded from owned replay. Nonempty combined-action redirects,
+allocation-failure behavior, natural group/model/render clocks, PAL3A artwork,
+ordinary encounters, full-pose and unsupported actions/graphics remain gated.
+
+**Entry-owned command order and capacity.** Local original initializer
+`512e6d` registers entry `513eb0`. Executing that allocated entry through actual
+`5137f0` shows that it allocates persistent `513840` **before** retiring itself:
+entry0 becomes manager1/free0, not manager0/free1. Its camera-group registrations
+execute; group storage is then cleared under the supplied ready/idle setup.
+This does not establish natural entry-camera or constructor completion.
+
+Four capture-leaf histories/102 frames establish the changed ordering. If the
+selector publishes on P, manager1 consumes on P+1 and allocates earlier action0
+after the scan has passed it. The source remains ready11500/held/not-preparing,
+with no action startup that update. Action0 starts before manager1 on P+2;
+the other ready source still opens its wheel on P+2, after selector update.
+This is ascending-slot scheduling, not an arbitrary extra admission delay.
+
+Twelve actual `514870` histories/396 frames cover sources0/4, raw ranks0..2
+and another source ready/not-ready. Preparation starts on P+2. With another
+ready source, manager1 pauses the same update before the scalar tick, so
+initial preparation progress is0, not the supplied-manager0 control's192
+at16ms/rank0/speed20. Four more histories/84 frames execute actual `513fd0`,
+group11 registration/kickoff, meter resets, waiting and `4fe550/50a8f0`
+actor acquisition under entry-owned order. Consumption leaves the actor
+unacquired; initialization/acquisition occur on P+2. The three middle
+camera/movement/hit/return callbacks remain no-ops; no completion is supplied.
+
+The live host now scans command slots before manager1, consumes UI/adopts
+the next source, then scans later slots and advances meters. Direct core
+advancement still performs a full scan. This preserves first-free allocation,
+earlier/later preparation-to-cast handoff, and source pause before ticking.
+The portable regression exercises both earlier and later first-free action
+slots. Old explicitly supplied-manager0 host controls retain that placement
+rather than being relabeled as entry-built.
+`PAL3_ENTRY_SPELL_PREPARATION_ORACLE` checks1584 actual-art/core frames;
+`PAL3_ENTRY_ATTACK_INITIALIZATION_ORACLE` adds336. Asset-backed physical
+Spell target and overlapping Attack tests exercise80 and64 variants over
+sources0/4 and four viewports, covering both placements, cancellation/
+invulnerability and other-source readiness. Raw-rank3 Spell startup is also
+covered by the owned host; the earlier preparation-only controls cover
+ranks0..2, with actual rank3 cast-boundary controls below.
+
+Twelve actual `515b20/515c50` capacity controls cover Attack/Spell/Defend,
+direct manager0 and actual entry-built manager1, and first/last reusable holes.
+With supplied occupied-action used flags, the1024 native slots have room
+for1023 actions because the persistent manager occupies one. Actual first-free
+allocation/copying reuses native0 when manager1 owns slot1. The owned queue now
+reserves that persistent slot, and full-queue/hole regressions preserve pending
+selection hold, IDs, RNG, resources and Spell credits on safe rejection.
+The native warning MessageBox is explicitly bypassed, including its
+near-capacity warning; modal UI and native failed-command recovery are **not**
+accepted. Natural scheduler/main/render/model clocks, combined executors,
+PAL3A artwork, ordinary encounters, full-pose and unsupported graphics/actions
+remain gated. PAL3A shares the fundamental ordering/capacity policy absent
+contrary original evidence.
+
+Verification:104 targeted portable regressions and11 original-art/core/host
+tests pass, including the1920 new entry-owned art/core frames and both
+real-model host tests. Default `shared`/`yaobow` and PAL3A-only
+all-target checks pass; formatting/diff checks remain part of the gate.
+
+Eight entry-owned cast histories/272 native frames now execute actual
+`514870` and `514ae0` for sources0/4, raw ranks0/3 and another source
+ready/not-ready. Preparation0 allocates cast2 before retiring itself, with
+manager1 between them. Rank3 initializes the cast on P+2, not P+1; manager1
+can select/hold the other ready source in that same P+2 update before cast2
+holds the caster and resets both meters. Rank0 supplies its scalar threshold
+only after actual initialization, then initializes cast2 on P+3. This is
+not natural preparation completion. Actual group14 allocation, all seven
+registrations, kickoff and persistent waiting execute; all seven model/FX
+callback bodies remain no-ops, with no damage or group completion acceptance.
+
+`PAL3_ENTRY_SPELL_CAST_ORACLE` binds1088 actual-art/core frames to the owned
+queue, including instant casting with the next source's wheel already open.
+The80-variant physical host test adds raw-rank3/other-ready cases for both
+placements, using actual316/321 assets, retained authored casts, source holds
+and initiative pause. The dedicated ignored test
+`shipped_entry_owned_commands_match_original_frame_order` requires all three
+entry-owned preparation/Attack/cast oracle variables and checks3008 frames
+over four viewports. It cannot silently skip these controls when an unrelated
+optional legacy oracle variable is absent.
+
+The entry-owned defer window also exposed a host ownership gap: unloading
+the source entity after admission could advance the command clock and
+initialize scalar command state before presentation validation failed.
+Queued source ownership is now checked before the host clock or command
+scan, reusing the existing active-role/manual-playback owner check and
+blocked-host policy. Sixteen actual-asset controls cover Attack, Defend and
+ordinary/instant Spell, sources0/4, and individual source versus arena unload.
+No clock, meter, MP or presentation startup occurs after invalidation.
+These are owned runtime lifetime regressions, not native entity-unload
+semantics or ordinary encounter acceptance. Existing death/interruption and
+both-title follow-release/captured encounter-owner regressions remain required;
+the historical initial-navigation snapshot is still not a mutable live planner.
+Latest verification passes104 portable and15 original-art/core/host tests,
+default `shared`/`yaobow` and PAL3A-only all-target checks, and formatting/diff
+checks. Queued target rebinding, full native source-slot lifecycle,
+group14 model/FX completion and windowed/GPU scope remain unaccepted.
+
+**Target invalidation feedback and queued target owners.** Sixteen original
+physical Attack/Spell301 histories/380 frames now vary battle-row life242,
+presence241 and HP24c after a real hover selected slot8. The first dead update
+retains raw8 but clears its model112/label118 feedback. The next update selects
+fallback5. If all opponents die, that next update instead completes without
+a command, then returns through the existing delayed wheel/Spell path.
+Restoring8 after fallback does not steal selection back without a new hit.
+An earlier first-frame-only interpretation missed this delayed retarget.
+The live native-skinned UI now retains one update of invalidation before
+reselecting or returning; invalid Attack feedback clears immediately rather
+than keeping a stale highlight. Functional fallback remains immediate, and
+safe command admission/effect validation is not relaxed.
+
+`PAL3_TARGET_INVALIDATION_ORACLE` is required by
+`shipped_target_invalidation_matches_original_frames`. It binds12 life/death/
+revival histories to1144 actual-art frames across four viewports, including
+automatic all-dead return and canceled Spell repaint. The existing actual-
+actor target test adds32 life-loss/fallback/revival sequences with real
+overlapping scene hit boxes before continuing ordinary physical confirmation.
+These supply logical death/revival, not natural damage/reaction or actor
+removal. Four presence-only histories are native-only: supplied controller
+pointers retain stale flags after their manager-row presence clears, even
+after fallback5. This is not a valid loaded-model/slot lifetime policy and is
+not copied into the runtime. Native hit/facing, row population/disabled flags,
+device/audio/camera/model/render leaves remain controlled; cancellation is
+outside the returned list to avoid claiming unowned cached-row eligibility.
+
+The deferred unload regression also reproduced a still-live target's clock
+advancing before failed presentation validation. Queued Attack and Spell
+target masks now preflight required live target owners alongside the source
+before clock or command scanning. Logically dead/removed targets remain for
+existing cancellation/effect rules rather than requiring active models.
+The real-asset matrix expands16 to24 cases across source/target/arena unload,
+Attack/Defend and ordinary/instant/group/single Spell for sources0/4. It preserves pending
+IDs, clocks, meters, RNG, MP and Spell credits on blocked ownership. This
+does not establish target rebinding or the full native source-slot lifecycle.
+Shared PAL3A policy, follow-unload/captured encounter-owner protection and
+all ordinary encounter/full-pose/unsupported action/graphics/art/GPU gates
+remain unchanged; a mutable live navigation owner is still required.
+Verification:104 portable regressions and16 original-art/core/host tests pass,
+including1144 new invalidation art frames,32 live hit-box lifecycle sequences
+and24 deferred unload cases. Default/PAL3A all-target and formatting/diff
+checks pass. No commit was made.
+
+**Group Spell masks and missing scene resources.** Eight original Spell321/
+mode4 histories/228 frames now cover sources0/4, single-target death,
+all-dead return, revival and physical confirmation. The copied group packet
+mask drops a dead member immediately and includes a revived member again;
+selection remains usable while another member is eligible. The existing
+shared UI already follows this group-mask rule, independently of its anchor.
+`shipped_group_target_masks_match_original_frames` requires
+`PAL3_GROUP_TARGET_INVALIDATION_ORACLE` and binds912 actual-art frames,
+including the exact eleven mask bytes in the original published packet.
+The80-variant physical Spell host regression now includes16 ordinary/instant
+dead-member confirmation/startup sequences and8 revival/cancel sequences,
+using Spell316/321, sources0/4 and the production entry-owned manager order.
+These supply logical death/revival; they do not establish natural damage,
+removal, target rebinding or effect execution.
+
+The scene-loader prerequisite check found named item POL/CVD/default-POL
+branches unwrapping missing resources before publishing source metadata.
+They now retain the unloaded kind0 source slot, without a phantom entity or
+cached bounds, instead of panicking. Thirty-two initial-load fixture cases
+cover PAL3/PAL3A, synchronous/deferred loading, normalized layers, empty/
+missing POL/CVD/default names and valid models on either side. Source
+ordinals, visibility, footprints and trigger registration remain intact.
+Another32 fixture cases require a model footprint and still reject kind0;
+missing resources are not silently admitted as usable navigation owners.
+Four original missing-resource controls were re-executed successfully;
+native retained placeholder pointers are not copied into Rust ownership.
+This initial-load failure handling does not bind mutable replacement/cache
+lifetimes or make the historical navigation snapshot a live planner.
+Ordinary encounter, full-pose, unsupported action/graphics and PAL3A-art
+gates remain closed.
+Verification passes156 portable combat/scene/follow/encounter regressions and
+17 original-art/core/host tests, default/PAL3A all-target checks and formatting/
+diff checks. No commit was made.
+
+**UI-held actors before command admission.** An original-actor/art regression
+reproduced host time advancing from0 to0.016 after the selected source unloaded
+while its wheel was open, before any command existed. UI ownership now includes
+the selected source, current highlights, the hidden completed selector command
+and the published pending command. Required live actor owners are checked before
+host time or command scans, rather than only after an ActionId is allocated.
+Loss uses the existing blocked-host/canceled-selection policy; logically dead/
+removed targets retain existing command/effect handling. A second regression
+reproduced acquiring an already-unloaded ready source. Manual and automatic
+source selection now require an active, manually owned actor as well as an idle
+task/presentation owner; automatic selection can take the healthy other source.
+
+The real-asset UI-owner test covers30 source/target unload cases across wheel,
+Spell list, active Attack/single/group Spell and pending Attack/Spell/Defend,
+plus two unavailable-source acquisition controls. The physical Spell test
+expands80 to112 variants, adding32 source/group-member unload sequences during
+hidden completion or publication across sources0/4 and four viewports. No
+clock, MP, Spell credit, RNG or cast startup is consumed after ownership loss.
+Existing original-frame/art replay also checks the required UI actor masks
+against source/model feedback and upcoming publication, including original
+group packet bytes where recorded. These are CPU host/real-art ownership
+regressions, not natural model unloading or windowed/GPU acceptance.
+
+Sixteen additional original entry-owned histories/268 frames clear source
+life242/HP24c, optionally timeline30, during wheel/list/Attack/Spell selection.
+The supplied source selector/hold remains active. All16 are explicitly
+native-only: source flags alone do not execute the natural death/notification
+producer, and controlled per-model/render leaves cannot establish its cleanup
+policy. Do not copy this retention into the owned runtime or weaken safe
+logical-death cancellation. Those flag-only histories did not establish the producer;
+the only direct text call found to selector-clear4dc510 is normal manager
+consumption at513e23, not a proven death notification or exclusion of indirect
+callers. Mutable source-ordinal navigation/pass-state/model lifetimes remain
+unbound: the historical OnceCell and no-rider switch projection are still not
+live follow planning. Both-title follow-unload/captured encounter-owner
+regressions pass, and ordinary encounter/full-pose/unsupported action/graphics/
+PAL3A-art gates remain closed. Verification:156 portable and18 original-art/
+core/host tests, default/PAL3A all-target checks and formatting/diff checks pass.
+No commit was made.
+
+**Fatal selected-source notification and UI retirement.** Twenty-four local
+original histories/402 frames now compose actual HP mutation `4f2c70` with
+`5136d0` cleanup, source-matched `4dc560` cancellation, `4fcd50` group
+cancellation, `4db710` meter reset and `4df2f0` selector release. Sources0/4
+cover stable wheel, Spell list, Attack target and Spell target, each with
+fatal current-source, nonfatal current-source and fatal other-source controls.
+The fatal current source loses model/label feedback immediately. Wheel/Spell
+target releases the selector on the next update; Spell list/Attack target
+first becomes entirely hidden while retaining the dead source index and global
+pause, then releases on the second update. The dead source's meter hold clears
+on the first update, independently of that retained selector index. The other
+ready source opens on the update after release. Nonfatal damage or the other
+source's death does not cancel the current selector.
+
+The owned host now forwards actual pending-death notifications to the UI.
+Repeated notification is idempotent; feedback and staged commands clear at
+notification, input cannot publish a stale command during retirement, and
+selection release also releases the UI-owned pause. Raw source unavailability
+without that notification still follows the immediate safe cancellation path.
+That first pass measured stable list/Attack retention only; the following
+milestone extends opening/completed/input boundaries, not published dead actions.
+The shared PAL3/PAL3A implementation keeps existing title-specific data/art gates.
+
+Mandatory original-art replay binds all402 frames at four viewports
+(1608 frames), including HP, source index, hold, pause, feedback and physical
+wheel/list/target state. Another24 real-actor/art host cases cover the same
+source/phase/damage matrix, retained-frame duplicate notification, no stale
+Defend admission and next-source reselection without MP, Spell credit or RNG
+consumption. This host fixture drives the real HP/death-notification owner,
+not natural damage markers or the complete hit/reaction lifecycle.
+The native fixture deliberately hides model110 to suppress number/reaction
+group6 admission; alpha `50ab10`, actor-reset `50a200` and widget-badge-disable
+`4db9c0` remain controlled leaves. The badge call is not a timeline30 disable.
+Body-task cancellation/render clocks, transition races, combined group12,
+live follow/navigation, ordinary encounters, full poses, GPU and PAL3A-art
+acceptance remain outside this milestone. Verification passes157 portable
+regressions and24 original-art/core/host tests, including existing fatal-marker,
+guard, opacity, casting, UI-owner and physical input regressions. Default/PAL3A
+all-target checks and formatting/diff checks pass. No commit was made.
+
+**Fatal-source opening/completion and wheel-input boundaries.** Another72
+original histories/1236 frames cover sources0/4, Attack/Spell wheel-command and
+wheel-exit, target queued/open/active/hidden-completed, and already-published
+commands, with fatal-source/nonfatal-source/fatal-other controls. Native Attack
+opening and hidden successful completion retain the same extra hidden update
+as active Attack; the owned selector previously released too early after a
+confirmed target. Opening and completed Spell still release on the first update.
+The shared PAL3/PAL3A phase owner now preserves the verified Attack ordering.
+
+A second reproduced gap was the old wheel's pressed/hover state at death.
+Global widget input still runs before selector cancellation hides the wheel.
+Sixteen additional original Attack wheel histories/160 frames vary held/released
+input inside/outside the button, and four Magic histories/44 frames verify the
+same-update list callback. Wheel input now advances against its previously
+enabled controls before retirement, without admitting a command. An Attack or
+Magic release can register another selector callback, adding a hidden update;
+Magic also emits `wa003` even though its list never paints. Existing button
+states survive the hidden handoff as in the original, instead of displaying a
+stale pressed image on the next source. Input stays suppressed after the old
+wheel is hidden, and raw unnotified source invalidation keeps its safe fallback.
+
+The mandatory three-oracle art test replays88 histories/1338 frames across four
+viewports (5352 frames), checking HP, source identity, logical model/label masks,
+pause, UI-held source meters, pending commands, wheel/list paint, button states
+and audio. A completed accepted target remains a required owner even when the
+next frame's death prevents its publication; the owner oracle no longer infers
+that hidden ownership solely from a future pending packet. Controlled
+action-body histories remain UI projections, not owned preparation/effect
+acceptance. The physical Attack host test expands64 to96 variants, adding32
+real-actor/AABB cases for source death after hidden completion or publication,
+with another source ready/not-ready. Actual HP mutation and `receive_damage`
+drive the notification/reaction owner; no stale ActionId, melee startup, RNG or
+MP spending occurs, and hidden retention/pause release precedes reselection.
+These are not natural hit-marker or windowed/GPU histories.
+
+Four fatal-source/already-published original histories are explicitly native-only:
+the manager copies the dead source's pending packet before the controlled action
+leaf runs, while an old cancellation task survives source clearing/reselection.
+Those capture/reset/retire leaves do not establish actual dead-source Attack or
+Spell validation, resource consumption, effects or callback cleanup. The owned
+runtime continues dropping the stale pending command; do not copy the apparent
+dead action or second-source cancellation from these incomplete controls.
+Actual body validation/retained-selector cleanup and Defend publication races
+are the next native dependency. Existing badge/alpha/actor-reset/model110
+controls, missing natural body/render clocks and PAL3A-art scope remain as above.
+
+Both-title follow/unload and retained encounter-owner regressions still pass.
+Raw clearance writes already have a mutable owner, but `script_path_cell`
+explicitly requires live occupancy metadata; neither the historical OnceCell
+snapshot nor the no-rider switch projection supplies mutable source-ordinal
+model/pass-state lifetimes. No live planner or ordinary encounter gate is
+enabled by this UI work. Full-pose, unsupported action/graphics and GPU gates
+remain closed. Verification:157 portable and25 original-art/core/host tests,
+default/PAL3A all-target checks and formatting/diff checks pass. No commit.
+
+**Canceled-target death and return callbacks.** Another24 original
+histories/612 frames cover physical right-cancel completion, the next return
+callback and the restored wheel/list, for sources0/4 and Attack/Spell, with
+fatal selected/other-source controls. Attack's hidden canceled completion
+retains the extra update just like hidden successful completion; the owned
+selector previously released the source and global pause too early. Its
+already-queued wheel return still emits `wa003` if death arrives before that
+callback runs, even though no wheel paints. Death before the return callback
+is queued suppresses that cue. These are separate measured phases, not a
+generic sound on death. Spell's hidden canceled completion releases on the
+first update, while the restored list retains its normal extra update.
+
+The mandatory transition art test now requires
+`PAL3_FATAL_CANCEL_RETURN_ORACLE` alongside its previous three oracles:
+112 histories/1950 original frames across four viewports (7800 replay frames).
+It verifies retirement, source identity, pause, independent meter release,
+paint, button states, feedback, HP, pending commands and audio. Cancel-return
+Spell controls keep the pointer outside the list rather than incidentally
+hovering another unsupported spell; unsupported row/action gates are unchanged.
+The physical Attack host test expands96 to128 variants, adding32 actual
+right-cancel/`receive_damage` cases at hidden completion/return, with another
+source ready/not-ready. No stale command, melee startup, RNG or MP spending
+occurs before safe reselection.
+
+**Published fatal-source initializer evidence, not body acceptance.** Eight
+additional original histories/212 frames replace the old capture-only action
+leaves with actual Attack `513fd0` initialization and Spell `514870` preparation.
+Both sources0/4 have fatal/nonfatal controls; snapshots inspect the actual
+used action slot0, initialization flag, source HP/MP, group ownership and
+preparation/state requests. Callback entry alone is not successful admission.
+The controlled dead-source Attack still passes its target validator, registers
+group11 and acquires the actor; the middle movement/hit/return callbacks remain
+no-ops. In contrast, the fatal-source Spell callback retires without preparation
+or actor-state4, while its healthy control prepares normally. MP stays unchanged
+through this measured initialization window.
+
+In both fatal controls the old selector-cancel task still survives source
+clearing and briefly clears the next selected source. All eight histories
+remain native-only: suppressed natural reaction group6, controlled actor
+reset/model clocks and incomplete body/effect completion do not establish safe
+dead-source Attack execution or natural selector handoff. The owned runtime
+continues dropping stale pending commands, not copying that apparent admission
+or second-source cancellation. Defend publication is measured below; natural
+body/reaction ownership remains a dependency. Ordinary encounters, full poses,
+unsupported actions/graphics, windowed/GPU and PAL3A-art gates remain closed. Verification:
+157 portable and25 original-art/core/host tests pass, as do default/PAL3A
+all-target and formatting/diff checks. No commit.
+
+**Defend publication and nonfatal reaction-owned selection.** Another36
+original histories/456 frames cover source0/4 Defend press, release and
+publication, selected/other fatal and selected nonfatal HP changes, with another
+source ready/not-ready. Actual `515760` allocates group19's three callbacks in
+entry-owned slot0 and resets/releases the source meter. The source named by
+the packet, not necessarily the originally selected source, owns Defend: an old
+pressed button can release on the healthy source selected after death.
+
+The mandatory `PAL3_FATAL_DEFEND_WHEEL_ORACLE` art/core replay binds28
+histories/348 frames at four viewports (1392 frames), including the copied
+Defend command, source-only owner mask, UI pause, living meter clocks, source
+handoff, HP, paint and audio. Eight fatal release/publication histories remain
+native-only. Death on the release update can leave a stale pending packet with
+no selected source and no admission; without another ready source it remains
+pending in this control. Death after publication still reaches actual guard
+initialization under controlled group19 bodies. Its old cancellation latch
+survives source clearing; without reselection the callback is not drained.
+The owned runtime discards these stale commands. Pre-selector dead-meter
+clocks are not bound: badge disable and actor reset/model clocks remain
+controlled, as do group19 acquire/guard/release bodies in these originals.
+
+A separate reproduced implementation gap required actual nonfatal notice
+admission, not just changing HP. Eight original histories/88 frames enable
+visible `4f2c70` group6 and actual `4fee60` -> `50b070` mode3 task allocation,
+with selected/other-source and notice/no-notice controls. An allocated source
+reaction makes native `50a6f0` report busy, but **does not cancel an already
+selected source**: the wheel still publishes Defend. A reacting other source
+is correctly unavailable for automatic acquisition. Number drawing/wait,
+CRT registration and group19 bodies are controlled; allocated reaction tasks
+are not dispatched through `50eb00`, so natural model completion is not
+established by these traces.
+
+The shared PAL3/PAL3A host now retains an existing selector only through its
+validated, unowned reaction queue. Automatic acquisition still uses real idle
+state; raw busy/unavailable, unloaded and stale owners do not get this exception.
+UI-owned reaction playback is validated before clocks/scans, fixing a second
+reproduced gap where stale reaction capture previously failed only after time
+advanced. The physical host test requires
+`PAL3_NONFATAL_SELECTOR_REACTION_ORACLE` as well as the Defend oracle and runs88
+real-actor input replays across two viewports. It compares native source,
+labels and widget audio, admits only the live guard, preserves `z05` while the
+guard waits, then verifies one `z14` activation and held `z141`, without MP/RNG
+spending. Owner-invalidity controls expand32 to36, including reaction-source
+unload and stale playback before clocks. Other selected reaction command types
+are investigated below; preparation-pose and rejection ownership remain
+dependencies. No unsupported action gate is relaxed.
+
+The16 original resource/grid scene-teardown controls and both-title portable
+follow/unload/encounter-owner regressions still pass. Loaded object cache
+publication occurs before scene entity attachment; restoration/chest/model
+changes still do not provide a mutable source-ordinal navigation owner. No
+live planner is bound from that historical snapshot. Verification:157 portable
+and27 original-art/core/host tests, default/PAL3A all-target checks and
+formatting/diff checks pass. Ordinary encounters, full poses, unsupported
+graphics/actions, windowed/GPU and PAL3A-art gates stay closed. No commit.
+
+**Selected reactions now admit supported Spell commands.** Another28 original
+histories/844 frames compose actual visible nonfatal group6/task allocation
+with Attack target confirmation, Spell list/target confirmation and normal/
+instant Spell initialization. Sources0/4 have selected/other-victim and
+notice/no-notice controls; instant-rank controls vary selected-source notice.
+The original still publishes one command for the reacting selected source.
+A reacting other source remains unavailable for automatic acquisition.
+
+Actual `513fd0` validates/initializes Attack group11. Actual `514870` starts
+normal preparation and calls actual `50a8e0`, which writes pending mode4 at
+actor+`19a4`; it does not clear an unowned reaction. Instant preparation requests
+mode4 followed by actual `514ae0` mode2/group14 initialization. Actual `4fe550`
+acquires protected group ownership while preserving the allocated unowned
+reaction. These traces supply initial pending state0, neutral statuses, original
+owned catalogs and rank, remembered Wind tab and no scene hits. Number drawing/wait, CRT
+registration, Attack's middle movement/hit/return and casting's middle/release
+callbacks remain controlled. Allocated reactions are not dispatched through
+`50eb00`; no natural reaction/default-pose/body/FX completion is established.
+
+The mandatory `PAL3_SELECTED_REACTION_COMMAND_ORACLE` physical host replay
+covers56 runs/1688 compared input frames across two viewports. It uses shipped
+art/GDB and representative101/102 actor models, primes the remembered tab with
+real input, and checks source, labels, widget audio, one deferred admission and
+target5. Enemy meter rates0 and HP50/100 match the supplied native target
+fixture; real scene hit boxes are checked to be empty at confirmation. Existing
+Attack handoff already passes. The actual Spell gap reproduced as `NotReady`
+on source0/list/visible selected reaction at frame28, before any admission.
+
+The shared PAL3/PAL3A host now allows an already-confirmed supported Spell
+through its validated unowned reaction queue, sharing the selector's trusted
+capture check. It still rejects arbitrary busy/protected, unloaded and stale
+owners; automatic acquisition still uses actual idle. Normal preparation runs
+alongside the preserved `z05`; instant casting/Attack transfer the queue to their
+existing group owners without discarding it. The bounded replay spends no
+MP/RNG or spell uses and emits no hit/effect. Separate real-model updates verify
+that the normal-preparation reaction can drain without losing preparation;
+that check is not a native preparation-pose or model-clock comparison.
+
+**Preparation default selection.** Twenty-four
+additional original `50a8e0`/`50b430`/`50bbd0` controls use modes2/4,
+sources0/4, living/dead roles and empty/active/finished-allocated tasks. For a
+neutral living caster with no dispatchable task, mode4 selects original pose34
+(`z061`), while mode2 selects pose32 (`z04`); dead roles select `z18` instead.
+An active task prevents this default selection. A finished-but-allocated task
+already permits it, although actual-idle acquisition still requires allocated
+count0. Task states are supplied, not naturally cleaned up; `50a210` model
+application and the active callback are recorded leaves. Preparation-specific
+`z061` ownership, playback and retirement were not established by these controls
+alone; the live binding below closes that bounded dependency. Full-pose
+admission remains closed.
+
+Default/PAL3A all-target checks,157 portable regressions and28 required
+original-art/core/host tests pass, including the existing36 stale/unloaded UI
+owner cases and physical Attack/Spell/death/Defend regressions. Formatting/diff
+checks pass. Movement inspection additionally follows deferred publication
+through the object-phase boundary and actual broken-chest replacement:
+replacement removes/adds by entity name without refreshing the ordinal model
+cache. It still cannot supply a mutable follow/navigation lifetime owner.
+Ordinary encounter, unsupported action/graphics, windowed/GPU and PAL3A-art
+gates remain closed. No commit.
+
+**Live preparation defaults now retain their own playback owner.** The actual-art
+reaction-command replay reproduced `z04` instead of `z061` after a selected
+caster's reaction drained. The shared PAL3/PAL3A host now preflights `z061`
+before admitting a supported player Spell and selects it only when no actor
+callback is dispatchable. An active reaction retains `z05`; completion still
+waits until the next scan to select `z061`, with no intervening `z04`.
+Finished-but-allocated tasks permit this default without becoming actual idle.
+Repeated default selection preserves both role and mesh playback generations.
+
+The pose follows the live, started command's **Preparing** phase, not the
+timeline's `preparing` bit. Fourteen original entry-owned preparation controls
+cover sources0/4, continued preparation, readiness, silence, enemy removal,
+interruption, fatal HP and unready rejection. Actual `514870` requests mode4 on
+initialization and mode2 at readiness/retirement. Enemy-removal cancellation
+can leave the scalar preparing bit set; an earlier allocated cast slot likewise
+waits for its next scan after mode2 was already requested. Both must release
+`z061` rather than retain it until `SpellReady`. The host transfers its capture
+to casting, restores the existing appropriate idle on cancellation, and
+relinquishes it to an owned reaction/ending. Silence is still a controlled
+native condition leaf, not newly admitted rendered status behavior.
+
+Two additional original selector controls retain a defending flag: mode4 still
+selects pose34, while mode2 selects pose42 (`z141`). Two actual-art command
+histories now finish real Defend groups, free an earlier other-actor command
+slot, and start preparation before the source's retained Defend entry is
+scanned. This reproduced a stale guard-idle capture after `z061` takeover.
+Preparation now relinquishes that old capture; cancellation back to `z141`
+captures the guard idle again so its subsequent expiry can restore `z04`.
+The original priority controls supply the defending flag and do not compose
+the native Defend/Spell command history.
+
+Eight original model histories/640 frames execute actual `50a210`,
+`536ce0`/`536c50`/`536ac0`, default `GotoAction(name,0)` and the native model
+update using real101/102 `z061` durations, rates0.5/1 and intervals1/60 or0.125.
+The default enters native descriptor state1 and advances its tick while80
+repeated default requests issue only one `GotoAction`. `536ce0` controls
+material transition, not repetition. These fixtures supply warm resources and
+zero geometry; they do not prove native vertex sampling, loop seams, cold
+loading or exact integer-tick equivalence to the owned floating animation clock.
+
+Four further histories/155 frames compose actual `50b070`/`50eb00`, task
+cleanup, two warm original `z061`/`z05` resources including named markers, native
+model update, over-message production and consumption, and default application.
+They produce `z061 -> z05 -> z061`: over removes the reaction without changing
+that scan's pose33, then the next scan chooses pose34. Mode4 is supplied directly;
+HP production, command initialization and full outer-manager ordering are not
+part of these four controls. Audio/footstep/ancillary services remain leaves.
+
+The mandatory `PAL3_PREPARATION_RETIREMENT_ORACLE`,
+`PAL3_PREPARATION_MODEL_FRAME_ORACLE` and
+`PAL3_PREPARATION_REACTION_MODEL_ORACLE` actual-art host test covers38 fixtures:
+ten supported retirement controls, eight repeated-default runs, four reaction
+lifecycles, twelve unloaded/stale role/mesh/active-or-completed reaction owners,
+two finished-allocated controls and two live held-guard takeover/return controls.
+Rejection precedes clocks/meters.
+The reaction comparison checks the original pose sequence and next-scan
+ownership transition, not equal absolute completion frames. The existing
+56-run physical UI replay also now checks `z061` after preserved reactions drain.
+
+All157 portable and29 required original-art/core/host tests pass, along with
+default/PAL3A all-target checks and formatting/diff checks. The eight original
+failed-resource recovery histories also pass again for the movement dependency.
+Broken-chest replacement still removes/adds by entity name without refreshing
+source-ordinal model metadata; the historical initial snapshot remains
+unsuitable for live follow/navigation. Mutable source/model/pass-state ownership,
+natural render/FPU clocks, full manager/body/FX composition, windowed/GPU and
+PAL3A artwork remain unbound. Ordinary encounter, full-pose and unsupported
+action/graphics gates remain closed. No commit.
+
+**Completed group target packets retain their confirmed bitmap.** Sixteen
+additional local-original histories/560 frames cover Spell321/mode4, sources0/4,
+steady targets, one selected target dying, all selected targets dying, and an
+initially omitted target reviving, with/without an allocated source reaction.
+After actual `4fd3d0` callback completion, the next `4dee80` scan copies the
+packet and calls `4f7820`. That validator accepts a group if any cached selected
+member remains enabled and eligible; it does not refresh the bitmap. Partial
+death therefore retains the dead member's bit, while revival does not add a
+previously omitted member. An empty intersection returns to the previous Spell
+selector before setting pending, retaining the selected source and its reaction.
+Native in-range single indices are accepted unconditionally by this routine;
+that unsafe behavior is deliberately not adopted.
+
+The mandatory `PAL3_COMPLETED_GROUP_PACKET_ORACLE` shipped-art host replay
+covers32 histories/976 compared input frames across both viewport sizes and
+real101/102/B06 models. It reproduced rejected partial-death packets before the
+fix. The shared PAL3/PAL3A path now separates fresh selection (exact current
+bitmap) from deferred packet admission (a surviving selected member), retaining
+core per-member existence, equipment/boss/capability and model-lifetime gates.
+The physical replay compares source ownership, labels, enemy model-selection
+flags and audio through publication or selector return, then checks deferred
+admission, unchanged cached masks, retained source reactions, and no MP/RNG/use
+spending. Party model effects and the post-publication native manager are not
+part of this comparison. Portable cases additionally reject missing cached
+members and an empty eligible intersection without weakening fresh selection.
+
+These controls supply role-enabled/HP changes rather than running a damage or
+revival producer. The original source reaction uses actual `50b070` allocation,
+but does not dispatch its model callback; CRT registration `553041` is a no-op
+leaf. Row/widget/hit/device/audio/render leaves retain the inherited controlled
+scope. The host supplies the corresponding reaction notice and runs its owned
+model tasks; this is not new natural HP/full-manager/FX/GPU acceptance. All158
+portable and30 required original-art/core/host tests pass. Mutable scene-ordinal
+navigation remains a separate prerequisite; ordinary encounter, full-pose,
+unsupported action/graphics and PAL3A-art gates remain closed. No commit.
+
+**MP loss after confirmation does not reopen the Spell selector.** Sixteen
+additional local-original histories/560 frames run physical Spell301
+publication and actual entry-manager/`514870` initialization for sources0/4,
+with/without a selected-source reaction and another ready party source.
+Supplying source MP0 after publication still admits preparation, requests mode4,
+releases the old selector and selects the other ready source on the usual later
+scan. It does not reject the pending command and reopen its Spell panel.
+
+The shared PAL3/PAL3A path now distinguishes fresh commands/selections from
+confirmed packets. Fresh requests still require affordable MP. Confirmed
+packets retain living/enabled/nonremoved source, ownership, readiness,
+busy/combined-action, target capability and model-lifetime gates, but do not
+repeat the MP check during preparation admission. This corrects the actual-art
+`InsufficientMp` mismatch rather than broadly disabling cost validation.
+
+Affordability is still checked when `500220` first starts its casting callback.
+If MP remains insufficient, that callback ends without `z06`, visuals, damage,
+costs or use credit, and the owned group cleans up normally. The mandatory
+`PAL3_PUBLISHED_SPELL_MP_ORACLE` plus `PAL3_PARTY_CASTING_ORACLE` actual-art
+test covers32 physical histories/1120 compared input frames with real101/102/B06
+models, then16 zero-MP continuations through this late rejection and complete
+group release. These continuations supply the preparation threshold and close
+any other source's UI; they are not a composed original full-manager/model
+clock. Portable cases keep fresh MP rejection and reject dead/disabled/removed
+sources even with a confirmed packet.
+
+Ten additional raw original effect-dispatch controls cover sources0/4 with
+MP0/1/cost-1/cost/100. Invoking `4ef8b0 -> 4f1070` directly still applies damage,
+clamps the debit to available MP and grants one use: this does **not** justify
+bypassing `500220`'s earlier affordability guard. Those dispatch controls do not
+compose preparation, callback approval or actual model timing.
+The physical histories supply MP rather than running a drain/recovery producer;
+reaction tasks allocate through actual `4f2c70/4fee60/50b070` but their original
+model callbacks are not dispatched. Number/wait, CRT registration, combined
+catalog count0 and inherited widget/device/audio/render leaves remain controlled.
+
+The movement dependency also reran eight original failed-resource recovery
+histories. An owned actual-art `m01/1` object14 broken-chest check found identical
+old/new native-format model boxes for that resource, despite different entity
+owners; it did not reproduce a stale-box bug and no speculative scene patch was
+made. General mutable source-ordinal replacement/removal/restore/pass-state
+ownership remains unbound. Historical initial navigation is still not live
+follow navigation; ordinary encounter, full-pose, unsupported action/graphics,
+windowed/GPU and PAL3A-art gates remain closed. No commit.
+
+Validation for this milestone:179 portable combat/navigation dependency cases
+and32 required original-art/core/host/resource regressions pass, along with
+default/PAL3A all-target checks and formatting/diff checks. The combined run
+passed31 tests; its obsolete pending-MP rejection expectation was corrected to
+unsupported-equipment rejection and that player-spell lifecycle test passed
+on its focused rerun.
+
+**Spell-name banners now paint in the regular and trial combat UI.** The
+group14 name callback no longer only exposes a per-caster boolean to the debug
+window. The shared PAL3/PAL3A callback now publishes one-shot show/hide events
+to two side-owned widgets. Actual `4fd880` and `442d50` controls establish that
+overlapping casts increment a side's visibility count and replace its shared
+caption. Retiring the last writer does not restore an older caption or hide a
+still-owned widget. Even cancellation on the first scan writes the new caption
+before its matching hide; duration equality retains visibility, and only
+strictly greater elapsed time expires the name.
+
+The PAL3 skin loads the shipped `TricknameBack.tga`/`TricknameBack2.tga` images
+and paints the native `[300,30,461,87]` rectangle, cropped bitmap UVs and white,
+centered 20px caption. Actual constructor block `5178a2..517970`,
+text-rectangle block `442a3c..442ab9` and `541160/541210` font selection/glyph
+layout establish the `[308,38,453,79]` text area and fixed native character
+spacing. Caption glyphs still use the host ImGui font: original Windows font
+rasterization is **not** accepted by these controls.
+
+Mandatory `PAL3_SPELL_NAME_ORACLE` controls cover22 original histories/154 scans,
+including both sides, reversed same-side source order, overlapping captions,
+first-scan cancellation and supplied singleton-byte+5 suppression. Actual-art UI
+replay covers616 frames across four viewport shapes. The initial eight real-model
+host lifecycles cover sources0/4/5/10 in both regular and trial UI through banner
+expiry and complete command/group retirement. Party fixtures initialize
+nonselected ready meters to zero; they are not a physical full-manager input
+replay. Existing physical Spell/target/preparation/MP histories remain required
+dependent regressions.
+
+Warm callback/group/widget pointers, font tables and clocks are supplied.
+Catalog lookup, caption-copy, widget-create, image loading, child visibility,
+font glyph drawing and flush leaves are controlled. Live singleton-byte+5
+production and arbitrary cross-source/global group-allocation order remain
+unbound; the host retains its existing supported actor-scan order and unsuppressed
+name path. This is native banner ownership/artwork integration, not full global
+scheduler, windowed/GPU, tint/VFX/audio or original-font acceptance.
+PAL3A shares the callback/ownership logic but its artwork gate remains closed.
+
+Validation:181 portable combat/navigation dependency cases and35 mandatory
+original/art/core/host/resource regressions pass, together with default/PAL3A
+all-target checks and formatting/diff checks. Eight original failed-resource
+recovery histories also pass again. Mutable source-ordinal model replacement,
+removal, restore and pass-state ownership is still missing; the historical
+navigation snapshot is not promoted to live follow/encounter state. Ordinary
+encounter, full-pose and unsupported action/graphics gates remain closed.
+No commit.
+
+**Spell captions also survive the no-art path, and MP recovery respects callback
+approval.** Removing per-caster debug text exposed a regression: regular/trial
+hosts without a native skin had no spell captions. Shared side-owned captions now
+fall back to noninteractive generic text, using the host's read-only casting
+catalog rather than the separate player-spell capability. Enemy-only hosts do
+not acquire player spell selection just to display a name. Actual PAL3 and PAL3A
+catalog tests cover the no-art path; PAL3A's native-art gate stays closed. This
+fallback makes no native layout/font claim.
+
+Ten new original repeated-`500220` histories/44 scans cover sources0/4 with
+recovery before startup, recovery after rejection, MP loss while waiting for an
+idle actor, loss after animation approval and delayed animation startup. An
+uninitialized callback checks affordability on every scan, before its idle wait;
+recovering after terminal rejection cannot restart it. After actual animation
+approval, later MP loss does not block the timed effect. Delaying animation
+approval does not reset the callback's activation timestamp. The existing
+casting core already matches these boundaries; no speculative approval change
+was needed.
+
+The mandatory `PAL3_CASTING_MP_BOUNDARY_ORACLE` extends the name-host regression
+to28 real-model lifecycles:16 regular/trial and native/no-art lifecycles across
+sources0/4/5/10, plus12 recovery/rejection/post-approval-loss continuations for
+party sources0/4 with and without native art. They check banner visibility,
+animation/effect counts, MP/use accounting, unchanged target HP on rejection and
+complete command/group cleanup. Existing physical confirmed-packet MP,
+selected-reaction, completed-group-mask and player-spell UI regressions remain
+passing dependencies.
+
+The repeated native callback controls supply idle/group/enabled inputs, clocks,
+MP mutations and visual timing; actor animation, visuals and effect-dispatch
+sinks are controlled. The recovery-before-start callback control and earlier
+physical MP0 preparation controls are separate observations, **not** a composed
+original full-manager or natural resource-recovery producer. Owned host
+continuations use the real models/catalog and draw-list UI, not original GPU
+rendering.
+
+Further inspection found singleton-byte+5 writers in `5061a0`'s selected script
+record+0x64 and script setter `4e15cf`. Neither proves a user setting or
+fast-forward binding. Its live producer remains unbound and the supported name
+path remains unsuppressed.
+
+Validation:182 portable combat/navigation dependency cases and11 focused
+original/art/catalog/host/resource regressions pass, together with default and
+PAL3A-only all-target checks and formatting/diff checks. Eight original
+failed-resource recovery histories pass again; the mutable source-ordinal
+navigation owner is still missing, so ordinary encounters and live follow are
+not unlocked by these controls. Other full-pose/action/graphics gates remain
+closed. No commit.
+
+**Empty spell captions no longer erase a visible native banner.** Eight
+additional actual `4fd880`/`442d50` histories reproduce a renderer mismatch:
+ID0 skips caption assignment but still claims the side widget. A first empty
+caption must show the background; a later ID0 retains the side's previous text,
+including text whose writer has retired. The shared visibility model now
+preserves that distinction, and native drawing paints the background before
+looking up caption text. The generic no-art path preserves the same lifetime.
+This changes presentation only: no spell ID, combined action or other command
+is newly admitted.
+
+The expanded mandatory name oracle covers30 histories/210 scans, and actual
+PAL3 artwork replay covers840 frames at four viewport shapes. Both-title no-art
+catalog checks and the28 owned casting lifecycles still pass. This remains
+callback/widget/artwork integration, not original Windows font rasterization,
+arbitrary global group ordering or PAL3A native-art acceptance.
+
+**Next presentation dependency: resource-feedback ownership, not cosmetic
+randomness.** Sixteen original `4fdb10` histories/64 scans show that numeric
+feedback consumes one draw from the shared gameplay RNG on initialization, then
+reuses its jitter on subsequent scans. Actual `4dfaa0` text-queue submission,
+24px font size, opacity/motion calculations and strict duration retirement
+execute. Callback/manager/actor/text storage and clocks are supplied; projection
+and `sprintf` are controlled. The initial callback artifact omitted viewport
+globals and could not validate finite placement; it has been regenerated with
+800x600 dimensions and finite-coordinate assertions. These controls are not live
+damage-number UI.
+
+Sixteen separate actual `4f2c70`/`4f3020`/`4f31c0` resource controls recover
+notice payloads and durations with successful controlled allocation/registration.
+HP notices are not reconstructible from the clamped HP delta: a requested
+`-350` at HP10 still publishes `-350`, whereas a recovery50 with only10 HP
+missing publishes10, and recovery at full HP publishes0. Invisible, disabled,
+removed and invulnerable HP targets omit the HP notice. A complete money shield
+still allocates a group8 money notice through `4f3430`/`4fdfc0`; a partial shield
+publishes money first, then the remaining group6 HP notice. No independent
+cosmetic RNG or report-derived approximation has been added. Notification-enabled
+Qi/MP calls also allocate group6; the earlier controls used notification-disabled
+calls, which mutate resources without allocating a notice.
+
+**Resource-feedback callback kernel now matches a composed native scheduler.**
+Three original manager histories/33 scans at800x600,1280x720 and400x900 execute
+actual resource mutation, `4fc700` allocation, `4fc7d0` registration, `4fc940`
+activation, `4fca80` scanning, `4fdb10`/`4fdfc0` callbacks, `4dfaa0` text-queue
+submission and post-scan `503cf0` stacking decay. The Rust kernel reproduces
+texts, exact f32 coordinates, colors/opacity, retained X/Z anchors with Y50,
+RNG state/draw count, strict expiry, next-scan retirement and lowest-free-slot
+reuse in these histories. The allocator/scanner in the Rust replay is test-only,
+not a new live manager. Money captures the actor's `19c4` anchor rather than
+numeric feedback's `19b8`, shifts left32 rather than16 pixels and lasts3 seconds
+in the inspected resource path.
+
+The surrounding native `4fc0a0` frame calls the normal scheduler before actor,
+camera and text maintenance, then `503cf0`. Thirty-two additional native controls
+verify that stacking decays by frame delta*30 and clamps negative results to0.
+Offsets **strictly above160** clamp to160 without subtracting that frame;
+exactly160 does decay. This distinction was established by execution rather than
+an inferred inclusive clamp.
+
+Warm actor/context/manager storage, clocks and viewport are still supplied.
+Projection, `sprintf` and the money localization lookup are controlled; the
+deliberately artificial `<Money>` suffix is not accepted as original UI text.
+These controls do not establish full-manager execution, arbitrary mixed
+action/effect ordering, pool exhaustion, reset ownership or original font/GPU
+rendering. The kernel is not connected to the live host and does not change
+gameplay RNG consumption. Resource-time payload capture, one global allocator/
+scan owner and gameplay-RNG interleaving, localization/rendering and the remaining
+miss/critical callbacks remain prerequisites for live feedback. Existing
+PAL3/PAL3A gameplay and artwork gates remain unchanged.
+
+Feedback-kernel validation:185 portable combat/navigation cases and the mandatory
+original-backed feedback replay pass, including all33 composed scans and32 decay
+controls. Default and PAL3A-only all-target checks, formatting and diff checks
+pass. The corrected16 standalone histories/64 scans and16 separate payload
+controls also pass again.
+
+**Resource-time notice publication is now part of the shared scalar API.**
+`CombatVitals` can publish HP/Qi/MP notice candidates at the original mutation
+points, including money-shield spending before the HP notice. The supplied
+publisher reports whether native group allocation succeeded and registers
+accepted notices; it is not a draw callback. Six hundred twenty original controls
+verify payloads, ordering,
+durations, visibility, eligibility, discounts, shield spending and slot10's
+must-fail HP restoration with successful/failed allocation.
+
+Allocation changes more than presentation: visible healing200 at HP30/max100
+returns70 if allocation succeeds, but200 if it fails. Notification-enabled Qi/MP
+also return the capped gain/spending only after successful allocation; otherwise
+they retain their discounted nominal return. The existing notification-disabled
+entry points retain their previous behavior. Overkill HP feedback still publishes
+the requested post-defense/shield loss rather than the clamped HP delta, and an
+invisible actor still publishes money-shield spending. This API consumes no RNG
+and does not attach an independent queue or cosmetic allocator to the live host.
+
+The next dependency is one global group/scan owner, not simply attaching these
+notices after the host's per-actor loop. Twelve actual allocator/retirement/
+generation controls plus a packet-reuse control establish256 slots, lowest-free
+reuse and a modal overload path beginning at count246, **not an allocation limit
+of246**. Those initial controls record root-modal registration as a supplied
+leaf. Twelve additional controls now execute actual `515b20` registration after
+`5159a0` prepares the overload message. Root procedures, group allocations and
+callback registrations consume the **same root generation counter**. Successful
+overload-modal registration consumes a generation even when all256 group slots
+are occupied and group allocation subsequently fails. Those allocation controls
+do not execute the registered `515940` modal body; see the subsequent root-command
+continuation for bounded modal controls. A null-packet allocation
+after retirement resets only the source to-1 and retains the other packet words.
+Normal group generations wrap to1 before reaching `0x7fffffff`.
+
+Two further root-entry lifetime controls execute actual `515b20`, `515c90`,
+`515ce0` and `515c50` against supplied root storage and null packets. Ordinary duplicate
+delegates allocate separate entries; an exact duplicate of the special player
+manager `513840` returns0 without consuming another generation. `515c90` returns
+a delegate-match count, not a slot index, whereas `515ce0` reports whether a
+generation remains allocated. Retirement zeroes the entire0x58-byte root entry,
+removes its generation and permits lowest-free slot reuse. This differs from
+group retirement's retained completion header. Those two controls do not execute
+procedure bodies or the root-frame scan.
+
+The shared `group_scheduler` kernel now supplies256 lowest-free slots,32-callback
+prefixes, activation clocks, delays, cancellation, completion/result polling and
+retirement. Its root interface deliberately leaves modal registration and the
+shared counter with the eventual root owner. Two resource-producing histories/
+eight scans and24 controlled delay/completion/cancel/actor-return histories/
+216 scans execute actual `4fca80`. They compose production resource publication,
+the new scheduler, numeric feedback and the shared RNG: allocations into later
+slots run in the current scan, whereas earlier holes wait until the next scan.
+Zero/nonnegative delays require strictly greater elapsed time from predecessor
+activation, while negative delays require predecessor completion.
+
+Completion recognition is not universally next-frame: a later already-finished
+callback can expose completion in the scan where an earlier callback finishes.
+Actual `4fc9c0` polling across those224 scans also verifies that auto-retirement
+retains a completed header/result until slot reuse; the Rust kernel preserves it.
+Actual `4fe600` calls actor ownership release; the scheduler forwards its
+predecessor's result. Its `50a920` body is supplied in these controls, and the
+production dispatcher still owns that release. A separate33-attempt control verifies the32-callback
+registration boundary and shared generation consumption. These are valid callback
+prefix controls, not acceptance of arbitrary native stale-pointer/reentrant-reset
+behavior; Rust completion handles reject replaced groups/callbacks.
+
+The live host still scans owned presentations by actor slot. Mixed action/effect/
+notice ordering, global capacity/modal handling, reset/cancellation and shared
+RNG timing must be bound before enabling floating UI. The publication API is
+shared by PAL3/PAL3A, but this milestone is not live damage-number UI or new
+encounter/action admission. Root procedure registration must join that binding;
+the existing logical command IDs are not proof of native generation ownership.
+
+Scheduler/publication validation:193 portable cases,15 focused scheduler/resource/
+feedback tests including mandatory native replays, and eleven caption/art/host/
+follow/resource/encounter-return dependency tests pass. This includes the
+existing840 actual-art frames,28 owned casting lifecycles and48 retained-follow
+frames, not a new floating-number UI test. Default/PAL3A-only all-target and
+fmt/diff checks pass. Mutable scene-ordinal/navigation and live follow-planner
+ownership remain unbound; ordinary encounter, full-pose and unsupported action/
+graphics gates stay closed. No original Windows/windowed/GPU feedback acceptance
+or commit.
+
+Root-command storage continuation: actual `513060` invokes `5137f0` before the
+timeline and controller updates. The group scan is reached through the
+`4fc0a0/4fc6f0` tail wrapper, not a direct call to `4fca80` from the root.
+`BattleCommands` now owns1024 physical root slots, including the reserved player
+manager, instead of mapping a separate1023-entry logical array around it.
+The supported cold entry topology consumes an entry generation, registers the
+manager in slot1 and leaves slot0 free. Command allocation, preparation-to-cast
+replacement and retirement now operate on that same storage; mutation of an
+existing command does not consume another generation. Logical `ActionId`s and
+existing actor-task IDs are deliberately unchanged.
+
+The actual command owner also supplies `GroupRoot`: group-scheduler allocation,
+callback registration and overload registration can borrow the command counter
+and use the same wrapping rule. An overload reserves its physical root slot
+before the group generation is consumed, including when a full group pool
+rejects allocation. Dispatch remains explicitly unsupported for a requested
+modal; this is not a silent cosmetic sink or a fake native window implementation.
+
+Four original root histories/eight scans execute actual `5137f0`, `515b20`,
+`515c50`, `4fc700` and `4fc7d0`. They compare same-scan later-slot publication,
+earlier-hole deferral, retired generation removal, player-manager position and
+interleaved root/group/callback generations against the live storage. Root
+delegates receive argument0, and the original current-slot field returns to-1
+after the scan. Warm storage and startup are supplied, command bodies are
+controlled registration/retirement scripts, and `513840` is a recording return
+leaf. Group callback bodies do not run in these histories. Existing full-pool
+controls also now compare physical action holes directly for manager slots0/1.
+
+The next dependency has six additional original modal histories/18 scans at
+group counts246/256 and initial rates0.5/1/2. Actual `515940` first invokes
+`513600(0)`, setting root, supplied scene and enabled actor rates to zero. On the
+next scan it calls `5159a0`'s synchronous window path and retires its complete
+entry. The prepared message's flags0x30 survive; the callback's argument0x40
+does not replace them. A recording MessageBox leaf returns IDOK, but rates remain
+zero through a third scan: this callback does not own restoration. Script-clock
+pointers are absent, audio/camera interfaces disabled, and the persistent
+manager supplied. Natural window/focus/resume ownership is not established by
+these controls and must not be replaced with an assumed rate1.
+
+Validation:195 portable combat/navigation cases,25 mandatory root/group/
+original-art/UI/casting/follow/resource/encounter-return tests and six PAL3A-only
+root/UI tests pass, as do default/PAL3A-only all-target and fmt/diff checks.
+This completes the live command-storage prerequisite, not global presentation
+integration: the host still advances owned presentations by actor slot, and
+actor group generations, modal execution/resume, reset and shared RNG timing
+remain unbound. Native cold-root controls are not proof of a natural full-game
+root lifetime. Mutable scene-ordinal/model/pass-state/raw-terrain/live-follow
+ownership, ordinary encounters, full poses, unsupported actions/graphics and
+PAL3A artwork retain their existing gates. No commit.
+
+Casting root-completion continuation: eight original histories place a `514ae0`
+cast before/after the persistent manager for party sources0/4 and enemies5/10.
+Actual `5137f0`, group14 registration/start/polling, `4fca80`, `4fe550/4fe600`,
+`50a8f0/50a920/50b330`, timeline reset/hold and root retirement produce48 phase
+snapshots. Actor ownership releases in the first group scan; the next group scan
+recognizes completion but leaves the non-auto-release group allocated. The
+following root scan retires the group, releases the meter hold and removes the
+command. The manager observes retirement that scan only for an earlier root slot.
+Warm topology, held source and roster are supplied; middle name/tint/idle/effect
+callbacks are supplied as finished, and the manager only records snapshots.
+These controls do not execute cast poses, effects/cost/damage, real widgets or GPU.
+
+The live PAL3/PAL3A casting presenter now publishes group completion without
+removing its command or releasing its meter hold. That command survives until its
+actual before/after-manager root slot polls completion. Actor tasks are released
+separately, without a second release during root retirement; the phase change
+does not allocate another generation, consume RNG or apply another spell cost.
+The older casting-group oracle polls its caller after group/actor scans, not in
+`513060` root-first order; its replay now performs that explicit caller poll.
+
+Validation:196 portable cases,27 mandatory native/art/UI/dependency tests and
+eight PAL3A-only root/UI/casting tests pass, including the28 owned-model/native-
+and-fallback-UI casting lifecycles through the extra retirement frame. Default
+and PAL3A-only all-target checks and fmt/diff checks pass. This fixes live command/
+hold lifetime, not live global group ownership: presenters still use local
+groups, actor ownership still uses logical action IDs, and global pool retention/
+allocation, callback generations, frame ordering and shared RNG remain unbound.
+No new encounter/action/graphics/PAL3A-artwork gates or natural Windows/GPU
+acceptance; no commit.
+
+Living melee root-completion continuation:16 original controls execute attack
+caller `513fd0` (not `514220`), root scan `5137f0`, group11 registration/start/
+polling, return callback `4fefb0`, actor acquisition/release and root retirement.
+Sources0/4/5/10 occupy slots before/after the persistent manager, with and without
+an additional allocated reaction task. Middle idle/attack callback completion
+and actor-task completion are supplied; these are not original model playback
+controls. Return-task completion, actor release, group-finished recognition and
+root command/meter-hold retirement occupy separate phases. A nonempty reaction
+queue delays release.
+
+The shared PAL3/PAL3A melee presenter now polls a local ending tail before actor
+dispatch. Restoring the living actor's pose no longer immediately releases its
+tasks or retires its command. After release, an unowned reaction remains valid;
+group completion publishes a latch, and the command's physical root slot later
+retires it. Late hit callbacks cannot apply damage during that final root gap.
+This changes no RNG or generation allocation. Existing fatal/cancel safety
+behavior is retained, including fatal handoff after ownership has already been
+released; native fatal/cancel root-lifetime parity is not newly established.
+
+Eight owned-model/native-art UI histories replay four phase boundaries at four
+viewport shapes (128 tail frames), without source reselection, newly queued commands
+or RNG changes. Validation:201 portable tests pass; the41 focused native/art/UI/
+dependency tests pass across targeted runs, and21 PAL3A-only tests pass.
+Default/PAL3A-only all-target checks pass. Local tails still do not implement
+global group allocation/retention, real group-generation actor ownership, a
+single global presentation scan or shared RNG interleaving. Movement/follow/
+encounter dependency replays remain green, not newly enabled. Encounter,
+unsupported action/graphics and PAL3A-artwork gates remain closed; no commit.
+
+Spell-name suppression producer continuation: eight local-original controls show
+`4c6370` initializes singleton byte+5 to zero, and actual `5061a0` normalizes
+record byte+0x64 into it in both directions through `4c6410`. Unrelated vector
+construction and other record flags are controlled. Static inspection also
+identifies checkbox/window writes at `4e15cf/4e15e4`; those handlers are not
+executed here. Natural record loading/ownership and the flag's user-facing
+meaning remain unbound. This does not establish a persistent gameplay setting;
+the live unsuppressed path was unchanged at that milestone.
+
+Camera-owned spell-name continuation supersedes that producer limitation for
+supported single-track cameras. The record is a204-byte `flexcam.dat` camera
+track; record+0x64 is `CameraTrack.flags[12]`. Actual `505770/505290/506260`
+select a group and reset its record masks; `5054f0/5061a0` publish its suppression
+flag through actual `4c6410`. Sixteen composed original histories then execute
+`4fd880` and reference-counted `442d50` show/hide for sources0/4/5/10. Initial
+suppression prevents a claim; later suppression retires an existing claim.
+Camera completion does not clear the flag. Selecting another camera can clear
+it, but cannot resurrect a finished name callback.
+
+These controls supply warm singleton/catalog/widget/root pointers, control
+camera motion at `506340` and supply per-record completion. Ordinary group0
+track0 and group20 track183 are individually limited to one record by a supplied
+sentinel; this is not multipart/ambush-camera acceptance. A separate12-update
+control uses untrimmed shipped group20: completion advances the record index
+without processing the next record until a later update. The suppression flag
+therefore remains unchanged on transition-only frames; its final record clears
+it. GDB/caption-copy/widget/font leaves remain controlled, with no natural
+global frame, Windows raster or GPU claim.
+
+The shared PAL3/PAL3A live casting host now gets suppression from its supported
+entry/ending camera owner instead of hard-coding false. Finished cameras retain
+their flag; the ending owner supersedes the entry owner only after its first
+update. Native `4fc0a0` runs group/actor scans before camera update `5054f0`.
+An additional original selection/name/update control and owned-host regression
+verify that selecting an ending camera alone cannot prematurely clear the prior
+flag. The first group scan still uses the previous camera's published value;
+later scans use the ending value without resurrecting a completed name.
+The host regression supplies ending admission with a ready cast, not a natural
+terminal decision or complete native frame. Thirty-two real-model
+lifecycles cover all four sources, four suppression histories and native/fallback
+UI. They sample two boundaries across four viewport shapes (256 sampled UI
+states, each drawn twice for ImGui layout) and verify one effect/cost, unchanged
+RNG across paint/variants, no revived banner and eventual root/hold retirement.
+Tests install supported single tracks directly, not the group20 entry policy.
+The shipped ordinary entry/victory/defeat flags are zero, preserving their
+existing behavior. No persistent setting, arbitrary camera override or new
+camera/action/artwork/encounter gate is exposed.
+
+Validation:204 portable cases,19 focused native/art/camera/casting/navigation
+cases and18 PAL3A-only cases pass; expanded four-source host coverage and the
+ending-camera first-scan regression pass in
+both builds. Default/PAL3A-only shared/yaobow all-target checks pass. Shared
+follow-target, cached-model recovery and encounter-return controls remain green;
+mutable source-ordinal/model/pass-state/raw-terrain/live-planner ownership is
+still required before ordinary encounters. Natural multipart camera ownership,
+external checkbox/window writes, global group/RNG ordering and Windows/GPU
+acceptance remain open. No commit.
+
+Fatal melee root-retirement continuation: source death no longer immediately
+removes group11's command or clears its meter hold. The cancellation scan releases
+actor tasks and hands the source to its unowned death reaction in that same scan.
+A later group scan publishes completion; only the following physical root poll
+retires/unholds the command. An already-released return can publish completion
+with its fatal handoff, but still waits for the root poll. Subsequent reaction
+playback belongs to the host, not the retained melee tail, and completing that
+tail must not overwrite the unowned reaction queue.
+
+Eight composed local-original histories cover sources0/4/5/10 and root slots0/2.
+They execute actual `5137f0`/`513fd0`, group11 registration/acquisition,
+`4fcd50` source cancellation, initialized `4fefb0` return, `4fe600` release,
+`4fca80` completion and root-owned group retirement/hold release. Idle/attack
+callbacks are supplied finished; the initialized return has one supplied actor
+task and HP0 is supplied before cancellation. These are not natural damage or
+`5136d0` cleanup executions. Cancellation does not set auto-release: the finished
+native group remains allocated until the root retires it. `4db9c0` hides the
+timeline marker; it is not the meter-hold setter (`4db920`).
+
+The actual-model/native-art host regression matches all eight release/completion/
+root histories, renders96 UI frames across four viewport shapes, and checks
+same-scan reaction admission, continued reaction ownership, dead-source selection,
+no extra hits and unchanged RNG. A portable regression covers fatal handoff both
+before and after actor release, including playback replacement during the pending
+tail. Validation:204 portable,25 focused native/art/camera/casting/navigation and15
+PAL3A-only cases pass; default/PAL3A-only shared/yaobow all-target and fmt/diff
+checks pass. PAL3A checks exercise the shared implementation with controlled PAL3
+models/art, not PAL3A artwork acceptance. Actual shared group generations/pool
+retention, global scan/RNG and native window/focus/resume ownership remain open.
+No new encounter/action/artwork gate or commit.
+
+Spell-row resource-lifetime milestone: the live PAL3/PAL3A menu now preserves
+captured enabled flags, row tint, hover selection and widget activation/audio
+until menu reentry instead of recomputing availability every paint. Actual
+`4f9390` populates the flags once on `4dcf80` initialization; steady selector
+updates do not repopulate them after MP changes. Thus an initially unaffordable
+row stays disabled after recovery, and a previously enabled row stays visually
+enabled after MP loss. Reentry rebuilds against current resources. Description
+notifications still test current eligibility and preserve the previous caption
+when that check fails.
+
+Twenty original histories cover all five sources and low/high MP transitions
+using actual `4f31c0`, population and selector/mailbox functions. Forty additional
+actual list/key/mouse/parent/mailbox controls consume the captured enable flags
+in separately supplied warm widget storage. Row insertion/text/enabling, sound
+and task-allocation leaves are controlled; this is not one natural full widget/
+root run or OS input. Injected selector activation notifications bypass widget
+enabling and can enqueue a target task at zero MP; they are not cast approval.
+The experimental UI still keeps fresh source/MP/capability/target gates before
+opening targeting and at command admission. No zero-MP target handoff or new
+spell/action is admitted by this widget parity fix.
+
+Sixteen actual-art/GDB UI histories across four viewport shapes exercise144 menu
+frames, including96 row-tint comparisons and48 click frames. They verify retained
+hover/description, activation audio, fresh admission, reentry and no resource/RNG
+consumption. Catalog/rank/use mutation while a menu is retained is not covered.
+Validation:194 portable cases,16 mandatory UI/art/casting/follow/resource/
+encounter-return tests, PAL3A-only row-lifetime test, default/PAL3A-only all-target
+and fmt/diff checks pass. Shared root-procedure/group/RNG binding remains the next
+live floating-feedback prerequisite. Retained-follow, cached-model recovery and
+captured encounter-return controls pass again, but mutable scene-ordinal/model/
+pass-state/raw-terrain and live follow-planner ownership remain unbound.
+Historical initial navigation remains historical. Ordinary encounter, full-pose,
+unsupported graphics/action and PAL3A native-art gates remain closed. No natural
+resource producer, original windowed/font/GPU acceptance or commit is claimed.
+
+Hover/mailbox continuation: the live PAL3/PAL3A spell list now lets a changed
+enabled hover overwrite the parent's earlier Escape/right-button cancellation.
+An unchanged hover, disabled row or vertical row-band miss does not generate
+that replacement notification. This also applies when opening-time availability
+remains enabled but the fresh MP/description check fails: the menu remains open
+without approving a target or command. Hover descriptions now refresh only on
+an actual row-change notification, not continuously during paint. Recovery after
+a failed hover does not refresh its caption until another notification; existing
+explicit tab/scroll notifications retain their live eligibility checks.
+
+Sixteen original histories/64 paired input-and-selector frames execute actual
+`4055d0/51ab00/43ebe0/43f080/51a930/4dc5c0/4dc760/4dcf80`, including MP loss and
+recovery through `4f31c0`. Input snapshots, warm widget storage/enabled flags,
+single-child dispatch, carried caption storage and sound/widget/task-allocation
+leaves are supplied. Each final mailbox is consumed in a separately prepared
+GDB selector context, not one natural full root/window. A horizontal miss in
+this supplied single-child dispatch did not establish natural window clipping;
+the accepted miss control is above the row band. No horizontal/GPU/windowed
+clipping claim is made.
+
+Actual-art replay compares256 UI frames over four viewport shapes against those
+mailboxes and consumed visibility, plus the existing warm/return-edge checks.
+The portable cancellation and caption tests also cover fresh MP rejection and
+recovery without a new hover.194 portable cases,17 mandatory UI/art/casting/
+follow/resource/encounter-return tests, PAL3A-only coupled UI tests, default/
+PAL3A-only all-target and fmt/diff checks pass. Root-procedure/global-group/RNG
+ownership, mutable scene/model/pass-state/raw-terrain/live-follow ownership and
+natural encounter activation remain open. No ordinary encounter, full-pose,
+unsupported graphics/action or PAL3A-art gates are expanded; no commit.
+
+Prior caption/movement validation:183 portable combat/navigation cases, four
+mandatory caption/art/catalog/host tests and two original-backed follow/resource
+dependency tests pass, along with default/PAL3A-only all-target and fmt/diff
+checks. Eight original failed-resource histories and48 retained-follow frames
+also pass again. The movement primitive already reads the shared follow target
+for retained work4/8; no duplicate-endpoint fix was needed. Mutable scene-ordinal
+model/pass-state/raw-terrain ownership and the live scene follow planner remain
+unbound. Ordinary encounters, full poses and unsupported action/graphics gates
+stay closed. No commit.
+
+Nonempty combined-action controls now execute the actual shipped catalog,
+`479250/479260/4791e0`, `4eea70` and both condition helpers. There are165
+eligibility controls over all ten PAL3 definitions, plus six physical
+Attack histories/126 native frames: neutral sources0/4 and source0's eligible
+redirect, each with another source ready/not-ready. An eligible Attack rewrites
+the packet to type10e/id508, allocates `514220` before retiring its original
+slot, and initializes the later slot in the same scan. Actual `514220` holds
+the source, globally pauses the timeline, retargets through `4f0360`, registers
+group12's thirteen callbacks, kicks it and resets both meters. The middle
+group12 camera/movement/participant/effect callbacks remain no-ops; this is
+initialization evidence, not natural multi-actor ownership or damage.
+
+The eligibility controls distinguish present from alive: `4eea70` requires
+participant presence but does not independently check the alive flag.
+Condition26 calls `4f3cc0` and requires **any of the first five poisons**;
+it does not require poison-free participants. The initiating participant's
+condition entry is not tested. Single formation requirements compare the
+low byte; formation7 accepts2/3/4 and formation8 accepts1/2/5 as full integers.
+Weapon requirements compare the native subtype byte. These observations
+do not weaken the independent owned source/target validity checks.
+
+Production now reads every combined-action rule from each title's own GDB and
+binds them through `BattleSetup` into the command owner. A matching unowned
+combined action returns `UnsupportedCombinedAction(id)` instead of silently
+executing ordinary melee. The same validation disables physical wheel Attack
+targeting; rejection does not spend readiness, release selection hold, consume
+RNG or queue an ordinary action. A queued command is checked again before
+startup; a newly eligible redirect blocks it without resetting its meters.
+Already-started melee is not retrospectively redirected by later status
+changes. Unknown non-poison condition consumers remain conservatively gated
+when the structural requirements match, rather than inventing their state.
+The shipped PAL3 Attack rule uses the verified poison condition.
+
+The original PAL3 combined records are632 bytes; PAL3A's own records are636
+bytes and contain no Attack-triggered row. PAL3A also ships a PAL3 database;
+it must not be used in place of `PAL3A_Softstar.gdb`. Both actual title
+databases load through the new reader, so shared gating follows their own
+data without imposing PAL3's508 Attack rule on PAL3A. This is data evidence,
+not execution of PAL3A's combined-action interpreter or artwork acceptance.
+Twenty original Attack eligibility controls bind to the owned predicate.
+Sixteen actual-art/physical-host variants supply112 wheel draws, covering
+the eligible case and each other participant's poison removal at four sizes.
+Portable tests cover both record strides/truncation, production setup binding,
+atomic rejection, startup revalidation and non-retroactive action ownership.
+All eight GDB tests,110 dependent portable tests and ten original-art/host/
+catalog tests pass, along with default/PAL3A-only checks and formatting.
+Actual group12 participant/status/presentation ownership remains a dependency;
+combined actions are still disabled, not implemented as ordinary attacks.
+Follow's historical initial-navigation
+snapshot remains unsuitable for live ownership; both-title unload and captured
+encounter-owner regressions still pass. No ordinary encounter, full-pose,
+unsupported graphics/action or windowed/GPU gate is opened.
+
+Spell routing now has nine additional actual-binary handoffs/27 manager,
+timeline and group frames. Real eleven-DWORD packets enter `515b20` and
+`514870`; eligible `4eea70` redirects allocate `514220` before retiring the
+Spell slot and initialize the later group12 slot in the same scan. This
+happens before normal preparation, readiness-release or cast handling.
+The source hold, global pause, retarget, thirteen registrations and both
+meter resets execute. Eligibility states are supplied and middle group12
+bodies remain controlled; these are not physical original Spell-selection
+or natural combined-action completion controls.
+
+The shared command owner now rejects eligible Spell redirects at admission
+and rechecks only before first preparation. Read-only admission consults the
+supplied title database even for a directly constructed battle; successful
+queueing retains that catalog for startup revalidation. Rejection does not
+spend resources or publish an ordinary cast. A status change after preparation
+has started cannot retrospectively turn the action into a combined action.
+The existing physical spell-list validation disables these rows as well.
+The initial165-case native eligibility binding covered the owned predicate:
+147 cases match exactly;18 deliberately remain blocked where the original
+cleared an unowned non-poison condition. This is conservative admission,
+not ownership of those status lifecycles.
+
+Initially eight actual-art physical Spell-row variants supplied128 draws: native
+combined509/Spell325's eligible setup and its wrong-source-formation control,
+each at four sizes. The eligible row cannot enter targeting or queue ordinary
+casting; the negative control enters normal targeting without paying costs.
+Portable command tests cover both ordinary and instant ranks, rejection
+without mutation, newly eligible startup and non-retroactive preparation.
+All eight GDB tests,111 dependent portable tests and eleven original-art/
+host/catalog tests pass, as do default and PAL3A-only checks. PAL3A uses its
+own ten rows and the shared PAL3 predicate assumption; zero weapon requirements
+remain exact subtype comparisons, not invented wildcards. Its protected
+interpreter and artwork have not been accepted. No ordinary-encounter,
+full-pose, unsupported-action/graphics or windowed/GPU gate is opened.
+
+Further static inspection also corrects the tentative group12 callback
+labels: `4ff360` resolves a combo resource-cache slot through
+`508880/5088d0`; `4ff3d0` writes formation-table vectors for present/alive party rows and handles
+special target anchors; `4ff560` waits for the source, not every participant;
+`4ff5c0` schedules visual stages, calls `4ef8b0` and waits for source/effects.
+Their natural resource, participant and effect ownership remains unimplemented.
+
+The condition binding now distinguishes already-owned flags from unknown
+lifecycles. Actual `4f3d90` reads a one-based condition byte; combined selectors
+0..25 pass selector+1, while selector26 separately tests any first-five poison.
+Combined503's selector13 therefore uses the owned cannot-evade flag14, and
+combined505's selectors20/21 use physical/magic barriers21/22. The shared
+condition reader also serves the seven actual HUD icons; it never infers
+unknown conditions from an aggregate flag or a default false value.
+The rerun165 native controls now retain all26 raw condition bytes per actor:
+150 match exactly and15 remain conservatively blocked for unowned conditions.
+These kind0 skills remain unsupported independently; this does not enable them
+or implement their status application/duration.
+
+Actual-art Spell-row coverage now includes both supported elemental triggers,
+309/combined507 and325/combined509, with eligible and negative source-formation
+controls at four sizes:16 variants/256 draws. Disabled rows cannot enter
+ordinary targeting; negative controls can enter targeting without spending
+resources or publishing a command.102 focused portable tests and six
+original-art/catalog/HUD-oracle tests pass, together with default and PAL3A-only
+checks. Both-title unload and captured encounter-owner regressions still pass.
+The scene's OnceCell initial-navigation snapshot is still historical; no live
+mutable follow adapter was bound.
+
+The next group12 dependency has120 additional actual `4ff3d0/4ff740` controls,
+using supplied controller/layout storage, all ten records, targets-1/8/10
+and presence/life/exclusion variations. `4ff3d0` writes layout vectors selected
+by the full formation index into controller+19b8 and copies+19ec to+19e8 for
+present/alive party rows. For target mode2 with a target other than-1/10,
+it overwrites that target's+19b8 from slot10's+19c4. This is **not** a general
+capture of current participant positions. `4ff740` visits all eleven slots,
+not just combined participants or living party members: presence and the
+battle-row+598 exclusion flag select copies of+19c4 to+19b8 and+19ec to+19e8.
+Both callbacks initialize once and report state4; repeated calls do not recopy
+changed inputs. The raw vector channels are measured, not assumed to be live
+entity positions. These are direct callback controls, not natural scheduler,
+movement, model/FX or global-pause cleanup acceptance. The special controller
+visibility branch remains controlled, and no encounter/full-pose/unsupported
+action/graphics/PAL3A-art/windowed/GPU gate is opened.
 
 The pending-defend probe's earlier `0x10d`/`514610` routing was a research
 identification error: that packet belongs to a different action. Corrected

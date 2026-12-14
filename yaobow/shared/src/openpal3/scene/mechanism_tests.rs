@@ -6101,10 +6101,11 @@ fn initial_navigation_captures_loaded_pol_by_source_ordinal_in_both_loading_path
         pol_bounds_fixture([0., 0., 0., 12., 10., 12.]),
     )
     .unwrap();
-    for (deferred, source_layer) in [(false, 0), (true, 0), (false, 0x7f03), (true, 0x7f03)] {
-        let assets = Rc::new(AssetManager::new(
+    let check = |game, missing_name: &str, missing_type, deferred, source_layer| {
+        let assets = Rc::new(AssetManager::new_for_game(
             Rc::new(UnusedFactory),
             Rc::new(packfs::init_virtual_fs(&folder, None)),
+            game,
         ));
         let mut first = node(91, 11, u16::MAX);
         first.name = "_first.pol".into();
@@ -6114,7 +6115,8 @@ fn initial_navigation_captures_loaded_pol_by_source_ordinal_in_both_loading_path
         second.name = "_second.pol".into();
         second.active = 0;
         second.position.x = 72.;
-        let mut missing = node(3, 10, u16::MAX);
+        let mut missing = node(3, missing_type, u16::MAX);
+        missing.name = missing_name.into();
         missing.w24 = 255;
         missing.nav_trigger_coord_min = (9, 3);
         missing.nav_trigger_coord_max = (9, 3);
@@ -6165,6 +6167,17 @@ fn initial_navigation_captures_loaded_pol_by_source_ordinal_in_both_loading_path
         } else {
             scene.load_objects_for_test();
         }
+        if missing_type == 11 {
+            assert!(
+                scene
+                    .script_initial_navigation()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("model kind 0 at slot 1")
+            );
+            assert_eq!(core.root_entities().len(), 2);
+            return;
+        }
         let snapshot = scene.script_initial_navigation().unwrap();
         let first = snapshot.object(0).unwrap();
         let second = snapshot.object(2).unwrap();
@@ -6206,6 +6219,17 @@ fn initial_navigation_captures_loaded_pol_by_source_ordinal_in_both_loading_path
                 .bounds,
             [0, 0, 5, 2]
         );
+    };
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        for missing_name in ["", "missing.pol", "missing.cvd", "missing"] {
+            for missing_type in [10, 11] {
+                for (deferred, source_layer) in
+                    [(false, 0), (true, 0), (false, 0x7f03), (true, 0x7f03)]
+                {
+                    check(game, missing_name, missing_type, deferred, source_layer);
+                }
+            }
+        }
     }
     for name in ["_first.pol", "_second.pol"] {
         std::fs::remove_file(model_folder.join(name)).unwrap();

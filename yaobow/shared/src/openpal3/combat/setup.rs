@@ -249,7 +249,8 @@ impl BattleSetup {
         };
         Ok(Self {
             battle: BattleState::with_rng(actors, opening, rng, money)
-                .with_party_magic(magic.clone()),
+                .with_party_magic(magic.clone())
+                .with_combined_actions(data),
             enemy_profiles,
             formation_slots,
         })
@@ -305,6 +306,51 @@ mod tests {
     use super::*;
     use common::store_ext::StoreExt2;
     use serde::Deserialize;
+
+    #[test]
+    fn setup_binds_the_combined_attack_catalog_to_live_commands() {
+        use crate::openpal3::{
+            combat::commands::{BattleCommands, CommandError},
+            states::persistent_state::PersistentState,
+        };
+        use fileformats::pal3::gdb::CombinedActionDefinition;
+        let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
+            crate::openpal3::loaders::stats::test_data(),
+            vec![CombinedActionDefinition {
+                id: 508,
+                action: 0,
+                roles: [101, 0, 0, 0],
+                formations: [0; 4],
+                weapons: [0; 4],
+                conditions: [-1; 4],
+            }],
+        );
+        let mut state = PersistentState::new("OpenPAL3".into());
+        for role in 0..5 {
+            for slot in 0..6 {
+                state.stats_mut().set_equipment(role, slot, None, &data);
+            }
+        }
+        let setup = BattleSetup::new(
+            state.party(),
+            state.stats(),
+            state.magic(),
+            &data,
+            [None; 6],
+            Opening::PartyReady,
+            CombatRng::new(0),
+            0,
+        )
+        .unwrap();
+        let mut commands = BattleCommands::new(setup.battle);
+        assert_eq!(commands.battle().unsupported_attack_redirect(0), Some(508));
+        // No opponent is admitted by this setup; the catalog must not bypass
+        // the independent target validity gate.
+        assert!(matches!(
+            commands.queue_attack(0, 5),
+            Err(CommandError::Attack(_))
+        ));
+    }
 
     #[test]
     fn ordinary_formations_compact_holes_without_deduplicating_palette_weights() {

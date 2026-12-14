@@ -116,6 +116,7 @@ pub(crate) struct BattleUiSkin {
     hud: HudArtwork,
     timeline: TimelineArtwork,
     spells: SpellArtwork,
+    spell_names: [ComRc<ISprite>; 2],
     textures: Rc<RefCell<dyn TextureResolver>>,
     result: Rc<ResultArtwork>,
     stats: Rc<StatsData>,
@@ -184,6 +185,7 @@ impl BattleUiSkin {
             markers,
         };
         Ok(Self {
+            spell_names: [load("TricknameBack")?, load("TricknameBack2")?],
             spells: SpellArtwork {
                 panel: load("control/MagicList/MagicPanel")?,
                 selection: load("control/itemlist/selpic")?,
@@ -247,6 +249,64 @@ impl BattleUiSkin {
 
     pub(super) fn role_name(&self, role: u32) -> Option<&str> {
         self.stats.combat_role(role).map(|role| role.name.as_str())
+    }
+
+    pub(super) fn spell_names(&self, ui: &imgui::Ui, spells: [Option<u32>; 2]) {
+        if spells == [None; 2] {
+            return;
+        }
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        if !scale.is_finite() || scale <= 0. {
+            return;
+        }
+        let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        ui.window("PAL3 native spell names")
+            .flags(imgui::WindowFlags::NO_INPUTS)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .scroll_bar(false)
+            .focus_on_appearing(false)
+            .bg_alpha(0.)
+            .position(origin, imgui::Condition::Always)
+            .size([800. * scale, 100. * scale], imgui::Condition::Always)
+            .build(|| {
+                for (side, spell) in spells.into_iter().enumerate() {
+                    let Some(spell) = spell else {
+                        continue;
+                    };
+                    self.image(
+                        ui,
+                        &self.spell_names[side],
+                        [
+                            origin[0] + 300. * scale,
+                            origin[1] + 30. * scale,
+                            origin[0] + 461. * scale,
+                            origin[1] + 87. * scale,
+                        ],
+                        [161., 57.],
+                        u32::MAX,
+                    );
+                    let Some(definition) = self.stats.magic(spell).filter(|_| spell != 0) else {
+                        continue;
+                    };
+                    for (glyph, position) in super::spell_name::glyphs(&definition.name) {
+                        super::ui::draw_spell_text(
+                            &glyph.to_string(),
+                            [
+                                origin[0] + position[0] as f32 * scale,
+                                origin[1] + position[1] as f32 * scale,
+                            ],
+                            scale * 1.25,
+                            [1.; 4],
+                        );
+                    }
+                }
+            });
     }
 
     pub(super) fn spell_tabs_input(
@@ -686,6 +746,30 @@ impl BattleUiSkin {
         controls.update(enabled, Self::command_hovered(ui, scale), input, permitted)
     }
 
+    pub(super) fn retire_command_input(
+        &self,
+        ui: &imgui::Ui,
+        enabled: [bool; 9],
+        controls: &mut CommandButtons,
+        input: super::spell_selection::SpellMouseInput,
+    ) -> Option<usize> {
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        let origin = [
+            (width - 800. * scale) / 2. + COMMAND_PANEL[0] * scale,
+            (height - 600. * scale) / 2. + COMMAND_PANEL[1] * scale,
+        ]
+        .map(f32::floor);
+        let [x, y] = ui.io().mouse_pos;
+        let hovered = COMMANDS.map(|(_, rect)| {
+            x >= origin[0] + rect[0] * scale
+                && x < origin[0] + rect[2] * scale
+                && y >= origin[1] + rect[1] * scale
+                && y < origin[1] + rect[3] * scale
+        });
+        controls.update(enabled, hovered, input, true)
+    }
+
     /// Original 0x5196c0 child rectangles relative to the command panel.
     pub(super) fn commands(
         &self,
@@ -745,6 +829,144 @@ fn rgba_color(color: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_SPELL_NAME_ORACLE"]
+    fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
+        use crate::openpal3::{
+            combat::spell_name::{SpellName, SpellNameBanners},
+            scene::mechanism_tests::UnusedFactory,
+        };
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_NAME_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = BattleUiSkin::load(
+            &assets,
+            &SpriteUploader::new(&cache),
+            Rc::new(RefCell::new(Textures)),
+        )
+        .unwrap();
+        let textures = skin
+            .spell_names
+            .each_ref()
+            .map(|sprite| imgui::TextureId::from(sprite.com_id() as usize));
+        for case in native["cases"].as_array().unwrap() {
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = size;
+                context.fonts().build_rgba32_texture();
+                let scale = (size[0] / 800.).min(size[1] / 600.);
+                let origin = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
+                let mut banners = SpellNameBanners::default();
+                let mut callbacks = Vec::new();
+                for frame in case["frames"].as_array().unwrap() {
+                    let now = frame["now"].as_f64().unwrap() as f32;
+                    for start in frame["starts"].as_array().unwrap() {
+                        callbacks.push((SpellName::default(), now, start));
+                    }
+                    for (callback, start, packet) in &mut callbacks {
+                        let step = callback.advance(
+                            now,
+                            *start,
+                            packet["duration"].as_f64().unwrap() as f32,
+                            packet["cancelled"].as_bool().unwrap(),
+                            frame["fast"].as_bool().unwrap(),
+                        );
+                        banners.apply(
+                            packet["source"].as_u64().unwrap() as usize,
+                            packet["spell"].as_u64().unwrap() as u32,
+                            step,
+                        );
+                    }
+                    skin.spell_names(context.frame(), banners.visible());
+                    let draw = context.render();
+                    if draw.total_vtx_count == 0 {
+                        assert!(
+                            frame["widgets"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .all(|widget| widget["visible"] == false)
+                        );
+                        continue;
+                    }
+                    let mut painted = Vec::new();
+                    for list in draw.draw_lists() {
+                        for command in list.commands() {
+                            let imgui::DrawCmd::Elements { count, cmd_params } = command else {
+                                continue;
+                            };
+                            let Some(side) =
+                                textures.iter().position(|id| *id == cmd_params.texture_id)
+                            else {
+                                continue;
+                            };
+                            assert_eq!(count, 6);
+                            let indices = &list.idx_buffer()
+                                [cmd_params.idx_offset..cmd_params.idx_offset + count];
+                            let vertices: Vec<_> = indices
+                                .iter()
+                                .map(|index| {
+                                    list.vtx_buffer()[cmd_params.vtx_offset + *index as usize]
+                                })
+                                .collect();
+                            let rect = &native["geometry"][side]["rect"];
+                            for (vertex, corner, uv) in [
+                                (vertices[0], [0, 1], [0., 1. - 56.5 / 64.]),
+                                (vertices[2], [2, 3], [160.5 / 256., 1.]),
+                            ] {
+                                assert_eq!(
+                                    vertex.pos,
+                                    [
+                                        origin[0]
+                                            + rect[corner[0]].as_f64().unwrap() as f32 * scale,
+                                        origin[1]
+                                            + rect[corner[1]].as_f64().unwrap() as f32 * scale,
+                                    ]
+                                );
+                                assert_eq!(vertex.uv, uv);
+                                assert_eq!(vertex.col, [255; 4]);
+                            }
+                            painted.push(side);
+                        }
+                    }
+                    let expected: Vec<_> = (0..2)
+                        .filter(|side| frame["widgets"][*side]["visible"] == true)
+                        .collect();
+                    assert_eq!(painted, expected, "{case} at {now}, viewport {size:?}");
+                    for side in painted {
+                        let spell = banners.visible()[side].unwrap();
+                        assert_eq!(
+                            skin.stats
+                                .magic(spell)
+                                .filter(|_| spell != 0)
+                                .map(|definition| definition.name.as_str())
+                                .unwrap_or(""),
+                            frame["widgets"][side]["caption"].as_str().unwrap()
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3_SPELL_PHYSICAL_MOUSE_ORACLE"]

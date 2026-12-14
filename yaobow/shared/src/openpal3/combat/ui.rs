@@ -63,17 +63,71 @@ pub struct BattleUi {
     spell_scroll: [SpellScroll; 6],
     spell_first: [usize; 6],
     spell_hover: [Option<usize>; 6],
+    spell_enabled: Vec<u32>,
     spell_keys: spell_selection::SpellKeys,
     spell_mouse: spell_selection::SpellMouse,
     cancel_keys: spell_selection::SpellKeys,
     right_mouse: spell_selection::SpellMouse,
     command_buttons: super::ui_skin::CommandButtons,
+    command_enabled: [bool; 9],
     command_source: Option<usize>,
     target_frame: NativeTargetFrame,
+    target_invalidated: bool,
+    source_cancel_frames: Option<u8>,
+    source_cancel_return_sound: bool,
     command_consumed: bool,
+    spell_names: super::spell_name::SpellNameBanners,
 }
 
 impl BattleUi {
+    pub(super) fn advance_spell_name(
+        &mut self,
+        source: usize,
+        spell: u32,
+        step: super::spell_name::SpellNameStep,
+    ) {
+        self.spell_names.apply(source, spell, step);
+    }
+
+    pub(super) fn draw_spell_names(&self, ui: &imgui::Ui, data: Option<&StatsData>) {
+        let spells = self.spell_names.visible();
+        if let Some(skin) = &self.skin {
+            skin.spell_names(ui, spells);
+            return;
+        }
+        let Some(data) = data.filter(|_| spells.iter().any(Option::is_some)) else {
+            return;
+        };
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        if !scale.is_finite() || scale <= 0. {
+            return;
+        }
+        ui.window("Experimental combat spell names")
+            .flags(imgui::WindowFlags::NO_INPUTS)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .scroll_bar(false)
+            .focus_on_appearing(false)
+            .position(
+                [
+                    (width - 800. * scale) / 2. + 300. * scale,
+                    (height - 600. * scale) / 2. + 30. * scale,
+                ],
+                Condition::Always,
+            )
+            .size([200. * scale, 60. * scale], Condition::Always)
+            .build(|| {
+                for spell in spells.into_iter().flatten() {
+                    if let Some(definition) = data.magic(spell) {
+                        ui.text(&definition.name);
+                    }
+                }
+            });
+    }
+
     pub(super) fn take_audio(&mut self) -> Vec<super::audio_playback::AudioCue> {
         std::mem::take(&mut self.audio)
     }
@@ -128,11 +182,34 @@ impl BattleUi {
         commands: &BattleCommands,
         actor_idle: [bool; ACTOR_SLOTS],
     ) {
+        if self.source_cancel_frames.is_some() {
+            return;
+        }
         if self.source.is_some_and(|source| {
             !actor_idle[source] || !commands.ready_actors().any(|actor| actor == source)
         }) {
             self.cancel();
         }
+    }
+
+    pub(super) fn notify_death(&mut self, slot: usize) {
+        if self.skin.is_none() || self.source != Some(slot) || self.source_cancel_frames.is_some() {
+            return;
+        }
+        // Native list and Attack selectors have another callback to retire first.
+        let delayed = self.pending.is_none()
+            && matches!(
+                self.target_frame,
+                NativeTargetFrame::Detached
+                    | NativeTargetFrame::Opening
+                    | NativeTargetFrame::Active
+                    | NativeTargetFrame::Completed(_)
+            )
+            && (self.selecting_spell || (self.selecting_target && self.spell.is_none()));
+        self.source_cancel_return_sound = matches!(self.target_frame, NativeTargetFrame::Returning);
+        self.source_cancel_frames = Some(if delayed { 2 } else { 1 });
+        self.pending = None;
+        self.target_frame = NativeTargetFrame::Detached;
     }
 
     pub(super) fn select_ready_source(
@@ -203,7 +280,7 @@ impl BattleUi {
 
     pub(super) fn selected_scene_actors(&self, commands: &BattleCommands) -> [bool; ACTOR_SLOTS] {
         let empty = [false; ACTOR_SLOTS];
-        if self.skin.is_none() || self.pending.is_some() {
+        if self.skin.is_none() || self.pending.is_some() || self.source_cancel_frames.is_some() {
             return empty;
         }
         if matches!(
@@ -230,7 +307,11 @@ impl BattleUi {
                     None => empty,
                 };
             }
-            self.target
+            self.target.filter(|&target| {
+                self.source.is_some_and(|source| {
+                    Self::validate_attack_selection(commands, source, target).is_ok()
+                })
+            })
         } else {
             self.source
         };
@@ -240,6 +321,9 @@ impl BattleUi {
     }
 
     pub(super) fn selected_scene_labels(&self, commands: &BattleCommands) -> [bool; ACTOR_SLOTS] {
+        if self.source_cancel_frames.is_some() {
+            return [false; ACTOR_SLOTS];
+        }
         // Defend retains label118 until handoff, independently of model112.
         if self.skin.is_some() {
             if matches!(
@@ -260,6 +344,35 @@ impl BattleUi {
             }
         }
         self.selected_scene_actors(commands)
+    }
+
+    pub(super) fn required_actor_owners(&self, commands: &BattleCommands) -> [bool; ACTOR_SLOTS] {
+        let selected = self.selected_scene_actors(commands);
+        // A completed selector owns its targets before the next update publishes them.
+        let command = self.pending.or(match self.target_frame {
+            NativeTargetFrame::Completed(command) => command,
+            _ => None,
+        });
+        std::array::from_fn(|slot| {
+            selected[slot]
+                || self.source == Some(slot)
+                || match command {
+                    Some(BattleUiCommand::Attack { source, target }) => {
+                        slot == source || slot == target
+                    }
+                    Some(BattleUiCommand::Defend { source }) => slot == source,
+                    Some(BattleUiCommand::Spell {
+                        source, targets, ..
+                    }) => {
+                        slot == source
+                            || match targets {
+                                SpellTargets::Single(target) => slot == target,
+                                SpellTargets::Group(mask) => mask[slot],
+                            }
+                    }
+                    None => false,
+                }
+        })
     }
 
     pub(super) fn scene_label(
@@ -317,6 +430,8 @@ impl BattleUi {
     }
 
     pub fn cancel(&mut self) {
+        self.source_cancel_frames = None;
+        self.source_cancel_return_sound = false;
         self.target_frame = NativeTargetFrame::Detached;
         self.command_source = None;
         self.source = None;
@@ -355,7 +470,8 @@ impl BattleUi {
     }
 
     pub fn select_source(&mut self, commands: &BattleCommands, source: usize) -> bool {
-        if self.pending.is_some()
+        if self.source_cancel_frames.is_some()
+            || self.pending.is_some()
             || source >= 5
             || !commands.ready_actors().any(|actor| actor == source)
         {
@@ -429,6 +545,29 @@ impl BattleUi {
         }
     }
 
+    fn selection_available(&self, commands: &BattleCommands) -> bool {
+        let Some(target) = self.target else {
+            return false;
+        };
+        if let Some(spell) = self.spell {
+            spell_selection::targets(
+                commands.battle(),
+                self.spell_data
+                    .as_ref()
+                    .unwrap()
+                    .magic(spell)
+                    .unwrap()
+                    .target_mode,
+                target,
+            )
+            .is_some()
+        } else {
+            self.source.is_some_and(|source| {
+                Self::validate_attack_selection(commands, source, target).is_ok()
+            })
+        }
+    }
+
     pub fn open_spells(&mut self, commands: &BattleCommands) -> bool {
         if self.source.is_none()
             || self.pending.is_some()
@@ -448,11 +587,22 @@ impl BattleUi {
             commands.battle().party_magic().unwrap(),
             self.source.unwrap(),
         );
+        // Native 4f9390 captures widget availability once per 4dcf80 entry.
+        self.spell_enabled = groups
+            .iter()
+            .flatten()
+            .filter(|row| self.spell_availability(commands, row.definition.id).is_ok())
+            .map(|row| row.definition.id)
+            .collect();
         self.spell_scroll =
             std::array::from_fn(|tab| super::spell_scroll::SpellScroll::new(groups[tab].len(), 0));
         self.spell_first = Default::default();
         self.spell_hover = Default::default();
         true
+    }
+
+    fn spell_row_enabled(&self, spell: u32) -> bool {
+        self.spell_enabled.contains(&spell)
     }
 
     fn spell_availability(
@@ -497,11 +647,13 @@ impl BattleUi {
     pub fn begin_spell(&mut self, commands: &BattleCommands, spell: u32) -> bool {
         if !self.selecting_spell
             || self.pending.is_some()
+            || !self.spell_row_enabled(spell)
             || self.spell_availability(commands, spell).is_err()
         {
             return false;
         }
         self.target_frame = NativeTargetFrame::Detached;
+        self.target_invalidated = false;
         self.spell = Some(spell);
         self.selecting_spell = false;
         self.selecting_target = true;
@@ -509,11 +661,8 @@ impl BattleUi {
         true
     }
 
-    fn notify_spell_activation(&mut self, commands: &BattleCommands, spell: u32) -> Option<u32> {
-        if !self.selecting_spell
-            || self.pending.is_some()
-            || self.spell_availability(commands, spell).is_err()
-        {
+    fn notify_spell_activation(&mut self, spell: u32) -> Option<u32> {
+        if !self.selecting_spell || self.pending.is_some() || !self.spell_row_enabled(spell) {
             return None;
         }
         if self.skin.is_some() {
@@ -542,6 +691,27 @@ impl BattleUi {
         commands.validate_player_spell_command(source, spell, targets, data)
     }
 
+    pub(super) fn validate_spell_packet(
+        commands: &BattleCommands,
+        source: usize,
+        spell: u32,
+        targets: SpellTargets,
+        data: &StatsData,
+    ) -> Result<(), CommandError> {
+        let mask = spell_selection::eligible(commands.battle());
+        let valid = match targets {
+            SpellTargets::Single(target) => mask.get(target).copied().unwrap_or(false),
+            SpellTargets::Group(selected) => selected
+                .into_iter()
+                .zip(mask)
+                .any(|(selected, eligible)| selected && eligible),
+        };
+        if !valid {
+            return Err(CommandError::Spell(SpellError::InvalidTarget));
+        }
+        commands.validate_player_spell_packet(source, spell, targets, data)
+    }
+
     pub fn begin_attack(&mut self, commands: &BattleCommands) -> bool {
         let Some(source) = self.source else {
             return false;
@@ -550,6 +720,7 @@ impl BattleUi {
             return false;
         }
         self.target_frame = NativeTargetFrame::Detached;
+        self.target_invalidated = false;
         self.selecting_target = true;
         self.selecting_spell = false;
         self.spell = None;
@@ -561,7 +732,7 @@ impl BattleUi {
         let Some(source) = self.source else {
             return false;
         };
-        if !self.selecting_target || self.pending.is_some() {
+        if self.source_cancel_frames.is_some() || !self.selecting_target || self.pending.is_some() {
             return false;
         }
         if let Some(spell) = self.spell {
@@ -595,7 +766,7 @@ impl BattleUi {
         let Some(source) = self.source else {
             return false;
         };
-        if self.pending.is_some() {
+        if self.source_cancel_frames.is_some() || self.pending.is_some() {
             return false;
         }
         self.target_frame = NativeTargetFrame::Detached;
@@ -635,8 +806,8 @@ impl BattleUi {
                     .spell_data
                     .as_ref()
                     .ok_or(CommandError::UnsupportedPresentation)?;
-                Self::validate_spell_selection(commands, source, spell, targets, data)?;
-                commands.queue_player_spell(source, spell, targets, data)
+                Self::validate_spell_packet(commands, source, spell, targets, data)?;
+                commands.queue_player_spell_packet(source, spell, targets, data)
             }
         }
         .map(Some)
@@ -668,7 +839,8 @@ impl BattleUi {
         actor_idle: [bool; ACTOR_SLOTS],
         defend_supported: bool,
         scene_hits: Option<[bool; ACTOR_SLOTS]>,
-    ) {
+    ) -> bool {
+        let cancelling = self.source_cancel_frames.is_some();
         self.draw_controls(
             ui,
             commands,
@@ -682,6 +854,7 @@ impl BattleUi {
             let markers = self.timeline.markers(commands.battle(), selected, self.now);
             skin.timeline(ui, &self.models, &markers);
         }
+        cancelling && self.source.is_none()
     }
 
     fn draw_controls(
@@ -708,6 +881,39 @@ impl BattleUi {
         let cancel_key =
             self.cancel_keys
                 .update([ui.is_key_down(imgui::Key::Escape), false, false])[0];
+        if let Some(frames) = self.source_cancel_frames {
+            // Global input visits the old wheel before selector retirement hides it.
+            if self.command_source.is_some() && !self.selecting_target && !self.selecting_spell {
+                let command = self.skin.as_ref().unwrap().retire_command_input(
+                    ui,
+                    self.command_enabled,
+                    &mut self.command_buttons,
+                    spell_mouse,
+                );
+                self.audio.append(&mut self.command_buttons.audio);
+                if matches!(command, Some(0 | 2)) {
+                    if command == Some(2) {
+                        self.audio.push(super::audio_playback::AudioCue {
+                            name: "wa003".into(),
+                        });
+                    }
+                    self.command_source = None;
+                    self.source_cancel_frames = Some(1);
+                    return;
+                }
+            }
+            if frames == 1 {
+                if self.source_cancel_return_sound {
+                    self.audio.push(super::audio_playback::AudioCue {
+                        name: "wa003".into(),
+                    });
+                }
+                self.cancel();
+            } else {
+                self.source_cancel_frames = Some(frames - 1);
+            }
+            return;
+        }
         self.cancel_unavailable_source(commands, actor_idle);
         let target_frame = std::mem::take(&mut self.target_frame);
         let skip_controls = matches!(
@@ -720,8 +926,18 @@ impl BattleUi {
             NativeTargetFrame::Opening | NativeTargetFrame::Active => {
                 self.target_frame = NativeTargetFrame::Active;
             }
-            NativeTargetFrame::Completed(Some(command)) => self.pending = Some(command),
-            NativeTargetFrame::Completed(None) => {
+            NativeTargetFrame::Completed(Some(command))
+                if !matches!(
+                    command,
+                    BattleUiCommand::Spell { targets: SpellTargets::Group(selected), .. }
+                        if !selected.into_iter()
+                            .zip(spell_selection::eligible(commands.battle()))
+                            .any(|(selected, eligible)| selected && eligible)
+                ) =>
+            {
+                self.pending = Some(command);
+            }
+            NativeTargetFrame::Completed(_) => {
                 self.back();
                 if self.selecting_spell {
                     self.open_spells(commands);
@@ -745,26 +961,18 @@ impl BattleUi {
             self.back();
         }
         if !skip_controls && self.selecting_target && self.pending.is_none() {
-            if self.target.is_none_or(|target| {
-                if let Some(spell) = self.spell {
-                    spell_selection::targets(
-                        commands.battle(),
-                        self.spell_data
-                            .as_ref()
-                            .unwrap()
-                            .magic(spell)
-                            .unwrap()
-                            .target_mode,
-                        target,
-                    )
-                    .is_none()
-                } else {
-                    Self::validate_attack_selection(commands, self.source.unwrap(), target).is_err()
-                }
-            }) {
+            let invalidated = std::mem::take(&mut self.target_invalidated);
+            if (self.skin.is_none() && !self.selection_available(commands))
+                || (self.skin.is_some() && invalidated)
+            {
                 self.target = self.selection_default(commands);
+                if self.skin.is_some() && self.target.is_none() {
+                    self.target_frame = NativeTargetFrame::Completed(None);
+                }
             }
-            if let Some(hits) = scene_hits {
+            if let Some(hits) =
+                scene_hits.filter(|_| !matches!(self.target_frame, NativeTargetFrame::Completed(_)))
+            {
                 // Native 4fd3d0 scans ascending slots: the last eligible hit
                 // wins, with no depth sort; a miss retains the current target.
                 if let Some(target) = self
@@ -779,6 +987,10 @@ impl BattleUi {
                         self.choose_target(commands, target);
                     }
                 }
+                // Native feedback clears now; its cached eligibility redirects next update.
+                self.target_invalidated = self.skin.is_some()
+                    && self.target.is_some()
+                    && !self.selection_available(commands);
             }
         }
         if matches!(self.target_frame, NativeTargetFrame::Active) {
@@ -890,6 +1102,7 @@ impl BattleUi {
                 enabled[2] = self.pending.is_none()
                     && self.spell_data.is_some()
                     && commands.battle().party_magic().is_some();
+                self.command_enabled = enabled;
                 let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
                 let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
                 let [left, top, right, bottom] = super::ui_skin::COMMAND_PANEL;
@@ -1195,9 +1408,14 @@ impl BattleUi {
                             });
                         if let Some(selected) = hovered {
                             let row = &rows[self.spell_first[tab] + selected];
-                            if self.spell_availability(commands, row.definition.id).is_ok() {
+                            if self.spell_row_enabled(row.definition.id)
+                                && self.spell_hover[tab] != Some(selected)
+                            {
+                                canceled = false;
                                 self.spell_hover[tab] = Some(selected);
-                                self.spell_description = row.description().to_owned();
+                                if self.spell_availability(commands, row.definition.id).is_ok() {
+                                    self.spell_description = row.description().to_owned();
+                                }
                             }
                         } else {
                             self.spell_hover[tab] = None;
@@ -1205,7 +1423,6 @@ impl BattleUi {
                         if input.first_clicked {
                             if let Some(selected) = hovered {
                                 activation = self.notify_spell_activation(
-                                    commands,
                                     rows[self.spell_first[tab] + selected].definition.id,
                                 );
                                 if activation.is_some() {
@@ -1239,9 +1456,13 @@ impl BattleUi {
                                         - first;
                                     self.spell_hover[tab] = Some(selected);
                                     let row = &rows[first + selected];
-                                    if self.spell_availability(commands, row.definition.id).is_ok()
-                                    {
-                                        self.spell_description = row.description().to_owned();
+                                    if self.spell_row_enabled(row.definition.id) {
+                                        if self
+                                            .spell_availability(commands, row.definition.id)
+                                            .is_ok()
+                                        {
+                                            self.spell_description = row.description().to_owned();
+                                        }
                                         activation = None;
                                         canceled = false;
                                     }
@@ -1249,8 +1470,8 @@ impl BattleUi {
                                 if keys[2] {
                                     let selected = self.spell_hover[tab].unwrap();
                                     if let Some(row) = rows.get(self.spell_first[tab] + selected) {
-                                        if let Some(spell) = self
-                                            .notify_spell_activation(commands, row.definition.id)
+                                        if let Some(spell) =
+                                            self.notify_spell_activation(row.definition.id)
                                         {
                                             activation = Some(spell);
                                             canceled = false;
@@ -1284,7 +1505,8 @@ impl BattleUi {
                                 (list[1] + 4. + index as f32 * 19.) * scale,
                             ]);
                             let availability = self.spell_availability(commands, row.definition.id);
-                            let _disabled = ui.begin_disabled(availability.is_err());
+                            let enabled = self.spell_row_enabled(row.definition.id);
+                            let _disabled = ui.begin_disabled(!enabled);
                             ui.invisible_button(
                                 format!("##spell-{}", row.definition.id),
                                 [186. * scale, 19. * scale],
@@ -1293,7 +1515,7 @@ impl BattleUi {
                                 imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
                             ) && (0..186).contains(&mouse[0])
                                 && (4..97).contains(&mouse[1]);
-                            let color = if availability.is_err() {
+                            let color = if !enabled {
                                 [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
                             } else {
                                 [5. / 255., 5. / 255., 0., 1.]
@@ -1310,7 +1532,7 @@ impl BattleUi {
                                     color,
                                 );
                             }
-                            if hovered && availability.is_err() {
+                            if hovered && !enabled {
                                 ui.tooltip(|| {
                                     ui.text(row.description());
                                     if let Err(reason) = availability {
@@ -1324,9 +1546,8 @@ impl BattleUi {
                 let pieces = self.spell_scroll[tab].pieces();
                 if let Some(skin) = &self.skin {
                     if let Some(row) = self.spell_hover[tab].filter(|&row| {
-                        rows.get(first + row).is_some_and(|row| {
-                            self.spell_availability(commands, row.definition.id).is_ok()
-                        })
+                        rows.get(first + row)
+                            .is_some_and(|row| self.spell_row_enabled(row.definition.id))
                     }) {
                         skin.spell_selection(ui, scale, row);
                     }
@@ -1371,7 +1592,7 @@ impl BattleUi {
     }
 }
 
-fn draw_spell_text(text: &str, position: [f32; 2], scale: f32, color: [f32; 4]) {
+pub(super) fn draw_spell_text(text: &str, position: [f32; 2], scale: f32, color: [f32; 4]) {
     unsafe {
         imgui::sys::ImDrawList_AddText_FontPtr(
             imgui::sys::igGetWindowDrawList(),
@@ -1400,6 +1621,69 @@ mod tests {
         },
         states::stats::{Attributes, Resources},
     };
+
+    fn check_fallback_spell_names(data: &StatsData) {
+        let mut panel = BattleUi::default();
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800., 600.];
+        context.fonts().build_rgba32_texture();
+        for (change, visible) in [
+            (None, false),
+            (Some((0, 0, true)), true),
+            (Some((0, 0, false)), false),
+            (Some((0, 301, true)), true),
+            (Some((5, 301, true)), true),
+            (Some((0, 301, false)), true),
+            (Some((5, 301, false)), false),
+        ] {
+            if let Some((source, spell, show)) = change {
+                panel.advance_spell_name(
+                    source,
+                    spell,
+                    super::super::spell_name::SpellNameStep {
+                        show,
+                        hide: !show,
+                        finished: !show,
+                    },
+                );
+            }
+            panel.draw_spell_names(context.frame(), Some(data));
+            assert_eq!(context.render().total_vtx_count > 0, visible);
+            assert!(panel.skin.is_none());
+            assert!(panel.spell_data.is_none());
+            assert!(panel.selected_source().is_none());
+        }
+    }
+
+    #[test]
+    fn fallback_spell_names_use_casting_data_without_enabling_player_spells() {
+        let (data, _) = spell_commands();
+        check_fallback_spell_names(&data);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH; captions only, no PAL3A artwork"]
+    fn shipped_family_spell_captions_remain_visible_without_native_artwork() {
+        use crate::{
+            GameType,
+            openpal3::{asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory},
+        };
+        for (game, variable) in [
+            (GameType::PAL3, "PAL3_ASSET_PATH"),
+            (GameType::PAL3A, "PAL3A_ASSET_PATH"),
+        ] {
+            let assets = AssetManager::new_for_game(
+                Rc::new(UnusedFactory),
+                Rc::new(packfs::init_virtual_fs(
+                    std::env::var(variable).unwrap(),
+                    None,
+                )),
+                game,
+            );
+            check_fallback_spell_names(&assets.stats_data());
+        }
+    }
 
     fn commands(unsupported: bool) -> BattleCommands {
         let actor = || {
@@ -1532,14 +1816,16 @@ mod tests {
 
     #[test]
     fn spell_parent_cancel_yields_to_later_activation_or_navigation_not_disabled_rows() {
-        for (clicked, keys, row, selecting_spell, spell) in [
-            (false, [false; 3], 0usize, false, None),
-            (true, [false; 3], 0, false, Some(301)),
-            (true, [false, true, false], 0, true, None),
-            (false, [false, true, true], 0, false, Some(302)),
-            (true, [false; 3], 7, false, None),
+        for (clicked, keys, row, mp, selecting_spell, spell) in [
+            (false, [false; 3], 0usize, 100, false, None),
+            (false, [false; 3], 1, 100, true, None),
+            (false, [false; 3], 1, 0, true, None),
+            (true, [false; 3], 0, 100, false, Some(301)),
+            (true, [false, true, false], 0, 100, true, None),
+            (false, [false, true, true], 0, 100, false, Some(302)),
+            (true, [false; 3], 7, 100, false, None),
         ] {
-            let (data, commands) = scrolling_spell_commands();
+            let (data, mut commands) = scrolling_spell_commands();
             let mut panel = BattleUi::default();
             panel.enable_player_spells(data);
             assert!(panel.select_source(&commands, 0));
@@ -1565,6 +1851,13 @@ mod tests {
                 context.render();
             }
             let first = row.saturating_sub(4);
+            commands
+                .battle_mut_for_test()
+                .actor_mut_for_test(0)
+                .unwrap()
+                .vitals
+                .current
+                .mp = mp;
             panel.spell_first[3] = first;
             panel.spell_scroll[3].first = first;
             context
@@ -1586,7 +1879,7 @@ mod tests {
             assert_eq!(panel.spell, spell);
             assert_eq!(panel.selected_source(), Some(0));
             assert!(panel.pending.is_none());
-            assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+            assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, mp);
             assert!(commands.ready_actors().any(|slot| slot == 0));
         }
     }
@@ -2402,8 +2695,202 @@ mod tests {
     }
 
     #[test]
+    fn spell_row_availability_survives_resource_changes_but_admission_stays_fresh() {
+        for (initial, current, retained, reopened) in [(100, 0, true, false), (0, 100, false, true)]
+        {
+            let (data, mut commands) = spell_commands();
+            commands
+                .battle_mut_for_test()
+                .actor_mut_for_test(0)
+                .unwrap()
+                .vitals
+                .current
+                .mp = initial;
+            let mut panel = BattleUi::default();
+            panel.enable_player_spells(data);
+            assert!(panel.select_source(&commands, 0));
+            assert!(panel.open_spells(&commands));
+            commands
+                .battle_mut_for_test()
+                .actor_mut_for_test(0)
+                .unwrap()
+                .vitals
+                .current
+                .mp = current;
+            assert_eq!(panel.notify_spell_activation(301).is_some(), retained);
+            assert!(!panel.begin_spell(&commands, 301));
+            assert!(panel.pending.is_none());
+            assert!(panel.open_spells(&commands));
+            assert_eq!(panel.notify_spell_activation(301).is_some(), reopened);
+            assert_eq!(panel.begin_spell(&commands, 301), reopened);
+            assert_eq!(
+                commands.battle().actor(0).unwrap().vitals.current.mp,
+                current
+            );
+            assert_eq!(commands.battle().rng().draws(), 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_SPELL_ROW_LIFETIME_ORACLE"]
+    fn shipped_spell_rows_retain_native_availability_until_menu_reentry() {
+        use crate::openpal3::{asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory};
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_ROW_LIFETIME_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        for case in native["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["source"] == 0)
+        {
+            assert_eq!(case["spell"], 301);
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                let (_, mut commands) = spell_commands();
+                let mut panel = BattleUi::default();
+                panel.enable_player_spells(assets.stats_data());
+                panel.skin = Some(skin.clone());
+                commands
+                    .battle_mut_for_test()
+                    .actor_mut_for_test(0)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .mp = case["initial_mp"].as_i64().unwrap() as i32;
+                assert!(panel.select_source(&commands, 0));
+                assert!(panel.open_spells(&commands));
+                panel.spell_tabs[0] = 3;
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = size;
+                context.fonts().build_rgba32_texture();
+                let font = context.fonts().tex_id;
+                let scale = (size[0] / 800.).min(size[1] / 600.);
+                let origin = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
+                context
+                    .io_mut()
+                    .add_mouse_pos_event([origin[0] + 62. * scale, origin[1] + 369. * scale]);
+                for (phase, enabled) in [
+                    (0, case["groups"][3][0]["enabled"].as_bool().unwrap()),
+                    (1, case["retained"][3][0].as_bool().unwrap()),
+                    (2, case["reopened"][3][0].as_bool().unwrap()),
+                ] {
+                    if phase > 0 {
+                        commands
+                            .battle_mut_for_test()
+                            .actor_mut_for_test(0)
+                            .unwrap()
+                            .vitals
+                            .current
+                            .mp = case["current_mp"].as_i64().unwrap() as i32;
+                    }
+                    if phase == 2 {
+                        assert!(panel.open_spells(&commands));
+                    }
+                    panel.spell_description = "retained".into();
+                    // Each phase supplies a fresh hover, like the native injected notification.
+                    panel.spell_hover[3] = None;
+                    for _ in 0..2 {
+                        panel.draw_spell_menu(
+                            context.frame(),
+                            &commands,
+                            [false; 3],
+                            Some(spell_selection::SpellMouseInput {
+                                clicked: false,
+                                first_clicked: false,
+                                held: false,
+                            }),
+                            false,
+                        );
+                        let draw = context.render();
+                        let color = if enabled {
+                            [5, 5, 0, 255]
+                        } else {
+                            [64, 64, 60, 200]
+                        };
+                        assert!(
+                            draw.draw_lists()
+                                .any(|list| list.vtx_buffer().iter().any(|vertex| {
+                                    let point = [
+                                        (vertex.pos[0] - origin[0]) / scale,
+                                        (vertex.pos[1] - origin[1]) / scale,
+                                    ];
+                                    vertex.col == color
+                                        && (51. ..225.).contains(&point[0])
+                                        && (360. ..379.).contains(&point[1])
+                                })),
+                            "{case} phase{phase} size{size:?}"
+                        );
+                        assert!(draw.draw_lists().any(|list| list.commands().any(|command| {
+                            matches!(command, imgui::DrawCmd::Elements { cmd_params, .. }
+                                if cmd_params.texture_id != font)
+                        })));
+                    }
+                    assert_eq!(panel.spell_hover[3], enabled.then_some(0));
+                    let mp = commands.battle().actor(0).unwrap().vitals.current.mp;
+                    assert_eq!(panel.spell_description != "retained", enabled && mp > 0);
+                    if phase != 2 {
+                        assert_eq!(
+                            enabled,
+                            case["widget_inputs"][0]["queued"].as_bool().unwrap()
+                        );
+                    }
+                    panel.draw_spell_menu(
+                        context.frame(),
+                        &commands,
+                        [false; 3],
+                        Some(spell_selection::SpellMouseInput {
+                            clicked: true,
+                            first_clicked: true,
+                            held: true,
+                        }),
+                        false,
+                    );
+                    context.render();
+                    assert_eq!(panel.take_audio().len(), usize::from(enabled));
+                    assert_eq!(panel.selecting_target, enabled && mp > 0);
+                    panel.selecting_spell = true;
+                    panel.selecting_target = false;
+                    assert!(panel.pending.is_none());
+                    assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, mp);
+                    assert_eq!(commands.battle().rng().draws(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn spell_hover_keeps_description_until_tab_or_menu_reentry_without_charging() {
-        let (data, commands) = spell_commands();
+        let (data, mut commands) = spell_commands();
         let mut panel = BattleUi::default();
         panel.enable_player_spells(data);
         assert!(panel.select_source(&commands, 0));
@@ -2443,6 +2930,29 @@ mod tests {
                     None
                 },
             );
+        }
+        for (mp, point, expected) in [
+            (0, [62., 388.], "effect-301"),
+            (100, [62., 388.], "effect-301"),
+            (100, [62., 369.], "effect-301"),
+            (100, [62., 388.], "effect-331"),
+        ] {
+            commands
+                .battle_mut_for_test()
+                .actor_mut_for_test(0)
+                .unwrap()
+                .vitals
+                .current
+                .mp = mp;
+            context.io_mut().add_mouse_pos_event(point);
+            for _ in 0..2 {
+                panel.draw(context.frame(), &commands, &names);
+                context.render();
+            }
+            assert_eq!(panel.spell_description, expected);
+            assert!(panel.pending.is_none());
+            assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, mp);
+            assert_eq!(commands.battle().rng().draws(), 0);
         }
         context.io_mut().add_mouse_pos_event([50., 314.]);
         for down in [false, true, false] {
@@ -2520,8 +3030,14 @@ mod tests {
     }
 
     #[test]
-    fn deferred_spell_rechecks_cost_ownership_and_target_mask_atomically() {
-        for change in ["mp", "ownership", "invulnerable", "removed", "disabled"] {
+    fn deferred_spell_rechecks_capabilities_ownership_and_target_mask_atomically() {
+        for change in [
+            "equipment",
+            "ownership",
+            "invulnerable",
+            "removed",
+            "disabled",
+        ] {
             let (data, commands) = spell_commands();
             let mut ui = BattleUi::default();
             ui.enable_player_spells(data);
@@ -2531,10 +3047,17 @@ mod tests {
             assert!(ui.choose_target(&commands, 8));
             let mut actors = std::array::from_fn(|slot| commands.battle().actor(slot).cloned());
             match change {
-                "mp" => actors[0].as_mut().unwrap().vitals.current.mp = 19,
-                "invulnerable" => actors[8].as_mut().unwrap().vitals.invulnerable = true,
-                "removed" => actors[8].as_mut().unwrap().vitals.removed = true,
-                "disabled" => actors[8].as_mut().unwrap().vitals.enabled = false,
+                "equipment" => actors[0].as_mut().unwrap().unsupported_equipment = true,
+                "invulnerable" | "removed" | "disabled" => {
+                    for slot in [5, 8] {
+                        let target = actors[slot].as_mut().unwrap();
+                        match change {
+                            "invulnerable" => target.vitals.invulnerable = true,
+                            "removed" => target.vitals.removed = true,
+                            _ => target.vitals.enabled = false,
+                        }
+                    }
+                }
                 _ => {}
             }
             let magic = if change == "ownership" {
@@ -2552,6 +3075,128 @@ mod tests {
             assert_eq!(changed.battle().actor(5).unwrap().vitals.current.hp, 10000);
             assert!(changed.ready_actors().any(|slot| slot == 0));
             assert!(!ui.is_open());
+        }
+    }
+
+    #[test]
+    fn deferred_spell_mp_loss_keeps_confirmation_but_not_dead_source_admission() {
+        for change in ["mp", "dead", "disabled", "removed"] {
+            let (data, mut commands) = spell_commands();
+            let mut ui = BattleUi::default();
+            ui.enable_player_spells(data.clone());
+            assert!(ui.select_source(&commands, 0));
+            assert!(ui.open_spells(&commands));
+            assert!(ui.begin_spell(&commands, 331));
+            assert!(ui.choose_target(&commands, 5));
+            let source = commands
+                .battle_mut_for_test()
+                .actor_mut_for_test(0)
+                .unwrap();
+            source.vitals.current.mp = 0;
+            match change {
+                "dead" => source.vitals.current.hp = 0,
+                "disabled" => source.vitals.enabled = false,
+                "removed" => source.vitals.removed = true,
+                _ => {}
+            }
+            let mask = std::array::from_fn(|slot| [5, 8].contains(&slot));
+            assert!(
+                BattleUi::validate_spell_selection(
+                    &commands,
+                    0,
+                    331,
+                    SpellTargets::Group(mask),
+                    &data,
+                )
+                .is_err(),
+            );
+            let result = ui.apply_pending(&mut commands);
+            if change == "mp" {
+                let id = result.unwrap().unwrap();
+                commands.advance_to(0.).unwrap();
+                assert!(commands.is_spell_preparing(id));
+                assert_eq!(commands.command_targets(id).unwrap(), mask);
+            } else {
+                assert_eq!(result, Err(CommandError::NotReady));
+                assert_eq!(
+                    commands
+                        .validate_player_spell_packet(0, 331, SpellTargets::Group(mask), &data,),
+                    Err(CommandError::Spell(SpellError::InvalidActor)),
+                );
+            }
+            assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 0);
+            assert_eq!(commands.battle().rng().draws(), 0);
+            assert_eq!(
+                commands
+                    .battle()
+                    .party_magic()
+                    .unwrap()
+                    .progress(0, 331)
+                    .unwrap()
+                    .uses,
+                0,
+            );
+        }
+    }
+
+    #[test]
+    fn deferred_group_packets_keep_the_confirmed_mask_without_weakening_fresh_selection() {
+        for change in ["member-dead", "revived", "all-dead", "missing-owner"] {
+            let (data, mut commands) = spell_commands();
+            if change == "revived" {
+                commands
+                    .battle_mut_for_test()
+                    .actor_mut_for_test(8)
+                    .unwrap()
+                    .vitals
+                    .enabled = false;
+            }
+            let mut ui = BattleUi::default();
+            ui.enable_player_spells(data.clone());
+            assert!(ui.select_source(&commands, 0));
+            assert!(ui.open_spells(&commands));
+            assert!(ui.begin_spell(&commands, 331));
+            assert!(ui.choose_target(&commands, 5));
+            let mask = std::array::from_fn(|slot| slot == 5 || (slot == 8 && change != "revived"));
+            let mut actors = std::array::from_fn(|slot| commands.battle().actor(slot).cloned());
+            match change {
+                "member-dead" => actors[8].as_mut().unwrap().vitals.enabled = false,
+                "revived" => actors[8].as_mut().unwrap().vitals.enabled = true,
+                "all-dead" => {
+                    for slot in [5, 8] {
+                        actors[slot].as_mut().unwrap().vitals.enabled = false;
+                    }
+                }
+                _ => actors[8] = None,
+            }
+            let mut changed = BattleCommands::new(
+                BattleState::new(actors, Opening::PartyReady, 6, 0)
+                    .with_party_magic(commands.battle().party_magic().unwrap().clone()),
+            );
+            assert!(
+                BattleUi::validate_spell_selection(
+                    &changed,
+                    0,
+                    331,
+                    SpellTargets::Group(mask),
+                    &data,
+                )
+                .is_err(),
+                "fresh selection must use the current full mask: {change}",
+            );
+            let result = ui.apply_pending(&mut changed);
+            if matches!(change, "all-dead" | "missing-owner") {
+                assert!(result.is_err(), "{change}");
+            } else {
+                let id = result.unwrap().unwrap();
+                assert_eq!(changed.command_targets(id).unwrap(), mask, "{change}");
+            }
+            assert_eq!(changed.battle().rng().draws(), 0);
+            assert_eq!(changed.battle().actor(0).unwrap().vitals.current.mp, 100);
+            assert_eq!(
+                changed.battle().party_magic(),
+                commands.battle().party_magic(),
+            );
         }
     }
 
@@ -3534,9 +4179,20 @@ mod tests {
         let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
         let origin = [canvas[0] + 10. * scale, canvas[1] + 225. * scale].map(f32::floor);
         let manager = native["manager"] == true;
-        for case in native["cases"].as_array().unwrap() {
+        let entry_manager = native["entry_manager"] == true;
+        let casting = native["cast"] == true;
+        let guard = native["guard"] == true;
+        let attack = native["attack"] == true;
+        let defend = native["defend"] == true;
+        // A supplied dummy callback has no live command owner.
+        for case in native["cases"].as_array().unwrap().iter().filter(|case| {
+            (!casting || guard || case["earlier"] != true)
+                && (!attack || case["complete"] != true)
+                && case["owned_replay"] != false
+        }) {
             let source = case["source"].as_u64().unwrap() as usize;
             let preparation = case["rank"].is_u64();
+            let owned_action = preparation || attack || defend;
             let spell_data = case["rows"].as_array().map(|rows| {
                 let template = spell_commands().0;
                 let definitions: Vec<_> = rows
@@ -3561,7 +4217,11 @@ mod tests {
                         let mut actor = original.battle().actor(0).unwrap().clone();
                         actor.vitals.current.mp = 100;
                         actor.vitals.maximum.mp = 100;
-                        if preparation {
+                        if native["fatal_selector"] == true {
+                            actor.vitals.current.hp = 100;
+                            actor.vitals.maximum.hp = 100;
+                        }
+                        if owned_action {
                             actor.attributes.speed = 20;
                         }
                         Some(actor)
@@ -3595,7 +4255,7 @@ mod tests {
                 }
                 state = state.with_party_magic(magic);
             }
-            if case["other_ready"] == false {
+            if case["other_ready"] == false && !guard {
                 assert!(state.timeline_mut().set_progress(
                     case["other"].as_u64().unwrap() as usize,
                     0,
@@ -3604,8 +4264,13 @@ mod tests {
                 ));
             }
             let mut commands = BattleCommands::new(state);
-            if preparation {
+            if owned_action {
                 commands.set_running(true);
+            }
+            if guard {
+                commands
+                    .queue_defend(case["other"].as_u64().unwrap() as usize)
+                    .unwrap();
             }
             let mut panel = BattleUi::default();
             panel.set_skin(skin.clone(), &commands, &models).unwrap();
@@ -3622,27 +4287,95 @@ mod tests {
             context.io_mut().config_input_trickle_event_queue = false;
             context.fonts().build_rgba32_texture();
             let mut idle = [true; ACTOR_SLOTS];
+            let mut turns = [0; ACTOR_SLOTS];
             for (index, frame) in case["steps"].as_array().unwrap().iter().enumerate() {
+                if let Some(change) = frame["hp_change"].as_object() {
+                    commands.battle_mut_for_test().mutate_hp_for_test(
+                        change["slot"].as_u64().unwrap() as usize,
+                        change["delta"].as_i64().unwrap() as i32,
+                    );
+                    for (slot, died) in commands.take_deaths().into_iter().enumerate() {
+                        if died {
+                            panel.notify_death(slot);
+                        }
+                    }
+                    commands.normalize_resources();
+                }
+                if let Some(changes) = frame["role_changes"].as_object() {
+                    assert_eq!(changes["present"], true);
+                    for slot in changes["slots"].as_array().unwrap() {
+                        let actor = commands
+                            .battle_mut_for_test()
+                            .actor_mut_for_test(slot.as_u64().unwrap() as usize)
+                            .unwrap();
+                        actor.vitals.enabled = changes["alive"] == true;
+                        actor.vitals.current.hp = if actor.vitals.enabled {
+                            actor.vitals.maximum.hp
+                        } else {
+                            0
+                        };
+                    }
+                }
+                let enemy_hp = commands.battle().actor(5).unwrap().vitals.current.hp;
                 let expected = &frame["after_selector"];
+                if native["fatal_selector"] == true {
+                    for (slot, key) in [
+                        (source, "source_hp"),
+                        (case["other"].as_u64().unwrap() as usize, "other_hp"),
+                    ] {
+                        assert_eq!(
+                            commands.battle().actor(slot).unwrap().vitals.current.hp,
+                            expected[key].as_i64().unwrap() as i32,
+                            "HP source{source} slot{slot} frame{index}"
+                        );
+                    }
+                }
                 if manager {
+                    if entry_manager && owned_action {
+                        commands
+                            .advance_before_player_manager(
+                                frame["now"].as_f64().unwrap() as f32 / 1000.,
+                            )
+                            .unwrap();
+                    }
                     panel.begin_command_frame();
                     panel.select_ready_source(&commands, idle);
                     if let Some(command) = panel.take_pending() {
-                        let packet = &frame["admissions"][0]["packet"];
-                        let target = packet[3].as_u64().unwrap() as usize;
+                        let admission = frame["admissions"]
+                            .as_array()
+                            .unwrap()
+                            .first()
+                            .or_else(|| {
+                                case["steps"].as_array().unwrap().iter().find_map(|frame| {
+                                    frame["admissions"].as_array().unwrap().first()
+                                })
+                            })
+                            .unwrap();
+                        let packet = &admission["packet"];
                         assert_eq!(
                             command,
-                            if let Some(spell) = case["spell"].as_u64() {
+                            if defend {
+                                BattleUiCommand::Defend {
+                                    source: packet[2].as_u64().unwrap() as usize,
+                                }
+                            } else if let Some(spell) = case["spell"].as_u64() {
                                 BattleUiCommand::Spell {
                                     source,
                                     spell: spell as u32,
-                                    targets: SpellTargets::Single(target),
+                                    targets: SpellTargets::Single(
+                                        packet[3].as_u64().unwrap() as usize
+                                    ),
                                 }
                             } else {
-                                BattleUiCommand::Attack { source, target }
+                                BattleUiCommand::Attack {
+                                    source,
+                                    target: packet[3].as_u64().unwrap() as usize,
+                                }
                             }
                         );
-                        if preparation {
+                        if let BattleUiCommand::Defend { source } = command {
+                            commands.queue_defend(source).unwrap();
+                        } else if preparation {
                             let BattleUiCommand::Spell {
                                 source,
                                 spell,
@@ -3659,6 +4392,11 @@ mod tests {
                                     panel.spell_data.as_ref().unwrap(),
                                 )
                                 .unwrap();
+                        } else if attack {
+                            let BattleUiCommand::Attack { source, target } = command else {
+                                unreachable!()
+                            };
+                            commands.queue_attack(source, target).unwrap();
                         } else {
                             // The older probe supplies busy/readiness at its action-body leaf.
                             idle[source] = false;
@@ -3671,32 +4409,66 @@ mod tests {
                             assert!(commands.set_selection_source(None));
                         }
                     }
-                    if preparation {
+                    if owned_action {
+                        if frame["supplied_guard_counter"] == true {
+                            turns[case["other"].as_u64().unwrap() as usize] += 1;
+                        }
                         assert!(commands.set_selection_source(panel.native_selected_source()));
                         commands.set_paused(panel.is_open());
-                        commands
-                            .advance_to(frame["now"].as_f64().unwrap() as f32 / 1000.)
-                            .unwrap();
+                        let events = if entry_manager {
+                            commands.advance_after_player_manager(
+                                frame["now"].as_f64().unwrap() as f32 / 1000.,
+                            )
+                        } else {
+                            commands.advance_to_with_turns(
+                                frame["now"].as_f64().unwrap() as f32 / 1000.,
+                                turns,
+                            )
+                        }
+                        .unwrap();
+                        if casting {
+                            for event in events {
+                                if let super::super::commands::CommandEvent::SpellReady {
+                                    id, ..
+                                } = event
+                                {
+                                    commands
+                                        .start_spell_presentation(
+                                            id,
+                                            super::super::casting::SpellTiming {
+                                                first_visual: 0.,
+                                                second_visual: 0.,
+                                                effect: 1.,
+                                            },
+                                        )
+                                        .unwrap();
+                                }
+                            }
+                        }
                         let meter = commands.battle().timeline().meter(source).unwrap();
                         let native = &frame["after_timeline"];
-                        assert_eq!(
-                            (
-                                meter.ready,
-                                meter.action,
-                                meter.action_rate,
-                                meter.preparing,
-                                meter.held()
-                            ),
-                            (
-                                native["ready"].as_i64().unwrap() as i32,
-                                native["action"].as_i64().unwrap() as i32,
-                                native["rate"].as_u64().unwrap() as u8,
-                                native["preparing"] == true,
-                                native["held"] == true,
-                            ),
-                            "preparation source{source} rank{} frame{index} {size:?}",
-                            case["rank"],
-                        );
+                        // The fatal fixture controls badge disable and dead-model clocks.
+                        // Its dead-source meter before selector cleanup is not bound.
+                        if !defend || native["source_hp"] != 0 {
+                            assert_eq!(
+                                (
+                                    meter.ready,
+                                    meter.action,
+                                    meter.action_rate,
+                                    meter.preparing,
+                                    meter.held()
+                                ),
+                                (
+                                    native["ready"].as_i64().unwrap() as i32,
+                                    native["action"].as_i64().unwrap() as i32,
+                                    native["rate"].as_u64().unwrap() as u8,
+                                    native["preparing"] == true,
+                                    native["held"] == true,
+                                ),
+                                "preparation source{source} rank{} frame{index} {size:?}",
+                                case["rank"],
+                            );
+                        }
                         assert_eq!(
                             commands.battle().timeline().paused(),
                             native["paused"] == true
@@ -3724,7 +4496,11 @@ mod tests {
                         .as_array()
                         .is_some_and(|hits| hits.iter().any(|hit| hit == slot))
                 });
-                panel.draw_with_actor_idle(
+                if native["fatal_selector"] == true {
+                    assert!(commands.set_selection_source(panel.native_selected_source()));
+                    commands.set_paused(panel.is_open());
+                }
+                let source_cancelled = panel.draw_with_actor_idle(
                     context.frame(),
                     &commands,
                     &names,
@@ -3732,6 +4508,27 @@ mod tests {
                     true,
                     Some(hits),
                 );
+                if native["fatal_selector"] == true {
+                    if source_cancelled {
+                        commands.set_paused(false);
+                    }
+                    assert_eq!(
+                        commands.battle().timeline().paused(),
+                        expected["paused"] == true,
+                        "pause source{source} {} {} frame{index}",
+                        case["kind"],
+                        case["boundary"],
+                    );
+                    if idle[source] {
+                        assert_eq!(
+                            commands.battle().timeline().meter(source).unwrap().held(),
+                            expected["held"] == true,
+                            "hold source{source} {} {} frame{index}",
+                            case["kind"],
+                            case["boundary"],
+                        );
+                    }
+                }
                 let draw = context.render();
                 let labels: [bool; ACTOR_SLOTS] =
                     std::array::from_fn(|slot| expected["labels"][slot] == 1);
@@ -3759,25 +4556,103 @@ mod tests {
                     "pending source{source} {} {size:?} frame{index}",
                     case["kind"],
                 );
+                let mut owners = std::array::from_fn(|slot| {
+                    expected["models"][slot] == 1
+                        || if manager {
+                            expected["source"] == slot
+                        } else {
+                            slot == source && expected["held"] == true
+                        }
+                });
+                if native["transition_death"] == true
+                    && expected["callback_state"] == 4
+                    && expected["selector_cancelled"] != true
+                    && frame["down"] == true
+                    && frame["right"] != true
+                    && frame["escape"] != true
+                {
+                    // A future death can prevent publication of an already accepted target.
+                    owners[expected["selected"].as_u64().unwrap() as usize] = true;
+                }
+                let published = [
+                    Some(expected),
+                    case["steps"]
+                        .get(index + 1)
+                        .map(|next| &next["after_selector"]),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|next| next["pending"] == true);
+                if let Some(published) = published {
+                    if defend {
+                        owners[published["packet"][2].as_u64().unwrap() as usize] = true;
+                    } else if case["mode"] == 4 {
+                        for (slot, owner) in owners.iter_mut().enumerate() {
+                            *owner |= published["packet_bytes"].as_array().map_or_else(
+                                || {
+                                    case["enemies"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .any(|enemy| enemy == slot)
+                                },
+                                |bytes| bytes[0x1d + slot].as_u64().unwrap() != 0,
+                            );
+                        }
+                    } else {
+                        owners[published["selected"].as_u64().unwrap() as usize] = true;
+                    }
+                }
+                assert_eq!(
+                    panel.required_actor_owners(&commands),
+                    owners,
+                    "UI owners source{source} {} {size:?} frame{index}",
+                    case["kind"]
+                );
                 if expected["pending"] != true {
                     assert!(panel.take_pending().is_none());
                 } else {
-                    let target = expected["selected"].as_u64().unwrap() as usize;
-                    let command = if let Some(spell) = case["spell"].as_u64() {
+                    let command = if defend {
+                        BattleUiCommand::Defend {
+                            source: expected["packet"][2].as_u64().unwrap() as usize,
+                        }
+                    } else if let Some(spell) = case["spell"].as_u64() {
                         BattleUiCommand::Spell {
                             source,
                             spell: spell as u32,
                             targets: spell_selection::targets(
                                 commands.battle(),
                                 case["mode"].as_u64().unwrap() as u8,
-                                target,
+                                expected["selected"].as_u64().unwrap() as usize,
                             )
                             .unwrap(),
                         }
                     } else {
-                        BattleUiCommand::Attack { source, target }
+                        BattleUiCommand::Attack {
+                            source,
+                            target: expected["selected"].as_u64().unwrap() as usize,
+                        }
                     };
                     assert_eq!(panel.pending, Some(command));
+                    if let (
+                        BattleUiCommand::Spell {
+                            source,
+                            spell,
+                            targets: SpellTargets::Group(mask),
+                        },
+                        Some(bytes),
+                    ) = (command, expected["packet_bytes"].as_array())
+                    {
+                        assert_eq!(expected["packet"][0], 0x105);
+                        assert_eq!(expected["packet"][1], spell);
+                        assert_eq!(expected["packet"][2], source);
+                        assert_eq!(
+                            mask,
+                            std::array::from_fn(|slot| {
+                                bytes[0x1d + slot].as_u64().unwrap() != 0
+                            })
+                        );
+                    }
                 }
                 let visible = draw.draw_lists().any(|list| {
                     list.vtx_buffer().iter().any(|vertex| {
@@ -3844,8 +4719,9 @@ mod tests {
                         .map(|cue| cue.name.as_str())
                         .collect::<Vec<_>>(),
                     audio,
-                    "audio source{source} {} {size:?} frame{index}",
+                    "audio source{source} {} {} {size:?} frame{index}",
                     case["kind"],
+                    case["boundary"],
                 );
                 if manager {
                     assert!(commands.set_selection_source(panel.native_selected_source()));
@@ -3864,14 +4740,28 @@ mod tests {
                     assert_eq!(
                         panel.command_buttons.states,
                         std::array::from_fn(|i| frame["states"][i].as_u64().unwrap() as usize),
-                        "manager button states source{source} {} frame{index}",
-                        case["kind"]
+                        "manager button states source{source} {} {} frame{index}",
+                        case["kind"],
+                        case["boundary"]
                     );
                 } else {
                     assert!(commands.battle().timeline().meter(source).unwrap().held());
                     assert_eq!(panel.selected_source(), Some(source));
                 }
-                assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 50);
+                assert_eq!(
+                    commands.battle().actor(5).unwrap().vitals.current.hp,
+                    enemy_hp
+                );
+                if let Some(action) = frame["supplied_action"].as_i64() {
+                    let meter = commands.battle().timeline().meter(source).unwrap();
+                    let (ready, preparing) = (meter.ready, meter.preparing);
+                    assert!(commands.battle_mut_for_test().timeline_mut().set_progress(
+                        source,
+                        ready,
+                        action as i32,
+                        preparing
+                    ));
+                }
             }
         }
     }
@@ -4771,7 +5661,7 @@ mod tests {
             .iter()
             .filter(|case| case["permitted"] == true)
         {
-            let (data, commands) = scrolling_spell_commands();
+            let (data, mut commands) = scrolling_spell_commands();
             let models =
                 std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
             let names = std::array::from_fn(|slot| format!("actor-{slot}"));
@@ -4807,7 +5697,25 @@ mod tests {
             panel.spell_first[3] = first;
             panel.spell_scroll[3].first = first;
             panel.spell_hover[3] = Some(0);
+            let initial_mp = case["current_mp"].as_i64().unwrap_or(100) as i32;
+            commands
+                .battle_mut_for_test()
+                .actor_mut_for_test(0)
+                .unwrap()
+                .vitals
+                .current
+                .mp = initial_mp;
             for frame in case["steps"].as_array().unwrap() {
+                let mp = frame["current_mp"]
+                    .as_i64()
+                    .unwrap_or(i64::from(initial_mp)) as i32;
+                commands
+                    .battle_mut_for_test()
+                    .actor_mut_for_test(0)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .mp = mp;
                 if frame["visible"].as_bool().unwrap_or(true) {
                     if panel.selecting_target {
                         panel.back();
@@ -4878,6 +5786,19 @@ mod tests {
                     frame["visible"].as_bool().unwrap_or(true) && !canceled && spell.is_none(),
                     "{case}: {frame} {size:?}"
                 );
+                if let Some(visible) = frame["selector"]["visible"].as_i64() {
+                    assert_eq!(panel.selecting_spell, visible != 0, "{frame} {size:?}");
+                }
+                if case["steps"][2]["selector"]["visible"] == 1 {
+                    assert_eq!(
+                        panel.spell_description.is_empty(),
+                        frame["selector"]["description"]
+                            .as_str()
+                            .unwrap()
+                            .is_empty(),
+                        "{frame} {size:?}",
+                    );
+                }
                 let audio: Vec<_> = panel.take_audio().into_iter().map(|cue| cue.name).collect();
                 let expected: Vec<_> = frame["audio"]
                     .as_array()
@@ -4892,6 +5813,8 @@ mod tests {
                     serde_json::to_value(commands.battle().party_magic().unwrap()).unwrap(),
                     before
                 );
+                assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, mp);
+                assert_eq!(commands.battle().rng().draws(), 0);
             }
         }
         for right in [false, true] {
@@ -5072,6 +5995,279 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_COMBINED_ACTION_ORACLE"]
+    fn shipped_combined_spell_row_rejects_normal_casting_without_spending_resources() {
+        use crate::openpal3::{
+            asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory,
+            states::magic::MagicState,
+        };
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let data = assets.stats_data();
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_COMBINED_ACTION_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let baseline = commands(false);
+        let models = std::array::from_fn(|slot| if slot < 5 { "101" } else { "B06" }.to_owned());
+        let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+        let controls = native["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| {
+                (case["candidate"] == 507 || case["candidate"] == 509)
+                    && (case["kind"] == "eligible"
+                        || (case["kind"] == "wrong-formation" && case["participant"] == 0))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(controls.len(), 4);
+        for case in controls {
+            let spell = case["action"].as_u64().unwrap() as u32;
+            let combined = case["candidate"].as_u64().unwrap() as u32;
+            let tab = if spell == 309 { 1 } else { 4 };
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                let actors = std::array::from_fn(|slot| {
+                    if slot >= 5 {
+                        return baseline.battle().actor(slot).cloned();
+                    }
+                    let expected = &case["actors"][slot];
+                    if expected["present"] != true {
+                        return None;
+                    }
+                    let mut actor = baseline.battle().actor(0).unwrap().clone();
+                    actor.role_id = Some(expected["role"].as_u64().unwrap() as u32);
+                    actor.formation = expected["formation"].as_i64().unwrap() as i32;
+                    actor.weapon_subtype = expected["weapon"].as_u64().unwrap() as u8;
+                    actor.poison.active = std::array::from_fn(|i| expected["poison"][i] == true);
+                    actor.vitals.current.mp = 1000;
+                    actor.vitals.maximum.mp = 1000;
+                    Some(actor)
+                });
+                let mut magic = MagicState::default();
+                assert!(magic.learn(0, spell, &data));
+                let mut commands = BattleCommands::new(
+                    BattleState::new(actors, Opening::PartyReady, 1, 0)
+                        .with_party_magic(magic.clone())
+                        .with_combined_actions(&data),
+                );
+                let mut panel = BattleUi::default();
+                panel.set_skin(skin.clone(), &commands, &models).unwrap();
+                panel.enable_player_spells(data.clone());
+                assert!(panel.select_source(&commands, 0));
+                assert!(commands.set_selection_source(Some(0)));
+                assert!(panel.open_spells(&commands));
+                panel.spell_tabs[0] = tab;
+                let rows =
+                    spell_selection::rows(&data, commands.battle().party_magic().unwrap(), 0);
+                assert_eq!(rows[tab].len(), 1);
+                assert_eq!(rows[tab][0].definition.id, spell);
+                let mut context = imgui::Context::create();
+                context.set_ini_filename(None);
+                context.io_mut().display_size = size;
+                context.io_mut().delta_time = 0.016;
+                context.io_mut().config_input_trickle_event_queue = false;
+                context.fonts().build_rgba32_texture();
+                let scale = (size[0] / 800.).min(size[1] / 600.);
+                let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
+                for frame in 0..16 {
+                    panel.now = (frame + 1) as f32 * 0.016;
+                    context.io_mut().add_mouse_pos_event([
+                        canvas[0]
+                            + (spell_selection::PANEL[0] + spell_selection::LIST[0] + 80.) * scale,
+                        canvas[1]
+                            + (spell_selection::PANEL[1] + spell_selection::LIST[1] + 10.) * scale,
+                    ]);
+                    context.io_mut().add_mouse_button_event(
+                        imgui::MouseButton::Left,
+                        (13..=14).contains(&frame),
+                    );
+                    panel.draw_with_actor_idle(
+                        context.frame(),
+                        &commands,
+                        &names,
+                        [true; ACTOR_SLOTS],
+                        true,
+                        None,
+                    );
+                    assert!(context.render().total_vtx_count > 0);
+                    assert!(panel.pending.is_none());
+                }
+                let blocked = case["eligible"] == true;
+                assert_eq!(panel.spell, (!blocked).then_some(spell), "{case} {size:?}");
+                assert_eq!(panel.selecting_spell, blocked);
+                let queued = commands.queue_player_spell(0, spell, SpellTargets::Single(5), &data);
+                if blocked {
+                    assert_eq!(
+                        queued,
+                        Err(CommandError::UnsupportedCombinedAction(combined))
+                    );
+                } else {
+                    assert!(queued.is_ok());
+                }
+                let meter = commands.battle().timeline().meter(0).unwrap();
+                assert_eq!(
+                    (meter.ready, meter.action, meter.preparing, meter.held()),
+                    (11500, 0, false, true)
+                );
+                assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 1000);
+                assert_eq!(commands.battle().party_magic().unwrap(), &magic);
+            }
+        }
+    }
+
+    fn check_shipped_target_frame_oracles(variables: &[&str]) {
+        use crate::openpal3::{asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory};
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        for variable in variables {
+            let path = std::env::var(variable).unwrap();
+            let native = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                check_original_target_frame_paint(skin.clone(), &native, size);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and all three PAL3_ENTRY_* command-frame oracles"]
+    fn shipped_entry_owned_commands_match_original_frame_order() {
+        check_shipped_target_frame_oracles(&[
+            "PAL3_ENTRY_SPELL_PREPARATION_ORACLE",
+            "PAL3_ENTRY_ATTACK_INITIALIZATION_ORACLE",
+            "PAL3_ENTRY_SPELL_CAST_ORACLE",
+        ]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_TARGET_INVALIDATION_ORACLE"]
+    fn shipped_target_invalidation_matches_original_frames() {
+        check_shipped_target_frame_oracles(&["PAL3_TARGET_INVALIDATION_ORACLE"]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_GROUP_TARGET_INVALIDATION_ORACLE"]
+    fn shipped_group_target_masks_match_original_frames() {
+        check_shipped_target_frame_oracles(&["PAL3_GROUP_TARGET_INVALIDATION_ORACLE"]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_FATAL_SOURCE_SELECTOR_ORACLE"]
+    fn shipped_fatal_source_selector_matches_original_frames() {
+        check_shipped_target_frame_oracles(&["PAL3_FATAL_SOURCE_SELECTOR_ORACLE"]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and fatal transition/wheel input oracles"]
+    fn shipped_fatal_source_transitions_match_original_frames() {
+        check_shipped_target_frame_oracles(&[
+            "PAL3_FATAL_SOURCE_TRANSITION_ORACLE",
+            "PAL3_FATAL_WHEEL_INPUT_ORACLE",
+            "PAL3_FATAL_MAGIC_WHEEL_INPUT_ORACLE",
+            "PAL3_FATAL_CANCEL_RETURN_ORACLE",
+        ]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_FATAL_DEFEND_WHEEL_ORACLE"]
+    fn shipped_fatal_defend_wheel_matches_original_frames() {
+        check_shipped_target_frame_oracles(&["PAL3_FATAL_DEFEND_WHEEL_ORACLE"]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3_SPELL_HOVER_CANCEL_ORACLE"]
+    fn shipped_spell_hover_notifications_override_parent_cancel() {
+        use crate::openpal3::{asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory};
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let native: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_SPELL_HOVER_CANCEL_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+            check_original_spell_root(skin.clone(), &native, size);
+        }
+    }
+
+    #[test]
     #[ignore = "requires original assets via PAL3_ASSET_PATH"]
     fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
         use crate::openpal3::{asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory};
@@ -5170,6 +6366,24 @@ mod tests {
             }
         }
         if let Ok(path) = std::env::var("PAL3_SPELL_MANAGER_PREPARATION_ORACLE") {
+            let native = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                check_original_target_frame_paint(skin.clone(), &native, size);
+            }
+        }
+        if let Ok(path) = std::env::var("PAL3_SPELL_CAST_SLOT_ORACLE") {
+            let native = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                check_original_target_frame_paint(skin.clone(), &native, size);
+            }
+        }
+        if let Ok(path) = std::env::var("PAL3_GUARD_SPELL_CAST_SLOT_ORACLE") {
+            let native = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
+                check_original_target_frame_paint(skin.clone(), &native, size);
+            }
+        }
+        if let Ok(path) = std::env::var("PAL3_ATTACK_MANAGER_INITIALIZATION_ORACLE") {
             let native = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
                 check_original_target_frame_paint(skin.clone(), &native, size);

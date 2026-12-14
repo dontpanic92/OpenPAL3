@@ -412,6 +412,10 @@ pub struct BattleEndingHost {
 }
 
 impl BattleEndingHost {
+    pub(super) fn suppresses_spell_names(&self) -> Option<bool> {
+        self.camera.suppresses_spell_names()
+    }
+
     pub fn new_victory(
         assets: &AssetManager,
         arena: &BattleArena,

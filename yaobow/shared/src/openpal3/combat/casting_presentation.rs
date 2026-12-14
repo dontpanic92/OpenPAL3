@@ -20,6 +20,7 @@ use super::{
     melee_presentation::Phase,
     movement::apply_heading,
     reaction_presentation::{HitReaction, ReactionStep, idle_clip},
+    spell_name::{SpellName, SpellNameStep},
     timeline::ACTOR_SLOTS,
 };
 
@@ -31,10 +32,11 @@ pub struct CastingStep {
     pub callback: Option<CastingReport>,
     pub reaction: Option<ReactionStep>,
     pub finished: bool,
+    pub(super) name: SpellNameStep,
 }
 
 /// Trial-only group14 driver. Native actor ownership, callback ordering and
-/// clocks are retained; spell-name UI is basic, tint/VFX/audio are not rendered.
+/// clocks are retained; tint/VFX/audio are not rendered.
 pub(super) struct CastingPresentation {
     id: ActionId,
     source: usize,
@@ -49,7 +51,7 @@ pub(super) struct CastingPresentation {
     released: bool,
     reset: [bool; 2],
     death_reaction: bool,
-    name_visible: bool,
+    name: SpellName,
 }
 
 impl CastingPresentation {
@@ -86,7 +88,7 @@ impl CastingPresentation {
             released: false,
             reset: [false; 2],
             death_reaction: false,
-            name_visible: false,
+            name: SpellName::default(),
         })
     }
 
@@ -128,6 +130,7 @@ impl CastingPresentation {
         now: f32,
         at_rest: [bool; ACTOR_SLOTS],
         data: &StatsData,
+        names_suppressed: bool,
     ) -> Result<CastingStep> {
         self.validate(commands)?;
         let mut report = CastingStep {
@@ -141,101 +144,98 @@ impl CastingPresentation {
         let acquired = &mut self.acquired;
         let released = &mut self.released;
         let reset = &mut self.reset;
-        let name_visible = &mut self.name_visible;
+        let name = &mut self.name;
         let plan = self.plan;
         // Native 0x5136d0 -> 0x4fcd50 cancels groups belonging to a dead source.
         let cancelled = commands.battle().actor(source).unwrap().vitals.current.hp <= 0;
-        self.group
-            .advance_to(now, cancelled, true, |index, start, cancelled| {
-                match index {
-                    0 => {
-                        *acquired = tasks.acquire_group(id.task_owner());
-                        Ok(*acquired)
-                    }
-                    1 => {
-                        // 0x4fd880 uses a strict duration comparison; 0x4fcfb0 does not.
-                        let done = cancelled || f64::from(now) - f64::from(start) > 1.;
-                        *name_visible = !done;
-                        Ok(done)
-                    }
-                    2 => Ok(cancelled || f64::from(now) - f64::from(start) >= 2.),
-                    3 | 5 => {
-                        let initialized = &mut reset[usize::from(index == 5)];
-                        if !*initialized && tasks.is_idle() {
-                            let controller =
-                                RoleController::get_role_controller(entity.clone()).unwrap();
-                            let actor = commands.battle().actor(source).unwrap();
-                            if !controller.inner::<RoleController>().try_play_anim(
-                                idle_clip(source, actor),
-                                RoleAnimationRepeatMode::Loop,
-                            ) {
-                                bail!("Cannot restore casting idle");
-                            }
-                            if index == 3 {
-                                apply_heading(
-                                    &mut entity.transform().borrow_mut(),
-                                    rest_yaw(source),
-                                );
-                            }
-                            *initialized = true;
+        self.group.advance_to(
+            now,
+            cancelled,
+            true,
+            |index, start, cancelled| match index {
+                0 => {
+                    *acquired = tasks.acquire_group(id.task_owner());
+                    Ok(*acquired)
+                }
+                1 => {
+                    report.name = name.advance(now, start, 1., cancelled, names_suppressed);
+                    Ok(report.name.finished)
+                }
+                2 => Ok(cancelled || f64::from(now) - f64::from(start) >= 2.),
+                3 | 5 => {
+                    let initialized = &mut reset[usize::from(index == 5)];
+                    if !*initialized && tasks.is_idle() {
+                        let controller =
+                            RoleController::get_role_controller(entity.clone()).unwrap();
+                        let actor = commands.battle().actor(source).unwrap();
+                        if !controller
+                            .inner::<RoleController>()
+                            .try_play_anim(idle_clip(source, actor), RoleAnimationRepeatMode::Loop)
+                        {
+                            bail!("Cannot restore casting idle");
                         }
-                        Ok(cancelled || tasks.is_idle())
+                        if index == 3 {
+                            apply_heading(&mut entity.transform().borrow_mut(), rest_yaw(source));
+                        }
+                        *initialized = true;
                     }
-                    4 => {
-                        let callback = commands
-                            .advance_spell_presentation(
-                                id,
-                                now - start,
-                                SpellAnimationSignals {
-                                    group_valid: tasks.owner() == Some((id.task_owner(), true)),
-                                    actor_idle: tasks.is_idle(),
-                                    aborted: cancelled,
-                                },
-                                at_rest,
-                                data,
+                    Ok(cancelled || tasks.is_idle())
+                }
+                4 => {
+                    let callback = commands
+                        .advance_spell_presentation(
+                            id,
+                            now - start,
+                            SpellAnimationSignals {
+                                group_valid: tasks.owner() == Some((id.task_owner(), true)),
+                                actor_idle: tasks.is_idle(),
+                                aborted: cancelled,
+                            },
+                            at_rest,
+                            data,
+                        )
+                        .map_err(|error| {
+                            anyhow::anyhow!("Cannot advance casting callback: {error:?}")
+                        })?;
+                    if callback.presentation.start_animation {
+                        let controller =
+                            RoleController::get_role_controller(entity.clone()).unwrap();
+                        let animation =
+                            CastingAnimation::new(controller, plan.animation).map_err(|error| {
+                                anyhow::anyhow!("Cannot queue casting pose: {error:?}")
+                            })?;
+                        tasks
+                            .push(
+                                id.task_owner(),
+                                ActorTaskMode::Append,
+                                Phase::Casting(animation),
                             )
                             .map_err(|error| {
-                                anyhow::anyhow!("Cannot advance casting callback: {error:?}")
+                                anyhow::anyhow!("Cannot queue casting actor task: {error:?}")
                             })?;
-                        if callback.presentation.start_animation {
-                            let controller =
-                                RoleController::get_role_controller(entity.clone()).unwrap();
-                            let animation = CastingAnimation::new(controller, plan.animation)
-                                .map_err(|error| {
-                                    anyhow::anyhow!("Cannot queue casting pose: {error:?}")
-                                })?;
-                            tasks
-                                .push(
-                                    id.task_owner(),
-                                    ActorTaskMode::Append,
-                                    Phase::Casting(animation),
-                                )
-                                .map_err(|error| {
-                                    anyhow::anyhow!("Cannot queue casting actor task: {error:?}")
-                                })?;
-                        }
-                        for (requested, stage) in [
-                            (callback.presentation.first_visual, plan.stages[0]),
-                            (callback.presentation.second_visual, plan.stages[1]),
-                        ] {
-                            if let Some(stage) = requested.then_some(stage).flatten() {
-                                report.visuals.push(stage);
-                            }
-                        }
-                        let done = callback.presentation.ended;
-                        report.callback = Some(callback);
-                        Ok(done)
                     }
-                    6 => {
-                        tasks.release(id.task_owner()).map_err(|error| {
-                            anyhow::anyhow!("Cannot release casting actor: {error:?}")
-                        })?;
-                        *released = true;
-                        Ok(true)
+                    for (requested, stage) in [
+                        (callback.presentation.first_visual, plan.stages[0]),
+                        (callback.presentation.second_visual, plan.stages[1]),
+                    ] {
+                        if let Some(stage) = requested.then_some(stage).flatten() {
+                            report.visuals.push(stage);
+                        }
                     }
-                    _ => unreachable!(),
+                    let done = callback.presentation.ended;
+                    report.callback = Some(callback);
+                    Ok(done)
                 }
-            })?;
+                6 => {
+                    tasks.release(id.task_owner()).map_err(|error| {
+                        anyhow::anyhow!("Cannot release casting actor: {error:?}")
+                    })?;
+                    *released = true;
+                    Ok(true)
+                }
+                _ => unreachable!(),
+            },
+        )?;
         if self.released && self.death_reaction {
             self.tasks
                 .inject(ActorTaskMode::Interrupt, Phase::Reaction(None))
@@ -284,8 +284,8 @@ impl CastingPresentation {
         report.finished = !self.group.active();
         if report.finished {
             commands
-                .complete(self.id)
-                .map_err(|error| anyhow::anyhow!("Cannot retire casting group: {error:?}"))?;
+                .finish_spell_group(self.id)
+                .map_err(|error| anyhow::anyhow!("Cannot publish casting completion: {error:?}"))?;
         }
         Ok(report)
     }
@@ -310,10 +310,6 @@ impl CastingPresentation {
                 .map_err(|error| anyhow::anyhow!("Cannot interrupt casting pose: {error:?}"))?;
         }
         Ok(())
-    }
-
-    pub(super) fn name_spell(&self) -> Option<u32> {
-        self.name_visible.then_some(self.spell_id)
     }
 
     pub(super) fn actor_idle(&self) -> bool {
