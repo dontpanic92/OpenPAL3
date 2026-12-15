@@ -9601,17 +9601,34 @@ impl BattlePresentationHost {
                     slot < 5
                         && idle[slot]
                         && self.commands.battle().actor(slot).is_some_and(|actor| {
-                            actor.ai.enabled && actor.ai.attack && !actor.unsupported_turn_effects
+                            actor.ai.enabled && !actor.unsupported_turn_effects
                         })
                 })
                 .collect();
             for source in ai_ready {
-                let targets = BattleUi::attack_targets(&self.commands, source);
-                if let Some(target) = super::target_selection::attack_default(
+                let choice = super::ai::choose_player_ai_action(
                     self.commands.battle(),
-                    std::array::from_fn(|slot| targets.contains(&slot)),
-                ) {
-                    let _ = self.queue_attack_command(source, target);
+                    source,
+                    self.ui.inventory_ref(),
+                    self.ui.spell_data_ref().map(|v| &**v),
+                );
+                match choice {
+                    Some(super::ai::PlayerAiAction::Attack { target }) => {
+                        let _ = self.queue_attack_command(source, target);
+                    }
+                    Some(super::ai::PlayerAiAction::Spell { spell_id, targets }) => {
+                        let _ = self.queue_player_spell_command(source, spell_id, targets);
+                    }
+                    Some(super::ai::PlayerAiAction::Skill { skill_id, targets }) => {
+                        let _ = self.queue_player_skill_command(source, skill_id, targets);
+                    }
+                    Some(super::ai::PlayerAiAction::Item { item_id, targets }) => {
+                        let _ = self.queue_player_item_command(source, item_id, targets);
+                    }
+                    Some(super::ai::PlayerAiAction::Defend) => {
+                        let _ = self.queue_defend_command(source);
+                    }
+                    None => {}
                 }
             }
         }

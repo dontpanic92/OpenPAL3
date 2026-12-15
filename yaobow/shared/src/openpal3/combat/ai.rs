@@ -1,7 +1,13 @@
-use crate::openpal3::loaders::stats::StatsData;
+use crate::openpal3::{loaders::stats::StatsData, states::inventory::InventoryState};
 use fileformats::pal3::gdb::RoleDefinition;
 
-use super::{CombatRng, battle::PhysicalActor, timeline::ACTOR_SLOTS};
+use super::{
+    CombatRng,
+    battle::{BattleState, PhysicalActor},
+    magic::SpellTargets,
+    spell_selection, target_selection,
+    timeline::ACTOR_SLOTS,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct EnemyAiProfile {
@@ -282,6 +288,409 @@ fn select_offensive_spell(
     best
 }
 
+/// Action chosen by native `CBAI` player auto-battle (`0x4d86d0` -> `0x4d8760` / `0x4d8af0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerAiAction {
+    Attack {
+        target: usize,
+    },
+    Spell {
+        spell_id: u32,
+        targets: SpellTargets,
+    },
+    Skill {
+        skill_id: u32,
+        targets: SpellTargets,
+    },
+    Item {
+        item_id: u32,
+        targets: SpellTargets,
+    },
+    Defend,
+}
+
+/// Native `CBAI` player auto-battle planner (`0x4d86d0`):
+/// - When `ai.negative` (`role+0x344`) is set, runs support/heal priority (`0x4d8760`):
+///   healing skill (`0x4dab70`) -> healing magic (`0x4daa40`) -> healing item (`0x4daca0`)
+///   for the most injured living ally under 50% HP.
+/// - Then runs offensive priority (`0x4d8af0`):
+///   - Multi-enemy AoE (`>= 2` living enemies): magic (`0x4d9d00`) -> skill (`0x4da350`) -> item (`0x4da900`).
+///   - Single-target: attack (`0x4d9740`) -> magic (`0x4d9ba0`) -> skill (`0x4da1d0`) -> item (`0x4da770`).
+/// - Falls back to `Defend` if enabled flags yield no executable command so the turn cannot deadlock.
+pub fn choose_player_ai_action(
+    battle: &BattleState,
+    source: usize,
+    inventory: Option<&InventoryState>,
+    data: Option<&StatsData>,
+) -> Option<PlayerAiAction> {
+    if source >= 5 {
+        return None;
+    }
+    let actor = battle.actor(source)?;
+    if !actor.ai.enabled || actor.unsupported_turn_effects {
+        return None;
+    }
+    let strategy = actor.ai;
+
+    let living_enemies: Vec<usize> = (5..ACTOR_SLOTS)
+        .filter(|&slot| {
+            battle
+                .actor(slot)
+                .is_some_and(|a| !a.vitals.removed && a.vitals.current.hp > 0)
+        })
+        .collect();
+    if living_enemies.is_empty() {
+        return None;
+    }
+
+    let party_group_mask = |b: &BattleState| -> SpellTargets {
+        SpellTargets::Group(std::array::from_fn(|slot| {
+            slot < 5
+                && b.actor(slot)
+                    .is_some_and(|a| !a.vitals.removed && a.vitals.current.hp > 0)
+        }))
+    };
+    let enemy_group_mask = |b: &BattleState| -> SpellTargets {
+        SpellTargets::Group(std::array::from_fn(|slot| {
+            slot >= 5
+                && b.actor(slot)
+                    .is_some_and(|a| !a.vitals.removed && a.vitals.current.hp > 0)
+        }))
+    };
+
+    // 1. Defensive / support branch (`0x4d8760`, active when `ai.negative` is set).
+    if strategy.negative
+        && let Some(data) = data
+    {
+        let injured_ally = (0..5)
+            .filter_map(|slot| {
+                let a = battle.actor(slot)?;
+                if a.vitals.removed || a.vitals.current.hp <= 0 || a.vitals.maximum.hp <= 0 {
+                    return None;
+                }
+                if a.vitals.current.hp * 2 >= a.vitals.maximum.hp {
+                    return None;
+                }
+                Some((
+                    slot,
+                    a.vitals.current.hp as f32 / a.vitals.maximum.hp as f32,
+                ))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(slot, _)| slot);
+
+        if let Some(ally) = injured_ally {
+            let party_targets = party_group_mask(battle);
+            if strategy.skill
+                && let Some(magic) = battle.party_magic()
+                && let Some(choice) = pick_player_heal_skill(
+                    battle,
+                    source,
+                    ally,
+                    party_targets,
+                    magic,
+                    inventory,
+                    data,
+                )
+            {
+                return Some(choice);
+            }
+            if strategy.magic
+                && let Some(magic) = battle.party_magic()
+                && let Some(choice) =
+                    pick_player_heal_spell(battle, source, ally, party_targets, magic, data)
+            {
+                return Some(choice);
+            }
+            if strategy.item
+                && let Some(inventory) = inventory
+                && let Some(choice) =
+                    pick_player_heal_item(battle, source, ally, party_targets, inventory, data)
+            {
+                return Some(choice);
+            }
+        }
+    }
+
+    // 2. Offensive AoE branch (`0x4d8af0` pre-loop: magic -> skill -> item).
+    if living_enemies.len() >= 2
+        && let Some(data) = data
+    {
+        let enemy_targets = enemy_group_mask(battle);
+        let avg_hp = living_enemies
+            .iter()
+            .filter_map(|&slot| battle.actor(slot).map(|a| a.vitals.current.hp))
+            .sum::<i32>()
+            / living_enemies.len() as i32;
+        if strategy.magic
+            && let Some(magic) = battle.party_magic()
+            && let Some(choice) =
+                pick_player_offense_spell(battle, source, enemy_targets, avg_hp, magic, data)
+        {
+            return Some(choice);
+        }
+        if strategy.skill
+            && let Some(magic) = battle.party_magic()
+            && let Some(choice) =
+                pick_player_offense_skill(battle, source, enemy_targets, magic, inventory, data)
+        {
+            return Some(choice);
+        }
+        if strategy.item
+            && let Some(inventory) = inventory
+            && let Some(choice) =
+                pick_player_offense_item(battle, source, enemy_targets, inventory, data)
+        {
+            return Some(choice);
+        }
+    }
+
+    // 3. Single-target offensive branch (`0x4d8af0` loop: attack -> magic -> skill -> item).
+    let selectable =
+        std::array::from_fn(|slot| slot >= 5 && battle.validate_physical(source, slot).is_ok());
+    let target = target_selection::attack_default(battle, selectable).unwrap_or(living_enemies[0]);
+    let target_hp = battle.actor(target).map_or(0, |a| a.vitals.current.hp);
+
+    if strategy.attack && battle.validate_physical(source, target).is_ok() {
+        return Some(PlayerAiAction::Attack { target });
+    }
+    if let Some(data) = data {
+        if strategy.magic
+            && let Some(magic) = battle.party_magic()
+            && let Some(choice) = pick_player_offense_spell(
+                battle,
+                source,
+                SpellTargets::Single(target),
+                target_hp,
+                magic,
+                data,
+            )
+        {
+            return Some(choice);
+        }
+        if strategy.skill
+            && let Some(magic) = battle.party_magic()
+            && let Some(choice) = pick_player_offense_skill(
+                battle,
+                source,
+                SpellTargets::Single(target),
+                magic,
+                inventory,
+                data,
+            )
+        {
+            return Some(choice);
+        }
+        if strategy.item
+            && let Some(inventory) = inventory
+            && let Some(choice) = pick_player_offense_item(
+                battle,
+                source,
+                SpellTargets::Single(target),
+                inventory,
+                data,
+            )
+        {
+            return Some(choice);
+        }
+    }
+
+    Some(PlayerAiAction::Defend)
+}
+
+fn pick_player_heal_skill(
+    battle: &BattleState,
+    source: usize,
+    ally: usize,
+    party_targets: SpellTargets,
+    magic: &crate::openpal3::states::magic::MagicState,
+    inventory: Option<&InventoryState>,
+    data: &StatsData,
+) -> Option<PlayerAiAction> {
+    for row in spell_selection::skill_rows(data, magic, battle, source, inventory) {
+        if !row.enabled {
+            continue;
+        }
+        let def = row.definition;
+        let is_heal = def.id == 0x1006 || def.resource_amounts[0] > 0;
+        if !is_heal {
+            continue;
+        }
+        let targets = match def.target_mode {
+            1 => SpellTargets::Single(ally),
+            2 => party_targets,
+            _ => continue,
+        };
+        if battle
+            .validate_player_skill(source, def.id, targets, inventory, data)
+            .is_ok()
+        {
+            return Some(PlayerAiAction::Skill {
+                skill_id: def.id,
+                targets,
+            });
+        }
+    }
+    None
+}
+
+fn pick_player_heal_spell(
+    battle: &BattleState,
+    source: usize,
+    ally: usize,
+    party_targets: SpellTargets,
+    magic: &crate::openpal3::states::magic::MagicState,
+    data: &StatsData,
+) -> Option<PlayerAiAction> {
+    for group in spell_selection::rows(data, magic, source) {
+        for row in group {
+            let def = row.definition;
+            if def.kind != 1 || def.resource_amounts[0] <= 0 {
+                continue;
+            }
+            let targets = match def.target_mode {
+                1 => SpellTargets::Single(ally),
+                2 => party_targets,
+                _ => continue,
+            };
+            if battle
+                .validate_player_spell(source, def.id, targets, data, true)
+                .is_ok()
+            {
+                return Some(PlayerAiAction::Spell {
+                    spell_id: def.id,
+                    targets,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn pick_player_heal_item(
+    battle: &BattleState,
+    source: usize,
+    ally: usize,
+    party_targets: SpellTargets,
+    inventory: &InventoryState,
+    data: &StatsData,
+) -> Option<PlayerAiAction> {
+    for row in spell_selection::item_rows(data, inventory, 0) {
+        if !row.enabled || row.definition.amounts[0] <= 0 {
+            continue;
+        }
+        let targets = match row.definition.use_scope {
+            1 => SpellTargets::Single(ally),
+            2 => party_targets,
+            _ => continue,
+        };
+        if battle
+            .validate_player_item(source, row.definition.id, targets, inventory, data)
+            .is_ok()
+        {
+            return Some(PlayerAiAction::Item {
+                item_id: row.definition.id,
+                targets,
+            });
+        }
+    }
+    None
+}
+
+fn pick_player_offense_spell(
+    battle: &BattleState,
+    source: usize,
+    targets: SpellTargets,
+    target_hp: i32,
+    magic: &crate::openpal3::states::magic::MagicState,
+    data: &StatsData,
+) -> Option<PlayerAiAction> {
+    let want_mode = match targets {
+        SpellTargets::Single(_) => 3,
+        SpellTargets::Group(_) => 4,
+    };
+    let mut best: Option<(u32, i32)> = None;
+    for group in spell_selection::rows(data, magic, source) {
+        for row in group {
+            let def = row.definition;
+            if def.kind != 2 || def.target_mode != want_mode {
+                continue;
+            }
+            if battle
+                .validate_player_spell(source, def.id, targets, data, true)
+                .is_err()
+            {
+                continue;
+            }
+            let dist = i32::from(def.base_effect)
+                .wrapping_abs()
+                .wrapping_sub(target_hp.wrapping_abs())
+                .wrapping_abs();
+            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
+                best = Some((def.id, dist));
+            }
+        }
+    }
+    best.map(|(spell_id, _)| PlayerAiAction::Spell { spell_id, targets })
+}
+
+fn pick_player_offense_skill(
+    battle: &BattleState,
+    source: usize,
+    targets: SpellTargets,
+    magic: &crate::openpal3::states::magic::MagicState,
+    inventory: Option<&InventoryState>,
+    data: &StatsData,
+) -> Option<PlayerAiAction> {
+    let want_mode = match targets {
+        SpellTargets::Single(_) => 3,
+        SpellTargets::Group(_) => 4,
+    };
+    for row in spell_selection::skill_rows(data, magic, battle, source, inventory) {
+        if !row.enabled || row.definition.target_mode != want_mode {
+            continue;
+        }
+        if battle
+            .validate_player_skill(source, row.definition.id, targets, inventory, data)
+            .is_ok()
+        {
+            return Some(PlayerAiAction::Skill {
+                skill_id: row.definition.id,
+                targets,
+            });
+        }
+    }
+    None
+}
+
+fn pick_player_offense_item(
+    battle: &BattleState,
+    source: usize,
+    targets: SpellTargets,
+    inventory: &InventoryState,
+    data: &StatsData,
+) -> Option<PlayerAiAction> {
+    let want_mode = match targets {
+        SpellTargets::Single(_) => 3,
+        SpellTargets::Group(_) => 4,
+    };
+    for row in spell_selection::item_rows(data, inventory, 1) {
+        if !row.enabled || row.definition.use_scope != want_mode {
+            continue;
+        }
+        if battle
+            .validate_player_item(source, row.definition.id, targets, inventory, data)
+            .is_ok()
+        {
+            return Some(PlayerAiAction::Item {
+                item_id: row.definition.id,
+                targets,
+            });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,6 +847,228 @@ mod tests {
             );
             assert_eq!(rng.draws(), no_target_draws);
         }
+    }
+
+    #[test]
+    fn player_ai_strategy_follows_native_heal_aoe_single_and_defend_priority() {
+        use crate::openpal3::{
+            combat::battle::PlayerAiStrategy, combat::timeline::Opening, states::magic::MagicState,
+        };
+        use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+        let make_magic = |id: u32, kind: u8, target_mode: u8, hp_amt: i16, cost: i32| {
+            let mut resource_amounts = [0; 12];
+            resource_amounts[0] = hp_amt;
+            MagicDefinition {
+                id,
+                name: format!("m{id}"),
+                kind,
+                elements: [true, false, false, false, false],
+                target_mode,
+                usable_by: [true; 5],
+                mp_cost: cost,
+                base_effect: hp_amt.abs(),
+                prerequisite: -1,
+                resource_modes: [0; 12],
+                resource_amounts,
+                ..MagicDefinition::default()
+            }
+        };
+        let make_item = |id: u32, category: u8, use_scope: u8, hp_amt: i16| {
+            let mut amounts = [0; 12];
+            amounts[0] = hp_amt;
+            ItemDefinition {
+                id,
+                name: format!("i{id}"),
+                category,
+                use_context: 1,
+                use_scope,
+                modes: [0; 12],
+                amounts,
+                ..ItemDefinition::default()
+            }
+        };
+        let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+            &[],
+            &[
+                make_magic(5101, 1, 1, 60, 10),    // single-ally heal spell
+                make_magic(5201, 2, 3, -70, 10),   // single-enemy offense spell
+                make_magic(5202, 2, 4, -50, 15),   // all-enemies AoE spell
+                make_magic(0x1010, 0, 1, 80, 10),  // single-ally heal skill (kind 0)
+                make_magic(0x1020, 0, 3, -60, 10), // single-enemy offense skill
+            ],
+            &[
+                make_item(6101, 1, 1, 50),  // single-ally heal item
+                make_item(6201, 2, 3, -40), // single-enemy offense item
+            ],
+        );
+
+        let mut actors = std::array::from_fn(|_| None);
+        let mut hero = actor();
+        hero.vitals.current.mp = 50;
+        hero.vitals.current.qi = 50;
+        hero.vitals.maximum.mp = 50;
+        hero.vitals.maximum.qi = 50;
+        let mut ally = actor();
+        ally.vitals.current.hp = 40; // < 50% of 100
+        let enemy5 = actor();
+        let enemy6 = actor();
+        actors[0] = Some(hero);
+        actors[1] = Some(ally);
+        actors[5] = Some(enemy5);
+        actors[6] = Some(enemy6);
+
+        let mut magic = MagicState::default();
+        magic.learn(0, 5101, &data);
+        magic.learn(0, 5201, &data);
+        magic.learn(0, 5202, &data);
+        magic.learn(0, 0x1010, &data);
+        magic.learn(0, 0x1020, &data);
+
+        let mut inv = InventoryState::default();
+        inv.add_stack(6101, 2);
+        inv.add_stack(6201, 2);
+
+        let mut battle = BattleState::new(actors, Opening::Normal, 6, 100).with_party_magic(magic);
+
+        // 1. Negative=true prefers support/heal: skill (0x4dab70) -> magic (0x4daa40) -> item (0x4daca0).
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: true,
+                magic: true,
+                skill: true,
+                item: true,
+                negative: true,
+                enabled: true,
+            },
+        );
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Skill {
+                skill_id: 0x1010,
+                targets: SpellTargets::Single(1),
+            })
+        );
+
+        // Disable skill -> falls through to healing magic.
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: true,
+                magic: true,
+                skill: false,
+                item: true,
+                negative: true,
+                enabled: true,
+            },
+        );
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Spell {
+                spell_id: 5101,
+                targets: SpellTargets::Single(1),
+            })
+        );
+
+        // Disable magic too -> falls through to healing item.
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: true,
+                magic: false,
+                skill: false,
+                item: true,
+                negative: true,
+                enabled: true,
+            },
+        );
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Item {
+                item_id: 6101,
+                targets: SpellTargets::Single(1),
+            })
+        );
+
+        // 2. Negative=false skips heal; with 2 enemies and magic=true picks AoE spell (0x4d9d00).
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: true,
+                magic: true,
+                skill: true,
+                item: true,
+                negative: false,
+                enabled: true,
+            },
+        );
+        let mut expected_enemy_group = [false; ACTOR_SLOTS];
+        expected_enemy_group[5] = true;
+        expected_enemy_group[6] = true;
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Spell {
+                spell_id: 5202,
+                targets: SpellTargets::Group(expected_enemy_group),
+            })
+        );
+
+        // 3. Single-target priority when AoE is unavailable: attack -> magic -> skill -> item -> Defend.
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: false,
+                magic: false,
+                skill: true,
+                item: true,
+                negative: false,
+                enabled: true,
+            },
+        );
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Skill {
+                skill_id: 0x1020,
+                targets: SpellTargets::Single(6),
+            })
+        );
+
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: false,
+                magic: false,
+                skill: false,
+                item: true,
+                negative: false,
+                enabled: true,
+            },
+        );
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Item {
+                item_id: 6201,
+                targets: SpellTargets::Single(6),
+            })
+        );
+
+        // 4. No enabled executable actions -> Defend fallback (never deadlocks).
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: false,
+                magic: false,
+                skill: false,
+                item: false,
+                negative: false,
+                enabled: true,
+            },
+        );
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Defend)
+        );
     }
 
     #[test]

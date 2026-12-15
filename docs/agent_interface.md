@@ -2079,6 +2079,18 @@ in `trial.rs`, and persisted through `BattleSettlement::prepare` (`favor_deltas`
 Verified with portable unit test `protect_interception_redirects_enemy_melee_and_grants_favor`
 across both full PAL3/PAL3A portable combat suites.
 
+**Player auto-battle AI (`CBAIWindow` -> `CBAI`, clean-room verified):**
+Disassembly of `0x4d86d0` (`0x4d8760` + `0x4d8af0`) confirms that `role+0x340..0x345`
+(`attack`, `magic`, `skill`, `item`, `negative`, `enabled`) dispatch in exact priority:
+when `negative` (`role+0x344`) is set, `0x4d8760` runs support/heal first (skill `0x4dab70`
+-> magic `0x4daa40` -> item `0x4daca0` for injured allies); then `0x4d8af0` runs offensive
+AoE (magic `0x4d9d00` -> skill `0x4da350` -> item `0x4da900`) and single-target (attack
+`0x4d9740` -> magic `0x4d9ba0` -> skill `0x4da1d0` -> item `0x4da770`). Wired via
+`ai::choose_player_ai_action` in `BattlePresentationHost` with `Defend` fallback when no
+enabled action is executable. Verified with portable unit test
+`player_ai_strategy_follows_native_heal_aoe_single_and_defend_priority` across both full
+PAL3/PAL3A portable combat suites.
+
 
 **UI-held actors before command admission.** An original-actor/art regression
 reproduced host time advancing from0 to0.016 after the selected source unloaded
