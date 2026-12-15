@@ -55,10 +55,13 @@ pub struct Platform {
 impl Platform {
     pub fn new() -> Self {
         let event_loop = EventLoop::new().unwrap();
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let wa = WindowAttributes::default()
             .with_title("Radiance")
             .with_inner_size(LogicalSize::new(1280.0, 960.0))
             .with_resizable(true);
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        let wa = WindowAttributes::default().with_title("Radiance");
 
         Self {
             event_loop: Cell::new(Some(event_loop)),

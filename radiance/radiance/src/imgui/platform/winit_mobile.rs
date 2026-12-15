@@ -24,8 +24,9 @@ impl ImguiPlatform {
         {
             let mut ctx = context.borrow_mut();
             let io = ctx.io_mut();
+            let scale = window.scale_factor().max(1.0) as f32;
             let size = window.inner_size();
-            io.display_size = [size.width as f32, size.height as f32];
+            io.display_size = [size.width as f32 / scale, size.height as f32 / scale];
             io.display_framebuffer_scale = [1.0, 1.0];
         }
 
@@ -50,13 +51,17 @@ impl ImguiPlatform {
 
     pub fn new_frame(&mut self) {
         let mut context = self.context.borrow_mut();
+        let scale = self.window.scale_factor().max(1.0) as f32;
         let size = self.window.inner_size();
-        context.io_mut().display_size = [size.width as f32, size.height as f32];
+        let io = context.io_mut();
+        io.display_size = [size.width as f32 / scale, size.height as f32 / scale];
+        io.display_framebuffer_scale = [1.0, 1.0];
     }
 
     pub fn prepare_render(&mut self, _ui: &mut imgui::Ui) {}
 
     fn handle_window_event(&mut self, event: &WindowEvent) {
+        let scale = self.window.scale_factor().max(1.0) as f32;
         let mut context = self.context.borrow_mut();
         let io = context.io_mut();
 
@@ -67,24 +72,26 @@ impl ImguiPlatform {
                 id,
                 ..
             }) => {
+                let lx = *x as f32 / scale;
+                let ly = *y as f32 / scale;
                 // On iOS, UIKit touch IDs are pointer addresses (not 0), so
                 // track whichever finger started the active gesture.
                 match phase {
                     TouchPhase::Started => {
                         if self.active_touch.is_none() {
                             self.active_touch = Some(*id);
-                            io.add_mouse_pos_event([*x as f32, *y as f32]);
+                            io.add_mouse_pos_event([lx, ly]);
                             io.add_mouse_button_event(ImguiMouseButton::Left, true);
                         }
                     }
                     TouchPhase::Moved => {
                         if self.active_touch == Some(*id) {
-                            io.add_mouse_pos_event([*x as f32, *y as f32]);
+                            io.add_mouse_pos_event([lx, ly]);
                         }
                     }
                     TouchPhase::Ended | TouchPhase::Cancelled => {
                         if self.active_touch == Some(*id) {
-                            io.add_mouse_pos_event([*x as f32, *y as f32]);
+                            io.add_mouse_pos_event([lx, ly]);
                             io.add_mouse_button_event(ImguiMouseButton::Left, false);
                             self.active_touch = None;
                         }
@@ -92,7 +99,7 @@ impl ImguiPlatform {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                io.add_mouse_pos_event([position.x as f32, position.y as f32]);
+                io.add_mouse_pos_event([position.x as f32 / scale, position.y as f32 / scale]);
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let down = matches!(state, ElementState::Pressed);

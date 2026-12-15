@@ -23,7 +23,7 @@ pub fn create_instance(entry: &Entry) -> VkResult<Instance> {
         .engine_name(&name);
     let extension_names = helpers::instance_extension_names();
     let layer_names = enabled_layer_names();
-    let flags = if cfg!(any(target_os = "macos", target_os = "ios")) {
+    let flags = if cfg!(target_os = "macos") {
         ash::vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
     } else {
         ash::vk::InstanceCreateFlags::default()

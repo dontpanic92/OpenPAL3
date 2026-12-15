@@ -103,6 +103,8 @@ optional = true
 interprocess = { version = "1.2", optional = true }
 memmap = "0.7.0"
 dirs = "3.0.1"
+
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 native-dialog = { version = "0.9", optional = true }
 
 [build-dependencies]

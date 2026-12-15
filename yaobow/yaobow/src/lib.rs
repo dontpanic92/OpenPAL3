@@ -63,8 +63,22 @@ pub fn android_entry() {
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub extern "C" fn yaobow_ios_main() {
-    #[cfg(feature = "pal3")]
-    run_app(boot_for(shared::GameType::PAL3));
-    #[cfg(not(feature = "pal3"))]
-    run_app(BootOptions::default());
+    radiance::application::Application::set_panic_hook();
+    let _ = simple_logger::SimpleLogger::new()
+        .with_level(log::LevelFilter::Info)
+        .init();
+    shared::video::register_opengb_video_decoders();
+    let opts = if cfg!(feature = "launcher") {
+        BootOptions::title_page()
+    } else {
+        #[cfg(feature = "pal3")]
+        {
+            boot_for(shared::GameType::PAL3)
+        }
+        #[cfg(not(feature = "pal3"))]
+        {
+            BootOptions::default()
+        }
+    };
+    run_app(opts);
 }

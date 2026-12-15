@@ -49,6 +49,7 @@ impl ImageView {
             layer,
             1,
             vk::ImageViewType::TYPE_2D,
+            None,
         )
     }
 
@@ -68,6 +69,7 @@ impl ImageView {
             0,
             layer_count,
             vk::ImageViewType::TYPE_2D_ARRAY,
+            Some(vk::ImageUsageFlags::SAMPLED),
         )
     }
 
@@ -114,6 +116,7 @@ impl ImageView {
         base_array_layer: u32,
         layer_count: u32,
         view_type: vk::ImageViewType,
+        usage: Option<vk::ImageUsageFlags>,
     ) -> VkResult<Self> {
         let component_mapping = vk::ComponentMapping::default()
             .a(vk::ComponentSwizzle::IDENTITY)
@@ -126,12 +129,16 @@ impl ImageView {
             .layer_count(layer_count.max(1))
             .base_mip_level(0)
             .level_count(1);
-        let create_info = vk::ImageViewCreateInfo::default()
+        let mut usage_info = usage.map(|u| vk::ImageViewUsageCreateInfo::default().usage(u));
+        let mut create_info = vk::ImageViewCreateInfo::default()
             .format(format)
             .image(image)
             .components(component_mapping)
             .subresource_range(subres_range)
             .view_type(view_type);
+        if let Some(ref mut u) = usage_info {
+            create_info = create_info.push_next(u);
+        }
         let view = device.create_image_view(&create_info)?;
         Ok(Self {
             device,

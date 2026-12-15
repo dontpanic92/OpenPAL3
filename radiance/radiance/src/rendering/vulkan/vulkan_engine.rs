@@ -374,6 +374,21 @@ impl VulkanRenderingEngine {
         imgui_context: &ImguiContext,
         options: crate::rendering::RenderingEngineOptions,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        #[cfg(ios)]
+        let entry = {
+            unsafe extern "system" {
+                fn vkGetInstanceProcAddr(
+                    instance: vk::Instance,
+                    p_name: *const std::ffi::c_char,
+                ) -> vk::PFN_vkVoidFunction;
+            }
+            Rc::new(unsafe {
+                Entry::from_static_fn(ash::StaticFn {
+                    get_instance_proc_addr: vkGetInstanceProcAddr,
+                })
+            })
+        };
+        #[cfg(not(ios))]
         let entry = unsafe { Rc::new(Entry::load().unwrap()) };
         let instance = Rc::new(Instance::new(entry.clone()));
         let physical_device = creation_helpers::get_physical_device(&instance.vk_instance())?;

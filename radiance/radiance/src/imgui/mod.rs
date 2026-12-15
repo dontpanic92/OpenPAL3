@@ -98,13 +98,16 @@ impl ImguiContext {
         context.set_ini_filename(None);
         let applied = apply_named_theme(&mut context, DEFAULT_THEME);
 
+        #[cfg(target_os = "ios")]
+        let dpi_scale = 1.0f32;
+        #[cfg(not(target_os = "ios"))]
         let dpi_scale = platform.dpi_scale();
         context.style_mut().scale_all_sizes(dpi_scale);
         scale_menu_item_padding(dpi_scale);
         #[cfg(not(vita))]
         {
-            add_font_with_lucide(&mut context, 28. * platform.dpi_scale());
-            add_font_with_lucide(&mut context, 18. * platform.dpi_scale());
+            add_font_with_lucide(&mut context, 28. * dpi_scale);
+            add_font_with_lucide(&mut context, 18. * dpi_scale);
         }
 
         #[cfg(vita)]
@@ -327,6 +330,9 @@ fn add_font_with_lucide(context: &mut Context, size_pixels: f32) {
             size_pixels,
             config: Some(FontConfig {
                 rasterizer_multiply: 1.75,
+                #[cfg(target_os = "ios")]
+                glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
+                #[cfg(not(target_os = "ios"))]
                 glyph_ranges: FontGlyphRanges::chinese_full(),
                 // Source Han Serif renders slightly low within the line box,
                 // so nudge it up a touch (negative y = up) for vertical
