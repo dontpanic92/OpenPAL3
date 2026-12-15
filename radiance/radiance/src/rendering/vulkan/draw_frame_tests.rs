@@ -401,6 +401,25 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         assert!(Rc::ptr_eq(fading.material_rc(), &actor_material));
         assert_eq!(fading.material().key(), actor_material.key());
         assert_eq!(actor_material.params().tint[3], 0.8);
+        // Selection highlight tint preserves the authored opaque/alpha-test blend key
+        // when no alpha override is active, and composes with alpha override when both are set.
+        assert!(fading.set_tint_override(Some([0.5, 0.5, 0.5])));
+        assert_eq!(fading.material().key(), actor_material.key());
+        assert_eq!(fading.material().params().tint, [0.35, 0.4, 0.45, 0.8]);
+        assert!(!fading.set_tint_override(Some([f32::NAN, 1., 1.])));
+        assert!(fading.set_alpha_override(Some(0.5)));
+        assert_eq!(
+            fading.material().key().blend,
+            crate::rendering::BlendMode::AlphaBlend
+        );
+        assert_eq!(fading.material().params().tint, [0.35, 0.4, 0.45, 0.4]);
+        assert!(fading.set_alpha_override(None));
+        assert_eq!(fading.material().key(), actor_material.key());
+        assert_eq!(fading.material().params().tint, [0.35, 0.4, 0.45, 0.8]);
+        assert!(fading.set_tint_override(None));
+        assert!(Rc::ptr_eq(fading.material_rc(), &actor_material));
+        assert!(!clipped.set_tint_override(Some([0.5, 0.5, 0.5])));
+        assert!(clipped.set_tint_override(None));
         assert!(!clipped.set_alpha_override(Some(0.5)));
         assert!(clipped.set_alpha_override(None));
         frames[0].prepare(&[actor_entity]);

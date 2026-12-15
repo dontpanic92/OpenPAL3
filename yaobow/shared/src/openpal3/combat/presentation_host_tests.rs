@@ -8061,3 +8061,331 @@ fn shipped_trial_native_wheel_item_window_switches_tabs_hovers_and_cancels() {
     assert!(host.blocked().is_none());
     host.arena.scene.unload();
 }
+
+#[test]
+fn skill_action_clip_matches_native_pal3_and_pal3a_tables() {
+    assert_eq!(
+        skill_action_clip(crate::GameType::PAL3, CombatActionClips::PAL3, 4101),
+        ("z10", Some("z09"))
+    );
+    assert_eq!(
+        skill_action_clip(crate::GameType::PAL3, CombatActionClips::PAL3, 4102),
+        ("z09", None)
+    );
+    assert_eq!(
+        skill_action_clip(crate::GameType::PAL3A, CombatActionClips::PAL3A, 4106),
+        ("z18", Some("z17"))
+    );
+    assert_eq!(
+        skill_action_clip(crate::GameType::PAL3A, CombatActionClips::PAL3A, 4506),
+        ("z171", Some("z17"))
+    );
+    assert_eq!(
+        skill_action_clip(crate::GameType::PAL3A, CombatActionClips::PAL3A, 4101),
+        ("z17", None)
+    );
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3_ASSET_PATH"]
+fn shipped_player_skill_and_item_play_native_clips_and_hit_reactions() {
+    use super::super::magic::SpellTargets;
+    use crate::openpal3::states::{inventory::InventoryState, magic::MagicState};
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let data = assets.stats_data();
+    let mut host = casting_host(assets.clone(), 0);
+    let actors = std::array::from_fn(|slot| {
+        host.commands
+            .battle()
+            .actor(slot)
+            .cloned()
+            .map(|mut actor| {
+                if slot == 0 {
+                    actor.vitals.current.qi = 100;
+                    actor.vitals.maximum.qi = 100;
+                    actor.vitals.current.mp = 200;
+                    actor.vitals.maximum.mp = 200;
+                    actor.vitals.current.hp = 10;
+                } else if slot == 5 {
+                    actor.vitals.current.hp = 9999;
+                    actor.vitals.maximum.hp = 9999;
+                }
+                actor
+            })
+    });
+    let mut magic = MagicState::default();
+    assert!(magic.learn(0, 4101, &data));
+    assert!(magic.learn(0, 4103, &data));
+    host.commands = BattleCommands::new(
+        BattleState::new(actors, Opening::PartyReady, 6, 0).with_party_magic(magic),
+    );
+    host.commands.set_running(true);
+    host.time = host.commands.battle().timeline().time();
+    host.enable_trial_casting(&assets).unwrap();
+    let recover_item_id = data
+        .items()
+        .find(|item| {
+            item.category == 1
+                && item.use_scope == 1
+                && (item.use_context & 1) != 0
+                && item.amounts[0] > 0
+        })
+        .expect("shipped PAL3 must include a single-target HP recovery item")
+        .id;
+    let attack_item_id = data
+        .items()
+        .find(|item| {
+            item.category == 2
+                && item.use_scope == 3
+                && (item.use_context & 1) != 0
+                && item.amounts[0] < 0
+        })
+        .expect("shipped PAL3 must include a single-target attack item")
+        .id;
+    let mut inventory = InventoryState::default();
+    inventory.add_stack(recover_item_id, 2);
+    inventory.add_stack(attack_item_id, 2);
+    host.set_inventory(inventory.clone());
+
+    // 1. Recovery item plays PAL3 `use_item_recover` ("z11") and returns to idle.
+    let item_id = host
+        .commands
+        .queue_player_item(
+            0,
+            recover_item_id,
+            SpellTargets::Single(0),
+            &inventory,
+            &data,
+        )
+        .unwrap();
+    host.queued[0] = Some(item_id);
+    let mut saw_item_clip = false;
+    let mut saw_busy = false;
+    for _ in 0..600 {
+        let _ = host.advance(1. / 60.).unwrap();
+        let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
+        let active = role.inner::<RoleController>().active_animation_name();
+        if active == "z11" {
+            saw_item_clip = true;
+            if !host.actor_idle()[0] {
+                saw_busy = true;
+            }
+        }
+        host.arena.scene.update(1. / 60.);
+        if saw_item_clip && !host.has_pending_presentations() {
+            break;
+        }
+    }
+    assert!(saw_item_clip, "recovery item must play z11");
+    assert!(saw_busy, "caster must report !actor_idle while playing z11");
+    assert!(!host.has_pending_presentations());
+    assert!(host.actor_idle()[0]);
+
+    // 2. Attack item plays PAL3 `use_item_attack` ("z12") and triggers enemy hit reaction.
+    host.commands
+        .battle_mut_for_test()
+        .timeline_mut()
+        .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+    let _ = host.advance(1. / 60.).unwrap();
+    host.arena.scene.update(1. / 60.);
+    let atk_item_id = host
+        .commands
+        .queue_player_item(
+            0,
+            attack_item_id,
+            SpellTargets::Single(5),
+            &inventory,
+            &data,
+        )
+        .unwrap();
+    host.queued[0] = Some(atk_item_id);
+    let mut saw_atk_item_clip = false;
+    let mut saw_enemy_reaction = false;
+    for _ in 0..600 {
+        let step = host.advance(1. / 60.).unwrap();
+        let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
+        if role.inner::<RoleController>().active_animation_name() == "z12" {
+            saw_atk_item_clip = true;
+        }
+        if step.reactions.iter().any(|(slot, _)| *slot == 5) {
+            saw_enemy_reaction = true;
+        }
+        host.arena.scene.update(1. / 60.);
+        if saw_atk_item_clip && !host.has_pending_presentations() {
+            break;
+        }
+    }
+    assert!(saw_atk_item_clip, "attack item must play z12");
+    assert!(
+        saw_enemy_reaction,
+        "damaging attack item must trigger target hit reaction"
+    );
+    assert!(!host.has_pending_presentations());
+
+    // 3. Skill 4101 (飞龙探云手) plays PAL3 `skill2` ("z10") per 0x50f0b2.
+    host.commands
+        .battle_mut_for_test()
+        .timeline_mut()
+        .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+    let _ = host.advance(1. / 60.).unwrap();
+    host.arena.scene.update(1. / 60.);
+    let steal_id = host
+        .commands
+        .queue_player_skill(0, 4101, SpellTargets::Single(5), Some(&inventory), &data)
+        .unwrap();
+    host.queued[0] = Some(steal_id);
+    let mut saw_skill2_clip = false;
+    for _ in 0..600 {
+        let _ = host.advance(1. / 60.).unwrap();
+        let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
+        if role.inner::<RoleController>().active_animation_name() == "z10" {
+            saw_skill2_clip = true;
+        }
+        host.arena.scene.update(1. / 60.);
+        if saw_skill2_clip && !host.has_pending_presentations() {
+            break;
+        }
+    }
+    assert!(saw_skill2_clip, "PAL3 skill 4101 must play z10");
+    assert!(!host.has_pending_presentations());
+
+    // 4. Skill 4103 plays PAL3 `skill1` ("z09").
+    host.commands
+        .battle_mut_for_test()
+        .timeline_mut()
+        .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+    let _ = host.advance(1. / 60.).unwrap();
+    host.arena.scene.update(1. / 60.);
+    let skill_id = host
+        .commands
+        .queue_player_skill(0, 4103, SpellTargets::Single(5), Some(&inventory), &data)
+        .unwrap();
+    host.queued[0] = Some(skill_id);
+    let mut saw_skill1_clip = false;
+    for _ in 0..600 {
+        let _ = host.advance(1. / 60.).unwrap();
+        let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
+        if role.inner::<RoleController>().active_animation_name() == "z09" {
+            saw_skill1_clip = true;
+        }
+        host.arena.scene.update(1. / 60.);
+        if saw_skill1_clip && !host.has_pending_presentations() {
+            break;
+        }
+    }
+    assert!(saw_skill1_clip, "PAL3 skill 4103 must play z09");
+    assert!(!host.has_pending_presentations());
+    assert!(host.blocked().is_none());
+    host.arena.scene.unload();
+}
+
+#[test]
+fn selection_highlight_pulse_matches_native_pal3_and_pal3a_constants() {
+    // Native `PAL3unpacked.exe` `0x50a0d9..0x50a100` (`7.8`, `0.35`, `0.65`)
+    // and `PAL3Aunpacked.exe` (`0x15daf0`/`0x15daec`/`0x15dae8`).
+    assert!((BattlePresentationHost::selection_highlight_pulse(0.0) - 0.65).abs() < 1e-6);
+    let peak_t = std::f32::consts::FRAC_PI_2 / 7.8;
+    let trough_t = (3.0 * std::f32::consts::FRAC_PI_2) / 7.8;
+    assert!((BattlePresentationHost::selection_highlight_pulse(peak_t) - 1.0).abs() < 1e-5);
+    assert!((BattlePresentationHost::selection_highlight_pulse(trough_t) - 0.30).abs() < 1e-5);
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_target_selection_highlights_single_and_group_actors_and_clears() {
+    use radiance::imgui::TextureResolver;
+    use radiance_scripting::services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache};
+    use std::cell::RefCell;
+
+    struct Textures;
+    impl TextureResolver for Textures {
+        fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(id as usize))
+        }
+    }
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+    let skin = Rc::new(
+        super::super::ui_skin::BattleUiSkin::load(
+            &assets,
+            &SpriteUploader::new(&cache),
+            Rc::new(RefCell::new(Textures)),
+        )
+        .unwrap(),
+    );
+    let data = assets.stats_data();
+    let mut host = casting_host(assets, 0);
+    let models: [String; ACTOR_SLOTS] = std::array::from_fn(|slot| match slot {
+        0 => "101".to_string(),
+        1 => "104".to_string(),
+        2 => "105".to_string(),
+        3 => "106".to_string(),
+        4 => "107".to_string(),
+        _ => host
+            .commands
+            .battle()
+            .actor(slot)
+            .and_then(|actor| actor.role_id)
+            .and_then(|id| data.combat_role(id))
+            .map(|role| role.model.clone())
+            .unwrap_or_default(),
+    });
+    host.set_ui_skin(skin, &models).unwrap();
+    while !host.entry_finished() {
+        let _ = host.advance(1. / 60.).unwrap();
+        host.arena.scene.update(1. / 60.);
+    }
+    host.commands
+        .battle_mut_for_test()
+        .timeline_mut()
+        .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+    let _ = host.advance(1. / 60.).unwrap();
+    host.arena.scene.update(1. / 60.);
+
+    let names: [String; ACTOR_SLOTS] = std::array::from_fn(|i| format!("actor_{i}"));
+    let mut ctx = imgui::Context::create();
+    ctx.set_ini_filename(None);
+    ctx.fonts().build_rgba32_texture();
+    ctx.io_mut().display_size = [800.0, 600.0];
+    ctx.io_mut().delta_time = 1.0 / 60.0;
+
+    // 1. When slot 0 is ready and auto-selected, slot 0 is highlighted.
+    {
+        let ui = ctx.frame();
+        host.draw_ui(ui, &names);
+    }
+    let _ = ctx.render();
+    let mut expected_source = [false; ACTOR_SLOTS];
+    expected_source[0] = true;
+    assert_eq!(host.selected_actor_highlights(), expected_source);
+
+    // 2. Single-target attack selection highlights the targeted enemy slot (slot 5).
+    assert!(host.ui.begin_attack(&host.commands));
+    {
+        let ui = ctx.frame();
+        host.draw_ui(ui, &names);
+    }
+    let _ = ctx.render();
+    let mut expected = [false; ACTOR_SLOTS];
+    expected[5] = true;
+    assert_eq!(host.selected_actor_highlights(), expected);
+
+    // 3. Cancelling selection clears all actor highlights.
+    host.cancel_selection();
+    assert_eq!(host.selected_actor_highlights(), [false; ACTOR_SLOTS]);
+    host.arena.scene.unload();
+}

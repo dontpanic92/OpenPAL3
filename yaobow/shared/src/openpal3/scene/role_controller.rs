@@ -109,6 +109,7 @@ pub struct RoleController {
     active_anim_name: RefCell<String>,
     playback_id: Cell<u64>,
     model_alpha: Cell<Option<f32>>,
+    model_tint: Cell<Option<[f32; 3]>>,
     weapon_meshes: RefCell<Vec<ComRc<IStaticMeshComponent>>>,
     idle_anim_name: String,
     walking_anim_name: String,
@@ -219,6 +220,7 @@ impl RoleController {
             active_anim_name: RefCell::new(idle_anim_name.to_string()),
             playback_id: Cell::new(0),
             model_alpha: Cell::new(None),
+            model_tint: Cell::new(None),
             weapon_meshes: RefCell::new(Vec::new()),
             idle_anim_name: idle_anim_name.to_string(),
             walking_anim_name,
@@ -328,6 +330,10 @@ impl RoleController {
         self.model_alpha.get()
     }
 
+    pub fn model_tint(&self) -> Option<[f32; 3]> {
+        self.model_tint.get()
+    }
+
     pub fn supports_model_alpha(&self) -> bool {
         self.animations.iter().all(|animation| {
             animation
@@ -347,11 +353,17 @@ impl RoleController {
             if !mesh
                 .inner::<StaticMeshComponent>()
                 .set_alpha_override(self.model_alpha.get())
+                || !mesh
+                    .inner::<StaticMeshComponent>()
+                    .set_tint_override(self.model_tint.get())
             {
                 for previous in &meshes {
                     previous
                         .inner::<StaticMeshComponent>()
                         .set_alpha_override(None);
+                    previous
+                        .inner::<StaticMeshComponent>()
+                        .set_tint_override(None);
                 }
                 return false;
             }
@@ -397,6 +409,45 @@ impl RoleController {
             }
         }
         self.model_alpha.set(alpha);
+        true
+    }
+
+    /// Shared by cached body clips and bound weapons, never arbitrary children.
+    pub fn set_model_tint(&self, tint: Option<[f32; 3]>) -> bool {
+        if tint
+            .is_some_and(|rgb| !rgb.iter().all(|c| c.is_finite()) || !self.supports_model_alpha())
+        {
+            return false;
+        }
+        for animation in self.animations.iter() {
+            if !animation
+                .inner::<AnimatedMeshComponent>()
+                .set_tint_override(tint)
+            {
+                for previous in self.animations.iter() {
+                    previous
+                        .inner::<AnimatedMeshComponent>()
+                        .set_tint_override(self.model_tint.get());
+                }
+                return false;
+            }
+        }
+        for mesh in self.weapon_meshes.borrow().iter() {
+            if !mesh.inner::<StaticMeshComponent>().set_tint_override(tint) {
+                for previous in self.weapon_meshes.borrow().iter() {
+                    previous
+                        .inner::<StaticMeshComponent>()
+                        .set_tint_override(self.model_tint.get());
+                }
+                for previous in self.animations.iter() {
+                    previous
+                        .inner::<AnimatedMeshComponent>()
+                        .set_tint_override(self.model_tint.get());
+                }
+                return false;
+            }
+        }
+        self.model_tint.set(tint);
         true
     }
 
@@ -973,6 +1024,9 @@ impl RoleController {
         if !anim
             .inner::<AnimatedMeshComponent>()
             .set_alpha_override(self.model_alpha.get())
+            || !anim
+                .inner::<AnimatedMeshComponent>()
+                .set_tint_override(self.model_tint.get())
         {
             return false;
         }

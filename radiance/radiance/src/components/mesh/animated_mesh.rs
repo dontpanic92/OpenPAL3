@@ -27,6 +27,7 @@ pub struct AnimatedMeshComponent {
     animation_events: RefCell<AnimationEventManager>,
     playback_id: std::cell::Cell<u64>,
     alpha_override: Cell<Option<f32>>,
+    tint_override: Cell<Option<[f32; 3]>>,
     rendering: RefCell<Weak<RenderingComponent>>,
     rendered_time: Cell<f32>,
     playback_paused: Cell<bool>,
@@ -64,6 +65,7 @@ impl AnimatedMeshComponent {
             animation_events: RefCell::new(AnimationEventManager::new()),
             playback_id: std::cell::Cell::new(0),
             alpha_override: Cell::new(None),
+            tint_override: Cell::new(None),
             rendering: RefCell::new(Weak::new()),
             rendered_time: Cell::new(0.),
             playback_paused: Cell::new(false),
@@ -137,6 +139,28 @@ impl AnimatedMeshComponent {
             }
         }
         self.alpha_override.set(alpha);
+        true
+    }
+
+    pub fn set_tint_override(&self, tint: Option<[f32; 3]>) -> bool {
+        if tint.is_some_and(|rgb| {
+            !rgb.iter().all(|c| c.is_finite()) || !self.supports_alpha_override()
+        }) {
+            return false;
+        }
+        if let Some(rendering) = self.rendering.borrow().upgrade() {
+            for (index, object) in rendering.render_objects().iter().enumerate() {
+                if !object.as_dyn().set_tint_override(tint) {
+                    for previous in &rendering.render_objects()[..index] {
+                        previous
+                            .as_dyn()
+                            .set_tint_override(self.tint_override.get());
+                    }
+                    return false;
+                }
+            }
+        }
+        self.tint_override.set(tint);
         true
     }
 
@@ -463,6 +487,9 @@ impl AnimatedMeshComponent {
             );
             if !ro.as_dyn().set_alpha_override(self.alpha_override.get()) {
                 log::warn!("Animated mesh backend rejected model alpha");
+            }
+            if !ro.as_dyn().set_tint_override(self.tint_override.get()) {
+                log::warn!("Animated mesh backend rejected model tint");
             }
 
             objects.push(ro);

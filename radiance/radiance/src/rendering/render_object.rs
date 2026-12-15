@@ -51,6 +51,12 @@ pub trait RenderObject {
         alpha.is_none()
     }
 
+    /// Instance-local RGB tint multiplier for PAL3 actor materials; None restores
+    /// the authored tint. Unsupported backends/materials reject without mutation.
+    fn set_tint_override(&self, tint: Option<[f32; 3]>) -> bool {
+        tint.is_none()
+    }
+
     /// Instance-local material RGBA, independent of texture and vertex colors.
     fn set_color_override(&self, color: Option<[u8; 4]>) -> bool {
         color.is_none()

@@ -66,6 +66,21 @@ impl VulkanMaterial {
         self.update_params(params);
     }
 
+    pub(super) fn update_actor_tint(
+        &self,
+        mut params: MaterialParams,
+        tint: Option<[f32; 3]>,
+        opacity: f32,
+    ) {
+        if let Some(rgb) = tint {
+            params.tint[0] *= rgb[0];
+            params.tint[1] *= rgb[1];
+            params.tint[2] *= rgb[2];
+        }
+        params.tint[3] *= opacity;
+        self.update_params(params);
+    }
+
     pub(super) fn update_color(&self, mut params: MaterialParams, color: [u8; 4], opacity: f32) {
         params.tint = color.map(|channel| channel as f32 / 255.);
         params.tint[3] *= opacity;

@@ -1,4 +1,4 @@
-use crate::openpal3::scene::RoleController;
+use crate::openpal3::scene::{RoleAnimationRepeatMode, RoleController};
 use anyhow::{Context, Result, bail};
 use radiance::{
     comdef::{IEntityExt, ISceneExt},
@@ -6,6 +6,8 @@ use radiance::{
 };
 
 use super::{
+    action_clips::CombatActionClips,
+    actor_animation::{ActorAnimation, ActorAnimationError},
     actor_tasks::{ActorTaskCallback, ActorTaskMode, ActorTaskQueue},
     ai::EnemyAiProfile,
     arena::{BattleArena, rest_yaw},
@@ -30,7 +32,7 @@ use super::{
     melee_presentation::{MeleePresentation, MeleeStep, Phase},
     movement::apply_heading,
     reaction_presentation::{
-        HitReaction, ReactionStep, restore_death_opacity, restore_status_opacity,
+        HitReaction, ReactionStep, idle_clip_with, restore_death_opacity, restore_status_opacity,
     },
     resource_feedback::{FeedbackKind, FloatingFeedback, ResourceFeedback, decay_offsets},
     resources::ResourceNotice,
@@ -112,8 +114,19 @@ impl EffectRuntime {
         target: Option<usize>,
         spell: &fileformats::pal3::gdb::MagicDefinition,
     ) -> Result<Option<u32>> {
+        self.spawn_action_stage(anchors, stage, source, target, spell.kind == 2)
+    }
+
+    fn spawn_action_stage(
+        &mut self,
+        anchors: &SpellVisualAnchors,
+        stage: fileformats::pal3::effect_link::EffectStage,
+        source: usize,
+        target: Option<usize>,
+        targets_enemies: bool,
+    ) -> Result<Option<u32>> {
         let Some(positioned) = anchors
-            .position_stage(stage, source, target, spell)
+            .position_action_stage(stage, source, target, targets_enemies)
             .map_err(|error| anyhow::anyhow!("Invalid spell visual anchor: {error:?}"))?
         else {
             return Ok(None);
@@ -138,6 +151,44 @@ impl EffectRuntime {
                 )
             })?;
         Ok(Some(group))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActionVisualStage {
+    trigger_time: f32,
+    stage: fileformats::pal3::effect_link::EffectStage,
+    target: Option<usize>,
+    targets_enemies: bool,
+}
+
+struct ActionPose {
+    animation: Option<ActorAnimation>,
+    visuals: Vec<ActionVisualStage>,
+}
+
+/// Native skill clip selection:
+/// - PAL3 (`0x50f0b2`): `4101` (`0x1005`) plays `skill2` (`z10`); all others play `skill1` (`z09`).
+/// - PAL3A (`0x502bc5`): `4106` (`0x100a`) plays `skill2` (`z18`), `4506` (`0x119a`) plays `z171`,
+///   and all others play `skill1` (`z17`).
+pub(super) fn skill_action_clip(
+    game: crate::GameType,
+    clips: CombatActionClips,
+    skill_id: u32,
+) -> (&'static str, Option<&'static str>) {
+    match game {
+        crate::GameType::PAL3A => match skill_id {
+            4106 => (clips.skill2, Some(clips.skill1)),
+            4506 => ("z171", Some(clips.skill1)),
+            _ => (clips.skill1, None),
+        },
+        _ => {
+            if skill_id == 4101 {
+                (clips.skill2, Some(clips.skill1))
+            } else {
+                (clips.skill1, None)
+            }
+        }
     }
 }
 
@@ -228,6 +279,7 @@ pub struct BattlePresentationHost {
     melees: [Option<MeleePresentation>; ACTOR_SLOTS],
     guards: [Option<GuardPresentation>; ACTOR_SLOTS],
     casts: [Option<CastingPresentation>; ACTOR_SLOTS],
+    action_poses: [Option<ActionPose>; ACTOR_SLOTS],
     trial_casting: Option<(
         std::rc::Rc<crate::openpal3::loaders::stats::StatsData>,
         std::rc::Rc<fileformats::pal3::effect_link::EffectLinks>,
@@ -242,6 +294,7 @@ pub struct BattlePresentationHost {
     ending_ui: Option<super::trial_result::EndingUiOverlays>,
     blocked: Option<String>,
     ui: BattleUi,
+    selected_actor_highlights: [bool; ACTOR_SLOTS],
     flee_supported: bool,
     no_flee: bool,
     flee_labels: (String, String),
@@ -296,6 +349,7 @@ impl BattlePresentationHost {
             melees: std::array::from_fn(|_| None),
             guards: std::array::from_fn(|_| None),
             casts: std::array::from_fn(|_| None),
+            action_poses: std::array::from_fn(|_| None),
             trial_casting: None,
             effects: None,
             actor_tasks: std::array::from_fn(|_| ActorTaskQueue::default()),
@@ -307,6 +361,7 @@ impl BattlePresentationHost {
             ending_ui: None,
             blocked: None,
             ui: BattleUi::default(),
+            selected_actor_highlights: [false; ACTOR_SLOTS],
             flee_supported: false,
             no_flee: false,
             flee_labels: ("逃跑成功".to_string(), "逃跑失败".to_string()),
@@ -335,6 +390,8 @@ impl BattlePresentationHost {
         self.melees[slot] = None;
         self.guards[slot] = None;
         self.casts[slot] = None;
+        self.selected_actor_highlights[slot] = false;
+        self.action_poses[slot] = None;
         self.reaction_playback[slot] = None;
         self.idle_reactions[slot] = None;
         self.guard_idle_playback[slot] = None;
@@ -588,6 +645,41 @@ impl BattlePresentationHost {
     pub fn cancel_selection(&mut self) {
         self.ui.cancel();
         self.sync_selection_hold();
+        self.sync_selected_actor_highlights([false; ACTOR_SLOTS]);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_actor_highlights(&self) -> [bool; ACTOR_SLOTS] {
+        self.selected_actor_highlights
+    }
+
+    /// Native `CBStageRole::Render` target-selection highlight pulse:
+    /// `PAL3unpacked.exe` `0x50a0d9..0x50a100` (`0x56ffb4`/`0x56ffb0`/`0x56ffac`)
+    /// and `PAL3Aunpacked.exe` (`0x15daf0`/`0x15daec`/`0x15dae8`).
+    pub(crate) fn selection_highlight_pulse(elapsed: f32) -> f32 {
+        (elapsed * 7.8_f32).sin() * 0.35 + 0.65
+    }
+
+    fn sync_selected_actor_highlights(&mut self, selected: [bool; ACTOR_SLOTS]) {
+        let pulse = Self::selection_highlight_pulse(self.time);
+        for slot in 0..ACTOR_SLOTS {
+            if selected[slot] {
+                if let Some(entity) = self.arena.actor(slot)
+                    && let Some(controller) = RoleController::get_role_controller(entity)
+                {
+                    let _ = controller
+                        .inner::<RoleController>()
+                        .set_model_tint(Some([pulse, pulse, pulse]));
+                }
+            } else if self.selected_actor_highlights[slot] {
+                if let Some(entity) = self.arena.actor(slot)
+                    && let Some(controller) = RoleController::get_role_controller(entity)
+                {
+                    let _ = controller.inner::<RoleController>().set_model_tint(None);
+                }
+            }
+        }
+        self.selected_actor_highlights = selected;
     }
 
     fn sync_selection_hold(&mut self) {
@@ -718,6 +810,7 @@ impl BattlePresentationHost {
         if source_cancelled {
             self.commands.set_paused(self.round_limit_reached);
         }
+        self.sync_selected_actor_highlights(self.ui.selected_scene_actors(&self.commands));
         for (slot, selected) in self
             .ui
             .selected_scene_labels(&self.commands)
@@ -763,6 +856,12 @@ impl BattlePresentationHost {
             }
             if let Some(guard) = &self.guards[slot] {
                 return guard.actor_idle();
+            }
+            if self.action_poses[slot]
+                .as_ref()
+                .is_some_and(|pose| pose.animation.is_some())
+            {
+                return false;
             }
             self.melees[slot].as_ref().map_or_else(
                 || self.actor_tasks[slot].is_idle(),
@@ -957,6 +1056,10 @@ impl BattlePresentationHost {
             || self.melees.iter().any(Option::is_some)
             || self.guards.iter().any(Option::is_some)
             || self.casts.iter().any(Option::is_some)
+            || self
+                .action_poses
+                .iter()
+                .any(|pose| pose.as_ref().is_some_and(|pose| pose.animation.is_some()))
             || self.actor_tasks.iter().any(|tasks| !tasks.is_idle())
             || self.idle_reactions.iter().any(Option::is_some)
     }
@@ -974,6 +1077,9 @@ impl BattlePresentationHost {
             || self.melees.iter().any(Option::is_some)
             || self.guards.iter().any(Option::is_some)
             || self.casts[..5].iter().any(Option::is_some)
+            || self.action_poses[..5]
+                .iter()
+                .any(|pose| pose.as_ref().is_some_and(|pose| pose.animation.is_some()))
             || self.actor_tasks.iter().any(|tasks| !tasks.is_idle())
             || self.idle_reactions.iter().any(Option::is_some)
     }
@@ -1929,7 +2035,7 @@ impl BattlePresentationHost {
                 self.queued[source] = None;
             }
             CommandEvent::MagicSwordReady { id, source } if self.queued[source] == Some(id) => {
-                self.resolve_magic_sword_ready(id, source, now)?;
+                self.resolve_magic_sword_ready(id, source, now, report)?;
             }
             CommandEvent::MagicSwordCancelled { id, source } if self.queued[source] == Some(id) => {
                 self.queued[source] = None;
@@ -1939,7 +2045,7 @@ impl BattlePresentationHost {
                 source,
                 combined_id,
             } if self.queued[source] == Some(id) => {
-                self.resolve_combined_ready(id, source, combined_id, now)?;
+                self.resolve_combined_ready(id, source, combined_id, now, report)?;
             }
             _ => bail!("Unexpected command in physical presentation host"),
         }
@@ -1984,6 +2090,7 @@ impl BattlePresentationHost {
         if item_report.formations_shuffled {
             self.arena.sync_party_formations(self.commands.battle());
         }
+        let item_def = data.item(item_report.item_id);
         if item_report.flee_requested {
             let escaped = !self.no_flee;
             let caption = if escaped {
@@ -1993,10 +2100,36 @@ impl BattlePresentationHost {
                 self.flee_labels.1.clone()
             };
             self.show_action_banner(source, caption, now);
-        } else if let Some(def) = data.item(item_report.item_id) {
+        } else if let Some(def) = item_def {
             self.show_action_banner(source, def.name.clone(), now);
         }
-        self.apply_death_presentations()
+        let targets_enemies = item_def.is_some_and(|def| def.category == 2);
+        if !report.escaped {
+            let clips = self.commands.battle().action_clips();
+            let clip = if targets_enemies {
+                clips.use_item_attack
+            } else {
+                clips.use_item_recover
+            };
+            let primary_target =
+                (item_report.targets.len() == 1).then(|| item_report.targets[0].target);
+            self.start_action_pose(
+                source,
+                clip,
+                None,
+                item_report.item_id,
+                primary_target,
+                targets_enemies,
+                now,
+            )?;
+        }
+        let damaged: Vec<usize> = item_report
+            .targets
+            .iter()
+            .filter(|t| t.hp_change < 0)
+            .map(|t| t.target)
+            .collect();
+        self.finish_direct_action_reactions(&damaged, report)
     }
 
     fn resolve_skill_ready(
@@ -2040,13 +2173,42 @@ impl BattlePresentationHost {
             }
             report.stolen_items.push((item_id, count));
         }
-        if let Some(def) = data.magic(skill_report.skill_id) {
+        let skill_def = data.magic(skill_report.skill_id);
+        if let Some(def) = skill_def {
             self.show_action_banner(source, def.name.clone(), now);
         }
-        self.apply_death_presentations()
+        let clips = self.commands.battle().action_clips();
+        let (clip, fallback) =
+            skill_action_clip(self.commands.battle().game(), clips, skill_report.skill_id);
+        let targets_enemies =
+            skill_def.is_none_or(|def| def.kind == 2 || matches!(def.target_mode, 3 | 4));
+        let primary_target =
+            (skill_report.targets.len() == 1).then(|| skill_report.targets[0].target);
+        self.start_action_pose(
+            source,
+            clip,
+            fallback,
+            skill_report.skill_id,
+            primary_target,
+            targets_enemies,
+            now,
+        )?;
+        let damaged: Vec<usize> = skill_report
+            .targets
+            .iter()
+            .filter(|t| t.hp_change < 0)
+            .map(|t| t.target)
+            .collect();
+        self.finish_direct_action_reactions(&damaged, report)
     }
 
-    fn resolve_magic_sword_ready(&mut self, id: ActionId, source: usize, now: f32) -> Result<()> {
+    fn resolve_magic_sword_ready(
+        &mut self,
+        id: ActionId,
+        source: usize,
+        now: f32,
+        report: &mut PresentationHostStep,
+    ) -> Result<()> {
         self.queued[source] = None;
         let data = self
             .ui
@@ -2065,7 +2227,25 @@ impl BattlePresentationHost {
         if let Some(def) = data.magic(skill_report.skill_id) {
             self.show_action_banner(source, def.name.clone(), now);
         }
-        self.apply_death_presentations()
+        let clips = self.commands.battle().action_clips();
+        let primary_target =
+            (skill_report.targets.len() == 1).then(|| skill_report.targets[0].target);
+        self.start_action_pose(
+            source,
+            clips.weapon_skill,
+            Some(clips.skill1),
+            skill_report.skill_id,
+            primary_target,
+            true,
+            now,
+        )?;
+        let damaged: Vec<usize> = skill_report
+            .targets
+            .iter()
+            .filter(|t| t.hp_change < 0)
+            .map(|t| t.target)
+            .collect();
+        self.finish_direct_action_reactions(&damaged, report)
     }
 
     fn resolve_combined_ready(
@@ -2074,6 +2254,7 @@ impl BattlePresentationHost {
         source: usize,
         combined_id: u32,
         now: f32,
+        report: &mut PresentationHostStep,
     ) -> Result<()> {
         self.queued[source] = None;
         let data = self
@@ -2084,7 +2265,8 @@ impl BattlePresentationHost {
         let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
         let groups = &mut self.groups;
         let feedbacks = &mut self.feedbacks;
-        self.commands
+        let combined_report = self
+            .commands
             .resolve_combined_action_command_with_notices(
                 id,
                 &data,
@@ -2101,7 +2283,167 @@ impl BattlePresentationHost {
         {
             self.show_action_banner(source, rule.name.clone(), now);
         }
-        self.apply_death_presentations()
+        let clips = self.commands.battle().action_clips();
+        let primary_target =
+            (combined_report.targets.len() == 1).then(|| combined_report.targets[0].target);
+        self.start_action_pose(
+            source,
+            clips.magic,
+            Some(clips.skill1),
+            combined_id,
+            primary_target,
+            true,
+            now,
+        )?;
+        let damaged: Vec<usize> = combined_report
+            .targets
+            .iter()
+            .filter(|t| t.hp_change < 0)
+            .map(|t| t.target)
+            .collect();
+        self.finish_direct_action_reactions(&damaged, report)
+    }
+
+    fn finish_direct_action_reactions(
+        &mut self,
+        damaged_targets: &[usize],
+        report: &mut PresentationHostStep,
+    ) -> Result<()> {
+        self.apply_death_presentations()?;
+        for (slot, disabled) in self.commands.normalize_resources().into_iter().enumerate() {
+            report.disabled[slot] |= disabled;
+        }
+        for &target in damaged_targets {
+            self.receive_damage(target)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_action_pose(
+        &mut self,
+        source: usize,
+        clip: &'static str,
+        fallback_clip: Option<&'static str>,
+        action_id: u32,
+        primary_target: Option<usize>,
+        targets_enemies: bool,
+        now: f32,
+    ) -> Result<()> {
+        let mut visuals = Vec::new();
+        if let (Some((_, links)), Some(effects)) = (&self.trial_casting, &mut self.effects) {
+            if let Some(link) = links.get(action_id) {
+                for stage in link.stages {
+                    if stage.effect_id >= 0 {
+                        let trigger_time = now + stage.start_time.max(0.0);
+                        if trigger_time <= now {
+                            effects.spawn_action_stage(
+                                self.arena.visual_anchors(),
+                                stage,
+                                source,
+                                primary_target,
+                                targets_enemies,
+                            )?;
+                        } else {
+                            visuals.push(ActionVisualStage {
+                                trigger_time,
+                                stage,
+                                target: primary_target,
+                                targets_enemies,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let animation = self
+            .commands
+            .battle()
+            .actor(source)
+            .filter(|actor| {
+                actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+            })
+            .and_then(|_| self.arena.actor(source))
+            .and_then(|entity| RoleController::get_role_controller(entity))
+            .and_then(|controller| {
+                self.idle_reactions[source] = None;
+                self.guard_idle_playback[source] = None;
+                self.preparation_idle_playback[source] = None;
+                match ActorAnimation::start(controller.clone(), clip) {
+                    Ok(anim) => Some(anim),
+                    Err(ActorAnimationError::MissingAnimation) => {
+                        fallback_clip.and_then(|fb| ActorAnimation::start(controller, fb).ok())
+                    }
+                    Err(_) => None,
+                }
+            });
+        self.action_poses[source] = if animation.is_some() || !visuals.is_empty() {
+            Some(ActionPose { animation, visuals })
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    fn advance_action_poses(&mut self) -> Result<()> {
+        let now = self.time;
+        let clips = self.commands.battle().action_clips();
+        for slot in 0..ACTOR_SLOTS {
+            let Some(pose) = self.action_poses[slot].as_mut() else {
+                continue;
+            };
+            if !pose.visuals.is_empty() {
+                if let Some(effects) = &mut self.effects {
+                    let anchors = self.arena.visual_anchors();
+                    let mut remaining = Vec::new();
+                    for visual in pose.visuals.drain(..) {
+                        if visual.trigger_time <= now {
+                            effects.spawn_action_stage(
+                                anchors,
+                                visual.stage,
+                                slot,
+                                visual.target,
+                                visual.targets_enemies,
+                            )?;
+                        } else {
+                            remaining.push(visual);
+                        }
+                    }
+                    pose.visuals = remaining;
+                } else {
+                    pose.visuals.clear();
+                }
+            }
+            if let Some(animation) = pose.animation.as_mut() {
+                let alive = self.commands.battle().actor(slot).is_some_and(|actor| {
+                    actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+                });
+                let finished = !alive
+                    || animation
+                        .poll()
+                        .map_err(|error| {
+                            anyhow::anyhow!("Action pose animation failed: {error:?}")
+                        })?
+                        .finished;
+                if finished {
+                    pose.animation = None;
+                    if alive
+                        && let Some(actor) = self.commands.battle().actor(slot)
+                        && let Some(entity) = self.arena.actor(slot)
+                        && let Some(controller) = RoleController::get_role_controller(entity)
+                    {
+                        let idle = idle_clip_with(clips, slot, actor);
+                        let _ = controller
+                            .inner::<RoleController>()
+                            .try_play_anim(idle, RoleAnimationRepeatMode::Loop);
+                    }
+                }
+            }
+            if pose.animation.is_none() && pose.visuals.is_empty() {
+                self.action_poses[slot] = None;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn flee_banner_active(&self) -> bool {
@@ -2210,10 +2552,14 @@ impl BattlePresentationHost {
                 .is_none_or(|melee| melee.death_released())
                 && self.guards[slot].is_none()
                 && self.casts[slot].is_none()
+                && self.action_poses[slot]
+                    .as_ref()
+                    .is_none_or(|pose| pose.animation.is_none())
             {
                 self.advance_unowned(slot, report)?;
             }
         }
+        self.advance_action_poses()?;
         // Native 4fca80 scans groups in ascending group-slot order (0..256),
         // not actor-slot order. Clearing the text queue precedes 4fca80, and
         // scanning live slots preserves same-scan later-slot execution vs
@@ -2547,6 +2893,9 @@ impl BattlePresentationHost {
         } else if let Some(recipient) = &mut self.casts[slot] {
             recipient.receive_damage(&self.commands)
         } else {
+            if let Some(pose) = self.action_poses[slot].as_mut() {
+                pose.animation = None;
+            }
             self.queue_reaction(slot)
         }
     }
@@ -2597,6 +2946,9 @@ impl BattlePresentationHost {
                     self.actor_tasks[slot] = guard.take_tasks();
                     self.guards[slot] = None;
                     self.retire_command_group(guard_id);
+                }
+                if let Some(pose) = self.action_poses[slot].as_mut() {
+                    pose.animation = None;
                 }
                 restore_death_opacity(&self.arena.actor(slot).context("Missing death actor")?)?;
             }

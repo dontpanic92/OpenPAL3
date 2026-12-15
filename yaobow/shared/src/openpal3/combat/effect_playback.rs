@@ -47,6 +47,17 @@ impl SpellVisualAnchors {
         target: Option<usize>,
         spell: &MagicDefinition,
     ) -> Result<Option<PositionedEffect>, PlaybackError> {
+        // 0x4f6a20 tests magic kind==2, not its target-mode byte.
+        self.position_action_stage(stage, source, target, spell.kind == 2)
+    }
+
+    pub fn position_action_stage(
+        &self,
+        stage: EffectStage,
+        source: usize,
+        target: Option<usize>,
+        targets_enemies: bool,
+    ) -> Result<Option<PositionedEffect>, PlaybackError> {
         if stage.effect_id == -1 {
             return Ok(None);
         }
@@ -57,8 +68,7 @@ impl SpellVisualAnchors {
             return Err(PlaybackError::InvalidParameters);
         }
         let source_party = source < 5;
-        // 0x4f6a20 tests magic kind==2, not its target-mode byte.
-        let target_party = target.map_or(source_party != (spell.kind == 2), |slot| slot < 5);
+        let target_party = target.map_or(source_party != targets_enemies, |slot| slot < 5);
         let side = |party| {
             if party {
                 self.party_lineup

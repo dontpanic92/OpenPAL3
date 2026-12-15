@@ -23,7 +23,7 @@ pub struct VulkanRenderObject {
     index_buffer: Buffer,
     material: Rc<VulkanMaterial>,
     camera_clip: OnceCell<CameraClip>,
-    alpha_override: OnceCell<AlphaOverride>,
+    actor_override: OnceCell<ActorOverride>,
     color_override: OnceCell<ColorOverride>,
     per_object_descriptor_set: vk::DescriptorSet,
     dub_index: usize,
@@ -50,9 +50,11 @@ struct CameraClip {
     material: Rc<VulkanMaterial>,
 }
 
-struct AlphaOverride {
+struct ActorOverride {
     alpha: Cell<Option<f32>>,
+    tint: Cell<Option<[f32; 3]>>,
     material: Rc<VulkanMaterial>,
+    translucent: Rc<VulkanMaterial>,
 }
 
 struct ColorOverride {
@@ -83,7 +85,7 @@ impl RenderObject for VulkanRenderObject {
 
     fn set_alpha_override(&self, alpha: Option<f32>) -> bool {
         let Some(value) = alpha else {
-            if let Some(state) = self.alpha_override.get() {
+            if let Some(state) = self.actor_override.get() {
                 state.alpha.set(None);
             }
             return true;
@@ -92,11 +94,35 @@ impl RenderObject for VulkanRenderObject {
         if !value.is_finite() || self.material.key().program != ShaderProgram::Pal3Actor {
             return false;
         }
-        let state = self.alpha_override.get_or_init(|| AlphaOverride {
+        let state = self.actor_override.get_or_init(|| ActorOverride {
             alpha: Cell::new(None),
-            material: Rc::new(self.material.alpha_blend_variant()),
+            tint: Cell::new(None),
+            material: Rc::new((*self.material).clone()),
+            translucent: Rc::new(self.material.alpha_blend_variant()),
         });
         state.alpha.set(Some(value));
+        true
+    }
+
+    fn set_tint_override(&self, tint: Option<[f32; 3]>) -> bool {
+        let Some(rgb) = tint else {
+            if let Some(state) = self.actor_override.get() {
+                state.tint.set(None);
+            }
+            return true;
+        };
+        if !rgb.iter().all(|c| c.is_finite())
+            || self.material.key().program != ShaderProgram::Pal3Actor
+        {
+            return false;
+        }
+        let state = self.actor_override.get_or_init(|| ActorOverride {
+            alpha: Cell::new(None),
+            tint: Cell::new(None),
+            material: Rc::new((*self.material).clone()),
+            translucent: Rc::new(self.material.alpha_blend_variant()),
+        });
+        state.tint.set(Some(rgb));
         true
     }
 
@@ -205,7 +231,7 @@ impl VulkanRenderObject {
             _indices: indices,
             material,
             camera_clip: OnceCell::new(),
-            alpha_override: OnceCell::new(),
+            actor_override: OnceCell::new(),
             color_override: OnceCell::new(),
             host_dynamic,
             vertex_revision: Cell::new(0),
@@ -265,15 +291,25 @@ impl VulkanRenderObject {
             material.update_color(self.material.params(), color, opacity);
             return material;
         }
-        if let Some(state) = self.alpha_override.get()
-            && let Some(alpha) = state.alpha.get()
-        {
-            // Preserve the model property separately from framebuffer-range
-            // opacity: native blink travel reads its negative samples back.
-            state
-                .material
-                .update_opacity(self.material.params(), alpha.clamp(0., 1.));
-            return &state.material;
+        if let Some(state) = self.actor_override.get() {
+            let alpha = state.alpha.get();
+            let tint = state.tint.get();
+            if let Some(alpha) = alpha {
+                // Preserve the model property separately from framebuffer-range
+                // opacity: native blink travel reads its negative samples back.
+                state.translucent.update_actor_tint(
+                    self.material.params(),
+                    tint,
+                    alpha.clamp(0., 1.),
+                );
+                return &state.translucent;
+            }
+            if tint.is_some() {
+                state
+                    .material
+                    .update_actor_tint(self.material.params(), tint, 1.);
+                return &state.material;
+            }
         }
         if let Some(clip) = self
             .camera_clip
