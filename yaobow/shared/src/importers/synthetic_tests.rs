@@ -887,6 +887,7 @@ fn cvd_export_reloads_animated_normal_morph_targets() {
             }),
             children: None,
         }],
+        script_box: None,
     };
 
     let glb = export_cvd_to_glb(&cvd, &MiniFs::new(false), Path::new("/d/x.cvd")).expect("export");
@@ -1172,6 +1173,7 @@ fn cvd_material_metadata_survives_leading_empty_material() {
             model: Some(model),
             children: None,
         }],
+        script_box: None,
     };
 
     let vfs = mini_fs::MiniFs::new(false);
@@ -1460,6 +1462,7 @@ fn cvd_round_trip_preserves_vertex_count_across_shared_material_buffer() {
             model: Some(model),
             children: None,
         }],
+        script_box: None,
     };
 
     let vfs = mini_fs::MiniFs::new(false);
