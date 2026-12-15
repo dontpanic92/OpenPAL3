@@ -349,6 +349,15 @@ impl Pal4VmContext {
             self.tick_camera_run(delta_sec);
         }
         self.tick_camera_quake(delta_sec);
+        let (camera_right, camera_up) = {
+            let scene = self.scene.borrow();
+            let camera = scene.scene.camera();
+            let matrix = *camera.transform().matrix();
+            (
+                Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]),
+                Vec3::new(matrix[0][1], matrix[1][1], matrix[2][1]),
+            )
+        };
         for entity in self.scene.borrow().object_entities() {
             if let Some(component) = super::scene::object_component(&entity) {
                 if let Some(effect) = component
@@ -357,7 +366,7 @@ impl Pal4VmContext {
                     .borrow_mut()
                     .as_mut()
                 {
-                    effect.advance(delta_sec, &entity);
+                    effect.advance_with_camera(delta_sec, &entity, camera_right, camera_up);
                 }
             }
         }

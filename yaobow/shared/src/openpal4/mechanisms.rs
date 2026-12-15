@@ -364,6 +364,13 @@ impl ObjectMotion {
         self.quake.is_some()
     }
 
+    pub(crate) fn effect_targets(&self) -> Option<&[String]> {
+        self.quake
+            .as_ref()
+            .map(QuakeMotion::targets)
+            .filter(|targets| !targets.is_empty())
+    }
+
     pub fn from_entry(entry: &GobEntry, kind: u32) -> Option<RefCell<Self>> {
         if let Some(quake) = QuakeMotion::from_entry(entry, kind) {
             return Some(RefCell::new(Self::from_quake(entry, quake)));
@@ -2076,17 +2083,25 @@ impl Pal4VmContext {
             let component = component.inner::<Pal4ObjectComponent>();
             if component.object_type() != GobObjectType::FLOAT || component.platform.get() {
                 if let Some(motion) = component.motion.as_ref() {
-                    let (start_sound, quake_action) = {
+                    let (start_sound, quake_action, activations) = {
                         let mut motion = motion.borrow_mut();
                         let was_ready = motion.sound_ready();
                         motion.advance(&entity, delta_sec);
                         (
                             !was_ready && motion.sound_ready(),
                             motion.quake.as_mut().and_then(QuakeMotion::take_action),
+                            motion
+                                .quake
+                                .as_mut()
+                                .map(QuakeMotion::take_activations)
+                                .unwrap_or_default(),
                         )
                     };
                     if let Some(action) = quake_action {
                         self.apply_quake_action(action);
+                    }
+                    for target in activations {
+                        self.scene.borrow().enable_object(&target, true);
                     }
                     if start_sound {
                         self.start_object_motion_sound(&entity);

@@ -1148,6 +1148,22 @@ impl Pal4SceneLoader {
             let Some(component) = object_component(&entity) else {
                 continue;
             };
+            if let Some(motion) = &component.inner::<Pal4ObjectComponent>().motion {
+                let mut motion = motion.borrow_mut();
+                if let Some(targets) = motion.effect_targets() {
+                    let ready = targets.iter().all(|target| {
+                        scene
+                            .find_entity_by_tag_and_name(TAG_OBJECT, target)
+                            .and_then(|e| object_component(&e))
+                            .is_some_and(|c| {
+                                c.inner::<Pal4ObjectComponent>().effect.borrow().is_some()
+                            })
+                    });
+                    if !ready {
+                        motion.render_ready = false;
+                    }
+                }
+            }
             if let Some(timer) = &component.inner::<Pal4ObjectComponent>().timer {
                 let mut timer = timer.borrow_mut();
                 timer.action_ready = timer.action_available(&module.borrow(), &scene);

@@ -25,6 +25,9 @@ use radiance::{
 
 use super::{
     asset_loader::AssetLoader,
+    effect_cylinder::CylinderDefinition,
+    effect_dust_tasks::{DustTaskObjects, DustTaskPlan, DustTaskRuntime},
+    effect_particles::{ParticleDefinition, ParticleRuntime},
     effect_tasks::{
         EffectTaskObjects, EffectTaskPlan, EffectTaskRuntime, child, integer, number, property,
         text,
@@ -498,7 +501,458 @@ impl Instance {
     }
 }
 
-pub(crate) struct ObjectEffect {
+fn metadata_h077(entry: &GobEntry, kind: u32) -> bool {
+    let int = |key| {
+        entry
+            .get_property(key)
+            .or_else(|| entry.get_parameter(key))
+            .and_then(GobProperty::value_i32)
+    };
+    kind == GobObjectType::EFFECT
+        && entry.flags == [0, 0, 0]
+        && entry
+            .position
+            .iter()
+            .chain(&entry.rotation)
+            .all(|value| value.is_finite())
+        && entry
+            .get_parameter(Effect::NAME)
+            .and_then(GobProperty::value_string)
+            == Some("H_077")
+        && int(Effect::TIMES) == Some(1)
+        && int(Effect::SAVER) == Some(0)
+        && int(Effect::DISTANCE_CLIP) == Some(0)
+        && int(Fixed::STORE) == Some(0)
+        && int(Fixed::HIDE) == Some(0)
+        && int(Fixed::CLIP) == Some(0)
+        && int(Fixed::CAMERA_COLLIDE) == Some(0)
+}
+
+struct DustDefinition {
+    plan: DustTaskPlan,
+    particles: [ParticleDefinition; 2],
+    particle_materials: [MaterialDef; 2],
+    cylinder: CylinderDefinition,
+    cylinder_material: MaterialDef,
+}
+
+impl DustDefinition {
+    fn load(loader: &AssetLoader) -> anyhow::Result<Self> {
+        let file = EftFile::read(
+            &loader
+                .vfs()
+                .read_to_end("/gamedata/effect/script/H_077.eft")?,
+        )?;
+        Self::from_root(&file.root, |path| {
+            let image = image::load_from_memory(&loader.vfs().read_to_end(path)?)
+                .with_context(|| format!("decode effect texture {}", path.display()))?
+                .to_rgba8();
+            let size = [image.width(), image.height()];
+            let texture =
+                TextureStore::get_or_update_straight(&path.to_string_lossy(), || Some(image));
+            Ok((texture, size))
+        })
+    }
+
+    fn from_root(
+        root: &Pal4Node,
+        mut texture: impl FnMut(&std::path::Path) -> anyhow::Result<(Arc<TextureDef>, [u32; 2])>,
+    ) -> anyhow::Result<Self> {
+        let plan = DustTaskPlan::from_root(root).context("unsupported H_077 task graph")?;
+        if !root.properties.is_empty()
+            && !(root.properties.len() == 1 && integer(root, "DistanceClip") == Some(0))
+        {
+            bail!("unsupported H_077 effect properties");
+        }
+        let definitions = child(root, "OxnList").context("missing H_077 OxnList")?;
+        let mut particles = Vec::with_capacity(2);
+        let mut particle_materials = Vec::with_capacity(2);
+        for binding in &plan.objects[..2] {
+            let node = definitions
+                .children
+                .get(binding.definition_index)
+                .context("invalid H_077 particle index")?;
+            let definition =
+                ParticleDefinition::from_node(node).context("unsupported H_077 particle")?;
+            let (tex, _) = texture(&definition.texture_path)?;
+            let mat = ParticleDefinition::material(tex).context("unsupported effect renderer")?;
+            particles.push(definition);
+            particle_materials.push(mat);
+        }
+        let cyl_node = definitions
+            .children
+            .get(plan.objects[2].definition_index)
+            .context("invalid H_077 cylinder index")?;
+        let raw_tex =
+            text(cyl_node, "Attr_Cylinder_Texture").context("missing cylinder texture")?;
+        let relative = raw_tex.replace('\\', "/");
+        if relative
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == ".." || part.contains(':'))
+        {
+            bail!("invalid cylinder texture path");
+        }
+        let cyl_path = std::path::Path::new("/gamedata/effect/tex")
+            .join(relative)
+            .with_extension("dds");
+        let (cyl_tex, cyl_size) = texture(&cyl_path)?;
+        let cylinder = CylinderDefinition::from_node(cyl_node, cyl_size)
+            .context("unsupported H_077 cylinder")?;
+        let cylinder_material =
+            CylinderDefinition::material(cyl_tex).context("unsupported effect renderer")?;
+        Ok(Self {
+            plan,
+            particles: particles.try_into().ok().unwrap(),
+            particle_materials: particle_materials.try_into().ok().unwrap(),
+            cylinder,
+            cylinder_material,
+        })
+    }
+}
+
+struct ParticleSlot {
+    entity: ComRc<IEntity>,
+    runtime: ParticleRuntime,
+}
+
+impl ParticleSlot {
+    fn new(
+        name: String,
+        definition: &ParticleDefinition,
+        material: &MaterialDef,
+        factory: &Rc<dyn ComponentFactory>,
+        scene: &ComRc<IScene>,
+        seed: u32,
+    ) -> Self {
+        let max_quads = definition.max_prt.max(1) as usize;
+        let vertices = VertexBuffer::new(
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+            max_quads * 4,
+        );
+        let mut indices = Vec::with_capacity(max_quads * 6);
+        for i in 0..max_quads {
+            let base = (i * 4) as u32;
+            indices.extend([0, 1, 2, 1, 3, 2].map(|offset| base + offset));
+        }
+        let entity = CoreEntity::create(name, false);
+        let object = factory.create_render_object(vertices, indices, material, true);
+        let rendering = factory.create_rendering_component(vec![object]);
+        entity.set_rendering_component(Some(Rc::new(rendering)));
+        entity.set_visible(false);
+        entity.set_enabled(false);
+        scene.add_entity(entity.clone());
+        Self {
+            entity,
+            runtime: ParticleRuntime::new(definition.clone(), seed),
+        }
+    }
+
+    fn hide_entity(&self) {
+        self.entity.set_visible(false);
+        self.entity.set_enabled(false);
+    }
+
+    fn sync_mesh(&self, camera_right: Vec3, camera_up: Vec3) {
+        if !self.runtime.is_visible() || self.runtime.particles().is_empty() {
+            self.hide_entity();
+            return;
+        }
+        self.entity
+            .transform()
+            .borrow_mut()
+            .set_matrix(Mat44::new_identity());
+        self.entity
+            .get_rendering_component()
+            .unwrap()
+            .render_objects()[0]
+            .as_dyn()
+            .update_vertices(&|mut vertices| {
+                self.runtime
+                    .write_billboard_vertices(camera_right, camera_up, &mut vertices);
+            });
+        self.entity.set_visible(true);
+        self.entity.set_enabled(true);
+    }
+}
+
+struct CylinderSlot {
+    entity: ComRc<IEntity>,
+    position: Vec3,
+    scale: [f32; 3],
+    color: [u8; 4],
+    visible: bool,
+}
+
+impl CylinderSlot {
+    fn new(
+        name: String,
+        definition: &CylinderDefinition,
+        material: &MaterialDef,
+        factory: &Rc<dyn ComponentFactory>,
+        scene: &ComRc<IScene>,
+    ) -> Self {
+        let entity = CoreEntity::create(name, false);
+        let object = factory.create_render_object(
+            definition.vertices.clone(),
+            definition.indices.clone(),
+            material,
+            true,
+        );
+        let rendering = factory.create_rendering_component(vec![object]);
+        entity.set_rendering_component(Some(Rc::new(rendering)));
+        entity.set_visible(false);
+        entity.set_enabled(false);
+        scene.add_entity(entity.clone());
+        Self {
+            entity,
+            position: definition.position,
+            scale: definition.scale,
+            color: definition.color(),
+            visible: false,
+        }
+    }
+
+    fn reset(&mut self, definition: &CylinderDefinition) {
+        self.scale = definition.scale;
+        self.set_color(definition.color());
+        self.show(false);
+    }
+
+    fn pose(&self, owner: &Mat44) {
+        let mut local = Transform::new();
+        local
+            .scale_local(&Vec3::new(self.scale[0], self.scale[1], self.scale[2]))
+            .set_position(&self.position);
+        self.entity
+            .transform()
+            .borrow_mut()
+            .set_matrix(Mat44::multiplied(owner, local.matrix()));
+    }
+
+    fn set_color(&mut self, color: [u8; 4]) {
+        if self.color != color {
+            self.entity
+                .get_rendering_component()
+                .unwrap()
+                .render_objects()[0]
+                .as_dyn()
+                .update_vertices(&|mut vertices| set_vertex_color(&mut vertices, color));
+            self.color = color;
+        }
+    }
+
+    fn show(&mut self, visible: bool) {
+        self.visible = visible;
+        self.entity.set_visible(visible);
+        self.entity.set_enabled(visible);
+    }
+}
+
+struct DustObjects {
+    particles: [ParticleSlot; 2],
+    cylinder: CylinderSlot,
+    owner: Mat44,
+}
+
+impl DustObjects {
+    fn attach(&mut self, owner: Mat44) {
+        self.owner = owner;
+        self.cylinder.pose(&self.owner);
+    }
+}
+
+impl DustTaskObjects for DustObjects {
+    fn show(&mut self, object: usize) {
+        match object {
+            0 | 1 => self.particles[object].runtime.show(),
+            2 => self.cylinder.show(true),
+            _ => {}
+        }
+    }
+
+    fn hide(&mut self, object: usize) {
+        match object {
+            0 | 1 => {
+                self.particles[object].runtime.hide();
+                self.particles[object].hide_entity();
+            }
+            2 => self.cylinder.show(false),
+            _ => {}
+        }
+    }
+
+    fn decrease(&mut self, object: usize, time: f32) {
+        if let Some(slot) = self.particles.get_mut(object) {
+            slot.runtime.decrease(time);
+        }
+    }
+
+    fn scale(&self, object: usize) -> [f32; 3] {
+        if object == 2 {
+            self.cylinder.scale
+        } else {
+            [1., 1., 1.]
+        }
+    }
+
+    fn set_scale(&mut self, object: usize, scale: [f32; 3]) {
+        if object == 2 {
+            self.cylinder.scale = scale;
+            self.cylinder.pose(&self.owner);
+        }
+    }
+
+    fn color(&self, object: usize) -> [u8; 4] {
+        if object == 2 {
+            self.cylinder.color
+        } else {
+            [255, 255, 255, 255]
+        }
+    }
+
+    fn set_color(&mut self, object: usize, color: [u8; 4]) {
+        if object == 2 {
+            self.cylinder.set_color(color);
+        }
+    }
+}
+
+struct DustInstance {
+    definition: Rc<DustDefinition>,
+    objects: DustObjects,
+    tasks: DustTaskRuntime,
+}
+
+impl DustInstance {
+    fn new(
+        definition: Rc<DustDefinition>,
+        factory: &Rc<dyn ComponentFactory>,
+        scene: &ComRc<IScene>,
+        name: &str,
+        seed_base: u32,
+    ) -> Self {
+        let particles = std::array::from_fn(|index| {
+            ParticleSlot::new(
+                format!("{name}:particle{index}"),
+                &definition.particles[index],
+                &definition.particle_materials[index],
+                factory,
+                scene,
+                seed_base.wrapping_add((index as u32 + 1).wrapping_mul(0x9e37_79b9)),
+            )
+        });
+        let cylinder = CylinderSlot::new(
+            format!("{name}:cylinder"),
+            &definition.cylinder,
+            &definition.cylinder_material,
+            factory,
+            scene,
+        );
+        Self {
+            tasks: DustTaskRuntime::new(definition.plan.clone()),
+            definition,
+            objects: DustObjects {
+                particles,
+                cylinder,
+                owner: Mat44::new_identity(),
+            },
+        }
+    }
+
+    fn restart(&mut self, owner: Mat44) {
+        self.hide();
+        self.tasks = DustTaskRuntime::new(self.definition.plan.clone());
+        for slot in &mut self.objects.particles {
+            slot.runtime.reset();
+        }
+        self.objects.cylinder.reset(&self.definition.cylinder);
+        self.objects.attach(owner);
+    }
+
+    fn hide(&mut self) {
+        for slot in &self.objects.particles {
+            slot.hide_entity();
+        }
+        self.objects.cylinder.show(false);
+    }
+
+    fn advance(&mut self, delta: f32, owner: Mat44, camera_right: Vec3, camera_up: Vec3) -> bool {
+        self.objects.attach(owner);
+        self.tasks.advance(delta, &mut self.objects);
+        for slot in &mut self.objects.particles {
+            slot.runtime.update(delta, &owner);
+            slot.sync_mesh(camera_right, camera_up);
+        }
+        self.tasks.finished()
+    }
+}
+
+struct DustHost {
+    definition: Rc<DustDefinition>,
+    factory: Rc<dyn ComponentFactory>,
+    active: Option<DustInstance>,
+    idle: Vec<DustInstance>,
+    serial: usize,
+}
+
+impl Drop for DustHost {
+    fn drop(&mut self) {
+        for instance in self.active.iter_mut().chain(&mut self.idle) {
+            instance.hide();
+        }
+    }
+}
+
+impl DustHost {
+    fn set_active(&mut self, scene: &ComRc<IScene>, owner: &ComRc<IEntity>, active: bool) {
+        let frame = *owner.transform().borrow().matrix();
+        if let Some(mut instance) = self.active.take() {
+            instance.tasks.stop();
+            instance.hide();
+            self.idle.push(instance);
+        }
+        if active {
+            let mut instance = self.idle.pop().unwrap_or_else(|| {
+                self.serial += 1;
+                DustInstance::new(
+                    self.definition.clone(),
+                    &self.factory,
+                    scene,
+                    &format!("effect:{}:{}", owner.name(), self.serial),
+                    self.serial as u32,
+                )
+            });
+            instance.restart(frame);
+            self.active = Some(instance);
+        }
+    }
+
+    fn advance(&mut self, delta: f32, owner: &ComRc<IEntity>, camera_right: Vec3, camera_up: Vec3) {
+        if !delta.is_finite() || delta < 0. {
+            return;
+        }
+        let finished = if let Some(instance) = &mut self.active {
+            instance.advance(
+                delta,
+                *owner.transform().borrow().matrix(),
+                camera_right,
+                camera_up,
+            )
+        } else {
+            false
+        };
+        if finished {
+            if let Some(mut instance) = self.active.take() {
+                instance.hide();
+                self.idle.push(instance);
+            }
+        }
+    }
+}
+
+struct StripHost {
     definition: Rc<Definition>,
     factory: Rc<dyn ComponentFactory>,
     active: Option<Instance>,
@@ -507,7 +961,7 @@ pub(crate) struct ObjectEffect {
     serial: usize,
 }
 
-impl Drop for ObjectEffect {
+impl Drop for StripHost {
     fn drop(&mut self) {
         for instance in self.active.iter().chain(&self.retiring).chain(&self.idle) {
             instance.hide();
@@ -515,26 +969,62 @@ impl Drop for ObjectEffect {
     }
 }
 
+enum EffectKind {
+    Strip(Box<StripHost>),
+    Dust(Box<DustHost>),
+}
+
+pub(crate) struct ObjectEffect {
+    kind: EffectKind,
+}
+
 impl ObjectEffect {
+    pub(crate) fn is_stored(&self) -> bool {
+        matches!(self.kind, EffectKind::Strip(_))
+    }
+
     pub(crate) fn load(entry: &GobEntry, kind: u32, loader: &AssetLoader) -> Option<Self> {
-        if !metadata(entry, kind) || !loader.component_factory().supports_pal4_effects() {
+        if !loader.component_factory().supports_pal4_effects() {
             return None;
         }
-        let definition = match Definition::load(loader) {
-            Ok(definition) => definition,
-            Err(error) => {
-                log::warn!("PAL4 H_168 rejected: {error:#}");
-                return None;
-            }
-        };
-        Some(Self {
-            definition: Rc::new(definition),
-            factory: loader.component_factory(),
-            active: None,
-            retiring: Vec::new(),
-            idle: Vec::new(),
-            serial: 0,
-        })
+        if metadata(entry, kind) {
+            let definition = match Definition::load(loader) {
+                Ok(definition) => definition,
+                Err(error) => {
+                    log::warn!("PAL4 H_168 rejected: {error:#}");
+                    return None;
+                }
+            };
+            return Some(Self {
+                kind: EffectKind::Strip(Box::new(StripHost {
+                    definition: Rc::new(definition),
+                    factory: loader.component_factory(),
+                    active: None,
+                    retiring: Vec::new(),
+                    idle: Vec::new(),
+                    serial: 0,
+                })),
+            });
+        }
+        if metadata_h077(entry, kind) {
+            let definition = match DustDefinition::load(loader) {
+                Ok(definition) => definition,
+                Err(error) => {
+                    log::warn!("PAL4 H_077 rejected: {error:#}");
+                    return None;
+                }
+            };
+            return Some(Self {
+                kind: EffectKind::Dust(Box::new(DustHost {
+                    definition: Rc::new(definition),
+                    factory: loader.component_factory(),
+                    active: None,
+                    idle: Vec::new(),
+                    serial: 0,
+                })),
+            });
+        }
+        None
     }
 
     pub(crate) fn set_active(
@@ -543,48 +1033,69 @@ impl ObjectEffect {
         owner: &ComRc<IEntity>,
         active: bool,
     ) {
-        let frame = *owner.transform().borrow().matrix();
-        if let Some(mut instance) = self.active.take() {
-            if active {
-                instance.hide();
-                self.idle.push(instance);
-            } else {
-                instance.detach(frame);
-                self.retiring.push(instance);
+        match &mut self.kind {
+            EffectKind::Strip(host) => {
+                let frame = *owner.transform().borrow().matrix();
+                if let Some(mut instance) = host.active.take() {
+                    if active {
+                        instance.hide();
+                        host.idle.push(instance);
+                    } else {
+                        instance.detach(frame);
+                        host.retiring.push(instance);
+                    }
+                }
+                if active {
+                    let mut instance = host.idle.pop().unwrap_or_else(|| {
+                        host.serial += 1;
+                        Instance::new(
+                            host.definition.clone(),
+                            &host.factory,
+                            scene,
+                            &format!("effect:{}:{}", owner.name(), host.serial),
+                        )
+                    });
+                    instance.restart(frame);
+                    host.active = Some(instance);
+                }
             }
-        }
-        if active {
-            let mut instance = self.idle.pop().unwrap_or_else(|| {
-                self.serial += 1;
-                Instance::new(
-                    self.definition.clone(),
-                    &self.factory,
-                    scene,
-                    &format!("effect:{}:{}", owner.name(), self.serial),
-                )
-            });
-            instance.restart(frame);
-            self.active = Some(instance);
+            EffectKind::Dust(host) => host.set_active(scene, owner, active),
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn advance(&mut self, delta: f32, owner: &ComRc<IEntity>) {
-        if !delta.is_finite() || delta < 0. {
-            return;
-        }
-        if let Some(instance) = &mut self.active {
-            instance.advance(delta, *owner.transform().borrow().matrix());
-        }
-        let mut index = 0;
-        while index < self.retiring.len() {
-            if self.retiring[index].retire(delta) {
-                let instance = self.retiring.remove(index);
-                instance.hide();
-                // Reuse hidden draws: queued frames retain the same backend resources.
-                self.idle.push(instance);
-            } else {
-                index += 1;
+        self.advance_with_camera(delta, owner, Vec3::EAST, Vec3::UP);
+    }
+
+    pub(crate) fn advance_with_camera(
+        &mut self,
+        delta: f32,
+        owner: &ComRc<IEntity>,
+        camera_right: Vec3,
+        camera_up: Vec3,
+    ) {
+        match &mut self.kind {
+            EffectKind::Strip(host) => {
+                if !delta.is_finite() || delta < 0. {
+                    return;
+                }
+                if let Some(instance) = &mut host.active {
+                    instance.advance(delta, *owner.transform().borrow().matrix());
+                }
+                let mut index = 0;
+                while index < host.retiring.len() {
+                    if host.retiring[index].retire(delta) {
+                        let instance = host.retiring.remove(index);
+                        instance.hide();
+                        // Reuse hidden draws: queued frames retain the same backend resources.
+                        host.idle.push(instance);
+                    } else {
+                        index += 1;
+                    }
+                }
             }
+            EffectKind::Dust(host) => host.advance(delta, owner, camera_right, camera_up),
         }
     }
 }
@@ -595,7 +1106,12 @@ impl Pal4VmContext {
             return;
         };
         let component = component.inner::<Pal4ObjectComponent>();
-        if component.effect.borrow().is_some() {
+        if component
+            .effect
+            .borrow()
+            .as_ref()
+            .is_some_and(ObjectEffect::is_stored)
+        {
             let key = self.reward_key(entity);
             self.session_mut()
                 .state_mut()
@@ -609,11 +1125,12 @@ impl Pal4VmContext {
             let Some(component) = object_component(&entity) else {
                 continue;
             };
-            if component
+            if !component
                 .inner::<Pal4ObjectComponent>()
                 .effect
                 .borrow()
-                .is_none()
+                .as_ref()
+                .is_some_and(ObjectEffect::is_stored)
             {
                 continue;
             }
@@ -679,7 +1196,7 @@ mod tests {
             host_dynamic: bool,
         ) -> RenderObjectHandle {
             assert!(host_dynamic);
-            assert_eq!(indices, [0, 1, 2, 1, 3, 2]);
+            assert!(!indices.is_empty() && indices.len().is_multiple_of(3));
             let object = Rc::new(MemoryObject(RefCell::new(vertices)));
             self.0.borrow_mut().push(object.clone());
             RenderObjectHandle::from_dyn(object)
@@ -693,6 +1210,29 @@ mod tests {
                 rendering.push_render_object(object);
             }
             rendering
+        }
+    }
+
+    impl ObjectEffect {
+        fn strip(&self) -> &StripHost {
+            match &self.kind {
+                EffectKind::Strip(host) => host,
+                EffectKind::Dust(_) => panic!("expected StripHost"),
+            }
+        }
+
+        fn strip_mut(&mut self) -> &mut StripHost {
+            match &mut self.kind {
+                EffectKind::Strip(host) => host,
+                EffectKind::Dust(_) => panic!("expected StripHost"),
+            }
+        }
+
+        fn dust(&self) -> &DustHost {
+            match &self.kind {
+                EffectKind::Dust(host) => host,
+                EffectKind::Strip(_) => panic!("expected DustHost"),
+            }
         }
     }
 
@@ -715,16 +1255,18 @@ mod tests {
         });
         let factory = Rc::new(Factory::default());
         let effect = ObjectEffect {
-            definition: Rc::new(Definition {
-                plan,
-                strips,
-                trail_count: 4,
-            }),
-            factory: factory.clone(),
-            active: None,
-            retiring: vec![],
-            idle: vec![],
-            serial: 0,
+            kind: EffectKind::Strip(Box::new(StripHost {
+                definition: Rc::new(Definition {
+                    plan,
+                    strips,
+                    trail_count: 4,
+                }),
+                factory: factory.clone(),
+                active: None,
+                retiring: vec![],
+                idle: vec![],
+                serial: 0,
+            })),
         };
         (
             effect,
@@ -747,7 +1289,7 @@ mod tests {
         let (mut effect, scene, owner, factory) = fixture();
         effect.set_active(&scene, &owner, true);
         effect.advance(0.1, &owner);
-        let active = effect.active.as_mut().unwrap();
+        let active = effect.strip_mut().active.as_mut().unwrap();
         active.objects.sources[0].color([250, 215, 122, 51]);
         let objects = factory.0.borrow();
         let buffer = objects[0].0.borrow();
@@ -784,8 +1326,12 @@ mod tests {
         effect.set_active(&scene, &owner, true);
         effect.advance(0.1, &owner);
         effect.advance(0.1, &owner);
-        assert!(effect.active.as_ref().unwrap().ghosts[0].entity.visible());
-        let trail_frame = *effect.active.as_ref().unwrap().ghosts[0]
+        assert!(
+            effect.strip().active.as_ref().unwrap().ghosts[0]
+                .entity
+                .visible()
+        );
+        let trail_frame = *effect.strip().active.as_ref().unwrap().ghosts[0]
             .entity
             .transform()
             .borrow()
@@ -796,21 +1342,21 @@ mod tests {
             .set_position(&Vec3::new(100., 20., 30.));
         effect.advance(0., &owner);
         same_frame(
-            effect.active.as_ref().unwrap().ghosts[0]
+            effect.strip().active.as_ref().unwrap().ghosts[0]
                 .entity
                 .transform()
                 .borrow()
                 .matrix(),
             &trail_frame,
         );
-        let frozen = *effect.active.as_ref().unwrap().objects.sources[0]
+        let frozen = *effect.strip().active.as_ref().unwrap().objects.sources[0]
             .entity
             .transform()
             .borrow()
             .matrix();
         effect.set_active(&scene, &owner, false);
         assert!(
-            effect.retiring[0]
+            effect.strip().retiring[0]
                 .ghosts
                 .iter()
                 .all(|ghost| !ghost.entity.visible())
@@ -822,17 +1368,17 @@ mod tests {
             .borrow_mut()
             .set_position(&Vec3::new(900., 800., 700.));
         effect.advance(0.1, &owner);
-        let source = &effect.retiring[0].objects.sources[0];
+        let source = &effect.strip().retiring[0].objects.sources[0];
         assert!(source.entity.visible());
         assert_eq!(source.color[3], 83);
         same_frame(source.entity.transform().borrow().matrix(), &frozen);
         for _ in 0..7 {
             effect.advance(0.1, &owner);
         }
-        assert!(effect.retiring.is_empty());
-        assert_eq!(effect.idle.len(), 1);
+        assert!(effect.strip().retiring.is_empty());
+        assert_eq!(effect.strip().idle.len(), 1);
         assert!(
-            effect.idle[0]
+            effect.strip().idle[0]
                 .objects
                 .sources
                 .iter()
@@ -841,7 +1387,7 @@ mod tests {
         effect.set_active(&scene, &owner, true);
         assert_eq!(factory.0.borrow().len(), 6);
         assert_eq!(
-            effect.active.as_ref().unwrap().objects.sources[0].color[3],
+            effect.strip().active.as_ref().unwrap().objects.sources[0].color[3],
             100
         );
     }
@@ -853,29 +1399,42 @@ mod tests {
         effect.advance(0.1, &owner);
         effect.advance(0.2, &owner);
         effect.set_active(&scene, &owner, true);
-        assert!(effect.active.as_ref().unwrap().tasks.trails().is_empty());
-        assert_eq!(effect.active.as_ref().unwrap().objects.rotation[0], 0.);
+        assert!(
+            effect
+                .strip()
+                .active
+                .as_ref()
+                .unwrap()
+                .tasks
+                .trails()
+                .is_empty()
+        );
+        assert_eq!(
+            effect.strip().active.as_ref().unwrap().objects.rotation[0],
+            0.
+        );
         assert_eq!(factory.0.borrow().len(), 6);
         effect.advance(0.1, &owner);
         effect.set_active(&scene, &owner, false);
         effect.set_active(&scene, &owner, true);
-        assert_eq!(effect.retiring.len(), 1);
+        assert_eq!(effect.strip().retiring.len(), 1);
         assert_eq!(factory.0.borrow().len(), 12);
         effect.advance(0.1, &owner);
         assert_eq!(
-            effect.active.as_ref().unwrap().objects.sources[0].color[3],
+            effect.strip().active.as_ref().unwrap().objects.sources[0].color[3],
             100
         );
-        assert_eq!(effect.retiring[0].objects.sources[0].color[3], 87);
+        assert_eq!(effect.strip().retiring[0].objects.sources[0].color[3], 87);
         effect.advance(0.1, &owner);
         assert_eq!(
-            effect.retiring[0].objects.sources[0].color[3], 74,
+            effect.strip().retiring[0].objects.sources[0].color[3],
+            74,
             "fade truncates the current alpha each tick, not an elapsed-time interpolation"
         );
         effect.set_active(&scene, &owner, false);
         effect.advance(0.8, &owner);
-        assert!(effect.active.is_none() && effect.retiring.is_empty());
-        assert_eq!(effect.idle.len(), 2);
+        assert!(effect.strip().active.is_none() && effect.strip().retiring.is_empty());
+        assert_eq!(effect.strip().idle.len(), 2);
         effect.set_active(&scene, &owner, true);
         assert_eq!(factory.0.borrow().len(), 12);
     }
@@ -889,12 +1448,21 @@ mod tests {
         effect.set_active(&scene, &owner, true);
         effect.advance(0.1, &owner);
         effect.advance(0.1, &owner);
-        assert!(effect.active.as_ref().unwrap().ghosts[0].entity.visible());
-        assert!(effect.retiring[0].objects.sources[0].entity.visible());
+        assert!(
+            effect.strip().active.as_ref().unwrap().ghosts[0]
+                .entity
+                .visible()
+        );
+        assert!(
+            effect.strip().retiring[0].objects.sources[0]
+                .entity
+                .visible()
+        );
         let roots: Vec<_> = effect
+            .strip()
             .active
             .iter()
-            .chain(&effect.retiring)
+            .chain(&effect.strip().retiring)
             .flat_map(|instance| instance.objects.sources.iter().chain(&instance.ghosts))
             .map(|primitive| primitive.entity.clone())
             .collect();
@@ -965,6 +1533,7 @@ mod tests {
                         .borrow()
                         .as_ref()
                         .unwrap()
+                        .strip()
                         .retiring
                         .len(),
                     1
@@ -977,6 +1546,7 @@ mod tests {
                         .borrow()
                         .as_ref()
                         .unwrap()
+                        .strip()
                         .active
                         .is_some()
                 );
@@ -1012,5 +1582,90 @@ mod tests {
             }
             assert!(Definition::from_root(&root, read_texture).is_err(), "{key}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_h077_m07_dust_host_plays_finitely_retires_reuses_draws_and_is_nonstored() {
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let bytes = vfs
+            .read_to_end("/gamedata/effect/script/H_077.eft")
+            .unwrap();
+        let file = EftFile::read(&bytes).unwrap();
+        let definition = DustDefinition::from_root(&file.root, |path| {
+            let image = image::load_from_memory(&vfs.read_to_end(path)?)
+                .unwrap()
+                .to_rgba8();
+            let size = [image.width(), image.height()];
+            let tex = TextureStore::get_or_update_straight(&path.to_string_lossy(), || Some(image));
+            Ok((tex, size))
+        })
+        .expect("H_077 definition");
+
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M07/4/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let mut dust_count = 0;
+        for (entry, kind) in gob.entries.iter().zip(&gob.header.object_types) {
+            if entry.name.to_string().unwrap().starts_with("dust0") {
+                assert!(metadata_h077(entry, *kind));
+                assert!(!metadata(entry, *kind));
+                dust_count += 1;
+            }
+        }
+        assert_eq!(dust_count, 4);
+
+        let factory = Rc::new(Factory::default());
+        let mut effect = ObjectEffect {
+            kind: EffectKind::Dust(Box::new(DustHost {
+                definition: Rc::new(definition),
+                factory: factory.clone(),
+                active: None,
+                idle: Vec::new(),
+                serial: 0,
+            })),
+        };
+        assert!(!effect.is_stored());
+
+        let scene = CoreScene::create();
+        let owner = CoreEntity::create("dust01".into(), true);
+        effect.set_active(&scene, &owner, true);
+        assert!(effect.dust().active.is_some());
+        assert_eq!(factory.0.borrow().len(), 3);
+
+        let mut saw_particles = false;
+        let mut saw_cylinder = false;
+        for _ in 0..80 {
+            effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
+            if let Some(active) = effect.dust().active.as_ref() {
+                if active.objects.particles.iter().any(|p| p.entity.visible()) {
+                    saw_particles = true;
+                }
+                if active.objects.cylinder.entity.visible() {
+                    saw_cylinder = true;
+                }
+            } else {
+                break;
+            }
+        }
+        assert!(saw_particles && saw_cylinder);
+        assert!(effect.dust().active.is_none(), "H_077 must retire finitely");
+        assert_eq!(effect.dust().idle.len(), 1);
+        assert!(
+            effect.dust().idle[0]
+                .objects
+                .particles
+                .iter()
+                .all(|p| !p.entity.visible())
+                && !effect.dust().idle[0].objects.cylinder.entity.visible()
+        );
+
+        // Second activation reuses the retired GPU draws without allocating new ones.
+        effect.set_active(&scene, &owner, true);
+        assert_eq!(factory.0.borrow().len(), 3);
+        assert!(effect.dust().active.is_some());
     }
 }

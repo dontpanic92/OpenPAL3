@@ -6641,9 +6641,47 @@ build and formatting pass. The rebuilt release completes the full M17
 callback, physical exit route and reload acceptance, while both M07
 sources still reject incomplete activation without side effects.
 Owned processes/discovery/slots are cleaned up and existing save hashes
-are unchanged. Both standard particle emitters, finite nonstored effect
-playback/retirement and complete M07 controller acceptance remain pending;
-this geometry/material prerequisite does not register H_077 or admit M07.
+are unchanged. Finite nonstored effect playback/retirement and complete M07
+controller acceptance remain pending; this geometry/material prerequisite does
+not register H_077 or admit M07.
+
+#### Bounded H_077 standard particles (`effect_particles.rs`)
+
+`effect_particles.rs` implements the verified `RtkPrtStdAtomicObject`
+(`0x84b7d0`) and `0x1b8`-byte inner particle system for `H_077`'s `P_01` and
+`lz` emitters without admitting any GOB effect yet:
+
+- **91-property strict parser (`0x611c70..0x613349`):** requires
+  `Attr_Prt_EmitterType == "长方体"` (GBK `b3 a4 b7 bd cc e5`, cuboid mode 0),
+  `Attr_Prt_Is_Billboard == 0` (mode 0 `RpPTank`), `Attr_Prt_AlphaBlend_off == 1`,
+  `Attr_Prt_ColorGradual == 1`, `Attr_Prt_SizeGradual == 1`, zero unverified
+  mode/force/pre-render/bias fields, and a safe relative texture path mapped
+  to `\gamedata\effect\tex\<path>.dds` (both `P_01` and `lz` decode the 32x32
+  `HY\smoke 1.dds` texture).
+- **Verified native quirks:**
+  - `0x644330` ignores `Attr_Prt_Use_AlphaBlend`/`Src`/`Dest` and maps
+    `Attr_Prt_AlphaBlend_off > 0` to standard `SRC_ALPHA / INV_SRC_ALPHA`
+    (`BlendMode::AlphaBlend`, `DepthMode::TestOnly`, `CullMode::None`,
+    `fog_exempt: false`, `render_last: false`).
+  - `0x646a63..0x646b3d` maps cuboid `Size_x -> X`, `Size_y -> Z`, `Size_z -> Y`.
+  - `0x647220..0x64736a` applies `Gravitate` directly to particle position
+    along `normalize(grav_world - pos) * (gravitate * dt)` (pushing `lz`
+    radially outward at 5 units/s).
+  - `0x64716f..0x647210` computes `2DRotateGradual` rate as `end - start`
+    without dividing by `life`, unlike `ColorGradual` and `SizeGradual`.
+  - `0x613d30` / `0x645ed6..0x645ef8` implements `DecressTask` by capping
+    emission bursts at `cur_limit` and decrementing by `(int)((max_prt / time) * dt)`
+    on each emission tick.
+  - `0x6135e0` / `0x613600` (`Visible`) toggles both update and render;
+    `0x6466c0` builds local `T * Rz * Ry * Rx * S`; `0x7ad8ba`/`0x7ae780`
+    builds rotated camera-aligned billboard quads.
+
+Validation: all 27 shared effect tests pass (including synthetic rejection,
+cuboid axis swap, radial gravitate, `2DRotateGradual` vs `ColorGradual`/
+`SizeGradual`, `DecressTask` cap reduction, billboard quad math, and packed
+original `H_077` `P_01`/`lz` parsing, 32x32 texture decode, and full 10-task
+`DustTaskRuntime` completion); `cargo check -p shared --no-default-features --features pal4,agent --all-targets`
+and `rustfmt` pass.
 
 ### Native Magic catalog, learning state, and script grants
 
@@ -7406,4 +7444,46 @@ Validation: `equipment_acquisition_order_preserves_oldest_first_across_equip_une
 `equipped_name_unequip_restores_scroll_and_hover_index_without_retaining_selection`,
 `cargo fmt --all`, `cargo check -p shared --features pal4 --all-targets`, and
 `cargo build -p yaobow`.
+
+### M07 Dust Host (`H_077`) and `M07/4` `[16, 0, 20, 15, 15]` Controllers
+
+`world_effect.rs` now hosts finite, nonstored `H_077` dust effects alongside
+stored `H_168` strip effects, and `quake_motion.rs` / `mechanisms.rs` /
+`scene.rs` admit the complete `M07/4` `MO004` (`dust01`, `dust02`) and
+`MO005` (`dust03`, `dust04`) activation controllers:
+
+- **Native `GameObjectEffect::SetActive` (`0x59bc7e..0x59bd20`):**
+  `SetActive(true)` cancels any active handle (`0x639a80(1)`), creates a new
+  effect with `times = [esi + 0x1f0]` (`1` for `H_077`), attaches the owner
+  frame (`0x639710`), and starts (`0x639a10`); `SetActive(false)` stops it
+  (`0x639b60`). Nonstored `STORE=0` `H_077` effects are excluded from
+  `effect_activations` save persistence and restore (`ObjectEffect::is_stored`).
+- **Finite `H_077` rendering (`world_effect.rs`, `effect_particles.rs`,
+  `vm_context.rs`):** `DustHost` pre-allocates `max_prt * 4` vertices and
+  `max_prt * 6` indices per particle emitter (`P_01`, `lz`) plus the `yzt3`
+  cylinder draw, updates billboard quads in-place via
+  `ParticleRuntime::write_billboard_vertices(camera_right, camera_up, &mut vertices)`
+  (zeroing unused slots so no GPU buffers are reallocated per frame), retires
+  finished instances to an `idle` pool for replay reuse, and hides all owned
+  roots on unload.
+- **`M07/4` `[16, 0, 20, 15, 15]` controllers (`quake_motion.rs`,
+  `mechanisms.rs`, `scene.rs`):** `QuakeMotionKind::ActivateEffects` admits
+  `RESEARCH_NUM == 1`, `STORE == 1`, `wc001` looping sound
+  (`MOVE_SOUND_TIME == -1`), 1.5s linear drop, 1.5s finite camera quake
+  (`amplitude=20`, `frequency=55`), and two Task 15 target activations
+  (`ACTIVE_OBJECT_CTRL == 1`, non-empty `ACTIVE_OBJECT_NAME`), ignoring
+  leftover `MO005` `touch_other_*` editor properties. `scene.rs` fails closed
+  (`motion.render_ready = false`) if any Task 15 target lacks an admitted
+  `ObjectEffect`.
+
+Validation: `quake_motion` (5/5), `world_effect` (6/6), `effect_particles`
+(4/4), and full `openpal4::` shared library tests pass; `yaobow` builds with
+`--no-default-features --features pal4,agent`. Live authenticated `M07/4`
+acceptance verified `MO004` (`Y 552.16 -> 244.16`, `dust01`/`dust02`) and
+`MO005` (`Y 490.67 -> 244.17`, `dust03`/`dust04`) drop, finite quake,
+screenshot readback, single-use exhaustion (`remaining: -1`), save/reload
+pose persistence with `effect_activations: {}` (nonstored `dust01..04`
+excluded), and zero `H_077`/error/panic log lines. Owned process, temporary
+save slot 98, and session artifacts were removed.
+
 

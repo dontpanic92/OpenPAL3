@@ -1,0 +1,1226 @@
+//! Bounded non-star H_077 `RtkPrtStdAtomicObject` particle emitter. This does
+//! not admit a GOB effect.
+
+use std::{path::PathBuf, sync::Arc};
+
+use fileformats::utils::{Pal4Node, Pal4NodeProperty};
+use radiance::{
+    math::{Mat44, Transform, Vec2, Vec3},
+    rendering::{
+        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, TextureDef, VertexBuffer,
+        VertexComponents,
+    },
+};
+
+use super::effect_tasks::{integer, number, property, text};
+
+const CUBOID_EMITTER_TYPE: &str = "长方体";
+const MAX_PARTICLES_LIMIT: i32 = 4096;
+const GRAVITATE_EPS: f32 = 1e-4;
+
+#[derive(Clone, Debug)]
+pub struct ParticleDefinition {
+    pub label: String,
+    pub position: Vec3,
+    pub rotate_deg: [f32; 3],
+    pub scale: [f32; 3],
+    pub texture_path: PathBuf,
+    pub max_prt: usize,
+    pub box_size: [f32; 3],
+    pub emit_gap: f32,
+    pub prt_emit: i32,
+    pub prt_emit_bias: i32,
+    pub prt_life: f32,
+    pub prt_life_bias: f32,
+    pub init_dir: Vec3,
+    pub init_dir_bias: Vec3,
+    pub init_vel: f32,
+    pub init_vel_bias: f32,
+    pub gravitate: f32,
+    pub gravitate_pos: Vec3,
+    pub rot2d: f32,
+    pub rot2d_gradual: bool,
+    pub start_rot2d: f32,
+    pub start_rot2d_bias: f32,
+    pub end_rot2d: f32,
+    pub end_rot2d_bias: f32,
+    pub start_size: [f32; 2],
+    pub end_size: [f32; 2],
+    pub start_color: [u8; 4],
+    pub end_color: [u8; 4],
+}
+
+impl ParticleDefinition {
+    pub fn from_node(node: &Pal4Node) -> Option<Self> {
+        const KEYS: &[&str] = &[
+            "Attr_Class_Name",
+            "Attr_Label",
+            "Attr_PreRender_Time",
+            "Attr_PrtSize_x",
+            "Attr_PrtSize_y",
+            "Attr_Prt_2DRotate",
+            "Attr_Prt_2DRotateGradual",
+            "Attr_Prt_AlphaBlend_Dest",
+            "Attr_Prt_AlphaBlend_Src",
+            "Attr_Prt_AlphaBlend_off",
+            "Attr_Prt_Alpha_AutoGradual",
+            "Attr_Prt_Atomic_Position_x",
+            "Attr_Prt_Atomic_Position_y",
+            "Attr_Prt_Atomic_Position_z",
+            "Attr_Prt_Atomic_Rotate_x",
+            "Attr_Prt_Atomic_Rotate_y",
+            "Attr_Prt_Atomic_Rotate_z",
+            "Attr_Prt_Atomic_Scale_x",
+            "Attr_Prt_Atomic_Scale_y",
+            "Attr_Prt_Atomic_Scale_z",
+            "Attr_Prt_Axis_FacePoint",
+            "Attr_Prt_Axis_XZ",
+            "Attr_Prt_ColorGradual",
+            "Attr_Prt_Color_Alpha",
+            "Attr_Prt_Color_Blue",
+            "Attr_Prt_Color_Green",
+            "Attr_Prt_Color_Red",
+            "Attr_Prt_EmitGap",
+            "Attr_Prt_EmitGap_Bias",
+            "Attr_Prt_EmitterType",
+            "Attr_Prt_End2DRotate",
+            "Attr_Prt_End2DRotateBias",
+            "Attr_Prt_EndColBias_Alpha",
+            "Attr_Prt_EndColBias_Blue",
+            "Attr_Prt_EndColBias_Green",
+            "Attr_Prt_EndColBias_Red",
+            "Attr_Prt_EndCol_Alpha",
+            "Attr_Prt_EndCol_Blue",
+            "Attr_Prt_EndCol_Green",
+            "Attr_Prt_EndCol_Red",
+            "Attr_Prt_EndSizeBias_x",
+            "Attr_Prt_EndSizeBias_y",
+            "Attr_Prt_EndSize_x",
+            "Attr_Prt_EndSize_y",
+            "Attr_Prt_Force_x",
+            "Attr_Prt_Force_y",
+            "Attr_Prt_Force_z",
+            "Attr_Prt_Gravitate",
+            "Attr_Prt_Gravitate_Pos_x",
+            "Attr_Prt_Gravitate_Pos_y",
+            "Attr_Prt_Gravitate_Pos_z",
+            "Attr_Prt_InitDir_Bias_x",
+            "Attr_Prt_InitDir_Bias_y",
+            "Attr_Prt_InitDir_Bias_z",
+            "Attr_Prt_InitDir_x",
+            "Attr_Prt_InitDir_y",
+            "Attr_Prt_InitDir_z",
+            "Attr_Prt_InitVel",
+            "Attr_Prt_Is_Billboard",
+            "Attr_Prt_Is_Point",
+            "Attr_Prt_MaxPrt",
+            "Attr_Prt_PrtEmit",
+            "Attr_Prt_PrtEmit_Bias",
+            "Attr_Prt_PrtLife",
+            "Attr_Prt_PrtLife_Bias",
+            "Attr_Prt_SizeGradual",
+            "Attr_Prt_Size_x",
+            "Attr_Prt_Size_y",
+            "Attr_Prt_Size_z",
+            "Attr_Prt_Start2DRotate",
+            "Attr_Prt_Start2DRotateBias",
+            "Attr_Prt_StartColBias_Alpha",
+            "Attr_Prt_StartColBias_Blue",
+            "Attr_Prt_StartColBias_Green",
+            "Attr_Prt_StartColBias_Red",
+            "Attr_Prt_StartCol_Alpha",
+            "Attr_Prt_StartCol_Blue",
+            "Attr_Prt_StartCol_Green",
+            "Attr_Prt_StartCol_Red",
+            "Attr_Prt_StartSizeBias_x",
+            "Attr_Prt_StartSizeBias_y",
+            "Attr_Prt_StartSize_x",
+            "Attr_Prt_StartSize_y",
+            "Attr_Prt_Texture",
+            "Attr_Prt_Use_AlphaBlend",
+            "Attr_Prt_initVel_Bias",
+            "Attr_Prt_uv_u0",
+            "Attr_Prt_uv_u1",
+            "Attr_Prt_uv_v0",
+            "Attr_Prt_uv_v1",
+            "Attr_Render_BeforeClump",
+        ];
+        if node.name != "RtkPrtStdAtomicObject"
+            || !node.children.is_empty()
+            || node.properties.len() != KEYS.len()
+            || KEYS.iter().any(|key| property(node, key).is_none())
+            || text(node, "Attr_Class_Name")? != "RtkPrtStdAtomicObject"
+            || gbk_text(node, "Attr_Prt_EmitterType")? != CUBOID_EMITTER_TYPE
+        {
+            return None;
+        }
+        let label = text(node, "Attr_Label")?;
+        if label.is_empty() {
+            return None;
+        }
+        for key in [
+            "Attr_Prt_Is_Billboard",
+            "Attr_Prt_Is_Point",
+            "Attr_Prt_Axis_XZ",
+            "Attr_Prt_Axis_FacePoint",
+            "Attr_Prt_Alpha_AutoGradual",
+            "Attr_Render_BeforeClump",
+            "Attr_Prt_StartColBias_Red",
+            "Attr_Prt_StartColBias_Green",
+            "Attr_Prt_StartColBias_Blue",
+            "Attr_Prt_StartColBias_Alpha",
+            "Attr_Prt_EndColBias_Red",
+            "Attr_Prt_EndColBias_Green",
+            "Attr_Prt_EndColBias_Blue",
+            "Attr_Prt_EndColBias_Alpha",
+        ] {
+            if integer(node, key)? != 0 {
+                return None;
+            }
+        }
+        // Native 0x644330 maps AlphaBlend_off > 0 to standard AlphaBlend
+        // (SRC_ALPHA / INV_SRC_ALPHA) and <= 0 to additive (SRC_ALPHA / ONE).
+        if integer(node, "Attr_Prt_AlphaBlend_off")? != 1
+            || integer(node, "Attr_Prt_ColorGradual")? != 1
+            || integer(node, "Attr_Prt_SizeGradual")? != 1
+        {
+            return None;
+        }
+        let rot2d_gradual = match integer(node, "Attr_Prt_2DRotateGradual")? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        // Validate types on properties that native ignores or uses only when
+        // gradual flags are off so malformed nodes still fail closed.
+        for key in [
+            "Attr_Prt_Use_AlphaBlend",
+            "Attr_Prt_AlphaBlend_Src",
+            "Attr_Prt_AlphaBlend_Dest",
+        ] {
+            integer(node, key)?;
+        }
+        for key in [
+            "Attr_Prt_Color_Red",
+            "Attr_Prt_Color_Green",
+            "Attr_Prt_Color_Blue",
+            "Attr_Prt_Color_Alpha",
+        ] {
+            u8::try_from(integer(node, key)?).ok()?;
+        }
+        for key in ["Attr_PrtSize_x", "Attr_PrtSize_y"] {
+            number(node, key)?;
+        }
+        for key in [
+            "Attr_PreRender_Time",
+            "Attr_Prt_EmitGap_Bias",
+            "Attr_Prt_Force_x",
+            "Attr_Prt_Force_y",
+            "Attr_Prt_Force_z",
+            "Attr_Prt_StartSizeBias_x",
+            "Attr_Prt_StartSizeBias_y",
+            "Attr_Prt_EndSizeBias_x",
+            "Attr_Prt_EndSizeBias_y",
+            "Attr_Prt_uv_u0",
+            "Attr_Prt_uv_v0",
+        ] {
+            if number(node, key)? != 0. {
+                return None;
+            }
+        }
+        if number(node, "Attr_Prt_uv_u1")? != 1. || number(node, "Attr_Prt_uv_v1")? != 1. {
+            return None;
+        }
+        let max_prt = integer(node, "Attr_Prt_MaxPrt")?;
+        let prt_emit = integer(node, "Attr_Prt_PrtEmit")?;
+        let prt_emit_bias = integer(node, "Attr_Prt_PrtEmit_Bias")?;
+        if !(1..=MAX_PARTICLES_LIMIT).contains(&max_prt) || prt_emit < 0 || prt_emit_bias < 0 {
+            return None;
+        }
+        let emit_gap = number(node, "Attr_Prt_EmitGap")?;
+        let prt_life = number(node, "Attr_Prt_PrtLife")?;
+        let prt_life_bias = number(node, "Attr_Prt_PrtLife_Bias")?;
+        if emit_gap <= 0. || prt_life <= 0. || prt_life_bias < 0. || prt_life - prt_life_bias <= 0.
+        {
+            return None;
+        }
+        let position = Vec3::new(
+            number(node, "Attr_Prt_Atomic_Position_x")?,
+            number(node, "Attr_Prt_Atomic_Position_y")?,
+            number(node, "Attr_Prt_Atomic_Position_z")?,
+        );
+        let rotate_deg = [
+            number(node, "Attr_Prt_Atomic_Rotate_x")?,
+            number(node, "Attr_Prt_Atomic_Rotate_y")?,
+            number(node, "Attr_Prt_Atomic_Rotate_z")?,
+        ];
+        let scale = [
+            number(node, "Attr_Prt_Atomic_Scale_x")?,
+            number(node, "Attr_Prt_Atomic_Scale_y")?,
+            number(node, "Attr_Prt_Atomic_Scale_z")?,
+        ];
+        if scale.iter().any(|value| *value <= 0.) {
+            return None;
+        }
+        let box_size = [
+            number(node, "Attr_Prt_Size_x")?,
+            number(node, "Attr_Prt_Size_y")?,
+            number(node, "Attr_Prt_Size_z")?,
+        ];
+        if box_size.iter().any(|value| *value < 0.) {
+            return None;
+        }
+        let init_dir = Vec3::new(
+            number(node, "Attr_Prt_InitDir_x")?,
+            number(node, "Attr_Prt_InitDir_y")?,
+            number(node, "Attr_Prt_InitDir_z")?,
+        );
+        let init_dir_bias = Vec3::new(
+            number(node, "Attr_Prt_InitDir_Bias_x")?,
+            number(node, "Attr_Prt_InitDir_Bias_y")?,
+            number(node, "Attr_Prt_InitDir_Bias_z")?,
+        );
+        if init_dir_bias.x < 0. || init_dir_bias.y < 0. || init_dir_bias.z < 0. {
+            return None;
+        }
+        let init_vel = number(node, "Attr_Prt_InitVel")?;
+        let init_vel_bias = number(node, "Attr_Prt_initVel_Bias")?;
+        if init_vel_bias < 0. {
+            return None;
+        }
+        let gravitate = number(node, "Attr_Prt_Gravitate")?;
+        let gravitate_pos = Vec3::new(
+            number(node, "Attr_Prt_Gravitate_Pos_x")?,
+            number(node, "Attr_Prt_Gravitate_Pos_y")?,
+            number(node, "Attr_Prt_Gravitate_Pos_z")?,
+        );
+        let rot2d = number(node, "Attr_Prt_2DRotate")?;
+        let start_rot2d = number(node, "Attr_Prt_Start2DRotate")?;
+        let start_rot2d_bias = number(node, "Attr_Prt_Start2DRotateBias")?;
+        let end_rot2d = number(node, "Attr_Prt_End2DRotate")?;
+        let end_rot2d_bias = number(node, "Attr_Prt_End2DRotateBias")?;
+        if start_rot2d_bias < 0. || end_rot2d_bias < 0. {
+            return None;
+        }
+        let start_size = [
+            number(node, "Attr_Prt_StartSize_x")?,
+            number(node, "Attr_Prt_StartSize_y")?,
+        ];
+        let end_size = [
+            number(node, "Attr_Prt_EndSize_x")?,
+            number(node, "Attr_Prt_EndSize_y")?,
+        ];
+        if start_size.iter().chain(&end_size).any(|value| *value < 0.) {
+            return None;
+        }
+        let start_color = [
+            u8::try_from(integer(node, "Attr_Prt_StartCol_Red")?).ok()?,
+            u8::try_from(integer(node, "Attr_Prt_StartCol_Green")?).ok()?,
+            u8::try_from(integer(node, "Attr_Prt_StartCol_Blue")?).ok()?,
+            u8::try_from(integer(node, "Attr_Prt_StartCol_Alpha")?).ok()?,
+        ];
+        let end_color = [
+            u8::try_from(integer(node, "Attr_Prt_EndCol_Red")?).ok()?,
+            u8::try_from(integer(node, "Attr_Prt_EndCol_Green")?).ok()?,
+            u8::try_from(integer(node, "Attr_Prt_EndCol_Blue")?).ok()?,
+            u8::try_from(integer(node, "Attr_Prt_EndCol_Alpha")?).ok()?,
+        ];
+        let parts: Vec<_> = text(node, "Attr_Prt_Texture")?.split(['\\', '/']).collect();
+        if parts
+            .iter()
+            .any(|&part| part.is_empty() || part == "." || part == ".." || part.contains(':'))
+        {
+            return None;
+        }
+        let texture_path: PathBuf = [std::path::MAIN_SEPARATOR_STR, "gamedata", "effect", "tex"]
+            .into_iter()
+            .chain(parts)
+            .collect();
+        let texture_path = texture_path.with_extension("dds");
+
+        Some(Self {
+            label: label.into(),
+            position,
+            rotate_deg,
+            scale,
+            texture_path,
+            max_prt: max_prt as usize,
+            box_size,
+            emit_gap,
+            prt_emit,
+            prt_emit_bias,
+            prt_life,
+            prt_life_bias,
+            init_dir,
+            init_dir_bias,
+            init_vel,
+            init_vel_bias,
+            gravitate,
+            gravitate_pos,
+            rot2d,
+            rot2d_gradual,
+            start_rot2d,
+            start_rot2d_bias,
+            end_rot2d,
+            end_rot2d_bias,
+            start_size,
+            end_size,
+            start_color,
+            end_color,
+        })
+    }
+
+    pub fn local_matrix(&self) -> Mat44 {
+        // Native 0x6466c0 builds row-vector S * Rx * Ry * Rz * T, which is
+        // column-vector T * Rz * Ry * Rx * S.
+        let mut local = Transform::new();
+        local
+            .translate(&self.position)
+            .rotate_axis_angle_local(&Vec3::new(0., 0., 1.), self.rotate_deg[2].to_radians())
+            .rotate_axis_angle_local(&Vec3::new(0., 1., 0.), self.rotate_deg[1].to_radians())
+            .rotate_axis_angle_local(&Vec3::new(1., 0., 0.), self.rotate_deg[0].to_radians())
+            .scale_local(&Vec3::new(self.scale[0], self.scale[1], self.scale[2]));
+        *local.matrix()
+    }
+
+    pub fn material(texture: Arc<TextureDef>) -> Option<MaterialDef> {
+        #[cfg(vita)]
+        {
+            let _ = texture;
+            None
+        }
+        #[cfg(not(vita))]
+        {
+            Some(
+                MaterialDef::builder(radiance::rendering::ShaderProgram::Pal4Effect)
+                    .debug_name("PAL4 H_077 particles")
+                    .textures(vec![texture])
+                    .params(MaterialParams {
+                        alpha_ref: -1.,
+                        ..Default::default()
+                    })
+                    .blend(BlendMode::AlphaBlend)
+                    .depth(DepthMode::TestOnly)
+                    .cull(CullMode::None)
+                    .build(),
+            )
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Particle {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub age: f32,
+    pub life: f32,
+    pub start_color: [f32; 4],
+    pub color_rate: [f32; 4],
+    pub color: [f32; 4],
+    pub start_size: [f32; 2],
+    pub size_rate: [f32; 2],
+    pub size: [f32; 2],
+    pub rot2d: f32,
+    pub rot2d_rate: f32,
+}
+
+pub struct ParticleRuntime {
+    definition: ParticleDefinition,
+    particles: Vec<Particle>,
+    visible: bool,
+    emitting: bool,
+    emit_accum: f32,
+    emit_next: f32,
+    decreasing: bool,
+    cur_limit: i32,
+    decrease_rate: i32,
+    rng_state: u32,
+}
+
+impl ParticleRuntime {
+    pub fn new(definition: ParticleDefinition, seed: u32) -> Self {
+        let max_prt = definition.max_prt as i32;
+        let emit_next = definition.emit_gap;
+        Self {
+            definition,
+            particles: Vec::new(),
+            visible: false,
+            emitting: true,
+            emit_accum: emit_next,
+            emit_next,
+            decreasing: false,
+            cur_limit: max_prt,
+            decrease_rate: 0,
+            rng_state: seed,
+        }
+    }
+
+    pub fn definition(&self) -> &ParticleDefinition {
+        &self.definition
+    }
+
+    pub fn particles(&self) -> &[Particle] {
+        &self.particles
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn show(&mut self) {
+        self.visible = true;
+    }
+
+    pub fn hide(&mut self) {
+        self.visible = false;
+    }
+
+    pub fn current_limit(&self) -> i32 {
+        if self.decreasing {
+            self.cur_limit
+        } else {
+            self.definition.max_prt as i32
+        }
+    }
+
+    pub fn decrease(&mut self, time: f32) {
+        if !time.is_finite() || time <= 0. {
+            return;
+        }
+        self.decreasing = true;
+        self.cur_limit = self.definition.max_prt as i32;
+        self.decrease_rate = (self.definition.max_prt as f32 / time) as i32;
+    }
+
+    pub fn reset(&mut self) {
+        self.particles.clear();
+        self.emitting = true;
+        self.emit_next = self.definition.emit_gap;
+        self.emit_accum = self.emit_next;
+        self.decreasing = false;
+        self.cur_limit = self.definition.max_prt as i32;
+        self.decrease_rate = 0;
+    }
+
+    pub fn update(&mut self, dt: f32, owner_world: &Mat44) {
+        if !self.visible || !dt.is_finite() || dt <= 0. {
+            return;
+        }
+        let ltm = Mat44::multiplied(owner_world, &self.definition.local_matrix());
+        let gravitate = self.definition.gravitate;
+        let has_gravitate = gravitate.abs() >= GRAVITATE_EPS;
+        let grav_world = if has_gravitate {
+            transform_point(&ltm, self.definition.gravitate_pos)
+        } else {
+            Vec3::new(0., 0., 0.)
+        };
+
+        let mut index = 0;
+        while index < self.particles.len() {
+            let particle = &mut self.particles[index];
+            particle.age += dt;
+            if particle.age >= particle.life {
+                self.particles.swap_remove(index);
+                continue;
+            }
+            let step = transform_vector(
+                &ltm,
+                Vec3::new(
+                    particle.vel.x * dt,
+                    particle.vel.y * dt,
+                    particle.vel.z * dt,
+                ),
+            );
+            particle.pos = Vec3::add(&particle.pos, &step);
+            if has_gravitate {
+                let delta = Vec3::sub(&grav_world, &particle.pos);
+                let len_sq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+                if len_sq > 0. {
+                    let inv = 1. / len_sq.sqrt();
+                    let mag = gravitate * dt;
+                    particle.pos.x += delta.x * inv * mag;
+                    particle.pos.y += delta.y * inv * mag;
+                    particle.pos.z += delta.z * inv * mag;
+                }
+            }
+            particle.rot2d += particle.rot2d_rate * dt;
+            for channel in 0..4 {
+                particle.color[channel] =
+                    particle.start_color[channel] + particle.color_rate[channel] * particle.age;
+            }
+            for axis in 0..2 {
+                particle.size[axis] =
+                    particle.start_size[axis] + particle.size_rate[axis] * particle.age;
+            }
+            index += 1;
+        }
+
+        if self.emitting {
+            self.emit_accum += dt;
+            if self.emit_accum >= self.emit_next {
+                self.emit_accum = 0.;
+                self.emit_next = self.definition.emit_gap;
+                let limit = if self.decreasing {
+                    self.cur_limit.max(0) as usize
+                } else {
+                    self.definition.max_prt
+                };
+                let burst = self.next_emit_count();
+                let spawn_count = burst.min(limit.saturating_sub(self.particles.len()));
+                for _ in 0..spawn_count {
+                    let particle = self.init_particle(&ltm);
+                    self.particles.push(particle);
+                }
+                if self.decreasing {
+                    self.cur_limit =
+                        (self.cur_limit - (self.decrease_rate as f32 * dt) as i32).max(0);
+                }
+            }
+        }
+    }
+
+    pub fn write_billboard_vertices(
+        &self,
+        camera_right: Vec3,
+        camera_up: Vec3,
+        vertices: &mut VertexBuffer,
+    ) {
+        let max_quads = vertices.count() / 4;
+        let active = if self.visible {
+            self.particles.len().min(max_quads)
+        } else {
+            0
+        };
+        for (i, particle) in self.particles.iter().take(active).enumerate() {
+            let (sin, cos) = particle.rot2d.sin_cos();
+            let right = Vec3::new(
+                cos * camera_right.x + sin * camera_up.x,
+                cos * camera_right.y + sin * camera_up.y,
+                cos * camera_right.z + sin * camera_up.z,
+            );
+            let up = Vec3::new(
+                -sin * camera_right.x + cos * camera_up.x,
+                -sin * camera_right.y + cos * camera_up.y,
+                -sin * camera_right.z + cos * camera_up.z,
+            );
+            let hw = particle.size[0] * 0.5;
+            let hh = particle.size[1] * 0.5;
+            let corners = [
+                (
+                    Vec3::new(
+                        particle.pos.x - right.x * hw + up.x * hh,
+                        particle.pos.y - right.y * hw + up.y * hh,
+                        particle.pos.z - right.z * hw + up.z * hh,
+                    ),
+                    Vec2::new(0., 0.),
+                ),
+                (
+                    Vec3::new(
+                        particle.pos.x - right.x * hw - up.x * hh,
+                        particle.pos.y - right.y * hw - up.y * hh,
+                        particle.pos.z - right.z * hw - up.z * hh,
+                    ),
+                    Vec2::new(0., 1.),
+                ),
+                (
+                    Vec3::new(
+                        particle.pos.x + right.x * hw + up.x * hh,
+                        particle.pos.y + right.y * hw + up.y * hh,
+                        particle.pos.z + right.z * hw + up.z * hh,
+                    ),
+                    Vec2::new(1., 0.),
+                ),
+                (
+                    Vec3::new(
+                        particle.pos.x + right.x * hw - up.x * hh,
+                        particle.pos.y + right.y * hw - up.y * hh,
+                        particle.pos.z + right.z * hw - up.z * hh,
+                    ),
+                    Vec2::new(1., 1.),
+                ),
+            ];
+            let [r, g, b, a] = particle.color.map(|c| (c.clamp(0., 1.) * 255. + 0.5) as u8);
+            let argb = u32::from_be_bytes([a, r, g, b]);
+            let base = i * 4;
+            for (corner, (pos, uv)) in corners.into_iter().enumerate() {
+                let idx = base + corner;
+                vertices
+                    .set_component(idx, VertexComponents::POSITION, |out: &mut Vec3| *out = pos);
+                vertices.set_component(idx, VertexComponents::DIFFUSE_ARGB, |out: &mut u32| {
+                    *out = argb
+                });
+                vertices.set_component(idx, VertexComponents::TEXCOORD, |out: &mut Vec2| *out = uv);
+            }
+        }
+        for idx in (active * 4)..vertices.count() {
+            vertices.set_component(idx, VertexComponents::POSITION, |out: &mut Vec3| {
+                *out = Vec3::new(0., 0., 0.)
+            });
+            vertices.set_component(idx, VertexComponents::DIFFUSE_ARGB, |out: &mut u32| {
+                *out = 0
+            });
+            vertices.set_component(idx, VertexComponents::TEXCOORD, |out: &mut Vec2| {
+                *out = Vec2::new(0., 0.)
+            });
+        }
+    }
+
+    pub fn build_billboard_mesh(
+        &self,
+        camera_right: Vec3,
+        camera_up: Vec3,
+    ) -> (VertexBuffer, Vec<u32>) {
+        if !self.visible || self.particles.is_empty() {
+            return (
+                VertexBuffer::new(
+                    VertexComponents::POSITION
+                        | VertexComponents::DIFFUSE_ARGB
+                        | VertexComponents::TEXCOORD,
+                    0,
+                ),
+                Vec::new(),
+            );
+        }
+        let count = self.particles.len();
+        let mut vertices = VertexBuffer::new(
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+            count * 4,
+        );
+        self.write_billboard_vertices(camera_right, camera_up, &mut vertices);
+        let mut indices = Vec::with_capacity(count * 6);
+        for i in 0..count {
+            let base = (i * 4) as u32;
+            indices.extend([0, 1, 2, 1, 3, 2].map(|offset| base + offset));
+        }
+        (vertices, indices)
+    }
+
+    fn init_particle(&mut self, ltm: &Mat44) -> Particle {
+        // Native 0x646a63..0x646b3d maps Size_x -> X, Size_y -> Z, Size_z -> Y.
+        let local_pos = Vec3::new(
+            self.definition.box_size[0] * (self.rand01() - 0.5),
+            self.definition.box_size[2] * (self.rand01() - 0.5),
+            self.definition.box_size[1] * (self.rand01() - 0.5),
+        );
+        let pos = transform_point(ltm, local_pos);
+
+        let raw_dir = Vec3::new(
+            self.definition.init_dir.x + self.rand_signed() * self.definition.init_dir_bias.x,
+            self.definition.init_dir.y + self.rand_signed() * self.definition.init_dir_bias.y,
+            self.definition.init_dir.z + self.rand_signed() * self.definition.init_dir_bias.z,
+        );
+        let dir_len =
+            (raw_dir.x * raw_dir.x + raw_dir.y * raw_dir.y + raw_dir.z * raw_dir.z).sqrt();
+        let dir = if dir_len > 0. {
+            Vec3::new(
+                raw_dir.x / dir_len,
+                raw_dir.y / dir_len,
+                raw_dir.z / dir_len,
+            )
+        } else {
+            Vec3::new(0., 1., 0.)
+        };
+        let speed = self.definition.init_vel + self.rand_signed() * self.definition.init_vel_bias;
+        let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
+
+        let life = (self.definition.prt_life + self.rand_signed() * self.definition.prt_life_bias)
+            .max(1e-4);
+
+        let start_color = self.definition.start_color.map(|c| c as f32 / 255.);
+        let end_color = self.definition.end_color.map(|c| c as f32 / 255.);
+        let color_rate = std::array::from_fn(|i| (end_color[i] - start_color[i]) / life);
+
+        let start_size = self.definition.start_size;
+        let end_size = self.definition.end_size;
+        let size_rate = std::array::from_fn(|i| (end_size[i] - start_size[i]) / life);
+
+        // Native 0x64716f..0x647210 does not divide (end - start) by life.
+        let (rot2d, rot2d_rate) = if self.definition.rot2d_gradual {
+            let start =
+                self.definition.start_rot2d + self.rand_signed() * self.definition.start_rot2d_bias;
+            let end =
+                self.definition.end_rot2d + self.rand_signed() * self.definition.end_rot2d_bias;
+            (start, end - start)
+        } else {
+            (0., self.definition.rot2d)
+        };
+
+        Particle {
+            pos,
+            vel,
+            age: 0.,
+            life,
+            start_color,
+            color_rate,
+            color: start_color,
+            start_size,
+            size_rate,
+            size: start_size,
+            rot2d,
+            rot2d_rate,
+        }
+    }
+
+    fn next_emit_count(&mut self) -> usize {
+        let bias = self.definition.prt_emit_bias;
+        let offset = if bias > 0 {
+            (self.next_rand() % (2 * bias as u32 + 1)) as i32 - bias
+        } else {
+            0
+        };
+        (self.definition.prt_emit + offset).max(0) as usize
+    }
+
+    fn next_rand(&mut self) -> u32 {
+        // MSVC LCG matching pal4_dump.exe rand() (0..=32767).
+        self.rng_state = self.rng_state.wrapping_mul(214_013).wrapping_add(2_531_011);
+        (self.rng_state >> 16) & 0x7fff
+    }
+
+    fn rand01(&mut self) -> f32 {
+        self.next_rand() as f32 * (1. / 32767.)
+    }
+
+    fn rand_signed(&mut self) -> f32 {
+        self.rand01() * 2. - 1.
+    }
+}
+
+fn gbk_text(node: &Pal4Node, name: &str) -> Option<String> {
+    match property(node, name)? {
+        Pal4NodeProperty::String(value) => value.value.to_string().ok(),
+        _ => None,
+    }
+}
+
+fn transform_point(mat: &Mat44, v: Vec3) -> Vec3 {
+    Vec3::new(
+        mat[0][0] * v.x + mat[0][1] * v.y + mat[0][2] * v.z + mat[0][3],
+        mat[1][0] * v.x + mat[1][1] * v.y + mat[1][2] * v.z + mat[1][3],
+        mat[2][0] * v.x + mat[2][1] * v.y + mat[2][2] * v.z + mat[2][3],
+    )
+}
+
+fn transform_vector(mat: &Mat44, v: Vec3) -> Vec3 {
+    Vec3::new(
+        mat[0][0] * v.x + mat[0][1] * v.y + mat[0][2] * v.z,
+        mat[1][0] * v.x + mat[1][1] * v.y + mat[1][2] * v.z,
+        mat[2][0] * v.x + mat[2][1] * v.y + mat[2][2] * v.z,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fileformats::utils::{Pal4NodeProperty as P, Pal4NodePropertyValue as V};
+
+    fn fixture() -> Pal4Node {
+        let mut properties: Vec<_> = [
+            ("Attr_Prt_2DRotateGradual", 1),
+            ("Attr_Prt_AlphaBlend_Dest", 2),
+            ("Attr_Prt_AlphaBlend_Src", 5),
+            ("Attr_Prt_AlphaBlend_off", 1),
+            ("Attr_Prt_Alpha_AutoGradual", 0),
+            ("Attr_Prt_Axis_FacePoint", 0),
+            ("Attr_Prt_Axis_XZ", 0),
+            ("Attr_Prt_ColorGradual", 1),
+            ("Attr_Prt_Color_Alpha", 255),
+            ("Attr_Prt_Color_Blue", 255),
+            ("Attr_Prt_Color_Green", 255),
+            ("Attr_Prt_Color_Red", 255),
+            ("Attr_Prt_EndColBias_Alpha", 0),
+            ("Attr_Prt_EndColBias_Blue", 0),
+            ("Attr_Prt_EndColBias_Green", 0),
+            ("Attr_Prt_EndColBias_Red", 0),
+            ("Attr_Prt_EndCol_Alpha", 0),
+            ("Attr_Prt_EndCol_Blue", 148),
+            ("Attr_Prt_EndCol_Green", 181),
+            ("Attr_Prt_EndCol_Red", 218),
+            ("Attr_Prt_Is_Billboard", 0),
+            ("Attr_Prt_Is_Point", 0),
+            ("Attr_Prt_MaxPrt", 100),
+            ("Attr_Prt_PrtEmit", 10),
+            ("Attr_Prt_PrtEmit_Bias", 0),
+            ("Attr_Prt_SizeGradual", 1),
+            ("Attr_Prt_StartColBias_Alpha", 0),
+            ("Attr_Prt_StartColBias_Blue", 0),
+            ("Attr_Prt_StartColBias_Green", 0),
+            ("Attr_Prt_StartColBias_Red", 0),
+            ("Attr_Prt_StartCol_Alpha", 255),
+            ("Attr_Prt_StartCol_Blue", 139),
+            ("Attr_Prt_StartCol_Green", 197),
+            ("Attr_Prt_StartCol_Red", 218),
+            ("Attr_Prt_Use_AlphaBlend", 1),
+            ("Attr_Render_BeforeClump", 0),
+        ]
+        .map(|(name, value)| {
+            P::Int(V {
+                name: name.into(),
+                value,
+            })
+        })
+        .into();
+        properties.extend(
+            [
+                ("Attr_PreRender_Time", 0.),
+                ("Attr_PrtSize_x", 4.),
+                ("Attr_PrtSize_y", 4.),
+                ("Attr_Prt_2DRotate", 0.),
+                ("Attr_Prt_Atomic_Position_x", 0.),
+                ("Attr_Prt_Atomic_Position_y", 0.),
+                ("Attr_Prt_Atomic_Position_z", 0.),
+                ("Attr_Prt_Atomic_Rotate_x", 0.),
+                ("Attr_Prt_Atomic_Rotate_y", 0.),
+                ("Attr_Prt_Atomic_Rotate_z", 0.),
+                ("Attr_Prt_Atomic_Scale_x", 1.),
+                ("Attr_Prt_Atomic_Scale_y", 1.),
+                ("Attr_Prt_Atomic_Scale_z", 1.),
+                ("Attr_Prt_EmitGap", 0.5),
+                ("Attr_Prt_EmitGap_Bias", 0.),
+                ("Attr_Prt_End2DRotate", 0.1),
+                ("Attr_Prt_End2DRotateBias", 0.),
+                ("Attr_Prt_EndSizeBias_x", 0.),
+                ("Attr_Prt_EndSizeBias_y", 0.),
+                ("Attr_Prt_EndSize_x", 16.),
+                ("Attr_Prt_EndSize_y", 16.),
+                ("Attr_Prt_Force_x", 0.),
+                ("Attr_Prt_Force_y", 0.),
+                ("Attr_Prt_Force_z", 0.),
+                ("Attr_Prt_Gravitate", 0.),
+                ("Attr_Prt_Gravitate_Pos_x", 0.),
+                ("Attr_Prt_Gravitate_Pos_y", 0.),
+                ("Attr_Prt_Gravitate_Pos_z", 0.),
+                ("Attr_Prt_InitDir_Bias_x", 0.),
+                ("Attr_Prt_InitDir_Bias_y", 0.),
+                ("Attr_Prt_InitDir_Bias_z", 0.),
+                ("Attr_Prt_InitDir_x", 0.),
+                ("Attr_Prt_InitDir_y", 1.),
+                ("Attr_Prt_InitDir_z", 0.),
+                ("Attr_Prt_InitVel", 10.),
+                ("Attr_Prt_PrtLife", 2.),
+                ("Attr_Prt_PrtLife_Bias", 0.),
+                ("Attr_Prt_Size_x", 2.),
+                ("Attr_Prt_Size_y", 30.),
+                ("Attr_Prt_Size_z", 6.),
+                ("Attr_Prt_Start2DRotate", 0.5),
+                ("Attr_Prt_Start2DRotateBias", 0.),
+                ("Attr_Prt_StartSizeBias_x", 0.),
+                ("Attr_Prt_StartSizeBias_y", 0.),
+                ("Attr_Prt_StartSize_x", 4.),
+                ("Attr_Prt_StartSize_y", 8.),
+                ("Attr_Prt_initVel_Bias", 0.),
+                ("Attr_Prt_uv_u0", 0.),
+                ("Attr_Prt_uv_u1", 1.),
+                ("Attr_Prt_uv_v0", 0.),
+                ("Attr_Prt_uv_v1", 1.),
+            ]
+            .map(|(name, value)| {
+                P::Float(V {
+                    name: name.into(),
+                    value,
+                })
+            }),
+        );
+        properties.extend(
+            [
+                ("Attr_Class_Name", "RtkPrtStdAtomicObject"),
+                ("Attr_Label", "P_01"),
+                ("Attr_Prt_Texture", "HY\\smoke 1.png"),
+            ]
+            .map(|(name, value)| {
+                P::String(V {
+                    name: name.into(),
+                    value: value.into(),
+                })
+            }),
+        );
+        properties.push(P::String(V {
+            name: "Attr_Prt_EmitterType".into(),
+            value: fileformats::utils::SizedString::from_bytes(
+                b"\xb3\xa4\xb7\xbd\xcc\xe5".to_vec(),
+            ),
+        }));
+        Pal4Node {
+            name: "RtkPrtStdAtomicObject".into(),
+            property_count: properties.len() as u32,
+            properties,
+            children_count: 0,
+            children: vec![],
+        }
+    }
+
+    fn set_prop(node: &mut Pal4Node, name: &str, value: f32) {
+        let prop = node
+            .properties
+            .iter_mut()
+            .find(|p| *p.name() == name)
+            .unwrap();
+        match prop {
+            P::Int(p) => p.value = value as i32,
+            P::Float(p) => p.value = value,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn particle_definition_rejects_unverified_modes_and_unsafe_paths() {
+        assert!(ParticleDefinition::from_node(&fixture()).is_some());
+        for (name, value) in [
+            ("Attr_Prt_Is_Billboard", 1.),
+            ("Attr_Prt_Is_Point", 1.),
+            ("Attr_Prt_Axis_XZ", 1.),
+            ("Attr_Prt_Axis_FacePoint", 1.),
+            ("Attr_Prt_Alpha_AutoGradual", 1.),
+            ("Attr_Render_BeforeClump", 1.),
+            ("Attr_Prt_AlphaBlend_off", 0.),
+            ("Attr_Prt_ColorGradual", 0.),
+            ("Attr_Prt_SizeGradual", 0.),
+            ("Attr_Prt_2DRotateGradual", 2.),
+            ("Attr_PreRender_Time", 0.5),
+            ("Attr_Prt_Force_y", -9.8),
+            ("Attr_Prt_MaxPrt", 0.),
+            ("Attr_Prt_MaxPrt", 5000.),
+            ("Attr_Prt_EmitGap", 0.),
+            ("Attr_Prt_PrtLife", 0.),
+            ("Attr_Prt_PrtLife_Bias", 2.),
+            ("Attr_Prt_Atomic_Scale_x", 0.),
+            ("Attr_Prt_uv_u1", 0.5),
+            ("Attr_Prt_StartCol_Red", 256.),
+        ] {
+            let mut node = fixture();
+            set_prop(&mut node, name, value);
+            assert!(ParticleDefinition::from_node(&node).is_none(), "{name}");
+        }
+        for path in ["..\\escape.png", "C:\\file.png", "\\root.png", ""] {
+            let mut node = fixture();
+            if let P::String(p) = node
+                .properties
+                .iter_mut()
+                .find(|p| *p.name() == "Attr_Prt_Texture")
+                .unwrap()
+            {
+                p.value = path.into();
+            }
+            assert!(ParticleDefinition::from_node(&node).is_none(), "{path}");
+        }
+        let mut wrong_emitter = fixture();
+        if let P::String(p) = wrong_emitter
+            .properties
+            .iter_mut()
+            .find(|p| *p.name() == "Attr_Prt_EmitterType")
+            .unwrap()
+        {
+            p.value = fileformats::utils::SizedString::from_bytes(b"\xc7\xf2\xcc\xe5".to_vec());
+        }
+        assert!(ParticleDefinition::from_node(&wrong_emitter).is_none());
+    }
+
+    #[test]
+    fn cuboid_axes_gradual_rates_gravitate_and_decrease_match_native() {
+        let mut node = fixture();
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 50.);
+        set_prop(&mut node, "Attr_Prt_InitVel", 0.);
+        let def = ParticleDefinition::from_node(&node).unwrap();
+        let mut runtime = ParticleRuntime::new(def, 1234);
+        let identity = Mat44::new_identity();
+
+        // Hidden emitter neither simulates nor emits.
+        runtime.update(0.1, &identity);
+        assert!(runtime.particles().is_empty());
+
+        runtime.show();
+        runtime.update(0.1, &identity);
+        assert_eq!(runtime.particles().len(), 50);
+
+        // Cuboid Size_x=2 -> X in [-1,1], Size_y=30 -> Z in [-15,15], Size_z=6 -> Y in [-3,3].
+        let mut max_x = 0f32;
+        let mut max_y = 0f32;
+        let mut max_z = 0f32;
+        for p in runtime.particles() {
+            max_x = max_x.max(p.pos.x.abs());
+            max_y = max_y.max(p.pos.y.abs());
+            max_z = max_z.max(p.pos.z.abs());
+        }
+        assert!(max_x <= 1.0 + 1e-5);
+        assert!(max_y <= 3.0 + 1e-5 && max_y > 1.5);
+        assert!(max_z <= 15.0 + 1e-5 && max_z > 8.0);
+
+        // Advance 0.5s: 2DRotateGradual uses (end - start) NOT divided by life (2.0),
+        // while ColorGradual and SizeGradual divide by life.
+        runtime.update(0.5, &identity);
+        let first = &runtime.particles()[0];
+        assert!((first.age - 0.5).abs() < 1e-5);
+        assert!((first.rot2d - (0.5 + (0.1 - 0.5) * 0.5)).abs() < 1e-5);
+        assert!((first.size[0] - (4. + (16. - 4.) / 2. * 0.5)).abs() < 1e-5);
+        assert!((first.color[3] - (1. - 0.5 / 2.)).abs() < 1e-5);
+
+        // Radial gravitate pushes particles outward when negative.
+        let mut grav_node = fixture();
+        set_prop(&mut grav_node, "Attr_Prt_PrtEmit", 1.);
+        set_prop(&mut grav_node, "Attr_Prt_InitVel", 0.);
+        set_prop(&mut grav_node, "Attr_Prt_Gravitate", -5.);
+        set_prop(&mut grav_node, "Attr_Prt_Size_x", 10.);
+        set_prop(&mut grav_node, "Attr_Prt_Size_y", 0.);
+        set_prop(&mut grav_node, "Attr_Prt_Size_z", 0.);
+        let mut grav_rt =
+            ParticleRuntime::new(ParticleDefinition::from_node(&grav_node).unwrap(), 7);
+        grav_rt.show();
+        grav_rt.update(0.01, &identity);
+        let initial_r = grav_rt.particles()[0].pos.x.abs();
+        assert!(initial_r > 0.1);
+        grav_rt.update(0.2, &identity);
+        let later_r = grav_rt.particles()[0].pos.x.abs();
+        assert!((later_r - (initial_r + 1.0)).abs() < 1e-4);
+
+        // DecressTask reduces the active emission cap on each emission tick.
+        let mut dec_node = fixture();
+        set_prop(&mut dec_node, "Attr_Prt_MaxPrt", 100.);
+        set_prop(&mut dec_node, "Attr_Prt_PrtEmit", 10.);
+        set_prop(&mut dec_node, "Attr_Prt_EmitGap", 0.5);
+        let mut dec_rt = ParticleRuntime::new(ParticleDefinition::from_node(&dec_node).unwrap(), 1);
+        dec_rt.show();
+        dec_rt.decrease(2.0); // rate = 50/sec
+        dec_rt.update(0.5, &identity);
+        assert_eq!(dec_rt.current_limit(), 75);
+        dec_rt.update(0.5, &identity);
+        assert_eq!(dec_rt.current_limit(), 50);
+    }
+
+    #[test]
+    fn billboard_mesh_builds_camera_aligned_rotated_quads() {
+        let mut node = fixture();
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
+        set_prop(&mut node, "Attr_Prt_Size_x", 0.);
+        set_prop(&mut node, "Attr_Prt_Size_y", 0.);
+        set_prop(&mut node, "Attr_Prt_Size_z", 0.);
+        set_prop(&mut node, "Attr_Prt_Start2DRotate", 0.);
+        set_prop(&mut node, "Attr_Prt_End2DRotate", 0.);
+        set_prop(&mut node, "Attr_Prt_StartSize_x", 4.);
+        set_prop(&mut node, "Attr_Prt_StartSize_y", 6.);
+        let mut rt = ParticleRuntime::new(ParticleDefinition::from_node(&node).unwrap(), 1);
+        rt.show();
+        rt.update(0.01, &Mat44::new_identity());
+        let (vb, indices) = rt.build_billboard_mesh(Vec3::new(1., 0., 0.), Vec3::new(0., 1., 0.));
+        assert_eq!(vb.count(), 4);
+        assert_eq!(indices, vec![0, 1, 2, 1, 3, 2]);
+        let p0 = vb.position(0).unwrap();
+        let p3 = vb.position(3).unwrap();
+        assert!((p0.x + 2.).abs() < 1e-5 && (p0.y - 3.).abs() < 1e-5);
+        assert!((p3.x - 2.).abs() < 1e-5 && (p3.y + 3.).abs() < 1e-5);
+        rt.hide();
+        let (hidden_vb, hidden_idx) =
+            rt.build_billboard_mesh(Vec3::new(1., 0., 0.), Vec3::new(0., 1., 0.));
+        assert_eq!(hidden_vb.count(), 0);
+        assert!(hidden_idx.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_h077_particles_parse_decode_texture_and_drive_dust_tasks() {
+        use super::super::effect_cylinder::CylinderDefinition;
+        use super::super::effect_dust_tasks::{DustTaskObjects, DustTaskPlan, DustTaskRuntime};
+        use common::store_ext::StoreExt2;
+        use image::GenericImageView;
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let path: PathBuf = [
+            std::path::MAIN_SEPARATOR_STR,
+            "gamedata",
+            "effect",
+            "script",
+            "H_077.eft",
+        ]
+        .into_iter()
+        .collect();
+        let file = fileformats::pal4::eft::EftFile::read(&vfs.read_to_end(&path).unwrap()).unwrap();
+        let plan = DustTaskPlan::from_root(&file.root).unwrap();
+        let oxn = &super::super::effect_tasks::child(&file.root, "OxnList")
+            .unwrap()
+            .children;
+        let p01 = ParticleDefinition::from_node(&oxn[plan.objects[0].definition_index]).unwrap();
+        let lz = ParticleDefinition::from_node(&oxn[plan.objects[1].definition_index]).unwrap();
+        assert_eq!(p01.label, "P_01");
+        assert_eq!(lz.label, "lz");
+        assert_eq!(p01.texture_path, lz.texture_path);
+        assert_eq!(p01.rotate_deg, [-70., 0., 0.]);
+        assert_eq!(lz.box_size, [30., 30., 12.]);
+        assert_eq!(lz.gravitate, -5.);
+
+        let image = image::load_from_memory(&vfs.read_to_end(&p01.texture_path).unwrap()).unwrap();
+        assert!(image.width() > 0 && image.height() > 0);
+        eprintln!(
+            "H_077 particles: P_01 + lz texture {}x{}",
+            image.width(),
+            image.height()
+        );
+
+        let cyl_node = &oxn[plan.objects[2].definition_index];
+        let cylinder = CylinderDefinition::from_node(cyl_node, [128, 256]).unwrap();
+
+        struct Objects {
+            p01: ParticleRuntime,
+            lz: ParticleRuntime,
+            cylinder: CylinderDefinition,
+        }
+        impl DustTaskObjects for Objects {
+            fn show(&mut self, object: usize) {
+                match object {
+                    0 => self.p01.show(),
+                    1 => self.lz.show(),
+                    _ => {}
+                }
+            }
+            fn hide(&mut self, object: usize) {
+                match object {
+                    0 => self.p01.hide(),
+                    1 => self.lz.hide(),
+                    _ => {}
+                }
+            }
+            fn decrease(&mut self, object: usize, time: f32) {
+                match object {
+                    0 => self.p01.decrease(time),
+                    1 => self.lz.decrease(time),
+                    _ => {}
+                }
+            }
+            fn scale(&self, _: usize) -> [f32; 3] {
+                self.cylinder.scale
+            }
+            fn set_scale(&mut self, _: usize, scale: [f32; 3]) {
+                self.cylinder.scale = scale;
+            }
+            fn color(&self, _: usize) -> [u8; 4] {
+                self.cylinder.color()
+            }
+            fn set_color(&mut self, _: usize, color: [u8; 4]) {
+                self.cylinder.set_color(color);
+            }
+        }
+
+        let mut objects = Objects {
+            p01: ParticleRuntime::new(p01, 42),
+            lz: ParticleRuntime::new(lz, 99),
+            cylinder,
+        };
+        let mut tasks = DustTaskRuntime::new(plan);
+        let identity = Mat44::new_identity();
+        let mut saw_p01 = false;
+        let mut saw_lz = false;
+        for _ in 0..400 {
+            assert!(tasks.advance(0.05, &mut objects));
+            objects.p01.update(0.05, &identity);
+            objects.lz.update(0.05, &identity);
+            saw_p01 |= !objects.p01.particles().is_empty();
+            saw_lz |= !objects.lz.particles().is_empty();
+            if tasks.finished() {
+                break;
+            }
+        }
+        assert!(tasks.finished());
+        assert!(saw_p01 && saw_lz);
+        assert!(!objects.p01.is_visible() && !objects.lz.is_visible());
+    }
+}

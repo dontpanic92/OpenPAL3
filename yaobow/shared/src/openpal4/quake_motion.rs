@@ -16,14 +16,51 @@ use super::{
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct QuakeMotionProgress {
-    tasks: Option<[MotionTaskClock; 4]>,
+    tasks: Option<Vec<MotionTaskClock>>,
     start: Option<Vec3>,
     pose: Mat44,
 }
 
 impl QuakeMotionProgress {
     pub fn elapsed(&self) -> Option<f32> {
-        self.tasks.map(|tasks| tasks[2].elapsed)
+        self.tasks.as_ref().and_then(|tasks| {
+            let move_index = if tasks.len() == 5 { 1 } else { 2 };
+            tasks.get(move_index).map(|task| task.elapsed)
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+enum QuakeMotionKind {
+    /// `[16, 20, 0, 21]` (M19): pose -> start quake -> linear move -> stop quake.
+    StopQuake { waits: [f32; 4] },
+    /// `[16, 0, 20, 15, 15]` (M07/4 MO004/MO005): pose -> linear move -> finite quake -> activate two effects.
+    ActivateEffects {
+        waits: [f32; 5],
+        targets: [String; 2],
+    },
+}
+
+impl QuakeMotionKind {
+    fn move_index(&self) -> usize {
+        match self {
+            Self::StopQuake { .. } => 2,
+            Self::ActivateEffects { .. } => 1,
+        }
+    }
+
+    fn waits(&self) -> &[f32] {
+        match self {
+            Self::StopQuake { waits } => waits,
+            Self::ActivateEffects { waits, .. } => waits,
+        }
+    }
+
+    fn targets(&self) -> &[String] {
+        match self {
+            Self::StopQuake { .. } => &[],
+            Self::ActivateEffects { targets, .. } => targets,
+        }
     }
 }
 
@@ -33,10 +70,11 @@ pub(super) struct QuakeMotion {
     pub duration: f32,
     pub sound: Option<String>,
     parameters: QuakeParameters,
-    waits: [f32; 4],
-    tasks: Option<[MotionTaskClock; 4]>,
+    kind: QuakeMotionKind,
+    tasks: Option<Vec<MotionTaskClock>>,
     start: Option<Vec3>,
     pending: Option<Action>,
+    pending_activations: Vec<String>,
 }
 
 impl QuakeMotion {
@@ -52,7 +90,6 @@ impl QuakeMotion {
             || entry.flags != [1, 1, 0]
             || !entry.research_function.to_string().ok()?.is_empty()
             || integer(Fixed::STORE, 0) != 1
-            || integer(Fixed::RESEARCH_NUM, -1) != -1
             || integer(Machine::AUTO_TOUCH, 0) != 0
             || integer(Machine::REPEAT, 0) != 0
             || integer(Fixed::CLIP, 0) != 0
@@ -68,6 +105,7 @@ impl QuakeMotion {
         {
             return None;
         }
+        let research_num = integer(Fixed::RESEARCH_NUM, -1);
         let mut tasks = Vec::new();
         for property in &entry.parameters {
             if let GobProperty::GobPropertyObjectArray(array) = property {
@@ -85,30 +123,76 @@ impl QuakeMotion {
                 }
             }
         }
-        let [pose, quake, movement, stop] = tasks.as_slice() else {
-            return None;
-        };
         let scalar = |task: &fileformats::pal4::gob::GobObject, name| {
             task.get_property(name)?
                 .value_f32()
                 .filter(|value| value.is_finite())
         };
-        let mut waits = [0.; 4];
-        for (index, (task, kind)) in tasks.iter().zip([16, 20, 0, 21]).enumerate() {
-            if task.get_property(Task::TYPE)?.value_i32()? != kind
-                || task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
-            {
-                return None;
+        let (pose, movement, quake, motion_kind) = match tasks.as_slice() {
+            [pose, quake, movement, stop] if research_num == -1 => {
+                let mut waits = [0.; 4];
+                for (index, (task, expected)) in tasks.iter().zip([16, 20, 0, 21]).enumerate() {
+                    if task.get_property(Task::TYPE)?.value_i32()? != expected
+                        || task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
+                    {
+                        return None;
+                    }
+                    waits[index] = scalar(task, Task::WAIT_TIME)?;
+                    if waits[index] < 0. || (index != 2 && scalar(task, Task::EXPT_TIME)? != 0.) {
+                        return None;
+                    }
+                }
+                if scalar(stop, Task::EXPT_TIME)? != 0. {
+                    return None;
+                }
+                (
+                    *pose,
+                    *movement,
+                    *quake,
+                    QuakeMotionKind::StopQuake { waits },
+                )
             }
-            waits[index] = scalar(task, Task::WAIT_TIME)?;
-            if waits[index] < 0. || (index != 2 && scalar(task, Task::EXPT_TIME)? != 0.) {
-                return None;
+            [pose, movement, quake, act0, act1] if research_num == 1 => {
+                let mut waits = [0.; 5];
+                for (index, (task, expected)) in tasks.iter().zip([16, 0, 20, 15, 15]).enumerate() {
+                    if task.get_property(Task::TYPE)?.value_i32()? != expected
+                        || task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
+                    {
+                        return None;
+                    }
+                    waits[index] = scalar(task, Task::WAIT_TIME)?;
+                    if waits[index] < 0. || (index != 1 && scalar(task, Task::EXPT_TIME)? != 0.) {
+                        return None;
+                    }
+                }
+                let mut targets = Vec::with_capacity(2);
+                for task in [act0, act1] {
+                    if task.get_property(Task::ACTIVE_OBJECT_CTRL)?.value_i32()? != 1 {
+                        return None;
+                    }
+                    let name = task
+                        .get_property(Task::ACTIVE_OBJECT_NAME)?
+                        .value_string()?;
+                    if name.is_empty() {
+                        return None;
+                    }
+                    targets.push(name.to_owned());
+                }
+                (
+                    *pose,
+                    *movement,
+                    *quake,
+                    QuakeMotionKind::ActivateEffects {
+                        waits,
+                        targets: targets.try_into().ok()?,
+                    },
+                )
             }
-        }
+            _ => return None,
+        };
         let duration = scalar(movement, Task::EXPT_TIME)?;
         if duration <= 0.
             || scalar(quake, Task::EXPT_TIME)? != 0.
-            || scalar(stop, Task::EXPT_TIME)? != 0.
             || movement
                 .get_property(Task::MOVE_EFFECT_NAME)?
                 .value_string()?
@@ -153,23 +237,30 @@ impl QuakeMotion {
             duration,
             sound: (!sound.is_empty()).then(|| sound.to_owned()),
             parameters: QuakeParameters::from_task(quake)?,
-            waits,
+            kind: motion_kind,
             tasks: None,
             start: None,
             pending: None,
+            pending_activations: Vec::new(),
         })
     }
 
+    pub fn targets(&self) -> &[String] {
+        self.kind.targets()
+    }
+
     pub fn start(&mut self) {
-        self.tasks = Some([MotionTaskClock::new(); 4]);
+        self.tasks = Some(vec![MotionTaskClock::new(); self.kind.waits().len()]);
         self.start = None;
         self.pending = None;
+        self.pending_activations.clear();
     }
 
     pub fn cancel(&mut self) {
         self.tasks = None;
         self.start = None;
         self.pending = None;
+        self.pending_activations.clear();
     }
 
     pub fn running(&self) -> bool {
@@ -177,37 +268,47 @@ impl QuakeMotion {
     }
 
     pub fn sound_ready(&self) -> bool {
+        let move_index = self.kind.move_index();
         self.tasks
-            .is_some_and(|tasks| tasks[2].phase == TaskPhase::Running)
+            .as_ref()
+            .is_some_and(|tasks| tasks[move_index].phase == TaskPhase::Running)
     }
 
     pub fn elapsed(&self) -> Option<f32> {
-        self.tasks.map(|tasks| tasks[2].elapsed)
+        let move_index = self.kind.move_index();
+        self.tasks.as_ref().map(|tasks| tasks[move_index].elapsed)
     }
 
     pub fn take_action(&mut self) -> Option<Action> {
         self.pending.take()
     }
 
+    pub fn take_activations(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_activations)
+    }
+
     pub fn advance(&mut self, entity: &ComRc<IEntity>, delta: f32) {
         if !delta.is_finite() || delta <= 0. {
             return;
         }
-        let Some(mut tasks) = self.tasks else { return };
+        let Some(mut tasks) = self.tasks.take() else {
+            return;
+        };
         if tasks.iter().all(|task| task.phase == TaskPhase::Finished) {
-            self.tasks = None;
             return;
         }
-        for index in 0..4 {
+        let move_index = self.kind.move_index();
+        let waits = self.kind.waits();
+        for index in 0..tasks.len() {
             if tasks[index].phase == TaskPhase::Finished {
                 continue;
             }
-            let duration = (index == 2).then_some(self.duration);
+            let duration = (index == move_index).then_some(self.duration);
             let event = if index == 0 {
-                tasks[index].advance_group_relative(index, delta, self.waits[index], duration)
+                tasks[index].advance_group_relative(index, delta, waits[index], duration)
             } else {
                 let previous = tasks[index - 1];
-                tasks[index].advance(index, Some(previous), delta, self.waits[index], duration)
+                tasks[index].advance(index, Some(previous), delta, waits[index], duration)
             };
             match event {
                 Some(MotionTaskEvent::Started(0)) => {
@@ -228,13 +329,9 @@ impl QuakeMotion {
                     }
                     transform.set_matrix(pose);
                 }
-                Some(MotionTaskEvent::Started(1)) => {
-                    self.pending = Some(Action::Start(self.parameters))
-                }
-                Some(MotionTaskEvent::Started(2)) => {
+                Some(MotionTaskEvent::Started(started)) if started == move_index => {
                     self.start = Some(entity.transform().borrow().position())
                 }
-                Some(MotionTaskEvent::Started(3)) => self.pending = Some(Action::Stop),
                 Some(MotionTaskEvent::Moved(elapsed)) => {
                     entity.transform().borrow_mut().set_position(&Vec3::lerp(
                         &self.start.unwrap(),
@@ -242,6 +339,23 @@ impl QuakeMotion {
                         elapsed / self.duration,
                     ));
                 }
+                Some(MotionTaskEvent::Started(started)) => match &self.kind {
+                    QuakeMotionKind::StopQuake { .. } if started == 1 => {
+                        self.pending = Some(Action::Start(self.parameters));
+                    }
+                    QuakeMotionKind::StopQuake { .. } if started == 3 => {
+                        self.pending = Some(Action::Stop);
+                    }
+                    QuakeMotionKind::ActivateEffects { .. } if started == 2 => {
+                        self.pending = Some(Action::Start(self.parameters));
+                    }
+                    QuakeMotionKind::ActivateEffects { targets, .. }
+                        if started == 3 || started == 4 =>
+                    {
+                        self.pending_activations.push(targets[started - 3].clone());
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -250,7 +364,7 @@ impl QuakeMotion {
 
     pub fn snapshot(&self, entity: &ComRc<IEntity>) -> QuakeMotionProgress {
         QuakeMotionProgress {
-            tasks: self.tasks,
+            tasks: self.tasks.clone(),
             start: self.start,
             pose: *entity.transform().borrow().matrix(),
         }
@@ -270,9 +384,18 @@ impl QuakeMotion {
         {
             return false;
         }
-        if let Some(tasks) = saved.tasks {
+        let move_index = self.kind.move_index();
+        let waits = self.kind.waits();
+        if let Some(tasks) = &saved.tasks {
+            if tasks.len() != waits.len() {
+                return false;
+            }
             for (index, task) in tasks.iter().enumerate() {
-                let duration = if index == 2 { self.duration } else { 0. };
+                let duration = if index == move_index {
+                    self.duration
+                } else {
+                    0.
+                };
                 if ![task.clock, task.elapsed, task.finished_at]
                     .into_iter()
                     .all(|value| value.is_finite() && value >= 0.)
@@ -288,11 +411,12 @@ impl QuakeMotion {
                         && tasks[index - 1].phase != TaskPhase::Finished
                     || task.phase != TaskPhase::Waiting
                         && if index == 0 {
-                            task.clock < self.waits[0]
+                            task.clock < waits[0]
                         } else {
-                            task.clock - tasks[index - 1].finished_at <= self.waits[index]
+                            task.clock - tasks[index - 1].finished_at <= waits[index]
                         }
-                    || index == 2 && (task.phase != TaskPhase::Waiting) != saved.start.is_some()
+                    || index == move_index
+                        && (task.phase != TaskPhase::Waiting) != saved.start.is_some()
                 {
                     return false;
                 }
@@ -301,6 +425,7 @@ impl QuakeMotion {
         self.tasks = saved.tasks;
         self.start = saved.start;
         self.pending = None;
+        self.pending_activations.clear();
         entity.transform().borrow_mut().set_matrix(saved.pose);
         true
     }
@@ -321,10 +446,34 @@ mod tests {
                 serde_json::json!({"duration":22.,"amplitude":15.,"frequency":55.}),
             )
             .unwrap(),
-            waits: [0., 0., 0., 0.25],
+            kind: QuakeMotionKind::StopQuake {
+                waits: [0., 0., 0., 0.25],
+            },
             tasks: None,
             start: None,
             pending: None,
+            pending_activations: Vec::new(),
+        }
+    }
+
+    fn dust_program() -> QuakeMotion {
+        QuakeMotion {
+            initial_transform: Mat44::new_identity(),
+            target: Vec3::new(0., -10., 0.),
+            duration: 1.,
+            sound: Some("wc001".into()),
+            parameters: serde_json::from_value(
+                serde_json::json!({"duration":1.5,"amplitude":20.,"frequency":55.}),
+            )
+            .unwrap(),
+            kind: QuakeMotionKind::ActivateEffects {
+                waits: [0., 0., 0., 0., 0.],
+                targets: ["dust01".into(), "dust02".into()],
+            },
+            tasks: None,
+            start: None,
+            pending: None,
+            pending_activations: Vec::new(),
         }
     }
 
@@ -419,5 +568,92 @@ mod tests {
         motion.advance(&entity, 100.);
         assert!(motion.take_action().is_none());
         assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
+    }
+
+    #[test]
+    fn dust_controller_runs_move_then_finite_quake_then_activates_both_effects_and_restores() {
+        let entity = CoreEntity::create("MO004".into(), true);
+        let mut motion = dust_program();
+        motion.start();
+        let mut actions = Vec::new();
+        let mut activations = Vec::new();
+        let mut sounds = Vec::new();
+        for tick in 1..=14 {
+            motion.advance(&entity, 0.25);
+            if let Some(action) = motion.take_action() {
+                actions.push((tick, matches!(action, Action::Start(_))));
+            }
+            for target in motion.take_activations() {
+                activations.push((tick, target));
+            }
+            if motion.sound_ready() {
+                sounds.push(tick);
+            }
+        }
+        assert_eq!(sounds, [3, 4, 5, 6]);
+        assert_eq!(actions, [(8, true)]);
+        assert_eq!(
+            activations,
+            [(10, "dust01".to_string()), (12, "dust02".to_string())]
+        );
+        assert!(!motion.running());
+        assert_eq!(entity.transform().borrow().position().y, -10.);
+
+        // Mid-motion snapshot/restore round-trip and length mismatch rejection.
+        let entity = CoreEntity::create("MO004".into(), true);
+        let mut original = dust_program();
+        original.start();
+        for _ in 0..4 {
+            original.advance(&entity, 0.25);
+        }
+        let saved = original.snapshot(&entity);
+        assert_eq!(saved.elapsed(), Some(0.25));
+        let mut invalid = saved.clone();
+        invalid.tasks.as_mut().unwrap().pop();
+        assert!(!original.restore(&entity, invalid));
+
+        let reloaded = CoreEntity::create("MO004".into(), true);
+        let mut restored = dust_program();
+        assert!(restored.restore(&reloaded, saved));
+        for _ in 0..10 {
+            original.advance(&entity, 0.25);
+            restored.advance(&reloaded, 0.25);
+            assert_eq!(
+                original.take_activations(),
+                restored.take_activations(),
+                "restored controller should emit identical Task 15 activations"
+            );
+        }
+        assert!(!restored.running());
+        assert_eq!(reloaded.transform().borrow().position().y, -10.);
+    }
+
+    #[test]
+    #[ignore = "requires local original PAL4 assets (PAL4_ASSET_ROOT)"]
+    fn original_m07_4_mo004_and_mo005_admit_cleanly() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap_or_else(|_| r"F:\PAL4".into());
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M07/4/GameObjs.gob")
+                .expect("M07/4 GOB"),
+        ))
+        .expect("parse M07/4 GOB");
+        for (name, expected_targets) in [
+            ("MO004", ["dust01", "dust02"]),
+            ("MO005", ["dust03", "dust04"]),
+        ] {
+            let entry = gob
+                .entries
+                .iter()
+                .find(|entry| entry.name.to_string().ok().as_deref() == Some(name))
+                .expect("M07/4 dust controller entry");
+            let motion = QuakeMotion::from_entry(entry, GobObjectType::MACHINE)
+                .unwrap_or_else(|| panic!("{name} should admit as ActivateEffects QuakeMotion"));
+            assert_eq!(motion.targets(), expected_targets);
+            assert_eq!(motion.sound.as_deref(), Some("wc001"));
+            assert!((motion.duration - 1.5).abs() < 1e-5);
+        }
     }
 }
