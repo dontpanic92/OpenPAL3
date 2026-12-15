@@ -3,9 +3,9 @@ mod sce_proc_hooks;
 pub mod service;
 
 use shared::GameType;
-
 #[cfg(feature = "agent")]
-use crate::application::Pal4AgentBootOptions;
+use shared::agent_common::AgentBootOptions;
+
 use crate::application::{boot_for, run_app};
 
 pub use service::Pal3Service;
@@ -20,7 +20,7 @@ pub fn run_openpal3() {
 /// pipes synthetic input + pause/step into the `AdventureDirector`.
 /// Activated by `yaobow --pal3 --agent-port N`.
 #[cfg(all(feature = "pal3", feature = "agent"))]
-pub fn run_openpal3_with_agent(agent: Option<Pal4AgentBootOptions>) {
+pub fn run_openpal3_with_agent(agent: Option<AgentBootOptions>) {
     let opts = boot_for(GameType::PAL3).with_agent_opts_opt(agent);
     log::info!(
         "initializing OpenPAL3 with asset_path={}",
@@ -37,7 +37,7 @@ pub fn run_openpal3a() {
 /// Boot PAL3A (shares `Pal3Service` with PAL3). Activated by
 /// `yaobow --pal3a [--agent-port N]`.
 #[cfg(all(feature = "pal3a", feature = "agent"))]
-pub fn run_openpal3a_with_agent(agent: Option<Pal4AgentBootOptions>) {
+pub fn run_openpal3a_with_agent(agent: Option<AgentBootOptions>) {
     let opts = boot_for(GameType::PAL3A).with_agent_opts_opt(agent);
     log::info!(
         "initializing OpenPAL3A with asset_path={}",

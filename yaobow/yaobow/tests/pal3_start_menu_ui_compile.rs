@@ -54,7 +54,6 @@ impl IPal3SaveSlotsImpl for TestSlots {
 
 mod comdef {
     pub use radiance_scripting::comdef::*;
-    pub use yaobow_lib::comdef::pal3;
     pub use yaobow_lib::comdef::yaobow_services;
 }
 

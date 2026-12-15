@@ -30,16 +30,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 #[cfg(feature = "agent")]
-use agent_server::protocol::{
-    AgentCommand, AgentError, AgentResponse, AxisInputParams, KeyAction, KeyInputParams,
-    PerfMetric, PerfMetricsResponse, ScreenshotResponse, SlotParams, StateSnapshot, StepTimeParams,
-};
+use agent_server::protocol::{AgentCommand, AgentError, AgentResponse, SlotParams, StateSnapshot};
 use crosscom::ComRc;
 use packfs::init_virtual_fs;
 use radiance::audio::Codec;
 use radiance::comdef::{IApplication, IApplicationExt, IDirector, IScene};
 #[cfg(feature = "agent")]
-use radiance::input::{Axis, InputEngine, Key, SyntheticInputBridge};
+use radiance::input::{InputEngine, SyntheticInputBridge};
 use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle};
 use radiance_scripting::services::ImguiTextureCache;
 use radiance_scripting::services::audio::AudioSource as ScriptAudioSource;
@@ -630,17 +627,17 @@ impl Pal4Service {
         bridge: &Pal4AgentBridge,
         command: AgentCommand,
     ) -> AgentResponse {
+        use crate::agent_common::handlers;
+
         match command {
-            AgentCommand::KeyInput(params) => Self::handle_key_input(bridge, params),
-            AgentCommand::AxisInput(params) => Self::handle_axis_input(bridge, params),
-            AgentCommand::MouseInput(params) => {
-                crate::agent_common::handlers::handle_mouse_input(&bridge.inner, params)
-            }
-            AgentCommand::PauseTime => Self::handle_pause(bridge, true),
-            AgentCommand::ResumeTime => Self::handle_pause(bridge, false),
-            AgentCommand::StepTime(params) => Self::handle_step(bridge, params),
-            AgentCommand::Screenshot => Self::dispatch_screenshot(bridge),
-            AgentCommand::GetPerfMetrics => Self::handle_get_perf_metrics(),
+            AgentCommand::KeyInput(params) => handlers::handle_key_input(&bridge.inner, params),
+            AgentCommand::AxisInput(params) => handlers::handle_axis_input(&bridge.inner, params),
+            AgentCommand::MouseInput(params) => handlers::handle_mouse_input(&bridge.inner, params),
+            AgentCommand::PauseTime => handlers::handle_pause(&bridge.inner, true),
+            AgentCommand::ResumeTime => handlers::handle_pause(&bridge.inner, false),
+            AgentCommand::StepTime(params) => handlers::handle_step(&bridge.inner, params),
+            AgentCommand::Screenshot => handlers::handle_screenshot(&bridge.inner),
+            AgentCommand::GetPerfMetrics => handlers::handle_perf_metrics(),
             AgentCommand::LogTail(_) => AgentResponse::err(AgentError::internal(
                 "log_tail must not be queued; served by transport",
             )),
@@ -668,119 +665,6 @@ impl Pal4Service {
             _ => AgentResponse::err(AgentError::not_implemented(
                 "command not available outside story mode (no active PAL4 playthrough)",
             )),
-        }
-    }
-
-    #[cfg(feature = "agent")]
-    fn handle_key_input(bridge: &Pal4AgentBridge, params: KeyInputParams) -> AgentResponse {
-        let Some(key) = Key::from_name(&params.key) else {
-            return AgentResponse::err(AgentError::bad_request(format!(
-                "unknown key name: {}",
-                params.key
-            )));
-        };
-        let synthetic = bridge.input_bridge.borrow();
-        match params.action {
-            KeyAction::Down => synthetic.press_down(key),
-            KeyAction::Up => synthetic.release(key),
-            KeyAction::Tap => synthetic.tap(key),
-        }
-        AgentResponse::Ok
-    }
-
-    #[cfg(feature = "agent")]
-    fn handle_axis_input(bridge: &Pal4AgentBridge, params: AxisInputParams) -> AgentResponse {
-        let Some(axis) = Axis::from_name(&params.axis) else {
-            return AgentResponse::err(AgentError::bad_request(format!(
-                "unknown axis name: {}",
-                params.axis
-            )));
-        };
-        bridge.input_bridge.borrow().set_axis(axis, params.value);
-        AgentResponse::Ok
-    }
-
-    #[cfg(feature = "agent")]
-    fn handle_pause(bridge: &Pal4AgentBridge, paused: bool) -> AgentResponse {
-        bridge.paused.set(paused);
-        if !paused {
-            // Resuming clears any leftover step budget so the game
-            // doesn't double-tick.
-            bridge.requested_steps.set(0);
-        }
-        AgentResponse::Ok
-    }
-
-    #[cfg(feature = "agent")]
-    fn handle_step(bridge: &Pal4AgentBridge, params: StepTimeParams) -> AgentResponse {
-        if !bridge.paused.get() {
-            return AgentResponse::err(AgentError::conflict(
-                "must pause time before requesting fixed-step frames",
-            ));
-        }
-        if params.frames == 0 {
-            return AgentResponse::Ok;
-        }
-        bridge
-            .requested_steps
-            .set(bridge.requested_steps.get().saturating_add(params.frames));
-        bridge.requested_dt.set(params.dt.unwrap_or(0.0).max(0.0));
-        AgentResponse::Ok
-    }
-
-    #[cfg(feature = "agent")]
-    fn handle_get_perf_metrics() -> AgentResponse {
-        // `radiance::perf::snapshot()` reads the thread_local metrics
-        // registry, so this must run on the game thread — which is where
-        // the dispatcher pumps. When perf is disabled at boot the
-        // snapshot is empty; the response's `enabled` field lets the
-        // agent distinguish that from "enabled but nothing recorded yet".
-        let entries = radiance::perf::snapshot();
-        let metrics = entries
-            .into_iter()
-            .map(|(name, snapshot)| match snapshot {
-                radiance::perf::MetricSnapshot::Timing {
-                    calls,
-                    avg_ns,
-                    max_ns,
-                } => PerfMetric::Timing {
-                    name: name.to_string(),
-                    calls,
-                    avg_ns,
-                    max_ns,
-                },
-                radiance::perf::MetricSnapshot::Counter { frame, total } => PerfMetric::Counter {
-                    name: name.to_string(),
-                    frame,
-                    total,
-                },
-                radiance::perf::MetricSnapshot::Gauge { last, max } => PerfMetric::Gauge {
-                    name: name.to_string(),
-                    last,
-                    max,
-                },
-            })
-            .collect();
-        AgentResponse::PerfMetrics(PerfMetricsResponse {
-            enabled: radiance::perf::enabled(),
-            metrics,
-        })
-    }
-
-    #[cfg(feature = "agent")]
-    fn dispatch_screenshot(bridge: &Pal4AgentBridge) -> AgentResponse {
-        let engine = match bridge.rendering_engine.borrow().clone() {
-            Some(e) => e,
-            None => return AgentResponse::Screenshot(ScreenshotResponse::default()),
-        };
-        match engine.borrow_mut().capture_last_frame() {
-            Some(frame) => AgentResponse::Screenshot(ScreenshotResponse {
-                width: frame.width,
-                height: frame.height,
-                encoded: true,
-                rgba: frame.rgba,
-            }),
-            None => AgentResponse::Screenshot(ScreenshotResponse::default()),
         }
     }
 }

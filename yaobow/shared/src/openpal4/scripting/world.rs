@@ -1,0 +1,775 @@
+use std::{cell::RefCell, rc::Rc};
+
+use radiance::math::Vec3;
+
+use crate::{
+    as_params,
+    scripting::angelscript::{ContinuationState, ScriptModule, ScriptVm},
+};
+
+use super::{Pal4FunctionState, create_context, get_str};
+use crate::openpal4::vm_context::Pal4VmContext;
+
+pub(super) fn arena_load(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(
+        vm,
+        scn_str: i32,
+        block_str: i32,
+        _data_str: i32,
+        show_loading: i32
+    );
+
+    let scn = get_str(vm, scn_str as usize).unwrap();
+    let block = get_str(vm, block_str as usize).unwrap();
+
+    // The outgoing block's periodic script (`giTimeScript`) dies with
+    // its block; the incoming block's init registers its own.
+    vm.vm_context.clear_time_script();
+
+    // All scene swaps route through the deferred path so the
+    // engine maintains a single invariant: pending_scene_load is
+    // armed → director observes it in `update()` → spawns a
+    // `Pal4TransitionDirector` that performs the swap during its
+    // Loading phase → bumps `deferred_load_generation` → this
+    // continuation resumes and wires up the `<scene>_<block>_init`
+    // entry function. `show_loading == 0` only changes whether the
+    // transition director paints overlay frames (silent → no
+    // PAINTING / HOLDING; just an inline scene swap inside the
+    // transition's Loading phase).
+    let silent = show_loading == 0;
+    let baseline = vm.vm_context.session().deferred_load_generation();
+    let sub_block = get_str(vm, _data_str as usize).unwrap_or_default();
+    log::info!(
+        "giArenaLoad: scene='{}' block='{}' sub_block='{}' silent={}",
+        scn,
+        block,
+        sub_block,
+        silent
+    );
+    vm.vm_context
+        .session()
+        .request_scene_load(&scn, &block, &sub_block, silent);
+    let scn_owned = scn.clone();
+    let block_owned = block.clone();
+    let sub_owned = sub_block.clone();
+    Pal4FunctionState::Yield(Box::new(move |vm, _delta_sec| {
+        if vm.vm_context.session().deferred_load_generation() == baseline {
+            return ContinuationState::Loop;
+        }
+        // The director performed the load (success or failure) —
+        // on failure, abort the surrounding script so follow-up
+        // `giPlayer*` ops don't run against a half-loaded scene.
+        if !vm.vm_context.session().last_deferred_load_succeeded() {
+            log::error!(
+                "giArenaLoad: deferred load_scene failed for scene='{}' \
+                 block='{}'; aborting current script to prevent cascading \
+                 panics.",
+                scn_owned,
+                block_owned
+            );
+            vm.abort_script();
+            return ContinuationState::Completed;
+        }
+        let module = vm.vm_context.scene.borrow().module.clone().unwrap();
+        set_block_init_function(vm, module, &scn_owned, &block_owned, &sub_owned);
+        ContinuationState::Completed
+    }))
+}
+
+/// Wire the VM to a freshly loaded block's `<scene>_<block>_init`
+/// entry function.
+///
+/// When `giArenaLoad` named a gameplay-data sub-block (e.g. `M06/1`
+/// with data `1a`), the init function belongs to the *sub-block*
+/// (`M06_1A_init`) — the geometry block itself often has none. The
+/// script spells sub-blocks in lower case while the compiled function
+/// names keep the original case, so the lookup is case-insensitive.
+fn set_block_init_function(
+    vm: &mut ScriptVm<Pal4VmContext>,
+    module: Rc<RefCell<ScriptModule>>,
+    scene: &str,
+    block: &str,
+    sub_block: &str,
+) {
+    let mut candidates: Vec<String> = vec![];
+    if !sub_block.is_empty() {
+        candidates.push(format!("{}_{}_init", scene, sub_block));
+    }
+    candidates.push(format!("{}_{}_init", scene, block));
+
+    for candidate in &candidates {
+        let resolved = module
+            .borrow()
+            .functions
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(candidate))
+            .map(|f| f.name.clone());
+        if let Some(name) = resolved {
+            vm.set_function_by_name2(module, &name);
+            return;
+        }
+    }
+
+    log::warn!(
+        "No block init function found for scene='{}' block='{}' sub_block='{}' \
+         (tried {:?})",
+        scene,
+        block,
+        sub_block,
+        candidates
+    );
+}
+
+pub(super) fn arena_ready(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn arena_ready_restore(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn arena_hint(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn arena_come_from_here(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _arena_name: i32, _come_from_here_name: i32);
+    vm.set_ret_value(1);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn system_exchange(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_exchange_type:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn monster_stop_pursuit(
+    _: &str,
+    _vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn get_goods_open_condition(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_goods_id:i32);
+    vm.set_ret_value(1);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn open_weather(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_weather_type:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn close_weather(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn set_minimap_expmode(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_exp_mode:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn get_randnum(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, min: i32, max: i32);
+    use rand::Rng;
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    let v = if lo == hi {
+        lo
+    } else {
+        rand::thread_rng().gen_range(lo..=hi)
+    };
+    vm.set_ret_value(v);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn set_temp_game_state(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_state:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn flush_tail_y_angle(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn set_object_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, object_name: i32, is_visible: i32);
+
+    let object_name = get_str(vm, object_name as usize).unwrap_or_default();
+    vm.vm_context.enable_object(&object_name, is_visible != 0);
+
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gom_touch(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, file_str: i32);
+    let name = get_str(vm, file_str as usize).unwrap_or_default();
+    if !vm.vm_context.touch_object_motion(&name) {
+        log::debug!("giGOMTouch: '{}' unavailable or unsupported", name);
+    }
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn open_movie_flag(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _flag_id: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn add_quest_complete_percentage(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm, percentage: i32);
+    vm.vm_context
+        .persistent_state_mut()
+        .add_quest_percentage(percentage);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn monster_set_hide(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_file_str:i32,_hide_monster :i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn game_object_set_research(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_file_str:i32,_research :i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn world_map_set_state(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, file_str: i32, state_id: i32);
+    if let Some(name) = get_str(vm, file_str as usize) {
+        vm.vm_context.session().set_world_map_state(&name, state_id);
+    }
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn always_jump(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _jump: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_play(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _file_str:i32,_effect_id:i32,_x:f32,_y:f32,_z:f32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_play_with_player(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_file_str:i32,_effect_id:i32,_player_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_play_with_current_player(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_file_str:i32,_effect_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_play_with_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_file_str:i32,_effect_id:i32,_npc_file_str:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_play_with_obj(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_file_str:i32,_effect_id:i32,_obj_file_str:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_stop_with_obj(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_obj_file_str:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn monster_set_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_monster_file_str:i32,_visible_monster:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn event_volume_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_event_file_str:i32,_visible_event:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn get_visible_object(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, obj_file_str: i32);
+    let name = get_str(vm, obj_file_str as usize).unwrap_or_default();
+    let visible = vm.vm_context.scene.borrow().object_active(&name);
+    vm.set_ret_value(if visible { 1 } else { 0 });
+    log::debug!("giGetVisibleObject '{}' -> {}", name, visible);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn get_visible_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, monster_file_str: i32);
+    let name = get_str(vm, monster_file_str as usize).unwrap_or_default();
+    // Monsters are tracked alongside NPCs in the PAL4 scene.
+    let visible = vm
+        .vm_context
+        .scene
+        .borrow()
+        .get_npc(&name)
+        .map(|e| e.visible())
+        .unwrap_or(false);
+    vm.set_ret_value(if visible { 1 } else { 0 });
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gob_attach_to_player(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_gob_file_str:i32,_attach_file_str:i32,_player_id:i32,_attach_gob:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gob_attach_to_current_player(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_gob_file_str:i32,_attach_file_str:i32,_attach_gob:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gob_detach_from_player(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_player_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gob_detach_from_current_player(
+    _: &str,
+    _vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_attach_to_player(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_player_id:i32,_effect_file_str:i32,_attach_effect:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_attach_to_current_player(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_effect_file_str:i32,_attach_effect:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_detach_from_player(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_player_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_detach_from_current_player(
+    _: &str,
+    _vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_attach_to_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _npc_file_str: i32, _effect_file_str: i32, _attach_effect: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn effect_detach_from_npc(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm, _npc_file_str: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gob_attach_to_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _gob_file_str: i32, _attach_file_str: i32, _npc_file_str: i32, _attach_gob: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gob_detach_from_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _npc_file_str: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gob_set_position(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, name_str: i32, x: f32, y: f32, z: f32);
+
+    let name = get_str(vm, name_str as usize).unwrap_or_default();
+    if !vm
+        .vm_context
+        .scene
+        .borrow_mut()
+        .set_object_position(&name, x, y, z)
+    {
+        log::warn!("giGOBSetPosition: unknown object '{}'", name);
+    }
+    let entity = vm.vm_context.scene.borrow().get_object(&name);
+    if let Some(entity) = entity {
+        vm.vm_context.persist_fixed_platform(&entity);
+    }
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn hide_ga_skill_object(
+    _: &str,
+    _vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn arena_skill_enable(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _enable: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn is_night_time(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.set_ret_value(1);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gob_reset(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, name_str: i32);
+
+    let name = get_str(vm, name_str as usize).unwrap_or_default();
+    if !vm.vm_context.scene.borrow_mut().reset_object(&name) {
+        log::warn!("giGOBReset: unknown object '{}'", name);
+    }
+    let entity = vm.vm_context.scene.borrow().get_object(&name);
+    if let Some(entity) = entity {
+        vm.vm_context.persist_object_motion(&entity);
+        vm.vm_context.persist_fixed_platform(&entity);
+    }
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn enable_shadow(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_enable_shadow :i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn add_round_times(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn set_minimap_level(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_level_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn npc_attach_effect(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_npc_file_str:i32,_effect_file_str:i32,_effect_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn npc_detach_effect(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_npc_file_str:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn mst_attach_effect(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_mst_file_str:i32,_effect_file_str:i32,_effect_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn mst_detach_effect(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_mst_file_str:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn player_hook_effect(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_player_id:i32,_effect_file_str:i32,_effect_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn player_detach_effect(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_player_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn enable_sts(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _sts_id: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn object_do_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, object_file_str: i32, action_file_str: i32, _action_id: i32, do_action: i32);
+    let object = get_str(vm, object_file_str as usize).unwrap_or_default();
+    let action = get_str(vm, action_file_str as usize).unwrap_or_default();
+    vm.vm_context
+        .object_do_action(&object, &action, do_action != 0);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn obj_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    obj_blend(vm, true)
+}
+
+pub(super) fn obj_blend_in(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    obj_blend(vm, false)
+}
+
+fn obj_blend(vm: &mut ScriptVm<Pal4VmContext>, out: bool) -> Pal4FunctionState {
+    as_params!(vm, obj_file_str: i32, duration: f32, wait: i32);
+    let name = get_str(vm, obj_file_str as usize).unwrap_or_default();
+    let completed = vm.vm_context.blend_object(&name, duration, out);
+    if wait != 0
+        && let Some(completed) = completed
+    {
+        Pal4FunctionState::Yield(Box::new(move |_, _| {
+            if completed.get() {
+                ContinuationState::Completed
+            } else {
+                ContinuationState::Loop
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
+}
+
+pub(super) fn mst_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_mst_file_str:i32,_blend_out_time:f32,_blend_out :i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn mst_blend_in(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_mst_file_str:i32,_blend_in_time:f32,_blend_in :i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn gob_movment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, name_str: i32, duration: f32, x: f32, y: f32, z: f32, wait: i32);
+
+    let name = get_str(vm, name_str as usize).unwrap_or_default();
+    let Some(completed) = vm
+        .vm_context
+        .move_script_object(&name, duration, Vec3::new(x, y, z))
+    else {
+        log::debug!("giGOBMovment: inactive/missing object or invalid motion '{name}'");
+        return Pal4FunctionState::Completed;
+    };
+    if wait == 0 {
+        Pal4FunctionState::Completed
+    } else {
+        Pal4FunctionState::Yield(Box::new(move |_, _| {
+            if completed.get() {
+                ContinuationState::Completed
+            } else {
+                ContinuationState::Loop
+            }
+        }))
+    }
+}
+
+/// Executes a function inside PAL4's `worldMap.csb` (`"init"` or a destination
+/// callback like `"Q02"`) against a snapshot of the live `script_globals` array,
+/// capturing `giWorldMapSetState` visibility calls and any `giArenaLoad` target.
+pub fn eval_world_map_script(
+    module: Rc<RefCell<crate::scripting::angelscript::ScriptModule>>,
+    fn_name: &str,
+    globals: &[u32],
+) -> (Vec<(String, i32)>, Option<(String, String)>) {
+    use crate::scripting::angelscript::{
+        GlobalFunctionState, ScriptGlobalContext, ScriptGlobalFunction, ScriptVm,
+    };
+    struct WorldMapEvalCtx {
+        states: Vec<(String, i32)>,
+        destination: Option<(String, String)>,
+    }
+    fn eval_get_str(vm: &mut ScriptVm<WorldMapEvalCtx>, idx: usize) -> Option<String> {
+        let resolved = vm.resolve_object_index(idx as u32)?;
+        vm.get_object(resolved).cloned()
+    }
+    let template = create_context();
+    let mut ctx = ScriptGlobalContext::new();
+    let base_len = ctx.functions().len();
+    for f in template.functions().iter().skip(base_len) {
+        let name = f.name.as_str();
+        if name == "giWorldMapSetState" {
+            ctx.register_function(ScriptGlobalFunction::new(
+                "giWorldMapSetState",
+                Box::new(|_, vm: &mut ScriptVm<WorldMapEvalCtx>| {
+                    as_params!(vm, name_str: i32, state_id: i32);
+                    if let Some(name) = eval_get_str(vm, name_str as usize) {
+                        vm.vm_context.states.push((name, state_id));
+                    }
+                    GlobalFunctionState::Completed
+                }),
+            ));
+        } else if name == "giArenaLoad" {
+            ctx.register_function(ScriptGlobalFunction::new(
+                "giArenaLoad",
+                Box::new(|_, vm: &mut ScriptVm<WorldMapEvalCtx>| {
+                    as_params!(vm, scene_str: i32, block_str: i32, _param: i32);
+                    let scene = eval_get_str(vm, scene_str as usize).unwrap_or_default();
+                    let block = eval_get_str(vm, block_str as usize).unwrap_or_default();
+                    if !scene.is_empty() {
+                        vm.vm_context.destination = Some((scene, block));
+                    }
+                    GlobalFunctionState::Completed
+                }),
+            ));
+        } else {
+            ctx.register_function(ScriptGlobalFunction::new(
+                name,
+                Box::new(|_, _| GlobalFunctionState::Completed),
+            ));
+        }
+    }
+    ctx.restore_globals(globals);
+    let g = Rc::new(RefCell::new(ctx));
+    let mut sub_vm = ScriptVm::new_idle(
+        g,
+        WorldMapEvalCtx {
+            states: Vec::new(),
+            destination: None,
+        },
+    );
+    if !module
+        .borrow()
+        .functions
+        .iter()
+        .any(|f| f.name.as_str() == fn_name)
+    {
+        return (Vec::new(), None);
+    }
+    sub_vm.set_function_by_name2(module, fn_name);
+    for _ in 0..512 {
+        if sub_vm.is_idle() {
+            break;
+        }
+        sub_vm.execute(0.0);
+    }
+    (sub_vm.vm_context.states, sub_vm.vm_context.destination)
+}
+
+pub(super) fn show_world_map(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    // The world map is a destination picker: native `WorldMapWindow`
+    // runs `worldMap.csb::init()` (`0x00483fe3`) to enable unlocked
+    // buttons via `giWorldMapSetState`, then blocks until the player
+    // clicks an unlocked icon (running `worldMap.csb::<scene>()` to
+    // resolve `(scene, block)` via `giArenaLoad`) or an agent buffers
+    // a choice via `POST /v1/world_map/choose`.
+    vm.vm_context.session().open_world_map();
+    let world_map_module = vm.vm_context.loader.load_script_module("worldMap").ok();
+    if let Some(module) = world_map_module.clone() {
+        let globals = vm.g.borrow().globals_snapshot();
+        let (states, _) = eval_world_map_script(module, "init", &globals);
+        let session = vm.vm_context.session();
+        for (name, state) in states {
+            session.set_world_map_state(&name, state);
+        }
+    }
+
+    // Two-phase continuation: first wait for the agent / player to
+    // pick a destination, then arm the loading overlay and wait for
+    // the deferred load to land. Kept in the same closure so we
+    // share captures without re-yielding.
+    enum WorldMapPhase {
+        WaitChoice,
+        WaitLoad {
+            baseline: u64,
+            scene: String,
+            block: String,
+        },
+    }
+
+    let mut phase = WorldMapPhase::WaitChoice;
+    Pal4FunctionState::Yield(Box::new(move |vm, _delta_sec| {
+        loop {
+            match &phase {
+                WorldMapPhase::WaitChoice => {
+                    let choice = vm.vm_context.session().take_world_map_choice().or_else(|| {
+                        let cb = vm.vm_context.session().take_world_map_callback()?;
+                        let module = world_map_module.clone()?;
+                        let globals = vm.g.borrow().globals_snapshot();
+                        let (_, dest) = eval_world_map_script(module, &cb, &globals);
+                        if dest.is_none() {
+                            // Callback produced no destination; keep map open.
+                            vm.vm_context.session().open_world_map();
+                        }
+                        dest
+                    });
+                    let Some((scene, block)) = choice else {
+                        return ContinuationState::Loop;
+                    };
+                    // Same error-handling story as `arena_load`:
+                    // route the world-map hop through the overlay
+                    // (always a long-distance load) and on
+                    // load-failure abort the surrounding script.
+                    let baseline = vm.vm_context.session().deferred_load_generation();
+                    vm.vm_context
+                        .session()
+                        .request_scene_load(&scene, &block, "", false);
+                    phase = WorldMapPhase::WaitLoad {
+                        baseline,
+                        scene,
+                        block,
+                    };
+                    // Fall through to the next match iteration so we
+                    // observe the deferred-load generation right
+                    // away (cheap; just one Cell read).
+                    continue;
+                }
+                WorldMapPhase::WaitLoad {
+                    baseline,
+                    scene,
+                    block,
+                } => {
+                    if vm.vm_context.session().deferred_load_generation() == *baseline {
+                        return ContinuationState::Loop;
+                    }
+                    if !vm.vm_context.session().last_deferred_load_succeeded() {
+                        log::error!(
+                            "giShowWorldMap: deferred load_scene failed for \
+                             scene='{}' block='{}'; aborting current script.",
+                            scene,
+                            block
+                        );
+                        vm.abort_script();
+                        return ContinuationState::Completed;
+                    }
+                    let module = vm.vm_context.scene.borrow().module.clone().unwrap();
+                    set_block_init_function(vm, module, scene, block, "");
+                    return ContinuationState::Completed;
+                }
+            }
+        }
+    }))
+}
+
+pub(super) fn gob_scale(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    // V1: snap (xy scale). Original script API exposes only two
+    // axes; Z is set to the same factor as X because PAL4 props
+    // are y-up so the depth dimension correlates with width far
+    // more than height. Rebuilds the matrix from identity so the
+    // scale is absolute rather than multiplied onto a prior call.
+    as_params!(vm, name_str: i32, x_scale: f32, y_scale: f32, _scale_gob: i32);
+
+    let name = get_str(vm, name_str as usize).unwrap_or_default();
+    if !vm
+        .vm_context
+        .scene
+        .borrow_mut()
+        .set_object_scale_xy(&name, x_scale, y_scale)
+    {
+        log::warn!("giGOBScale: unknown object '{}'", name);
+    }
+    Pal4FunctionState::Completed
+}

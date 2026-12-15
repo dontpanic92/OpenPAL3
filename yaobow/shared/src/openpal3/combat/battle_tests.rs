@@ -1,0 +1,2266 @@
+use super::*;
+
+fn actor() -> PhysicalActor {
+    let mut actor = PhysicalActor::new(
+        20,
+        Attributes {
+            hp: 10000,
+            qi: 100,
+            mp: 100,
+            attack: 350,
+            defense: 30,
+            speed: 3,
+            luck: 2,
+            ..Default::default()
+        },
+        Resources {
+            hp: 10000,
+            qi: 0,
+            mp: 100,
+        },
+    );
+    actor.normal_attack = 924;
+    actor.qi_gain = 8;
+    actor
+}
+
+#[test]
+fn combined_barrier_requirements_use_owned_statuses_without_guessing_unknown_conditions() {
+    use fileformats::pal3::gdb::CombinedActionDefinition;
+    let rule = CombinedActionDefinition {
+        id: 505,
+        action: 4301,
+        roles: [106, 101, 104, 0],
+        formations: [6, 1, 2, 0],
+        weapons: [5, 2, 6, 0],
+        conditions: [0, 20, 21, -1],
+        ..Default::default()
+    };
+    for physical in [false, true] {
+        for magical in [false, true] {
+            for unknown in [false, true] {
+                let mut rule = rule.clone();
+                if unknown {
+                    rule.conditions[1] = 23;
+                }
+                let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
+                    crate::openpal3::loaders::stats::test_data(),
+                    vec![rule.clone()],
+                );
+                let mut actors = std::array::from_fn(|_| None);
+                for (member, slot) in [2, 0, 1].into_iter().enumerate() {
+                    let mut actor = actor();
+                    actor.role_id = Some(rule.roles[member]);
+                    actor.formation = i32::from(rule.formations[member]);
+                    actor.weapon_subtype = rule.weapons[member];
+                    actors[slot] = Some(actor);
+                }
+                actors[0].as_mut().unwrap().physical_barrier = physical;
+                actors[1].as_mut().unwrap().magic_barrier = magical;
+                let battle = BattleState::new(actors, Opening::PartyReady, 1, 0)
+                    .with_combined_actions(&data);
+                assert_eq!(
+                    battle.unsupported_action_redirect(2, 4301),
+                    (magical && (physical || unknown)).then_some(505),
+                    "physical={physical} magical={magical} unknown={unknown}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_and_unsupported_actions_leave_everything_unchanged() {
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    let mut enemy = actor();
+    enemy.normal_attack = 914;
+    actors[5] = Some(enemy);
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 200);
+    let rng = *battle.rng();
+    assert_eq!(
+        battle.resolve_physical(11, 0),
+        Err(AttackError::InvalidActor)
+    );
+    assert_eq!(
+        battle.resolve_physical(0, 1),
+        Err(AttackError::InvalidTarget)
+    );
+    assert_eq!(
+        battle.resolve_physical(5, 0),
+        Err(AttackError::UnsupportedOnHitEffect)
+    );
+    assert_eq!(*battle.rng(), rng);
+    assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 10000);
+    assert_eq!(battle.money(), 200);
+}
+
+#[test]
+fn enemy_attack_914_steals_native_inventory_stack_like_4f2202() {
+    use crate::openpal3::states::inventory::InventoryState;
+    use fileformats::pal3::gdb::ItemDefinition;
+    let non_recovery = ItemDefinition {
+        id: 6001,
+        category: 2,
+        ..Default::default()
+    };
+    let mut recovery = ItemDefinition {
+        id: 6002,
+        category: 1,
+        ..Default::default()
+    };
+    recovery.amounts[0] = 50;
+    let data = crate::openpal3::loaders::stats::test_data_with_items(&[non_recovery, recovery]);
+
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    let mut enemy = actor();
+    enemy.normal_attack = 914;
+    // High luck guarantees the mode-4 proc roll succeeds.
+    enemy.attributes.luck = 1000;
+    actors[5] = Some(enemy);
+
+    // With only non-category-0x0e items, 914 steals nothing and leaves the bag intact.
+    let mut bag_no_0e = InventoryState::default();
+    bag_no_0e.add_stack(6001, 5);
+    let mut battle_no_0e = BattleState::new(actors.clone(), Opening::Normal, 7, 200);
+    let rep_none = battle_no_0e
+        .resolve_physical_with_inventory(5, 0, &mut bag_no_0e, &data)
+        .unwrap();
+    assert_eq!(rep_none.stolen_player_item, None);
+    assert_eq!(bag_no_0e.quantity(6001), 5);
+
+    // With 1 category-0x0e item at index 1, count == 1 so `rng % 1 == 0`:
+    // native 0x4f2276 calls GetItem(0) on m_inventory and removes stack 0 (6001) completely.
+    let mut bag = InventoryState::default();
+    bag.add_stack(6001, 5);
+    bag.add_stack(6002, 3);
+    let mut battle = BattleState::new(actors, Opening::Normal, 7, 200);
+    let rep = battle
+        .resolve_physical_with_inventory(5, 0, &mut bag, &data)
+        .unwrap();
+    assert_eq!(rep.stolen_player_item, Some(6001));
+    assert!(!bag.contains(6001));
+    assert_eq!(bag.quantity(6002), 3);
+}
+
+#[test]
+fn must_fail_restores_only_the_final_enemy_slot_before_lethal_cleanup() {
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    for slot in [9, 10] {
+        let mut enemy = actor();
+        enemy.vitals.current.hp = 1;
+        enemy.vitals.defending = slot == 10;
+        actors[slot] = Some(enemy);
+    }
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+    battle.set_must_fail(true);
+    battle.set_poison(10, 0, true).unwrap();
+    assert_eq!(battle.resolve_physical(0, 10).unwrap().hp_change, 9999);
+    assert_eq!(battle.actor(10).unwrap().vitals.current.hp, 10000);
+    assert!(battle.actor(10).unwrap().vitals.defending);
+    assert!(battle.actor(10).unwrap().poison.active[0]);
+    assert_eq!(battle.resolve_physical(0, 9).unwrap().hp_change, -1);
+    assert_eq!(battle.actor(9).unwrap().vitals.current.hp, 0);
+}
+
+#[test]
+fn death_credit_tracks_reflection_and_completed_hp_mutations_not_disabled_clears() {
+    let mut actors = std::array::from_fn(|_| None);
+    let mut party = actor();
+    party.reflect = true;
+    actors[0] = Some(party);
+    let mut enemy = actor();
+    enemy.vitals.current.hp = 1;
+    actors[5] = Some(enemy);
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+    battle.timeline_mut().advance_to(1.0, [true; ACTOR_SLOTS]);
+    assert!(battle.resolve_physical(5, 0).unwrap().reflected);
+    assert_eq!(battle.take_deaths(), std::array::from_fn(|slot| slot == 5));
+    assert_eq!(
+        battle.actor(5).unwrap().death_credit,
+        Some(DeathCredit {
+            source: 0,
+            time: 1.0
+        })
+    );
+    battle.set_poison(5, 0, true).unwrap();
+    battle.timeline_mut().advance_to(2.0, [true; ACTOR_SLOTS]);
+    battle.apply_hp(5, 0, -1);
+    assert!(battle.take_deaths()[5]);
+    assert_eq!(
+        battle.actor(5).unwrap().death_credit,
+        Some(DeathCredit {
+            source: -1,
+            time: 2.0
+        })
+    );
+    assert!(
+        !battle
+            .actor(5)
+            .unwrap()
+            .poison
+            .active
+            .iter()
+            .any(|&value| value)
+    );
+    assert!(battle.normalize_resources()[5]);
+    battle.set_poison(5, 0, true).unwrap();
+    battle.apply_hp(5, 0, 0);
+    assert_eq!(battle.take_deaths(), [false; ACTOR_SLOTS]);
+    assert_eq!(
+        battle.actor(5).unwrap().death_credit,
+        Some(DeathCredit {
+            source: -1,
+            time: 2.0
+        })
+    );
+    assert!(battle.actor(5).unwrap().poison.active[0]);
+}
+
+#[test]
+fn resource_update_disables_zero_hp_without_removing_or_reviving_actors() {
+    let mut actors = std::array::from_fn(|_| None);
+    let mut enemy = actor();
+    enemy.vitals.current = Resources {
+        hp: -1,
+        qi: -1,
+        mp: 20000,
+    };
+    enemy.death_credit = Some(DeathCredit {
+        source: 0,
+        time: 1.0,
+    });
+    actors[5] = Some(enemy);
+    let mut disabled = actor();
+    disabled.vitals.enabled = false;
+    disabled.vitals.removed = true;
+    actors[10] = Some(disabled);
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+    assert_eq!(
+        battle.normalize_resources(),
+        std::array::from_fn(|slot| slot == 5)
+    );
+    let enemy = battle.actor(5).unwrap();
+    assert_eq!(
+        (
+            enemy.vitals.current.hp,
+            enemy.vitals.current.qi,
+            enemy.vitals.current.mp
+        ),
+        (0, 0, 20000)
+    );
+    assert!(!enemy.vitals.removed);
+    assert_eq!(
+        enemy.death_credit,
+        Some(DeathCredit {
+            source: 0,
+            time: 1.0
+        })
+    );
+    assert!(!battle.actor(10).unwrap().vitals.enabled);
+    assert!(battle.actor(10).unwrap().vitals.removed);
+    assert_eq!(battle.normalize_resources(), [false; ACTOR_SLOTS]);
+    assert_eq!(battle.take_deaths(), [false; ACTOR_SLOTS]);
+}
+
+#[test]
+#[ignore = "requires PAL3_DEATH_ALPHA_ORACLE from the original executable"]
+fn fatal_presentation_requests_match_original_hp_mutations() {
+    let oracle: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_DEATH_ALPHA_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for case in oracle["mutations"].as_array().unwrap() {
+        let slot = case["source"].as_u64().unwrap() as usize;
+        let mut actor = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: case["hp"].as_i64().unwrap() as i32,
+                ..Default::default()
+            },
+        );
+        actor.vitals.enabled = case["enabled"].as_bool().unwrap();
+        actor.vitals.removed = case["removed"].as_bool().unwrap();
+        actor.vitals.invulnerable = case["invulnerable"].as_bool().unwrap();
+        let mut actors = std::array::from_fn(|_| None);
+        actors[slot] = Some(actor);
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+        battle.apply_hp(slot, case["delta"].as_i64().unwrap() as i32, -1);
+        assert_eq!(
+            battle.actor(slot).unwrap().vitals.current.hp,
+            case["hp_after"].as_i64().unwrap() as i32,
+            "{case}"
+        );
+        let reset = !case["requests"].as_array().unwrap().is_empty();
+        assert_eq!(
+            battle.take_deaths(),
+            std::array::from_fn(|index| index == slot && reset),
+            "{case}"
+        );
+        assert_eq!(battle.take_deaths(), [false; ACTOR_SLOTS]);
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_DEATH_UPDATE_ORACLE"]
+fn resource_update_matches_original_zero_hp_normalization() {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Snapshot {
+        current: [i32; 3],
+        enabled: bool,
+        removed: bool,
+    }
+    #[derive(Deserialize)]
+    struct Case {
+        slot: usize,
+        current: [i32; 3],
+        enabled: bool,
+        removed: bool,
+        result: Snapshot,
+    }
+    #[derive(Deserialize)]
+    struct Oracle {
+        cases: Vec<Case>,
+    }
+    let oracle: Oracle = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_DEATH_UPDATE_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert!(!oracle.cases.is_empty());
+    for case in oracle.cases {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut actor = actor();
+        actor.vitals.maximum = Resources {
+            hp: 100,
+            qi: 100,
+            mp: 100,
+        };
+        actor.vitals.current = Resources {
+            hp: case.current[0],
+            qi: case.current[1],
+            mp: case.current[2],
+        };
+        actor.vitals.enabled = case.enabled;
+        actor.vitals.removed = case.removed;
+        actors[case.slot] = Some(actor);
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+        assert_eq!(
+            battle.normalize_resources(),
+            std::array::from_fn(|slot| {
+                slot == case.slot && case.enabled && !case.result.enabled
+            })
+        );
+        let actor = battle.actor(case.slot).unwrap();
+        assert_eq!(
+            [
+                actor.vitals.current.hp,
+                actor.vitals.current.qi,
+                actor.vitals.current.mp
+            ],
+            case.result.current
+        );
+        assert_eq!(actor.vitals.enabled, case.result.enabled);
+        assert_eq!(actor.vitals.removed, case.result.removed);
+        assert_eq!(battle.normalize_resources(), [false; ACTOR_SLOTS]);
+    }
+}
+
+#[test]
+fn hits_cancel_preparation_and_lethal_damage_resets_the_meter() {
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    let mut enemy = actor();
+    enemy.vitals.current.hp = 1;
+    actors[5] = Some(enemy);
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 200);
+    battle.timeline_mut().begin_action(5, 35);
+    let report = battle.resolve_physical(0, 5).unwrap();
+    assert_eq!(report.outcome, AttackOutcome::Hit);
+    assert_eq!(report.hp_change, -1);
+    assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 0);
+    let meter = battle.timeline().meter(5).unwrap();
+    assert_eq!((meter.ready, meter.action, meter.preparing), (0, 0, false));
+}
+
+#[test]
+fn reflection_redirects_damage_without_interrupting_or_charging_the_defender() {
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    let mut enemy = actor();
+    enemy.reflect = true;
+    actors[5] = Some(enemy);
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 200);
+    battle.timeline_mut().begin_action(5, 35);
+    let report = battle.resolve_physical(0, 5).unwrap();
+    assert_eq!(report.outcome, AttackOutcome::Hit);
+    assert!(report.reflected && report.hp_change < 0);
+    assert_eq!(report.recipient, Some(0));
+    assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 10000);
+    assert_eq!(battle.actor(5).unwrap().vitals.current.qi, 0);
+    assert!(battle.timeline().meter(5).unwrap().preparing);
+}
+
+#[test]
+fn ordinary_on_hit_rng_uses_the_victim_not_other_party_members() {
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    actors[5] = Some(actor());
+    let mut baseline = BattleState::new(actors.clone(), Opening::Normal, 0, 200);
+    let mut other = actor();
+    other.level = 40;
+    other.attributes.luck = 0;
+    actors[1] = Some(other);
+    let mut expanded = BattleState::new(actors, Opening::Normal, 0, 200);
+    baseline.rng = CombatRng::new(0);
+    expanded.rng = CombatRng::new(0);
+    assert_eq!(
+        baseline.resolve_physical(5, 0).unwrap(),
+        expanded.resolve_physical(5, 0).unwrap()
+    );
+    assert_eq!(baseline.rng(), expanded.rng());
+}
+
+#[test]
+fn unsupported_equipment_on_either_participant_rejects_before_damage_or_rng() {
+    for guarded in [0, 5] {
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        actors[5] = Some(actor());
+        actors[guarded].as_mut().unwrap().unsupported_equipment = true;
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 6, 200);
+        let before = *battle.rng();
+        assert_eq!(
+            battle.resolve_physical(0, 5),
+            Err(AttackError::UnsupportedEquipment)
+        );
+        assert_eq!(
+            battle.resolve_physical(5, 0),
+            Err(AttackError::UnsupportedEquipment)
+        );
+        assert_eq!(*battle.rng(), before);
+        assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 10000);
+        assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 10000);
+    }
+}
+
+#[test]
+fn special_skills_and_prerequisites_match_native_hooks() {
+    use crate::openpal3::states::{inventory::InventoryState, magic::MagicState};
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    let make_skill = |id: u32, target_mode: u8, hp_amt: i16, prereq: i32, prereq_val: i32| {
+        let mut m = MagicDefinition {
+            id,
+            name: format!("skill_{id:x}"),
+            kind: 0,
+            usable_by: [true; 5],
+            target_mode,
+            prerequisite: prereq,
+            prerequisite_value: prereq_val,
+            ..Default::default()
+        };
+        m.resource_amounts[0] = hp_amt;
+        m
+    };
+    let data = crate::openpal3::loaders::stats::test_data_with_magic(&[
+        make_skill(0x1005, 3, 0, -1, 0),       // steal
+        make_skill(0x1006, 1, 0, 10, 0),       // 洒金笺 (level*2 + 40 HP heal, money cost)
+        make_skill(0x1069, 3, -100, -1, 0),    // HP lifesteal (50% of actual HP lost)
+        make_skill(0x10d0, 3, -80, -1, 0),     // MP drain (abs(hp_change))
+        make_skill(0x10d1, 3, -200, 10, 1000), // 倾国银弹波 (1000 money cost)
+        make_skill(0x10f0, 3, -50, 16, 1),     // prereq 16 (item 0x17e1)
+        make_skill(0x1132, 3, -50, -1, 0),     // 4-turn HP drain (5%/10%/15%/0%) to slot 3
+    ]);
+    let mut magic = MagicState::default();
+    for id in [0x1005, 0x1006, 0x1069, 0x10d0, 0x10d1, 0x10f0, 0x1132] {
+        assert!(magic.learn(0, id, &data));
+    }
+
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 500,
+            qi: 100,
+            mp: 200,
+            ..Default::default()
+        },
+        Resources {
+            hp: 200,
+            qi: 100,
+            mp: 20,
+        },
+    );
+    hero.level = 10;
+    actors[0] = Some(hero);
+    let mut enemy = PhysicalActor::new(
+        1,
+        Attributes {
+            hp: 1000,
+            ..Default::default()
+        },
+        Resources {
+            hp: 1000,
+            qi: 0,
+            mp: 0,
+        },
+    );
+    enemy.steal_pool = StealPool {
+        money: 50,
+        item_id: 6001,
+        item_count: 3,
+    };
+    actors[5] = Some(enemy);
+
+    let mut zixuan = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 500,
+            ..Default::default()
+        },
+        Resources {
+            hp: 100,
+            qi: 0,
+            mp: 0,
+        },
+    );
+    zixuan.level = 10;
+    actors[3] = Some(zixuan);
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 1500).with_party_magic(magic);
+
+    // 0x1132 arms 4-turn HP drain (5%/10%/15%/0% of target max HP) healing slot 3.
+    battle
+        .resolve_player_skill(0, 0x1132, SpellTargets::Single(5), None, &data)
+        .unwrap();
+    assert!(battle.actor(5).unwrap().drain_active);
+    assert_eq!(battle.actor(5).unwrap().drain_ticks, 0);
+    let enemy_hp_after_cast = battle.actor(5).unwrap().vitals.current.hp;
+    // Tick 1: -5% of 1000 = -50, slot 3 +50 (100 -> 150).
+    battle.process_poison_turn(5).unwrap();
+    assert_eq!(
+        battle.actor(5).unwrap().vitals.current.hp,
+        enemy_hp_after_cast - 50
+    );
+    assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 150);
+    assert!(battle.actor(5).unwrap().drain_active);
+    // Tick 2: -10% of 1000 = -100, slot 3 +100 (150 -> 250).
+    battle.process_poison_turn(5).unwrap();
+    assert_eq!(
+        battle.actor(5).unwrap().vitals.current.hp,
+        enemy_hp_after_cast - 150
+    );
+    assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 250);
+    assert!(battle.actor(5).unwrap().drain_active);
+    // Tick 3: -15% of 1000 = -150, slot 3 +150 (250 -> 400).
+    battle.process_poison_turn(5).unwrap();
+    assert_eq!(
+        battle.actor(5).unwrap().vitals.current.hp,
+        enemy_hp_after_cast - 300
+    );
+    assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 400);
+    assert!(battle.actor(5).unwrap().drain_active);
+    // Tick 4: 0% delta and deactivates (+0x56e = 0).
+    battle.process_poison_turn(5).unwrap();
+    assert_eq!(
+        battle.actor(5).unwrap().vitals.current.hp,
+        enemy_hp_after_cast - 300
+    );
+    assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 400);
+    assert!(!battle.actor(5).unwrap().drain_active);
+    assert_eq!(battle.actor(5).unwrap().drain_ticks, 4);
+    // Tick 5: inactive, no further drain.
+    battle.process_poison_turn(5).unwrap();
+    assert_eq!(
+        battle.actor(5).unwrap().vitals.current.hp,
+        enemy_hp_after_cast - 300
+    );
+    assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 400);
+    assert_eq!(battle.actor(5).unwrap().drain_ticks, 4);
+
+    // 0x1005 steals money + item from enemy steal_pool.
+    let rep = battle
+        .resolve_player_skill(0, 0x1005, SpellTargets::Single(5), None, &data)
+        .unwrap();
+    assert!(rep.money_change > 0 && rep.money_change <= 50);
+    assert_eq!(rep.stolen_items.len(), 1);
+    assert_eq!(rep.stolen_items[0].0, 6001);
+    assert!((1..=3).contains(&rep.stolen_items[0].1));
+
+    // 0x1006 heals by slot0.level * 2 + 40 = 60 and deducts 60 money.
+    let money_before = battle.money();
+    let rep = battle
+        .resolve_player_skill(0, 0x1006, SpellTargets::Single(0), None, &data)
+        .unwrap();
+    assert_eq!(rep.targets[0].hp_change, 60);
+    assert_eq!(rep.money_change, -60);
+    assert_eq!(battle.money(), money_before - 60);
+    assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 260);
+
+    // 0x1069 heals caster by 50% of actual HP lost by target.
+    let hp_before = battle.actor(0).unwrap().vitals.current.hp;
+    let rep = battle
+        .resolve_player_skill(0, 0x1069, SpellTargets::Single(5), None, &data)
+        .unwrap();
+    let dmg = -rep.targets[0].hp_change;
+    assert_eq!(rep.source_hp_change, dmg / 2);
+    assert_eq!(
+        battle.actor(0).unwrap().vitals.current.hp,
+        hp_before + dmg / 2
+    );
+
+    // 0x10d0 drains abs(hp_change) MP to caster.
+    let mp_before = battle.actor(0).unwrap().vitals.current.mp;
+    let rep = battle
+        .resolve_player_skill(0, 0x10d0, SpellTargets::Single(5), None, &data)
+        .unwrap();
+    assert_eq!(rep.source_mp_change, rep.targets[0].hp_change.abs());
+    assert_eq!(
+        battle.actor(0).unwrap().vitals.current.mp,
+        mp_before + rep.targets[0].hp_change.abs()
+    );
+
+    // 0x10d1 deducts 1000 money; fails once money < 1000.
+    let money_before = battle.money();
+    let rep = battle
+        .resolve_player_skill(0, 0x10d1, SpellTargets::Single(5), None, &data)
+        .unwrap();
+    assert_eq!(rep.money_change, -1000);
+    assert_eq!(battle.money(), money_before - 1000);
+    assert_eq!(
+        battle.validate_player_skill(0, 0x10d1, SpellTargets::Single(5), None, &data),
+        Err(SpellError::InsufficientMp)
+    );
+
+    // Prerequisite 16 requires item 0x17e1 and reports consumed_item_id.
+    let mut inv = InventoryState::default();
+    assert_eq!(
+        battle.validate_player_skill(0, 0x10f0, SpellTargets::Single(5), Some(&inv), &data),
+        Err(SpellError::InsufficientMp)
+    );
+    inv.add_stack(0x17e1, 1);
+    let rep = battle
+        .resolve_player_skill(0, 0x10f0, SpellTargets::Single(5), Some(&inv), &data)
+        .unwrap();
+    assert_eq!(rep.consumed_item_id, Some(0x17e1));
+}
+
+#[test]
+fn protect_interception_redirects_enemy_melee_and_grants_favor() {
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+            attack: 60,
+            defense: 10,
+            speed: 20,
+            luck: 5,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 150,
+            qi: 0,
+            mp: 50,
+        },
+    );
+    hero.formation = 6;
+    let mut heroine = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+            attack: 40,
+            defense: 10,
+            speed: 1,
+            luck: 1,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 20, // <= 10% of 200
+            qi: 0,
+            mp: 50,
+        },
+    );
+    heroine.favor = 50;
+    let enemy = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+            attack: 120,
+            defense: 10,
+            speed: 50,
+            luck: 5,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+        },
+    );
+    actors[0] = Some(hero);
+    actors[1] = Some(heroine);
+    actors[5] = Some(enemy);
+    let mut battle = BattleState::new(actors, Opening::Normal, 7, 100);
+    battle.set_protect_target(Some(1));
+    assert!(battle.can_protect_role(1));
+
+    // Enemy melee targeting slot 1 is intercepted by slot 0 and grants +1 favor.
+    let report = battle.resolve_physical(5, 1).unwrap();
+    assert_eq!(report.outcome, AttackOutcome::Hit);
+    assert!(report.protected);
+    assert_eq!(report.recipient, Some(0));
+    assert!(report.hp_change < 0);
+    assert_eq!(
+        battle.actor(0).unwrap().vitals.current.hp,
+        150 + report.hp_change
+    );
+    assert_eq!(battle.actor(1).unwrap().vitals.current.hp, 20);
+    assert_eq!(battle.actor(1).unwrap().favor, 51);
+    assert_eq!(battle.favor_delta(1), 1);
+
+    // Once slot 0 drops below 50% HP, Protect no longer intercepts.
+    battle.actors[0].as_mut().unwrap().vitals.current.hp = 99;
+    assert!(!battle.can_protect_role(1));
+    let report2 = battle.resolve_physical(5, 1).unwrap();
+    assert_eq!(report2.outcome, AttackOutcome::Hit);
+    assert!(!report2.protected);
+    assert_eq!(report2.recipient, Some(1));
+    assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 99);
+    assert_eq!(battle.favor_delta(1), 1);
+}
+
+#[test]
+fn unsupported_weapon_proc_blocks_its_owner_attack_not_incoming_damage() {
+    let mut actors = std::array::from_fn(|_| None);
+    let mut party = actor();
+    party.unsupported_weapon_on_hit = true;
+    actors[0] = Some(party);
+    actors[5] = Some(actor());
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 6, 200);
+    let before = *battle.rng();
+    assert_eq!(
+        battle.resolve_physical(0, 5),
+        Err(AttackError::UnsupportedOnHitEffect)
+    );
+    assert_eq!(*battle.rng(), before);
+    assert!(battle.resolve_physical(5, 0).unwrap().hp_change < 0);
+}
+
+#[test]
+fn revive_spells_items_and_skills_restore_dead_allies_and_noop_living() {
+    use crate::openpal3::states::inventory::InventoryState;
+    use crate::openpal3::states::magic::MagicState;
+    use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    let make_actor = |hp: i32, max_hp: i32, speed: i32| {
+        PhysicalActor::new(
+            10,
+            Attributes {
+                hp: max_hp,
+                qi: 100,
+                mp: 200,
+                attack: 40,
+                defense: 10,
+                speed,
+                luck: 5,
+                elements: [0; 5],
+            },
+            Resources {
+                hp,
+                qi: 100,
+                mp: 200,
+            },
+        )
+    };
+
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(make_actor(150, 200, 20));
+    actors[1] = Some(make_actor(0, 200, 15));
+    actors[5] = Some(make_actor(100, 100, 10));
+
+    let mut revive_item = ItemDefinition::default();
+    revive_item.id = 6301;
+    revive_item.name = "revive_item".to_owned();
+    revive_item.category = 1;
+    revive_item.use_scope = 1;
+    revive_item.use_context = 1;
+    revive_item.amounts[0] = 100;
+    revive_item.conditions[24] = 2;
+
+    let mut normal_heal_item = ItemDefinition::default();
+    normal_heal_item.id = 6302;
+    normal_heal_item.name = "heal_item".to_owned();
+    normal_heal_item.category = 1;
+    normal_heal_item.use_scope = 1;
+    normal_heal_item.use_context = 1;
+    normal_heal_item.amounts[0] = 100;
+
+    let mut revive_spell = MagicDefinition::default();
+    revive_spell.id = 5301;
+    revive_spell.name = "revive_spell".to_owned();
+    revive_spell.kind = 1;
+    revive_spell.target_mode = 1;
+    revive_spell.usable_by = [true; 5];
+    revive_spell.mp_cost = 10;
+    revive_spell.prerequisite = -1;
+    revive_spell.resource_amounts[0] = 50;
+    revive_spell.resource_modes[0] = 1; // +50% max HP
+    revive_spell.conditions[24] = 2;
+    revive_spell.elements[0] = true;
+
+    let mut group_revive_spell = MagicDefinition::default();
+    group_revive_spell.id = 5302;
+    group_revive_spell.name = "group_revive".to_owned();
+    group_revive_spell.kind = 1;
+    group_revive_spell.target_mode = 2;
+    group_revive_spell.usable_by = [true; 5];
+    group_revive_spell.mp_cost = 20;
+    group_revive_spell.prerequisite = -1;
+    group_revive_spell.resource_amounts[0] = 40;
+    group_revive_spell.conditions[24] = 2;
+    group_revive_spell.elements[0] = true;
+
+    let mut revive_skill = MagicDefinition::default();
+    revive_skill.id = 0x1030;
+    revive_skill.name = "revive_skill".to_owned();
+    revive_skill.kind = 0;
+    revive_skill.target_mode = 1;
+    revive_skill.usable_by = [true; 5];
+    revive_skill.mp_cost = 10;
+    revive_skill.prerequisite = -1;
+    revive_skill.resource_amounts[0] = 80;
+    revive_skill.conditions[24] = 2;
+    revive_skill.elements[0] = true;
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+        &[],
+        &[revive_spell, group_revive_spell, revive_skill],
+        &[revive_item, normal_heal_item],
+    );
+
+    let mut magic = MagicState::default();
+    magic.learn(0, 5301, &data);
+    magic.learn(0, 5302, &data);
+    magic.learn(0, 0x1030, &data);
+
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 100).with_party_magic(magic);
+    // Simulate real death transition (`normalize_resources` sets `vitals.enabled = false`).
+    battle.normalize_resources();
+    assert!(!battle.actor(1).unwrap().vitals.enabled);
+    battle.actors[1].as_mut().unwrap().poison.active[0] = true;
+    battle.actors[1]
+        .as_mut()
+        .unwrap()
+        .stat_modifiers
+        .set(0, true, false);
+    battle.timeline_mut().set_progress(1, 500, 0, false);
+    battle.timeline_mut().set_progress(0, 750, 0, false);
+
+    let mut inv = InventoryState::default();
+    inv.add_stack(6301, 2);
+    inv.add_stack(6302, 2);
+
+    // Non-revive heal item cannot target a dead ally.
+    assert_eq!(
+        battle.validate_player_item(0, 6302, SpellTargets::Single(1), &inv, &data),
+        Err(SpellError::InvalidTarget)
+    );
+
+    // 1. Revive item restores dead ally, clears poison/modifiers, resets ATB to 0.
+    let report = battle
+        .resolve_player_item(0, 6301, SpellTargets::Single(1), &mut inv, &data)
+        .unwrap();
+    assert_eq!(report.targets[0].hp_change, 100);
+    let ally = battle.actor(1).unwrap();
+    assert!(ally.vitals.enabled);
+    assert_eq!(ally.vitals.current.hp, 100);
+    assert!(!ally.poison.active[0]);
+    assert_eq!(ally.stat_modifiers, StatModifiers::default());
+    assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+
+    // Kill ally again and test single-target percentage revive spell (+50% of 200 = 100).
+    battle.actors[1].as_mut().unwrap().vitals.current.hp = 0;
+    battle.normalize_resources();
+    battle.timeline_mut().set_progress(1, 400, 0, false);
+    let spell_report = battle
+        .resolve_player_spell(0, 5301, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert!(spell_report.targets[0].hp_change >= 100);
+    assert!(battle.actor(1).unwrap().vitals.enabled);
+    assert_eq!(
+        battle.actor(1).unwrap().vitals.current.hp,
+        spell_report.targets[0].hp_change
+    );
+    assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+
+    // Kill ally again and test group revive spell: revives slot 1, heals slot 0,
+    // and preserves living slot 0's ATB progress (native 0x4f44b2 no-op on living roles).
+    battle.actors[1].as_mut().unwrap().vitals.current.hp = 0;
+    battle.normalize_resources();
+    battle.timeline_mut().set_progress(1, 600, 0, false);
+    battle.timeline_mut().set_progress(0, 750, 0, false);
+    let mut group = [false; ACTOR_SLOTS];
+    group[0] = true;
+    group[1] = true;
+    let group_report = battle
+        .resolve_player_spell(
+            0,
+            5302,
+            SpellTargets::Group(group),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(group_report.targets.len(), 2);
+    assert!(battle.actor(1).unwrap().vitals.enabled);
+    assert!(group_report.targets[1].hp_change >= 40);
+    assert_eq!(
+        battle.actor(1).unwrap().vitals.current.hp,
+        group_report.targets[1].hp_change
+    );
+    assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+    assert_eq!(
+        battle.actor(0).unwrap().vitals.current.hp,
+        150 + group_report.targets[0].hp_change
+    );
+    assert_eq!(battle.timeline().meter(0).unwrap().ready, 750);
+
+    // Kill ally again and test revive skill (+80 HP).
+    battle.actors[1].as_mut().unwrap().vitals.current.hp = 0;
+    battle.normalize_resources();
+    battle.timeline_mut().set_progress(1, 300, 0, false);
+    let skill_report = battle
+        .resolve_player_skill(0, 0x1030, SpellTargets::Single(1), Some(&inv), &data)
+        .unwrap();
+    assert!(skill_report.targets[0].hp_change >= 80);
+    assert!(battle.actor(1).unwrap().vitals.enabled);
+    assert_eq!(
+        battle.actor(1).unwrap().vitals.current.hp,
+        skill_report.targets[0].hp_change
+    );
+    assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+}
+
+#[test]
+fn party_weapon_on_hit_proc_applies_first_matching_state_and_stops() {
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = actor();
+    // Native 0x4f2560 scans 0..23 in order and stops on the first proc:
+    // state 3 (index 2 = Thunder poison) and state 14 (index 13 = Hold).
+    hero.weapon_on_hit_chances[2] = 100;
+    hero.weapon_on_hit_chances[13] = 100;
+    let mut enemy = actor();
+    enemy.attributes.luck = 0;
+    actors[0] = Some(hero);
+    actors[5] = Some(enemy);
+    let mut battle = BattleState::new(actors, Opening::Normal, 7, 0);
+    let report = battle.resolve_physical(0, 5).unwrap();
+    assert_eq!(report.outcome, AttackOutcome::Hit);
+    let target = battle.actor(5).unwrap();
+    assert!(
+        target.poison.active[2],
+        "state 3 (Thunder poison) should proc"
+    );
+    assert!(
+        !target.cannot_evade,
+        "0x4f2560 returns immediately after the first successful proc"
+    );
+}
+
+#[test]
+fn enemy_normal_attack_on_hit_procs_apply_status_mp_qi_absorb_and_random_poison() {
+    // Case 901: Thunder poison (state 3) via luck chance (5 + src_luck - dst_luck).
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = actor();
+    hero.attributes.luck = 0;
+    hero.vitals.current.mp = 25;
+    hero.vitals.current.qi = 18;
+    let mut enemy = actor();
+    enemy.attributes.luck = 100; // chance = 105% -> guaranteed proc
+    enemy.normal_attack = 901;
+    enemy.vitals.current.mp = 0;
+    enemy.vitals.current.qi = 0;
+    actors[0] = Some(hero.clone());
+    actors[5] = Some(enemy.clone());
+    let mut battle = BattleState::new(actors, Opening::Normal, 3, 0);
+    assert_eq!(
+        battle.resolve_physical(5, 0).unwrap().outcome,
+        AttackOutcome::Hit
+    );
+    assert!(battle.actor(0).unwrap().poison.active[2]);
+
+    // Case 912: AbsorbMP(target -> source, 10) + AbsorbQi(target -> source, 10).
+    let mut actors = std::array::from_fn(|_| None);
+    enemy.normal_attack = 912;
+    actors[0] = Some(hero.clone());
+    actors[5] = Some(enemy.clone());
+    let mut battle = BattleState::new(actors, Opening::Normal, 3, 0);
+    assert_eq!(
+        battle.resolve_physical(5, 0).unwrap().outcome,
+        AttackOutcome::Hit
+    );
+    assert_eq!(battle.actor(0).unwrap().vitals.current.mp, 15);
+    assert_eq!(battle.actor(5).unwrap().vitals.current.mp, 10);
+    assert_eq!(battle.actor(5).unwrap().vitals.current.qi, 10);
+
+    // Case 915: random poison 1..=5 unless poison_immune.
+    let mut actors = std::array::from_fn(|_| None);
+    enemy.normal_attack = 915;
+    actors[0] = Some(hero);
+    actors[5] = Some(enemy);
+    let mut battle = BattleState::new(actors, Opening::Normal, 3, 0);
+    assert_eq!(
+        battle.resolve_physical(5, 0).unwrap().outcome,
+        AttackOutcome::Hit
+    );
+    assert!(battle.actor(0).unwrap().poison.active.iter().any(|&p| p));
+}
+
+#[test]
+fn equipment_passives_apply_turn_regen_item_heal_bonus_and_money_shield() {
+    // 1. Per-turn HP/Qi/MP % regen (0x4ecc3f..0x4ecd10).
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = actor();
+    hero.vitals.maximum = Resources {
+        hp: 1000,
+        qi: 100,
+        mp: 200,
+    };
+    hero.vitals.current = Resources {
+        hp: 500,
+        qi: 40,
+        mp: 100,
+    };
+    hero.hp_regen_percent = 10.0;
+    hero.qi_regen_percent = 5.0;
+    hero.mp_regen_percent = 15.0;
+    hero.item_heal_bonus_percent = 10.0;
+    hero.money_shield_set = true;
+    actors[0] = Some(hero);
+    actors[5] = Some(actor());
+    let mut battle = BattleState::new(actors, Opening::Normal, 9, 5000);
+    battle.process_poison_turn(0).unwrap();
+    let after_regen = battle.actor(0).unwrap().vitals.current;
+    // Native 0x4ecc72 multiplies by 0.01_f32 (0x56aa9c) before __ftol truncation.
+    assert_eq!(after_regen.hp, 599);
+    assert_eq!(after_regen.qi, 44);
+    assert_eq!(after_regen.mp, 129);
+
+    // 2. Item healing bonus % (0x4ef1c0): 100 HP + 10% = 110 HP.
+    let mut potion = fileformats::pal3::gdb::ItemDefinition::default();
+    potion.id = 6001;
+    potion.name = "potion".to_owned();
+    potion.category = 1;
+    potion.use_scope = 1;
+    potion.use_context = 1;
+    potion.amounts[0] = 100;
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_items(&[], &[], &[potion]);
+    let mut inv = crate::openpal3::states::inventory::InventoryState::default();
+    inv.add_stack(6001, 1);
+    let item_rep = battle
+        .resolve_player_item(0, 6001, SpellTargets::Single(0), &mut inv, &data)
+        .unwrap();
+    assert_eq!(item_rep.targets[0].hp_change, 110);
+    assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 709);
+
+    // 3. 5-piece money-shield set (0x4f2d2d): absorbs full damage from money first,
+    //    then absorbs remaining money and applies leftover damage to HP.
+    let before_money = battle.money();
+    let hit1 = battle.resolve_physical(5, 0).unwrap();
+    assert_eq!(hit1.outcome, AttackOutcome::Hit);
+    assert_eq!(hit1.hp_change, 0, "money should absorb full hit");
+    assert!(battle.money() < before_money);
+    assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 709);
+
+    battle.money = 1;
+    let hit2 = battle.resolve_physical(5, 0).unwrap();
+    assert_eq!(hit2.outcome, AttackOutcome::Hit);
+    assert_eq!(battle.money(), 0);
+    assert!(
+        hit2.hp_change < 0,
+        "leftover damage after money runs out hits HP"
+    );
+}
+
+#[test]
+#[ignore = "requires PAL3_ATTACK_ORACLE"]
+fn full_original_physical_actions_match_resources_meter_effects_and_rng() {
+    compare_native_attacks("PAL3_ATTACK_ORACLE", "cases");
+}
+
+#[test]
+#[ignore = "requires PAL3_THEFT_ORACLE"]
+fn full_original_theft_attacks_match_pools_publications_and_rng() {
+    compare_native_attacks("PAL3_THEFT_ORACLE", "attacks");
+}
+
+fn compare_native_attacks(environment: &str, collection: &str) {
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    struct ActorInput {
+        level: i32,
+        hp: i32,
+        qi: i32,
+        attack: i32,
+        defense: i32,
+        speed: i32,
+        luck: i32,
+        normal_attack: u32,
+        qi_gain: i32,
+        divisor: i32,
+        reduced: bool,
+        defending: bool,
+        cannot_evade: bool,
+        double_damage: bool,
+        reflect: bool,
+        barrier: bool,
+        invulnerable: bool,
+        removed: bool,
+        money_shield: bool,
+        counter: bool,
+        critical_bonus: f32,
+        elements: [u32; 5],
+        enabled: bool,
+        preparing: bool,
+        #[serde(default)]
+        weapon_on_hit_unsupported: bool,
+    }
+    #[derive(Deserialize)]
+    struct Input {
+        source: usize,
+        target: usize,
+        actors: [Option<ActorInput>; ACTOR_SLOTS],
+        seed: u32,
+        money: i32,
+        #[serde(default)]
+        chance: i32,
+        #[serde(default)]
+        pool: [i32; 3],
+    }
+    #[derive(Deserialize)]
+    struct ActorResult {
+        hp: i32,
+        qi: i32,
+        defending: bool,
+        preparing: bool,
+        ready: i32,
+        action: i32,
+    }
+    #[derive(Deserialize)]
+    struct ResultState {
+        actors: [Option<ActorResult>; ACTOR_SLOTS],
+        money: i32,
+        seed: u32,
+        draws: u32,
+        critical: bool,
+        evaded: bool,
+        reflected: bool,
+        missed: bool,
+        blocked: bool,
+        #[serde(default)]
+        pool: [i32; 3],
+        #[serde(default)]
+        grants: Vec<(u32, i32)>,
+        #[serde(default)]
+        theft_called: bool,
+    }
+    #[derive(Deserialize)]
+    struct Case {
+        input: Input,
+        result: ResultState,
+    }
+    let oracle: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(std::env::var(environment).unwrap()).unwrap())
+            .unwrap();
+    let cases: Vec<Case> = serde_json::from_value(oracle[collection].clone()).unwrap();
+    assert!(!cases.is_empty());
+    for (index, case) in cases.iter().enumerate() {
+        let mut actors = std::array::from_fn(|slot| {
+            case.input.actors[slot].as_ref().map(|a| {
+                let mut result = actor();
+                result.level = a.level;
+                result.attributes.attack = a.attack;
+                result.attributes.defense = a.defense;
+                result.attributes.speed = a.speed;
+                result.attributes.luck = a.luck;
+                result.vitals.current.hp = a.hp;
+                result.vitals.current.qi = a.qi;
+                result.normal_attack = a.normal_attack;
+                result.qi_gain = a.qi_gain;
+                result.hit_divisor = a.divisor;
+                result.reduced_pattern = a.reduced;
+                result.vitals.defending = a.defending;
+                result.cannot_evade = a.cannot_evade;
+                result.double_damage = a.double_damage;
+                result.reflect = a.reflect;
+                result.physical_barrier = a.barrier;
+                result.vitals.invulnerable = a.invulnerable;
+                result.vitals.removed = a.removed;
+                result.vitals.money_shield = a.money_shield;
+                result.counter = a.counter;
+                result.critical_bonus_percent = a.critical_bonus;
+                result.element_table = a.elements;
+                result.vitals.enabled = a.enabled;
+                result.unsupported_weapon_on_hit = a.weapon_on_hit_unsupported;
+                result
+            })
+        });
+        actors[case.input.source]
+            .as_mut()
+            .unwrap()
+            .steal_chance_percent = case.input.chance;
+        let [money, item_id, item_count] = case.input.pool;
+        actors[case.input.target].as_mut().unwrap().steal_pool = StealPool {
+            money,
+            item_id: item_id as u32,
+            item_count,
+        };
+        let mut battle =
+            BattleState::new(actors, Opening::Normal, case.input.seed, case.input.money);
+        // The native action fixtures start after meter/weapon initialization.
+        battle.rng = CombatRng::new(case.input.seed);
+        for (slot, actor) in case.input.actors.iter().enumerate() {
+            if let Some(actor) = actor {
+                battle.timeline.set_progress(
+                    slot,
+                    1000,
+                    if actor.preparing { 500 } else { 0 },
+                    actor.preparing,
+                );
+            }
+        }
+        let report = battle
+            .resolve_physical(case.input.source, case.input.target)
+            .unwrap();
+        assert_eq!(
+            (
+                report.critical,
+                report.evaded,
+                report.reflected,
+                report.outcome == AttackOutcome::Miss,
+                report.outcome == AttackOutcome::Blocked
+            ),
+            (
+                case.result.critical,
+                case.result.evaded,
+                case.result.reflected,
+                case.result.missed,
+                case.result.blocked
+            ),
+            "rolls case {index}"
+        );
+        assert_eq!(
+            (battle.money(), battle.rng().state(), battle.rng().draws()),
+            (case.result.money, case.result.seed, case.result.draws),
+            "RNG/money case {index}"
+        );
+        let pool = battle.actor(case.input.target).unwrap().steal_pool;
+        assert_eq!(
+            [pool.money, pool.item_id as i32, pool.item_count],
+            case.result.pool,
+            "loot pool {index}"
+        );
+        assert_eq!(
+            report.theft.is_some(),
+            case.result.theft_called,
+            "theft call {index}"
+        );
+        assert_eq!(
+            report
+                .theft
+                .and_then(|theft| theft.item)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            case.result.grants,
+            "theft publication {index}"
+        );
+        for (slot, expected) in case.result.actors.iter().enumerate() {
+            if let Some(expected) = expected {
+                let actual = battle.actor(slot).unwrap();
+                let meter = battle.timeline().meter(slot).unwrap();
+                assert_eq!(
+                    (
+                        actual.vitals.current.hp,
+                        actual.vitals.current.qi,
+                        actual.vitals.defending,
+                        meter.preparing,
+                        meter.ready,
+                        meter.action
+                    ),
+                    (
+                        expected.hp,
+                        expected.qi,
+                        expected.defending,
+                        expected.preparing,
+                        expected.ready,
+                        expected.action
+                    ),
+                    "actor case {index}, slot {slot}"
+                );
+            }
+        }
+    }
+    eprintln!("Compared {} full native physical actions", cases.len());
+}
+
+#[test]
+fn flee_chance_and_roll_match_native_formula() {
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut hero = actor();
+    hero.level = 10;
+    hero.attributes.luck = 15;
+    actors[0] = Some(hero);
+
+    let mut enemy_a = actor();
+    enemy_a.level = 5;
+    enemy_a.attributes.luck = 12;
+    actors[5] = Some(enemy_a);
+
+    let mut enemy_b = actor();
+    enemy_b.level = 8;
+    enemy_b.attributes.luck = 10;
+    actors[6] = Some(enemy_b);
+
+    let mut battle = BattleState::new(actors, Opening::Normal, 0x1234, 0);
+
+    // avg_enemy_level = (5 + 8) / 2 = 6; min_enemy_luck = min(12, 10) = 10
+    // chance = ((15 - 10) * (10 - 6) + 3) * 10 = 230
+    assert_eq!(battle.flee_chance_percent(0), Some(230));
+    // Positive chance >= 100 always succeeds unless no_flee is set.
+    assert_eq!(battle.roll_flee(0, false, false).unwrap(), true);
+    assert_eq!(battle.roll_flee(0, true, true).unwrap(), false);
+
+    // When chance <= 0, native 0x500e3d skips RNG draw and fails unless forced_flee.
+    battle.actor_mut_for_test(0).unwrap().attributes.luck = 5;
+    assert_eq!(battle.flee_chance_percent(0), Some(-170));
+    let rng_before = *battle.rng();
+    assert_eq!(battle.roll_flee(0, false, false).unwrap(), false);
+    assert_eq!(*battle.rng(), rng_before);
+    assert_eq!(battle.roll_flee(0, true, false).unwrap(), true);
+    assert_eq!(*battle.rng(), rng_before);
+}
+
+#[test]
+fn hermit_and_dying_conditions_match_native_semantics() {
+    use crate::openpal3::states::magic::MagicState;
+    use fileformats::pal3::gdb::{MagicDefinition, RoleDefinition};
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    actors[1] = Some(actor());
+    actors[5] = Some(actor());
+
+    let make_spell = |id: u32, kind: u8, target_mode: u8, cond_idx: usize, cond_val: i16| {
+        let mut s = MagicDefinition {
+            id,
+            kind,
+            target_mode,
+            usable_by: [true; 5],
+            prerequisite: -1,
+            ..Default::default()
+        };
+        s.elements[0] = true;
+        s.conditions[cond_idx] = cond_val;
+        s
+    };
+    let data = crate::openpal3::loaders::stats::test_data_with_magic(&[
+        make_spell(9100, 1, 1, 22, 1), // Hermit on
+        make_spell(9101, 1, 1, 20, 1), // Physical barrier on
+        make_spell(9102, 2, 3, 23, 1), // Dying on (enemy cast)
+        make_spell(9103, 1, 1, 22, 2), // Hermit off
+    ]);
+
+    let mut magic = MagicState::default();
+    for id in [9100, 9101, 9103] {
+        assert!(magic.learn(0, id, &data));
+    }
+
+    let enemy_role = RoleDefinition {
+        spells: [9102, 0, 0, 0],
+        ..Default::default()
+    };
+    let enemy_profile = EnemyAiProfile::from_role(&enemy_role);
+
+    let mut battle = BattleState::new(actors, Opening::Normal, 0x1234, 0).with_party_magic(magic);
+
+    // Pre-apply mutually exclusive states in 14..=22 on slot 1.
+    {
+        let ally = battle.actor_mut_for_test(1).unwrap();
+        ally.cannot_evade = true;
+        ally.double_damage = true;
+        assert!(ally.set_barrier_condition(1, 0, true));
+        assert!(ally.reflect);
+    }
+
+    // Spell with conditions[22] = 1 enables Hermit (5 turns) and clears 14..=22.
+    battle
+        .resolve_player_spell(0, 9100, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+
+    let ally = battle.actor(1).unwrap();
+    assert!(ally.vitals.invulnerable);
+    assert_eq!(ally.invulnerable_remaining, 5);
+    assert!(!ally.cannot_evade);
+    assert!(!ally.double_damage);
+    assert!(!ally.reflect);
+
+    // While Hermit is active, other conditions (barriers & Dying) are blocked (0x4f3e2b).
+    battle
+        .resolve_player_spell(0, 9101, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert!(!battle.actor(1).unwrap().physical_barrier);
+
+    let hp_before = battle.actor(1).unwrap().vitals.current.hp;
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9102,
+            SpellTargets::Single(1),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(battle.actor(1).unwrap().vitals.current.hp, hp_before);
+
+    // Expires after 5 turn completions.
+    for remaining in (1..=4).rev() {
+        battle.process_poison_turn(1).unwrap();
+        let ally = battle.actor(1).unwrap();
+        assert!(ally.vitals.invulnerable);
+        assert_eq!(ally.invulnerable_remaining, remaining);
+    }
+    battle.process_poison_turn(1).unwrap();
+    let ally = battle.actor(1).unwrap();
+    assert!(!ally.vitals.invulnerable);
+    assert_eq!(ally.invulnerable_remaining, 0);
+
+    // conditions[22] == 2 explicitly dispels active Hermit (state 23 bypasses lock).
+    battle
+        .resolve_player_spell(0, 9100, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert!(battle.actor(1).unwrap().vitals.invulnerable);
+    battle
+        .resolve_player_spell(0, 9103, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert!(!battle.actor(1).unwrap().vitals.invulnerable);
+    assert_eq!(battle.actor(1).unwrap().invulnerable_remaining, 0);
+
+    // Once Hermit is gone, Dying (conditions[23] == 1) clamps HP to max_hp / 10
+    // and does not raise HP if already below max_hp / 10.
+    let max_hp = battle.actor(1).unwrap().vitals.maximum.hp;
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9102,
+            SpellTargets::Single(1),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(battle.actor(1).unwrap().vitals.current.hp, max_hp / 10);
+
+    battle.actor_mut_for_test(1).unwrap().vitals.current.hp = 1;
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9102,
+            SpellTargets::Single(1),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(battle.actor(1).unwrap().vitals.current.hp, 1);
+}
+
+#[test]
+fn seal_magic_seal_item_and_poison_immunity_match_native_semantics() {
+    use crate::openpal3::states::inventory::InventoryState;
+    use crate::openpal3::states::magic::MagicState;
+    use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition, RoleDefinition};
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    actors[1] = Some(actor());
+    actors[5] = Some(actor());
+
+    let make_spell = |id: u32, kind: u8, target_mode: u8, cond_idx: usize, cond_val: i16| {
+        let mut s = MagicDefinition {
+            id,
+            kind,
+            target_mode,
+            usable_by: [true; 5],
+            prerequisite: -1,
+            ..Default::default()
+        };
+        s.elements[0] = true;
+        s.conditions[cond_idx] = cond_val;
+        s
+    };
+    let make_item = |id: u32, cond_idx: usize, cond_val: i16| {
+        let mut item = ItemDefinition {
+            id,
+            category: 1,
+            use_context: 1,
+            use_scope: 1,
+            use_kind: 0,
+            ..Default::default()
+        };
+        item.conditions[cond_idx] = cond_val;
+        item
+    };
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+        &[],
+        &[
+            make_spell(9200, 2, 3, 14, 1), // Seal Magic (state 15)
+            make_spell(9201, 2, 3, 15, 1), // Seal Item (state 16)
+            make_spell(9203, 2, 3, 0, 1),  // Water poison (state 1)
+            make_spell(9205, 1, 1, 15, 2), // Dispel Seal Item
+        ],
+        &[
+            make_item(9301, 25, 1), // Poison Immunity (state 26)
+            make_item(9302, 25, 2), // Dispel Poison Immunity
+        ],
+    );
+
+    let mut magic = MagicState::default();
+    assert!(magic.learn(0, 9205, &data));
+
+    let mut inv = InventoryState::default();
+    inv.add_stack(9301, 2);
+    inv.add_stack(9302, 2);
+
+    let enemy_role = RoleDefinition {
+        spells: [9200, 9201, 9203, 0],
+        ..Default::default()
+    };
+    let enemy_profile = EnemyAiProfile::from_role(&enemy_role);
+
+    let mut battle = BattleState::new(actors, Opening::Normal, 0x1234, 0).with_party_magic(magic);
+
+    // State 15 (Seal Magic) enables `magic_sealed` and clears mutually exclusive `14..=23`.
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9200,
+            SpellTargets::Single(1),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(battle.actor(1).unwrap().native_condition(15), Some(true));
+    assert_eq!(battle.actor(1).unwrap().native_condition(16), Some(false));
+
+    // State 16 (Seal Item) enables `item_sealed` and clears state 15 (`0x4f3eaf`).
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9201,
+            SpellTargets::Single(1),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(battle.actor(1).unwrap().native_condition(15), Some(false));
+    assert_eq!(battle.actor(1).unwrap().native_condition(16), Some(true));
+
+    // State 26 (Poison Immunity via item) coexists with `14..=23` and blocks poison.
+    battle
+        .resolve_player_item(0, 9301, SpellTargets::Single(1), &mut inv, &data)
+        .unwrap();
+    assert_eq!(battle.actor(1).unwrap().native_condition(16), Some(true));
+    assert_eq!(battle.actor(1).unwrap().native_condition(26), Some(true));
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9203,
+            SpellTargets::Single(1),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert!(!battle.actor(1).unwrap().poison.active[0]);
+
+    // Dispel state 16 (spell) and state 26 (item) via `conditions[...] == 2`.
+    battle
+        .resolve_player_spell(0, 9205, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    battle
+        .resolve_player_item(0, 9302, SpellTargets::Single(1), &mut inv, &data)
+        .unwrap();
+    assert_eq!(battle.actor(1).unwrap().native_condition(16), Some(false));
+    assert_eq!(battle.actor(1).unwrap().native_condition(26), Some(false));
+
+    // AI respects `magic_sealed` (0x4f7608) and `item_sealed` (0x4f758b).
+    battle.actor_mut_for_test(0).unwrap().ai = PlayerAiStrategy {
+        enabled: true,
+        attack: false,
+        magic: true,
+        skill: false,
+        item: false,
+        negative: true,
+    };
+    battle.actor_mut_for_test(0).unwrap().magic_sealed = true;
+    assert_eq!(
+        super::super::ai::choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+        Some(super::super::ai::PlayerAiAction::Defend)
+    );
+}
+
+#[test]
+fn hold_sleep_chaos_and_berserk_conditions_match_native_semantics() {
+    use fileformats::pal3::gdb::{MagicDefinition, RoleDefinition};
+
+    let mut actors = std::array::from_fn(|_| None);
+    let mut a0 = actor();
+    a0.vitals.current.mp = 200;
+    a0.vitals.maximum.mp = 200;
+    a0.formation = 6;
+    let mut a1 = actor();
+    a1.vitals.current.hp = 10;
+    a1.vitals.maximum.hp = 200;
+    let mut e5 = actor();
+    e5.vitals.current.mp = 200;
+    e5.vitals.maximum.mp = 200;
+    actors[0] = Some(a0);
+    actors[1] = Some(a1);
+    actors[5] = Some(e5);
+
+    let make_spell = |id: u32, kind: u8, target_mode: u8, cond_idx: usize, cond_val: i16| {
+        let mut s = MagicDefinition {
+            id,
+            kind,
+            target_mode,
+            usable_by: [true; 5],
+            prerequisite: -1,
+            ..Default::default()
+        };
+        s.elements[0] = true;
+        s.conditions[cond_idx] = cond_val;
+        s
+    };
+    let data = crate::openpal3::loaders::stats::test_data_with_magic(&[
+        make_spell(9400, 2, 3, 13, 1), // Hold (state 14, 4 turns)
+        make_spell(9401, 2, 3, 16, 1), // Sleep (state 17, 2..=8 turns)
+        make_spell(9402, 2, 3, 17, 1), // Chaos (state 18, permanent)
+        make_spell(9403, 2, 3, 18, 1), // Berserk (state 19, permanent)
+    ]);
+    let enemy_role = RoleDefinition {
+        spells: [9400, 9401, 9402, 9403],
+        ..Default::default()
+    };
+    let enemy_profile = EnemyAiProfile::from_role(&enemy_role);
+    let mut battle = BattleState::new(actors, Opening::Normal, 0x5678, 0);
+    battle.set_protect_target(Some(1));
+    assert!(battle.can_protect_role(1));
+
+    // State 14 (Hold): 4-turn timer, blocks manual control, skips turn, blocks Protect (`0x4eeebd`).
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9400,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(battle.actor(0).unwrap().native_condition(14), Some(true));
+    assert_eq!(battle.actor(0).unwrap().hold_remaining, 4);
+    assert!(!battle.actor(0).unwrap().can_manually_control());
+    assert!(battle.actor(0).unwrap().skips_turn());
+    assert!(!battle.can_protect_role(1));
+    for _ in 0..4 {
+        battle.process_poison_turn(0).unwrap();
+    }
+    assert_eq!(battle.actor(0).unwrap().native_condition(14), Some(false));
+    assert!(battle.can_protect_role(1));
+
+    // State 17 (Sleep): 2..=8 turn timer, skips turn, immediately wakes on HP damage (`0x4f2dda`).
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9401,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(battle.actor(0).unwrap().native_condition(17), Some(true));
+    assert!((2..=8).contains(&battle.actor(0).unwrap().sleep_remaining));
+    assert!(battle.actor(0).unwrap().skips_turn());
+    assert!(battle.apply_hp(0, -10, 5) < 0);
+    assert_eq!(battle.actor(0).unwrap().native_condition(17), Some(false));
+    assert_eq!(battle.actor(0).unwrap().sleep_remaining, 0);
+
+    // State 18 (Chaos): clears `14..=23`, blocks manual control, allows friendly-fire physical attacks.
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9402,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(battle.actor(0).unwrap().native_condition(18), Some(true));
+    assert!(!battle.actor(0).unwrap().can_manually_control());
+    let chaos_choice = super::super::ai::choose_player_ai_action(&battle, 0, None, Some(&data));
+    assert!(matches!(
+        chaos_choice,
+        Some(super::super::ai::PlayerAiAction::Attack { target }) if target != 0
+    ));
+    battle.resolve_physical(0, 1).unwrap();
+
+    // State 19 (Berserk): clears Chaos (`0x4f3eaf`), blocks manual control, auto-attacks enemy.
+    battle
+        .resolve_enemy_spell(
+            5,
+            &enemy_profile,
+            9403,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .unwrap();
+    assert_eq!(battle.actor(0).unwrap().native_condition(18), Some(false));
+    assert_eq!(battle.actor(0).unwrap().native_condition(19), Some(true));
+    assert!(!battle.actor(0).unwrap().can_manually_control());
+    assert_eq!(
+        super::super::ai::choose_player_ai_action(&battle, 0, None, Some(&data)),
+        Some(super::super::ai::PlayerAiAction::Attack { target: 5 })
+    );
+}
+
+#[test]
+fn spirit_beads_consume_charges_without_depleting_inventory_and_item_1856_kills_unpoisoned() {
+    use fileformats::pal3::gdb::ItemDefinition;
+    let mut bead = ItemDefinition {
+        id: 6119,
+        category: 1,
+        use_context: 1,
+        use_scope: 1,
+        use_kind: 0,
+        ..Default::default()
+    };
+    bead.amounts[0] = 50;
+
+    let mut poison_cure_or_kill = ItemDefinition {
+        id: 0x1856,
+        category: 1,
+        use_context: 1,
+        use_scope: 1,
+        use_kind: 0,
+        ..Default::default()
+    };
+    poison_cure_or_kill.conditions[0] = 2; // Cure wind poison
+    poison_cure_or_kill.amounts[0] = 100;
+
+    let data = crate::openpal3::loaders::stats::test_data_with_items(&[bead, poison_cure_or_kill]);
+
+    let mut p0 = actor();
+    p0.vitals.current.hp = 500;
+    p0.vitals.maximum.hp = 1000;
+    let mut p1 = p0.clone();
+    p1.poison.active[0] = true;
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(p0);
+    actors[1] = Some(p1);
+    actors[5] = Some(actor());
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    let mut inv = crate::openpal3::states::inventory::InventoryState::default();
+    inv.add_stack(6119, 1);
+    inv.add_stack(0x1856, 2);
+
+    // 1. Spirit Bead starts with 3 charges (`0x40be1d`), enabled in CBItemList, preserves inventory stack.
+    let rows = super::super::spell_selection::item_rows_with_charges(
+        &data,
+        &inv,
+        0,
+        battle.spirit_bead_charges(),
+    );
+    assert!(
+        rows.iter()
+            .find(|r| r.definition.id == 6119)
+            .unwrap()
+            .enabled
+    );
+    for expected_remaining in [2u8, 1, 0] {
+        let report = battle
+            .resolve_player_item(0, 6119, SpellTargets::Single(0), &mut inv, &data)
+            .unwrap();
+        assert_eq!(report.targets[0].hp_change, 50);
+        assert_eq!(inv.quantity(6119), 1);
+        assert_eq!(battle.spirit_bead_charges()[0], expected_remaining);
+    }
+    // At 0 charges: disabled in CBItemList (`0x4f9713`) and rejected with `NotOwned` (`0x4f70a0`).
+    let rows_after = super::super::spell_selection::item_rows_with_charges(
+        &data,
+        &inv,
+        0,
+        battle.spirit_bead_charges(),
+    );
+    assert!(
+        !rows_after
+            .iter()
+            .find(|r| r.definition.id == 6119)
+            .unwrap()
+            .enabled
+    );
+    assert_eq!(
+        battle.resolve_player_item(0, 6119, SpellTargets::Single(0), &mut inv, &data),
+        Err(SpellError::NotOwned)
+    );
+
+    // 2. Item `0x1856` (`6230`): cures/heals poisoned target (slot 1), kills non-poisoned target (slot 0).
+    let cured = battle
+        .resolve_player_item(0, 0x1856, SpellTargets::Single(1), &mut inv, &data)
+        .unwrap();
+    assert_eq!(cured.targets[0].hp_change, 100);
+    assert!(!battle.actor(1).unwrap().poison.active[0]);
+    assert!(battle.actor(1).unwrap().vitals.current.hp > 0);
+
+    let killed = battle
+        .resolve_player_item(0, 0x1856, SpellTargets::Single(0), &mut inv, &data)
+        .unwrap();
+    assert!(killed.targets[0].hp_change < 0);
+    assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 0);
+}
+
+#[test]
+fn player_item_special_use_kinds_match_native_4f1fa0() {
+    use crate::openpal3::states::inventory::InventoryState;
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let random_poison_bomb = ItemDefinition {
+        id: 6401,
+        name: "五毒珠试".into(),
+        category: 2,
+        use_context: 1,
+        use_scope: 3,
+        use_kind: 1,
+        ..Default::default()
+    };
+    let flee_item = ItemDefinition {
+        id: 6402,
+        name: "烟月神镜".into(),
+        category: 1,
+        use_context: 1,
+        use_scope: 1,
+        use_kind: 2,
+        ..Default::default()
+    };
+    let shuffle_item = ItemDefinition {
+        id: 6403,
+        name: "换阵符".into(),
+        category: 1,
+        use_context: 1,
+        use_scope: 1,
+        use_kind: 25,
+        ..Default::default()
+    };
+    let mut noop_with_heal = ItemDefinition {
+        id: 6404,
+        name: "特殊补血".into(),
+        category: 1,
+        use_context: 1,
+        use_scope: 1,
+        use_kind: 24,
+        ..Default::default()
+    };
+    noop_with_heal.amounts[0] = 50;
+
+    let data = crate::openpal3::loaders::stats::test_data_with_items(&[
+        random_poison_bomb,
+        flee_item,
+        shuffle_item,
+        noop_with_heal,
+    ]);
+
+    let mut p0 = actor();
+    p0.formation = 1;
+    p0.vitals.current.hp = 500;
+    p0.vitals.maximum.hp = 1000;
+    let mut p1 = actor();
+    p1.formation = 2;
+    let mut e5 = actor();
+    e5.poison_immune = false;
+    let mut e6 = actor();
+    e6.poison_immune = true;
+
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(p0);
+    actors[1] = Some(p1);
+    actors[5] = Some(e5);
+    actors[6] = Some(e6);
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 42, 0);
+
+    let mut inv = InventoryState::default();
+    inv.add_stack(6401, 3);
+    inv.add_stack(6402, 1);
+    inv.add_stack(6403, 1);
+    inv.add_stack(6404, 1);
+
+    // use_kind == 1: random poison on vulnerable enemy; skipped if already poisoned or immune.
+    let r1 = battle
+        .resolve_player_item(0, 6401, SpellTargets::Single(5), &mut inv, &data)
+        .unwrap();
+    assert!(r1.targets[0].poison_changed);
+    assert!(battle.actor(5).unwrap().poison.active.contains(&true));
+    let rng_before = *battle.rng();
+    let r1_again = battle
+        .resolve_player_item(0, 6401, SpellTargets::Single(5), &mut inv, &data)
+        .unwrap();
+    assert!(!r1_again.targets[0].poison_changed);
+    assert_eq!(*battle.rng(), rng_before);
+    let r1_immune = battle
+        .resolve_player_item(0, 6401, SpellTargets::Single(6), &mut inv, &data)
+        .unwrap();
+    assert!(!r1_immune.targets[0].poison_changed);
+    assert!(!battle.actor(6).unwrap().poison.active.contains(&true));
+
+    // use_kind == 2: guaranteed flee request.
+    let r2 = battle
+        .resolve_player_item(0, 6402, SpellTargets::Single(0), &mut inv, &data)
+        .unwrap();
+    assert!(r2.flee_requested);
+    assert!(!r2.formations_shuffled);
+
+    // use_kind == 25: 32-swap shuffle of party five-element positions 1..=6.
+    let r3 = battle
+        .resolve_player_item(0, 6403, SpellTargets::Single(0), &mut inv, &data)
+        .unwrap();
+    assert!(r3.formations_shuffled);
+    let f0 = battle.actor(0).unwrap().formation;
+    let f1 = battle.actor(1).unwrap().formation;
+    assert!((1..=6).contains(&f0));
+    assert!((1..=6).contains(&f1));
+    assert_ne!(f0, f1);
+
+    // use_kind == 24: native no-op falls through to normal resource recovery.
+    let r4 = battle
+        .resolve_player_item(0, 6404, SpellTargets::Single(0), &mut inv, &data)
+        .unwrap();
+    assert_eq!(r4.targets[0].hp_change, 50);
+}
+
+#[test]
+fn combined_action_resolves_targets_and_damage_like_native_4f2800() {
+    use fileformats::pal3::gdb::CombinedActionDefinition;
+    let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
+        crate::openpal3::loaders::stats::test_data(),
+        vec![
+            // target_mode 3 (all enemies), HP damage (-1)
+            CombinedActionDefinition {
+                name: "AllEnemyDmg".into(),
+                id: 501,
+                action: 0,
+                roles: [101, 104, 0, 0],
+                target_mode: 3,
+                amounts: [-1, 0, 0],
+                ..Default::default()
+            },
+            // target_mode 2 (single enemy with fallback to boss/highest HP), HP damage (-1)
+            CombinedActionDefinition {
+                name: "SingleEnemyBoss".into(),
+                id: 502,
+                action: 0,
+                roles: [101, 0, 0, 0],
+                target_mode: 2,
+                amounts: [-1, 0, 0],
+                ..Default::default()
+            },
+            // target_mode 1 (all allies), HP+MP heal (+1, 0, +1)
+            CombinedActionDefinition {
+                name: "AllAllyHeal".into(),
+                id: 503,
+                action: 0,
+                roles: [101, 104, 0, 0],
+                target_mode: 1,
+                amounts: [1, 0, 1],
+                ..Default::default()
+            },
+            // target_mode 0 (single ally), Qi restore (0, +1, 0)
+            CombinedActionDefinition {
+                name: "SingleAllyQi".into(),
+                id: 504,
+                action: 0,
+                roles: [101, 0, 0, 0],
+                target_mode: 0,
+                amounts: [0, 1, 0],
+                ..Default::default()
+            },
+        ],
+    );
+
+    let mut actors = std::array::from_fn(|_| None);
+    let mut a0 = actor();
+    a0.vitals.current.hp = 500;
+    a0.vitals.current.mp = 100;
+    a0.vitals.current.qi = 10;
+    a0.vitals.maximum.hp = 2000;
+    a0.vitals.maximum.mp = 1000;
+    a0.vitals.maximum.qi = 100;
+    let mut a1 = a0.clone();
+    a1.role_id = Some(104);
+    a0.role_id = Some(101);
+    let mut e5 = actor();
+    e5.vitals.current.hp = 3000;
+    e5.vitals.maximum.hp = 3000;
+    let mut e6 = actor();
+    e6.vitals.current.hp = 2500;
+    e6.vitals.maximum.hp = 2500;
+    e6.is_boss = true;
+    actors[0] = Some(a0);
+    actors[1] = Some(a1);
+    actors[5] = Some(e5);
+    actors[6] = Some(e6);
+
+    let mut battle =
+        BattleState::new(actors, Opening::PartyReady, 1, 0).with_combined_actions(&data);
+
+    // target_mode 3: hits both living enemies (5 and 6) for negative HP delta.
+    let r1 = battle
+        .resolve_combined_action(0, 501, Some(5), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert_eq!(
+        r1.targets.iter().map(|t| t.target).collect::<Vec<_>>(),
+        vec![5, 6]
+    );
+    assert!(r1.targets.iter().all(|t| t.hp_change < 0));
+
+    // target_mode 2 with ally initial_target (0): native 0x4f0360 falls back to boss (slot 6).
+    let r2 = battle
+        .resolve_combined_action(0, 502, Some(0), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert_eq!(r2.targets.len(), 1);
+    assert_eq!(r2.targets[0].target, 6);
+    assert!(r2.targets[0].hp_change < 0);
+
+    // target_mode 1: heals HP and MP on all living allies (0 and 1).
+    let r3 = battle
+        .resolve_combined_action(0, 503, None, [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert_eq!(
+        r3.targets.iter().map(|t| t.target).collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    assert!(
+        r3.targets
+            .iter()
+            .all(|t| t.hp_change > 0 && t.mp_change > 0 && t.qi_change == 0)
+    );
+
+    // target_mode 0: restores Qi on single ally (slot 1).
+    let r4 = battle
+        .resolve_combined_action(0, 504, Some(1), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert_eq!(r4.targets.len(), 1);
+    assert_eq!(r4.targets[0].target, 1);
+    assert!(r4.targets[0].qi_change > 0);
+    assert_eq!(r4.targets[0].hp_change, 0);
+}
+
+#[test]
+fn enemy_turn_escape_and_7372_attack_up_match_native_4ecd10_4ece88() {
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    let mut escaper = actor();
+    escaper.turn_escape_chance = 100;
+    let mut berserker = actor();
+    berserker.role_id = Some(7372);
+    actors[5] = Some(escaper);
+    actors[6] = Some(berserker);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    // Enemy 5 escapes on its turn without death_credit.
+    battle.process_poison_turn(5).unwrap();
+    let e5 = battle.actor(5).unwrap();
+    assert!(e5.escaped);
+    assert!(!e5.vitals.enabled);
+    assert!(e5.vitals.removed);
+    assert_eq!(e5.vitals.current.hp, 0);
+    assert!(e5.death_credit.is_none());
+
+    // Enemy 7372 gains Attack Up (native state 6) on its 3rd accepted turn, not before.
+    battle.process_poison_turn(6).unwrap();
+    assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(false));
+    battle.process_poison_turn(6).unwrap();
+    assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(false));
+    battle.process_poison_turn(6).unwrap();
+    assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(true));
+}
+
+#[test]
+fn enemy_7378_and_7395_summoning_matches_native_4eceab_4f8bb0() {
+    // Find a seed whose first u15 draw satisfies `(draw & 0x3ff) < 51`.
+    let low_seed = (0u32..10_000)
+        .find(|&s| (CombatRng::new(s).next_u15() & 0x3ff) < 51)
+        .expect("seed with < 51 / 1024 draw");
+
+    // 7378: no roll on turns 1..2; on turn >= 3 summons into first empty OR dead slot.
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    let mut dead = actor();
+    dead.vitals.enabled = false;
+    dead.vitals.current.hp = 0;
+    actors[5] = Some(dead);
+    let mut summoner_7378 = actor();
+    summoner_7378.role_id = Some(7378);
+    summoner_7378.vitals.current.hp = 40;
+    actors[6] = Some(summoner_7378);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, low_seed, 0);
+    let (_, s1) = battle
+        .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+        .unwrap();
+    let (_, s2) = battle
+        .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+        .unwrap();
+    assert_eq!(s1, None);
+    assert_eq!(s2, None);
+    assert_eq!(battle.rng().draws(), 0);
+    let (_, s3) = battle
+        .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+        .unwrap();
+    assert_eq!(s3, Some((5, 7378)));
+    let cloned = battle.actor(5).unwrap();
+    assert_eq!(cloned.role_id, Some(7378));
+    assert!(cloned.vitals.enabled);
+    assert_eq!(cloned.vitals.current.hp, cloned.vitals.maximum.hp);
+    assert_eq!(cloned.formation, 1);
+    assert_eq!(battle.timeline().meter(5).unwrap().ready, 0);
+
+    // 7395: only rolls on turn == 2, and skips dead slot 5 to summon into empty slot 7.
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    let mut dead = actor();
+    dead.vitals.enabled = false;
+    dead.vitals.current.hp = 0;
+    actors[5] = Some(dead);
+    let mut summoner_7395 = actor();
+    summoner_7395.role_id = Some(7395);
+    actors[6] = Some(summoner_7395);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, low_seed, 0);
+    let (_, s1) = battle
+        .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+        .unwrap();
+    assert_eq!(s1, None);
+    assert_eq!(battle.rng().draws(), 0);
+    let (_, s2) = battle
+        .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+        .unwrap();
+    assert_eq!(s2, Some((7, 7395)));
+    assert!(!battle.actor(5).unwrap().vitals.enabled);
+    let cloned = battle.actor(7).unwrap();
+    assert_eq!(cloned.role_id, Some(7395));
+    assert_eq!(cloned.formation, 3);
+    assert!(battle.timeline().meter(7).is_some());
+    // Turn 3 must not roll again for 7395.
+    let draws_after_t2 = battle.rng().draws();
+    let (_, s3) = battle
+        .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+        .unwrap();
+    assert_eq!(s3, None);
+    assert_eq!(battle.rng().draws(), draws_after_t2);
+}
+
+#[test]
+fn boss_738_transforms_in_place_into_739_at_zero_hp_without_dying() {
+    use fileformats::pal3::gdb::RoleDefinition;
+
+    let mut role_739 = RoleDefinition::default();
+    role_739.id = 739;
+    role_739.model = "B39".to_owned();
+    role_739.level = 60;
+    role_739.attributes[0] = 9000; // hp
+    role_739.attributes[2] = 500; // mp
+    role_739.attributes[5] = 45; // speed
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_items(&[role_739], &[], &[]);
+
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(PhysicalActor::new(
+        30,
+        Attributes {
+            hp: 500,
+            qi: 0,
+            mp: 100,
+            attack: 100,
+            defense: 20,
+            speed: 20,
+            luck: 10,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 500,
+            qi: 0,
+            mp: 100,
+        },
+    ));
+    let mut boss = PhysicalActor::new(
+        50,
+        Attributes {
+            hp: 100,
+            qi: 0,
+            mp: 100,
+            attack: 80,
+            defense: 20,
+            speed: 25,
+            luck: 10,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 100,
+            qi: 0,
+            mp: 100,
+        },
+    );
+    boss.role_id = Some(738);
+    boss.formation = 2;
+    boss.chaos = true;
+    actors[5] = Some(boss);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    assert_eq!(battle.apply_hp(5, -200, 0), -100);
+    // 738 does NOT die: pending_deaths stays false, death_credit stays None, conditions cleared.
+    assert!(!battle.pending_deaths[5]);
+    assert!(battle.actor(5).unwrap().death_credit.is_none());
+    assert!(!battle.actor(5).unwrap().chaos);
+    assert_eq!(battle.take_pending_boss_transforms(), vec![(5, 739)]);
+    assert!(battle.take_pending_boss_transforms().is_empty());
+
+    let profile = battle
+        .apply_boss_transform(5, 739, &data)
+        .expect("739 role definition should transform slot 5");
+    assert_eq!(profile.role_id, 739);
+    let transformed = battle.actor(5).unwrap();
+    assert_eq!(transformed.role_id, Some(739));
+    assert_eq!(transformed.formation, 2);
+    assert!(transformed.vitals.enabled);
+    assert_eq!(transformed.vitals.current.hp, 9000);
+    assert_eq!(transformed.vitals.maximum.hp, 9000);
+    assert_eq!(battle.timeline().meter(5).unwrap().ready, 0);
+}

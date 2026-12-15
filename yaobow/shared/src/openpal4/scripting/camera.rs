@@ -1,0 +1,306 @@
+use radiance::{input::Key, utils::interp_value::InterpValue, video::VideoStreamState};
+
+use crate::{
+    as_params,
+    scripting::angelscript::{ContinuationState, ScriptVm},
+    utils,
+};
+
+use super::{Pal4FunctionState, get_str};
+use crate::openpal4::vm_context::Pal4VmContext;
+
+pub(super) fn camera_ctrl_ypr(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _yaw: f32, _pitch: f32, _roll: f32, _is_instant: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_ctrl_dist(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, delta: f32, keep_target: i32);
+    vm.vm_context
+        .adjust_camera_distance(delta, keep_target & 0xff != 0);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_ctrl_yprd(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _yaw: f32, _pitch: f32, _roll: f32, _dist: f32, _is_instant: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_get_dist(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let dist = vm.vm_context.camera_distance();
+    vm.set_ret_value(dist);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_get_yaw(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let e = vm.vm_context.camera_euler_deg();
+    vm.set_ret_value(e.y);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_get_pitch(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let e = vm.vm_context.camera_euler_deg();
+    vm.set_ret_value(e.x);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_get_roll(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let e = vm.vm_context.camera_euler_deg();
+    vm.set_ret_value(e.z);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_set_mode(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, camera_mode: i32, auto_seek: i32);
+    vm.vm_context
+        .set_camera_mode(camera_mode, auto_seek & 0xff != 0);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_set_collide(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _collide: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_seek_to_player(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    vm.vm_context.seek_camera_to_leader();
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_auto_seek(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, auto_seek: i32);
+    vm.vm_context
+        .persistent_state_mut()
+        .set_camera_auto_seek(auto_seek & 0xff != 0);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_set_dist_opt_enable(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_enable_dist_opt :i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn cg_eff_play(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _eff_id: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn cg_eff_stop(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_prepare(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, file_str: i32);
+    let file_name = get_str(vm, file_str as usize).unwrap();
+
+    match vm.vm_context.prepare_camera(&file_name) {
+        Err(e) => {
+            log::error!("camera prepare failed: {}", e);
+            vm.set_ret_value(0);
+        }
+        _ => {
+            vm.set_ret_value(1);
+        }
+    }
+
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_run_single(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, camera_data: i32, sync: i32);
+    let name = get_str(vm, camera_data as usize).unwrap();
+
+    let running = vm.vm_context.start_camera_run(&name);
+
+    vm.set_ret_value(1);
+
+    if sync == 1 && running {
+        let generation = vm.vm_context.camera_run_generation();
+        Pal4FunctionState::Yield(Box::new(move |vm, _| {
+            if vm.vm_context.camera_generation_running(generation)
+                && !vm.vm_context().fast_forward()
+            {
+                ContinuationState::Loop
+            } else {
+                ContinuationState::Completed
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
+}
+
+pub(super) fn camera_run_circle(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_run_circle :i32);
+    log::warn!("giCameraRunCircle: not implemented");
+    vm.set_ret_value(1);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn camera_wait(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    if vm.vm_context.camera_running() {
+        let generation = vm.vm_context.camera_run_generation();
+        Pal4FunctionState::Yield(Box::new(move |vm, _| {
+            if vm.vm_context.camera_generation_running(generation)
+                && !vm.vm_context().fast_forward()
+            {
+                ContinuationState::Loop
+            } else {
+                ContinuationState::Completed
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
+}
+
+pub(super) fn flash_out_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, duration: f32, _keep: i32, sync: i32);
+
+    vm.vm_context
+        .set_actdrop(InterpValue::new(0., 1., duration));
+
+    if sync == 1 {
+        Pal4FunctionState::Yield(Box::new(move |vm, _| {
+            if vm.vm_context().fast_forward() {
+                vm.vm_context.set_actdrop(InterpValue::new(1., 1., 0.));
+                return ContinuationState::Completed;
+            }
+            if vm.vm_context.get_actdrop().current() == 1. {
+                ContinuationState::Completed
+            } else {
+                ContinuationState::Loop
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
+}
+
+pub(super) fn flash_in_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, duration: f32, sync: i32);
+
+    vm.vm_context
+        .set_actdrop(InterpValue::new(1., 0., duration));
+
+    if sync == 1 {
+        Pal4FunctionState::Yield(Box::new(move |vm, _| {
+            if vm.vm_context().fast_forward() {
+                vm.vm_context.set_actdrop(InterpValue::new(0., 0., 0.));
+                return ContinuationState::Completed;
+            }
+            if vm.vm_context.get_actdrop().current() == 0. {
+                ContinuationState::Completed
+            } else {
+                ContinuationState::Loop
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
+}
+
+pub(super) fn flash_out_white(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, duration:f32,_keep:i32,sync:i32);
+    flash_white(vm, duration, sync, 1.)
+}
+
+pub(super) fn flash_in_white(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, duration:f32,sync:i32);
+    flash_white(vm, duration, sync, 0.)
+}
+
+fn flash_white(
+    vm: &mut ScriptVm<Pal4VmContext>,
+    duration: f32,
+    sync: i32,
+    target: f32,
+) -> Pal4FunctionState {
+    vm.vm_context
+        .set_white_actdrop(InterpValue::new(1. - target, target, duration));
+    if sync == 1 {
+        Pal4FunctionState::Yield(Box::new(move |vm, _| {
+            if vm.vm_context().fast_forward() {
+                vm.vm_context
+                    .set_white_actdrop(InterpValue::new(target, target, 0.));
+                ContinuationState::Completed
+            } else if vm.vm_context.get_actdrop().current() == target {
+                ContinuationState::Completed
+            } else {
+                ContinuationState::Loop
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
+}
+
+pub(super) fn flash_out_red(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _flash_time:f32,_flash_out_red1 :i32,_flash_out_red2 :i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn flash_in_red(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _flash_time:f32,_flash_in_red1 :i32,_flash_in_red2 :i32);
+    Pal4FunctionState::Completed
+}
+
+const MOVIES_CONTAIN_BLACK_BARS: &[&str; 1] = &["pal4a.bik"];
+
+pub(super) fn play_movie(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, movie_file_str:i32);
+
+    let movie_name = get_str(vm, movie_file_str as usize).unwrap();
+    let source_size = match vm.vm_context.start_play_movie(&movie_name) {
+        Some(size) => size,
+        None => {
+            log::warn!("Skip movie '{}'", movie_name);
+            return Pal4FunctionState::Completed;
+        }
+    };
+    let mut texture_id = None;
+    let remove_black_bars = MOVIES_CONTAIN_BLACK_BARS
+        .iter()
+        .any(|&name| movie_name.to_lowercase().as_str() == name);
+
+    Pal4FunctionState::Yield(Box::new(move |vm, _| {
+        let ui = vm.vm_context.ui.clone();
+
+        let fast = vm.vm_context().fast_forward();
+        let movie_skipped = {
+            let input = vm.vm_context().input.borrow();
+            input.get_key_state(Key::Escape).pressed()
+                || input.get_key_state(Key::GamePadSouth).pressed()
+        };
+
+        let video_player = vm.vm_context.video_player();
+        if movie_skipped || fast {
+            video_player.stop();
+            return ContinuationState::Completed;
+        }
+        if video_player.get_state() == VideoStreamState::Stopped {
+            return ContinuationState::Completed;
+        }
+
+        texture_id = utils::play_movie(
+            ui.ui(),
+            video_player,
+            texture_id,
+            source_size,
+            remove_black_bars,
+        );
+
+        ContinuationState::Loop
+    }))
+}
+
+pub(super) fn play_movie_final(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, _movie_file_str:i32);
+    Pal4FunctionState::Completed
+}

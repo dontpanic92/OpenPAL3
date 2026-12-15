@@ -50,15 +50,8 @@ pub fn dispatch_pal5_command(ctx: &Pal5DispatchCtx, command: AgentCommand) -> Ag
         C::KeyInput(p) => handlers::handle_key_input(ctx.bridge, p),
         C::AxisInput(p) => handlers::handle_axis_input(ctx.bridge, p),
         C::MouseInput(p) => handlers::handle_mouse_input(ctx.bridge, p),
-        C::PauseTime => {
-            ctx.bridge.paused.set(true);
-            AgentResponse::Ok
-        }
-        C::ResumeTime => {
-            ctx.bridge.paused.set(false);
-            ctx.bridge.requested_steps.set(0);
-            AgentResponse::Ok
-        }
+        C::PauseTime => handlers::handle_pause(ctx.bridge, true),
+        C::ResumeTime => handlers::handle_pause(ctx.bridge, false),
         C::StepTime(p) => handlers::handle_step(ctx.bridge, p),
         C::FastForward(p) => {
             ctx.bridge.fast_forward.set(p.on);

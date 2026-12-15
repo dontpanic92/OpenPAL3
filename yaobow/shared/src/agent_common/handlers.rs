@@ -2,12 +2,9 @@
 //! subset (input, time/pause/step, screenshot, perf metrics).
 //!
 //! These operate purely on the shared [`AgentBridge`] and have no
-//! per-game state, so every adapter (`openswd5::agent`,
-//! `openpal5::agent`, …) can delegate the mode-agnostic arms here
-//! instead of re-implementing them. PAL3/PAL4 predate this module and
-//! keep their own inline copies; new games should prefer these.
-
-use std::rc::Rc;
+//! per-game state, so every adapter (`openpal3`, `openpal4`,
+//! `openpal5`, `openswd5`, …) delegates the mode-agnostic arms here
+//! instead of re-implementing them.
 
 use agent_server::protocol::{
     AgentError, AgentResponse, AxisInputParams, KeyAction, KeyInputParams, ScreenshotResponse,
@@ -18,7 +15,7 @@ use radiance::input::{Axis, Key};
 use crate::agent_common::AgentBridge;
 
 /// `/v1/input/key` — inject a synthetic key down/up/tap.
-pub fn handle_key_input(bridge: &Rc<AgentBridge>, params: KeyInputParams) -> AgentResponse {
+pub fn handle_key_input(bridge: &AgentBridge, params: KeyInputParams) -> AgentResponse {
     let Some(key) = Key::from_name(&params.key) else {
         return AgentResponse::err(AgentError::bad_request(format!(
             "unknown key name: {}",
@@ -35,7 +32,7 @@ pub fn handle_key_input(bridge: &Rc<AgentBridge>, params: KeyInputParams) -> Age
 }
 
 /// `/v1/input/axis` — set a synthetic analog-axis value.
-pub fn handle_axis_input(bridge: &Rc<AgentBridge>, params: AxisInputParams) -> AgentResponse {
+pub fn handle_axis_input(bridge: &AgentBridge, params: AxisInputParams) -> AgentResponse {
     let Some(axis) = Axis::from_name(&params.axis) else {
         return AgentResponse::err(AgentError::bad_request(format!(
             "unknown axis name: {}",
@@ -91,9 +88,19 @@ pub fn handle_mouse_input(
     }
 }
 
+/// `/v1/time/pause` and `/v1/time/resume` — toggle simulation pause.
+/// Resuming clears any leftover step budget so the game doesn't double-tick.
+pub fn handle_pause(bridge: &AgentBridge, paused: bool) -> AgentResponse {
+    bridge.paused.set(paused);
+    if !paused {
+        bridge.requested_steps.set(0);
+    }
+    AgentResponse::Ok
+}
+
 /// `/v1/time/step` — queue N fixed-step frames. Requires a prior
 /// `/v1/time/pause`.
-pub fn handle_step(bridge: &Rc<AgentBridge>, params: StepTimeParams) -> AgentResponse {
+pub fn handle_step(bridge: &AgentBridge, params: StepTimeParams) -> AgentResponse {
     if !bridge.paused.get() {
         return AgentResponse::err(AgentError::conflict(
             "must pause time before requesting fixed-step frames",
@@ -111,7 +118,7 @@ pub fn handle_step(bridge: &Rc<AgentBridge>, params: StepTimeParams) -> AgentRes
 
 /// `/v1/screenshot` — read back the last presented frame, if a
 /// rendering engine handle has been wired onto the bridge.
-pub fn handle_screenshot(bridge: &Rc<AgentBridge>) -> AgentResponse {
+pub fn handle_screenshot(bridge: &AgentBridge) -> AgentResponse {
     let engine = match bridge.rendering_engine.borrow().clone() {
         Some(e) => e,
         None => return AgentResponse::Screenshot(ScreenshotResponse::default()),
@@ -167,6 +174,7 @@ pub fn handle_perf_metrics() -> AgentResponse {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::rc::Rc;
 
     use agent_server::protocol::{AgentErrorKind, MouseInputParams};
     use radiance::imgui::SyntheticMouseInput;

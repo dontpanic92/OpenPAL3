@@ -1,0 +1,312 @@
+use crate::{
+    as_params,
+    scripting::angelscript::{ContinuationState, ScriptVm},
+};
+
+use super::{Pal4FunctionState, map_player_slot};
+use crate::openpal4::{rewards, states, vm_context::Pal4VmContext};
+
+pub(super) fn add_combat_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_monster_id:i32,_monster_type:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn config_combat_param(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_is_auto_fight:i32,_auto_fight_skill_id:i32,_auto_fight_skill_percent:i32,_auto_fight_skill_target_count:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn config_combat_bgm(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_bgm_name:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn config_combat_camera(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_camera_name:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn start_combat(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_combat_id:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn add_property(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, property_id: i32, property_value: i32, show_notice: i32);
+    vm.vm_context.change_reward(
+        rewards::Reward::Property(property_id, property_value, false),
+        show_notice != 0,
+    );
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn del_property(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, property_id: i32, property_value: i32, show_notice: i32);
+    vm.vm_context.change_reward(
+        rewards::Reward::Property(property_id, property_value, true),
+        show_notice != 0,
+    );
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn player_in_team(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, player_id: i32, _is_in_team: i32);
+    let slot = map_player_slot(vm, player_id);
+    if slot >= states::persistent_state::PLAYER_COUNT {
+        return Pal4FunctionState::Completed;
+    }
+    vm.vm_context.persistent_state_mut().set_in_team(slot, true);
+    vm.vm_context.enable_player(slot, true);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn player_out_team(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, player_id: i32, _is_in_team: i32);
+    let slot = map_player_slot(vm, player_id);
+    if slot >= states::persistent_state::PLAYER_COUNT {
+        return Pal4FunctionState::Completed;
+    }
+    vm.vm_context
+        .persistent_state_mut()
+        .set_in_team(slot, false);
+    vm.vm_context.enable_player(slot, false);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn player_set_attr(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, player_id: i32, attribute: i32, percent: i32);
+    vm.vm_context
+        .persistent_state_mut()
+        .set_player_resource_percent(player_id, attribute, percent);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn set_player_level(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, player_id: i32, level: i32);
+    let catalog = vm.vm_context.session().catalog();
+    if player_id >= 0 {
+        if let Err(error) = vm.vm_context.persistent_state_mut().set_player_level(
+            player_id as usize,
+            level,
+            &catalog,
+        ) {
+            log::warn!("giSetPlayerLevel: {error:#}");
+        }
+    }
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn add_player_equip(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, player_id: i32, equip_id: i32);
+    let catalog = vm.vm_context.session().catalog();
+    if player_id >= 0 {
+        if let Err(error) = vm.vm_context.persistent_state_mut().add_player_equip(
+            player_id as usize,
+            equip_id,
+            &catalog,
+        ) {
+            log::warn!("giAddPlayerEquip: {error:#}");
+        }
+    }
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn add_equipment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, equipment_id: i32, show_notice: i32);
+    vm.vm_context.change_reward(
+        rewards::Reward::Equipment(equipment_id, None, false),
+        show_notice != 0,
+    );
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn set_full_hp(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context
+        .persistent_state_mut()
+        .restore_party_resources(true);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn set_full_mp(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context
+        .persistent_state_mut()
+        .restore_party_resources(false);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn get_player_level(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, player_id: i32);
+    let slot = map_player_slot(vm, player_id);
+    let level = vm.vm_context.persistent_state().player_level(slot);
+    vm.set_ret_value(level);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn player_add_skill(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, player_id: i32, skill_id: i32, _add_skill: i32);
+    let slot = map_player_slot(vm, player_id);
+    vm.vm_context
+        .persistent_state_mut()
+        .add_skill(slot, skill_id);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn check_pack_property(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, property_id: i32, property_value: i32);
+    let count = vm
+        .vm_context
+        .persistent_state()
+        .equipment_count(property_id);
+    vm.set_ret_value(if count >= property_value { 1 } else { 0 });
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn grant_system_ui(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, ui_id: i32, enabled: i32);
+    vm.vm_context
+        .persistent_state_mut()
+        .grant_menu(ui_id, enabled != 0);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn open_system_ui(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, ui_id: i32);
+    if !vm.vm_context.session().request_menu(ui_id, true) {
+        log::warn!("giOpenSystemUi: unavailable or unsupported menu {ui_id}");
+        return Pal4FunctionState::Completed;
+    }
+    Pal4FunctionState::Yield(Box::new(|vm, _| {
+        if vm.vm_context.session().menu_tab().is_some() {
+            ContinuationState::Loop
+        } else {
+            ContinuationState::Completed
+        }
+    }))
+}
+
+pub(super) fn grant_smith_system(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, smith1: i32, smith2: i32, smith3: i32, smith4: i32);
+    vm.vm_context.session_mut().state_mut().grant_smith_system(
+        smith1 != 0,
+        smith2 != 0,
+        smith3 != 0,
+        smith4 != 0,
+    );
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn grant_magic_system(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, magic1: i32, magic2: i32);
+    vm.vm_context
+        .session_mut()
+        .state_mut()
+        .grant_magic_system(magic1 != 0, magic2 != 0);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn check_magic_mastered(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    // PAL4's `giCheckMagicMastered` (`0x005d61b0` -> `0x0042faf0`) takes no
+    // stack arguments and returns via AngelScript `r1` (`Rret4`): 1 iff any
+    // in-team party member has learned at least one spell in any element.
+    let mastered = vm.vm_context.session().state().any_party_magic_mastered();
+    vm.set_ret_value(i32::from(mastered));
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn add_money(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, money_amount: i32, show_notice: i32);
+    vm.vm_context.change_reward(
+        rewards::Reward::Money(money_amount, false),
+        show_notice != 0,
+    );
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn pay_money(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, money_amount: i32, show_notice: i32);
+    vm.vm_context
+        .change_reward(rewards::Reward::Money(money_amount, true), show_notice != 0);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn get_property_numb(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, property_id: i32);
+    let count = vm
+        .vm_context
+        .persistent_state()
+        .equipment_count(property_id);
+    vm.set_ret_value(count);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn player_take_a_rest(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn player_forbiden_skill(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm, _player_id: i32, _skill_id: i32, _forbiden_skill: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn get_money(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    let money = vm.vm_context.persistent_state().money();
+    vm.set_ret_value(money);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn check_equip_in_inventory(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm, equip_id: i32);
+    let has = vm.vm_context.persistent_state().has_equipment(equip_id);
+    vm.set_ret_value(if has { 1 } else { 0 });
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn remove_equipment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, equip_id: i32, show_notice: i32);
+    vm.vm_context.change_reward(
+        rewards::Reward::Equipment(equip_id, None, true),
+        show_notice != 0,
+    );
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn add_prescription(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm, prescription_id: i32, _notify: i32);
+    vm.vm_context
+        .session_mut()
+        .state_mut()
+        .add_prescription(prescription_id);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn config_combat_ground_camera(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm,_camera_file_str:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn add_player_favor(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    as_params!(vm,_player_id:i32,_favor_id:i32,_favor_value:i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn config_combat_vip_monster(
+    _: &str,
+    vm: &mut ScriptVm<Pal4VmContext>,
+) -> Pal4FunctionState {
+    as_params!(vm, _monster_id: i32);
+    Pal4FunctionState::Completed
+}
+
+pub(super) fn set_full_rage(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.persistent_state_mut().restore_party_rage();
+    Pal4FunctionState::Completed
+}

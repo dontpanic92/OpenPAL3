@@ -28,9 +28,6 @@ use shared::agent_common::{
 use shared::openpal4::agent::Pal4AgentBridge;
 use shared::{GameType, config::YaobowConfig};
 
-#[cfg(feature = "agent")]
-pub type Pal4AgentBootOptions = AgentBootOptions;
-
 use crate::comdef::yaobow_services::IYaobowScriptApp;
 use crate::script_source::install_script_factory;
 use yaobow_host_context::YaobowHostContext;

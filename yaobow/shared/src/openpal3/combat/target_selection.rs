@@ -107,6 +107,7 @@ pub(super) fn ally_default_with_revive(
 /// 1) First party slot with a curable poison; 2) if the item restores MP
 /// without restoring HP (`0x4f6b20 && !0x4f6ad0`), alive party slot with the
 /// strictly lowest MP ratio (`<`); 3) otherwise `ally_default` (lowest HP).
+#[cfg(test)]
 pub(super) fn item_ally_default(
     battle: &BattleState,
     eligible: [bool; ACTOR_SLOTS],

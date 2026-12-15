@@ -23,13 +23,12 @@
 use std::rc::Rc;
 
 use agent_server::protocol::{
-    AgentCommand, AgentError, AgentResponse, AxisInputParams, DialogSnapshot, KeyAction,
-    KeyInputParams, ScreenshotResponse, ScriptGlobalsParams, ScriptGlobalsResponse, SlotParams,
-    StateSnapshot, StatusMenuParams, StepTimeParams, TeleportParams,
+    AgentCommand, AgentError, AgentResponse, DialogSnapshot, ScriptGlobalsParams,
+    ScriptGlobalsResponse, SlotParams, StateSnapshot, StatusMenuParams, TeleportParams,
 };
 use crosscom::ComRc;
 use radiance::comdef::ISceneManager;
-use radiance::input::{Axis, Key};
+use radiance::input::Key;
 use radiance::math::Vec3;
 
 use crate::agent_common::AgentBridge;
@@ -89,28 +88,21 @@ pub fn dispatch_pal3_command(ctx: &Pal3DispatchCtx, command: AgentCommand) -> Ag
     match command {
         // --- generic bridge / observability -------------------------------
         C::GetState => AgentResponse::State(build_snapshot(ctx)),
-        C::KeyInput(p) => handle_key_input(ctx.bridge, p),
-        C::AxisInput(p) => handle_axis_input(ctx.bridge, p),
+        C::KeyInput(p) => crate::agent_common::handlers::handle_key_input(ctx.bridge, p),
+        C::AxisInput(p) => crate::agent_common::handlers::handle_axis_input(ctx.bridge, p),
         C::MouseInput(p) => crate::agent_common::handlers::handle_mouse_input(ctx.bridge, p),
-        C::PauseTime => {
-            ctx.bridge.paused.set(true);
-            AgentResponse::Ok
-        }
-        C::ResumeTime => {
-            ctx.bridge.paused.set(false);
-            ctx.bridge.requested_steps.set(0);
-            AgentResponse::Ok
-        }
-        C::StepTime(p) => handle_step(ctx.bridge, p),
+        C::PauseTime => crate::agent_common::handlers::handle_pause(ctx.bridge, true),
+        C::ResumeTime => crate::agent_common::handlers::handle_pause(ctx.bridge, false),
+        C::StepTime(p) => crate::agent_common::handlers::handle_step(ctx.bridge, p),
         C::FastForward(p) => {
             ctx.bridge.fast_forward.set(p.on);
             AgentResponse::Ok
         }
-        C::Screenshot => dispatch_screenshot(ctx.bridge),
+        C::Screenshot => crate::agent_common::handlers::handle_screenshot(ctx.bridge),
         C::LogTail(_) => AgentResponse::err(AgentError::internal(
             "log_tail must not be queued; served by transport",
         )),
-        C::GetPerfMetrics => handle_get_perf_metrics(),
+        C::GetPerfMetrics => crate::agent_common::handlers::handle_perf_metrics(),
 
         // --- PAL3-specific gameplay surface --------------------------------
         C::TeleportPlayer(p) => handle_teleport(ctx, p),
@@ -218,100 +210,6 @@ pub fn build_snapshot(ctx: &Pal3DispatchCtx) -> StateSnapshot {
     // SceVm today; leave them at defaults rather than fabricate data.
     snap.dialog = DialogSnapshot::default();
     snap
-}
-
-fn handle_key_input(bridge: &Rc<AgentBridge>, params: KeyInputParams) -> AgentResponse {
-    let Some(key) = Key::from_name(&params.key) else {
-        return AgentResponse::err(AgentError::bad_request(format!(
-            "unknown key name: {}",
-            params.key
-        )));
-    };
-    let synthetic = bridge.input_bridge.borrow();
-    match params.action {
-        KeyAction::Down => synthetic.press_down(key),
-        KeyAction::Up => synthetic.release(key),
-        KeyAction::Tap => synthetic.tap(key),
-    }
-    AgentResponse::Ok
-}
-
-fn handle_axis_input(bridge: &Rc<AgentBridge>, params: AxisInputParams) -> AgentResponse {
-    let Some(axis) = Axis::from_name(&params.axis) else {
-        return AgentResponse::err(AgentError::bad_request(format!(
-            "unknown axis name: {}",
-            params.axis
-        )));
-    };
-    bridge.input_bridge.borrow().set_axis(axis, params.value);
-    AgentResponse::Ok
-}
-
-fn handle_step(bridge: &Rc<AgentBridge>, params: StepTimeParams) -> AgentResponse {
-    if !bridge.paused.get() {
-        return AgentResponse::err(AgentError::conflict(
-            "must pause time before requesting fixed-step frames",
-        ));
-    }
-    if params.frames == 0 {
-        return AgentResponse::Ok;
-    }
-    bridge
-        .requested_steps
-        .set(bridge.requested_steps.get().saturating_add(params.frames));
-    bridge.requested_dt.set(params.dt.unwrap_or(0.0).max(0.0));
-    AgentResponse::Ok
-}
-
-fn dispatch_screenshot(bridge: &Rc<AgentBridge>) -> AgentResponse {
-    let engine = match bridge.rendering_engine.borrow().clone() {
-        Some(e) => e,
-        None => return AgentResponse::Screenshot(ScreenshotResponse::default()),
-    };
-    match engine.borrow_mut().capture_last_frame() {
-        Some(frame) => AgentResponse::Screenshot(ScreenshotResponse {
-            width: frame.width,
-            height: frame.height,
-            encoded: true,
-            rgba: frame.rgba,
-        }),
-        None => AgentResponse::Screenshot(ScreenshotResponse::default()),
-    }
-}
-
-fn handle_get_perf_metrics() -> AgentResponse {
-    use agent_server::protocol::{PerfMetric, PerfMetricsResponse};
-
-    let entries = radiance::perf::snapshot();
-    let metrics = entries
-        .into_iter()
-        .map(|(name, snapshot)| match snapshot {
-            radiance::perf::MetricSnapshot::Timing {
-                calls,
-                avg_ns,
-                max_ns,
-            } => PerfMetric::Timing {
-                name: name.to_string(),
-                calls,
-                avg_ns,
-                max_ns,
-            },
-            radiance::perf::MetricSnapshot::Counter { frame, total } => PerfMetric::Counter {
-                name: name.to_string(),
-                frame,
-                total,
-            },
-            radiance::perf::MetricSnapshot::Gauge { last, max } => PerfMetric::Gauge {
-                name: name.to_string(),
-                last,
-                max,
-            },
-        })
-        .collect();
-    AgentResponse::PerfMetrics(PerfMetricsResponse {
-        enabled: radiance::perf::enabled(),
-        metrics,
-    })
 }
 
 fn handle_teleport(ctx: &Pal3DispatchCtx, params: TeleportParams) -> AgentResponse {

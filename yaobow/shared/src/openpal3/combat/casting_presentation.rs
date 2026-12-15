@@ -20,7 +20,7 @@ use super::{
     group_scheduler::GroupRoot,
     melee_presentation::Phase,
     movement::apply_heading,
-    reaction_presentation::{HitReaction, ReactionStep, idle_clip},
+    reaction_presentation::{HitReaction, ReactionStep, idle_clip_with},
     resources::ResourceNotice,
     spell_name::{SpellName, SpellNameStep},
     timeline::ACTOR_SLOTS,
@@ -224,10 +224,10 @@ impl CastingPresentation {
                         let controller =
                             RoleController::get_role_controller(entity.clone()).unwrap();
                         let actor = commands.battle().actor(source).unwrap();
-                        if !controller
-                            .inner::<RoleController>()
-                            .try_play_anim(idle_clip(source, actor), RoleAnimationRepeatMode::Loop)
-                        {
+                        if !controller.inner::<RoleController>().try_play_anim(
+                            idle_clip_with(commands.battle().action_clips(), source, actor),
+                            RoleAnimationRepeatMode::Loop,
+                        ) {
                             bail!("Cannot restore casting idle");
                         }
                         if index == 3 {

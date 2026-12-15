@@ -483,6 +483,7 @@ pub(super) fn eligible(battle: &BattleState) -> [bool; ACTOR_SLOTS] {
     })
 }
 
+#[cfg(test)]
 pub(super) fn eligible_for_mode(battle: &BattleState, target_mode: u8) -> [bool; ACTOR_SLOTS] {
     eligible_for_mode_with_revive(battle, target_mode, false)
 }
@@ -508,6 +509,7 @@ pub(super) fn eligible_for_mode_with_revive(
     }
 }
 
+#[cfg(test)]
 pub(super) fn targets(
     battle: &BattleState,
     target_mode: u8,

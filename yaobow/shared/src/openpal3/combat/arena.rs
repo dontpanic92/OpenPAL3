@@ -63,6 +63,7 @@ pub(super) fn party_battle_model_for_game(
     }
 }
 
+#[cfg(test)]
 pub(super) fn party_battle_model(slot: usize) -> Option<&'static str> {
     party_battle_model_for_game(crate::GameType::PAL3, slot)
 }

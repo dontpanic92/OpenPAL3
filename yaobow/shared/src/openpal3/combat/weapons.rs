@@ -23,6 +23,7 @@ const CLIPS: [&str; 50] = [
     "z12", "z13", "z14", "z141", "z142", "z15", "z16", "z17", "z18", "z19", "z20",
 ];
 
+#[cfg(test)]
 fn visibility(slot: usize, clip: &str) -> [bool; 2] {
     visibility_for_game(crate::GameType::PAL3, slot, 0, clip)
 }
