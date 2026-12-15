@@ -2027,6 +2027,13 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   `0x0e` recovery items per `0x40d2be..0x40d32d`, sampling `rng % count`, and
   removing the full stack at `m_inventory[idx]`), synced back through
   `PresentationHostStep::stolen_player_items`.
+- Live combat presentation parity now admits all 5 party slots (`0..5`) in
+  `HitReaction::preflight` (adding Zi Xuan slot 3), `GuardPresentation::preflight`
+  (also removing the poison restriction per native `0x50eda0`/`0x4ed010`/`0x4ed040`),
+  and `VictoryPose::preflight_resources`; `EndingSurvivor::advance` skips the `"z20"`
+  victory pose on Sleep (`17`) or Hold (`14`) per native `0x501da4..0x501e22`; and
+  `BattlePresentationHost::enable_trial_casting` admits enemy ally-targeted spells
+  (`target_mode` `1 | 2`).
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 
@@ -2300,10 +2307,12 @@ deduction), `0x4f2690` (`ApplySkill` special IDs), `0x4ef0f6` (`0x1006`), and
 and items from `StealPool` with immediate `PersistentState` inventory sync),
 `0x1006` (洒金笺: heals `slot0.level * 2 + 40` HP and deducts healed amount in money),
 `0x1069` (heals caster for 50% of target HP lost), `0x10d0` (restores caster MP by
-`abs(hp_change)`), `0x10d1` (倾国银弹波: requires and deducts money), and prerequisites
-`0, 1, 2, 9, 10, 16` (HP/Qi/MP/Level/Money/Item `0x17e1` with immediate inventory
-sync); `0x1132` (unverified target flags `+0x56e/+0x56f`) and prerequisites `3..=8`
-remain cleanly gated. Verified with portable unit tests
+`abs(hp_change)`), `0x10d1` (倾国银弹波: requires and deducts money), `0x1132`
+(`0x4f26d3`/`0x4ecb9b..0x4ecc3a`: arms 4-turn HP drain `+0x56e`/`+0x56f` dealing
+5%/10%/15%/0% of target max HP per accepted turn and healing slot 3 by `-delta`),
+and prerequisites `0, 1, 2, 9, 10, 16` (HP/Qi/MP/Level/Money/Item `0x17e1` with
+immediate inventory sync); prerequisites `3..=8` remain cleanly gated. Verified with
+portable unit tests
 `special_skills_and_prerequisites_match_native_hooks`,
 `skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled`, and
 `skill_list_to_command_execution_and_cancel_roundtrip` across both full PAL3/PAL3A

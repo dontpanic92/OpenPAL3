@@ -1995,7 +1995,7 @@ impl BattleCommands {
                 let queue = &mut self.queue;
                 let poison = self
                     .battle
-                    .process_poison_turn_with_notices(slot, visible[slot], |target, notice| {
+                    .process_poison_turn_with_notices(slot, visible, |target, notice| {
                         publish(queue, target, notice)
                     })
                     .unwrap();
@@ -5728,13 +5728,6 @@ mod tests {
         ));
         let battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
         let mut commands = BattleCommands::new(battle);
-
-        // Unverified target-flag skill (0x1132) stays gated.
-        assert!(
-            commands
-                .queue_player_skill(0, 0x1132, SpellTargets::Single(5), None, &data)
-                .is_err()
-        );
 
         // Single-ally skill applies percent HP heal (+30% of 200 = +60) and deducts 25 Qi.
         let id = commands

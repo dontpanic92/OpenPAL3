@@ -95,6 +95,10 @@ pub struct PhysicalActor {
     pub sleep_remaining: i16,
     /// Native condition 18 (`conditions[17]`, `0x4f429b`): Chaos (`乱`, auto-attacks random alive non-self actor).
     pub chaos: bool,
+    /// Native `0x4f26e5` / `0x4ecb9b` (`+0x56e`/`+0x56f`): skill `0x1132`
+    /// multi-turn HP drain active flag and tick counter (`0..=4`).
+    pub drain_active: bool,
+    pub drain_ticks: u8,
     pub counter: bool,
     pub critical_bonus_percent: f32,
     /// Native `0x4edf10` (`+0x29c`, `combat_percentages[3]`): throw-item hit bonus % (`0x4f98b0(1)`).
@@ -419,6 +423,8 @@ impl PhysicalActor {
             sleep: false,
             sleep_remaining: 0,
             chaos: false,
+            drain_active: false,
+            drain_ticks: 0,
             counter: false,
             critical_bonus_percent: 0.0,
             throw_hit_bonus_percent: 0.0,
@@ -2006,8 +2012,7 @@ impl BattleState {
         if def.kind != 0 || !def.usable_by[source] {
             return Err(SpellError::UnsupportedKind);
         }
-        // Native 0x4f26d3 (0x1132) toggles unverified target flags +0x56e/+0x56f.
-        if def.id == 0x1132 || !matches!(def.target_mode, 1..=4) {
+        if !matches!(def.target_mode, 1..=4) {
             return Err(SpellError::UnsupportedKind);
         }
         if caster.vitals.current.qi < def.qi_cost || caster.vitals.current.mp < def.mp_cost {
@@ -2074,7 +2079,7 @@ impl BattleState {
         }
         let has_condition = def.conditions[..24].iter().any(|&v| v != 0) || can_revive;
         let has_resource = def.resource_amounts[..3].iter().any(|&v| v != 0);
-        let has_special_effect = matches!(def.id, 0x1005 | 0x1006);
+        let has_special_effect = matches!(def.id, 0x1005 | 0x1006 | 0x1132);
         if def.resource_amounts[3..].iter().any(|&v| v != 0)
             || (!has_resource && !has_condition && !has_special_effect)
         {
@@ -2445,6 +2450,12 @@ impl BattleState {
                             .vitals
                             .change_mp_with_notices(mp_gain, false, |n| publish(source, n));
                 }
+            } else if def.id == 0x1132 {
+                // Native 0x4f26d3..0x4f26f6: arm per-turn HP drain (`+0x56e = 1, +0x56f = 0`).
+                if let Some(actor) = self.actors[target].as_mut() {
+                    actor.drain_active = true;
+                    actor.drain_ticks = 0;
+                }
             }
             // Native 0x4f1673 -> 0x4f17c0 (`0x1005` steal).
             if def.id == 0x1005 {
@@ -2771,13 +2782,13 @@ impl BattleState {
     /// The host must honor native idle/UI/round-limit gates; elapsed time and
     /// readiness alone must not synthesize extra poison ticks.
     pub fn process_poison_turn(&mut self, slot: usize) -> Result<Vec<PoisonTick>, SpellError> {
-        self.process_poison_turn_with_notices(slot, false, |_, _| false)
+        self.process_poison_turn_with_notices(slot, [false; ACTOR_SLOTS], |_, _| false)
     }
 
     pub(super) fn process_poison_turn_with_notices(
         &mut self,
         slot: usize,
-        visible: bool,
+        visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(usize, ResourceNotice) -> bool,
     ) -> Result<Vec<PoisonTick>, SpellError> {
         self.actor(slot).ok_or(SpellError::InvalidActor)?;
@@ -2805,7 +2816,7 @@ impl BattleState {
                 0
             };
             let hp_change = if effect_requested {
-                self.apply_hp_with_notices(slot, delta, -1, visible, &mut publish)
+                self.apply_hp_with_notices(slot, delta, -1, visible[slot], &mut publish)
             } else {
                 0
             };
@@ -2856,6 +2867,32 @@ impl BattleState {
             let speed = actor.effective_speed();
             self.timeline.update_speed(slot, speed);
         }
+        // Native 0x4ecb9b..0x4ecc3a: skill 0x1132 per-turn HP drain (`+0x56e`/`+0x56f`).
+        // Increments tick counter (1..=4), deactivates at 4, drains 5%/10%/15%/0% of
+        // target max HP (f32 constant multiply truncated toward zero), and heals slot 3.
+        let drain_delta = self.actors[slot].as_mut().and_then(|actor| {
+            if !actor.drain_active {
+                return None;
+            }
+            actor.drain_ticks = actor.drain_ticks.wrapping_add(1);
+            if actor.drain_ticks >= 4 {
+                actor.drain_active = false;
+            }
+            let neg_max = -actor.vitals.maximum.hp;
+            let delta = match actor.drain_ticks {
+                1 => (f64::from(neg_max) * f64::from(0.05_f32)) as i32,
+                2 => (f64::from(neg_max) * f64::from(0.10_f32)) as i32,
+                3 => (f64::from(neg_max) * f64::from(0.15_f32)) as i32,
+                _ => 0,
+            };
+            Some(delta)
+        });
+        if let Some(delta) = drain_delta {
+            self.apply_hp_with_notices(slot, delta, 3, visible[slot], &mut publish);
+            if self.actors[3].is_some() {
+                self.apply_hp_with_notices(3, -delta, -1, visible[3], &mut publish);
+            }
+        }
         // Native 0x4ecc3f..0x4ecd10: per-turn equipment HP/Qi/MP % regeneration
         // (`+0x2a0/+0x2a4/+0x2a8`) when alive and below max.
         let regen = self.actors[slot].as_ref().and_then(|a| {
@@ -2871,7 +2908,7 @@ impl BattleState {
             if hp_pct > 0.0 && cur.hp < max.hp {
                 let delta = (f64::from(max.hp) * f64::from(hp_pct) * f64::from(0.01f32)) as i32;
                 if delta > 0 {
-                    self.apply_hp_with_notices(slot, delta, -1, visible, &mut publish);
+                    self.apply_hp_with_notices(slot, delta, -1, visible[slot], &mut publish);
                 }
             }
             if let Some(actor) = self.actors[slot].as_mut() {
@@ -3753,7 +3790,7 @@ mod tests {
             make_skill(0x10d0, 3, -80, -1, 0),     // MP drain (abs(hp_change))
             make_skill(0x10d1, 3, -200, 10, 1000), // 倾国银弹波 (1000 money cost)
             make_skill(0x10f0, 3, -50, 16, 1),     // prereq 16 (item 0x17e1)
-            make_skill(0x1132, 3, -50, -1, 0),     // unverified target flags -> stays gated
+            make_skill(0x1132, 3, -50, -1, 0),     // 4-turn HP drain (5%/10%/15%/0%) to slot 3
         ]);
         let mut magic = MagicState::default();
         for id in [0x1005, 0x1006, 0x1069, 0x10d0, 0x10d1, 0x10f0, 0x1132] {
@@ -3796,14 +3833,71 @@ mod tests {
         };
         actors[5] = Some(enemy);
 
+        let mut zixuan = PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 500,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        zixuan.level = 10;
+        actors[3] = Some(zixuan);
         let mut battle =
             BattleState::new(actors, Opening::PartyReady, 1, 1500).with_party_magic(magic);
 
-        // 0x1132 remains gated.
+        // 0x1132 arms 4-turn HP drain (5%/10%/15%/0% of target max HP) healing slot 3.
+        battle
+            .resolve_player_skill(0, 0x1132, SpellTargets::Single(5), None, &data)
+            .unwrap();
+        assert!(battle.actor(5).unwrap().drain_active);
+        assert_eq!(battle.actor(5).unwrap().drain_ticks, 0);
+        let enemy_hp_after_cast = battle.actor(5).unwrap().vitals.current.hp;
+        // Tick 1: -5% of 1000 = -50, slot 3 +50 (100 -> 150).
+        battle.process_poison_turn(5).unwrap();
         assert_eq!(
-            battle.validate_player_skill(0, 0x1132, SpellTargets::Single(5), None, &data),
-            Err(SpellError::UnsupportedKind)
+            battle.actor(5).unwrap().vitals.current.hp,
+            enemy_hp_after_cast - 50
         );
+        assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 150);
+        assert!(battle.actor(5).unwrap().drain_active);
+        // Tick 2: -10% of 1000 = -100, slot 3 +100 (150 -> 250).
+        battle.process_poison_turn(5).unwrap();
+        assert_eq!(
+            battle.actor(5).unwrap().vitals.current.hp,
+            enemy_hp_after_cast - 150
+        );
+        assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 250);
+        assert!(battle.actor(5).unwrap().drain_active);
+        // Tick 3: -15% of 1000 = -150, slot 3 +150 (250 -> 400).
+        battle.process_poison_turn(5).unwrap();
+        assert_eq!(
+            battle.actor(5).unwrap().vitals.current.hp,
+            enemy_hp_after_cast - 300
+        );
+        assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 400);
+        assert!(battle.actor(5).unwrap().drain_active);
+        // Tick 4: 0% delta and deactivates (+0x56e = 0).
+        battle.process_poison_turn(5).unwrap();
+        assert_eq!(
+            battle.actor(5).unwrap().vitals.current.hp,
+            enemy_hp_after_cast - 300
+        );
+        assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 400);
+        assert!(!battle.actor(5).unwrap().drain_active);
+        assert_eq!(battle.actor(5).unwrap().drain_ticks, 4);
+        // Tick 5: inactive, no further drain.
+        battle.process_poison_turn(5).unwrap();
+        assert_eq!(
+            battle.actor(5).unwrap().vitals.current.hp,
+            enemy_hp_after_cast - 300
+        );
+        assert_eq!(battle.actor(3).unwrap().vitals.current.hp, 400);
+        assert_eq!(battle.actor(5).unwrap().drain_ticks, 4);
 
         // 0x1005 steals money + item from enemy steal_pool.
         let rep = battle

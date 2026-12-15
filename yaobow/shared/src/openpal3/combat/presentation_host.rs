@@ -8513,6 +8513,10 @@ impl BattlePresentationHost {
                     bail!("Unsupported trial spell money-shield presentation");
                 }
                 let targets = match spell.target_mode {
+                    1 => super::magic::SpellTargets::Single(source),
+                    2 => super::magic::SpellTargets::Group(std::array::from_fn(|slot| {
+                        slot >= 5 && actors[slot].is_some()
+                    })),
                     3 => super::magic::SpellTargets::Single(
                         (0..5)
                             .find(|&slot| actors[slot].is_some())

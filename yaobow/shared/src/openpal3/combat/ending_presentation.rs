@@ -88,9 +88,7 @@ impl VictoryPose {
         entity: &ComRc<IEntity>,
     ) -> Result<()> {
         let actor = battle.actor(slot).context("Missing victory survivor")?;
-        // Conditions14/17 skip the native pose, but are not yet represented by
-        // this bounded physical host. Do not silently animate those actors.
-        if !matches!(slot, 0 | 4)
+        if slot >= 5
             || !actor.vitals.enabled
             || actor.vitals.current.hp <= 0
             || actor.vitals.removed
@@ -309,6 +307,14 @@ impl SurvivorGroup {
                 }
                 1 => {
                     if pose.is_none() {
+                        // Native 0x501da4..0x501e22: Sleep (17) and Hold (14) skip appending
+                        // actor task 0x50fa20 ("z20") and complete the pose step immediately.
+                        if battle
+                            .actor(slot)
+                            .is_some_and(|actor| actor.sleep || actor.cannot_evade)
+                        {
+                            return Ok(true);
+                        }
                         *pose = Some(VictoryPose::start_with_guard(
                             battle,
                             slot,
@@ -337,9 +343,9 @@ impl SurvivorGroup {
                 2 => {
                     // Native release is unconditional. Never let a stale
                     // group reach it after a newer animation has taken over.
-                    pose.as_mut()
-                        .context("Missing survivor pose at release")?
-                        .advance(battle, true)?;
+                    if let Some(pose) = pose.as_mut() {
+                        pose.advance(battle, true)?;
+                    }
                     Ok(true)
                 }
                 _ => unreachable!(),
