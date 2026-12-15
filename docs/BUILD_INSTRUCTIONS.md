@@ -78,17 +78,17 @@ cargo test -p shared --features all-games,tools,agent
 
 ### 视频解码后端
 
-默认构建通过 `video-ffmpeg` feature 使用 FFmpeg，因此仍需按照各平台章节安装
-FFmpeg。仓库同时包含实验性的纯 Rust Bink 1 后端：
+默认构建通过 `video-bink` feature 使用纯 Rust Bink 1 后端（`infinitier_bik_decoder`），
+解码 BIK、DCT/RDFT 音频并接入现有 `VideoStream` 接口，不需要 vcpkg、libclang 或 FFmpeg。
+
+如需切换回 FFmpeg 后端，可在安装各平台 FFmpeg 依赖后通过 `video-ffmpeg` feature 启用：
 
 ```bash
 cargo check -p yaobow --no-default-features \
-  --features pal4,video-bink --all-targets
+  --features all-games,launcher,agent,video-ffmpeg --all-targets
 ```
 
-`video-bink` 通过 `infinitier_bik_decoder` 解码 BIK、DCT/RDFT 音频并接入现有
-`VideoStream` 接口，不需要 vcpkg、libclang 或 FFmpeg。该后端目前用于原型验证；
-正式运行仍默认使用 `video-ffmpeg`。两个 features 同时启用时优先选择纯 Rust 后端。
+两个 features 同时启用时优先选择纯 Rust 的 `video-bink` 后端。
 
 ---
 
