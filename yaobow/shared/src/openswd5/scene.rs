@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crosscom::ComRc;
-use fileformats::swd5::fld::FldTrigger;
+use fileformats::swd5::{fld::FldTrigger, msk::MskFile};
 use radiance::{
     comdef::{
         IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IHAnimBoneComponent,
@@ -156,6 +156,7 @@ pub struct Swd5Scene {
     roles: HashMap<i32, Swd5Role>,
     traps: HashMap<i32, Swd5Trap>,
     triggers: Vec<FldTrigger>,
+    walkmesh: Option<MskFile>,
 }
 
 impl Swd5Scene {
@@ -163,6 +164,7 @@ impl Swd5Scene {
         let fld = asset_loader.load_fld(map_id)?;
         let map = asset_loader.load_map(fld.map_file.to_string())?;
         let scene = asset_loader.load_scene_dff(&map.model_chunk.model_file.to_string())?;
+        let walkmesh = asset_loader.load_msk(map_id);
         scene.camera_mut().set_fov43(60_f32.to_radians());
 
         Ok(Self {
@@ -176,7 +178,14 @@ impl Swd5Scene {
             roles: HashMap::new(),
             traps: HashMap::new(),
             triggers: fld.triggers,
+            walkmesh,
         })
+    }
+
+    pub fn ground_y(&self, x: f32, z: f32, ref_y: Option<f32>) -> Option<f32> {
+        self.walkmesh
+            .as_ref()?
+            .sample_ground_y(x, z, ref_y, 6.0, 10.0)
     }
 
     pub fn triggers(&self) -> &[FldTrigger] {
@@ -225,14 +234,24 @@ impl Swd5Scene {
         best
     }
 
-    /// Player-driven movement in free-roam mode. Moves `role_id` by `delta`,
-    /// faces `yaw_deg`, and returns the new world position.
+    /// Player-driven movement in free-roam mode. Resolves `delta` against the
+    /// scene's `.msk` walkmesh (snapping Y to ground height and sliding along
+    /// boundaries/walls), faces `yaw_deg`, and returns the new world position.
     pub fn move_role_player(&mut self, role_id: i32, delta: Vec3, yaw_deg: f32) -> Option<Vec3> {
         let role = self.roles.get_mut(&role_id)?;
         role.move_target = None;
         role.rot_target = None;
-        role.position = Vec3::add(&role.position, &delta);
         role.direction_deg = yaw_deg;
+
+        if let Some(msk) = self.walkmesh.as_ref() {
+            let from = [role.position.x, role.position.y, role.position.z];
+            if let Some([nx, ny, nz]) = msk.resolve_move(from, [delta.x, delta.z]) {
+                role.position = Vec3::new(nx, ny, nz);
+            }
+        } else {
+            role.position = Vec3::add(&role.position, &delta);
+        }
+
         role.apply_transform();
         Some(role.position)
     }
@@ -401,7 +420,10 @@ impl Swd5Scene {
         };
     }
 
-    pub fn spawn_or_move_role(&mut self, asset_loader: &AssetLoader, role_id: i32, pos: Vec3) {
+    pub fn spawn_or_move_role(&mut self, asset_loader: &AssetLoader, role_id: i32, mut pos: Vec3) {
+        if let Some(msk) = self.walkmesh.as_ref() {
+            pos.y = msk.snap_spawn_y([pos.x, pos.y, pos.z]);
+        }
         if let Some(role) = self.roles.get_mut(&role_id) {
             role.position = pos;
             role.apply_transform();

@@ -18,6 +18,7 @@ use fileformats::{
         gll::GllFile,
         map::Map,
         mapsdat::{MapData, MapsData},
+        msk::MskFile,
     },
 };
 use mini_fs::{MiniFs, StoreExt};
@@ -381,6 +382,20 @@ impl AssetLoader {
         let content = self.vfs.read_to_end(&path)?;
         let map = Map::read(&mut Cursor::new(content))?;
         Ok(map)
+    }
+
+    pub fn load_msk(&self, map_id: i32) -> Option<MskFile> {
+        let map = self.maps.iter().find(|m| m.id as i32 == map_id)?;
+        let msk_name = Path::new(&map.file_name).with_extension("msk");
+        let path = format!("/Map/{}", msk_name.to_string_lossy());
+        let content = self.vfs.read_to_end(&path).ok()?;
+        match MskFile::read(&content) {
+            Ok(msk) => Some(msk),
+            Err(e) => {
+                log::warn!("Failed to parse walkmesh {}: {}", path, e);
+                None
+            }
+        }
     }
 
     fn main_script_path(&self) -> String {
