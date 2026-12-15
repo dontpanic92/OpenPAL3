@@ -26,13 +26,14 @@ use radiance::comdef::IDirector;
 
 use super::{
     service::Pal4Service,
+    session::PendingBattleRequest,
     transition::{Pal4TransitionAction, Pal4TransitionDirector},
 };
 
 /// Typed PAL4 mode graph. Each variant is one way to enter a game
 /// mode; [`route`] turns it into the director the scene manager
 /// installs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Pal4ModeIntent {
     /// The scripted start menu (renders `MainWindow.xml`, plays the
     /// menu BGM, offers New Game / Load Game). Falls back to the story
@@ -46,6 +47,43 @@ pub enum Pal4ModeIntent {
     /// (Load Game). The load is applied on the director's first
     /// advancing update.
     StoryFromSave { asset_path: String, slot: i32 },
+
+    /// A combat encounter that returns control to `return_director`
+    /// (the suspended story director) on completion.
+    Battle {
+        asset_path: String,
+        request: PendingBattleRequest,
+        return_director: ComRc<IDirector>,
+    },
+}
+
+impl std::fmt::Debug for Pal4ModeIntent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Pal4ModeIntent::StartMenu { asset_path } => f
+                .debug_struct("StartMenu")
+                .field("asset_path", asset_path)
+                .finish(),
+            Pal4ModeIntent::Story { asset_path } => f
+                .debug_struct("Story")
+                .field("asset_path", asset_path)
+                .finish(),
+            Pal4ModeIntent::StoryFromSave { asset_path, slot } => f
+                .debug_struct("StoryFromSave")
+                .field("asset_path", asset_path)
+                .field("slot", slot)
+                .finish(),
+            Pal4ModeIntent::Battle {
+                asset_path,
+                request,
+                ..
+            } => f
+                .debug_struct("Battle")
+                .field("asset_path", asset_path)
+                .field("request", request)
+                .finish(),
+        }
+    }
 }
 
 /// Coarse mode discriminant used as the registry key. Multiple intents
@@ -55,6 +93,7 @@ pub enum Pal4ModeIntent {
 pub enum Pal4ModeKind {
     StartMenu,
     Story,
+    Battle,
 }
 
 impl Pal4ModeIntent {
@@ -65,6 +104,7 @@ impl Pal4ModeIntent {
             Pal4ModeIntent::Story { .. } | Pal4ModeIntent::StoryFromSave { .. } => {
                 Pal4ModeKind::Story
             }
+            Pal4ModeIntent::Battle { .. } => Pal4ModeKind::Battle,
         }
     }
 }
@@ -185,6 +225,24 @@ impl Pal4ModeRegistry {
                         }
                     }
                     other => unreachable_intent(Pal4ModeKind::Story, &other),
+                },
+            ),
+        );
+
+        factories.insert(
+            Pal4ModeKind::Battle,
+            Box::new(
+                |service: &Pal4Service, intent: Pal4ModeIntent| match intent {
+                    Pal4ModeIntent::Battle {
+                        asset_path,
+                        request,
+                        return_director,
+                    } => {
+                        let battle =
+                            service.build_battle_director(&asset_path, request, return_director);
+                        ComRc::<IDirector>::from_object(battle)
+                    }
+                    other => unreachable_intent(Pal4ModeKind::Battle, &other),
                 },
             ),
         );

@@ -1,0 +1,388 @@
+//! `Pal4BattleDirector` — game-mode director owning a live PAL4 battle.
+//!
+//! Lifecycle:
+//! - Pushes a fresh combat scene onto `ISceneManager` on `activate()`
+//!   (leaving the underlying world scene intact on the stack).
+//! - Advances `BattleSimulation` each `update(delta_sec)`, handles
+//!   player keyboard/UI commands, and computes + applies `BattleSettlement`
+//!   to `Pal4PersistentState` when the battle concludes.
+//! - On `Done`, bumps `session.combat_generation()` via
+//!   `session.finish_battle(...)` (unblocking any yielded `giStartCombat`
+//!   AngelScript continuation) and returns `Some(return_director)` to
+//!   resume `OpenPAL4Director`.
+//! - Pops the combat scene on `deactivate()`, restoring the world scene.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use crosscom::ComRc;
+use radiance::{
+    audio::{AudioEngine, AudioMemorySource, Codec},
+    comdef::{IDirector, IDirectorImpl, ISceneExt, ISceneManager, IUiHost, IUiLayerImpl},
+    input::{InputEngine, Key},
+    math::Vec3,
+    scene::CoreScene,
+};
+
+use crate::openpal4::{
+    asset_loader::AssetLoader,
+    comdef::IPal4BattleDirectorImpl,
+    session::{Pal4Session, PendingBattleRequest},
+};
+
+use super::{
+    BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
+    CombatSide, CombatTarget, CombatantId,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BattleDirectorPhase {
+    Fighting,
+    Ending,
+    Done,
+}
+
+pub struct Pal4BattleDirector {
+    loader: Rc<AssetLoader>,
+    scene_manager: ComRc<ISceneManager>,
+    input: Rc<RefCell<dyn InputEngine>>,
+    audio: Rc<dyn AudioEngine>,
+    session: Rc<RefCell<Pal4Session>>,
+    return_director: ComRc<IDirector>,
+    source_monster_name: Option<String>,
+    bgm_name: Option<String>,
+
+    sim: RefCell<BattleSimulation>,
+    settlement: RefCell<Option<BattleSettlement>>,
+    phase: Cell<BattleDirectorPhase>,
+    ending_timer: Cell<f32>,
+    pushed_scene: Cell<bool>,
+    finished_notified: Cell<bool>,
+    bgm_source: RefCell<Option<Box<dyn AudioMemorySource>>>,
+    selected_target: Cell<Option<CombatantId>>,
+    event_log: RefCell<Vec<CombatEvent>>,
+}
+
+ComObject_Pal4BattleDirector!(super::Pal4BattleDirector);
+
+impl Pal4BattleDirector {
+    pub fn new(
+        loader: Rc<AssetLoader>,
+        scene_manager: ComRc<ISceneManager>,
+        input: Rc<RefCell<dyn InputEngine>>,
+        audio: Rc<dyn AudioEngine>,
+        session: Rc<RefCell<Pal4Session>>,
+        return_director: ComRc<IDirector>,
+        request: PendingBattleRequest,
+    ) -> Self {
+        let catalog = loader.combat_catalog().unwrap_or_else(|e| {
+            log::warn!("Pal4BattleDirector: failed to load combat catalog ({e}); using defaults");
+            Rc::new(super::catalog::CombatCatalog::default())
+        });
+        let gameplay = loader.gameplay_catalog().unwrap_or_else(|e| {
+            log::warn!("Pal4BattleDirector: failed to load gameplay catalog ({e}); using defaults");
+            Rc::new(crate::openpal4::gameplay::GameplayCatalog::default())
+        });
+        let bgm_name = request.config.bgm.clone().filter(|s| !s.is_empty());
+        let mut config = request.config;
+        if let Some(seed) = request.seed {
+            config.rng_seed = seed;
+        }
+        let mut monster_ids: Vec<i32> = request.monsters.iter().map(|&(id, _)| id).collect();
+        if monster_ids.is_empty() {
+            // Fallback to first monster in catalog if script called giStartCombat without monsters.
+            if let Some(&first_id) = catalog.monsters.keys().next() {
+                monster_ids.push(first_id);
+            } else {
+                monster_ids.push(1);
+            }
+        }
+        let sim = {
+            let sess = session.borrow();
+            BattleSimulation::from_party_and_monsters(
+                gameplay,
+                catalog,
+                sess.state(),
+                &monster_ids,
+                config,
+            )
+            .expect("Pal4BattleDirector: failed to construct BattleSimulation")
+        };
+
+        Self {
+            loader,
+            scene_manager,
+            input,
+            audio,
+            session,
+            return_director,
+            source_monster_name: request.source_monster_name,
+            bgm_name,
+            sim: RefCell::new(sim),
+            settlement: RefCell::new(None),
+            phase: Cell::new(BattleDirectorPhase::Fighting),
+            ending_timer: Cell::new(0.0),
+            pushed_scene: Cell::new(false),
+            finished_notified: Cell::new(false),
+            bgm_source: RefCell::new(None),
+            selected_target: Cell::new(None),
+            event_log: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub fn sim(&self) -> std::cell::Ref<'_, BattleSimulation> {
+        self.sim.borrow()
+    }
+
+    pub fn sim_mut(&self) -> std::cell::RefMut<'_, BattleSimulation> {
+        self.sim.borrow_mut()
+    }
+
+    pub fn phase(&self) -> BattleDirectorPhase {
+        self.phase.get()
+    }
+
+    pub fn settlement(&self) -> Option<BattleSettlement> {
+        self.settlement.borrow().clone()
+    }
+
+    pub fn submit_command(&self, actor_id: CombatantId, cmd: CombatCommand) -> bool {
+        match self.sim.borrow_mut().submit_command(actor_id, cmd) {
+            Ok(events) => {
+                self.push_events(events);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn dismiss_ending(&self) {
+        if self.phase.get() == BattleDirectorPhase::Ending {
+            self.phase.set(BattleDirectorPhase::Done);
+        }
+    }
+
+    fn push_events(&self, events: Vec<CombatEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let mut log = self.event_log.borrow_mut();
+        log.extend(events);
+        if log.len() > 64 {
+            let drain = log.len() - 64;
+            log.drain(0..drain);
+        }
+    }
+
+    fn first_alive_enemy(&self) -> Option<CombatantId> {
+        let sim = self.sim.borrow();
+        sim.alive_ids(CombatSide::Enemy).into_iter().next()
+    }
+
+    fn active_target(&self) -> Option<CombatantId> {
+        let sim = self.sim.borrow();
+        if let Some(id) = self.selected_target.get() {
+            if sim
+                .combatant(id)
+                .is_some_and(|c| c.side == CombatSide::Enemy && c.alive())
+            {
+                return Some(id);
+            }
+        }
+        let first = sim.alive_ids(CombatSide::Enemy).into_iter().next();
+        self.selected_target.set(first);
+        first
+    }
+
+    fn start_bgm(&self) {
+        let Some(ref bgm) = self.bgm_name else {
+            return;
+        };
+        if let Ok(data) = self.loader.load_music(bgm) {
+            let mut src = self.audio.create_source();
+            src.set_data(data, Codec::Mp3);
+            src.play(true);
+            *self.bgm_source.borrow_mut() = Some(src);
+        } else {
+            log::debug!("Pal4BattleDirector: combat BGM '{}' not found", bgm);
+        }
+    }
+
+    fn stop_bgm(&self) {
+        if let Some(mut src) = self.bgm_source.borrow_mut().take() {
+            src.stop();
+        }
+    }
+
+    fn handle_keyboard(&self) {
+        let input = self.input.borrow();
+        let confirm = input.get_key_state(Key::Space).pressed();
+        let defend = input.get_key_state(Key::D).pressed();
+        let flee = input.get_key_state(Key::F).pressed();
+        let auto_toggle = input.get_key_state(Key::A).pressed();
+        let quick = input.get_key_state(Key::Q).pressed();
+        drop(input);
+
+        match self.phase.get() {
+            BattleDirectorPhase::Ending => {
+                if confirm {
+                    self.phase.set(BattleDirectorPhase::Done);
+                }
+            }
+            BattleDirectorPhase::Fighting => {
+                if auto_toggle {
+                    let mut sim = self.sim.borrow_mut();
+                    sim.config.auto_fight = !sim.config.auto_fight;
+                    if sim.config.auto_fight {
+                        if let BattlePhase::AwaitingPlayerCommand(_) = sim.phase {
+                            sim.phase = BattlePhase::AtbRunning;
+                        }
+                    }
+                    return;
+                }
+                if quick {
+                    let events = self.sim.borrow_mut().run_quick_combat(500);
+                    self.push_events(events);
+                    return;
+                }
+                let waiting = match self.sim.borrow().phase {
+                    BattlePhase::AwaitingPlayerCommand(id) => Some(id),
+                    _ => None,
+                };
+                if let Some(actor_id) = waiting {
+                    if confirm {
+                        if let Some(target) = self.active_target() {
+                            self.submit_command(actor_id, CombatCommand::Attack { target });
+                        }
+                    } else if defend {
+                        self.submit_command(actor_id, CombatCommand::Defend);
+                    } else if flee {
+                        self.submit_command(actor_id, CombatCommand::Flee);
+                    }
+                }
+            }
+            BattleDirectorPhase::Done => {}
+        }
+    }
+
+    fn finalize_battle_settlement(&self) {
+        if self.settlement.borrow().is_some() {
+            return;
+        }
+        let gameplay = self
+            .loader
+            .gameplay_catalog()
+            .unwrap_or_else(|_| Rc::new(crate::openpal4::gameplay::GameplayCatalog::default()));
+        let mut sim = self.sim.borrow_mut();
+        let mut settlement = BattleSettlement::compute(&mut sim);
+        {
+            let mut session = self.session.borrow_mut();
+            settlement.apply_to_persistent_state(&sim, session.state_mut(), &gameplay);
+        }
+        log::info!(
+            "PAL4 battle ended: outcome={:?} grade={} exp={:?} money=+{} items={}",
+            settlement.outcome,
+            settlement.grade.label(),
+            settlement.exp_per_role,
+            settlement.money_gained,
+            settlement.items_gained.len(),
+        );
+        *self.settlement.borrow_mut() = Some(settlement);
+    }
+
+    fn notify_session_finished(&self) {
+        if self.finished_notified.replace(true) {
+            return;
+        }
+        let outcome = self.sim.borrow().outcome();
+        let settlement = self
+            .settlement
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| BattleSettlement::compute(&mut self.sim.borrow_mut()));
+        self.session
+            .borrow()
+            .finish_battle(outcome, settlement, self.source_monster_name.clone());
+    }
+}
+
+impl IPal4BattleDirectorImpl for Pal4BattleDirector {}
+
+impl IDirectorImpl for Pal4BattleDirector {
+    fn activate(&self) {
+        let enemy_count = self.sim.borrow().alive_ids(CombatSide::Enemy).len();
+        log::info!(
+            "Pal4BattleDirector::activate: scene='{}' monsters={}",
+            self.sim.borrow().config.combat_scene,
+            enemy_count
+        );
+        // Push a fresh combat scene on top of the preserved world scene.
+        let scene = CoreScene::create();
+        {
+            let mut cam = scene.camera_mut();
+            cam.set_fov43(45_f32.to_radians());
+            cam.transform_mut()
+                .set_position(&Vec3::new(0.0, 140.0, 260.0))
+                .look_at(&Vec3::new(0.0, 35.0, 0.0));
+        }
+        self.scene_manager.push_scene(scene);
+        self.pushed_scene.set(true);
+        self.start_bgm();
+    }
+
+    fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        self.handle_keyboard();
+
+        match self.phase.get() {
+            BattleDirectorPhase::Fighting => {
+                let events = self.sim.borrow_mut().tick(delta_sec * 1000.0);
+                self.push_events(events);
+                let outcome = self.sim.borrow().outcome();
+                if outcome != BattleOutcome::Ongoing {
+                    self.finalize_battle_settlement();
+                    if outcome == BattleOutcome::Fled {
+                        self.phase.set(BattleDirectorPhase::Done);
+                    } else {
+                        self.ending_timer.set(0.0);
+                        self.phase.set(BattleDirectorPhase::Ending);
+                    }
+                }
+                None
+            }
+            BattleDirectorPhase::Ending => {
+                let elapsed = self.ending_timer.get() + delta_sec.max(0.0);
+                self.ending_timer.set(elapsed);
+                // Auto-dismiss after 2.5s in quick/auto mode so scripted
+                // auto-battles don't stall waiting for a keypress.
+                let auto_close = {
+                    let sim = self.sim.borrow();
+                    sim.config.auto_fight || sim.config.quick_combat
+                };
+                if auto_close && elapsed >= 2.5 {
+                    self.phase.set(BattleDirectorPhase::Done);
+                }
+                None
+            }
+            BattleDirectorPhase::Done => {
+                self.notify_session_finished();
+                Some(self.return_director.clone())
+            }
+        }
+    }
+
+    fn deactivate(&self) {
+        self.stop_bgm();
+        if self.pushed_scene.replace(false) {
+            let _ = self.scene_manager.pop_scene();
+        }
+    }
+}
+
+impl IUiLayerImpl for Pal4BattleDirector {
+    fn render(&self, _ui: ComRc<IUiHost>, _dt: f32) {
+        // Native CEGUI / ImGui combat UI is wired in the `combat-ui` milestone.
+        let _ = (self.first_alive_enemy(), CombatTarget::SelfOnly);
+    }
+}

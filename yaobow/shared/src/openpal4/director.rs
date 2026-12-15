@@ -772,6 +772,20 @@ impl IDirectorImpl for OpenPAL4Director {
     fn activate(&self) {
         self.transition_handoff.set(false);
 
+        // Apply post-battle field monster hide / flee-cooldown when
+        // returning from a field monster encounter.
+        let completed_monster = self
+            .vm
+            .borrow()
+            .vm_context
+            .session()
+            .take_completed_encounter_monster();
+        if let Some((monster_name, outcome)) = completed_monster {
+            self.scene
+                .borrow_mut()
+                .apply_encounter_result(&monster_name, outcome);
+        }
+
         // Idempotent: only push the placeholder Core scene if the
         // scene stack is empty. When the transition director hands
         // control back after an in-game `giArenaLoad`, the scene
@@ -1033,6 +1047,69 @@ impl IDirectorImpl for OpenPAL4Director {
         {
             self.transition_handoff.set(true);
             return Some(super::transition::build_in_game_transition(self));
+        }
+
+        // Tick field monster pursuit & contact encounters when exploring freely.
+        if advance {
+            let (can_trigger, leader_pos, catalog) = {
+                let vm = self.vm.borrow();
+                let ctx = &vm.vm_context;
+                let session = ctx.session();
+                let can_trigger = vm.is_idle()
+                    && !session.player_input_blocked()
+                    && !session.state().player_locked()
+                    && !session.has_pending_scene_load()
+                    && !session.has_pending_battle();
+                let leader = session.state().leader();
+                let leader_pos = self
+                    .scene
+                    .borrow()
+                    .get_player(leader)
+                    .transform()
+                    .borrow()
+                    .position();
+                let catalog = ctx.loader.combat_catalog().ok();
+                (can_trigger, leader_pos, catalog)
+            };
+            if let Some(req) = self.scene.borrow_mut().update_field_monsters(
+                effective_dt,
+                leader_pos,
+                can_trigger,
+                catalog.as_deref(),
+            ) {
+                self.vm.borrow().vm_context.session().request_battle(req);
+            }
+        }
+
+        // Scripted `giStartCombat`, field monster encounter, or agent
+        // `/v1/combat/start` armed `session.pending_battle`. Hand control
+        // to `Pal4BattleDirector`, keeping `self` alive as its return
+        // director and keeping the world scene on `scene_manager`'s stack.
+        let pending_battle = self.vm.borrow().vm_context.session().take_pending_battle();
+        if let Some(request) = pending_battle {
+            self.transition_handoff.set(true);
+            let (loader, scene_manager, input, audio, session) = {
+                let vm = self.vm.borrow();
+                let ctx = &vm.vm_context;
+                (
+                    ctx.loader.clone(),
+                    ctx.scene_manager.clone(),
+                    ctx.input.clone(),
+                    ctx.audio_engine.clone(),
+                    ctx.session_handle(),
+                )
+            };
+            let return_director = ComRc::<radiance::comdef::IDirector>::from_self(self);
+            let battle = super::combat::Pal4BattleDirector::new(
+                loader,
+                scene_manager,
+                input,
+                audio,
+                session,
+                return_director,
+                request,
+            );
+            return Some(ComRc::<radiance::comdef::IDirector>::from_object(battle));
         }
 
         None

@@ -101,7 +101,7 @@ pub struct Pal4VmContext {
     pub(crate) dialog_box: DialogBox,
 
     component_factory: Rc<dyn ComponentFactory>,
-    audio_engine: Rc<dyn AudioEngine>,
+    pub(crate) audio_engine: Rc<dyn AudioEngine>,
     video_player: Box<VideoPlayer>,
     /// Currently playing background music. The engine auto-ticks the
     /// underlying source via its weak-source list, so we only need to

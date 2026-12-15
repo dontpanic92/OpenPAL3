@@ -3,32 +3,71 @@ use crate::{
     scripting::angelscript::{ContinuationState, ScriptVm},
 };
 
-use super::{Pal4FunctionState, map_player_slot};
+use super::{Pal4FunctionState, get_str, map_player_slot};
 use crate::openpal4::{rewards, states, vm_context::Pal4VmContext};
 
 pub(super) fn add_combat_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_monster_id:i32,_monster_type:i32);
+    as_params!(vm, monster_id: i32, monster_slot: i32);
+    log::info!(
+        "giAddCombatMonster: monster_id={} slot={}",
+        monster_id,
+        monster_slot
+    );
+    vm.vm_context
+        .session()
+        .add_staged_combat_monster(monster_id, monster_slot.max(0) as usize);
     Pal4FunctionState::Completed
 }
 
 pub(super) fn config_combat_param(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_is_auto_fight:i32,_auto_fight_skill_id:i32,_auto_fight_skill_percent:i32,_auto_fight_skill_target_count:i32);
+    as_params!(
+        vm,
+        is_auto_fight: i32,
+        auto_fight_skill_id: i32,
+        auto_fight_skill_percent: i32,
+        auto_fight_skill_target_count: i32
+    );
+    vm.vm_context.session().config_staged_combat_param(
+        is_auto_fight != 0,
+        auto_fight_skill_id,
+        auto_fight_skill_percent,
+        auto_fight_skill_target_count,
+    );
     Pal4FunctionState::Completed
 }
 
 pub(super) fn config_combat_bgm(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_bgm_name:i32);
+    as_params!(vm, bgm_str: i32);
+    if let Some(bgm) = get_str(vm, bgm_str as usize) {
+        vm.vm_context.session().config_staged_combat_bgm(bgm);
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn config_combat_camera(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_camera_name:i32);
+    as_params!(vm, camera_str: i32);
+    if let Some(cam) = get_str(vm, camera_str as usize) {
+        vm.vm_context.session().config_staged_combat_camera(cam);
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn start_combat(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_combat_id:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, combat_scene_str: i32);
+    let combat_scene = get_str(vm, combat_scene_str as usize).unwrap_or_default();
+    let baseline = vm.vm_context.session().combat_generation();
+    log::info!(
+        "giStartCombat: combat_scene='{}' (baseline={})",
+        combat_scene,
+        baseline
+    );
+    vm.vm_context.session().start_staged_combat(combat_scene);
+    Pal4FunctionState::Yield(Box::new(move |vm, _delta_sec| {
+        if vm.vm_context.session().combat_generation() == baseline {
+            return ContinuationState::Loop;
+        }
+        ContinuationState::Completed
+    }))
 }
 
 pub(super) fn add_property(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -289,7 +328,12 @@ pub(super) fn config_combat_ground_camera(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_camera_file_str:i32);
+    as_params!(vm, camera_file_str: i32);
+    if let Some(cam) = get_str(vm, camera_file_str as usize) {
+        vm.vm_context
+            .session()
+            .config_staged_combat_ground_camera(cam);
+    }
     Pal4FunctionState::Completed
 }
 
@@ -302,7 +346,10 @@ pub(super) fn config_combat_vip_monster(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, _monster_id: i32);
+    as_params!(vm, monster_id: i32);
+    vm.vm_context
+        .session()
+        .config_staged_combat_vip_monster(monster_id);
     Pal4FunctionState::Completed
 }
 

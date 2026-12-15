@@ -143,10 +143,8 @@ pub(super) fn system_exchange(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4
     Pal4FunctionState::Completed
 }
 
-pub(super) fn monster_stop_pursuit(
-    _: &str,
-    _vm: &mut ScriptVm<Pal4VmContext>,
-) -> Pal4FunctionState {
+pub(super) fn monster_stop_pursuit(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.scene.borrow_mut().stop_monster_pursuit();
     Pal4FunctionState::Completed
 }
 
@@ -230,7 +228,13 @@ pub(super) fn add_quest_complete_percentage(
 }
 
 pub(super) fn monster_set_hide(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_file_str:i32,_hide_monster :i32);
+    as_params!(vm, file_str: i32, hide_monster: i32);
+    if let Some(name) = get_str(vm, file_str as usize) {
+        vm.vm_context
+            .scene
+            .borrow_mut()
+            .set_monster_visible(&name, hide_monster == 0);
+    }
     Pal4FunctionState::Completed
 }
 
@@ -292,7 +296,13 @@ pub(super) fn effect_stop_with_obj(_: &str, vm: &mut ScriptVm<Pal4VmContext>) ->
 }
 
 pub(super) fn monster_set_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_monster_file_str:i32,_visible_monster:i32);
+    as_params!(vm, monster_file_str: i32, visible_monster: i32);
+    if let Some(name) = get_str(vm, monster_file_str as usize) {
+        vm.vm_context
+            .scene
+            .borrow_mut()
+            .set_monster_visible(&name, visible_monster != 0);
+    }
     Pal4FunctionState::Completed
 }
 
@@ -313,14 +323,14 @@ pub(super) fn get_visible_object(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
 pub(super) fn get_visible_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, monster_file_str: i32);
     let name = get_str(vm, monster_file_str as usize).unwrap_or_default();
-    // Monsters are tracked alongside NPCs in the PAL4 scene.
-    let visible = vm
-        .vm_context
-        .scene
-        .borrow()
-        .get_npc(&name)
-        .map(|e| e.visible())
-        .unwrap_or(false);
+    let visible = {
+        let scene = vm.vm_context.scene.borrow();
+        scene
+            .get_monster(&name)
+            .or_else(|| scene.get_npc(&name))
+            .map(|e| e.visible())
+            .unwrap_or(false)
+    };
     vm.set_ret_value(if visible { 1 } else { 0 });
     Pal4FunctionState::Completed
 }

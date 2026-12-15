@@ -931,6 +931,25 @@ impl AssetLoader {
         Ok(NpcInfoFile::read(&mut cursor).with_context(|| format!("parsing npcInfo {}", path))?)
     }
 
+    pub fn load_monster_info(
+        &self,
+        scene_name: &str,
+        block_name: &str,
+    ) -> anyhow::Result<fileformats::npc::MonsterInfoFile> {
+        let path = format!(
+            "/gamedata/scenedata/{}/{}/mstInfo.mst",
+            scene_name, block_name,
+        );
+
+        let data = self
+            .vfs
+            .read_to_end(&path)
+            .with_context(|| format!("opening mstInfo {}", path))?;
+        let mut cursor = Cursor::new(data);
+        Ok(fileformats::npc::MonsterInfoFile::read(&mut cursor)
+            .with_context(|| format!("parsing mstInfo {}", path))?)
+    }
+
     pub fn load_video(&self, video_name: &str) -> anyhow::Result<Box<dyn SeekRead>> {
         let video_folder = match video_name.to_lowercase().as_str() {
             "1a.bik" | "end2.bik" | "pal4a.bik" => "VideoA",

@@ -835,7 +835,8 @@ impl Pal4Service {
         let asset_path = match &intent {
             Pal4ModeIntent::StartMenu { asset_path }
             | Pal4ModeIntent::Story { asset_path }
-            | Pal4ModeIntent::StoryFromSave { asset_path, .. } => asset_path.clone(),
+            | Pal4ModeIntent::StoryFromSave { asset_path, .. }
+            | Pal4ModeIntent::Battle { asset_path, .. } => asset_path.clone(),
         };
         let kind = intent.kind();
         match self.mode_registry.borrow().build(self, intent) {
@@ -901,6 +902,39 @@ impl Pal4Service {
     /// loader, AngelScript VM, agent bridge, debug bundle, and actor
     /// controller factory. Called by the mode router for
     /// [`Pal4ModeIntent::Story`] / [`Pal4ModeIntent::StoryFromSave`];
+    pub(crate) fn build_battle_director(
+        &self,
+        asset_path: &str,
+        request: crate::openpal4::session::PendingBattleRequest,
+        return_director: ComRc<IDirector>,
+    ) -> crate::openpal4::combat::Pal4BattleDirector {
+        let engine_rc = self.app.engine();
+        let engine = engine_rc.borrow();
+        let real_input = engine.input_engine();
+        let audio_engine = engine.audio_engine();
+        let scene_manager = engine.scene_manager().clone();
+        drop(engine);
+
+        #[cfg(feature = "agent")]
+        let input_engine: Rc<RefCell<dyn InputEngine>> = match &*self.agent_bridge.borrow() {
+            Some(bridge) => bridge.input_bridge.clone(),
+            None => real_input,
+        };
+        #[cfg(not(feature = "agent"))]
+        let input_engine = real_input;
+
+        let loader = self.loader_for(asset_path);
+        crate::openpal4::combat::Pal4BattleDirector::new(
+            loader,
+            scene_manager,
+            input_engine,
+            audio_engine,
+            self.session.clone(),
+            return_director,
+            request,
+        )
+    }
+
     /// the latter sets a pending load slot on the returned director
     /// before wrapping it.
     pub(crate) fn build_story_director(&self, asset_path: &str) -> OpenPAL4Director {

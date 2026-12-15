@@ -22,8 +22,39 @@ use std::rc::Rc;
 
 use radiance::math::{Transform, Vec3};
 
+use super::combat::{BattleConfig, BattleOutcome, BattleSettlement};
 use super::gameplay::GameplayCatalog;
 use super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
+
+/// Staged combat parameters accumulated by `giAddCombatMonster` and
+/// `giConfigCombat*` syscalls prior to `giStartCombat(combat_scene)`.
+#[derive(Debug, Clone, Default)]
+pub struct StagedCombatSetup {
+    /// `(monster_id, slot_0_to_5)` pairs added by `giAddCombatMonster`.
+    pub monsters: Vec<(i32, usize)>,
+    pub auto_fight: bool,
+    pub scripted_skill_id: Option<i32>,
+    pub scripted_skill_percent: i32,
+    pub scripted_target_count: i32,
+    pub bgm: Option<String>,
+    pub camera: Option<String>,
+    pub ground_camera: Option<String>,
+    pub vip_monster_id: Option<i32>,
+}
+
+/// Complete request to transition from Story mode into Battle mode,
+/// armed by `giStartCombat`, a field monster encounter, or the agent API.
+#[derive(Debug, Clone)]
+pub struct PendingBattleRequest {
+    pub config: BattleConfig,
+    /// `(monster_id, slot_0_to_5)` pairs to spawn into the battle.
+    pub monsters: Vec<(i32, usize)>,
+    /// Optional world monster entity name that triggered this encounter,
+    /// so Story mode can hide/disable it on Victory or apply cooldown on Flee.
+    pub source_monster_name: Option<String>,
+    /// Optional deterministic RNG seed (used by tests / agent API).
+    pub seed: Option<u64>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SystemAction {
@@ -144,6 +175,23 @@ pub struct Pal4SessionTransient {
     /// independent of the scene name so re-entering the same scene
     /// also unblocks.
     deferred_load_generation: Cell<u64>,
+
+    /// Staged combat setup accumulated by `giAddCombatMonster` and
+    /// `giConfigCombat*` before `giStartCombat`.
+    staged_combat: RefCell<StagedCombatSetup>,
+    /// Pending story → battle transition request. Drained by
+    /// `OpenPAL4Director::update` to hand off to `Pal4BattleDirector`.
+    pending_battle: RefCell<Option<PendingBattleRequest>>,
+    /// Generation counter bumped when a battle finishes and returns
+    /// control to Story mode (unblocks `giStartCombat` continuations).
+    combat_generation: Cell<u64>,
+    /// Outcome of the most recently completed battle.
+    last_battle_outcome: Cell<Option<BattleOutcome>>,
+    /// Full settlement of the most recently completed battle.
+    last_battle_settlement: RefCell<Option<BattleSettlement>>,
+    /// Name of the world monster that triggered the most recent battle,
+    /// consumed by Story mode on reactivation to hide/cooldown it.
+    completed_encounter_monster: RefCell<Option<(String, BattleOutcome)>>,
 }
 
 /// One active PAL4 playthrough. Owns the serializable game progress and
@@ -684,6 +732,123 @@ impl Pal4Session {
         self.transient.last_deferred_load_succeeded.get()
     }
 
+    // --- Combat staging & transition channels --------------------------
+
+    pub fn add_staged_combat_monster(&self, monster_id: i32, slot: usize) {
+        self.transient
+            .staged_combat
+            .borrow_mut()
+            .monsters
+            .push((monster_id, slot.min(5)));
+    }
+
+    pub fn config_staged_combat_param(
+        &self,
+        auto_fight: bool,
+        skill_id: i32,
+        skill_percent: i32,
+        target_count: i32,
+    ) {
+        let mut s = self.transient.staged_combat.borrow_mut();
+        s.auto_fight = auto_fight;
+        s.scripted_skill_id = (skill_id > 0).then_some(skill_id);
+        s.scripted_skill_percent = skill_percent;
+        s.scripted_target_count = target_count;
+    }
+
+    pub fn config_staged_combat_bgm(&self, bgm: String) {
+        if !bgm.is_empty() {
+            self.transient.staged_combat.borrow_mut().bgm = Some(bgm);
+        }
+    }
+
+    pub fn config_staged_combat_camera(&self, camera: String) {
+        if !camera.is_empty() {
+            self.transient.staged_combat.borrow_mut().camera = Some(camera);
+        }
+    }
+
+    pub fn config_staged_combat_ground_camera(&self, camera: String) {
+        if !camera.is_empty() {
+            self.transient.staged_combat.borrow_mut().ground_camera = Some(camera);
+        }
+    }
+
+    pub fn config_staged_combat_vip_monster(&self, monster_id: i32) {
+        if monster_id > 0 {
+            self.transient.staged_combat.borrow_mut().vip_monster_id = Some(monster_id);
+        }
+    }
+
+    /// Consume the staged combat setup and arm a pending battle transition.
+    pub fn start_staged_combat(&self, combat_scene: String) {
+        let staged = std::mem::take(&mut *self.transient.staged_combat.borrow_mut());
+        let config = BattleConfig {
+            combat_scene,
+            bgm: staged.bgm,
+            camera: staged.camera,
+            ground_camera: staged.ground_camera,
+            vip_monster_id: staged.vip_monster_id,
+            auto_fight: staged.auto_fight,
+            scripted_skill_id: staged.scripted_skill_id.unwrap_or(0),
+            scripted_skill_percent: staged.scripted_skill_percent,
+            scripted_target_count: staged.scripted_target_count,
+            ..BattleConfig::default()
+        };
+        self.request_battle(PendingBattleRequest {
+            config,
+            monsters: staged.monsters,
+            source_monster_name: None,
+            seed: None,
+        });
+    }
+
+    pub fn request_battle(&self, request: PendingBattleRequest) {
+        *self.transient.pending_battle.borrow_mut() = Some(request);
+    }
+
+    pub fn has_pending_battle(&self) -> bool {
+        self.transient.pending_battle.borrow().is_some()
+    }
+
+    pub fn take_pending_battle(&self) -> Option<PendingBattleRequest> {
+        self.transient.pending_battle.borrow_mut().take()
+    }
+
+    pub fn combat_generation(&self) -> u64 {
+        self.transient.combat_generation.get()
+    }
+
+    pub fn finish_battle(
+        &self,
+        outcome: BattleOutcome,
+        settlement: BattleSettlement,
+        source_monster_name: Option<String>,
+    ) {
+        self.transient.last_battle_outcome.set(Some(outcome));
+        *self.transient.last_battle_settlement.borrow_mut() = Some(settlement);
+        if let Some(name) = source_monster_name {
+            *self.transient.completed_encounter_monster.borrow_mut() = Some((name, outcome));
+        }
+        let prev = self.transient.combat_generation.get();
+        self.transient.combat_generation.set(prev.wrapping_add(1));
+    }
+
+    pub fn last_battle_outcome(&self) -> Option<BattleOutcome> {
+        self.transient.last_battle_outcome.get()
+    }
+
+    pub fn last_battle_settlement(&self) -> Option<BattleSettlement> {
+        self.transient.last_battle_settlement.borrow().clone()
+    }
+
+    pub fn take_completed_encounter_monster(&self) -> Option<(String, BattleOutcome)> {
+        self.transient
+            .completed_encounter_monster
+            .borrow_mut()
+            .take()
+    }
+
     /// Reset all cross-frame coordination channels. Called by
     /// [`load_slot`](Self::load_slot) before returning the snapshot,
     /// so a stale queued world-map pick / pending load / dialog
@@ -694,9 +859,11 @@ impl Pal4Session {
     /// that already captured a higher baseline).
     fn reset_transient(&mut self) {
         let prev_gen = self.transient.deferred_load_generation.get();
+        let prev_combat_gen = self.transient.combat_generation.get();
         let menu_host = self.transient.menu_host_available.get();
         self.transient = Pal4SessionTransient::default();
         self.transient.deferred_load_generation.set(prev_gen);
+        self.transient.combat_generation.set(prev_combat_gen);
         self.transient.menu_host_available.set(menu_host);
     }
 

@@ -1,8 +1,18 @@
 pub mod ai;
 pub mod battle;
 pub mod catalog;
+pub mod director;
 pub mod formulas;
 pub mod rng;
 pub mod settlement;
 pub mod skills;
 pub mod state;
+
+pub use battle::BattleSimulation;
+pub use director::{BattleDirectorPhase, Pal4BattleDirector};
+pub use rng::CombatRng;
+pub use settlement::{BattleSettlement, CombatGrade};
+pub use state::{
+    BattleConfig, BattleOutcome, BattlePhase, CombatCommand, CombatEvent, CombatSide, CombatTarget,
+    CombatantId,
+};

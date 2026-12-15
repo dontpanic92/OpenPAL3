@@ -46,3 +46,72 @@ impl NpcInfo {
         )
     }
 }
+
+/// PAL4 field monster placement file (`mstInfo.mst`).
+#[binrw]
+#[brw(little)]
+#[derive(Debug, Default)]
+pub struct MonsterInfoFile {
+    count: u32,
+
+    #[br(count = count)]
+    pub data: Vec<MonsterInfo>,
+}
+
+/// One field monster spawn entry in `mstInfo.mst`.
+#[binrw]
+#[brw(little)]
+#[derive(Debug)]
+pub struct MonsterInfo {
+    pub name: SizedString,
+    pub model_name: SizedString,
+    pub position: [f32; 3],
+    pub rotation: [f32; 3],
+    pub default_visible: i32,
+    pub alert_radius: f32,
+    pub patrol_radius: f32,
+    pub touch_radius: f32,
+    monster_id_count: u32,
+    #[br(count = monster_id_count)]
+    pub monster_ids: Vec<i32>,
+    pub behavior: Pal4NodeSection,
+    pub buffer_cache: Pal4NodeSection,
+}
+
+impl MonsterInfo {
+    pub fn max_pursuit_speed(&self) -> Option<f32> {
+        self.buffer_cache
+            .root
+            .as_ref()?
+            .get_property_by_name("AAB_MST_ESSBEH_max_pursuit_speed")?
+            .f32()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use binrw::BinRead;
+    use std::io::Cursor;
+    use std::path::Path;
+
+    #[test]
+    fn parses_real_pal4_mst_info_when_present() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let path =
+            Path::new(&home).join("data/PAL4/gamedata/scenedata/scenedata/m01/1/mstInfo.mst");
+        if !path.exists() {
+            return;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let mut cursor = Cursor::new(&bytes);
+        let parsed = MonsterInfoFile::read(&mut cursor).unwrap();
+        assert_eq!(cursor.position() as usize, bytes.len());
+        assert_eq!(parsed.data.len(), 8);
+        assert_eq!(parsed.data[0].name.to_string().unwrap(), "m01-01-01");
+        assert_eq!(parsed.data[0].model_name.to_string().unwrap(), "401");
+        assert_eq!(parsed.data[0].monster_ids, vec![2501, 2501]);
+    }
+}

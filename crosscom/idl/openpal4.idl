@@ -29,6 +29,13 @@ interface IPal4TransitionDirector: IDirector {
 [uuid(2b5c0e10-3d4f-4a72-9c81-8f2a6b4d7e91)]
 class Pal4TransitionDirector: IPal4TransitionDirector, IUiLayer {}
 
+[uuid(6d4e2a91-8b3c-4f10-a725-1c9e4f82b3a0)]
+interface IPal4BattleDirector: IDirector {
+}
+
+[uuid(9c1b7e42-5a8d-4e03-b614-2d7a9c5e1f83)]
+class Pal4BattleDirector: IPal4BattleDirector, IUiLayer {}
+
 [uuid(f6d70031-86e7-4efa-b1c5-5196063441ea)]
 interface IPal4ActorAnimationController: IComponent {
     void play_default();
