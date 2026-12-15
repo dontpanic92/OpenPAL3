@@ -281,6 +281,7 @@ pub fn build_snapshot(ctx: &Pal5DispatchCtx) -> StateSnapshot {
                 || context.is_battle_active()
                 || context.is_choice_active());
         snap.movie_playing = context.is_movie_playing();
+        snap.menu_tab = context.is_pause_menu_open().then_some(1);
         if let Some((speaker, text)) = context.dialog_text() {
             snap.dialog.open = true;
             snap.dialog.text = text.to_string();

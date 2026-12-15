@@ -169,6 +169,9 @@ pub struct Pal5ScriptContext {
     interactables: Vec<Interactable>,
     active_battle: Option<ActiveBattle>,
     active_choice: Option<ActiveChoice>,
+    pause_menu_open: bool,
+    pause_slot_summaries: [Option<String>; 5],
+    pause_status_msg: Option<String>,
 
     cam_eye: Vec3,
     cam_look: Vec3,
@@ -244,6 +247,9 @@ impl Pal5ScriptContext {
             interactables: Vec::new(),
             active_battle: None,
             active_choice: None,
+            pause_menu_open: false,
+            pause_slot_summaries: [None, None, None, None, None],
+            pause_status_msg: None,
             cam_eye: Vec3::new(0.0, 0.0, 0.0),
             cam_look: Vec3::new(0.0, 0.0, 1.0),
             cam_mode: CameraMode::Static,
@@ -382,6 +388,8 @@ impl Pal5ScriptContext {
         self.dialog = None;
         self.active_battle = None;
         self.active_choice = None;
+        self.pause_menu_open = false;
+        self.pause_status_msg = None;
         self.wide_screen = false;
         self.pending_script = None;
         self.sleep_sec = 0.0;
@@ -682,12 +690,20 @@ impl Pal5ScriptContext {
         }
 
         self.update_player_script_move(delta_sec);
-        let free_roam = self.player_control
+        let can_free_roam = self.player_control
             && !self.script_active
             && self.dialog.is_none()
             && self.active_battle.is_none()
             && self.active_choice.is_none()
             && !self.is_movie_playing();
+        if can_free_roam && self.input_engine.borrow().get_key_state(Key::Escape).pressed() {
+            self.pause_menu_open = !self.pause_menu_open;
+            self.pause_status_msg = None;
+            if self.pause_menu_open {
+                self.refresh_pause_slot_summaries();
+            }
+        }
+        let free_roam = can_free_roam && !self.pause_menu_open;
         if free_roam {
             self.update_player_exploration(delta_sec);
             if self.pending_script.is_none() {
@@ -715,6 +731,125 @@ impl Pal5ScriptContext {
         self.update_dialog();
         self.update_battle();
         self.update_choice();
+        self.update_pause_menu();
+    }
+
+    pub fn is_pause_menu_open(&self) -> bool {
+        self.pause_menu_open
+    }
+
+    fn refresh_pause_slot_summaries(&mut self) {
+        for idx in 0..5 {
+            let slot = (idx + 1) as i32;
+            let path = Self::save_slot_path(slot);
+            self.pause_slot_summaries[idx] = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Pal5SaveData>(&raw).ok())
+                .map(|data| {
+                    let map_label = self
+                        .asset_loader
+                        .map_name(data.map_id)
+                        .unwrap_or("unknown");
+                    let progress = data.flags.get(&5001).copied().unwrap_or(0);
+                    format!("{map_label} (进度 {progress}, {} 文)", data.money)
+                });
+        }
+    }
+
+    fn party_member_display_name(id: i32) -> &'static str {
+        match id {
+            1 | 101 => "姜云凡",
+            2 | 104 => "小蛮",
+            4 | 103 => "龙幽",
+            8 | 102 => "唐雨柔",
+            _ => "队友",
+        }
+    }
+
+    fn update_pause_menu(&mut self) {
+        if !self.pause_menu_open {
+            return;
+        }
+        let map_name = self.current_scene_name();
+        let progress = self.flags.get(&5001).copied().unwrap_or(0);
+        let money = self.money;
+        let party_label = if self.party.is_empty() {
+            "姜云凡".to_string()
+        } else {
+            self.party
+                .iter()
+                .map(|&id| Self::party_member_display_name(id))
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        let summaries = self.pause_slot_summaries.clone();
+        let status_msg = self.pause_status_msg.clone();
+
+        let mut save_slot: Option<i32> = None;
+        let mut load_slot: Option<i32> = None;
+        let mut close_menu = false;
+
+        let ui = self.ui.ui();
+        let [w, h] = ui.io().display_size;
+        ui.window("pal5_pause_menu")
+            .position([w * 0.5, h * 0.5], imgui::Condition::Always)
+            .position_pivot([0.5, 0.5])
+            .always_auto_resize(true)
+            .movable(false)
+            .resizable(false)
+            .collapsible(false)
+            .title_bar(false)
+            .bg_alpha(0.92)
+            .build(|| {
+                let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
+                ui.text("仙剑奇侠传五 — 系统菜单");
+                ui.separator();
+                ui.text(format!("场景: {map_name}   主线进度: {progress}"));
+                ui.text(format!("队伍: {party_label}   金钱: {money} 文"));
+                ui.separator();
+                for (idx, summary) in summaries.iter().enumerate() {
+                    let slot = (idx + 1) as i32;
+                    let desc = summary.as_deref().unwrap_or("(空)");
+                    ui.text(format!("存档 {slot}: {desc}"));
+                    ui.same_line();
+                    if ui.button(format!("保存##save_{slot}")) {
+                        save_slot = Some(slot);
+                    }
+                    if summary.is_some() {
+                        ui.same_line();
+                        if ui.button(format!("读取##load_{slot}")) {
+                            load_slot = Some(slot);
+                        }
+                    }
+                }
+                if let Some(msg) = &status_msg {
+                    ui.separator();
+                    ui.text_colored([0.5, 1.0, 0.5, 1.0], msg);
+                }
+                ui.separator();
+                if ui.button("继续游戏 (Esc)") {
+                    close_menu = true;
+                }
+            });
+
+        if let Some(slot) = save_slot {
+            match self.save_to_slot(slot) {
+                Ok(_) => {
+                    self.refresh_pause_slot_summaries();
+                    self.pause_status_msg = Some(format!("已保存到存档 {slot}"));
+                }
+                Err(e) => {
+                    self.pause_status_msg = Some(format!("保存存档 {slot} 失败: {e}"));
+                }
+            }
+        } else if let Some(slot) = load_slot {
+            if let Err(e) = self.load_from_slot(slot) {
+                self.pause_status_msg = Some(format!("读取存档 {slot} 失败: {e}"));
+            }
+        } else if close_menu {
+            self.pause_menu_open = false;
+            self.pause_status_msg = None;
+        }
     }
 
     fn update_choice(&mut self) {
@@ -1549,9 +1684,14 @@ impl Pal5ScriptContext {
         {
             let pos = self.player_pos;
             if let Some(e) = self.spawn_model(leader, pos.x, pos.z) {
+                e.set_visible(true);
                 self.players.insert(leader, e);
             }
         }
+        self.apply_player_position(self.player_pos);
+        self.apply_player_facing(self.player_facing);
+        self.player_anim = None;
+        self.set_leader_anim(200, true);
     }
 
     pub fn player_set_visible(&mut self, role_id: f64, visible: f64) {
