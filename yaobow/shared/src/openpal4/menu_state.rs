@@ -881,6 +881,115 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             .apply_smith_to_equipped(role, slot, prescription_id, &self.catalog)
     }
 
+    fn set_help_open(&self, open: bool) {
+        self.session.borrow().set_help_open(open);
+    }
+
+    fn help_category_count(&self) -> i32 {
+        let session = self.session.borrow();
+        self.catalog
+            .visible_help_categories(session.state().script_globals())
+            .len() as i32
+    }
+
+    fn help_category_id(&self, index: i32) -> i32 {
+        let Ok(index) = usize::try_from(index) else {
+            return -1;
+        };
+        let session = self.session.borrow();
+        self.catalog
+            .visible_help_categories(session.state().script_globals())
+            .get(index)
+            .map_or(-1, |cat| cat.id)
+    }
+
+    fn help_category_name(&self, index: i32) -> &str {
+        let Ok(index) = usize::try_from(index) else {
+            return "";
+        };
+        let session = self.session.borrow();
+        self.catalog
+            .visible_help_categories(session.state().script_globals())
+            .get(index)
+            .map_or("", |cat| cat.name.as_str())
+    }
+
+    fn help_category_unread(&self, index: i32) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let session = self.session.borrow();
+        let globals = session.state().script_globals();
+        let Some(cat) = self
+            .catalog
+            .visible_help_categories(globals)
+            .get(index)
+            .copied()
+        else {
+            return false;
+        };
+        self.catalog
+            .visible_help_tips(cat.id, globals)
+            .into_iter()
+            .any(|tip| !session.state().is_help_tip_read(tip.id))
+    }
+
+    fn help_tip_count(&self, category: i32) -> i32 {
+        let session = self.session.borrow();
+        self.catalog
+            .visible_help_tips(category, session.state().script_globals())
+            .len() as i32
+    }
+
+    fn help_tip_id(&self, category: i32, index: i32) -> i32 {
+        let Ok(index) = usize::try_from(index) else {
+            return -1;
+        };
+        let session = self.session.borrow();
+        self.catalog
+            .visible_help_tips(category, session.state().script_globals())
+            .get(index)
+            .map_or(-1, |tip| tip.id)
+    }
+
+    fn help_tip_title(&self, category: i32, index: i32) -> &str {
+        let Ok(index) = usize::try_from(index) else {
+            return "";
+        };
+        let session = self.session.borrow();
+        self.catalog
+            .visible_help_tips(category, session.state().script_globals())
+            .get(index)
+            .map_or("", |tip| tip.title.as_str())
+    }
+
+    fn help_tip_body(&self, category: i32, index: i32) -> &str {
+        let Ok(index) = usize::try_from(index) else {
+            return "";
+        };
+        let session = self.session.borrow();
+        self.catalog
+            .visible_help_tips(category, session.state().script_globals())
+            .get(index)
+            .map_or("", |tip| tip.body.as_str())
+    }
+
+    fn help_tip_unread(&self, category: i32, index: i32) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let session = self.session.borrow();
+        let globals = session.state().script_globals();
+        self.catalog
+            .visible_help_tips(category, globals)
+            .get(index)
+            .is_some_and(|tip| !session.state().is_help_tip_read(tip.id))
+    }
+
+    fn mark_help_tip_read(&self, id: i32) {
+        self.session.borrow_mut().state_mut().mark_help_tip_read(id);
+    }
+
     fn preview_texture(&self, id: i32, width: f32, height: f32, yaw: f32) -> i32 {
         let tab = self.active_tab();
         if !matches!(tab, 1 | 2 | 4) || !self.action_allowed(tab) {

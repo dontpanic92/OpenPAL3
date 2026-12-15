@@ -1,0 +1,356 @@
+import radiance;
+import scripting_services;
+import shared.openpal4;
+import radiance_scripting.ui as gui;
+import yaobow.openpal4.native_layout as native;
+
+pub struct HelpWindow(
+    pub game: &openpal4.IPal4MenuState,
+    pub input: &scripting_services.IInputService,
+    pub layout: &native.NativeLayout,
+    pub sprites: array<&native.Sprite>,
+    pub active: bool,
+    pub focus: int,
+    pub cat_index: int,
+    pub tip_index: int,
+    pub cat_scroll: float,
+    pub tip_scroll: float,
+    pub info_scroll: float,
+    hovered_cat: int,
+    hovered_tip: int,
+    held: int,
+) {
+    pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+        self.layout = native.make(layout);
+        let images: array<string> = [
+            "xian", "MultiListSelectionBrush", "xuanzhekuang", "tiao",
+            "fangjiao", "fangjiao1", "fangjiao2", "fangjiaob", "fangjiaob1", "fangjiaob2",
+            "hk1", "hk2", "hk3", "hkl1", "hkl2", "hkl3", "equiped"
+        ];
+        let mut captured: array<&native.Sprite> = [];
+        for i in Range(0, images.len()) {
+            let set_name = if i == 1 { "OiramLook" } else {
+                if i == 0 || i == 2 || i == 16 { "gy0" } else { "MultiList0" }
+            };
+            captured.push(native.capture(self.layout, "biaotouxiao", set_name, images[i]));
+        }
+        self.sprites = captured;
+        self.layout.image("biaotouxiao", 0, "maimai0", "bangzhuzhong2c6");
+    }
+
+    pub fn open(self: &Self, initial_category: int) {
+        self.active = true;
+        self.game.set_help_open(true);
+        self.focus = 0;
+        self.cat_index = 0;
+        let count = self.game.help_category_count();
+        for i in Range(0, count) {
+            if self.game.help_category_id(i) == initial_category {
+                self.cat_index = i;
+            }
+        }
+        self.tip_index = 0;
+        self.cat_scroll = 0.0;
+        self.tip_scroll = 0.0;
+        self.info_scroll = 0.0;
+        self.hovered_cat = -1;
+        self.hovered_tip = -1;
+        self.held = -1;
+        self.mark_current_read();
+    }
+
+    pub fn close(self: &Self) {
+        if self.active {
+            self.active = false;
+            self.game.set_help_open(false);
+        }
+        self.held = -1;
+    }
+
+    fn current_category_id(self: &Self) -> int {
+        let count = self.game.help_category_count();
+        if count <= 0 { return -1; }
+        if self.cat_index < 0 || self.cat_index >= count { self.cat_index = 0; }
+        self.game.help_category_id(self.cat_index)
+    }
+
+    fn mark_current_read(self: &Self) {
+        let cat_id = self.current_category_id();
+        if cat_id < 0 { return; }
+        let tips = self.game.help_tip_count(cat_id);
+        if tips <= 0 { self.tip_index = 0; return; }
+        if self.tip_index < 0 || self.tip_index >= tips { self.tip_index = 0; }
+        let tip_id = self.game.help_tip_id(cat_id, self.tip_index);
+        if tip_id >= 0 {
+            self.game.mark_help_tip_read(tip_id);
+        }
+    }
+
+    fn hit(self: &Self, key: int, rect: gui.Rect, enabled: bool,
+        x: float, y: float, press: bool, release: bool) -> bool {
+        if !enabled { return false; }
+        if press && native.contains(rect, x, y) { self.held = key; }
+        release && self.held == key && native.contains(rect, x, y)
+    }
+
+    fn clamp_list_scroll(rect: gui.Rect, count: int, scroll: float) -> float {
+        let page = max(1.0, rect.h - 6.0);
+        let limit = max(0.0, (count as float) * 24.0 - page);
+        max(0.0, min(limit, scroll))
+    }
+
+    pub fn tick(self: &Self) {
+        if !self.active { return; }
+        if self.input.key_pressed(38) {
+            if self.focus == 1 {
+                self.focus = 0;
+            } else {
+                self.close();
+            }
+            return;
+        }
+        let cat_count = self.game.help_category_count();
+        if cat_count <= 0 { return; }
+        if self.cat_index >= cat_count { self.cat_index = cat_count - 1; }
+        let cat_id = self.game.help_category_id(self.cat_index);
+        let tip_count = self.game.help_tip_count(cat_id);
+        if self.tip_index >= tip_count { self.tip_index = max(0, tip_count - 1); }
+
+        if self.focus == 0 {
+            if self.input.key_pressed(40) && self.cat_index > 0 {
+                self.cat_index = self.cat_index - 1;
+                self.tip_index = 0;
+                self.tip_scroll = 0.0;
+                self.info_scroll = 0.0;
+                self.mark_current_read();
+            }
+            if self.input.key_pressed(42) && self.cat_index + 1 < cat_count {
+                self.cat_index = self.cat_index + 1;
+                self.tip_index = 0;
+                self.tip_scroll = 0.0;
+                self.info_scroll = 0.0;
+                self.mark_current_read();
+            }
+            if (self.input.key_pressed(51) || self.input.key_pressed(50) || self.input.key_pressed(41)) && tip_count > 0 {
+                self.focus = 1;
+                self.mark_current_read();
+            }
+        } else {
+            if self.input.key_pressed(39) {
+                self.focus = 0;
+                return;
+            }
+            if self.input.key_pressed(40) && self.tip_index > 0 {
+                self.tip_index = self.tip_index - 1;
+                self.info_scroll = 0.0;
+                self.mark_current_read();
+            }
+            if self.input.key_pressed(42) && self.tip_index + 1 < tip_count {
+                self.tip_index = self.tip_index + 1;
+                self.info_scroll = 0.0;
+                self.mark_current_read();
+            }
+        }
+    }
+
+    fn draw_layout(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool) {
+        if self.layout.handle == null { return; }
+        let handle = self.layout.handle!;
+        for i in Range(0, handle.draw_count()) {
+            let id = handle.draw_window_id(i);
+            let name = self.layout.names[id];
+            if name == "ImgDisusedMask" && self.focus != 1 { continue; }
+            let rect = self.layout.rects[id];
+            let over = native.contains(rect, x, y) && handle.draw_is_interactive(i);
+            let state = if over { if down { 2 } else { 1 } } else { 0 };
+            let mut sprite = &native.Sprite(handle.draw_texture_com_id(i), handle.draw_u0(i),
+                handle.draw_v0(i), handle.draw_u1(i), handle.draw_v1(i));
+            if state == 2 && handle.draw_pressed_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_pressed_texture_com_id(i),
+                    handle.draw_pressed_u0(i), handle.draw_pressed_v0(i),
+                    handle.draw_pressed_u1(i), handle.draw_pressed_v1(i));
+            } else if state == 1 && handle.draw_hover_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_hover_texture_com_id(i),
+                    handle.draw_hover_u0(i), handle.draw_hover_v0(i),
+                    handle.draw_hover_u1(i), handle.draw_hover_v1(i));
+            }
+            sprite.draw(ui, rect, ox, oy, scale);
+        }
+    }
+
+    fn paint_scrollbar(self: &Self, ui: &radiance.IUiHost, list: gui.Rect, total: float, scroll: float,
+        ox: float, oy: float, scale: float, x: float, y: float, down: bool) {
+        if self.sprites.len() < 16 || list.w <= 20.0 || list.h <= 40.0 { return; }
+        let bar = gui.Rect(list.x + list.w - 16.0, list.y, 12.0, list.h);
+        let up = gui.Rect(bar.x, bar.y, 12.0, 14.0);
+        let down_rect = gui.Rect(bar.x, bar.y + bar.h - 14.0, 12.0, 14.0);
+        let track = gui.Rect(bar.x, bar.y + 14.0, 12.0, max(0.0, bar.h - 28.0));
+        self.sprites[3].draw(ui, track, ox, oy, scale);
+        let up_state = if native.contains(up, x, y) { if down { 2 } else { 1 } } else { 0 };
+        let down_state = if native.contains(down_rect, x, y) { if down { 2 } else { 1 } } else { 0 };
+        self.sprites[4 + up_state].draw(ui, up, ox, oy, scale);
+        self.sprites[7 + down_state].draw(ui, down_rect, ox, oy, scale);
+        let page = max(1.0, list.h - 6.0);
+        if total <= page || track.h < 22.0 { return; }
+        let limit = total - page;
+        let thumb_h = max(22.0, min(track.h, track.h * page / total));
+        let thumb_y = track.y + max(0.0, min(1.0, scroll / limit)) * (track.h - thumb_h);
+        let thumb = gui.Rect(track.x, thumb_y, 12.0, thumb_h);
+        let base = if native.contains(thumb, x, y) { 13 } else { 10 };
+        let mid_h = max(0.0, thumb.h - 22.0);
+        self.sprites[base].draw(ui, gui.Rect(thumb.x, thumb.y, 12.0, 11.0), ox, oy, scale);
+        if mid_h > 0.0 {
+            self.sprites[base + 1].draw(ui, gui.Rect(thumb.x, thumb.y + 11.0, 12.0, mid_h), ox, oy, scale);
+        }
+        self.sprites[base + 2].draw(ui, gui.Rect(thumb.x, thumb.y + thumb.h - 11.0, 12.0, 11.0), ox, oy, scale);
+    }
+
+    pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool, press: bool, release: bool) {
+        if !self.active { return; }
+        let vw = ui.display_size_x() as float;
+        let vh = ui.display_size_y() as float;
+        ui.fill_rect(0.0, 0.0, vw, vh, 0.0, 0.0, 0.0, 0.45);
+        self.draw_layout(ui, ox, oy, scale, x, y, down);
+
+        if self.hit(6000, self.layout.rect("BtnClose"), true, x, y, press, release) {
+            self.close();
+            return;
+        }
+
+        let cat_count = self.game.help_category_count();
+        if self.cat_index >= cat_count { self.cat_index = max(0, cat_count - 1); }
+
+        // List1: top-right categories
+        let list1 = self.layout.rect("List1");
+        let body1 = gui.Rect(list1.x + 2.0, list1.y + 3.0, max(0.0, list1.w - 22.0), max(0.0, list1.h - 6.0));
+        if native.contains(list1, x, y) {
+            let wheel = ui.mouse_wheel();
+            if wheel != 0.0 {
+                self.cat_scroll = HelpWindow.clamp_list_scroll(list1, cat_count, self.cat_scroll - wheel * 24.0);
+            }
+        }
+        if body1.w > 0.0 && body1.h > 0.0 {
+            self.hovered_cat = -1;
+            ui.clip_rect(ox + body1.x * scale, oy + body1.y * scale,
+                ox + (body1.x + body1.w) * scale, oy + (body1.y + body1.h) * scale, () => {
+                for i in Range(0, cat_count) {
+                    let row_y = body1.y + (i as float) * 24.0 - self.cat_scroll;
+                    if row_y + 24.0 < body1.y || row_y > body1.y + body1.h { continue; }
+                    let row_rect = gui.Rect(body1.x, row_y, body1.w, 24.0);
+                    if native.contains(body1, x, y) && native.contains(row_rect, x, y) {
+                        self.hovered_cat = i;
+                    }
+                    if self.hit(6100 + i, row_rect, native.contains(body1, x, y), x, y, press, release) {
+                        self.cat_index = i;
+                        self.focus = 0;
+                        self.tip_index = 0;
+                        self.tip_scroll = 0.0;
+                        self.info_scroll = 0.0;
+                        self.mark_current_read();
+                    }
+                    let brush = gui.Rect(body1.x, row_y + 1.0, body1.w, 22.0);
+                    if (i == self.cat_index || i == self.hovered_cat) && self.sprites.len() > 2 {
+                        self.sprites[2].draw(ui, brush, ox, oy, scale);
+                    }
+                    if self.sprites.len() > 0 {
+                        self.sprites[0].draw(ui, gui.Rect(body1.x, row_y + 22.0, body1.w, 4.0), ox, oy, scale);
+                    }
+                    let unread = self.game.help_category_unread(i);
+                    if unread && self.sprites.len() > 16 {
+                        self.sprites[16].draw(ui, gui.Rect(body1.x + 4.0, row_y + 4.0, 14.0, 14.0), ox, oy, scale);
+                    }
+                    let text_x = body1.x + if unread { 20.0 } else { 7.0 };
+                    ui.text_at_native(1, ox + text_x * scale, oy + (row_y + 6.0) * scale,
+                        13.0 * scale, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, self.game.help_category_name(i));
+                }
+            });
+        }
+        self.paint_scrollbar(ui, list1, (cat_count as float) * 24.0, self.cat_scroll, ox, oy, scale, x, y, down);
+
+        // List2: bottom-right subtopics
+        let cat_id = self.current_category_id();
+        let tip_count = if cat_id >= 0 { self.game.help_tip_count(cat_id) } else { 0 };
+        if self.tip_index >= tip_count { self.tip_index = max(0, tip_count - 1); }
+
+        let list2 = self.layout.rect("List2");
+        let body2 = gui.Rect(list2.x + 2.0, list2.y + 3.0, max(0.0, list2.w - 22.0), max(0.0, list2.h - 6.0));
+        if native.contains(list2, x, y) {
+            let wheel = ui.mouse_wheel();
+            if wheel != 0.0 {
+                self.tip_scroll = HelpWindow.clamp_list_scroll(list2, tip_count, self.tip_scroll - wheel * 24.0);
+            }
+        }
+        if body2.w > 0.0 && body2.h > 0.0 {
+            self.hovered_tip = -1;
+            ui.clip_rect(ox + body2.x * scale, oy + body2.y * scale,
+                ox + (body2.x + body2.w) * scale, oy + (body2.y + body2.h) * scale, () => {
+                for i in Range(0, tip_count) {
+                    let row_y = body2.y + (i as float) * 24.0 - self.tip_scroll;
+                    if row_y + 24.0 < body2.y || row_y > body2.y + body2.h { continue; }
+                    let row_rect = gui.Rect(body2.x, row_y, body2.w, 24.0);
+                    if native.contains(body2, x, y) && native.contains(row_rect, x, y) {
+                        self.hovered_tip = i;
+                    }
+                    if self.hit(6300 + i, row_rect, native.contains(body2, x, y), x, y, press, release) {
+                        self.tip_index = i;
+                        self.focus = 1;
+                        self.info_scroll = 0.0;
+                        self.mark_current_read();
+                    }
+                    let brush = gui.Rect(body2.x, row_y + 1.0, body2.w, 22.0);
+                    if (i == self.tip_index || i == self.hovered_tip) && self.sprites.len() > 2 {
+                        self.sprites[2].draw(ui, brush, ox, oy, scale);
+                    }
+                    if self.sprites.len() > 0 {
+                        self.sprites[0].draw(ui, gui.Rect(body2.x, row_y + 22.0, body2.w, 4.0), ox, oy, scale);
+                    }
+                    let unread = self.game.help_tip_unread(cat_id, i);
+                    if unread && self.sprites.len() > 16 {
+                        self.sprites[16].draw(ui, gui.Rect(body2.x + 4.0, row_y + 4.0, 14.0, 14.0), ox, oy, scale);
+                    }
+                    let text_x = body2.x + if unread { 20.0 } else { 7.0 };
+                    ui.text_at_native(1, ox + text_x * scale, oy + (row_y + 6.0) * scale,
+                        13.0 * scale, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, self.game.help_tip_title(cat_id, i));
+                }
+            });
+        }
+        self.paint_scrollbar(ui, list2, (tip_count as float) * 24.0, self.tip_scroll, ox, oy, scale, x, y, down);
+
+        // EditInfo: left body text panel
+        let edit = self.layout.rect("EditInfo");
+        let text_rect = gui.Rect(edit.x + 4.0, edit.y + 4.0, max(0.0, edit.w - 24.0), max(0.0, edit.h - 8.0));
+        let body_text = if cat_id >= 0 && tip_count > 0 {
+            self.game.help_tip_body(cat_id, self.tip_index)
+        } else {
+            ""
+        };
+        let text_w = ui.text_width_native(1, 13.0, body_text);
+        let est_lines = max(1.0, (text_w / max(1.0, text_rect.w)) + 6.0);
+        let content_h = est_lines * 21.0;
+        let max_scroll = max(0.0, content_h - text_rect.h);
+        if native.contains(edit, x, y) {
+            let wheel = ui.mouse_wheel();
+            if wheel != 0.0 {
+                self.info_scroll = max(0.0, min(max_scroll, self.info_scroll - wheel * 36.0));
+            }
+        }
+        self.info_scroll = max(0.0, min(max_scroll, self.info_scroll));
+        if text_rect.w > 0.0 && text_rect.h > 0.0 {
+            ui.clip_rect(ox + text_rect.x * scale, oy + text_rect.y * scale,
+                ox + (text_rect.x + text_rect.w) * scale, oy + (text_rect.y + text_rect.h) * scale, () => {
+                ui.text_at_native_sc(1, ox + text_rect.x * scale, oy + (text_rect.y - self.info_scroll) * scale,
+                    13.0 * scale, text_rect.w * scale, 8.0 * scale,
+                    0.0, 0.0, 0.0, 1.0, body_text);
+            });
+        }
+        self.paint_scrollbar(ui, edit, content_h, self.info_scroll, ox, oy, scale, x, y, down);
+
+        if !down { self.held = -1; }
+    }
+}
+
+pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &HelpWindow {
+    return &HelpWindow(game, input, native.make(null), [], false, 0, 0, 0, 0.0, 0.0, 0.0, -1, -1, -1);
+}

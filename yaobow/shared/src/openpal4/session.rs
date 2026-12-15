@@ -87,6 +87,7 @@ pub struct Pal4SessionTransient {
     active_dialog_choices: RefCell<Option<Vec<String>>>,
     menu_tab: Cell<Option<i32>>,
     menu_forced: Cell<bool>,
+    help_open: Cell<bool>,
     portable_save: Cell<bool>,
     portable_property_category: Cell<Option<i32>>,
     menu_input_cooldown: Cell<u8>,
@@ -240,7 +241,19 @@ impl Pal4Session {
     }
 
     pub fn menu_input_blocked(&self) -> bool {
-        self.menu_tab().is_some() || self.transient.menu_input_cooldown.get() > 0
+        self.menu_tab().is_some()
+            || self.transient.help_open.get()
+            || self.transient.menu_input_cooldown.get() > 0
+    }
+
+    pub fn help_open(&self) -> bool {
+        self.transient.help_open.get()
+    }
+
+    pub fn set_help_open(&self, open: bool) {
+        if self.transient.help_open.replace(open) && !open {
+            self.transient.menu_input_cooldown.set(2);
+        }
     }
 
     pub fn advance_menu_input_frame(&self) {

@@ -217,6 +217,17 @@ interface IPal4MenuState: IUnknown {
     int equipped_forged_count(int role, int slot);
     bool can_apply_smith(int role, int slot, int prescription_id);
     bool apply_smith(int role, int slot, int prescription_id);
+    void set_help_open(bool open);
+    int help_category_count();
+    int help_category_id(int index);
+    &str help_category_name(int index);
+    bool help_category_unread(int index);
+    int help_tip_count(int category);
+    int help_tip_id(int category, int index);
+    &str help_tip_title(int category, int index);
+    &str help_tip_body(int category, int index);
+    bool help_tip_unread(int category, int index);
+    void mark_help_tip_read(int id);
 }
 [uuid(d8800081-5242-4c84-a965-c48c94c81102)]
 class Pal4MenuState: IPal4MenuState {}

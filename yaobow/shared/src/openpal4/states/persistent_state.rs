@@ -200,6 +200,9 @@ pub struct Pal4PersistentState {
     /// Per-instance Smithery/AddMagic upgrades keyed by unique equipment instance ID.
     #[serde(default)]
     forged_instances: HashMap<u64, ForgedEquipmentInstance>,
+    /// Native 256-bit `HelpWindow` read-tip set (`0x4a7330`), persisted as sorted tip IDs.
+    #[serde(default)]
+    read_help_tips: Vec<i32>,
     #[serde(default)]
     play_seconds: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,6 +280,7 @@ impl Pal4PersistentState {
             smith_system_grants: default_smith_system_grants(),
             prescriptions: Vec::new(),
             forged_instances: HashMap::new(),
+            read_help_tips: Vec::new(),
             play_seconds: 0.0,
             thumbnail_png: None,
         }
@@ -604,6 +608,19 @@ impl Pal4PersistentState {
 
     pub fn add_quest_percentage(&mut self, delta: i32) {
         self.quest_percentage = (self.quest_percentage + delta).clamp(0, 100);
+    }
+
+    pub fn is_help_tip_read(&self, id: i32) -> bool {
+        (0..256).contains(&id) && self.read_help_tips.binary_search(&id).is_ok()
+    }
+
+    pub fn mark_help_tip_read(&mut self, id: i32) {
+        if !(0..256).contains(&id) {
+            return;
+        }
+        if let Err(pos) = self.read_help_tips.binary_search(&id) {
+            self.read_help_tips.insert(pos, id);
+        }
     }
 
     // --- Players -------------------------------------------------------

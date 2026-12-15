@@ -8,6 +8,7 @@ import yaobow.openpal4.item_actions;
 import yaobow.openpal4.magic_menu;
 import yaobow.openpal4.forging_menu;
 import yaobow.openpal4.mission_menu;
+import yaobow.openpal4.help_window;
 
 struct Canvas(ui: &radiance.IUiHost, x: float, y: float, scale: float) {
     fn text(self: &Self, rect: gui.Rect, text: string, size: float) {
@@ -178,6 +179,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     pub magic: &magic_menu.MagicMenu,
     pub forging: &forging_menu.ForgingMenu,
     pub mission: &mission_menu.MissionMenu,
+    pub help: &help_window.HelpWindow,
     levels: &native.BitmapFont,
     pub role: int, pub category: int, pub selected: int,
     previous_tab: int, held: int, mouse_held: bool, guard_click: bool, header_arrow: int,
@@ -214,6 +216,9 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     pub fn install_mission(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.mission.install(layout);
     }
+    pub fn install_help(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+        self.help.install(layout);
+    }
     pub fn install_minimap(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.minimap = native.make(layout);
         self.minimap_role = -1;
@@ -239,6 +244,10 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     pub fn tick(self: &Self) -> int {
         self.sync_tab();
+        if self.help.active {
+            self.help.tick();
+            return 0;
+        }
         let before = self.game.active_tab();
         if self.input.key_pressed(38) || self.input.key_pressed(43) {
             if self.actions.cancel() { self.guard_click = true; return 0; }
@@ -722,9 +731,13 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         if tab < 0 {
             if self.game.available() {
                 self.prepare_portrait();
-                self.draw(c, self.portrait, 3, x, y, down);
-                if self.hit(2000, self.portrait.rect("BtnSystem"), true, x, y, press, release) {
+                let hud_blocked = self.help.active;
+                self.draw(c, self.portrait, 3, if hud_blocked { -1.0 } else { x }, y, down && !hud_blocked);
+                if self.hit(2000, self.portrait.rect("BtnSystem"), !hud_blocked, x, y, press, release) {
                     if self.game.open(0) { self.role = self.game.leader(); self.reset_selection(); }
+                }
+                if self.hit(2003, self.portrait.rect("BtnHelp"), !hud_blocked, x, y, press, release) {
+                    self.help.open(0);
                 }
                 if self.minimap.handle != null {
                     if self.minimap_visible {
@@ -802,20 +815,26 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                             });
                         }
                     }
-                    if self.hit(2002, self.minimap.rect("BtnMinimap"), true, x, y, press, release) {
+                    if self.hit(2002, self.minimap.rect("BtnMinimap"), !hud_blocked, x, y, press, release) {
                         self.minimap_visible = !self.minimap_visible;
                     }
                 }
+            }
+            if self.help.active {
+                self.help.paint(ui, c.x, c.y, c.scale, x, y, down, press, release);
             }
         } else {
             if tab != 6 { self.ensure_selection(); }
             ui.fill_rect(0.0, 0.0, viewport.w, viewport.h, 0.0, 0.0, 0.0, 0.55);
             let layout = if tab == 0 { self.status } else { if tab == 1 || portable { self.properties } else { self.equipment } };
-            if tab != 6 || portable {
-                self.draw(c,self.info,6,if portable { -1.0 } else { x },y,down && !portable);
-            }
-            let blocked = self.actions.active() || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
+            let blocked = self.help.active || self.actions.active() || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
             let toolbar_blocked = blocked || self.game.portable_save_active();
+            if tab != 6 || portable {
+                self.draw(c,self.info,6,if toolbar_blocked { -1.0 } else { x },y,down && !toolbar_blocked);
+                if self.hit(2004, self.info.rect("btnHelp"), !toolbar_blocked, x, y, press, release) {
+                    self.help.open(help_category_for_tab(tab));
+                }
+            }
             self.draw(c, self.frame, 5, if toolbar_blocked { -1.0 } else { x }, y, down && !toolbar_blocked);
             if (tab != 6 && tab != 3 && tab != 4 && tab != 5) || portable {
                 self.draw(c,layout,if portable { 1 } else { tab },
@@ -869,7 +888,10 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                 self.draw(c, self.toolbar, 4, if toolbar_blocked { -1.0 } else { x }, y, down && !toolbar_blocked);
             }
             if self.actions.active() {
-                self.actions.paint(ui,c.x,c.y,c.scale,x,y,down,press && blocked,release && blocked);
+                self.actions.paint(ui,c.x,c.y,c.scale,x,y,down,press && blocked && !self.help.active,release && blocked && !self.help.active);
+            }
+            if self.help.active {
+                self.help.paint(ui, c.x, c.y, c.scale, x, y, down, press, release);
             }
         }
         self.mouse_held = down;
@@ -1128,9 +1150,9 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         }
     }
     pub fn render(self: &Self, ui: &radiance.IUiHost, dt: float) -> int {
-        if self.game.active_tab() < 0 && !self.game.available() { return 0; }
+        if self.game.active_tab() < 0 && !self.game.available() && !self.help.active { return 0; }
         self.clock = self.clock + max(0.0, dt);
-        if self.game.active_tab() < 0 {
+        if self.game.active_tab() < 0 && !self.help.active {
             self.prepare_portrait();
             self.paint_at(ui, ui.mouse_pos_x(), ui.mouse_pos_y(), ui.mouse_down(0));
             return 0;
@@ -1188,11 +1210,21 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
     return &GameMenu(game, input, status_art, property_art, equipment_art,
         native.make(portrait), native.make(null), true, native.make(toolbar), native.make(frame), native.make(info),
         system_menu.make(game, input),item_actions.make(game,input),magic_menu.make(game,input),
-        forging_menu.make(game,input),mission_menu.make(game,input),native.bitmap_font(equipment_art,"Level_font"),
+        forging_menu.make(game,input),mission_menu.make(game,input),help_window.make(game,input),
+        native.bitmap_font(equipment_art,"Level_font"),
         0, -1, 0, -1, -1, false, true, 0, -1, -1, false, [], [], 0, 0, -1, -1, -1, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0, 0.0, 0.0, false,
         property_rows,equipment_rows,property_titles,equipment_portraits,equipment_role_names,status_glows,status_names,[],0,0.0,false,0.0,"");
 }
 
+fn help_category_for_tab(tab: int) -> int {
+    if tab == 0 { return 2; }
+    if tab == 1 { return 3; }
+    if tab == 2 { return 4; }
+    if tab == 3 { return 5; }
+    if tab == 4 { return 9; }
+    if tab == 5 { return 6; }
+    0
+}
 fn slot_position(control: int) -> int {
     let positions: array<int> = [0,2,3,1,4,5];
     positions[control]

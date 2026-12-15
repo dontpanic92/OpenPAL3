@@ -376,6 +376,15 @@ impl Harness {
                     }
                     menu.mission.list_sprites = sprites;
                 }
+                pub fn record_help_art(menu: &GameMenu) {
+                    let mut sprites: array<&native.Sprite> = [];
+                    for i in Range(0,17) {
+                        sprites.push(&native.Sprite(9700+i,0.0,0.0,1.0,1.0));
+                    }
+                    menu.help.sprites = sprites;
+                }
+                pub fn help_focus(menu: &GameMenu) -> int { menu.help.focus }
+                pub fn help_active(menu: &GameMenu) -> int { if menu.help.active { 1 } else { 0 } }
                 pub fn minimap_visible(menu: &GameMenu) -> int { if menu.minimap_visible { 1 } else { 0 } }
                 pub fn prepare_minimap_for_test(menu: &GameMenu) { menu.prepare_minimap(); }
                 "#,
@@ -410,6 +419,7 @@ impl Harness {
             pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &game_menu.GameMenu {
                 let menu = game_menu.make(game, input, null, null, null, null, null, null, null);
                 anchor(menu.portrait, "BtnSystem", 715.0,15.0,68.0,68.0);
+                anchor(menu.portrait, "BtnHelp", 674.0,4.0,36.0,36.0);
                 anchor(menu.toolbar, "Role",16.0,524.0,97.0,76.0);
                 anchor(menu.toolbar, "Property",118.0,524.0,97.0,76.0);
                 anchor(menu.toolbar, "Equipment",219.0,524.0,97.0,76.0);
@@ -459,6 +469,12 @@ impl Harness {
                 anchor(menu.frame, "btnClose",754.0,554.0,40.0,40.0);
                 anchor(menu.info, "staticTimeInfo",12.0,81.0,89.0,14.0);
                 anchor(menu.info, "staticGameTimeInfo",12.0,124.0,89.0,14.0);
+                anchor(menu.info, "btnHelp",754.0,8.0,36.0,36.0);
+                anchor(menu.help.layout, "List1",76.0,111.0,194.0,375.0);
+                anchor(menu.help.layout, "List2",293.0,111.0,213.0,375.0);
+                anchor(menu.help.layout, "EditInfo",526.0,111.0,196.0,376.0);
+                anchor(menu.help.layout, "ImgDisusedMask",249.0,111.0,20.0,374.0);
+                anchor(menu.help.layout, "BtnClose",711.0,520.0,46.0,47.0);
                 anchor(menu.status, "qi1",12.0,258.0,140.0,14.0);
                 anchor(menu.status, "RolePanel1",65.0,6.0,148.0,492.0);
                 anchor(menu.status, "RolePanel2",221.0,6.0,148.0,492.0);
@@ -586,6 +602,9 @@ impl Harness {
             pub fn record_minimap_hud_art(menu: &game_menu.GameMenu) { game_menu.record_minimap_hud_art(menu); }
             pub fn record_forging_list_art(menu: &game_menu.GameMenu) { game_menu.record_forging_list_art(menu); }
             pub fn record_mission_list_art(menu: &game_menu.GameMenu) { game_menu.record_mission_list_art(menu); }
+            pub fn record_help_art(menu: &game_menu.GameMenu) { game_menu.record_help_art(menu); }
+            pub fn help_focus(menu: &game_menu.GameMenu) -> int { game_menu.help_focus(menu) }
+            pub fn help_active(menu: &game_menu.GameMenu) -> int { game_menu.help_active(menu) }
             pub fn minimap_visible(menu: &game_menu.GameMenu) -> int { game_menu.minimap_visible(menu) }
             pub fn prepare_minimap_for_test(menu: &game_menu.GameMenu) { game_menu.prepare_minimap_for_test(menu); }
             pub fn frame(menu: &game_menu.GameMenu, ui: &radiance.IUiHost, x: float, y: float, down: bool) -> int {
@@ -7978,4 +7997,176 @@ fn forced_script_menu_can_close_without_unlocking_cutscene_control() {
     h.key(38);
     assert_eq!(h.bridge.active_tab(), -1);
     assert!(h.state.borrow().state().player_locked());
+}
+
+#[test]
+fn help_window_opens_from_menu_and_hud_filters_by_plot_and_tracks_read_state() {
+    use shared::openpal4::gameplay::{HelpCategory, HelpTipDefinition};
+
+    let mut custom = catalog();
+    let defs = Rc::get_mut(&mut custom).unwrap();
+    defs.help_categories = vec![
+        HelpCategory {
+            id: 0,
+            name: "新手上路".into(),
+        },
+        HelpCategory {
+            id: 2,
+            name: "人物属性".into(),
+        },
+        HelpCategory {
+            id: 9,
+            name: "铸造系统".into(),
+        },
+        HelpCategory {
+            id: 10,
+            name: "小游戏".into(),
+        },
+    ];
+    defs.help_tips = vec![
+        HelpTipDefinition {
+            id: 1,
+            category: 0,
+            title: "角色移动".into(),
+            body: "按下鼠标左键并查看【系统】".into(),
+            quest_id: 0,
+        },
+        HelpTipDefinition {
+            id: 2,
+            category: 0,
+            title: "后期提示".into(),
+            body: "剧情后期解锁".into(),
+            quest_id: 50200,
+        },
+        HelpTipDefinition {
+            id: 10,
+            category: 2,
+            title: "基本属性".into(),
+            body: "精、气、神".into(),
+            quest_id: 0,
+        },
+        HelpTipDefinition {
+            id: 11,
+            category: 2,
+            title: "五灵属性".into(),
+            body: "水火雷风土".into(),
+            quest_id: 11100,
+        },
+        HelpTipDefinition {
+            id: 20,
+            category: 9,
+            title: "熔铸".into(),
+            body: "锻造武器".into(),
+            quest_id: 21700,
+        },
+    ];
+
+    let h = Harness::with_catalog("OpenPAL4HelpWindow", custom);
+    // Plot progress 11100 unlocks quest_id <= 11100 (tips 1, 10, 11), hides 2 (50200) and 20 (21700).
+    h.state
+        .borrow_mut()
+        .state_mut()
+        .set_script_globals(vec![11100]);
+    assert_eq!(h.bridge.help_category_count(), 2);
+    assert_eq!(h.bridge.help_category_id(0), 0);
+    assert_eq!(h.bridge.help_category_id(1), 2);
+    assert!(h.bridge.help_category_unread(0));
+    assert!(h.bridge.help_category_unread(1));
+    assert_eq!(h.bridge.help_tip_count(0), 1);
+    assert_eq!(h.bridge.help_tip_count(2), 2);
+    assert_eq!(h.bridge.help_tip_body(0, 0), "按下鼠标左键并查看【系统】");
+
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let id = h.host.intern(ui);
+    let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    h.host.root(ui.clone());
+    h.host
+        .call_void("record_help_art", vec![h.menu.clone()])
+        .unwrap();
+
+    // 1. Open GameMenu on Status tab (0) and click gameInfo.xml btnHelp -> preselects category 2 (人物属性).
+    assert!(h.bridge.open(0));
+    h.key(-1);
+    h.frame(ui.clone(), 0., 0., false);
+    h.click(&ui, 772., 26.);
+    assert!(h.state.borrow().help_open());
+    assert!(h.state.borrow().menu_input_blocked());
+    assert_eq!(
+        h.host
+            .call_returning_data("help_active", vec![h.menu.clone()])
+            .unwrap(),
+        Data::Int(1)
+    );
+    // Opening category 2 immediately marks its first tip (id 10) read, while tip 11 stays unread.
+    assert!(!h.bridge.help_tip_unread(2, 0));
+    assert!(h.bridge.help_tip_unread(2, 1));
+    assert!(h.bridge.help_category_unread(1));
+
+    recorder.calls.borrow_mut().clear();
+    h.frame(ui.clone(), 0., 0., false);
+    let has_text = |needle: &str| {
+        recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call, UiCall::TextAt { s, .. } if s.contains(needle)))
+    };
+    assert!(has_text("新手上路") && has_text("人物属性"));
+    assert!(has_text("基本属性") && has_text("五灵属性"));
+    assert!(has_text("精、气、神"));
+    // Unread badge (texture_com_id 9716 = gy0:equiped) is drawn for unread entries.
+    assert!(recorder.calls.borrow().iter().any(|c| matches!(
+        c,
+        UiCall::ImageRect {
+            texture_com_id: 9716,
+            ..
+        }
+    )));
+
+    // Enter moves focus to List2; Down selects tip 11 and marks it read -> category 2 becomes fully read.
+    h.key(51);
+    assert_eq!(
+        h.host
+            .call_returning_data("help_focus", vec![h.menu.clone()])
+            .unwrap(),
+        Data::Int(1)
+    );
+    h.key(42);
+    assert!(!h.bridge.help_tip_unread(2, 1));
+    assert!(!h.bridge.help_category_unread(1));
+
+    // ESC steps back from List2 to List1, second ESC closes HelpWindow (leaving GameMenu open).
+    h.key(38);
+    assert_eq!(
+        h.host
+            .call_returning_data("help_focus", vec![h.menu.clone()])
+            .unwrap(),
+        Data::Int(0)
+    );
+    assert!(h.state.borrow().help_open());
+    h.key(38);
+    assert!(!h.state.borrow().help_open());
+    assert_eq!(h.bridge.active_tab(), 0);
+
+    // 2. Close GameMenu, then open HelpWindow from in-world HUD portrait.xml BtnHelp -> blocks world input.
+    h.bridge.close();
+    h.key(-1);
+    h.state.borrow().advance_menu_input_frame();
+    h.state.borrow().advance_menu_input_frame();
+    assert!(!h.state.borrow().menu_input_blocked());
+    h.frame(ui.clone(), 0., 0., false);
+    h.click(&ui, 692., 22.);
+    assert!(h.state.borrow().help_open());
+    assert!(h.state.borrow().menu_input_blocked());
+    // Opening from HUD selects category 0 and marks tip 1 read.
+    assert!(!h.bridge.help_tip_unread(0, 0));
+    assert!(!h.bridge.help_category_unread(0));
+
+    // Click HelpWindow BtnClose -> closes HelpWindow and restores HUD input after cooldown.
+    h.click(&ui, 734., 543.);
+    assert!(!h.state.borrow().help_open());
+    h.state.borrow().advance_menu_input_frame();
+    h.state.borrow().advance_menu_input_frame();
+    assert!(!h.state.borrow().menu_input_blocked());
 }

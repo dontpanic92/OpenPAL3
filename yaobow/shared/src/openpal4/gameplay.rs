@@ -234,6 +234,21 @@ pub struct StoryDefinition {
 }
 
 #[derive(Debug, Clone)]
+pub struct HelpCategory {
+    pub id: i32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct HelpTipDefinition {
+    pub id: i32,
+    pub category: i32,
+    pub title: String,
+    pub body: String,
+    pub quest_id: i32,
+}
+
+#[derive(Debug, Clone)]
 pub struct PrescriptionDefinition {
     pub id: i32,
     pub name: String,
@@ -262,6 +277,8 @@ pub struct GameplayCatalog {
     pub stories: Vec<StoryDefinition>,
     pub prescriptions: BTreeMap<i32, PrescriptionDefinition>,
     pub tutorials: BTreeMap<i32, String>,
+    pub help_categories: Vec<HelpCategory>,
+    pub help_tips: Vec<HelpTipDefinition>,
     pub scene_names: HashMap<(String, String), String>,
     pub story_descriptions: BTreeMap<i32, (String, String)>,
     pub game_strings: BTreeMap<i32, String>,
@@ -302,6 +319,32 @@ impl GameplayCatalog {
         self.stories
             .iter()
             .filter(|story| story.id < plot)
+            .collect()
+    }
+
+    /// Native `HelpWindow` category filter (`0x4a80d0`): categories from the `UI` enum
+    /// that have at least one visible `HelpTips` row for `script_globals[0]`.
+    pub fn visible_help_categories(&self, globals: &[u32]) -> Vec<&HelpCategory> {
+        let plot = globals.first().copied().unwrap_or(0) as i32;
+        self.help_categories
+            .iter()
+            .filter(|cat| {
+                self.help_tips.iter().any(|tip| {
+                    tip.category == cat.id && (0..256).contains(&tip.id) && tip.quest_id <= plot
+                })
+            })
+            .collect()
+    }
+
+    /// Native `HelpWindow` subtopic filter (`0x4a7b70`): rows in `HelpTips` with
+    /// `WINDOW == category`, `0 <= ID < 256`, and `QUEST_ID <= script_globals[0]`.
+    pub fn visible_help_tips(&self, category: i32, globals: &[u32]) -> Vec<&HelpTipDefinition> {
+        let plot = globals.first().copied().unwrap_or(0) as i32;
+        self.help_tips
+            .iter()
+            .filter(|tip| {
+                tip.category == category && (0..256).contains(&tip.id) && tip.quest_id <= plot
+            })
             .collect()
     }
 
@@ -761,6 +804,26 @@ impl GameplayCatalog {
                     .insert(row.integer("ID")?, row.text("STRING")?);
             }
         }
+        if let Some(ui_enum) = database.enums.iter().find(|e| e.name == "UI") {
+            for value in &ui_enum.values {
+                catalog.help_categories.push(HelpCategory {
+                    id: value.value,
+                    name: value.name.clone(),
+                });
+            }
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "HelpTips") {
+            for values in &table.rows {
+                let row = Row { table, values };
+                catalog.help_tips.push(HelpTipDefinition {
+                    id: row.integer("ID")?,
+                    category: row.integer("WINDOW")?,
+                    title: row.text("CLASS")?,
+                    body: format_help_tip_text(&row.text("TIPS")?),
+                    quest_id: row.integer("QUEST_ID")?,
+                });
+            }
+        }
         if let Some(table) = database.tables.iter().find(|t| t.name == "Scene") {
             for values in &table.rows {
                 let row = Row { table, values };
@@ -794,6 +857,88 @@ impl GameplayCatalog {
 fn role_slot(id: i32) -> Result<usize> {
     ensure!((1001..=1004).contains(&id), "invalid PAL4 role ID {id}");
     Ok((id - 1001) as usize)
+}
+
+/// Strip `<dc0>`/`</dc0>` tags and expand `<image set=... name=.../>` tags in `HelpTips.TIPS`
+/// into readable inline labels so no raw CEGUI markup leaks into `HelpWindow/EditInfo`.
+fn format_help_tip_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('>') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let tag = after[..end].trim();
+        let lower = tag.to_ascii_lowercase();
+        if lower == "dc0" || lower == "/dc0" || lower == "br" || lower == "br/" {
+            if lower.starts_with("br") {
+                out.push('\n');
+            }
+        } else if lower.starts_with("image ") {
+            if let Some(label) = help_image_label(tag) {
+                out.push_str(label);
+            }
+        } else {
+            out.push('<');
+            out.push_str(tag);
+            out.push('>');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn help_image_label(tag: &str) -> Option<&'static str> {
+    let name_pos = tag.find("name=")?;
+    let name = tag[name_pos + 5..]
+        .trim_end_matches('/')
+        .split_whitespace()
+        .next()?;
+    Some(match name {
+        "arrowleft" => "【←】",
+        "arrowright" => "【→】",
+        "bt_huiyi" => "【旧的回忆】",
+        "bt_likai" => "【离开游戏】",
+        "bt_qianchen" => "【新的开始】",
+        "bt_tanmi" => "【仙剑探秘】",
+        "bt_wenda" => "【仙剑问答】",
+        "bt_xunxi" => "【信息反馈】",
+        "co_fang" => "【防】",
+        "co_huanren" => "【换人】",
+        "co_ji" => "【技】",
+        "co_shu" => "【术】",
+        "co_tao" => "【逃】",
+        "co_teji" => "【特技】",
+        "co_wu" => "【武】",
+        "eq_fang" => "【防】",
+        "eq_feng" => "【风】",
+        "eq_huo" => "【火】",
+        "eq_lei" => "【雷】",
+        "eq_ling" => "【灵】",
+        "eq_shui" => "【水】",
+        "eq_su" => "【速】",
+        "eq_tu" => "【土】",
+        "eq_wu" => "【武】",
+        "eq_yun" => "【运】",
+        "ma_ditu" => "【地图】",
+        "ma_ji1" => "【特技】",
+        "ma_juqing" => "【剧情】",
+        "ma_tiaoyue" => "【跳跃】",
+        "ma_zou2" => "【走/跑】",
+        "mg_shiyong" => "【使用】",
+        "mg_xuexi" => "【学习】",
+        "sy_daoju" => "【物品】",
+        "sy_duilie" => "【状态】",
+        "sy_renwu" => "【任务】",
+        "sy_xianshu" => "【仙术】",
+        "sy_xitong" => "【系统】",
+        "sy_zhuangbei" => "【装备】",
+        _ => return None,
+    })
 }
 
 fn required_table<'a>(database: &'a Database, name: &str) -> Result<&'a Table> {

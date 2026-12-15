@@ -7266,6 +7266,39 @@ Validation: `forging_tab_renders_native_captions_headers_columns_and_list_brushe
 `cargo fmt --all -- --check`, `cargo check -p shared -p yaobow --all-targets`,
 and `cargo build -p yaobow`.
 
+### Native `HelpWindow` (`HelpWindow.xml`) and `btnHelp` / `BtnHelp` Entry Points
+
+Clean-room analysis of owned `pal4_dump.exe` (`0x004a7b70`, `0x004a80d0`,
+`0x004a83e0`), `ui.cpk` (`HelpWindow.xml`, `gameInfo.xml`, `portrait.xml`),
+and `database.cpk` (`Pal4db.db` `UI` enum and `HelpTips` table):
+
+- `Pal4db.db` defines 11 `UI` enum categories (`0..10`) and 85 `HelpTips`
+  rows (`ID`, `WINDOW`, `CLASS`, `TIPS`, `QUEST_ID`) across `WINDOW 0..9`
+  (`WINDOW 10` has zero rows and is omitted).
+- Visibility is gated by `0 <= ID < 256` and `QUEST_ID <= script_globals[0]`
+  (main story plot ID), matching `Story_isUnlocked`.
+- Unread categories and subtopics display `gy0:equiped` (`0x8a71ec` /
+  `0x8b0314`); read tip IDs persist in `Pal4PersistentState::read_help_tips`.
+- `TIPS` markup strips `<dc0>`/`</dc0>` and expands all 38
+  `<image set=maimai0 name=.../>` inline icon tags to readable Chinese labels.
+- `HelpWindow.xml` renders `List1` (categories), `List2` (subtopics),
+  `EditInfo` (scrollable black SC body text with `LineSpaceExtent = 8.0`),
+  `ImgDisusedMask` (shown when focus is in `List2`), `MultiList0` scrollbars,
+  `gy0:xuanzhekuang` selection/hover brushes, `xian` row separators, and
+  `BtnClose`.
+- Wired both `portrait.xml` `BtnHelp` (in-world HUD, opens category `0` and
+  blocks world input via `Pal4Session::help_open`) and `gameInfo.xml`
+  `btnHelp` (in-menu top-right `?` button, mapping tabs `0..6` to categories
+  `2, 3, 4, 5, 9, 6, 0`).
+
+Validation: `help_window_opens_from_menu_and_hud_filters_by_plot_and_tracks_read_state`
+in `yaobow/yaobow/tests/pal4_game_menu_ui.rs`, `cargo test -p shared --lib`,
+`cargo fmt --all`, `cargo build -p yaobow`, and live isolated 2560x1782 visual
+verification of `HelpWindow.xml` in `Q01` confirming native book frame,
+tab-preselected `人物属性`, `gy0:equiped` unread orbs, `gy0:xuanzhekuang`
+selection brushes, `MultiList0` scrollbars, and clean `【状态】` inline text.
+
+
 
 
 
