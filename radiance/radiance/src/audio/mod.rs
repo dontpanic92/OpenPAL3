@@ -1,8 +1,10 @@
 mod decoders;
-mod openal;
+mod mixer;
+#[cfg(not(target_os = "vita"))]
+mod sink_cpal;
 
 pub use decoders::{Decoder, Samples};
-pub use openal::OpenAlAudioEngine;
+pub use mixer::{SoftwareAudioEngine, SoftwareMixer};
 
 #[derive(Copy, Clone, PartialEq)]
 pub enum Codec {
@@ -17,25 +19,23 @@ pub trait AudioEngine {
 
     /// Set the global master volume applied to all audio output, as a
     /// linear gain in `[0.0, 1.0]` (`1.0` = unattenuated full scale).
-    /// The production OpenAL backend forwards this to the AL listener
-    /// gain so it scales BGM, SFX, voice, and video audio uniformly;
-    /// stub / test backends leave it as a no-op. Typically called once
-    /// at startup from the persisted user config.
+    /// The production software-mixer backend scales BGM, SFX, voice, and
+    /// video audio uniformly; stub / test backends leave it as a no-op.
+    /// Typically called once at startup from the persisted user config.
     fn set_master_volume(&self, _volume: f32) {}
 
     /// Per-frame tick. The engine implementation walks every live
-    /// source it has minted and forwards the tick (e.g. unqueues
-    /// drained OpenAL streaming buffers, feeds fresh decoded samples,
-    /// honours looping at EOF). Default impl is a no-op so stub /
-    /// test backends don't need to be aware of it; the production
-    /// `OpenAlAudioEngine` overrides it. `CoreRadianceEngine::update`
-    /// drives this once per frame.
+    /// source it has minted and forwards the tick (refilling drained
+    /// streaming queues with fresh decoded samples and honouring
+    /// looping at EOF). Default impl is a no-op so stub / test backends
+    /// don't need to be aware of it; `SoftwareAudioEngine` overrides it.
+    /// `CoreRadianceEngine::update` drives this once per frame.
     fn update(&self, _delta_sec: f32) {}
 
     /// Update the global listener pose used for 3D spatialization.
     /// `position` is the listener's world position; `forward` and `up`
     /// are its orientation basis vectors (need not be normalized). The
-    /// production OpenAL backend forwards this to the AL listener;
+    /// production software-mixer backend forwards this to its listener;
     /// stub / test backends leave it as a no-op. `CoreRadianceEngine`
     /// drives this once per frame from the active scene's camera.
     fn set_listener(&self, _position: [f32; 3], _forward: [f32; 3], _up: [f32; 3]) {}
@@ -73,7 +73,7 @@ pub trait AudioSource: Send + Sync {
     /// 3D spatialization controls. All have default no-op
     /// implementations so non-positional backends (stub / test) and
     /// callers that don't care about spatial audio are unaffected. The
-    /// OpenAL backend forwards each to the underlying streaming source.
+    /// software-mixer backend applies these per source during mixing.
     ///
     /// `set_relative(true)` makes the source position interpreted
     /// relative to the listener (a position of `[0, 0, 0]` then plays

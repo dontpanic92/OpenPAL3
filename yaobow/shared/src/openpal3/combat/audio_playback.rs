@@ -648,13 +648,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires PAL3_ASSET_PATH, OpenAL and silent ALSOFT_DRIVERS=null"]
+    #[ignore = "requires PAL3_ASSET_PATH"]
     fn original_combat_wavs_play_loop_restart_and_stop_on_real_silent_backend() {
         use common::store_ext::StoreExt2;
-        use radiance::audio::{AudioEngine, OpenAlAudioEngine};
-        assert_eq!(std::env::var("ALSOFT_DRIVERS").unwrap(), "null");
+        use radiance::audio::{AudioEngine, SoftwareAudioEngine};
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
-        let engine = OpenAlAudioEngine::new();
+        let engine = SoftwareAudioEngine::new_headless(44100);
         engine.set_master_volume(0.);
         let mut bank = CombatAudioBank::default();
         for name in [
@@ -801,15 +800,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original assets and OpenAL (use ALSOFT_DRIVERS=null for silent validation)"]
+    #[ignore = "requires original assets"]
     fn original_command_click_cue_plays_through_shared_family_wav_bank() {
         use crate::{
             GameType,
             openpal3::{asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory},
         };
-        use radiance::audio::{AudioEngine, OpenAlAudioEngine};
+        use radiance::audio::{AudioEngine, SoftwareAudioEngine};
 
-        let engine = OpenAlAudioEngine::new();
+        let engine = SoftwareAudioEngine::new_headless(44100);
         engine.set_master_volume(0.);
         for (game, variable) in [
             (GameType::PAL3, "PAL3_ASSET_PATH"),
@@ -851,10 +850,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original assets and OpenAL (use ALSOFT_DRIVERS=null for silent validation)"]
+    #[ignore = "requires original assets"]
     fn original_poison_audio_tracks_play_through_real_wav_backend() {
         use common::store_ext::StoreExt2;
-        use radiance::audio::{AudioEngine, AudioSourceState, OpenAlAudioEngine};
+        use radiance::audio::{AudioEngine, AudioSourceState, SoftwareAudioEngine};
         let vfs = packfs::init_virtual_fs(
             std::env::var("PAL3_ASSET_PATH").expect("PAL3_ASSET_PATH"),
             None,
@@ -879,7 +878,7 @@ mod tests {
                 expected["prefix"].as_str()
             );
         }
-        let engine = OpenAlAudioEngine::new();
+        let engine = SoftwareAudioEngine::new_headless(44100);
         engine.set_master_volume(0.0);
         let mut bank = CombatAudioBank::default();
         for (effect, expected_names) in

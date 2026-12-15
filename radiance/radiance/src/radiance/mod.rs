@@ -12,7 +12,7 @@ pub use ui_manager::UiManager;
 
 use crosscom::ComRc;
 
-use crate::{application::Platform, audio::OpenAlAudioEngine, scene::DefaultSceneManager};
+use crate::{application::Platform, audio::SoftwareAudioEngine, scene::DefaultSceneManager};
 use std::{cell::RefCell, error::Error, rc::Rc};
 
 pub fn create_radiance_engine(
@@ -98,7 +98,7 @@ pub fn create_radiance_engine(
         }));
     }
 
-    let audio_engine = Rc::new(OpenAlAudioEngine::new());
+    let audio_engine = Rc::new(SoftwareAudioEngine::new());
     let input_engine = crate::input::CoreInputEngine::new(platform);
     let scene_manager = ComRc::from_object(DefaultSceneManager::new());
 

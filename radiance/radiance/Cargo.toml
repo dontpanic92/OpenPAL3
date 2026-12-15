@@ -37,6 +37,7 @@ serde_json = "1.0"
 [target.'cfg(not(target_os = "vita"))'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded"] }
 ash-window = "0.13"
+cpal = "0.15"
 imgui-rs-vulkan-renderer = { version = "1.16", features = ["vk-mem"] }
 imgui-winit-support = "0.13"
 gilrs = "0.10.10"
@@ -49,12 +50,8 @@ imgui-rs-vitagl-renderer = { git = "https://github.com/dontpanic92/imgui-rs-vita
 vitagl-sys = { git = "https://github.com/dontpanic92/vitagl-sys" }
 vitasdk-sys = { git = "https://github.com/dontpanic92/vitasdk-sys", branch = "yaobow"}
 
-[target.'cfg(not(any(target_os = "android", target_os = "vita")))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "vita")))'.dependencies]
 arboard = "3.4.0"
-alto = { git = "https://github.com/dontpanic92/alto", features = ["dynamic"] }
-
-[target.'cfg(any(target_os = "android", target_os = "vita"))'.dependencies]
-alto = { git = "https://github.com/dontpanic92/alto", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3.8", features = ["winuser", "libloaderapi", "errhandlingapi", "windef", "wingdi"] }
