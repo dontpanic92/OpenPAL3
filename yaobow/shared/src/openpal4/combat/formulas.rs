@@ -53,9 +53,15 @@ pub fn roll_hit(
     skill_hit_extra: f32,
     rng: &mut CombatRng,
 ) -> bool {
-    let rate =
-        (hit_rate(cfg, atk_level, atk_speed, atk_hit_extra, tgt_level, tgt_speed) + skill_hit_extra)
-            .clamp(0.0, 1.0);
+    let rate = (hit_rate(
+        cfg,
+        atk_level,
+        atk_speed,
+        atk_hit_extra,
+        tgt_level,
+        tgt_speed,
+    ) + skill_hit_extra)
+        .clamp(0.0, 1.0);
     rng.chance(rate)
 }
 
@@ -99,11 +105,7 @@ pub fn protect_rate(cfg: &CombatFormulaConfig, favor: f32, small_bonus: bool) ->
 
 /// Joint-attack (合击) check (`pal4_dump.exe` `0x00557890`):
 /// partner must have ATB `>= cfg[16]` (`0.75`), rolled at probability `cfg[15]` (`0.25`).
-pub fn roll_joint_attack(
-    cfg: &CombatFormulaConfig,
-    partner_atb: f32,
-    rng: &mut CombatRng,
-) -> bool {
+pub fn roll_joint_attack(cfg: &CombatFormulaConfig, partner_atb: f32, rng: &mut CombatRng) -> bool {
     partner_atb >= cfg.joint_atk_atb_threshold() && rng.chance(cfg.joint_atk_rate())
 }
 
@@ -164,7 +166,8 @@ pub fn basic_physical_damage(
 ) -> DamageOutput {
     let base = (attacker.physical as f32 * cfg.phys_atk_scale() - target.toughness as f32).max(0.0);
     let (rmin, rmax) = cfg.phys_rand_range();
-    let mut phys = base * rng.range_f32(rmin, rmax) * attacker.phys_atk_mult * attacker.race_atk_mult;
+    let mut phys =
+        base * rng.range_f32(rmin, rmax) * attacker.phys_atk_mult * attacker.race_atk_mult;
     phys += attacker.add_phys as f32;
     if is_crit {
         phys *= cfg.crit_damage_mult();
@@ -311,10 +314,22 @@ mod tests {
     #[test]
     fn exp_settlement_respects_dead_max_level_reserve_quick_and_last_hit() {
         let cfg = CombatFormulaConfig::default();
-        assert_eq!(settlement_exp(&cfg, 1000, 10, false, false, false, false), 0);
+        assert_eq!(
+            settlement_exp(&cfg, 1000, 10, false, false, false, false),
+            0
+        );
         assert_eq!(settlement_exp(&cfg, 1000, 99, true, false, false, false), 0);
-        assert_eq!(settlement_exp(&cfg, 1000, 10, true, true, false, false), 900);
-        assert_eq!(settlement_exp(&cfg, 1000, 10, true, false, true, false), 900);
-        assert_eq!(settlement_exp(&cfg, 1000, 10, true, false, false, true), 1010);
+        assert_eq!(
+            settlement_exp(&cfg, 1000, 10, true, true, false, false),
+            900
+        );
+        assert_eq!(
+            settlement_exp(&cfg, 1000, 10, true, false, true, false),
+            900
+        );
+        assert_eq!(
+            settlement_exp(&cfg, 1000, 10, true, false, false, true),
+            1010
+        );
     }
 }

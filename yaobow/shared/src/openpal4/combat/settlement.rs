@@ -1,0 +1,483 @@
+//! Post-battle evaluation (`CombatPrize` grades S/一/二/三/四), EXP/level-up,
+//! money/item drops, and write-back into `Pal4PersistentState`.
+
+use std::collections::BTreeMap;
+
+use crate::openpal4::gameplay::GameplayCatalog;
+use crate::openpal4::states::persistent_state::Pal4PersistentState;
+
+use super::battle::BattleSimulation;
+use super::catalog::PrizeCategory;
+use super::formulas::settlement_exp;
+use super::state::{BattleOutcome, CombatSide};
+
+/// Combat evaluation rank (`特/一/二/三/四`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CombatGrade {
+    Special, // 特 (S, >= PRIZE_S = 230)
+    First,   // 一 (>= PRIZE_1 = 180)
+    Second,  // 二 (>= PRIZE_2 = 130)
+    Third,   // 三 (>= PRIZE_3 = 80)
+    Fourth,  // 四 (< 80)
+}
+
+impl CombatGrade {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Special => "特",
+            Self::First => "一",
+            Self::Second => "二",
+            Self::Third => "三",
+            Self::Fourth => "四",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Special => 0,
+            Self::First => 1,
+            Self::Second => 2,
+            Self::Third => 3,
+            Self::Fourth => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BattleSettlement {
+    pub outcome: BattleOutcome,
+    pub score: i32,
+    pub grade: CombatGrade,
+    pub total_base_exp: i32,
+    pub exp_per_role: BTreeMap<usize, i32>,
+    pub level_ups: Vec<(usize, i32, i32)>,
+    pub money_gained: i32,
+    pub items_gained: Vec<(i32, i32)>,
+    pub grade_bonus_item: Option<i32>,
+    pub defeated_monster_ids: Vec<i32>,
+}
+
+impl BattleSettlement {
+    /// Computes battle rewards, grade, drops, and EXP from a finished `BattleSimulation`.
+    pub fn compute(sim: &mut BattleSimulation) -> Self {
+        let outcome = sim.outcome();
+        if outcome != BattleOutcome::Victory {
+            return Self {
+                outcome,
+                score: 0,
+                grade: CombatGrade::Fourth,
+                total_base_exp: 0,
+                exp_per_role: BTreeMap::new(),
+                level_ups: Vec::new(),
+                money_gained: 0,
+                items_gained: Vec::new(),
+                grade_bonus_item: None,
+                defeated_monster_ids: Vec::new(),
+            };
+        }
+
+        // Record end-of-battle evaluation bonuses.
+        let all_players_alive = sim
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Player)
+            .all(|c| c.alive());
+        if all_players_alive {
+            sim.prize_tracker.record(PrizeCategory::AllSurvive);
+        }
+        let any_player_damaged = sim
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Player)
+            .any(|c| c.took_damage);
+        if !any_player_damaged {
+            sim.prize_tracker.record(PrizeCategory::Unattacked);
+        }
+        if sim.bout_count <= 1 {
+            sim.prize_tracker.record(PrizeCategory::WinAtFirstBout);
+        }
+        let no_monster_acted = sim
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Enemy)
+            .all(|c| c.acted_count == 0);
+        if no_monster_acted {
+            sim.prize_tracker.record(PrizeCategory::MonsterDidntAct);
+        }
+        if !sim.killer_actors.is_empty() {
+            let first = sim.killer_actors[0];
+            if sim.killer_actors.iter().all(|&k| k == first) {
+                sim.prize_tracker.record(PrizeCategory::KoByOneRole);
+            }
+        }
+
+        // Compute prize score using `CombatPrize` deltas & caps.
+        let prize = &sim.catalog.prize;
+        let mut score = prize.base_score;
+        for (&cat, &count) in &sim.prize_tracker.counts {
+            let delta = prize.deltas.get(&cat).copied().unwrap_or(0);
+            let cap = prize.caps.get(&cat).copied().unwrap_or(i32::MAX);
+            let contrib = (delta * count as i32).min(cap);
+            score += contrib;
+        }
+
+        let grade = if score >= prize.threshold_s {
+            CombatGrade::Special
+        } else if score >= prize.threshold_1 {
+            CombatGrade::First
+        } else if score >= prize.threshold_2 {
+            CombatGrade::Second
+        } else if score >= prize.threshold_3 {
+            CombatGrade::Third
+        } else {
+            CombatGrade::Fourth
+        };
+
+        // Roll money, drops, and base EXP from defeated monsters.
+        let mut total_base_exp = 0;
+        let mut money_gained = sim.stolen_money;
+        let mut items_gained = sim.stolen_items.clone();
+        let mut defeated_monster_ids = Vec::new();
+
+        let enemy_ids: Vec<(i32, i32)> = sim
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Enemy && !c.alive() && !c.fled)
+            .filter_map(|c| c.monster_id.map(|mid| (mid, c.experience_reward)))
+            .collect();
+
+        for (monster_id, exp_reward) in enemy_ids {
+            total_base_exp += exp_reward.max(0);
+            if let Some(def) = sim.catalog.monsters.get(&monster_id).cloned() {
+                if def.count_for_stats {
+                    defeated_monster_ids.push(monster_id);
+                }
+                let lo = def.min_drop_money.min(def.max_drop_money).max(0);
+                let hi = def.min_drop_money.max(def.max_drop_money).max(0);
+                money_gained += sim.rng.range_i32(lo, hi);
+                for drop in &def.drops {
+                    if drop.item_id > 0 && drop.rate > 0.0 && sim.rng.chance(drop.rate) {
+                        items_gained.push((drop.item_id, 1));
+                    }
+                }
+            }
+        }
+
+        // Grade bonus item from `DropProperty` for Special / First / Second grades.
+        let grade_bonus_item = if matches!(
+            grade,
+            CombatGrade::Special | CombatGrade::First | CombatGrade::Second
+        ) && !sim.catalog.drop_properties.is_empty()
+        {
+            let idx = (sim.rng.next_u32() as usize) % sim.catalog.drop_properties.len();
+            let bonus = sim.catalog.drop_properties[idx];
+            items_gained.push((bonus, 1));
+            Some(bonus)
+        } else {
+            None
+        };
+
+        // Per-role EXP calculation (`pal4_dump.exe` `0x005723d0`).
+        let mut exp_per_role = BTreeMap::new();
+        for c in &sim.combatants {
+            if c.side == CombatSide::Player {
+                if let Some(role) = c.role_slot {
+                    let is_last_hit = sim.last_hit_actor == Some(c.id);
+                    let exp = settlement_exp(
+                        &sim.catalog.formulas,
+                        total_base_exp,
+                        c.stats.level,
+                        c.alive(),
+                        false,
+                        sim.config.quick_combat,
+                        is_last_hit,
+                    );
+                    exp_per_role.insert(role, exp);
+                }
+            }
+        }
+        for r in &sim.reserve {
+            let exp = settlement_exp(
+                &sim.catalog.formulas,
+                total_base_exp,
+                r.stats.level,
+                r.hp > 0,
+                true,
+                sim.config.quick_combat,
+                false,
+            );
+            exp_per_role.insert(r.role_slot, exp);
+        }
+
+        Self {
+            outcome,
+            score,
+            grade,
+            total_base_exp,
+            exp_per_role,
+            level_ups: Vec::new(),
+            money_gained,
+            items_gained,
+            grade_bonus_item,
+            defeated_monster_ids,
+        }
+    }
+
+    /// Writes battle results back into `Pal4PersistentState` (HP/MP/rage, EXP & level-ups,
+    /// money, items, and persistent battle statistics).
+    pub fn apply_to_persistent_state(
+        &mut self,
+        sim: &BattleSimulation,
+        state: &mut Pal4PersistentState,
+        gameplay: &GameplayCatalog,
+    ) {
+        // Sync surviving HP/MP/rage for active & reserve party members.
+        for c in &sim.combatants {
+            if c.side == CombatSide::Player {
+                if let Some(role) = c.role_slot {
+                    let p = state.player_mut(role);
+                    p.hp = c.hp.max(1);
+                    p.mp = c.mp.clamp(0, c.stats.max_mp);
+                    p.rage = c.rage.clamp(0, 100);
+                }
+            }
+        }
+        for r in &sim.reserve {
+            let p = state.player_mut(r.role_slot);
+            p.hp = r.hp.max(1);
+            p.mp = r.mp.clamp(0, r.stats.max_mp);
+            p.rage = r.rage.clamp(0, 100);
+        }
+
+        // Deduct consumed items.
+        for &(item_id, count) in &sim.consumed_items {
+            if gameplay.properties.contains_key(&item_id) {
+                let _ = state.add_property(item_id, -count, gameplay);
+            } else {
+                state.remove_equipment(item_id, count);
+            }
+        }
+        if sim.consumed_money > 0 {
+            state.add_money(-sim.consumed_money);
+        }
+
+        if self.outcome == BattleOutcome::Fled {
+            state.record_battle_flee();
+        } else if self.outcome == BattleOutcome::Victory {
+            state.record_battle_victory(self.grade.index(), &self.defeated_monster_ids);
+            state.add_money(self.money_gained);
+            for &(item_id, count) in &self.items_gained {
+                if gameplay.properties.contains_key(&item_id) {
+                    let _ = state.add_property(item_id, count, gameplay);
+                } else {
+                    state.add_equipment(item_id, count);
+                }
+            }
+
+            // Award EXP and process level-ups from `UpgradeData`.
+            self.level_ups.clear();
+            for (&role, &exp_gain) in &self.exp_per_role {
+                if exp_gain <= 0 {
+                    continue;
+                }
+                let old_level = state.player(role).map(|p| p.level).unwrap_or(1).max(1);
+                let mut new_level = old_level;
+                let total_exp = state.player(role).map(|p| p.experience).unwrap_or(0) + exp_gain;
+                while new_level < 99 {
+                    let Some(next_row) = gameplay.levels.get(&(role, new_level + 1)) else {
+                        break;
+                    };
+                    if total_exp >= next_row.experience && next_row.experience > 0 {
+                        new_level += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let p = state.player_mut(role);
+                p.experience = total_exp;
+                if new_level > old_level {
+                    p.level = new_level;
+                    if let Some(lvl_def) = gameplay.levels.get(&(role, new_level)) {
+                        p.max_hp = lvl_def.stats.integer("CA_MAX_HP").max(p.max_hp);
+                        p.max_mp = lvl_def.stats.integer("CA_MAX_MP").max(p.max_mp);
+                        p.hp = p.max_hp;
+                        p.mp = p.max_mp;
+                    }
+                    self.level_ups.push((role, old_level, new_level));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::openpal4::combat::catalog::{CombatCatalog, CombatPrizeConfig, MonsterDefinition};
+    use crate::openpal4::combat::state::{BattleConfig, CombatCommand, Combatant, CombatantStats};
+
+    #[test]
+    fn settlement_computes_grade_exp_and_writes_back_to_persistent_state() {
+        let mut catalog = CombatCatalog::default();
+        catalog.prize = CombatPrizeConfig {
+            deltas: [
+                (PrizeCategory::AllSurvive, 100),
+                (PrizeCategory::Unattacked, 100),
+                (PrizeCategory::WinAtFirstBout, 50),
+            ]
+            .into_iter()
+            .collect(),
+            caps: [
+                (PrizeCategory::AllSurvive, 100),
+                (PrizeCategory::Unattacked, 100),
+                (PrizeCategory::WinAtFirstBout, 50),
+            ]
+            .into_iter()
+            .collect(),
+            base_score: 0,
+            threshold_s: 230,
+            threshold_1: 180,
+            threshold_2: 130,
+            threshold_3: 80,
+        };
+        catalog.drop_properties = vec![3000];
+        catalog.monsters.insert(
+            2500,
+            MonsterDefinition {
+                id: 2500,
+                name: "翼手".to_string(),
+                icon: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                description: String::new(),
+                race: 1,
+                is_boss: false,
+                ai_type: 0,
+                stats: Default::default(),
+                level: 2,
+                experience: 100,
+                physical_atk_target: 0,
+                physical_atk_range: 0,
+                magics: [0; 6],
+                stealable_item_id: 0,
+                stealable_item_count: 0,
+                stealable_money: 0,
+                drops: Default::default(),
+                min_drop_money: 50,
+                max_drop_money: 50,
+                atk_added_rage: 10,
+                initial_rage: 0,
+                wounded_sounds: Default::default(),
+                eff_final_hit: String::new(),
+                act_type: 0,
+                count_for_stats: true,
+                immunities: Default::default(),
+            },
+        );
+
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let p0 = Combatant {
+            id: 0,
+            side: CombatSide::Player,
+            slot: 0,
+            role_slot: Some(0),
+            monster_id: None,
+            name: "云天河".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                level: 5,
+                max_hp: 200,
+                max_mp: 100,
+                physical: 150,
+                toughness: 10,
+                speed: 200,
+                lucky: 10,
+                will: 40,
+                ..Default::default()
+            },
+            hp: 200,
+            mp: 100,
+            rage: 0,
+            atb_progress: 1.0,
+            defending: false,
+            fled: false,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            experience_reward: 0,
+            atk_added_rage: 10,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+        let e0 = Combatant {
+            id: 1,
+            side: CombatSide::Enemy,
+            slot: 0,
+            role_slot: None,
+            monster_id: Some(2500),
+            name: "翼手".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                level: 2,
+                max_hp: 30,
+                max_mp: 0,
+                physical: 10,
+                toughness: 5,
+                speed: 10,
+                lucky: 5,
+                will: 10,
+                ..Default::default()
+            },
+            hp: 30,
+            mp: 0,
+            rage: 0,
+            atb_progress: 0.0,
+            defending: false,
+            fled: false,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            experience_reward: 100,
+            atk_added_rage: 10,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            Rc::new(catalog),
+            vec![p0, e0],
+            BattleConfig::default(),
+        );
+        sim.tick(10.0);
+        sim.submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        assert_eq!(sim.outcome(), BattleOutcome::Victory);
+
+        let mut settlement = BattleSettlement::compute(&mut sim);
+        assert_eq!(settlement.grade, CombatGrade::Special);
+        assert_eq!(settlement.money_gained, 50);
+        assert_eq!(settlement.grade_bonus_item, Some(3000));
+        assert_eq!(settlement.exp_per_role.get(&0), Some(&101)); // 100 * 1.01 last-hit
+
+        let mut ps = Pal4PersistentState::new("OpenPAL4".to_string());
+        settlement.apply_to_persistent_state(&sim, &mut ps, &gameplay);
+        assert_eq!(ps.money(), 50);
+        assert_eq!(ps.player(0).unwrap().experience, 101);
+        assert_eq!(ps.battle_wins(), 1);
+        assert_eq!(ps.battle_grade_count(0), 1);
+        assert_eq!(ps.defeated_monster_count(), 1);
+    }
+}

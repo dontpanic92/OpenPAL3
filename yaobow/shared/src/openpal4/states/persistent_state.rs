@@ -782,6 +782,22 @@ impl Pal4PersistentState {
         self.battle_grades.get(grade).copied().unwrap_or(0)
     }
 
+    pub fn record_battle_victory(&mut self, grade_index: usize, defeated_monster_ids: &[i32]) {
+        self.battle_wins += 1;
+        if let Some(slot) = self.battle_grades.get_mut(grade_index) {
+            *slot += 1;
+        }
+        for &mid in defeated_monster_ids {
+            if !self.defeated_monsters.contains(&mid) {
+                self.defeated_monsters.push(mid);
+            }
+        }
+    }
+
+    pub fn record_battle_flee(&mut self) {
+        self.battle_flees += 1;
+    }
+
     // --- Players -------------------------------------------------------
 
     pub fn player(&self, slot: usize) -> Option<&PlayerState> {

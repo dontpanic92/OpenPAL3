@@ -398,26 +398,13 @@ pub enum CombatTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CombatCommand {
-    Attack {
-        target: CombatantId,
-    },
-    Magic {
-        magic_id: i32,
-        target: CombatTarget,
-    },
-    Stunt {
-        stunt_id: i32,
-        target: CombatTarget,
-    },
-    Item {
-        item_id: i32,
-        target: CombatTarget,
-    },
+    Attack { target: CombatantId },
+    Magic { magic_id: i32, target: CombatTarget },
+    Stunt { stunt_id: i32, target: CombatTarget },
+    Item { item_id: i32, target: CombatTarget },
     Defend,
     Flee,
-    Swap {
-        reserve_role_slot: usize,
-    },
+    Swap { reserve_role_slot: usize },
 }
 
 /// Encounter configuration populated by `giConfigCombat*` syscalls or world encounters.

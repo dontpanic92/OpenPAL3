@@ -1,17 +1,17 @@
 use std::rc::Rc;
 
-use anyhow::{bail, ensure, Result};
+use anyhow::{Result, bail, ensure};
 
 use crate::openpal4::gameplay::GameplayCatalog;
-use crate::openpal4::states::persistent_state::{Pal4PersistentState, PLAYER_COUNT};
+use crate::openpal4::states::persistent_state::{PLAYER_COUNT, Pal4PersistentState};
 
 use super::catalog::{CombatCatalog, PrizeCategory};
 use super::formulas::{
-    atb_duration_ms, basic_physical_damage, block_rate, crit_rate, flee_rate,
-    initial_atb_progress, magic_damage, protect_rate, roll_hit, roll_joint_attack,
-    skill_physical_damage,
+    atb_duration_ms, basic_physical_damage, block_rate, crit_rate, flee_rate, initial_atb_progress,
+    protect_rate, roll_hit, roll_joint_attack,
 };
 use super::rng::CombatRng;
+use super::skills::execute_skill_chain;
 use super::state::{
     BattleConfig, BattleOutcome, BattlePhase, CombatCommand, CombatEvent, CombatSide, CombatTarget,
     Combatant, CombatantId, CombatantStats, PrizeTracker, ReserveMember, StatusKind,
@@ -49,7 +49,10 @@ impl BattleSimulation {
         monster_ids: &[i32],
         config: BattleConfig,
     ) -> Result<Self> {
-        ensure!(!monster_ids.is_empty(), "cannot start combat with 0 monsters");
+        ensure!(
+            !monster_ids.is_empty(),
+            "cannot start combat with 0 monsters"
+        );
         let mut rng = CombatRng::new(config.rng_seed);
         let mut combatants = Vec::new();
         let mut reserve = Vec::new();
@@ -286,7 +289,14 @@ impl BattleSimulation {
                         .then_with(|| a.effective_speed().cmp(&b.effective_speed()))
                         .then_with(|| b.id.cmp(&a.id))
                 })
-                .map(|c| (c.id, c.side, c.has_status(StatusKind::Mad), c.has_status(StatusKind::Disorder)));
+                .map(|c| {
+                    (
+                        c.id,
+                        c.side,
+                        c.has_status(StatusKind::Mad),
+                        c.has_status(StatusKind::Disorder),
+                    )
+                });
 
             let Some((actor_id, side, is_mad, is_disordered)) = next_ready else {
                 break;
@@ -303,7 +313,11 @@ impl BattleSimulation {
             }
 
             // Enemy turn or auto-controlled player turn.
-            let cmd = self.choose_default_command(actor_id, is_disordered);
+            let cmd = if side == CombatSide::Enemy && !is_disordered {
+                super::ai::choose_enemy_command(self, actor_id)
+            } else {
+                self.choose_default_command(actor_id, is_disordered)
+            };
             if let Ok(mut step_events) = self.execute_command(actor_id, cmd) {
                 events.append(&mut step_events);
             }
@@ -540,7 +554,12 @@ impl BattleSimulation {
         };
 
         // Apply damage and rage gain.
-        let target_died = self.apply_damage(effective_target_id, dmg_out.target_damage, Some(attacker_id), events);
+        let target_died = self.apply_damage(
+            effective_target_id,
+            dmg_out.target_damage,
+            Some(attacker_id),
+            events,
+        );
         if let Some(a) = self.combatant_mut(attacker_id) {
             a.add_rage(a.atk_added_rage.max(5));
         }
@@ -552,7 +571,12 @@ impl BattleSimulation {
             }
         }
         if dmg_out.reflect_damage > 0 {
-            self.apply_damage(attacker_id, dmg_out.reflect_damage, Some(effective_target_id), events);
+            self.apply_damage(
+                attacker_id,
+                dmg_out.reflect_damage,
+                Some(effective_target_id),
+                events,
+            );
         }
 
         events.push(CombatEvent::AttackPerformed {
@@ -567,7 +591,10 @@ impl BattleSimulation {
         });
 
         // Counterpunch check if target survived.
-        if !target_died && target.stats.counterpunch_rate > 0.0 && self.rng.chance(target.stats.counterpunch_rate) {
+        if !target_died
+            && target.stats.counterpunch_rate > 0.0
+            && self.rng.chance(target.stats.counterpunch_rate)
+        {
             let counter_out = basic_physical_damage(
                 &self.catalog.formulas,
                 &target.damage_view(1.0),
@@ -575,7 +602,12 @@ impl BattleSimulation {
                 false,
                 &mut self.rng,
             );
-            self.apply_damage(attacker_id, counter_out.target_damage, Some(effective_target_id), events);
+            self.apply_damage(
+                attacker_id,
+                counter_out.target_damage,
+                Some(effective_target_id),
+                events,
+            );
             if target.side == CombatSide::Player {
                 self.prize_tracker.record(PrizeCategory::ReactAtk);
             }
@@ -918,147 +950,26 @@ impl BattleSimulation {
         }
     }
 
-    /// Core skill chain executor (expanded to all 30 native skill functions in `combat-skills-effects`).
+    /// Delegates to the full 30-function PAL4 skill engine in `skills.rs`.
     fn apply_skill_chain(
         &mut self,
         caster_id: CombatantId,
-        mut skill_id: i32,
+        skill_id: i32,
         element_hint: Option<usize>,
         hit_extra: f32,
         targets: &[CombatantId],
         events: &mut Vec<CombatEvent>,
     ) {
-        let mut depth = 0;
-        while skill_id > 0 && depth < 16 {
-            depth += 1;
-            let Some(skill) = self.gameplay.skills.get(&skill_id).cloned() else {
-                break;
-            };
-            let caster = match self.combatant(caster_id).cloned() {
-                Some(c) => c,
-                None => break,
-            };
-
-            match skill.function {
-                // 9116: Magic elemental damage (`pal4_dump.exe` `0x57f840` -> `0x57c790`).
-                9116 => {
-                    let elem = element_hint.unwrap_or(skill.parameters[1].max(0.0) as usize).min(4);
-                    let power = if skill.parameters[0] > 0.0 {
-                        skill.parameters[0]
-                    } else {
-                        1.0
-                    };
-                    for &tid in targets {
-                        let Some(tgt) = self.combatant(tid).cloned() else {
-                            continue;
-                        };
-                        if !tgt.alive() {
-                            continue;
-                        }
-                        if !roll_hit(
-                            &self.catalog.formulas,
-                            caster.stats.level,
-                            caster.effective_speed(),
-                            caster.stats.additional_hitting,
-                            tgt.stats.level,
-                            tgt.effective_speed(),
-                            hit_extra,
-                            &mut self.rng,
-                        ) {
-                            continue;
-                        }
-                        if tgt.has_status(StatusKind::ImmuneMagic) {
-                            continue;
-                        }
-                        let out = magic_damage(
-                            &self.catalog.formulas,
-                            &caster.damage_view(1.0),
-                            &tgt.damage_view(1.0),
-                            elem,
-                            power,
-                            &mut self.rng,
-                        );
-                        self.apply_damage(tid, out.target_damage, Some(caster_id), events);
-                        if out.reflect_damage > 0 {
-                            self.apply_damage(caster_id, out.reflect_damage, Some(tid), events);
-                        }
-                    }
-                }
-                // 9117: Physical / stunt skill damage (`pal4_dump.exe` `0x57fa50` -> `0x57c940`).
-                9117 => {
-                    let power = if skill.parameters[0] > 0.0 {
-                        skill.parameters[0]
-                    } else {
-                        1.0
-                    };
-                    for &tid in targets {
-                        let Some(tgt) = self.combatant(tid).cloned() else {
-                            continue;
-                        };
-                        if !tgt.alive() || tgt.has_status(StatusKind::ImmunePhysical) {
-                            continue;
-                        }
-                        let out = skill_physical_damage(
-                            &self.catalog.formulas,
-                            &caster.damage_view(1.0),
-                            &tgt.damage_view(1.0),
-                            power,
-                        );
-                        self.apply_damage(tid, out.target_damage, Some(caster_id), events);
-                        if out.reflect_damage > 0 {
-                            self.apply_damage(caster_id, out.reflect_damage, Some(tid), events);
-                        }
-                    }
-                }
-                // 9118: Direct HP/MP recovery or fixed damage (`pal4_dump.exe` `0x57fbe0`).
-                9118 => {
-                    let p = skill.parameters;
-                    for &tid in targets {
-                        for start in [3, 6] {
-                            let stat_code = p[start] as i32;
-                            let amount = p[start + 1];
-                            let proportional = p[start + 2] == 4.0;
-                            if stat_code == 0 || amount == 0.0 {
-                                continue;
-                            }
-                            if let Some(tgt) = self.combatant_mut(tid) {
-                                if !tgt.alive() {
-                                    continue;
-                                }
-                                if stat_code == 2 {
-                                    let delta = if proportional {
-                                        (tgt.stats.max_hp as f32 * amount).round() as i32
-                                    } else {
-                                        amount.round() as i32
-                                    };
-                                    let applied = tgt.apply_hp_delta(delta);
-                                    events.push(CombatEvent::HpChanged {
-                                        target: tid,
-                                        delta: applied,
-                                        new_hp: tgt.hp,
-                                    });
-                                } else if stat_code == 6 {
-                                    let delta = if proportional {
-                                        (tgt.stats.max_mp as f32 * amount).round() as i32
-                                    } else {
-                                        amount.round() as i32
-                                    };
-                                    let applied = tgt.apply_mp_delta(delta);
-                                    events.push(CombatEvent::MpChanged {
-                                        target: tid,
-                                        delta: applied,
-                                        new_mp: tgt.mp,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-
-            skill_id = skill.attached;
-        }
+        execute_skill_chain(
+            self,
+            caster_id,
+            skill_id,
+            element_hint,
+            hit_extra,
+            targets,
+            events,
+            0,
+        );
     }
 
     pub(crate) fn apply_damage(
@@ -1107,7 +1018,8 @@ impl BattleSimulation {
                 if s.periodic_hp_delta != 0 {
                     periodic_deltas.push(s.periodic_hp_delta);
                 } else if s.periodic_hp_ratio != 0.0 {
-                    periodic_deltas.push((c.stats.max_hp as f32 * s.periodic_hp_ratio).round() as i32);
+                    periodic_deltas
+                        .push((c.stats.max_hp as f32 * s.periodic_hp_ratio).round() as i32);
                 }
                 if s.remaining_turns > 0 {
                     s.remaining_turns -= 1;
@@ -1144,7 +1056,13 @@ mod tests {
     use super::*;
     use crate::openpal4::combat::state::CombatantStats;
 
-    fn make_combatant(id: CombatantId, side: CombatSide, speed: i32, hp: i32, phys: i32) -> Combatant {
+    fn make_combatant(
+        id: CombatantId,
+        side: CombatSide,
+        speed: i32,
+        hp: i32,
+        phys: i32,
+    ) -> Combatant {
         Combatant {
             id,
             side,
@@ -1210,9 +1128,12 @@ mod tests {
         let events = sim
             .submit_command(0, CombatCommand::Attack { target: 1 })
             .expect("submit attack");
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, CombatEvent::BattleEnded { outcome: BattleOutcome::Victory })));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::BattleEnded {
+                outcome: BattleOutcome::Victory
+            }
+        )));
         assert_eq!(sim.outcome(), BattleOutcome::Victory);
     }
 
@@ -1225,14 +1146,19 @@ mod tests {
         let enemy = make_combatant(1, CombatSide::Enemy, 10, 500, 20);
         let mut cfg = BattleConfig::default();
         cfg.allow_flee = false;
-        let mut sim = BattleSimulation::from_combatants(gameplay, catalog, vec![player, enemy], cfg);
+        let mut sim =
+            BattleSimulation::from_combatants(gameplay, catalog, vec![player, enemy], cfg);
 
         sim.tick(10.0);
         assert_eq!(sim.phase, BattlePhase::AwaitingPlayerCommand(0));
         let events = sim.submit_command(0, CombatCommand::Flee).unwrap();
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, CombatEvent::FleeAttempt { succeeded: false, .. })));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::FleeAttempt {
+                succeeded: false,
+                ..
+            }
+        )));
         assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
     }
 

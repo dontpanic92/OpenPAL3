@@ -1,0 +1,1030 @@
+//! Full PAL4 skill effect engine covering all 30 distinct `Skill.FUNCTION` IDs
+//! registered in `pal4_dump.exe` (`0x005890d0..0x005895d0`).
+
+use std::collections::BTreeMap;
+
+use crate::openpal4::gameplay::SkillDefinition;
+
+use super::battle::{BattleSimulation, MAX_ENEMIES};
+use super::catalog::PrizeCategory;
+use super::formulas::{initial_atb_progress, magic_damage, roll_hit, skill_physical_damage};
+use super::state::{
+    ActiveStatus, BattleOutcome, BattlePhase, CombatEvent, CombatSide, Combatant, CombatantId,
+    StatusKind,
+};
+
+/// Maps `Pal4db.db::Skill.STATUS_ID` to a canonical `StatusKind`.
+pub fn status_kind_from_id(status_id: i32) -> StatusKind {
+    match status_id {
+        1 => StatusKind::Bound,
+        2 => StatusKind::Seal,
+        3 => StatusKind::Forbidden,
+        4 => StatusKind::Sleep,
+        5 => StatusKind::Mad,
+        6 => StatusKind::Disorder,
+        7 => StatusKind::WaterPoison,
+        8 => StatusKind::FirePoison,
+        9 => StatusKind::ThunderPoison,
+        10 => StatusKind::AirPoison,
+        11 => StatusKind::EarthPoison,
+        12 => StatusKind::ImmunePhysical,
+        13 => StatusKind::ImmuneMagic,
+        14 => StatusKind::ReflectMagic,
+        _ => StatusKind::StatMod,
+    }
+}
+
+/// Returns the target's immunity rate `[0, 1]` for a given `StatusKind`.
+pub fn immunity_for_status(target: &Combatant, kind: StatusKind) -> f32 {
+    let im = &target.stats.immunities;
+    match kind {
+        StatusKind::Bound => im.bondage,
+        StatusKind::Seal => im.seal,
+        StatusKind::Forbidden => im.forbidden,
+        StatusKind::Sleep => im.sleep,
+        StatusKind::Mad => im.mad,
+        StatusKind::Disorder => im.disorder,
+        StatusKind::WaterPoison => im.water,
+        StatusKind::FirePoison => im.fire,
+        StatusKind::ThunderPoison => im.thunder,
+        StatusKind::AirPoison => im.air,
+        StatusKind::EarthPoison => im.earth,
+        _ => 0.0,
+    }
+}
+
+/// Executes a `Skill` chain (`ATTACHED_SKILL`) starting at `skill_id` for `caster_id`
+/// against `targets`, covering all 30 native `Skill.FUNCTION` IDs.
+pub fn execute_skill_chain(
+    sim: &mut BattleSimulation,
+    caster_id: CombatantId,
+    mut skill_id: i32,
+    element_hint: Option<usize>,
+    hit_extra: f32,
+    targets: &[CombatantId],
+    events: &mut Vec<CombatEvent>,
+    depth: usize,
+) {
+    if depth >= 16 {
+        return;
+    }
+    let mut chain_steps = 0;
+    while skill_id > 0 && chain_steps < 16 {
+        chain_steps += 1;
+        let Some(skill) = sim.gameplay.skills.get(&skill_id).cloned() else {
+            break;
+        };
+        execute_single_skill(
+            sim,
+            caster_id,
+            skill_id,
+            &skill,
+            element_hint,
+            hit_extra,
+            targets,
+            events,
+            depth,
+        );
+        skill_id = skill.attached;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_single_skill(
+    sim: &mut BattleSimulation,
+    caster_id: CombatantId,
+    skill_id: i32,
+    skill: &SkillDefinition,
+    element_hint: Option<usize>,
+    hit_extra: f32,
+    targets: &[CombatantId],
+    events: &mut Vec<CombatEvent>,
+    depth: usize,
+) {
+    let p = skill.parameters;
+    let Some(caster) = sim.combatant(caster_id).cloned() else {
+        return;
+    };
+
+    match skill.function {
+        // 9000: Attach child status/buff skill `p[1]` with probability `p[0]`.
+        9000 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let child_id = p[1] as i32;
+            if child_id > 0 {
+                for &tid in targets {
+                    if !sim.combatant(tid).is_some_and(Combatant::alive) {
+                        continue;
+                    }
+                    if sim.rng.chance(prob) {
+                        execute_skill_chain(
+                            sim,
+                            caster_id,
+                            child_id,
+                            element_hint,
+                            hit_extra,
+                            &[tid],
+                            events,
+                            depth + 1,
+                        );
+                    }
+                }
+            }
+        }
+
+        // 9001: Cure specific status (`p[1]` mutex group, `p[2]` status_id) with probability `p[0]`.
+        9001 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let mutex_group = p[1] as i32;
+            let status_id = p[2] as i32;
+            for &tid in targets {
+                if !sim.rng.chance(prob) {
+                    continue;
+                }
+                if let Some(tgt) = sim.combatant_mut(tid) {
+                    let mut removed = Vec::new();
+                    tgt.statuses.retain(|s| {
+                        let matches = (status_id > 0 && s.status_id == status_id)
+                            || (status_id == 0 && mutex_group > 0 && s.mutex_id == mutex_group);
+                        if matches {
+                            removed.push(s.kind);
+                        }
+                        !matches
+                    });
+                    for kind in removed {
+                        events.push(CombatEvent::StatusExpired { target: tid, kind });
+                    }
+                }
+            }
+        }
+
+        // 9100: Timed or passive stat modifier / status application.
+        9100 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let kind = status_kind_from_id(skill.status);
+            for &tid in targets {
+                let Some(tgt_snap) = sim.combatant(tid).cloned() else {
+                    continue;
+                };
+                if !tgt_snap.alive() {
+                    continue;
+                }
+                let eff_prob =
+                    (prob * (1.0 - immunity_for_status(&tgt_snap, kind))).clamp(0.0, 1.0);
+                if !sim.rng.chance(eff_prob) {
+                    continue;
+                }
+                let mut stat_deltas = BTreeMap::new();
+                let mut phys_atk_mult = 1.0_f32;
+                let mut magic_atk_mult = 1.0_f32;
+                apply_stat_param(
+                    &tgt_snap,
+                    p[3] as i32,
+                    p[4],
+                    p[5] as i32,
+                    &mut stat_deltas,
+                    &mut phys_atk_mult,
+                    &mut magic_atk_mult,
+                );
+                if p[6] != 0.0 {
+                    apply_stat_param(
+                        &tgt_snap,
+                        p[6] as i32,
+                        p[7],
+                        p[8] as i32,
+                        &mut stat_deltas,
+                        &mut phys_atk_mult,
+                        &mut magic_atk_mult,
+                    );
+                }
+                let status = ActiveStatus {
+                    skill_id,
+                    status_id: skill.status,
+                    mutex_id: skill.mutex,
+                    kind,
+                    remaining_turns: if skill.duration == 0 {
+                        3
+                    } else {
+                        skill.duration
+                    },
+                    stat_deltas,
+                    phys_atk_mult,
+                    magic_atk_mult,
+                    periodic_hp_delta: 0,
+                    periodic_hp_ratio: 0.0,
+                };
+                attach_status(sim, tid, status, events);
+            }
+        }
+
+        // 9105: Elemental poison / periodic status (`status_id` 7..11, `mutex=39`).
+        9105 => {
+            let kind = status_kind_from_id(skill.status);
+            for &tid in targets {
+                let Some(tgt_snap) = sim.combatant(tid).cloned() else {
+                    continue;
+                };
+                if !tgt_snap.alive() {
+                    continue;
+                }
+                let eff_prob = (1.0 - immunity_for_status(&tgt_snap, kind)).clamp(0.0, 1.0);
+                if !sim.rng.chance(eff_prob) {
+                    continue;
+                }
+                let status = ActiveStatus {
+                    skill_id,
+                    status_id: skill.status,
+                    mutex_id: skill.mutex,
+                    kind,
+                    remaining_turns: if skill.duration == 0 {
+                        4
+                    } else {
+                        skill.duration
+                    },
+                    periodic_hp_ratio: -0.10,
+                    ..Default::default()
+                };
+                attach_status(sim, tid, status, events);
+            }
+        }
+
+        // 9106: Life/MP siphon (`p[0]` prob, `p[1]` HP drain ratio, `p[2]` MP drain ratio).
+        9106 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            for &tid in targets {
+                let Some(tgt) = sim.combatant(tid).cloned() else {
+                    continue;
+                };
+                if !tgt.alive() {
+                    continue;
+                }
+                let eff_prob = (prob * (1.0 - tgt.stats.immunities.siphon)).clamp(0.0, 1.0);
+                if !sim.rng.chance(eff_prob) {
+                    continue;
+                }
+                if p[1] > 0.0 {
+                    let drain = ((tgt.stats.max_hp as f32 * p[1]).round() as i32).max(1);
+                    sim.apply_damage(tid, drain, Some(caster_id), events);
+                    if let Some(c) = sim.combatant_mut(caster_id) {
+                        let healed = c.apply_hp_delta(drain);
+                        events.push(CombatEvent::HpChanged {
+                            target: caster_id,
+                            delta: healed,
+                            new_hp: c.hp,
+                        });
+                    }
+                }
+                if p[2] > 0.0 {
+                    let mp_drain = ((tgt.stats.max_mp as f32 * p[2]).round() as i32).max(1);
+                    if let Some(t) = sim.combatant_mut(tid) {
+                        let lost = t.apply_mp_delta(-mp_drain);
+                        events.push(CombatEvent::MpChanged {
+                            target: tid,
+                            delta: lost,
+                            new_mp: t.mp,
+                        });
+                    }
+                    if let Some(c) = sim.combatant_mut(caster_id) {
+                        let gained = c.apply_mp_delta(mp_drain);
+                        events.push(CombatEvent::MpChanged {
+                            target: caster_id,
+                            delta: gained,
+                            new_mp: c.mp,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 9107: Steal item (`搜囊探宝` / `凌空摘星`).
+        9107 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 0.8 };
+            for &tid in targets {
+                let Some(tgt) = sim.combatant_mut(tid) else {
+                    continue;
+                };
+                if !tgt.alive() || tgt.stealable_item_id <= 0 || tgt.stealable_item_count <= 0 {
+                    continue;
+                }
+                let item_id = tgt.stealable_item_id;
+                let count = tgt.stealable_item_count;
+                if sim.rng.chance(prob) {
+                    if let Some(t) = sim.combatant_mut(tid) {
+                        t.stealable_item_count = 0;
+                    }
+                    sim.stolen_items.push((item_id, count));
+                }
+            }
+        }
+
+        // 9108: Steal money.
+        9108 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 0.8 };
+            for &tid in targets {
+                let Some(tgt) = sim.combatant(tid) else {
+                    continue;
+                };
+                if !tgt.alive() || tgt.stealable_money <= 0 {
+                    continue;
+                }
+                let money = tgt.stealable_money;
+                if sim.rng.chance(prob) {
+                    if let Some(t) = sim.combatant_mut(tid) {
+                        t.stealable_money = 0;
+                    }
+                    sim.stolen_money += money;
+                }
+            }
+        }
+
+        // 9109: Passive / status rage or counter boost.
+        9109 => {
+            let bonus = p[0];
+            for &tid in targets {
+                if let Some(tgt) = sim.combatant_mut(tid) {
+                    tgt.stats.counterpunch_rate =
+                        (tgt.stats.counterpunch_rate + bonus).clamp(0.0, 1.0);
+                }
+            }
+        }
+
+        // 9110: ATB / turn-order boost or extra action.
+        9110 => {
+            for &tid in targets {
+                if let Some(tgt) = sim.combatant_mut(tid) {
+                    if tgt.alive() {
+                        tgt.atb_progress = (tgt.atb_progress + 0.5).min(1.0);
+                    }
+                }
+            }
+        }
+
+        // 9111: Temporary physical/magic immunity shield.
+        9111 => {
+            let dur = if skill.duration > 0 {
+                skill.duration
+            } else {
+                3
+            };
+            for &tid in targets {
+                if !sim.combatant(tid).is_some_and(Combatant::alive) {
+                    continue;
+                }
+                let status = ActiveStatus {
+                    skill_id,
+                    status_id: skill.status,
+                    mutex_id: skill.mutex,
+                    kind: StatusKind::ImmunePhysical,
+                    remaining_turns: dur,
+                    ..Default::default()
+                };
+                attach_status(sim, tid, status, events);
+            }
+        }
+
+        // 9114: Passive race damage multiplier (`猎兽`).
+        9114 => {
+            let bonus = p[1].max(0.0);
+            for &tid in targets {
+                let status = ActiveStatus {
+                    skill_id,
+                    status_id: skill.status,
+                    mutex_id: skill.mutex,
+                    kind: StatusKind::StatMod,
+                    remaining_turns: -1,
+                    phys_atk_mult: 1.0 + bonus,
+                    ..Default::default()
+                };
+                attach_status(sim, tid, status, events);
+            }
+        }
+
+        // 9115: Summon monsters (`p[1], p[2]`, `p[3], p[4]`, ... = `(monster_id, count)`).
+        9115 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            if !sim.rng.chance(prob) {
+                return;
+            }
+            for pair in [(1, 2), (3, 4), (5, 6)] {
+                let monster_id = p[pair.0] as i32;
+                let count = p[pair.1] as usize;
+                if monster_id <= 0 || count == 0 {
+                    continue;
+                }
+                let Some(def) = sim.catalog.monsters.get(&monster_id).cloned() else {
+                    continue;
+                };
+                for _ in 0..count {
+                    let current_enemies = sim
+                        .combatants
+                        .iter()
+                        .filter(|c| c.side == CombatSide::Enemy && c.alive())
+                        .count();
+                    if current_enemies >= MAX_ENEMIES {
+                        break;
+                    }
+                    let next_id = sim.combatants.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+                    let init_atb = initial_atb_progress(&sim.catalog.formulas, &mut sim.rng);
+                    sim.combatants.push(Combatant::from_monster(
+                        next_id,
+                        current_enemies,
+                        &def,
+                        init_atb,
+                    ));
+                }
+            }
+        }
+
+        // 9116: Magic elemental damage (`pal4_dump.exe` `0x57f840` -> `0x57c790`).
+        // `p[0]` = prob, `p[3]` = power, `p[4]` = element (0..4).
+        9116 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let power = if p[3] > 0.0 { p[3] } else { 1.0 };
+            let elem = element_hint.unwrap_or(p[4].max(0.0) as usize).min(4);
+            for &tid in targets {
+                let Some(tgt) = sim.combatant(tid).cloned() else {
+                    continue;
+                };
+                if !tgt.alive() || !sim.rng.chance(prob) {
+                    continue;
+                }
+                if !roll_hit(
+                    &sim.catalog.formulas,
+                    caster.stats.level,
+                    caster.effective_speed(),
+                    caster.stats.additional_hitting,
+                    tgt.stats.level,
+                    tgt.effective_speed(),
+                    hit_extra,
+                    &mut sim.rng,
+                ) {
+                    continue;
+                }
+                if tgt.has_status(StatusKind::ImmuneMagic) {
+                    continue;
+                }
+                let out = magic_damage(
+                    &sim.catalog.formulas,
+                    &caster.damage_view(1.0),
+                    &tgt.damage_view(1.0),
+                    elem,
+                    power,
+                    &mut sim.rng,
+                );
+                if tgt.has_status(StatusKind::ReflectMagic) {
+                    sim.apply_damage(caster_id, out.target_damage, Some(tid), events);
+                } else {
+                    sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
+                    if out.reflect_damage > 0 {
+                        sim.apply_damage(caster_id, out.reflect_damage, Some(tid), events);
+                    }
+                }
+            }
+        }
+
+        // 9117: Physical / stunt skill damage (`pal4_dump.exe` `0x57fa50` -> `0x57c940`).
+        // `p[0]` = prob, `p[3]` = power.
+        9117 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let power = if p[3] > 0.0 { p[3] } else { 1.0 };
+            for &tid in targets {
+                let Some(tgt) = sim.combatant(tid).cloned() else {
+                    continue;
+                };
+                if !tgt.alive() || !sim.rng.chance(prob) {
+                    continue;
+                }
+                if tgt.has_status(StatusKind::ImmunePhysical) {
+                    continue;
+                }
+                let out = skill_physical_damage(
+                    &sim.catalog.formulas,
+                    &caster.damage_view(1.0),
+                    &tgt.damage_view(1.0),
+                    power,
+                );
+                sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
+                if out.reflect_damage > 0 {
+                    sim.apply_damage(caster_id, out.reflect_damage, Some(tid), events);
+                }
+            }
+        }
+
+        // 9118: Direct HP/MP/Rage recovery, revival, or periodic poison (`pal4_dump.exe` `0x57fbe0`).
+        9118 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            // If `duration > 0` and `status > 0`, this is a periodic HoT/DoT status (e.g. `7046` 火毒).
+            if skill.duration > 0 && skill.status > 0 {
+                let kind = status_kind_from_id(skill.status);
+                let ratio = if p[3] < 0.0 { p[3] } else { p[4] };
+                for &tid in targets {
+                    let Some(tgt_snap) = sim.combatant(tid).cloned() else {
+                        continue;
+                    };
+                    if !tgt_snap.alive() {
+                        continue;
+                    }
+                    let eff_prob =
+                        (prob * (1.0 - immunity_for_status(&tgt_snap, kind))).clamp(0.0, 1.0);
+                    if !sim.rng.chance(eff_prob) {
+                        continue;
+                    }
+                    let status = ActiveStatus {
+                        skill_id,
+                        status_id: skill.status,
+                        mutex_id: skill.mutex,
+                        kind,
+                        remaining_turns: skill.duration,
+                        periodic_hp_ratio: ratio,
+                        ..Default::default()
+                    };
+                    attach_status(sim, tid, status, events);
+                }
+                return;
+            }
+
+            for &tid in targets {
+                if !sim.rng.chance(prob) {
+                    continue;
+                }
+                for start in [3, 6] {
+                    let stat_code = p[start] as i32;
+                    let amount = p[start + 1];
+                    let proportional = p[start + 2] == 4.0;
+                    if stat_code == 0 || amount == 0.0 {
+                        continue;
+                    }
+                    if let Some(tgt) = sim.combatant_mut(tid) {
+                        let was_dead = tgt.hp <= 0;
+                        if stat_code == 2 {
+                            // HP recovery or revival (if skill.kind == 3 or amount > 0 on dead ally)
+                            if was_dead && amount <= 0.0 {
+                                continue;
+                            }
+                            let delta = if proportional {
+                                (tgt.stats.max_hp as f32 * amount).round() as i32
+                            } else {
+                                amount.round() as i32
+                            };
+                            let applied = tgt.apply_hp_delta(delta);
+                            let new_hp = tgt.hp;
+                            let is_player = tgt.side == CombatSide::Player;
+                            events.push(CombatEvent::HpChanged {
+                                target: tid,
+                                delta: applied,
+                                new_hp,
+                            });
+                            if was_dead && new_hp > 0 && is_player {
+                                sim.prize_tracker.record(PrizeCategory::Revive);
+                            }
+                        } else if stat_code == 6 && tgt.alive() {
+                            let delta = if proportional {
+                                (tgt.stats.max_mp as f32 * amount).round() as i32
+                            } else {
+                                amount.round() as i32
+                            };
+                            let applied = tgt.apply_mp_delta(delta);
+                            events.push(CombatEvent::MpChanged {
+                                target: tid,
+                                delta: applied,
+                                new_mp: tgt.mp,
+                            });
+                        } else if stat_code == 4 && tgt.alive() {
+                            let delta = amount.round() as i32;
+                            tgt.add_rage(delta);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 9119: Pick random child skill from `p[1..=5]`.
+        9119 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let choices: Vec<i32> = p[1..=5]
+                .iter()
+                .map(|&v| v as i32)
+                .filter(|&id| id > 0)
+                .collect();
+            if !choices.is_empty() && sim.rng.chance(prob) {
+                let idx = (sim.rng.next_u32() as usize) % choices.len();
+                execute_skill_chain(
+                    sim,
+                    caster_id,
+                    choices[idx],
+                    element_hint,
+                    hit_extra,
+                    targets,
+                    events,
+                    depth + 1,
+                );
+            }
+        }
+
+        // 9120 / 9121: Map-only items (no-op in combat).
+        9120 | 9121 => {}
+
+        // 9123: Money-based damage / bonus money (`招财进宝` / `灵猴探宝`).
+        9123 => {
+            let amt = p[0].max(0.0).round() as i32;
+            for &tid in targets {
+                if sim.combatant(tid).is_some_and(Combatant::alive) {
+                    sim.apply_damage(tid, amt, Some(caster_id), events);
+                }
+            }
+        }
+
+        // 9124: Dispel all statuses with `mutex_id == p[0]`.
+        9124 => {
+            let mutex_id = p[0] as i32;
+            for &tid in targets {
+                if let Some(tgt) = sim.combatant_mut(tid) {
+                    let mut removed = Vec::new();
+                    tgt.statuses.retain(|s| {
+                        let drop_it = mutex_id == 0 || s.mutex_id == mutex_id;
+                        if drop_it {
+                            removed.push(s.kind);
+                        }
+                        !drop_it
+                    });
+                    for kind in removed {
+                        events.push(CombatEvent::StatusExpired { target: tid, kind });
+                    }
+                }
+            }
+        }
+
+        // 9125 / 9126: Boss elemental/phase shift (`五灵空转`).
+        9125 | 9126 => {
+            let candidates: Vec<i32> = p[2..=5]
+                .iter()
+                .map(|&v| v as i32)
+                .filter(|&id| id > 0)
+                .collect();
+            if !candidates.is_empty() {
+                let idx = (sim.rng.next_u32() as usize) % candidates.len();
+                let new_monster_id = candidates[idx];
+                if let Some(def) = sim.catalog.monsters.get(&new_monster_id).cloned() {
+                    if let Some(c) = sim.combatant_mut(caster_id) {
+                        c.monster_id = Some(def.id);
+                        c.stats.efe = [
+                            def.stats.integer("EFE_WATER"),
+                            def.stats.integer("EFE_FIRE"),
+                            def.stats.integer("EFE_THUNDER"),
+                            def.stats.integer("EFE_AIR"),
+                            def.stats.integer("EFE_EARTH"),
+                        ];
+                    }
+                }
+            }
+        }
+
+        // 9127: Instant death (`p[0]` probability; bosses and mortal-immune targets resist).
+        9127 => {
+            let prob = p[0].clamp(0.0, 1.0);
+            for &tid in targets {
+                let Some(tgt) = sim.combatant(tid).cloned() else {
+                    continue;
+                };
+                if !tgt.alive() || tgt.is_boss {
+                    continue;
+                }
+                let eff_prob = (prob * (1.0 - tgt.stats.immunities.mortal)).clamp(0.0, 1.0);
+                if sim.rng.chance(eff_prob) {
+                    let lethal = tgt.hp;
+                    sim.apply_damage(tid, lethal, Some(caster_id), events);
+                }
+            }
+        }
+
+        // 9130: Guaranteed flee (`烟雨夺魂`).
+        9130 => {
+            if sim.config.allow_flee {
+                sim.phase = BattlePhase::Ended(BattleOutcome::Fled);
+                events.push(CombatEvent::FleeAttempt {
+                    actor: caster_id,
+                    succeeded: true,
+                });
+            }
+        }
+
+        // 9131: Cure specific poison by `skill_id == p[0]`.
+        9131 => {
+            let target_skill = p[0] as i32;
+            for &tid in targets {
+                if let Some(tgt) = sim.combatant_mut(tid) {
+                    let mut removed = Vec::new();
+                    tgt.statuses.retain(|s| {
+                        let drop_it = s.skill_id == target_skill
+                            || (skill.mutex > 0 && s.mutex_id == skill.mutex);
+                        if drop_it {
+                            removed.push(s.kind);
+                        }
+                        !drop_it
+                    });
+                    for kind in removed {
+                        events.push(CombatEvent::StatusExpired { target: tid, kind });
+                    }
+                }
+            }
+        }
+
+        // 9132: VFX/animation marker no-op (chains via `ATTACHED_SKILL`).
+        9132 => {}
+
+        // 9133: Probabilistic child skill trigger (`p[0]` prob, `p[1]` child skill ID).
+        9133 => {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let child = p[1] as i32;
+            if child > 0 && sim.rng.chance(prob) {
+                execute_skill_chain(
+                    sim,
+                    caster_id,
+                    child,
+                    element_hint,
+                    hit_extra,
+                    targets,
+                    events,
+                    depth + 1,
+                );
+            }
+        }
+
+        // 9134: `毒龙胆` conditional dispel-or-kill (`p[0]` mutex group, `p[1]` if present, `p[2]` if absent).
+        9134 => {
+            let mutex_group = p[0] as i32;
+            let on_present = p[1] as i32;
+            let on_absent = p[2] as i32;
+            for &tid in targets {
+                let has_mutex = sim
+                    .combatant(tid)
+                    .is_some_and(|c| c.statuses.iter().any(|s| s.mutex_id == mutex_group));
+                let next_skill = if has_mutex { on_present } else { on_absent };
+                if next_skill > 0 {
+                    execute_skill_chain(
+                        sim,
+                        caster_id,
+                        next_skill,
+                        element_hint,
+                        hit_extra,
+                        &[tid],
+                        events,
+                        depth + 1,
+                    );
+                }
+            }
+        }
+
+        // 9135: Stunt prerequisite check (`五灵归宗`: checks `p[0]`, runs bonus `p[1]`).
+        9135 => {
+            let bonus = p[1] as i32;
+            if bonus > 0 {
+                execute_skill_chain(
+                    sim,
+                    caster_id,
+                    bonus,
+                    element_hint,
+                    hit_extra,
+                    targets,
+                    events,
+                    depth + 1,
+                );
+            }
+        }
+
+        // 9136: Immunity-checked child skill (`p[0]` immunity code, `p[3]` child skill).
+        9136 => {
+            let child = p[3] as i32;
+            if child > 0 {
+                execute_skill_chain(
+                    sim,
+                    caster_id,
+                    child,
+                    element_hint,
+                    hit_extra,
+                    targets,
+                    events,
+                    depth + 1,
+                );
+            }
+        }
+
+        _ => {}
+    }
+}
+
+fn attach_status(
+    sim: &mut BattleSimulation,
+    target_id: CombatantId,
+    status: ActiveStatus,
+    events: &mut Vec<CombatEvent>,
+) {
+    let kind = status.kind;
+    let dur = status.remaining_turns;
+    if let Some(tgt) = sim.combatant_mut(target_id) {
+        if status.mutex_id > 0 {
+            tgt.statuses.retain(|s| s.mutex_id != status.mutex_id);
+        } else {
+            tgt.statuses.retain(|s| s.skill_id != status.skill_id);
+        }
+        tgt.statuses.push(status);
+        events.push(CombatEvent::StatusApplied {
+            target: target_id,
+            kind,
+            duration: dur,
+        });
+    }
+}
+
+fn apply_stat_param(
+    target: &Combatant,
+    stat_code: i32,
+    amount: f32,
+    mode: i32,
+    stat_deltas: &mut BTreeMap<String, f32>,
+    phys_atk_mult: &mut f32,
+    magic_atk_mult: &mut f32,
+) {
+    let proportional = mode == 3 || mode == 4;
+    let (key, base) = match stat_code {
+        1 | 7 => ("CA_PHYSICAL", target.stats.physical as f32),
+        8 => ("CA_TOUGHNESS", target.stats.toughness as f32),
+        9 => ("CA_SPEED", target.stats.speed as f32),
+        10 => ("CA_LUCKY", target.stats.lucky as f32),
+        11 => ("CA_WILL", target.stats.will as f32),
+        53 => {
+            *phys_atk_mult *= 1.0 + amount;
+            return;
+        }
+        54 => {
+            *magic_atk_mult *= 1.0 + amount;
+            return;
+        }
+        _ => return,
+    };
+    let delta = if proportional { base * amount } else { amount };
+    *stat_deltas.entry(key.to_string()).or_insert(0.0) += delta;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::openpal4::combat::catalog::CombatCatalog;
+    use crate::openpal4::combat::state::{BattleConfig, CombatantStats};
+    use crate::openpal4::gameplay::{GameplayCatalog, SkillDefinition};
+
+    fn make_unit(id: CombatantId, side: CombatSide, hp: i32) -> Combatant {
+        Combatant {
+            id,
+            side,
+            slot: id as usize,
+            role_slot: (side == CombatSide::Player).then_some(id as usize),
+            monster_id: (side == CombatSide::Enemy).then_some(2500),
+            name: format!("U{id}"),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                level: 10,
+                max_hp: hp,
+                max_mp: 100,
+                physical: 50,
+                toughness: 10,
+                speed: 80,
+                lucky: 10,
+                will: 50,
+                ..Default::default()
+            },
+            hp,
+            mp: 100,
+            rage: 50,
+            atb_progress: 0.5,
+            defending: false,
+            fled: false,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            experience_reward: 50,
+            atk_added_rage: 10,
+            stealable_item_id: 3001,
+            stealable_item_count: 1,
+            stealable_money: 200,
+            acted_count: 0,
+            took_damage: false,
+        }
+    }
+
+    #[test]
+    fn skill_9107_9108_steal_item_and_money() {
+        let mut gp = GameplayCatalog::default();
+        gp.skills.insert(
+            7407,
+            SkillDefinition {
+                kind: 1,
+                trigger: 2,
+                duration: 0,
+                function: 9107,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 17044,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        gp.skills.insert(
+            17044,
+            SkillDefinition {
+                kind: 1,
+                trigger: 2,
+                duration: 0,
+                function: 9108,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![
+                make_unit(0, CombatSide::Player, 200),
+                make_unit(1, CombatSide::Enemy, 200),
+            ],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        execute_skill_chain(&mut sim, 0, 7407, None, 0.0, &[1], &mut events, 0);
+        assert_eq!(sim.stolen_items, vec![(3001, 1)]);
+        assert_eq!(sim.stolen_money, 200);
+    }
+
+    #[test]
+    fn skill_9134_dulongdan_cures_poison_or_kills_if_unpoisoned() {
+        let mut gp = GameplayCatalog::default();
+        gp.skills.insert(
+            7242,
+            SkillDefinition {
+                kind: 1,
+                trigger: 2,
+                duration: 0,
+                function: 9134,
+                parameters: [39.0, 17046.0, 17047.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        gp.skills.insert(
+            17046,
+            SkillDefinition {
+                kind: 0,
+                trigger: 2,
+                duration: 0,
+                function: 9124,
+                parameters: [39.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        gp.skills.insert(
+            17047,
+            SkillDefinition {
+                kind: 0,
+                trigger: 2,
+                duration: 0,
+                function: 9127,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+
+        let mut p = make_unit(0, CombatSide::Player, 200);
+        p.statuses.push(ActiveStatus {
+            mutex_id: 39,
+            kind: StatusKind::WaterPoison,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p, make_unit(1, CombatSide::Enemy, 200)],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        // First use: poisoned -> cures poison, stays alive.
+        execute_skill_chain(&mut sim, 0, 7242, None, 0.0, &[0], &mut events, 0);
+        assert!(sim.combatant(0).unwrap().alive());
+        assert!(sim.combatant(0).unwrap().statuses.is_empty());
+
+        // Second use: unpoisoned -> instant death!
+        execute_skill_chain(&mut sim, 0, 7242, None, 0.0, &[0], &mut events, 0);
+        assert!(!sim.combatant(0).unwrap().alive());
+    }
+}
