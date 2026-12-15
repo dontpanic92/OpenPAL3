@@ -1869,6 +1869,36 @@ texture table `0x570454`, and `ShowRoleState` `0x50b580..0x50ba50`) verified all
 Verified against both PAL3 and PAL3A shipped assets (`shipped_status_icons_draw_packed_cropped_and_paused_at_four_viewports`,
 `shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pulse`,
 `shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_results`).
+
+**Enemy AI status-condition parity (`ai.rs`).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x4d8400..0x4d86c0`,
+`0x4d97e0..0x4d9850`, `0x4f7608`, `0x513a82`/`0x513a91`) verified:
+- Enemy Hold (`14`) and Sleep (`17`) skip ready turns (`Ok(None)`).
+- Enemy Chaos (`18`, `0x4d8580`) draws `rng.next_u15() % 11` up to 512 times for
+  an enabled, non-invulnerable, non-self, at-rest actor across all 11 slots
+  (allowing enemy friendly fire).
+- Enemy Seal Magic (`15`, `0x4f7608`) suppresses offensive spell casting and
+  falls through to physical attack.
+- Enemy physical target selection (`0x4d97f9`) skips Hermit (`23`,
+  `invulnerable`) targets, and actors with Hermit/Wall/Mirror/Hold/Berserk no
+  longer trigger `UnsupportedStatusOrFormation`.
+
+**PAL3 Magic Sword release (`0x10d`, `battle.rs`, `commands.rs`, `ui_skin.rs`, `ui.rs`, `presentation_host.rs`).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x5196c0..0x519717`,
+`0x4dc997..0x4dc9c0`, `0x514610..0x514860`, `0x4f0830..0x4f09d3`,
+`0x4f1b20..0x4f1c3b`) verified and wired end-to-end:
+- Wheel button `0x10d` (`ui/combat/control/mj{0,1,2}.tga`, PAL3-only) is created
+  first in `CBControlPanel`, so reverse child dispatch (`0x445c60`) routes input
+  to it only when no enabled wheel button (`0x103..0x10c`) is hovered.
+- Clicking `0x10d` when Jingtian (`source == 0`) has `magic_sword == true` and
+  `charge > 199.9f` (`0x4dc284`) hides the wheel and completes selection
+  immediately without target picking (`BattleUiCommand::MagicSword`).
+- `BattleCommands::queue_magic_sword` / `resolve_magic_sword_command_with_notices`
+  read `spell_id` from `role0.magic_sword_charge`, fill alive non-invulnerable
+  all-ally (`target_mode == 2`) or all-enemy (`target_mode == 4`) targets,
+  display the trick name banner (`0x4fd880`), apply `0x4f27b0` per target and
+  `0x4f2910` source cost, reset `charge = 0.0` (`0x4f1c2d`) and ATB timeline
+  (`0x514805`), and emit `MagicSwordCancelled` if charge drops before execution.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

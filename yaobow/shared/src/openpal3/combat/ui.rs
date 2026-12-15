@@ -55,6 +55,9 @@ pub enum BattleUiCommand {
         skill: u32,
         targets: SpellTargets,
     },
+    MagicSword {
+        source: usize,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -475,6 +478,7 @@ impl BattleUi {
             | BattleUiCommand::Skill { source, .. } => source,
             BattleUiCommand::Defend { .. }
             | BattleUiCommand::Flee { .. }
+            | BattleUiCommand::MagicSword { .. }
             | BattleUiCommand::SetAi { .. }
             | BattleUiCommand::SetLineup { .. }
             | BattleUiCommand::SetProtect { .. } => return,
@@ -618,8 +622,11 @@ impl BattleUi {
             if matches!(self.target_frame, NativeTargetFrame::Completed(_)) {
                 return [false; ACTOR_SLOTS];
             }
-            if let Some(BattleUiCommand::Defend { source } | BattleUiCommand::Flee { source }) =
-                self.pending
+            if let Some(
+                BattleUiCommand::Defend { source }
+                | BattleUiCommand::Flee { source }
+                | BattleUiCommand::MagicSword { source },
+            ) = self.pending
             {
                 return std::array::from_fn(|slot| {
                     slot == source && commands.battle().actor(slot).is_some()
@@ -646,6 +653,7 @@ impl BattleUi {
                     Some(
                         BattleUiCommand::Defend { source }
                         | BattleUiCommand::Flee { source }
+                        | BattleUiCommand::MagicSword { source }
                         | BattleUiCommand::SetAi { source, .. }
                         | BattleUiCommand::SetProtect { source, .. },
                     ) => slot == source,
@@ -1520,6 +1528,23 @@ impl BattleUi {
         true
     }
 
+    /// Native 0x4dc997 (`0x10d`): clicking the Magic Sword release button hides the wheel and
+    /// immediately completes player command selection without target picking.
+    pub fn choose_magic_sword(&mut self, commands: &BattleCommands) -> bool {
+        let Some(source) = self.source else {
+            return false;
+        };
+        if !Self::magic_sword_button_visible(commands, source)
+            || self.source_cancel_frames.is_some()
+            || self.pending.is_some()
+        {
+            return false;
+        }
+        self.target_frame = NativeTargetFrame::Detached;
+        self.pending = Some(BattleUiCommand::MagicSword { source });
+        true
+    }
+
     pub fn selecting_ai(&self) -> bool {
         self.selecting_ai
     }
@@ -2010,6 +2035,7 @@ impl BattleUi {
             BattleUiCommand::Attack { source, .. }
             | BattleUiCommand::Defend { source }
             | BattleUiCommand::Flee { source }
+            | BattleUiCommand::MagicSword { source }
             | BattleUiCommand::SetAi { source, .. }
             | BattleUiCommand::SetProtect { source, .. }
             | BattleUiCommand::Spell { source, .. }
@@ -2073,6 +2099,13 @@ impl BattleUi {
                     .as_ref()
                     .ok_or(CommandError::UnsupportedPresentation)?;
                 commands.queue_player_skill(source, skill, targets, self.inventory.as_ref(), data)
+            }
+            BattleUiCommand::MagicSword { source } => {
+                let data = self
+                    .spell_data
+                    .as_ref()
+                    .ok_or(CommandError::UnsupportedPresentation)?;
+                commands.queue_magic_sword(source, data)
             }
         }
         .map(Some)
@@ -2440,6 +2473,7 @@ impl BattleUi {
                 Some(
                     BattleUiCommand::Defend { .. }
                         | BattleUiCommand::Flee { .. }
+                        | BattleUiCommand::MagicSword { .. }
                         | BattleUiCommand::SetAi { .. }
                         | BattleUiCommand::SetProtect { .. }
                 )
@@ -2505,6 +2539,8 @@ impl BattleUi {
                         Condition::Always,
                     )
                     .build(|| {
+                        let magic_sword_visible =
+                            Self::magic_sword_button_visible(commands, source);
                         let command = if skip_wheel_input {
                             None
                         } else {
@@ -2517,7 +2553,24 @@ impl BattleUi {
                                 true,
                             )
                         };
+                        let magic_sword_clicked = if skip_wheel_input || command.is_some() {
+                            self.command_buttons.magic_sword_state = 0;
+                            false
+                        } else {
+                            skin.magic_sword_input(
+                                ui,
+                                magic_sword_visible,
+                                enabled,
+                                scale,
+                                &mut self.command_buttons,
+                                spell_mouse,
+                                true,
+                            )
+                        };
                         self.audio.append(&mut self.command_buttons.audio);
+                        if magic_sword_clicked {
+                            self.choose_magic_sword(commands);
+                        }
                         if let Some(command) = command {
                             match command {
                                 0 => {
@@ -2568,14 +2621,19 @@ impl BattleUi {
                                 Some(
                                     BattleUiCommand::Defend { .. }
                                         | BattleUiCommand::Flee { .. }
+                                        | BattleUiCommand::MagicSword { .. }
                                         | BattleUiCommand::SetAi { .. }
                                         | BattleUiCommand::SetProtect { .. }
                                 )
                             )
                         {
                             skin.commands(ui, enabled, scale, &self.command_buttons);
-                            if Self::magic_sword_button_visible(commands, source) {
-                                skin.magic_sword_button(ui, scale, spell_mouse.held);
+                            if magic_sword_visible {
+                                skin.magic_sword_button(
+                                    ui,
+                                    scale,
+                                    self.command_buttons.magic_sword_state,
+                                );
                             }
                         }
                     });

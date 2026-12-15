@@ -9174,6 +9174,29 @@ impl BattlePresentationHost {
         Ok(id)
     }
 
+    fn queue_magic_sword_command(&mut self, source: usize) -> Result<ActionId, CommandError> {
+        if source != 0
+            || !self.entry_finished
+            || self.blocked.is_some()
+            || self.ending.is_some()
+            || !self.turns_allowed
+            || self.round_limit_reached
+            || !self.arena.scene.is_active()
+            || self.queued[source].is_some()
+            || self.melees[source].is_some()
+            || self.guards[source].is_some()
+            || self.casts[source].is_some()
+        {
+            return Err(CommandError::NotReady);
+        }
+        let Some(data) = self.ui.spell_data_ref() else {
+            return Err(CommandError::UnsupportedPresentation);
+        };
+        let id = self.commands.queue_magic_sword(source, data)?;
+        self.queued[source] = Some(id);
+        Ok(id)
+    }
+
     fn queue_player_spell_command(
         &mut self,
         source: usize,
@@ -9575,6 +9598,9 @@ impl BattlePresentationHost {
                             skill,
                             targets,
                         } => self.queue_player_skill_command(source, skill, targets),
+                        BattleUiCommand::MagicSword { source } => {
+                            self.queue_magic_sword_command(source)
+                        }
                         BattleUiCommand::SetAi { .. }
                         | BattleUiCommand::SetLineup { .. }
                         | BattleUiCommand::SetProtect { .. } => {
@@ -9948,6 +9974,49 @@ impl BattlePresentationHost {
                     self.apply_death_presentations()?;
                 }
                 CommandEvent::SkillCancelled { id, source } if self.queued[source] == Some(id) => {
+                    self.queued[source] = None;
+                }
+                CommandEvent::MagicSwordReady { id, source } if self.queued[source] == Some(id) => {
+                    self.queued[source] = None;
+                    let data = self.ui.spell_data_ref().cloned().ok_or_else(|| {
+                        anyhow::anyhow!("Magic Sword resolution missing StatsData")
+                    })?;
+                    let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
+                    let groups = &mut self.groups;
+                    let feedbacks = &mut self.feedbacks;
+                    let skill_report = self
+                        .commands
+                        .resolve_magic_sword_command_with_notices(
+                            id,
+                            &data,
+                            visible,
+                            |root, target, notice| {
+                                publish_feedback_group(groups, feedbacks, root, target, notice, now)
+                            },
+                        )
+                        .map_err(|error| {
+                            anyhow::anyhow!("Magic Sword resolution failed: {error:?}")
+                        })?;
+                    if let Some(def) = data.magic(skill_report.skill_id) {
+                        if let Some((prev_source, prev_text, prev_start, mut prev_banner)) =
+                            self.flee_banner.take()
+                        {
+                            let step = prev_banner.advance(now, prev_start, 3.0, true, false);
+                            self.ui.apply_banner_text(prev_source, &prev_text, step);
+                        }
+                        let caption = def.name.clone();
+                        let mut banner = super::spell_name::SpellName::default();
+                        let step = banner.advance(now, now, 3.0, false, false);
+                        self.ui.apply_banner_text(source, &caption, step);
+                        if !step.finished {
+                            self.flee_banner = Some((source, caption, now, banner));
+                        }
+                    }
+                    self.apply_death_presentations()?;
+                }
+                CommandEvent::MagicSwordCancelled { id, source }
+                    if self.queued[source] == Some(id) =>
+                {
                     self.queued[source] = None;
                 }
                 _ => bail!("Unexpected command in physical presentation host"),

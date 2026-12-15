@@ -1726,11 +1726,148 @@ impl BattleState {
         inventory: Option<&crate::openpal3::states::inventory::InventoryState>,
         data: &crate::openpal3::loaders::stats::StatsData,
         visible: [bool; ACTOR_SLOTS],
-        mut publish: impl FnMut(usize, ResourceNotice) -> bool,
+        publish: impl FnMut(usize, ResourceNotice) -> bool,
     ) -> Result<SkillReport, SpellError> {
         let selected = self.validate_player_skill(source, skill_id, targets, inventory, data)?;
-        let def = data.magic(skill_id).unwrap();
         let is_multi_target = matches!(targets, SpellTargets::Group(_));
+        Ok(self.apply_skill_effect_with_notices(
+            source,
+            skill_id,
+            selected,
+            is_multi_target,
+            data,
+            visible,
+            publish,
+        ))
+    }
+
+    /// Native 0x514610 (`0x10d`) + 0x4f085f (`FillTargets`) + 0x4f1b20 (`CalculateMagicSword`).
+    /// Slot 0 (Jingtian) releases the charged Magic Sword spell (`charge > 199.9f`, `spell_id != 0`)
+    /// across all alive non-invulnerable targets on the spell's target side, then resets `charge = 0.0`.
+    pub fn validate_magic_sword(
+        &self,
+        source: usize,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<(u32, SpellTargets, Vec<usize>), SpellError> {
+        if source != 0 {
+            return Err(SpellError::InvalidActor);
+        }
+        let caster = self.actor(source).ok_or(SpellError::InvalidActor)?;
+        if !caster.vitals.enabled || caster.vitals.removed || caster.vitals.current.hp <= 0 {
+            return Err(SpellError::InvalidActor);
+        }
+        if caster.unsupported_equipment {
+            return Err(SpellError::UnsupportedEquipment);
+        }
+        let Some(charge) = caster
+            .magic_sword
+            .then_some(caster.magic_sword_charge)
+            .flatten()
+        else {
+            return Err(SpellError::NotOwned);
+        };
+        if charge.spell_id == 0 || charge.charge <= super::ui_skin::MAGIC_SWORD_RELEASE_THRESHOLD {
+            return Err(SpellError::InsufficientMp);
+        }
+        let def = data
+            .magic(charge.spell_id)
+            .ok_or(SpellError::UnknownSpell)?;
+        let range = match def.target_mode {
+            2 => 0..5,
+            4 => 5..ACTOR_SLOTS,
+            _ => return Err(SpellError::UnsupportedKind),
+        };
+        if caster.vitals.current.qi < def.qi_cost || caster.vitals.current.mp < def.mp_cost {
+            return Err(SpellError::InsufficientMp);
+        }
+        let ally_target = def.target_mode == 2;
+        let can_revive = ally_target && def.conditions[24] == 2;
+        let unsupported_conditions = (def.conditions[24] != 0 && !can_revive)
+            || def.conditions[..24].iter().any(|&v| !matches!(v, 0..=2));
+        if unsupported_conditions {
+            return Err(SpellError::UnsupportedConditions);
+        }
+        let has_condition = def.conditions[..24].iter().any(|&v| v != 0) || can_revive;
+        let has_resource = def.resource_amounts[..3].iter().any(|&v| v != 0);
+        if def.resource_amounts[3..].iter().any(|&v| v != 0) || (!has_resource && !has_condition) {
+            return Err(SpellError::UnsupportedResources);
+        }
+        let mut mask = [false; ACTOR_SLOTS];
+        let mut selected = Vec::new();
+        for slot in range {
+            let Some(actor) = self.actor(slot) else {
+                continue;
+            };
+            if actor.vitals.removed
+                || !actor.vitals.enabled
+                || actor.vitals.current.hp <= 0
+                || actor.vitals.invulnerable
+            {
+                continue;
+            }
+            if matches!(actor.role_id, Some(738 | 739)) {
+                return Err(SpellError::UnsupportedBoss);
+            }
+            if actor.unsupported_equipment {
+                return Err(SpellError::UnsupportedEquipment);
+            }
+            mask[slot] = true;
+            selected.push(slot);
+        }
+        if selected.is_empty() {
+            return Err(SpellError::InvalidTarget);
+        }
+        Ok((charge.spell_id, SpellTargets::Group(mask), selected))
+    }
+
+    pub fn resolve_magic_sword(
+        &mut self,
+        source: usize,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<SkillReport, SpellError> {
+        self.resolve_magic_sword_with_notices(source, data, [false; ACTOR_SLOTS], |_, _| false)
+    }
+
+    pub(super) fn resolve_magic_sword_with_notices(
+        &mut self,
+        source: usize,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        publish: impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> Result<SkillReport, SpellError> {
+        let (spell_id, targets, selected) = self.validate_magic_sword(source, data)?;
+        let is_multi_target = matches!(targets, SpellTargets::Group(_));
+        let report = self.apply_skill_effect_with_notices(
+            source,
+            spell_id,
+            selected,
+            is_multi_target,
+            data,
+            visible,
+            publish,
+        );
+        // Native 0x4f1c2d / 0x5147f8: reset Magic Sword charge to 0.0 on release.
+        if let Some(charge) = self.actors[source]
+            .as_mut()
+            .and_then(|actor| actor.magic_sword_charge.as_mut())
+        {
+            charge.charge = 0.0;
+        }
+        Ok(report)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_skill_effect_with_notices(
+        &mut self,
+        source: usize,
+        skill_id: u32,
+        selected: Vec<usize>,
+        is_multi_target: bool,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> SkillReport {
+        let def = data.magic(skill_id).unwrap();
         let mut report = SkillReport {
             skill_id,
             targets: vec![],
@@ -1944,7 +2081,7 @@ impl BattleState {
             }
             _ => {}
         }
-        Ok(report)
+        report
     }
 
     /// Once the presentation callback has admitted a packet, costs are not

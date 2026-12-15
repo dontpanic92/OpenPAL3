@@ -143,16 +143,14 @@ fn choose_action(
             return Err(AiError::InvalidVitals);
         }
         if actor.vitals.removed
-            || actor.vitals.invulnerable
-            || actor.physical_barrier
-            || actor.reflect
-            || actor.cannot_evade
-            || actor.double_damage
             || (data.is_none() && actor.element_table.iter().any(|&value| value != 0))
             || (data.is_none() && actor.poison.active.contains(&true))
         {
             return Err(AiError::UnsupportedStatusOrFormation);
         }
+    }
+    if actor.skips_turn() {
+        return Ok(None);
     }
     if let Some(data) = data {
         for &id in profile.spells.iter().filter(|&&id| id != 0) {
@@ -164,6 +162,22 @@ fn choose_action(
                 return Err(AiError::UnsupportedSpellPrerequisite);
             }
         }
+    }
+    // Native `0x4d8580`: Chaos (state 18) draws `rand() % 11` up to 512 times for
+    // an enabled non-self actor across all 11 slots (friendly fire allowed).
+    if actor.chaos {
+        for _ in 0..512 {
+            let target = (rng.next_u15() as usize) % ACTOR_SLOTS;
+            if target != source
+                && actors[target].as_ref().is_some_and(|candidate| {
+                    candidate.vitals.enabled && !candidate.vitals.invulnerable
+                })
+                && at_rest[target]
+            {
+                return Ok(Some(EnemyAction::Physical { target }));
+            }
+        }
+        return Ok(None);
     }
     let source_hp = actor.vitals.current.hp;
     let source_max = actor.vitals.maximum.hp;
@@ -190,7 +204,11 @@ fn choose_action(
             .fold(0i32, |sum, actor| sum.wrapping_add(actor.vitals.current.hp))
             / living_party.len() as i32
     };
+    let magic_sealed = actor.magic_sealed;
     let select = |area: bool, hp: i32| {
+        if magic_sealed {
+            return None;
+        }
         data.and_then(|data| {
             select_offensive_spell(profile, data, actor.vitals.current.mp, area, hp)
         })
@@ -212,8 +230,10 @@ fn choose_action(
         if !actor.vitals.enabled {
             continue;
         }
+        // Native `0x4d97f9`: Hermit (state 23, `invulnerable`) excludes a target from physical attacks.
+        let can_attack_target = at_rest[slot] && !actor.vitals.invulnerable;
         // The critical tree tries an ordinary hit before any spell attempt.
-        if critical && slot < 5 && at_rest[slot] {
+        if critical && slot < 5 && can_attack_target {
             return Ok(Some(EnemyAction::Physical { target: slot }));
         }
         if party_needs_area_action {
@@ -248,7 +268,7 @@ fn choose_action(
                     }));
                 }
             }
-            if at_rest[slot] {
+            if can_attack_target {
                 return Ok(Some(EnemyAction::Physical { target: slot }));
             }
         }
@@ -1539,6 +1559,85 @@ mod tests {
             Some(207)
         );
         assert_eq!(select_offensive_spell(&profile, &data, 19, false, 50), None);
+    }
+
+    #[test]
+    fn enemy_ai_handles_hold_sleep_chaos_seal_magic_and_hermit_targets() {
+        use fileformats::pal3::gdb::MagicDefinition;
+
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&[MagicDefinition {
+            id: 207,
+            kind: 2,
+            target_mode: 3,
+            mp_cost: 10,
+            base_effect: -40,
+            prerequisite: -1,
+            ..Default::default()
+        }]);
+        let mut prof = profile();
+        prof.spells = [207, 0, 0, 0];
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        actors[1] = Some(actor());
+        actors[5] = Some(actor());
+        actors[6] = Some(actor());
+        actors[5].as_mut().unwrap().vitals.current.mp = 50;
+
+        // 1. Hold (14) and Sleep (17) skip enemy turn (`Ok(None)`).
+        actors[5].as_mut().unwrap().cannot_evade = true;
+        let mut rng = CombatRng::new(1);
+        assert_eq!(
+            choose_offensive_action(&actors, 5, &prof, &mut rng, [true; ACTOR_SLOTS], &data),
+            Ok(None)
+        );
+        actors[5].as_mut().unwrap().cannot_evade = false;
+        actors[5].as_mut().unwrap().sleep = true;
+        assert_eq!(
+            choose_offensive_action(&actors, 5, &prof, &mut rng, [true; ACTOR_SLOTS], &data),
+            Ok(None)
+        );
+        actors[5].as_mut().unwrap().sleep = false;
+
+        // 2. Hermit (`invulnerable`, 23) excludes slot 0 from physical attacks,
+        //    while Wall/Mirror on slot 1 still permit targeting without UnsupportedStatusOrFormation.
+        actors[0].as_mut().unwrap().vitals.invulnerable = true;
+        actors[1].as_mut().unwrap().physical_barrier = true;
+        actors[5].as_mut().unwrap().magic_sealed = true;
+        for seed in 1..=20 {
+            let mut rng = CombatRng::new(seed);
+            let choice =
+                choose_offensive_action(&actors, 5, &prof, &mut rng, [true; ACTOR_SLOTS], &data)
+                    .unwrap();
+            assert!(
+                !matches!(choice, Some(EnemyAction::Physical { target: 0 })),
+                "Hermit slot 0 must not be physically targeted (seed {seed})"
+            );
+            assert!(
+                !matches!(choice, Some(EnemyAction::Spell { .. })),
+                "Seal Magic must suppress enemy spells (seed {seed})"
+            );
+        }
+
+        // 3. Chaos (18) attacks a random non-self alive actor across all slots (including enemy ally slot 6).
+        actors[0].as_mut().unwrap().vitals.invulnerable = false;
+        actors[5].as_mut().unwrap().magic_sealed = false;
+        actors[5].as_mut().unwrap().chaos = true;
+        let mut hit_ally = false;
+        for seed in 1..=50 {
+            let mut rng = CombatRng::new(seed);
+            if let Ok(Some(EnemyAction::Physical { target })) =
+                choose_offensive_action(&actors, 5, &prof, &mut rng, [true; ACTOR_SLOTS], &data)
+            {
+                assert_ne!(target, 5);
+                if target == 6 {
+                    hit_ally = true;
+                }
+            }
+        }
+        assert!(
+            hit_ally,
+            "Chaos enemy AI should be able to hit enemy ally slot 6"
+        );
     }
 
     #[test]

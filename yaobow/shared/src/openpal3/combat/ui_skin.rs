@@ -155,10 +155,41 @@ pub(super) const COMMANDS: [(&str, [f32; 4]); 9] = [
 #[derive(Default)]
 pub(super) struct CommandButtons {
     pub states: [usize; 9],
+    pub magic_sword_state: usize,
     pub audio: Vec<super::audio_playback::AudioCue>,
 }
 
 impl CommandButtons {
+    fn update_magic_sword(
+        &mut self,
+        visible: bool,
+        hovered: bool,
+        input: super::spell_selection::SpellMouseInput,
+        permitted: bool,
+    ) -> bool {
+        if !visible || !permitted {
+            self.magic_sword_state = 0;
+            return false;
+        }
+        let state = &mut self.magic_sword_state;
+        if *state != 2 {
+            *state = usize::from(hovered);
+        }
+        if hovered && input.clicked {
+            *state = 2;
+        }
+        if *state == 2 && !input.held {
+            *state = usize::from(hovered);
+            if hovered {
+                self.audio.push(super::audio_playback::AudioCue {
+                    name: "wa001".into(),
+                });
+                return true;
+            }
+        }
+        false
+    }
+
     fn update(
         &mut self,
         enabled: [bool; 9],
@@ -1496,6 +1527,38 @@ impl BattleUiSkin {
         controls.update(enabled, Self::command_hovered(ui, scale), input, permitted)
     }
 
+    /// Native 0x5196c0 (`0x10d`) is created first in `CBControlPanel`, so `0x445c60` reverse child
+    /// dispatch only routes input to it when no enabled wheel button (`0x103..0x10c`) is hovered.
+    pub(super) fn magic_sword_input(
+        &self,
+        ui: &imgui::Ui,
+        visible: bool,
+        enabled: [bool; 9],
+        scale: f32,
+        controls: &mut CommandButtons,
+        input: super::spell_selection::SpellMouseInput,
+        permitted: bool,
+    ) -> bool {
+        let Some(_) = self.magic_sword.as_ref() else {
+            controls.magic_sword_state = 0;
+            return false;
+        };
+        let blocked_by_wheel = Self::command_hovered(ui, scale)
+            .into_iter()
+            .zip(enabled)
+            .any(|(hovered, active)| hovered && active);
+        let origin = ui.window_pos();
+        let rect = [
+            origin[0] + MAGIC_SWORD_RECT[0] * scale,
+            origin[1] + MAGIC_SWORD_RECT[1] * scale,
+            origin[0] + MAGIC_SWORD_RECT[2] * scale,
+            origin[1] + MAGIC_SWORD_RECT[3] * scale,
+        ];
+        let [mx, my] = ui.io().mouse_pos;
+        let hovered = mx >= rect[0] && mx < rect[2] && my >= rect[1] && my < rect[3];
+        controls.update_magic_sword(visible, hovered, input, permitted && !blocked_by_wheel)
+    }
+
     pub(super) fn retire_command_input(
         &self,
         ui: &imgui::Ui,
@@ -1573,7 +1636,7 @@ impl BattleUiSkin {
 
     /// Native 0x5196c0 (`0x10d`, `control/mj{0,1,2}`): PAL3-only 84x84 Magic Sword release button
     /// shown when Jingtian (slot 0) has Magic Sword equipped and `charge > 199.9f` (`0x4dc284`).
-    pub(super) fn magic_sword_button(&self, ui: &imgui::Ui, scale: f32, held: bool) {
+    pub(super) fn magic_sword_button(&self, ui: &imgui::Ui, scale: f32, state: usize) {
         let Some(sprites) = self.magic_sword.as_ref() else {
             return;
         };
@@ -1584,20 +1647,11 @@ impl BattleUiSkin {
             origin[0] + MAGIC_SWORD_RECT[2] * scale,
             origin[1] + MAGIC_SWORD_RECT[3] * scale,
         ];
-        let [mx, my] = ui.io().mouse_pos;
-        let hovered = mx >= rect[0] && mx < rect[2] && my >= rect[1] && my < rect[3];
-        let state = if hovered && held {
-            2
-        } else if hovered {
-            1
-        } else {
-            0
-        };
         ui.get_window_draw_list()
             .with_clip_rect([0., 0.], ui.io().display_size, || {
                 self.image(
                     ui,
-                    &sprites[state],
+                    &sprites[state.min(2)],
                     rect,
                     [
                         MAGIC_SWORD_RECT[2] - MAGIC_SWORD_RECT[0],
@@ -1606,9 +1660,6 @@ impl BattleUiSkin {
                     u32::MAX,
                 );
             });
-        if hovered {
-            ui.tooltip_text("魔剑技执行尚未实现，不能释放");
-        }
     }
 }
 
@@ -3018,5 +3069,48 @@ mod tests {
         skin.spell_names(ui, [Some(301), None]);
         let draw = context.render();
         assert!(draw.total_vtx_count > 0);
+    }
+
+    #[test]
+    fn magic_sword_button_waits_for_release_and_resets_when_hidden_or_blocked() {
+        let mut controls = CommandButtons::default();
+        let mut mouse = super::super::spell_selection::SpellMouse::default();
+        let mut triggers = Vec::new();
+        for (frame, (down, state)) in [
+            (false, 1),
+            (true, 1),
+            (true, 2),
+            (false, 2),
+            (false, 2),
+            (false, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if controls.update_magic_sword(
+                true,
+                true,
+                mouse.update(down, 1000 + frame as u32 * 16),
+                true,
+            ) {
+                triggers.push(frame);
+            }
+            assert_eq!(controls.magic_sword_state, state);
+        }
+        assert_eq!(triggers, [5]);
+        assert_eq!(
+            controls
+                .audio
+                .iter()
+                .map(|cue| cue.name.as_str())
+                .collect::<Vec<_>>(),
+            ["wa001"]
+        );
+
+        // Blocked by overlapping wheel button (`permitted = false`) or hidden clears state.
+        assert!(!controls.update_magic_sword(true, true, mouse.update(true, 1200), false));
+        assert_eq!(controls.magic_sword_state, 0);
+        assert!(!controls.update_magic_sword(false, true, mouse.update(false, 1216), true));
+        assert_eq!(controls.magic_sword_state, 0);
     }
 }

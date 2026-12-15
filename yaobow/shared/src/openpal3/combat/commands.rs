@@ -132,6 +132,14 @@ pub enum CommandEvent {
         id: ActionId,
         source: usize,
     },
+    MagicSwordReady {
+        id: ActionId,
+        source: usize,
+    },
+    MagicSwordCancelled {
+        id: ActionId,
+        source: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +194,7 @@ enum CommandKind {
     Flee,
     Item,
     Skill,
+    MagicSword,
 }
 
 #[derive(Clone, Copy)]
@@ -785,6 +794,70 @@ impl BattleCommands {
         Ok(report)
     }
 
+    /// Native 0x4dc997 (`0x10d`) -> 0x514610 -> 0x4f1b20 (`CalculateMagicSword`) command submission.
+    pub fn queue_magic_sword(
+        &mut self,
+        source: usize,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<ActionId, CommandError> {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
+        let (spell_id, targets, selected) = self
+            .battle
+            .validate_magic_sword(source, data)
+            .map_err(CommandError::Spell)?;
+        if self.source_busy(source) {
+            return Err(CommandError::Busy);
+        }
+        if !self.ready_actors().any(|slot| slot == source) {
+            return Err(CommandError::NotReady);
+        }
+        let target = selected[0];
+        let id = self.insert_command(source, target, CommandKind::MagicSword)?;
+        let slot = self.find(id)?;
+        self.queue.command_mut(slot).skill = Some(PendingSkill {
+            skill_id: spell_id,
+            targets,
+        });
+        Ok(id)
+    }
+
+    pub fn resolve_magic_sword_command(
+        &mut self,
+        id: ActionId,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<super::battle::SkillReport, CommandError> {
+        self.resolve_magic_sword_command_with_notices(id, data, [true; ACTOR_SLOTS], |_, _, _| {
+            false
+        })
+    }
+
+    pub(super) fn resolve_magic_sword_command_with_notices(
+        &mut self,
+        id: ActionId,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+    ) -> Result<super::battle::SkillReport, CommandError> {
+        let slot = self.find(id)?;
+        let command = self.queue[slot].unwrap();
+        if command.kind != CommandKind::MagicSword {
+            return Err(CommandError::WrongCommand);
+        }
+        let queue = &mut self.queue;
+        let report = self
+            .battle
+            .resolve_magic_sword_with_notices(command.source, data, visible, |target, notice| {
+                publish(queue, target, notice)
+            })
+            .map_err(CommandError::Spell)?;
+        self.battle.timeline_mut().reset_progress(command.source);
+        self.battle.timeline_mut().hold_actor(command.source, false);
+        self.queue.set(slot, None);
+        Ok(report)
+    }
+
     pub fn queue_enemy_spell(
         &mut self,
         source: usize,
@@ -1209,6 +1282,36 @@ impl BattleCommands {
                 }
                 continue;
             }
+            if command.kind == CommandKind::MagicSword {
+                if !command.started {
+                    let can_use = self.battle.actor(command.source).is_some_and(|actor| {
+                        actor.vitals.enabled
+                            && actor.vitals.current.hp > 0
+                            && actor.magic_sword
+                            && actor.magic_sword_charge.is_some_and(|charge| {
+                                charge.spell_id != 0
+                                    && charge.charge > super::ui_skin::MAGIC_SWORD_RELEASE_THRESHOLD
+                            })
+                    });
+                    if !can_use {
+                        self.release_pending_hold(command.source);
+                        self.queue.set(slot, None);
+                        items.push(RootScanItem::Event(CommandEvent::MagicSwordCancelled {
+                            id: command.id,
+                            source: command.source,
+                        }));
+                    } else {
+                        self.battle.timeline_mut().hold_actor(command.source, true);
+                        command.started = true;
+                        self.queue.set(slot, Some(command));
+                        items.push(RootScanItem::Event(CommandEvent::MagicSwordReady {
+                            id: command.id,
+                            source: command.source,
+                        }));
+                    }
+                }
+                continue;
+            }
             if command.started {
                 if command.kind == CommandKind::Defend {
                     let mut expired = vec![];
@@ -1225,7 +1328,11 @@ impl BattleCommands {
                     .battle
                     .validate_physical(command.source, command.target),
                 CommandKind::Defend => self.validate_defend(command.source),
-                CommandKind::Spell | CommandKind::Flee | CommandKind::Item | CommandKind::Skill => {
+                CommandKind::Spell
+                | CommandKind::Flee
+                | CommandKind::Item
+                | CommandKind::Skill
+                | CommandKind::MagicSword => {
                     unreachable!()
                 }
             };
@@ -1265,7 +1372,11 @@ impl BattleCommands {
                     self.expire_defend(slot, command, &mut expired);
                     items.extend(expired.into_iter().map(RootScanItem::Event));
                 }
-                CommandKind::Spell | CommandKind::Flee | CommandKind::Item | CommandKind::Skill => {
+                CommandKind::Spell
+                | CommandKind::Flee
+                | CommandKind::Item
+                | CommandKind::Skill
+                | CommandKind::MagicSword => {
                     unreachable!()
                 }
             }
@@ -1501,7 +1612,7 @@ impl BattleCommands {
                 SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
                 SpellTargets::Group(mask) => mask,
             },
-            CommandKind::Skill => match command.skill.unwrap().targets {
+            CommandKind::Skill | CommandKind::MagicSword => match command.skill.unwrap().targets {
                 SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
                 SpellTargets::Group(mask) => mask,
             },
@@ -5478,5 +5589,135 @@ mod tests {
         ));
         assert_eq!(commands.battle().actor(0).unwrap().vitals.current.qi, 30);
         assert!(commands.find(id_cancel).is_err());
+    }
+
+    #[test]
+    fn magic_sword_command_validates_resolves_resets_charge_and_cancels_when_uncharged() {
+        use crate::openpal3::loaders::stats::test_data_with_magic;
+        use fileformats::pal3::gdb::MagicDefinition;
+
+        let mut mj_attack = MagicDefinition {
+            id: 4901,
+            kind: 1,
+            target_mode: 4, // all enemies
+            qi_cost: 0,
+            prerequisite: -1,
+            name: "雷动九天".into(),
+            usable_by: [true, false, false, false, false],
+            ..Default::default()
+        };
+        mj_attack.resource_amounts[0] = -120;
+
+        let data = test_data_with_magic(&[mj_attack]);
+
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        let mut hero = PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+            },
+        );
+        hero.magic_sword = true;
+        hero.magic_sword_charge = Some(super::super::sword::MagicSwordCharge {
+            spell_id: 4901,
+            charge: 199.9,
+            gain_per_marker: 25,
+        });
+        actors[0] = Some(hero);
+        for slot in [5, 6] {
+            actors[slot] = Some(PhysicalActor::new(
+                10,
+                Attributes {
+                    hp: 300,
+                    qi: 0,
+                    mp: 0,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: 300,
+                    qi: 0,
+                    mp: 0,
+                },
+            ));
+        }
+
+        let mut commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+
+        // Charge at threshold (199.9) must be rejected; native 0x4dc284 requires strictly > 199.9.
+        assert!(commands.queue_magic_sword(0, &data).is_err());
+        // Non-slot-0 actors cannot release Magic Sword (native 0x514610 hardcodes source = 0).
+        assert!(commands.queue_magic_sword(1, &data).is_err());
+
+        // Raise charge above 199.9 -> queue succeeds, root-scan emits MagicSwordReady,
+        // resolution hits both enemies and resets charge to 0.0 + ATB progress to 0.
+        commands
+            .battle_mut_for_test()
+            .actor_mut_for_test(0)
+            .unwrap()
+            .magic_sword_charge
+            .as_mut()
+            .unwrap()
+            .charge = 200.0;
+        let id = commands.queue_magic_sword(0, &data).unwrap();
+        let events = commands.advance_to(0.05).unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, CommandEvent::MagicSwordReady { id: eid, source: 0 } if *eid == id)
+        ));
+        let rep = commands.resolve_magic_sword_command(id, &data).unwrap();
+        assert_eq!(rep.skill_id, 4901);
+        assert_eq!(rep.targets.len(), 2);
+        for target in &rep.targets {
+            assert!((-131..=-109).contains(&target.hp_change));
+        }
+        assert_eq!(
+            commands
+                .battle()
+                .actor(0)
+                .unwrap()
+                .magic_sword_charge
+                .unwrap()
+                .charge,
+            0.0
+        );
+        assert_eq!(commands.battle().timeline().meter(0).unwrap().ready, 0);
+        assert!(commands.find(id).is_err());
+
+        // If charge drops below threshold before root-scan, emit MagicSwordCancelled.
+        commands.battle_mut_for_test().timeline_mut().set_progress(
+            0,
+            super::super::timeline::READY_THRESHOLD,
+            0,
+            false,
+        );
+        commands
+            .battle_mut_for_test()
+            .actor_mut_for_test(0)
+            .unwrap()
+            .magic_sword_charge
+            .as_mut()
+            .unwrap()
+            .charge = 200.0;
+        let id2 = commands.queue_magic_sword(0, &data).unwrap();
+        commands
+            .battle_mut_for_test()
+            .actor_mut_for_test(0)
+            .unwrap()
+            .magic_sword_charge
+            .as_mut()
+            .unwrap()
+            .charge = 0.0;
+        let events = commands.advance_to(0.10).unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, CommandEvent::MagicSwordCancelled { id: eid, source: 0 } if *eid == id2)
+        ));
+        assert!(commands.find(id2).is_err());
     }
 }
