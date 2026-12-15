@@ -77,6 +77,14 @@ impl QuadRenderBatch {
         Ok(Self { draws })
     }
 
+    pub fn len(&self) -> usize {
+        self.draws.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.draws.is_empty()
+    }
+
     /// One renderer call; unsupported backends return the owned batch for retry.
     pub fn submit(
         self,

@@ -6989,7 +6989,13 @@ fn shipped_live_casting_binds_effect_world_and_gates_unsupported_kinds() {
     let catalog = assets.combat_effect_catalog();
     let data = assets.stats_data();
     let spell = data.magic(301).unwrap();
-    let mut runtime = EffectRuntime::new(catalog.clone(), 0.).unwrap();
+    let mut runtime = EffectRuntime::new(
+        catalog.clone(),
+        #[cfg(not(vita))]
+        assets.vfs_rc(),
+        0.,
+    )
+    .unwrap();
     let mut supported_id = None;
     let mut unsupported_id = None;
     for id in 0..1024 {
@@ -8904,5 +8910,88 @@ fn shipped_trial_enemy_spell_absorbs_into_money_shield_and_publishes_money_feedb
     );
     assert!(host.commands.battle().money() < initial_money);
     assert!(host.blocked().is_none());
+    host.arena.scene.unload();
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_submits_live_effect_quads_to_rendering_engine() {
+    use radiance::rendering::{Pal3QuadDraw, RenderingEngine};
+
+    #[derive(Default)]
+    struct QuadSink {
+        batches: Vec<Vec<Pal3QuadDraw>>,
+    }
+
+    impl RenderingEngine for QuadSink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.batches.push(draws);
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            Rc::new(UnusedFactory)
+        }
+        fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
+            None
+        }
+    }
+
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let quad_effect_id = (1..=2000i32)
+        .find(|&id| {
+            EffectPlan::prepare(&catalog, id)
+                .is_ok_and(|plan| !plan.quad_texture_names().is_empty())
+        })
+        .expect("shipped PAL3 catalog must contain a prepared Quad effect");
+
+    let mut host = casting_host(assets.clone(), 0);
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(quad_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("quad effect must spawn with preloaded texture");
+    let mut sink = QuadSink::default();
+    let mut submitted_draws = 0usize;
+    for _ in 0..180 {
+        host.arena.scene.update(1. / 60.);
+        let _ = host.advance(1. / 60.).unwrap();
+        submitted_draws += host.submit_effect_quads(&mut sink).unwrap();
+        if submitted_draws > 0 {
+            break;
+        }
+    }
+    assert!(
+        submitted_draws > 0 && !sink.batches.is_empty(),
+        "live BattlePresentationHost must submit Pal3QuadDraw batches for shipped Quad effect {quad_effect_id} (group={group})"
+    );
     host.arena.scene.unload();
 }

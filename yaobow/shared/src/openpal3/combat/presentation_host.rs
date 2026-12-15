@@ -87,6 +87,10 @@ impl PresentationHostStep {
 
 struct EffectRuntime {
     catalog: std::rc::Rc<fileformats::pal3::effect::EffectCatalog>,
+    #[cfg(not(vita))]
+    vfs: std::rc::Rc<mini_fs::MiniFs>,
+    #[cfg(not(vita))]
+    quad_textures: std::collections::BTreeMap<String, super::quad_material::QuadTextureResource>,
     plans: std::collections::HashMap<i32, Result<std::rc::Rc<EffectPlan>, EffectWorldError>>,
     ids: EffectGroupIds,
     world: EffectWorld,
@@ -95,10 +99,15 @@ struct EffectRuntime {
 impl EffectRuntime {
     fn new(
         catalog: std::rc::Rc<fileformats::pal3::effect::EffectCatalog>,
+        #[cfg(not(vita))] vfs: std::rc::Rc<mini_fs::MiniFs>,
         now: f32,
     ) -> Result<Self> {
         Ok(Self {
             catalog,
+            #[cfg(not(vita))]
+            vfs,
+            #[cfg(not(vita))]
+            quad_textures: std::collections::BTreeMap::new(),
             plans: std::collections::HashMap::new(),
             ids: EffectGroupIds::default(),
             world: EffectWorld::new(now)
@@ -146,6 +155,22 @@ impl EffectRuntime {
             Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind)) => return Ok(None),
             Err(error) => bail!("Invalid spell effect {effect_id}: {error:?}"),
         };
+        #[cfg(not(vita))]
+        for texture_name in plan.quad_texture_names() {
+            if !self.quad_textures.contains_key(&texture_name) {
+                match super::quad_material::QuadTextureResource::load(&self.vfs, &texture_name) {
+                    Ok(resource) => {
+                        self.quad_textures.insert(texture_name, resource);
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "Skipping quad effect {effect_id}: cannot load texture {texture_name}: {error}"
+                        );
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         let group = self
             .world
             .start(&mut self.ids, plan, position)
@@ -542,6 +567,8 @@ impl BattlePresentationHost {
         self.load_flee_labels(assets);
         self.effects = Some(EffectRuntime::new(
             assets.combat_effect_catalog(),
+            #[cfg(not(vita))]
+            assets.vfs_rc(),
             self.time,
         )?);
         self.trial_casting = Some((data, links));
@@ -718,6 +745,58 @@ impl BattlePresentationHost {
             cue.play(state)?;
         }
         Ok(())
+    }
+
+    #[cfg(not(vita))]
+    pub fn submit_effect_quads(
+        &mut self,
+        rendering_engine: &mut dyn radiance::rendering::RenderingEngine,
+    ) -> Result<usize> {
+        let Some(runtime) = self.effects.as_mut() else {
+            return Ok(0);
+        };
+        if !runtime.world.has_active_quads() {
+            return Ok(0);
+        }
+        let extent = rendering_engine.view_extent();
+        let width = if extent.0 > 0 {
+            extent.0
+        } else {
+            self.feedback_viewport[0]
+        };
+        let height = if extent.1 > 0 {
+            extent.1
+        } else {
+            self.feedback_viewport[1]
+        };
+        let camera = self.arena.scene.camera();
+        let projection = super::quad_projection::QuadProjection::perspective(
+            50.,
+            width,
+            height,
+            camera.near_clip(),
+            camera.far_clip(),
+            0,
+        )
+        .map_err(|error| anyhow::anyhow!("Invalid quad projection: {error:?}"))?;
+        let batch = runtime
+            .world
+            .prepare_quads(
+                &runtime.quad_textures,
+                &camera,
+                &projection,
+                super::quad_material::QuadRenderContext::frame_baseline(
+                    radiance::rendering::MipmapMode::Disabled,
+                ),
+            )
+            .map_err(|error| anyhow::anyhow!("Cannot prepare effect quads: {error:?}"))?;
+        let count = batch.len();
+        if count > 0 {
+            batch
+                .submit(rendering_engine)
+                .map_err(|_| anyhow::anyhow!("Rendering engine rejected quad submission"))?;
+        }
+        Ok(count)
     }
 
     pub(crate) fn draw_trial_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {

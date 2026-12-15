@@ -282,6 +282,18 @@ impl AdventureDirector {
         self.props.borrow_mut().agent_bridge = Some(bridge);
     }
 
+    #[cfg(not(vita))]
+    pub fn set_rendering_engine(
+        &self,
+        rendering_engine: Rc<RefCell<dyn radiance::rendering::RenderingEngine>>,
+    ) {
+        self.props
+            .borrow_mut()
+            .sce_vm
+            .global_state_mut()
+            .set_rendering_engine(rendering_engine);
+    }
+
     pub fn install_combat_ui(
         &self,
         uploader: &radiance_scripting::services::sprite::SpriteUploader,

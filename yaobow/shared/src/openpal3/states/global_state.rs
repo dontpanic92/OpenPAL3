@@ -85,6 +85,8 @@ pub struct GlobalState {
     pre_combat_bgm: Option<String>,
     video_player: Box<VideoPlayer>,
     audio_mix: Arc<Pal3AudioMix>,
+    #[cfg(not(vita))]
+    rendering_engine: Option<Rc<RefCell<dyn radiance::rendering::RenderingEngine>>>,
 
     pass_through_wall: bool,
 }
@@ -133,8 +135,25 @@ impl GlobalState {
             pre_combat_bgm: None,
             video_player,
             audio_mix,
+            #[cfg(not(vita))]
+            rendering_engine: None,
             pass_through_wall: false,
         }
+    }
+
+    #[cfg(not(vita))]
+    pub fn set_rendering_engine(
+        &mut self,
+        rendering_engine: Rc<RefCell<dyn radiance::rendering::RenderingEngine>>,
+    ) {
+        self.rendering_engine = Some(rendering_engine);
+    }
+
+    #[cfg(not(vita))]
+    pub fn rendering_engine(
+        &self,
+    ) -> Option<Rc<RefCell<dyn radiance::rendering::RenderingEngine>>> {
+        self.rendering_engine.clone()
     }
 
     pub fn adv_input_enabled(&self) -> bool {

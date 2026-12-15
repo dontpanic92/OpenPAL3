@@ -138,6 +138,21 @@ impl EffectPlan {
         visit(root, &mut effects, &mut BTreeSet::new(), &mut resolve)?;
         Ok(Self { root, effects })
     }
+
+    #[cfg(not(vita))]
+    pub fn quad_texture_names(&self) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for objects in self.effects.values() {
+            for object in objects {
+                if object.template.kind == EffectKind::Quad
+                    && let Ok(quad) = QuadTemplate::from_template(&object.template)
+                {
+                    names.insert(quad.texture_name);
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
 }
 
 enum Playback {
@@ -336,6 +351,13 @@ impl EffectWorld {
 
     /// World-space quads in ascending native instance-slot order. Resources
     /// must already be loaded; preparation never submits a partial frame.
+    #[cfg(not(vita))]
+    pub fn has_active_quads(&mut self) -> bool {
+        self.pool
+            .active_payloads_mut()
+            .any(|instance| matches!(instance.playback, Playback::Quad(_)))
+    }
+
     #[cfg(not(vita))]
     pub fn prepare_quads(
         &mut self,

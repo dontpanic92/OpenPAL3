@@ -330,6 +330,10 @@ impl ActiveTrial {
                 self.host
                     .queue_ready_trial_enemies(&state.asset_mgr().stats_data())?;
                 self.host.draw_trial_ui(ui, &self.names);
+                #[cfg(not(vita))]
+                if let Some(engine) = state.rendering_engine() {
+                    self.host.submit_effect_quads(&mut *engine.borrow_mut())?;
+                }
                 self.host.play_ui_audio(state)?;
                 if delta > 0. {
                     // Arena playback must share the trial clock, not renderer wall time.
