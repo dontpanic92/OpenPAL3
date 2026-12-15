@@ -475,6 +475,7 @@ impl MeleePresentation {
             allocate_theft_notice,
             [false; ACTOR_SLOTS],
             |_, _, _| false,
+            None,
         )
     }
 
@@ -486,6 +487,10 @@ impl MeleePresentation {
         allocate_theft_notice: impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+        steal_inventory: Option<(
+            &mut crate::openpal3::states::inventory::InventoryState,
+            &crate::openpal3::loaders::stats::StatsData,
+        )>,
     ) -> Result<MeleeStep> {
         if !delta_sec.is_finite() || delta_sec < 0. {
             bail!("Invalid melee presentation delta");
@@ -599,6 +604,7 @@ impl MeleePresentation {
                 allocate_theft_notice,
                 visible,
                 publish,
+                steal_inventory,
                 &mut report,
             )
         };
@@ -652,6 +658,10 @@ impl MeleePresentation {
         mut allocate_theft_notice: impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+        mut steal_inventory: Option<(
+            &mut crate::openpal3::states::inventory::InventoryState,
+            &crate::openpal3::loaders::stats::StatsData,
+        )>,
         result: &mut MeleeStep,
     ) -> Result<()> {
         self.queue_pending_phase()?;
@@ -686,6 +696,9 @@ impl MeleePresentation {
                     &mut allocate_theft_notice,
                     visible,
                     &mut publish,
+                    steal_inventory
+                        .as_mut()
+                        .map(|(inv, data)| (&mut **inv, *data)),
                     result,
                 )?;
                 Ok(ActorTaskCallback {
@@ -735,6 +748,10 @@ impl MeleePresentation {
         mut allocate_theft_notice: impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+        mut steal_inventory: Option<(
+            &mut crate::openpal3::states::inventory::InventoryState,
+            &crate::openpal3::loaders::stats::StatsData,
+        )>,
         result: &mut MeleeStep,
     ) -> Result<()> {
         let phase = std::mem::replace(&mut self.phase, Phase::Cancelled);
@@ -813,6 +830,9 @@ impl MeleePresentation {
                                     &mut allocate_theft_notice,
                                     visible,
                                     &mut publish,
+                                    steal_inventory
+                                        .as_mut()
+                                        .map(|(inv, data)| (&mut **inv, *data)),
                                 )
                                 .map_err(|error| {
                                     anyhow::anyhow!("Melee hit callback failed: {error:?}")

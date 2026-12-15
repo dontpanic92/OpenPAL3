@@ -1,6 +1,9 @@
-use crate::openpal3::states::{
-    magic::MagicState,
-    stats::{Attributes, Resources},
+use crate::openpal3::{
+    loaders::stats::StatsData,
+    states::{
+        magic::MagicState,
+        stats::{Attributes, Resources},
+    },
 };
 
 use super::{
@@ -518,6 +521,21 @@ pub struct AttackReport {
     pub hp_change: i32,
     pub qi_change: i32,
     pub theft: Option<TheftReport>,
+    /// Item ID whose stack was stolen from the player's inventory by enemy attack `914` (`0x4f2202`).
+    pub stolen_player_item: Option<u32>,
+}
+
+/// Native `0x40d2be..0x40d32d`: inventory `TypeArrayBuild` category `0x0e` filter
+/// used by enemy attack `914` (`0x4f221c`).
+pub(super) fn is_native_category_0e_item(def: &fileformats::pal3::gdb::ItemDefinition) -> bool {
+    def.category == 1
+        && (def.conditions[24] == 2
+            || def.modes[0] == 2
+            || def.amounts[0] > 0
+            || def.modes[1] == 2
+            || def.amounts[1] > 0
+            || def.modes[2] == 2
+            || def.amounts[2] > 0)
 }
 
 /// Headless ordinary physical combat state. Command scheduling, enemy decisions,
@@ -950,7 +968,20 @@ impl BattleState {
         mut allocate_notice: impl FnMut() -> bool,
     ) -> Result<AttackReport, AttackError> {
         self.validate_physical(source, target)?;
-        self.resolve_physical_effect(source, target, &mut allocate_notice)
+        self.resolve_physical_effect(source, target, &mut allocate_notice, None)
+    }
+
+    /// Physical resolution with player inventory context so enemy attack `914`
+    /// (`0x4f1fa0(28)` at `0x4f2202..0x4f228f`) can steal from inventory.
+    pub fn resolve_physical_with_inventory(
+        &mut self,
+        source: usize,
+        target: usize,
+        inventory: &mut crate::openpal3::states::inventory::InventoryState,
+        data: &StatsData,
+    ) -> Result<AttackReport, AttackError> {
+        self.validate_physical(source, target)?;
+        self.resolve_physical_effect(source, target, &mut || true, Some((inventory, data)))
     }
 
     /// An already-started native marker can dispatch multiple effects without
@@ -963,17 +994,34 @@ impl BattleState {
         mut allocate_notice: impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(usize, ResourceNotice) -> bool,
+        mut steal_inventory: Option<(
+            &mut crate::openpal3::states::inventory::InventoryState,
+            &StatsData,
+        )>,
     ) -> Result<Vec<AttackReport>, AttackError> {
         self.validate_effect_pair(source, target)?;
+        if source >= 5
+            && self
+                .actor(source)
+                .is_some_and(|attacker| attacker.normal_attack == 914)
+            && steal_inventory.is_none()
+        {
+            return Err(AttackError::UnsupportedOnHitEffect);
+        }
         let mut reports = Vec::with_capacity(count);
         for _ in 0..count {
-            reports.push(self.resolve_physical_effect_with_notices(
-                source,
-                target,
-                &mut allocate_notice,
-                visible,
-                &mut publish,
-            )?);
+            reports.push(
+                self.resolve_physical_effect_with_notices(
+                    source,
+                    target,
+                    &mut allocate_notice,
+                    visible,
+                    &mut publish,
+                    steal_inventory
+                        .as_mut()
+                        .map(|(inv, data)| (&mut **inv, *data)),
+                )?,
+            );
         }
         Ok(reports)
     }
@@ -983,6 +1031,10 @@ impl BattleState {
         source: usize,
         target: usize,
         allocate_notice: &mut impl FnMut() -> bool,
+        steal_inventory: Option<(
+            &mut crate::openpal3::states::inventory::InventoryState,
+            &StatsData,
+        )>,
     ) -> Result<AttackReport, AttackError> {
         self.resolve_physical_effect_with_notices(
             source,
@@ -990,6 +1042,7 @@ impl BattleState {
             allocate_notice,
             [false; ACTOR_SLOTS],
             &mut |_, _| false,
+            steal_inventory,
         )
     }
 
@@ -1198,12 +1251,19 @@ impl BattleState {
         allocate_notice: &mut impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
+        steal_inventory: Option<(
+            &mut crate::openpal3::states::inventory::InventoryState,
+            &StatsData,
+        )>,
     ) -> Result<AttackReport, AttackError> {
         let attacker = self.actor(source).ok_or(AttackError::InvalidActor)?.clone();
         let defender = self
             .actor(target)
             .ok_or(AttackError::InvalidTarget)?
             .clone();
+        if source >= 5 && attacker.normal_attack == 914 && steal_inventory.is_none() {
+            return Err(AttackError::UnsupportedOnHitEffect);
+        }
         let attacker_luck = attacker.effective_luck();
         let critical_chance = if attacker_luck > 0 {
             (f64::from(attacker_luck / 2).sqrt() * 10.0) as i32
@@ -1221,6 +1281,7 @@ impl BattleState {
             hp_change: 0,
             qi_change: 0,
             theft: None,
+            stolen_player_item: None,
         };
         if !defender.vitals.enabled || defender.physical_barrier {
             return Ok(report);
@@ -1306,7 +1367,12 @@ impl BattleState {
                     .wrapping_sub(defender.effective_luck())
                     .wrapping_add(5);
                 if self.roll_percent(chance) {
-                    self.apply_enemy_normal_attack_proc(source, recipient, attacker.normal_attack);
+                    report.stolen_player_item = self.apply_enemy_normal_attack_proc(
+                        source,
+                        recipient,
+                        attacker.normal_attack,
+                        steal_inventory,
+                    );
                 }
             } else {
                 // Native 0x4f0e4b -> 0x4f2560: party weapon on-hit status procs.
@@ -2860,17 +2926,21 @@ impl BattleState {
         if attacker.unsupported_weapon_on_hit {
             return Err(AttackError::UnsupportedOnHitEffect);
         }
-        // Native 0x4f1cc0 case 914 -> 0x4f1fa0(28) steals an item from the
-        // player's external inventory (`0xc05f30`), which BattleState does not own.
-        if source >= 5 && attacker.normal_attack == 914 {
-            return Err(AttackError::UnsupportedOnHitEffect);
-        }
         Ok(())
     }
 
     /// Native `0x4f1cc0` (jump table `0x4f1f28`): enemy `normal_attack`
     /// (`901..=929`) on-hit procs after the mode-4 luck roll succeeds.
-    fn apply_enemy_normal_attack_proc(&mut self, source: usize, target: usize, normal_attack: u32) {
+    fn apply_enemy_normal_attack_proc(
+        &mut self,
+        source: usize,
+        target: usize,
+        normal_attack: u32,
+        steal_inventory: Option<(
+            &mut crate::openpal3::states::inventory::InventoryState,
+            &StatsData,
+        )>,
+    ) -> Option<u32> {
         match normal_attack {
             901 => self.apply_native_state(target, 3),
             902 | 918 | 926 => self.apply_native_state(target, 4),
@@ -2907,6 +2977,27 @@ impl BattleState {
             // Native 0x4f1fa0(27) at 0x4f2138 computes `money/200 - money/100`,
             // which is <= 0 for all non-negative money, making 913 a no-op.
             913 => {}
+            // Native 0x4f1fa0(28) at 0x4f2202..0x4f228f: counts category 0x0e
+            // items (`0x40d010(0x0e)`), samples `idx = rng % count`, then reads
+            // `m_inventory[idx]` (`0x40cfe0`) and removes its full stack (`0x40cf60`).
+            914 => {
+                if target < 5
+                    && let Some((inventory, data)) = steal_inventory
+                {
+                    let count = inventory
+                        .stacks()
+                        .iter()
+                        .filter(|stack| data.item(stack.id).is_some_and(is_native_category_0e_item))
+                        .count();
+                    if count > 0 {
+                        let idx = (self.rng.next_u15() as usize) % count;
+                        if let Some(item_id) = inventory.stacks().get(idx).map(|stack| stack.id) {
+                            inventory.remove_stack(item_id);
+                            return Some(item_id);
+                        }
+                    }
+                }
+            }
             915 => {
                 // Native 0x4f1fa0(1) -> 0x4f3d10: applies random poison 1..=5
                 // unless target is poison-immune or dead.
@@ -2921,6 +3012,7 @@ impl BattleState {
             // 922..=925 have no proc; 929 -> 0x4f1fa0(30) at 0x4f22b7 is a no-op.
             _ => {}
         }
+        None
     }
 
     /// Native `0x4f3e20` (`SetRoleState(target, state_id, true, true)`) for
@@ -3277,6 +3369,55 @@ mod tests {
         assert_eq!(*battle.rng(), rng);
         assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 10000);
         assert_eq!(battle.money(), 200);
+    }
+
+    #[test]
+    fn enemy_attack_914_steals_native_inventory_stack_like_4f2202() {
+        use crate::openpal3::states::inventory::InventoryState;
+        use fileformats::pal3::gdb::ItemDefinition;
+        let non_recovery = ItemDefinition {
+            id: 6001,
+            category: 2,
+            ..Default::default()
+        };
+        let mut recovery = ItemDefinition {
+            id: 6002,
+            category: 1,
+            ..Default::default()
+        };
+        recovery.amounts[0] = 50;
+        let data = crate::openpal3::loaders::stats::test_data_with_items(&[non_recovery, recovery]);
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        let mut enemy = actor();
+        enemy.normal_attack = 914;
+        // High luck guarantees the mode-4 proc roll succeeds.
+        enemy.attributes.luck = 1000;
+        actors[5] = Some(enemy);
+
+        // With only non-category-0x0e items, 914 steals nothing and leaves the bag intact.
+        let mut bag_no_0e = InventoryState::default();
+        bag_no_0e.add_stack(6001, 5);
+        let mut battle_no_0e = BattleState::new(actors.clone(), Opening::Normal, 7, 200);
+        let rep_none = battle_no_0e
+            .resolve_physical_with_inventory(5, 0, &mut bag_no_0e, &data)
+            .unwrap();
+        assert_eq!(rep_none.stolen_player_item, None);
+        assert_eq!(bag_no_0e.quantity(6001), 5);
+
+        // With 1 category-0x0e item at index 1, count == 1 so `rng % 1 == 0`:
+        // native 0x4f2276 calls GetItem(0) on m_inventory and removes stack 0 (6001) completely.
+        let mut bag = InventoryState::default();
+        bag.add_stack(6001, 5);
+        bag.add_stack(6002, 3);
+        let mut battle = BattleState::new(actors, Opening::Normal, 7, 200);
+        let rep = battle
+            .resolve_physical_with_inventory(5, 0, &mut bag, &data)
+            .unwrap();
+        assert_eq!(rep.stolen_player_item, Some(6001));
+        assert!(!bag.contains(6001));
+        assert_eq!(bag.quantity(6002), 3);
     }
 
     #[test]

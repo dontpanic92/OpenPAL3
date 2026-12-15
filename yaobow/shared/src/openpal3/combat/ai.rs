@@ -123,9 +123,6 @@ fn choose_action(
     if data.is_none() && profile.spells.iter().any(|&id| id != 0) {
         return Err(AiError::UnsupportedCasting);
     }
-    if actor.normal_attack == 914 {
-        return Err(AiError::UnsupportedOnHitEffect);
-    }
     if actor.unsupported_weapon_on_hit {
         return Err(AiError::UnsupportedOnHitEffect);
     }

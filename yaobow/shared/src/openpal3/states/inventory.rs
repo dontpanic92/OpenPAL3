@@ -44,6 +44,14 @@ impl InventoryState {
             }
         }
     }
+
+    /// Native `0x40cf60` when invoked with a full `PlayerItem` copy (e.g. enemy
+    /// attack `914` at `0x4f2276..0x4f2281`): removes the entire matching stack.
+    pub(crate) fn remove_stack(&mut self, id: u32) {
+        if let Some(index) = self.stacks.iter().position(|stack| stack.id == id) {
+            self.stacks.remove(index);
+        }
+    }
 }
 
 pub(super) fn linked_items(id: u32) -> &'static [u32] {

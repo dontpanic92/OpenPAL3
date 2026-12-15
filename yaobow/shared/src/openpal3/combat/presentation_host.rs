@@ -56,6 +56,8 @@ pub struct PresentationHostStep {
     pub escaped: bool,
     pub consumed_items: Vec<u32>,
     pub stolen_items: Vec<(u32, i32)>,
+    /// Item IDs whose stacks were stolen from the player by enemy attack `914`.
+    pub stolen_player_items: Vec<u32>,
 }
 
 #[cfg(test)]
@@ -10378,6 +10380,8 @@ impl BattlePresentationHost {
                     let now = self.time;
                     let groups = &mut self.groups;
                     let feedbacks = &mut self.feedbacks;
+                    let steal_data = self.ui.spell_data_ref().cloned();
+                    let steal_inventory = self.ui.inventory_mut().zip(steal_data.as_deref());
                     let step = current.advance_with_notices(
                         &mut self.commands,
                         delta_sec,
@@ -10387,7 +10391,13 @@ impl BattlePresentationHost {
                         |root, target, notice| {
                             publish_feedback_group(groups, feedbacks, root, target, notice, now)
                         },
+                        steal_inventory,
                     )?;
+                    for hit in &step.hits {
+                        if let Some(item_id) = hit.stolen_player_item {
+                            report.stolen_player_items.push(item_id);
+                        }
+                    }
                     if step.cancelled {
                         self.blocked = Some(
                             step.failure

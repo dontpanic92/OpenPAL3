@@ -315,6 +315,12 @@ impl ActiveTrial {
                     .inventory_mut()
                     .add_stack(item_id, count);
             }
+            for &item_id in &step.stolen_player_items {
+                state
+                    .persistent_state_mut()
+                    .inventory_mut()
+                    .remove_stack(item_id);
+            }
             step.play_motion_audio(state)?;
             if let Some(Err(error)) = step.ui_command {
                 log::warn!("PAL3 trial command rejected: {error:?}");

@@ -2071,6 +2071,7 @@ impl BattleCommands {
             allocate_notice,
             [false; ACTOR_SLOTS],
             |_, _, _| false,
+            None,
         )
     }
 
@@ -2081,6 +2082,10 @@ impl BattleCommands {
         allocate_notice: impl FnMut() -> bool,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+        steal_inventory: Option<(
+            &mut crate::openpal3::states::inventory::InventoryState,
+            &crate::openpal3::loaders::stats::StatsData,
+        )>,
     ) -> Result<Vec<AttackReport>, CommandError> {
         let slot = self.find(id)?;
         let mut command = self.queue[slot].unwrap();
@@ -2129,6 +2134,7 @@ impl BattleCommands {
                 allocate_notice,
                 visible,
                 |target, notice| publish(queue, target, notice),
+                steal_inventory,
             )
             .map_err(CommandError::Attack)
     }

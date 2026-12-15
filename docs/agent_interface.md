@@ -2022,6 +2022,11 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
 - Persistent party poisons now copy into battle on entry (`0x4ed3d8..0x4ed40e`,
   removing `SetupError::UnsupportedConditions`) and write back to
   `PersistentState` on settlement (`0x4ed800..0x4ed861`).
+- Enemy `normal_attack == 914` item steal (`0x4f1fa0(28)` at `0x4f2202..0x4f228f`)
+  now executes natively when inventory/item data are supplied (counting category
+  `0x0e` recovery items per `0x40d2be..0x40d32d`, sampling `rng % count`, and
+  removing the full stack at `m_inventory[idx]`), synced back through
+  `PresentationHostStep::stolen_player_items`.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 
