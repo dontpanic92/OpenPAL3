@@ -1251,6 +1251,57 @@ fn enemy_ai_skips_unselectable_spells_remaps_pal3a_7714_and_allows_zero_damage_2
 }
 
 #[test]
+fn pal3a_skill_4505_kills_ordinary_enemy_and_respects_boss_immunity() {
+    use crate::openpal3::combat::battle::BattleState;
+    use crate::openpal3::combat::magic::SpellTargets;
+    use crate::openpal3::combat::timeline::Opening;
+    use crate::openpal3::states::magic::MagicState;
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    let mut conditions = [0i16; 25];
+    conditions[24] = 1;
+    let skill = MagicDefinition {
+        id: 4505,
+        kind: 0,
+        target_mode: 3,
+        qi_cost: 25,
+        conditions,
+        usable_by: [false, false, false, false, true],
+        prerequisite: -1,
+        ..Default::default()
+    };
+    let data = crate::openpal3::loaders::stats::test_data_with_magic(&[skill])
+        .with_game_for_test(crate::GameType::PAL3A);
+    let mut magic = MagicState::default();
+    magic.learn(4, 4505, &data);
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut caster = actor();
+    caster.vitals.current.qi = 100;
+    caster.vitals.maximum.qi = 100;
+    actors[4] = Some(caster);
+    actors[5] = Some(actor());
+    let mut boss = actor();
+    boss.is_boss = true;
+    actors[6] = Some(boss);
+
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 0).with_party_magic(magic);
+    // Boss (slot 6) is immune per PAL3A `0x4e0624`.
+    let boss_report = battle
+        .resolve_player_skill(4, 4505, SpellTargets::Single(6), None, &data)
+        .unwrap();
+    assert_eq!(boss_report.targets[0].hp_change, 0);
+    assert_eq!(battle.actor(6).unwrap().vitals.current.hp, 100);
+
+    // Ordinary enemy (slot 5) is killed.
+    let ordinary_report = battle
+        .resolve_player_skill(4, 4505, SpellTargets::Single(5), None, &data)
+        .unwrap();
+    assert_eq!(ordinary_report.targets[0].hp_change, -100);
+    assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 0);
+}
+
+#[test]
 #[ignore = "requires original assets via PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn audit_shipped_pal3_and_pal3a_enemy_ai_and_spells() {
     use crate::openpal3::combat::battle::BattleState;
@@ -1363,6 +1414,282 @@ fn audit_shipped_pal3_and_pal3a_enemy_ai_and_spells() {
         assert!(
             spell_failures.is_empty(),
             "[{}] Spell failures: {spell_failures:?}",
+            game.app_name()
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn audit_shipped_pal3_and_pal3a_player_spells_skills_items_and_links() {
+    use crate::openpal3::combat::battle::BattleState;
+    use crate::openpal3::combat::magic::SpellTargets;
+    use crate::openpal3::combat::timeline::Opening;
+    use crate::openpal3::loaders::stats::StatsData;
+    use crate::openpal3::states::inventory::InventoryState;
+    use crate::openpal3::states::magic::MagicState;
+    use common::store_ext::StoreExt2;
+    use fileformats::pal3::effect_link::EffectLinks;
+
+    for (game, env_var, gdb_path) in [
+        (
+            crate::GameType::PAL3,
+            "PAL3_ASSET_PATH",
+            "/basedata/basedata/cbdata/PAL3_Softstar.gdb",
+        ),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "/basedata/basedata/cbdata/PAL3A_Softstar.gdb",
+        ),
+    ] {
+        let Ok(asset_path) = std::env::var(env_var) else {
+            continue;
+        };
+        let vfs = packfs::init_virtual_fs(asset_path, None);
+        let data = StatsData::load_for_game(
+            &vfs.read_to_end(gdb_path).unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap(),
+            game,
+        )
+        .unwrap();
+        let links = EffectLinks::read(
+            &vfs.read_to_end("/basedata/basedata/cbdata/efflinker.dat")
+                .unwrap(),
+        )
+        .unwrap();
+
+        // 1. Check efflinker.dat for all selectable enemy spells
+        let mut missing_enemy_links = Vec::new();
+        for role in data.combat_roles() {
+            for raw_id in role.spells.into_iter().filter(|&id| id != 0) {
+                let Some(raw_spell) = data.magic(raw_id) else {
+                    continue;
+                };
+                if !is_enemy_ai_selectable_spell(raw_spell, game) {
+                    continue;
+                }
+                let ids: Vec<u32> = if is_remapped_enemy_spell(raw_id, game) {
+                    ENEMY_7711_REMAPPED_SPELLS.to_vec()
+                } else {
+                    vec![raw_id]
+                };
+                for spell_id in ids {
+                    if links.get(spell_id).is_none() {
+                        missing_enemy_links.push((role.id, spell_id, raw_spell.name.clone()));
+                    }
+                }
+            }
+        }
+
+        // 2. Check all player-usable spells (`usable_by` + `elements`)
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        for slot in 0..5 {
+            let mut p = actor();
+            p.vitals.current.mp = 9999;
+            p.vitals.maximum.mp = 9999;
+            p.vitals.current.qi = 100;
+            p.vitals.maximum.qi = 100;
+            actors[slot] = Some(p);
+        }
+        actors[5] = Some(actor());
+        let mut magic_state = MagicState::default();
+        for spell in data.magics() {
+            if (spell.kind != 4 && spell.elements.contains(&true)) || spell.kind == 0 {
+                for slot in 0..5 {
+                    if spell.usable_by[slot] {
+                        magic_state.learn(slot as i32, spell.id, &data);
+                    }
+                }
+            }
+        }
+        let battle = BattleState::new(actors.clone(), Opening::Normal, 0, 999_999)
+            .with_party_magic(magic_state);
+
+        let mut player_spell_failures = Vec::new();
+        let mut missing_player_links = Vec::new();
+        let mut total_player_spells = 0usize;
+        for spell in data.magics() {
+            if spell.kind == 4
+                || !spell.elements.contains(&true)
+                || !spell.usable_by.contains(&true)
+            {
+                continue;
+            }
+            total_player_spells += 1;
+            let source = spell.usable_by.iter().position(|&u| u).unwrap();
+            let targets = match spell.target_mode {
+                1 => SpellTargets::Single(source),
+                2 => SpellTargets::Group(std::array::from_fn(|slot| slot < 5)),
+                3 => SpellTargets::Single(5),
+                4 => SpellTargets::Group(std::array::from_fn(|slot| slot == 5)),
+                other => {
+                    player_spell_failures.push((
+                        spell.id,
+                        spell.name.clone(),
+                        format!("target_mode={other} kind={}", spell.kind),
+                    ));
+                    continue;
+                }
+            };
+            if let Err(err) = battle.validate_player_spell(source, spell.id, targets, &data, false)
+            {
+                player_spell_failures.push((
+                    spell.id,
+                    spell.name.clone(),
+                    format!(
+                        "{err:?} kind={} mode={} res={:?} rmodes={:?} prereq={} conds={:?}",
+                        spell.kind,
+                        spell.target_mode,
+                        &spell.resource_amounts[..3],
+                        &spell.resource_modes[..3],
+                        spell.prerequisite,
+                        spell
+                            .conditions
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .filter(|&(_, v)| v != 0)
+                            .collect::<Vec<_>>()
+                    ),
+                ));
+            }
+            if links.get(spell.id).is_none() {
+                missing_player_links.push((spell.id, spell.name.clone()));
+            }
+        }
+
+        // 3. Check all player skills (`kind == 0`, `usable_by`)
+        let mut player_skill_failures = Vec::new();
+        let mut total_player_skills = 0usize;
+        let mut inventory = InventoryState::default();
+        for item in data.items() {
+            inventory.add_stack(item.id, 10);
+        }
+        for skill in data.magics() {
+            if skill.kind != 0 || !skill.usable_by.contains(&true) {
+                continue;
+            }
+            total_player_skills += 1;
+            let source = skill.usable_by.iter().position(|&u| u).unwrap();
+            let targets = match skill.target_mode {
+                1 => SpellTargets::Single(source),
+                2 => SpellTargets::Group(std::array::from_fn(|slot| slot < 5)),
+                3 => SpellTargets::Single(5),
+                4 => SpellTargets::Group(std::array::from_fn(|slot| slot == 5)),
+                other => {
+                    player_skill_failures.push((
+                        skill.id,
+                        skill.name.clone(),
+                        format!("target_mode={other}"),
+                    ));
+                    continue;
+                }
+            };
+            if let Err(err) =
+                battle.validate_player_skill(source, skill.id, targets, Some(&inventory), &data)
+            {
+                player_skill_failures.push((
+                    skill.id,
+                    skill.name.clone(),
+                    format!(
+                        "{err:?} mode={} qi={} mp={} res={:?} conds={:?}",
+                        skill.target_mode,
+                        skill.qi_cost,
+                        skill.mp_cost,
+                        &skill.resource_amounts[..3],
+                        skill
+                            .conditions
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .filter(|&(_, v)| v != 0)
+                            .collect::<Vec<_>>()
+                    ),
+                ));
+            }
+        }
+
+        // 4. Check all combat-usable items (`use_context & 1 != 0`)
+        let mut item_failures = Vec::new();
+        let mut total_combat_items = 0usize;
+        for item in data.items() {
+            if item.use_context & 1 == 0 {
+                continue;
+            }
+            total_combat_items += 1;
+            let targets = match item.use_scope {
+                1 => SpellTargets::Single(0),
+                2 => SpellTargets::Group(std::array::from_fn(|slot| slot < 5)),
+                3 => SpellTargets::Single(5),
+                4 => SpellTargets::Group(std::array::from_fn(|slot| slot == 5)),
+                _ => SpellTargets::Single(0),
+            };
+            if let Err(err) = battle.validate_player_item(0, item.id, targets, &inventory, &data) {
+                item_failures.push((
+                    item.id,
+                    item.name.clone(),
+                    format!(
+                        "{err:?} cat={} kind={} scope={} res={:?}",
+                        item.category,
+                        item.use_kind,
+                        item.use_scope,
+                        &item.amounts[..3]
+                    ),
+                ));
+            }
+        }
+
+        eprintln!(
+            "[{}] enemy_missing_links={}, player_spells={total_player_spells} (fail={}, missing_links={}), player_skills={total_player_skills} (fail={}), combat_items={total_combat_items} (fail={})",
+            game.app_name(),
+            missing_enemy_links.len(),
+            player_spell_failures.len(),
+            missing_player_links.len(),
+            player_skill_failures.len(),
+            item_failures.len(),
+        );
+        for x in missing_enemy_links.iter().take(15) {
+            eprintln!("  ENEMY_MISSING_LINK: {x:?}");
+        }
+        for x in &player_spell_failures {
+            eprintln!("  PLAYER_SPELL_FAIL: {x:?}");
+        }
+        for x in missing_player_links.iter().take(15) {
+            eprintln!("  PLAYER_MISSING_LINK: {x:?}");
+        }
+        for x in &player_skill_failures {
+            eprintln!("  PLAYER_SKILL_FAIL: {x:?}");
+        }
+        assert!(
+            missing_enemy_links.is_empty(),
+            "[{}] Missing enemy efflinks: {missing_enemy_links:?}",
+            game.app_name()
+        );
+        assert!(
+            player_spell_failures.is_empty(),
+            "[{}] Player spell failures: {player_spell_failures:?}",
+            game.app_name()
+        );
+        assert!(
+            missing_player_links.is_empty(),
+            "[{}] Missing player efflinks: {missing_player_links:?}",
+            game.app_name()
+        );
+        assert!(
+            item_failures.is_empty(),
+            "[{}] Combat item failures: {item_failures:?}",
+            game.app_name()
+        );
+        // PAL3A `4308` (朱仙变) stays explicitly gated until transformation model/state swap lands.
+        let unexpected_skill_failures: Vec<_> = player_skill_failures
+            .into_iter()
+            .filter(|(id, _, _)| !(game == crate::GameType::PAL3A && *id == 4308))
+            .collect();
+        assert!(
+            unexpected_skill_failures.is_empty(),
+            "[{}] Player skill failures: {unexpected_skill_failures:?}",
             game.app_name()
         );
     }

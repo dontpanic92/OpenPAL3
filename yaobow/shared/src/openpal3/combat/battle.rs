@@ -2109,12 +2109,14 @@ impl BattleState {
         }
         let ally_target = matches!(def.target_mode, 1 | 2);
         let can_revive = ally_target && def.conditions[24] == 2;
-        let unsupported_conditions = (def.conditions[24] != 0 && !can_revive)
+        let can_instant_kill = !ally_target && def.conditions[24] == 1;
+        let unsupported_conditions = (def.conditions[24] != 0 && !can_revive && !can_instant_kill)
             || def.conditions[..24].iter().any(|&v| !matches!(v, 0..=2));
         if unsupported_conditions {
             return Err(SpellError::UnsupportedConditions);
         }
-        let has_condition = def.conditions[..24].iter().any(|&v| v != 0) || can_revive;
+        let has_condition =
+            def.conditions[..24].iter().any(|&v| v != 0) || can_revive || can_instant_kill;
         let has_resource = def.resource_amounts[..3].iter().any(|&v| v != 0);
         let has_special_effect = matches!(def.id, 0x1005 | 0x1006 | 0x1132);
         if def.resource_amounts[3..].iter().any(|&v| v != 0)
@@ -2427,6 +2429,24 @@ impl BattleState {
                     visible[target],
                     &mut publish,
                 )
+            } else if !matches!(def.target_mode, 1 | 2) && def.conditions[24] == 1 {
+                // Native PAL3A `0x4e0624`: `4505` (`0x1199`, 死生无常) fails against bosses;
+                // otherwise applies Death state 25 (draining remaining HP).
+                let boss_immune = def.id == 0x1199
+                    && self.actors[target]
+                        .as_ref()
+                        .is_some_and(|actor| actor.is_boss);
+                if boss_immune || target_hp_before <= 0 {
+                    0
+                } else {
+                    self.apply_hp_with_notices(
+                        target,
+                        -target_hp_before,
+                        source as i32,
+                        visible[target],
+                        &mut publish,
+                    )
+                }
             } else if def.resource_amounts[0] != 0 {
                 let max_hp = self.actors[target].as_ref().unwrap().vitals.maximum.hp;
                 let delta =
