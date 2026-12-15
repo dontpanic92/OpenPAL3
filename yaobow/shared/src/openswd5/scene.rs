@@ -56,12 +56,8 @@ impl Swd5Role {
         self.entity
             .transform()
             .borrow_mut()
+            .set_matrix(radiance::math::Mat44::new_identity())
             .set_position(&self.position)
-            .look_at(&Vec3::new(
-                self.position.x,
-                self.position.y,
-                self.position.z + 1.,
-            ))
             .rotate_axis_angle_local(&Vec3::UP, self.direction_deg.to_radians());
     }
 
@@ -426,18 +422,18 @@ impl Swd5Scene {
                 });
 
                 let face_entity = asset_loader.load_role_face_dff(role_id).map(|face| {
-                    // SWDHC face DFFs bake the head bone's rest rotation into
-                    // `frame[0]` and a 180-degree X flip into `frame[2]` so
-                    // the face renders upright facing +Z standalone. When
-                    // driven by the body's animated head bone (`5400`),
-                    // replace `frame[0]`'s transform with a 180-degree X flip
-                    // to cancel `frame[2]`'s rest flip while preserving head
-                    // bone alignment.
-                    let mut flip_x = radiance::math::Mat44::new_identity();
-                    flip_x.floats_mut()[1][1] = -1.;
-                    flip_x.floats_mut()[2][2] = -1.;
+                    // SWDHC face DFFs bake the head bone's rest transform into
+                    // `frame[0]` so the face renders at head height standalone.
+                    // When driven by the body's animated head bone (`5400`),
+                    // reset `frame[0]` to identity so the face inherits the
+                    // head bone's animated pose directly (upright, facing +Z
+                    // with the body and hair).
+                    let identity = radiance::math::Mat44::new_identity();
                     for child in face.children() {
-                        child.transform().borrow_mut().set_matrix(flip_x.clone());
+                        child
+                            .transform()
+                            .borrow_mut()
+                            .set_matrix(identity.clone());
                     }
                     entity.attach(face.clone());
                     face
