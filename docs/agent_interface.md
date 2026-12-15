@@ -2067,6 +2067,18 @@ remain cleanly gated. Verified with portable unit tests
 `skill_list_to_command_execution_and_cancel_roundtrip` across both full PAL3/PAL3A
 portable combat suites.
 
+**Protect (`援护`) melee interception and favor persistence (clean-room verified):**
+Disassembly of `0x4eed60` (`CanProtectRole`), `0x4feb3f..0x4fec9c`, `0x4eee60`
+(`IsProtectingRole`), and `0x4f0ce8..0x4f0d18` confirms that when slot `0` is alive
+in formation `6` with HP `>= 50%` and `protect_target` is an alive heroine with HP
+`<= 10%`, an enemy physical hit targeting that heroine redirects damage (`recipient = 0`,
+`protected = true`) and Qi gain to slot `0` (preserving the heroine's preparing cast)
+and calls `0x4f34e0(target, +1)` (`ChangeFavor` `+1`). Wired in
+`BattleState::resolve_physical_effect_with_notices`, seeded from `PersistentState`
+in `trial.rs`, and persisted through `BattleSettlement::prepare` (`favor_deltas`).
+Verified with portable unit test `protect_interception_redirects_enemy_melee_and_grants_favor`
+across both full PAL3/PAL3A portable combat suites.
+
 
 **UI-held actors before command admission.** An original-actor/art regression
 reproduced host time advancing from0 to0.016 after the selected source unloaded

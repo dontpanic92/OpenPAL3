@@ -340,11 +340,18 @@ impl BattleSettlement {
             let Some(mut resources) = current[role] else {
                 continue;
             };
+            let delta = battle.favor_delta(role);
+            let mut favor = before.favor[role].wrapping_add(delta).clamp(0, 999);
+            let mut favor_changed = delta != 0;
             if resources.hp <= 0 {
                 resources.hp = 1;
                 if battle.actor(0).is_some() && role != 4 {
-                    staged.set_battle_favor(role, before.favor[role].wrapping_sub(2).clamp(0, 999));
+                    favor = favor.wrapping_sub(2).clamp(0, 999);
+                    favor_changed = true;
                 }
+            }
+            if favor_changed {
+                staged.set_battle_favor(role, favor);
             }
             // Native 0x4ed680 recomputes equipment maxima but retains the
             // copied current values, even after loot changes equipment.

@@ -264,6 +264,8 @@ pub struct AttackReport {
     pub critical: bool,
     pub evaded: bool,
     pub reflected: bool,
+    /// True when slot 0 intercepted an enemy physical attack via native Protect (`援护`).
+    pub protected: bool,
     pub recipient: Option<usize>,
     pub hp_change: i32,
     pub qi_change: i32,
@@ -281,6 +283,7 @@ pub struct BattleState {
     pending_deaths: [bool; ACTOR_SLOTS],
     party_magic: Option<MagicState>,
     protect_target: Option<usize>,
+    favor_deltas: [i32; 5],
     combined_actions: Option<(
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
@@ -314,7 +317,18 @@ impl BattleState {
             pending_deaths: [false; ACTOR_SLOTS],
             party_magic: None,
             protect_target: None,
+            favor_deltas: [0; 5],
             combined_actions: None,
+        }
+    }
+
+    pub fn favor_delta(&self, role: usize) -> i32 {
+        self.favor_deltas.get(role).copied().unwrap_or(0)
+    }
+
+    pub fn set_actor_favor(&mut self, slot: usize, favor: i32) {
+        if let Some(actor) = self.actors.get_mut(slot).and_then(Option::as_mut) {
+            actor.favor = favor.clamp(0, 999);
         }
     }
 
@@ -741,6 +755,7 @@ impl BattleState {
             critical,
             evaded: false,
             reflected: false,
+            protected: false,
             recipient: None,
             hp_change: 0,
             qi_change: 0,
@@ -811,9 +826,21 @@ impl BattleState {
         // This draw occurs on every ordinary hit, even without a counter ability.
         let reflected = defender.reflect || (self.rng.next_u15() % 1024 < 41 && defender.counter);
         report.reflected = reflected;
-        let recipient = if reflected { source } else { target };
+        // Native 0x4f0ce8..0x4f0d18: when Protect (`援护`, 0x4eed60/0x4eee60) is
+        // active for the attacked heroine, slot 0 intercepts the hit, absorbs the
+        // HP damage (recipient = 0), and grants +1 favor (0x4f34e0) to `target`.
+        let protected = !reflected && source >= 5 && self.can_protect_role(target);
+        report.protected = protected;
+        let recipient = if reflected {
+            source
+        } else if protected {
+            0
+        } else {
+            target
+        };
         report.recipient = Some(recipient);
         if !reflected
+            && !protected
             && self
                 .timeline
                 .meter(target)
@@ -828,9 +855,15 @@ impl BattleState {
             visible[recipient],
             publish,
         );
+        if protected && target < 5 {
+            self.favor_deltas[target] = self.favor_deltas[target].wrapping_add(1);
+            if let Some(actor) = self.actors[target].as_mut() {
+                actor.favor = actor.favor.wrapping_add(1).clamp(0, 999);
+            }
+        }
         if !reflected {
-            if target < 5 {
-                let actor = self.actors[target].as_mut().unwrap();
+            if recipient < 5 {
+                let actor = self.actors[recipient].as_mut().unwrap();
                 let before = actor.vitals.current.qi;
                 actor.vitals.change_qi(attacker.qi_gain);
                 report.qi_change = actor.vitals.current.qi.wrapping_sub(before);
@@ -2649,6 +2682,97 @@ mod tests {
             .resolve_player_skill(0, 0x10f0, SpellTargets::Single(5), Some(&inv), &data)
             .unwrap();
         assert_eq!(rep.consumed_item_id, Some(0x17e1));
+    }
+
+    #[test]
+    fn protect_interception_redirects_enemy_melee_and_grants_favor() {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut hero = PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+                attack: 60,
+                defense: 10,
+                speed: 20,
+                luck: 5,
+                elements: [0; 5],
+            },
+            Resources {
+                hp: 150,
+                qi: 0,
+                mp: 50,
+            },
+        );
+        hero.formation = 6;
+        let mut heroine = PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+                attack: 40,
+                defense: 10,
+                speed: 1,
+                luck: 1,
+                elements: [0; 5],
+            },
+            Resources {
+                hp: 20, // <= 10% of 200
+                qi: 0,
+                mp: 50,
+            },
+        );
+        heroine.favor = 50;
+        let enemy = PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+                attack: 120,
+                defense: 10,
+                speed: 50,
+                luck: 5,
+                elements: [0; 5],
+            },
+            Resources {
+                hp: 200,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        actors[0] = Some(hero);
+        actors[1] = Some(heroine);
+        actors[5] = Some(enemy);
+        let mut battle = BattleState::new(actors, Opening::Normal, 7, 100);
+        battle.set_protect_target(Some(1));
+        assert!(battle.can_protect_role(1));
+
+        // Enemy melee targeting slot 1 is intercepted by slot 0 and grants +1 favor.
+        let report = battle.resolve_physical(5, 1).unwrap();
+        assert_eq!(report.outcome, AttackOutcome::Hit);
+        assert!(report.protected);
+        assert_eq!(report.recipient, Some(0));
+        assert!(report.hp_change < 0);
+        assert_eq!(
+            battle.actor(0).unwrap().vitals.current.hp,
+            150 + report.hp_change
+        );
+        assert_eq!(battle.actor(1).unwrap().vitals.current.hp, 20);
+        assert_eq!(battle.actor(1).unwrap().favor, 51);
+        assert_eq!(battle.favor_delta(1), 1);
+
+        // Once slot 0 drops below 50% HP, Protect no longer intercepts.
+        battle.actors[0].as_mut().unwrap().vitals.current.hp = 99;
+        assert!(!battle.can_protect_role(1));
+        let report2 = battle.resolve_physical(5, 1).unwrap();
+        assert_eq!(report2.outcome, AttackOutcome::Hit);
+        assert!(!report2.protected);
+        assert_eq!(report2.recipient, Some(1));
+        assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 99);
+        assert_eq!(battle.favor_delta(1), 1);
     }
 
     #[test]

@@ -184,7 +184,7 @@ impl ActiveTrial {
         let data = assets.stats_data();
         let mut setup = {
             let persistent = state.persistent_state();
-            BattleSetup::new(
+            let mut setup = BattleSetup::new(
                 persistent.party(),
                 persistent.stats(),
                 persistent.magic(),
@@ -195,7 +195,12 @@ impl ActiveTrial {
                 CombatRng::new(if cfg!(test) { 6 } else { rand::random() }),
                 persistent.money(),
             )
-            .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?
+            .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?;
+            let favor = persistent.battle_fields().favor;
+            for (role, value) in favor.into_iter().enumerate() {
+                setup.battle.set_actor_favor(role, value);
+            }
+            setup
         };
         setup.battle.set_must_fail(request.settings.must_fail);
         let config = ArenaConfig::load(&assets)?;
