@@ -2077,10 +2077,22 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   party battle body table (`0x4fc853..0x4fc894`: `["101","102","103","104","105"]`)
   into `party_battle_model_for_game` (`arena.rs`, `trial.rs`) and PAL3A's native
   starting equipment (`0x40aa83..0x40b245`) into `StatsState::new_for_game` /
-  `PersistentState::new` (`stats.rs`, `persistent_state.rs`). Verified via
-  `shipped_pal3a_party_setup_and_models_load`; PAL3A trial execution remains
-  gated on wiring PAL3A's renumbered `datascript/action.txt` combat clip table
-  (`ACT_PreAttack=z03`, `ACT_StartDefence=z061`, `ACT_Defence=z062`, etc.).
+  `PersistentState::new` (`stats.rs`, `persistent_state.rs`).
+- PAL3A `datascript/action.txt` combat clips & `flexeff.data` catalog: added
+  `CombatActionClips` (`action_clips.rs`, verified against PAL3A's
+  `/basedata/basedata/datascript/action.txt`) and wired it across `BattleState`,
+  `BattleArena`, `HitReaction`, `GuardPresentation`, `VictoryPose`,
+  `MeleePresentation`, `ActorTravel`, `ActorBlinkTravel`, `CastingAnimation`,
+  `BattleCommands`, `BattlePresentationHost`, and `ActiveTrial::prepare`.
+  Added `EffectCatalog::read_pal3a` (`fileformats/src/pal3/effect.rs`,
+  `0x4bd19c..0x4bd2f8`: 4-byte LE unpacked-size prefix `0x101d000` -> `0x8c000`
+  templates [2048] + `0xf91000` effects [1024]), PAL3A weapon visibility
+  (`weapons.rs`, `0x4fd285..0x4fd444`, `0x4fce74`, `0x55e5e0`), PAL3A party
+  melee attack clips & sounds (`melee_presentation.rs`, `0x501ea2..0x50203e`),
+  enabled `GameType::PAL3A` in `trial.rs::enable_requested`, and verified a
+  full Guard -> Melee -> live 3D `z15` + native result UI Victory -> adventure
+  scene restore lifecycle via
+  `shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene`.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

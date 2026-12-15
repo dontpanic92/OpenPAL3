@@ -5,27 +5,40 @@ use radiance::{comdef::IEntity, components::mesh::AnimatedMeshComponent};
 use crate::openpal3::scene::{RoleAnimationRepeatMode, RoleController};
 
 use super::{
+    action_clips::CombatActionClips,
     actor_animation::ActorAnimation,
     battle::{BattleState, PhysicalActor},
 };
 
-fn reaction_clip(slot: usize, actor: &PhysicalActor, current: &str) -> &'static str {
+fn reaction_clip_with(
+    clips: CombatActionClips,
+    slot: usize,
+    actor: &PhysicalActor,
+    current: &str,
+) -> &'static str {
     // Native 0x50ebab rewinds an already-selected reaction instead of
     // choosing a new one, even if the guard flag changed between hits.
-    if matches!(current, "z05" | "z142" | "b") {
-        return match current {
-            "z05" => "z05",
-            "z142" => "z142",
-            _ => "b",
-        };
+    if current == clips.be_attack {
+        return clips.be_attack;
+    }
+    if current == clips.defence_be_attack {
+        return clips.defence_be_attack;
+    }
+    if current == "b" {
+        return "b";
     }
     if slot >= 5 {
         "b"
     } else if actor.vitals.defending {
-        "z142"
+        clips.defence_be_attack
     } else {
-        "z05"
+        clips.be_attack
     }
+}
+
+#[cfg(test)]
+fn reaction_clip(slot: usize, actor: &PhysicalActor, current: &str) -> &'static str {
+    reaction_clip_with(CombatActionClips::PAL3, slot, actor, current)
 }
 
 fn party_reaction_sound(slot: usize, defending: bool) -> Option<&'static str> {
@@ -40,18 +53,27 @@ fn party_reaction_sound(slot: usize, defending: bool) -> Option<&'static str> {
     }
 }
 
-pub(super) fn idle_clip(slot: usize, actor: &PhysicalActor) -> &'static str {
+pub(super) fn idle_clip_with(
+    clips: CombatActionClips,
+    slot: usize,
+    actor: &PhysicalActor,
+) -> &'static str {
     if slot >= 5 {
         "z1"
     } else if actor.vitals.current.hp <= 0 {
-        "z18"
+        clips.dead
     } else if actor.vitals.defending {
-        "z141"
+        clips.defence
     } else if actor.vitals.current.hp < actor.vitals.maximum.hp / 4 {
-        "z17"
+        clips.dying
     } else {
-        "z04"
+        clips.pre_attack
     }
+}
+
+#[cfg(test)]
+pub(super) fn idle_clip(slot: usize, actor: &PhysicalActor) -> &'static str {
+    idle_clip_with(CombatActionClips::PAL3, slot, actor)
 }
 
 /// Native 0x513791, during fatal HP mutation, not reaction completion.
@@ -256,9 +278,11 @@ impl HitReaction {
         if !role.is_active() || role.auto_play_idle() {
             bail!("Reaction requires a battle-owned active role");
         }
-        let clip = reaction_clip(slot, actor, &role.active_animation_name());
+        let clips = battle.action_clips();
+        let clip = reaction_clip_with(clips, slot, actor, &role.active_animation_name());
+        let party_idles = [clips.pre_attack, clips.dying, clips.dead, clips.defence];
         let idle = if slot < 5 {
-            &["z04", "z17", "z18", "z141"][..]
+            &party_idles[..]
         } else {
             &["z1"][..]
         };
@@ -275,7 +299,7 @@ impl HitReaction {
         let actor = battle.actor(slot).unwrap();
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
         let current = controller.inner::<RoleController>().active_animation_name();
-        let clip = reaction_clip(slot, actor, &current);
+        let clip = reaction_clip_with(battle.action_clips(), slot, actor, &current);
         let animation = if clip == current {
             ActorAnimation::rewind_current(controller.clone())
         } else {
@@ -395,7 +419,7 @@ impl HitReaction {
                 }
             }
             Phase::RestoreIdle => {
-                let clip = idle_clip(self.slot, actor);
+                let clip = idle_clip_with(battle.action_clips(), self.slot, actor);
                 if !role.try_play_anim(clip, RoleAnimationRepeatMode::Loop) {
                     bail!("Missing reaction idle animation {clip}");
                 }

@@ -7,6 +7,11 @@ const TEMPLATE_COUNT: usize = 1324;
 const TEMPLATE_BYTES: usize = 0x5a820;
 const EFFECT_SIZE: usize = 0x3e44;
 const EFFECT_COUNT: usize = 560;
+const PAL3A_TEMPLATE_COUNT: usize = 2048;
+const PAL3A_TEMPLATE_BYTES: usize = PAL3A_TEMPLATE_COUNT * TEMPLATE_SIZE; // 0x8c000
+const PAL3A_EFFECT_COUNT: usize = 1024;
+const PAL3A_EFFECT_BYTES: usize = PAL3A_EFFECT_COUNT * EFFECT_SIZE; // 0xf91000
+const PAL3A_UNPACKED_SIZE: usize = PAL3A_TEMPLATE_BYTES + PAL3A_EFFECT_BYTES; // 0x101d000
 const TRACK_SIZE: usize = 124;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,28 +97,43 @@ impl EffectCatalog {
     /// contains unrelated serialized scratch after that compressed stream.
     pub fn read(bytes: &[u8]) -> io::Result<Self> {
         let packed = bytes.get(..PACKED_SIZE).ok_or_else(invalid)?;
-        let lzo = minilzo_rs::LZO::init()
-            .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
-        // This dependency returns the allocated buffer, not the decoded length.
-        // A one-byte-smaller output must overrun to establish the native size.
-        if !matches!(
-            lzo.decompress_safe(packed, UNPACKED_SIZE - 1),
-            Err(minilzo_rs::Error::OutputOverrun)
-        ) {
-            return Err(invalid());
-        }
-        let unpacked = lzo
-            .decompress_safe(packed, UNPACKED_SIZE)
-            .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
-        Self::from_unpacked(&unpacked)
+        let unpacked = decompress_exact(packed, UNPACKED_SIZE)?;
+        Self::from_unpacked_with_layout(&unpacked, TEMPLATE_BYTES, TEMPLATE_COUNT, EFFECT_COUNT)
     }
 
-    fn from_unpacked(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() != UNPACKED_SIZE {
+    /// PAL3A native `0x4bd19c..0x4bd2f8`: 4-byte LE unpacked-size prefix (`0x101d000`),
+    /// followed by LZO-compressed stream unpacking into `0x8c000` bytes (2048 templates)
+    /// and `0xf91000` bytes (1024 effects).
+    pub fn read_pal3a(bytes: &[u8]) -> io::Result<Self> {
+        let header = bytes.get(..4).ok_or_else(invalid)?;
+        let unpacked_size = u32::from_le_bytes(header.try_into().unwrap()) as usize;
+        if unpacked_size != PAL3A_UNPACKED_SIZE {
             return Err(invalid());
         }
-        let mut templates = Vec::with_capacity(TEMPLATE_COUNT);
-        for record in bytes[..TEMPLATE_BYTES].chunks_exact(TEMPLATE_SIZE) {
+        let packed = &bytes[4..];
+        if packed.is_empty() {
+            return Err(invalid());
+        }
+        let unpacked = decompress_exact(packed, PAL3A_UNPACKED_SIZE)?;
+        Self::from_unpacked_with_layout(
+            &unpacked,
+            PAL3A_TEMPLATE_BYTES,
+            PAL3A_TEMPLATE_COUNT,
+            PAL3A_EFFECT_COUNT,
+        )
+    }
+
+    fn from_unpacked_with_layout(
+        bytes: &[u8],
+        template_bytes: usize,
+        template_count: usize,
+        effect_count: usize,
+    ) -> io::Result<Self> {
+        if bytes.len() != template_bytes + effect_count * EFFECT_SIZE {
+            return Err(invalid());
+        }
+        let mut templates = Vec::with_capacity(template_count);
+        for record in bytes[..template_bytes].chunks_exact(TEMPLATE_SIZE) {
             if record[0xd4] == 0 {
                 continue;
             }
@@ -150,8 +170,8 @@ impl EffectCatalog {
                 properties: std::array::from_fn(|index| integer(record, 168 + index * 4)),
             });
         }
-        let mut effects = Vec::with_capacity(EFFECT_COUNT);
-        for record in bytes[TEMPLATE_BYTES..].chunks_exact(EFFECT_SIZE) {
+        let mut effects = Vec::with_capacity(effect_count);
+        for record in bytes[template_bytes..].chunks_exact(EFFECT_SIZE) {
             let count = integer(record, 0) as i32;
             if !(0..=16).contains(&count) {
                 return Err(invalid());
@@ -178,6 +198,11 @@ impl EffectCatalog {
         Ok(Self { templates, effects })
     }
 
+    #[cfg(test)]
+    fn from_unpacked(bytes: &[u8]) -> io::Result<Self> {
+        Self::from_unpacked_with_layout(bytes, TEMPLATE_BYTES, TEMPLATE_COUNT, EFFECT_COUNT)
+    }
+
     /// Original 0x4ce000 scans active templates in serialized order.
     pub fn template(&self, id: u32) -> Option<&EffectTemplate> {
         self.templates.iter().find(|template| template.id == id)
@@ -190,6 +215,21 @@ impl EffectCatalog {
     pub fn effect(&self, id: i32) -> Option<&EffectDefinition> {
         self.effects.get(usize::try_from(id).ok()?)
     }
+}
+
+fn decompress_exact(packed: &[u8], expected_size: usize) -> io::Result<Vec<u8>> {
+    let lzo = minilzo_rs::LZO::init()
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
+    // This dependency returns the allocated buffer, not the decoded length.
+    // A one-byte-smaller output must overrun to establish the native size.
+    if !matches!(
+        lzo.decompress_safe(packed, expected_size - 1),
+        Err(minilzo_rs::Error::OutputOverrun)
+    ) {
+        return Err(invalid());
+    }
+    lzo.decompress_safe(packed, expected_size)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))
 }
 
 fn integer(bytes: &[u8], offset: usize) -> u32 {

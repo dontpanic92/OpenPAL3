@@ -1,3 +1,4 @@
+pub(crate) mod action_clips;
 pub mod actor_animation;
 pub mod actor_tasks;
 pub mod ai;

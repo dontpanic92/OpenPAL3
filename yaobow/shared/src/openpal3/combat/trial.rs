@@ -28,8 +28,10 @@ use super::{
 };
 
 pub(crate) fn enable_requested(state: &mut GlobalState) {
-    if state.asset_mgr().game() == crate::GameType::PAL3
-        && std::env::var("YAOBOW_PAL3_COMBAT_TRIAL").as_deref() == Ok("1")
+    if matches!(
+        state.asset_mgr().game(),
+        crate::GameType::PAL3 | crate::GameType::PAL3A
+    ) && std::env::var("YAOBOW_PAL3_COMBAT_TRIAL").as_deref() == Ok("1")
     {
         state.story_battle_mut().enable_trial();
     }
@@ -203,6 +205,8 @@ impl ActiveTrial {
             }
             setup
         };
+        let action_clips = super::action_clips::CombatActionClips::for_game(assets.game());
+        setup.battle.set_game(assets.game());
         setup.battle.set_must_fail(request.settings.must_fail);
         let config = ArenaConfig::load(&assets)?;
         let terrain = scn.combat_terrain_at_role(state.role_controlled());
@@ -225,7 +229,7 @@ impl ActiveTrial {
                     party_battle_model_for_game(assets.game(), slot)
                         .context("Missing party battle model")?
                         .to_owned(),
-                    "z04",
+                    action_clips.pre_attack,
                 )
             } else {
                 (
@@ -1455,5 +1459,153 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("PAL3A party slot {slot} ({model}/z03): {e:?}"));
         }
+    }
+
+    #[test]
+    #[ignore = "requires original assets via PAL3A_ASSET_PATH; CPU scenes, not GPU rendering"]
+    fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            crate::GameType::PAL3A,
+        ));
+        let data = assets.stats_data();
+        let enemy_id = (1000u32..10000)
+            .find(|&id| {
+                data.combat_role(id).is_some_and(|role| {
+                    role.kind == 2
+                        && !role.model.is_empty()
+                        && role.attributes[0] > 0
+                        && role.attributes[0] < 500
+                })
+            })
+            .expect("authored PAL3A ordinary combat enemy") as i32;
+        let mut persistent = PersistentState::new("OpenPAL3A".into());
+        for _ in 0..20 {
+            assert!(persistent.advance_level(0, &data));
+        }
+        persistent.stats_mut().fill_all_resources(&data);
+        let persistent = Rc::new(RefCell::new(persistent));
+        let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent);
+        state.story_battle_mut().enable_trial();
+        let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
+        let adventure = assets.load_scn("m12", "1");
+        scenes.push_scene(adventure.clone());
+        adventure.set_active(true);
+
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800., 600.];
+        context.fonts().build_rgba32_texture();
+
+        struct Textures;
+        impl radiance_scripting::TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let cache = radiance_scripting::services::texture_cache::ImguiTextureCache::new(Rc::new(
+            UnusedFactory,
+        ));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &radiance_scripting::services::sprite::SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let mut driver = StoryBattleTrial {
+            ui_skin: Some(skin),
+            ..StoryBattleTrial::default()
+        };
+
+        let id = state
+            .request_battle([enemy_id, 0, 0, 0, 0, 0], None)
+            .unwrap();
+        assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
+        context.render();
+        assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+        assert!(!adventure.is_active());
+        assert_eq!(driver.active.as_ref().unwrap().id, id);
+
+        let mut guarded = false;
+        let mut attacks = 0u32;
+        for _ in 0..12000 {
+            if let Some(active) = &mut driver.active {
+                active.host.arena().scene.set_active(true);
+                if active.result.is_none()
+                    && active.host.entry_finished()
+                    && active.host.commands().ready_actors().any(|slot| slot == 0)
+                    && !active.host.has_pending_presentations()
+                    && active.host.select_source(0)
+                {
+                    if !guarded {
+                        assert!(active.host.select_defend());
+                        guarded = true;
+                    } else if active
+                        .host
+                        .commands()
+                        .battle()
+                        .actor(5)
+                        .is_some_and(|actor| actor.vitals.enabled && actor.vitals.current.hp > 0)
+                    {
+                        assert!(active.host.select_attack_target(5));
+                        attacks += 1;
+                    }
+                }
+            }
+            driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+            context.render();
+            assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+            scenes.scene().unwrap().update(1. / 60.);
+            if driver.active.as_ref().is_some_and(|a| a.result.is_some()) {
+                break;
+            }
+        }
+        assert!(guarded, "PAL3A slot 0 should execute Guard (z061/z062)");
+        assert!(
+            attacks > 0,
+            "PAL3A slot 0 should execute Melee Attack (z04/z01/z03)"
+        );
+        let outcome = driver
+            .active
+            .as_ref()
+            .and_then(|a| a.result.as_ref().map(|(outcome, _)| *outcome))
+            .expect("PAL3A battle should reach Victory");
+        assert_eq!(outcome, BattleOutcome::Victory);
+
+        let active = driver.active.as_ref().unwrap();
+        assert!(
+            active.host.ending().is_some() && active.result_ui.is_none(),
+            "PAL3A ordinary victory must use live 3D (z15) + native UI ending"
+        );
+
+        // Dismiss PAL3A native victory UI and confirm adventure scene restoration.
+        context.io_mut().add_key_event(imgui::Key::Enter, true);
+        driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+        context.render();
+        context.io_mut().add_key_event(imgui::Key::Enter, false);
+        for _ in 0..1000 {
+            driver.update(&mut state, &scenes, context.frame(), 0.1);
+            context.render();
+            assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+            if driver.active.is_none() {
+                break;
+            }
+        }
+        assert!(
+            driver.active.is_none(),
+            "PAL3A trial should settle and close"
+        );
+        assert!(
+            adventure.is_active(),
+            "PAL3A adventure scene should be restored"
+        );
+        assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
+        scenes.unload_all_scenes();
     }
 }

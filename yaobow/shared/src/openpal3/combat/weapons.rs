@@ -24,6 +24,18 @@ const CLIPS: [&str; 50] = [
 ];
 
 fn visibility(slot: usize, clip: &str) -> [bool; 2] {
+    visibility_for_game(crate::GameType::PAL3, slot, 0, clip)
+}
+
+fn visibility_for_game(
+    game: crate::GameType,
+    slot: usize,
+    weapon_subtype: u8,
+    clip: &str,
+) -> [bool; 2] {
+    if game == crate::GameType::PAL3A {
+        return visibility_pal3a(slot, weapon_subtype, clip);
+    }
     if matches!(slot, 1 | 3) {
         return [true; 2];
     }
@@ -39,6 +51,72 @@ fn visibility(slot: usize, clip: &str) -> [bool; 2] {
         46 => [false, true],
         _ => [false; 2],
     }
+}
+
+/// Native PAL3A `0x4fd285..0x4fd444`, `0x4fce74`, and `0x55e5e0`:
+/// `[show_weapon1, show_weapon2]` (`tag_weapon1`, `tag_weapon2`) for party slots `0..=4`.
+fn visibility_pal3a(slot: usize, weapon_subtype: u8, clip: &str) -> [bool; 2] {
+    let clips = super::action_clips::CombatActionClips::PAL3A;
+    // Table `0x55e5e0[action_id]`: 1 -> [false, true] (ACT_Dying = z12),
+    // 2 -> [true, false] (combat clips except UseItem_Recover/Flee/Dying),
+    // 3 -> [false, false] (non-combat, ACT_UseItem_Recover = z09, ACT_Flee = z14).
+    let mut vis = if clip == clips.dying {
+        [false, true]
+    } else if clip == clips.attack1
+        || clip == clips.attack2
+        || clip == clips.attack_move
+        || clip == clips.pre_attack
+        || clip == clips.be_attack
+        || clip == clips.magic_wait
+        || clip == clips.magic
+        || clip == clips.skill1
+        || clip == clips.skill2
+        || clip == clips.use_item_attack
+        || clip == clips.weapon_skill
+        || clip == clips.start_defence
+        || clip == clips.defence
+        || clip == clips.defence_be_attack
+        || clip == clips.dodge
+        || clip == clips.sleep
+        || clip == clips.dead
+        || clip == clips.win
+    {
+        [true, false]
+    } else {
+        [false, false]
+    };
+
+    match slot {
+        0 | 4 => {
+            if clip == clips.dying {
+                vis = [true, false];
+            }
+        }
+        1 => {
+            if weapon_subtype == 3 {
+                vis = [true, true];
+            } else if weapon_subtype == 4 {
+                vis = [true, false];
+            }
+        }
+        2 => {
+            if weapon_subtype == 6 {
+                vis = [true, true];
+            } else if weapon_subtype == 5 {
+                vis = [false, true];
+            }
+        }
+        3 => {
+            if weapon_subtype == 7 {
+                vis = [true, false];
+            }
+            if weapon_subtype == 10 {
+                vis = [false, true];
+            }
+        }
+        _ => {}
+    }
+    vis
 }
 
 fn poses(visible: [bool; 2], mut tag: impl FnMut(&str) -> Option<Mat44>) -> [Option<Mat44>; 2] {
@@ -61,6 +139,8 @@ fn poses(visible: [bool; 2], mut tag: impl FnMut(&str) -> Option<Mat44>) -> [Opt
 }
 
 struct WeaponPair {
+    game: crate::GameType,
+    weapon_subtype: u8,
     actor: ComRc<IEntity>,
     controller: ComRc<IRoleController>,
     nodes: [ComRc<IEntity>; 2],
@@ -69,9 +149,15 @@ struct WeaponPair {
 impl WeaponPair {
     fn update(&self, slot: usize) {
         let role = self.controller.inner::<RoleController>();
-        let poses = poses(visibility(slot, &role.active_animation_name()), |tag| {
-            role.attachment_transform(tag)
-        });
+        let poses = poses(
+            visibility_for_game(
+                self.game,
+                slot,
+                self.weapon_subtype,
+                &role.active_animation_name(),
+            ),
+            |tag| role.attachment_transform(tag),
+        );
         for (node, pose) in self.nodes.iter().zip(poses) {
             node.set_visible(role.is_active() && pose.is_some());
             if let Some(pose) = pose {
@@ -150,6 +236,8 @@ pub(super) fn attach(
         actor.attach(node.clone());
     }
     let pair = WeaponPair {
+        game: assets.game(),
+        weapon_subtype: item.subtype,
         actor,
         controller,
         nodes,
@@ -244,6 +332,33 @@ mod tests {
                 .iter()
                 .all(Option::is_none)
         );
+    }
+
+    #[test]
+    fn pal3a_weapon_visibility_matches_native_table_and_slot_rules() {
+        let g = crate::GameType::PAL3A;
+        // Slot 0 (Nan Gong Huang): visible during PAL3A guard/magic/win, hidden on UseItem_Recover/Flee, tag_weapon1 on Dying.
+        assert_eq!(visibility_for_game(g, 0, 1, "z03"), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z062"), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z063"), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z08"), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z081"), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z15"), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z12"), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z09"), [false, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z14"), [false, false]);
+        // Slot 1 (Wen Hui): subtype 3 dual, subtype 4 weapon1.
+        assert_eq!(visibility_for_game(g, 1, 3, "z03"), [true, true]);
+        assert_eq!(visibility_for_game(g, 1, 4, "z03"), [true, false]);
+        // Slot 2 (Wang Pengxu): subtype 6 dual, subtype 5 weapon2.
+        assert_eq!(visibility_for_game(g, 2, 6, "z03"), [true, true]);
+        assert_eq!(visibility_for_game(g, 2, 5, "z03"), [false, true]);
+        // Slot 3 (Lei Yuange): subtype 7 weapon1, subtype 10 weapon2.
+        assert_eq!(visibility_for_game(g, 3, 7, "z03"), [true, false]);
+        assert_eq!(visibility_for_game(g, 3, 10, "z03"), [false, true]);
+        // Slot 4 (Xing Xuan): Dying overrides to tag_weapon1.
+        assert_eq!(visibility_for_game(g, 4, 8, "z12"), [true, false]);
+        assert_eq!(visibility_for_game(g, 4, 8, "z14"), [false, false]);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use super::{
     commands::{ActionId, BattleCommands},
     melee_presentation::Phase,
     movement::apply_heading,
-    reaction_presentation::{HitReaction, ReactionStep, idle_clip},
+    reaction_presentation::{HitReaction, ReactionStep, idle_clip_with},
 };
 
 pub(super) struct GuardPose {
@@ -62,7 +62,8 @@ impl GuardPresentation {
         let controller = RoleController::get_role_controller(entity.clone())
             .context("Missing guard role controller")?;
         let role = controller.inner::<RoleController>();
-        for name in ["z14", "z141", "z142"] {
+        let clips = battle.action_clips();
+        for name in [clips.start_defence, clips.defence, clips.defence_be_attack] {
             if !role.prepare_anim(name) {
                 bail!("Missing guard animation {name}");
             }
@@ -179,10 +180,10 @@ impl GuardPresentation {
         if self.cancelled || (self.started && self.tasks.is_idle()) {
             let actor = commands.battle().actor(self.source).unwrap();
             let controller = RoleController::get_role_controller(self.entity.clone()).unwrap();
-            if !controller
-                .inner::<RoleController>()
-                .try_play_anim(idle_clip(self.source, actor), RoleAnimationRepeatMode::Loop)
-            {
+            if !controller.inner::<RoleController>().try_play_anim(
+                idle_clip_with(commands.battle().action_clips(), self.source, actor),
+                RoleAnimationRepeatMode::Loop,
+            ) {
                 bail!("Cannot restore guard idle animation");
             }
             let footstep_volume =
@@ -217,10 +218,13 @@ impl GuardPresentation {
                             *pose = None;
                             let controller =
                                 RoleController::get_role_controller(self.entity.clone()).unwrap();
-                            let animation =
-                                ActorAnimation::start(controller, "z14").map_err(|error| {
-                                    anyhow::anyhow!("Cannot start guard animation: {error:?}")
-                                })?;
+                            let animation = ActorAnimation::start(
+                                controller,
+                                commands.battle().action_clips().start_defence,
+                            )
+                            .map_err(|error| {
+                                anyhow::anyhow!("Cannot start guard animation: {error:?}")
+                            })?;
                             apply_heading(
                                 &mut self.entity.transform().borrow_mut(),
                                 rest_yaw(self.source),

@@ -26,7 +26,7 @@ use super::{
     ending_ui::EndingUiInput,
     lifecycle::TerminalSignals,
     movement::apply_heading,
-    reaction_presentation::idle_clip,
+    reaction_presentation::idle_clip_with,
     settlement::SettlementReport,
 };
 
@@ -69,12 +69,13 @@ impl VictoryPose {
         let actor = battle.actor(slot).unwrap();
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
         let role = controller.inner::<RoleController>();
+        let clips = battle.action_clips();
         if role.repeat_mode() != RoleAnimationRepeatMode::Loop
             || role.active_animation_name()
                 != if held_guard {
-                    "z141"
+                    clips.defence
                 } else {
-                    idle_clip(slot, actor)
+                    idle_clip_with(clips, slot, actor)
                 }
         {
             bail!("Victory pose requires a battle-owned idle survivor");
@@ -102,7 +103,8 @@ impl VictoryPose {
         if !role.is_active() || role.auto_play_idle() {
             bail!("Victory pose requires a battle-owned active survivor");
         }
-        for clip in ["z20", idle_clip(slot, actor)] {
+        let clips = battle.action_clips();
+        for clip in [clips.win, idle_clip_with(clips, slot, actor)] {
             if !role.prepare_anim(clip) {
                 bail!("Missing victory animation {clip}");
             }
@@ -132,7 +134,7 @@ impl VictoryPose {
         Self::preflight_idle(battle, slot, &entity, held_guard)?;
         let actor = battle.actor(slot).unwrap();
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
-        let animation = ActorAnimation::start(controller.clone(), "z20")
+        let animation = ActorAnimation::start(controller.clone(), battle.action_clips().win)
             .map_err(|error| anyhow::anyhow!("Cannot start victory pose: {error:?}"))?;
         apply_heading(&mut entity.transform().borrow_mut(), rest_yaw);
         Ok(Self {
@@ -188,7 +190,7 @@ impl VictoryPose {
                 }
             }
             Phase::RestoreIdle => {
-                let clip = idle_clip(self.slot, actor);
+                let clip = idle_clip_with(battle.action_clips(), self.slot, actor);
                 if !role.try_play_anim(clip, RoleAnimationRepeatMode::Loop) {
                     bail!("Missing victory idle animation {clip}");
                 }

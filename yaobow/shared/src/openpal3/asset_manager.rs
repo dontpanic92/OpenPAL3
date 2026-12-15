@@ -138,27 +138,32 @@ impl AssetManager {
     }
 
     pub fn combat_effect_links(&self) -> Rc<EffectLinks> {
-        assert!(self.game == GameType::PAL3);
+        assert!(matches!(self.game, GameType::PAL3 | GameType::PAL3A));
         self.combat_effect_links
             .get_or_init(|| {
                 let bytes = self
                     .vfs
                     .read_to_end(self.basedata_path.join("cbdata/efflinker.dat"))
-                    .expect("Cannot read PAL3 combat effect links");
-                Rc::new(EffectLinks::read(&bytes).expect("Invalid PAL3 combat effect links"))
+                    .expect("Cannot read PAL3-family combat effect links");
+                Rc::new(EffectLinks::read(&bytes).expect("Invalid PAL3-family combat effect links"))
             })
             .clone()
     }
 
     pub fn combat_effect_catalog(&self) -> Rc<EffectCatalog> {
-        assert!(self.game == GameType::PAL3);
+        assert!(matches!(self.game, GameType::PAL3 | GameType::PAL3A));
         self.combat_effect_catalog
             .get_or_init(|| {
                 let bytes = self
                     .vfs
                     .read_to_end(self.basedata_path.join("cbdata/flexeff.data"))
-                    .expect("Cannot read PAL3 combat effect catalog");
-                Rc::new(EffectCatalog::read(&bytes).expect("Invalid PAL3 combat effect catalog"))
+                    .expect("Cannot read PAL3-family combat effect catalog");
+                let catalog = match self.game {
+                    GameType::PAL3A => EffectCatalog::read_pal3a(&bytes),
+                    _ => EffectCatalog::read(&bytes),
+                }
+                .expect("Invalid PAL3-family combat effect catalog");
+                Rc::new(catalog)
             })
             .clone()
     }

@@ -9297,10 +9297,14 @@ impl BattlePresentationHost {
             .actor(source)
             .and_then(RoleController::get_role_controller)
             .ok_or(CommandError::UnsupportedPresentation)?;
-        if !controller.inner::<RoleController>().prepare_anim("z061") {
+        let clips = self.commands.battle().action_clips();
+        if !controller
+            .inner::<RoleController>()
+            .prepare_anim(clips.magic_wait)
+        {
             return Err(CommandError::UnsupportedPresentation);
         }
-        CastingAnimation::new(controller, "z06")
+        CastingAnimation::new(controller, clips.magic)
             .map_err(|_| CommandError::UnsupportedPresentation)?;
         let id = self
             .commands
@@ -10746,10 +10750,12 @@ impl BattlePresentationHost {
         )
         .context("Missing preparation controller")?;
         let role = controller.inner::<RoleController>();
+        let clips = self.commands.battle().action_clips();
         let clip = if preparing {
-            "z061"
+            clips.magic_wait
         } else {
-            super::reaction_presentation::idle_clip(
+            super::reaction_presentation::idle_clip_with(
+                clips,
                 slot,
                 self.commands.battle().actor(slot).unwrap(),
             )
@@ -10764,7 +10770,7 @@ impl BattlePresentationHost {
         } else {
             None
         };
-        self.guard_idle_playback[slot] = if !preparing && clip == "z141" {
+        self.guard_idle_playback[slot] = if !preparing && clip == clips.defence {
             Some(self.actor_playback(slot)?)
         } else {
             None

@@ -214,6 +214,7 @@ pub struct BattleArena {
     party_positions: [Vec3; 6],
     enemy_positions: [Vec3; 6],
     visual_anchors: SpellVisualAnchors,
+    action_clips: super::action_clips::CombatActionClips,
     actors: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
 }
 
@@ -295,6 +296,7 @@ impl BattleArena {
             party_positions,
             enemy_positions,
             visual_anchors,
+            action_clips: super::action_clips::CombatActionClips::for_game(assets.game()),
             actors: std::array::from_fn(|_| None),
         })
     }
@@ -336,7 +338,11 @@ impl BattleArena {
         let controller = RoleController::get_role_controller(entity.clone())
             .context("Missing battle role controller")?;
         let role = controller.inner::<RoleController>();
-        let clip = if slot < 5 { "z04" } else { "z1" };
+        let clip = if slot < 5 {
+            self.action_clips.pre_attack
+        } else {
+            "z1"
+        };
         if !role.prepare_anim(clip) {
             bail!("Missing battle rest animation {clip}");
         }

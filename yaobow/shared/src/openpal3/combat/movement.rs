@@ -550,8 +550,24 @@ impl ActorTravel {
         enemy_role: Option<u32>,
         destination: Vec3,
     ) -> Result<Self> {
+        Self::new_with_clips(
+            entity,
+            slot,
+            enemy_role,
+            destination,
+            super::action_clips::CombatActionClips::PAL3,
+        )
+    }
+
+    pub(crate) fn new_with_clips(
+        entity: ComRc<IEntity>,
+        slot: usize,
+        enemy_role: Option<u32>,
+        destination: Vec3,
+        clips: super::action_clips::CombatActionClips,
+    ) -> Result<Self> {
         let clip = match slot {
-            0 | 1 | 2 | 3 | 4 => "z03",
+            0 | 1 | 2 | 3 | 4 => clips.attack_move,
             5..=10 if enemy_role.is_some() => "z3",
             _ => bail!("Unsupported actor travel callback"),
         };

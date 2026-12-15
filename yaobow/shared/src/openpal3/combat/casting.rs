@@ -34,7 +34,7 @@ impl CastingAnimation {
         if role.auto_play_idle() {
             return Err(ActorAnimationError::AutomaticIdle);
         }
-        if !matches!(name, "z06" | "x1" | "x2" | "x3") || !role.prepare_anim(name) {
+        if !matches!(name, "z06" | "z08" | "x1" | "x2" | "x3") || !role.prepare_anim(name) {
             return Err(ActorAnimationError::MissingAnimation);
         }
         Ok(Self {

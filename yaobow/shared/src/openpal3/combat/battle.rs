@@ -595,6 +595,7 @@ pub struct BattleState {
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
     )>,
+    game: crate::GameType,
 }
 
 impl BattleState {
@@ -628,7 +629,20 @@ impl BattleState {
             favor_deltas: [0; 5],
             spirit_bead_charges: [3; 7],
             combined_actions: None,
+            game: crate::GameType::PAL3,
         }
+    }
+
+    pub(crate) fn game(&self) -> crate::GameType {
+        self.game
+    }
+
+    pub(crate) fn set_game(&mut self, game: crate::GameType) {
+        self.game = game;
+    }
+
+    pub(crate) fn action_clips(&self) -> super::action_clips::CombatActionClips {
+        super::action_clips::CombatActionClips::for_game(self.game)
     }
 
     /// Native `0x4f70a0`: remaining charges for `6119..=6125` (default 3 per bead).

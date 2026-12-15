@@ -161,8 +161,16 @@ impl BlinkTravel {
     }
 }
 
+fn blink_idle_clip_with(
+    clips: super::action_clips::CombatActionClips,
+    slot: usize,
+) -> &'static str {
+    if slot < 5 { clips.pre_attack } else { "z1" }
+}
+
+#[cfg(test)]
 fn blink_idle_clip(slot: usize) -> &'static str {
-    if slot < 5 { "z04" } else { "z1" }
+    blink_idle_clip_with(super::action_clips::CombatActionClips::PAL3, slot)
 }
 
 /// Body binding only. Attached weapon models and group cancellation remain
@@ -171,6 +179,7 @@ pub struct ActorBlinkTravel {
     entity: ComRc<IEntity>,
     controller: ComRc<IRoleController>,
     motion: BlinkTravel,
+    clips: super::action_clips::CombatActionClips,
     animation: Option<ActorAnimation>,
     playback_id: u64,
     mesh_playback_id: u64,
@@ -183,6 +192,22 @@ impl ActorBlinkTravel {
         destination: Vec3,
         rest_yaw: f32,
     ) -> Result<Self> {
+        Self::new_with_clips(
+            entity,
+            slot,
+            destination,
+            rest_yaw,
+            super::action_clips::CombatActionClips::PAL3,
+        )
+    }
+
+    pub(crate) fn new_with_clips(
+        entity: ComRc<IEntity>,
+        slot: usize,
+        destination: Vec3,
+        rest_yaw: f32,
+        clips: super::action_clips::CombatActionClips,
+    ) -> Result<Self> {
         let motion = BlinkTravel::new(
             slot,
             entity.transform().borrow().position(),
@@ -192,7 +217,7 @@ impl ActorBlinkTravel {
         let controller = RoleController::get_role_controller(entity.clone())
             .ok_or_else(|| anyhow::anyhow!("Missing blink role controller"))?;
         let role = controller.inner::<RoleController>();
-        Self::preflight(role, &motion)?;
+        Self::preflight(role, &motion, clips)?;
         Ok(Self {
             entity,
             playback_id: role.playback_id(),
@@ -202,16 +227,21 @@ impl ActorBlinkTravel {
                 .playback_id(),
             controller,
             motion,
+            clips,
             animation: None,
         })
     }
 
-    fn preflight(role: &RoleController, motion: &BlinkTravel) -> Result<()> {
+    fn preflight(
+        role: &RoleController,
+        motion: &BlinkTravel,
+        clips: super::action_clips::CombatActionClips,
+    ) -> Result<()> {
         if !role.is_active() || role.auto_play_idle() {
             bail!("Blink requires a battle-owned active role");
         }
         if motion.needs_animation() {
-            let clip = blink_idle_clip(motion.slot);
+            let clip = blink_idle_clip_with(clips, motion.slot);
             if !role.prepare_anim(clip) {
                 bail!("Missing blink idle animation {clip}");
             }
@@ -268,7 +298,7 @@ impl ActorBlinkTravel {
         if step.travel.start_animation {
             match ActorAnimation::start_loop(
                 self.controller.clone(),
-                blink_idle_clip(self.motion.slot),
+                blink_idle_clip_with(self.clips, self.motion.slot),
             ) {
                 Ok(animation) => self.animation = Some(animation),
                 Err(error) => {
@@ -297,7 +327,7 @@ impl ActorBlinkTravel {
             reflected(self.motion.destination),
             self.motion.rest_yaw,
         )?;
-        Self::preflight(role, &motion)?;
+        Self::preflight(role, &motion, self.clips)?;
         self.animation = None;
         self.motion = motion;
         self.playback_id = role.playback_id();

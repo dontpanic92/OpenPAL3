@@ -17,7 +17,7 @@ use super::{
     ending_group::EndingGroup,
     group_scheduler::GroupRoot,
     movement::{ActorTravel, TravelStep, apply_heading, finite, heading, normalize, reflected},
-    reaction_presentation::{HitReaction, ReactionStep, idle_clip},
+    reaction_presentation::{HitReaction, ReactionStep, idle_clip_with},
     resources::ResourceNotice,
     timeline::ACTOR_SLOTS,
 };
@@ -50,15 +50,44 @@ fn return_callback_finished(owner_matches: bool, idle: bool, cancelled: bool, hp
     !owner_matches || idle || (cancelled && hp == 0)
 }
 
+#[cfg(test)]
 fn party_attack_clip(source: usize, weapon_subtype: u8) -> &'static str {
-    if matches!((source, weapon_subtype), (2, 7) | (3, 4) | (4, 2)) {
-        "z02"
-    } else {
-        "z01"
-    }
+    party_attack_clip_for_game(crate::GameType::PAL3, source, weapon_subtype)
 }
 
+fn party_attack_clip_for_game(
+    game: crate::GameType,
+    source: usize,
+    weapon_subtype: u8,
+) -> &'static str {
+    let secondary = match game {
+        // Native PAL3A 0x501ea2..0x501f09: Wen Hui subtype 4, Wang Pengxu subtype 6, Xing Xuan subtype 9.
+        crate::GameType::PAL3A => matches!((source, weapon_subtype), (1, 4) | (2, 6) | (4, 9)),
+        _ => matches!((source, weapon_subtype), (2, 7) | (3, 4) | (4, 2)),
+    };
+    if secondary { "z02" } else { "z01" }
+}
+
+#[cfg(test)]
 fn party_attack_sound(
+    source: usize,
+    weapon_subtype: u8,
+    magic_sword: bool,
+    frame: i32,
+    markers: AttackMarkers,
+) -> Option<&'static str> {
+    party_attack_sound_for_game(
+        crate::GameType::PAL3,
+        source,
+        weapon_subtype,
+        magic_sword,
+        frame,
+        markers,
+    )
+}
+
+fn party_attack_sound_for_game(
+    game: crate::GameType,
     source: usize,
     weapon_subtype: u8,
     magic_sword: bool,
@@ -67,6 +96,29 @@ fn party_attack_sound(
 ) -> Option<&'static str> {
     if frame != markers.primary && frame != markers.secondary {
         return None;
+    }
+    if game == crate::GameType::PAL3A {
+        // Native PAL3A 0x501f6e..0x50203e.
+        return match source {
+            0 => Some("wd025"),
+            1 => Some(if weapon_subtype == 3 {
+                "wd026"
+            } else {
+                "wd023"
+            }),
+            2 => Some(if weapon_subtype == 5 {
+                "wd027"
+            } else {
+                "wd028"
+            }),
+            3 => Some("wd028"),
+            4 => Some(if weapon_subtype == 9 {
+                "wd031"
+            } else {
+                "wd030"
+            }),
+            _ => None,
+        };
     }
     match source {
         0 => Some(if magic_sword { "wd023" } else { "wd025" }),
@@ -130,6 +182,8 @@ pub struct MeleePresentation {
     enemy_role: Option<u32>,
     ranged_in_place: bool,
     attack_clip: &'static str,
+    game: crate::GameType,
+    action_clips: super::action_clips::CombatActionClips,
     rest: Vec3,
     rest_yaw: f32,
     playback_id: u64,
@@ -174,33 +228,57 @@ impl MeleePresentation {
         .then_some(self.source)
     }
 
+    fn clips_with(
+        game: crate::GameType,
+        source: usize,
+        actor: &PhysicalActor,
+    ) -> Result<(&'static str, &'static str, &'static str)> {
+        if game != crate::GameType::PAL3A && source == 2 && actor.weapon_subtype != 5 {
+            bail!("Long Kui still requires weapon and combat-group alpha bindings");
+        }
+        Self::motion_clips_with(game, source, actor)
+    }
+
+    #[cfg(test)]
     fn clips(
         source: usize,
         actor: &PhysicalActor,
     ) -> Result<(&'static str, &'static str, &'static str)> {
-        if source == 2 && actor.weapon_subtype != 5 {
-            bail!("Long Kui still requires weapon and combat-group alpha bindings");
-        }
-        Self::motion_clips(source, actor)
+        Self::clips_with(crate::GameType::PAL3, source, actor)
     }
 
-    fn motion_clips(
+    fn motion_clips_with(
+        game: crate::GameType,
         source: usize,
         actor: &PhysicalActor,
     ) -> Result<(&'static str, &'static str, &'static str)> {
+        let clips = super::action_clips::CombatActionClips::for_game(game);
         Ok(match source {
-            0 | 1 | 3 | 4 => (
-                party_attack_clip(source, actor.weapon_subtype),
-                "z03",
-                "z04",
+            0..=4 if game == crate::GameType::PAL3A => (
+                party_attack_clip_for_game(game, source, actor.weapon_subtype),
+                clips.attack_move,
+                clips.pre_attack,
             ),
-            2 if actor.weapon_subtype == 5 => ("z01", "z03", "z04"),
+            0 | 1 | 3 | 4 => (
+                party_attack_clip_for_game(game, source, actor.weapon_subtype),
+                clips.attack_move,
+                clips.pre_attack,
+            ),
+            2 if actor.weapon_subtype == 5 => (clips.attack1, clips.attack_move, clips.pre_attack),
             2 if actor.weapon_subtype == 7 && !actor.unsupported_turn_effects => {
-                ("z02", "z03", "z04")
+                (clips.attack2, clips.attack_move, clips.pre_attack)
             }
             5..=10 if actor.role_id.is_some() => ("g", "z3", "z1"),
             _ => bail!("Unsupported melee presentation actor {source}"),
         })
+    }
+
+    #[cfg(test)]
+    fn motion_clips(
+        source: usize,
+        actor: &PhysicalActor,
+    ) -> Result<(&'static str, &'static str, &'static str)> {
+        Self::motion_clips_with(crate::GameType::PAL3, source, actor)
     }
 
     pub(super) fn preflight_actor(
@@ -209,7 +287,7 @@ impl MeleePresentation {
         entity: &ComRc<IEntity>,
     ) -> Result<()> {
         let actor = battle.actor(source).context("Missing melee actor")?;
-        Self::clips(source, actor)?;
+        Self::clips_with(battle.game(), source, actor)?;
         Self::preflight_motion_actor(battle, source, entity)
     }
 
@@ -219,14 +297,20 @@ impl MeleePresentation {
         entity: &ComRc<IEntity>,
     ) -> Result<()> {
         let actor = battle.actor(source).context("Missing melee actor")?;
-        let clips = Self::motion_clips(source, actor)?;
+        let action_clips = battle.action_clips();
+        let clips = Self::motion_clips_with(battle.game(), source, actor)?;
         let controller = RoleController::get_role_controller(entity.clone())
             .context("Missing melee role controller")?;
         let role = controller.inner::<RoleController>();
         if !role.is_active() || role.auto_play_idle() {
             bail!("Melee requires a battle-owned active role");
         }
-        for clip in [clips.0, clips.1, clips.2, idle_clip(source, actor)] {
+        for clip in [
+            clips.0,
+            clips.1,
+            clips.2,
+            idle_clip_with(action_clips, source, actor),
+        ] {
             if !role.prepare_anim(clip) {
                 bail!("Missing melee animation {clip}");
             }
@@ -331,8 +415,10 @@ impl MeleePresentation {
         if !rest_yaw.is_finite() {
             bail!("Invalid melee rest yaw");
         }
+        let game = commands.battle().game();
+        let action_clips = commands.battle().action_clips();
         let actor = commands.battle().actor(source).unwrap();
-        let (attack_clip, _, _) = Self::motion_clips(source, actor)?;
+        let (attack_clip, _, _) = Self::motion_clips_with(game, source, actor)?;
         Self::preflight_motion_actor(commands.battle(), source, &entity)?;
         if commands
             .battle()
@@ -352,6 +438,7 @@ impl MeleePresentation {
             ranged_in_place,
             contact,
             rest_yaw,
+            action_clips,
         )?;
         // Validate the return destination before the first movement/hit.
         if ranged_in_place {
@@ -359,9 +446,9 @@ impl MeleePresentation {
                 bail!("Invalid ranged attack coordinates");
             }
         } else if source == 2 || actor.role_id == Some(720) {
-            ActorBlinkTravel::new(entity.clone(), source, rest, rest_yaw)?;
+            ActorBlinkTravel::new_with_clips(entity.clone(), source, rest, rest_yaw, action_clips)?;
         } else {
-            ActorTravel::new(entity.clone(), source, actor.role_id, rest)?;
+            ActorTravel::new_with_clips(entity.clone(), source, actor.role_id, rest, action_clips)?;
         }
         if !tasks.acquire_group(owner) {
             bail!("Melee actor queue is already protected");
@@ -375,6 +462,8 @@ impl MeleePresentation {
             enemy_role: actor.role_id,
             ranged_in_place,
             attack_clip,
+            game,
+            action_clips,
             rest,
             rest_yaw,
             playback_id: role.playback_id(),
@@ -399,6 +488,7 @@ impl MeleePresentation {
         ranged_in_place: bool,
         contact: Vec3,
         rest_yaw: f32,
+        action_clips: super::action_clips::CombatActionClips,
     ) -> Result<Phase> {
         if ranged_in_place {
             if !finite(contact) {
@@ -417,16 +507,34 @@ impl MeleePresentation {
             return Ok(Phase::FaceTarget(yaw));
         }
         Ok(if source == 2 {
-            let standard = ActorTravel::new(entity.clone(), source, enemy_role, contact)?;
+            let standard = ActorTravel::new_with_clips(
+                entity.clone(),
+                source,
+                enemy_role,
+                contact,
+                action_clips,
+            )?;
             Phase::PendingBlinkApproach(
-                ActorBlinkTravel::new(entity, source, contact, rest_yaw)?,
+                ActorBlinkTravel::new_with_clips(entity, source, contact, rest_yaw, action_clips)?,
                 standard,
             )
         } else if enemy_role == Some(720) {
             // Native `0x4fe943`: boss `720` (`0x2d0`) queues a single `0x50c970` blink approach.
-            Phase::BlinkApproach(ActorBlinkTravel::new(entity, source, contact, rest_yaw)?)
+            Phase::BlinkApproach(ActorBlinkTravel::new_with_clips(
+                entity,
+                source,
+                contact,
+                rest_yaw,
+                action_clips,
+            )?)
         } else {
-            Phase::Approach(ActorTravel::new(entity, source, enemy_role, contact)?)
+            Phase::Approach(ActorTravel::new_with_clips(
+                entity,
+                source,
+                enemy_role,
+                contact,
+                action_clips,
+            )?)
         })
     }
 
@@ -442,11 +550,12 @@ impl MeleePresentation {
             }
             Phase::StartReturn if self.ranged_in_place => vec![Phase::RestoreBlinkRest],
             Phase::StartReturn if self.source == 2 || self.enemy_role == Some(720) => vec![
-                Phase::BlinkReturn(ActorBlinkTravel::new(
+                Phase::BlinkReturn(ActorBlinkTravel::new_with_clips(
                     self.entity.clone(),
                     self.source,
                     self.rest,
                     self.rest_yaw,
+                    self.action_clips,
                 )?),
                 Phase::RestoreBlinkRest,
             ],
@@ -816,7 +925,8 @@ impl MeleePresentation {
                 for event in step.events {
                     if let Some(marker) = AttackMarkers::event_id(&event.name) {
                         let actor = commands.battle().actor(self.source).unwrap();
-                        if let Some(sound) = party_attack_sound(
+                        if let Some(sound) = party_attack_sound_for_game(
+                            self.game,
                             self.source,
                             actor.weapon_subtype,
                             actor.magic_sword,
@@ -850,8 +960,13 @@ impl MeleePresentation {
                 };
             }
             Phase::StartReturn => {
-                let mut travel =
-                    ActorTravel::new(self.entity.clone(), self.source, self.enemy_role, self.rest)?;
+                let mut travel = ActorTravel::new_with_clips(
+                    self.entity.clone(),
+                    self.source,
+                    self.enemy_role,
+                    self.rest,
+                    self.action_clips,
+                )?;
                 let step = travel.advance(delta_sec, true)?;
                 if step.start_animation {
                     self.capture_playback();
@@ -879,7 +994,11 @@ impl MeleePresentation {
             Phase::RestoreRest(mut travel) => {
                 travel.restore_rest_pose(
                     self.rest_yaw,
-                    idle_clip(self.source, commands.battle().actor(self.source).unwrap()),
+                    idle_clip_with(
+                        self.action_clips,
+                        self.source,
+                        commands.battle().actor(self.source).unwrap(),
+                    ),
                 )?;
                 self.capture_playback();
                 self.phase = Phase::Done;
@@ -888,7 +1007,11 @@ impl MeleePresentation {
                 let controller = RoleController::get_role_controller(self.entity.clone()).unwrap();
                 ActorAnimation::start_loop(
                     controller,
-                    idle_clip(self.source, commands.battle().actor(self.source).unwrap()),
+                    idle_clip_with(
+                        self.action_clips,
+                        self.source,
+                        commands.battle().actor(self.source).unwrap(),
+                    ),
                 )
                 .map_err(|error| anyhow::anyhow!("Cannot restore blink rest: {error:?}"))?;
                 apply_heading(&mut self.entity.transform().borrow_mut(), self.rest_yaw);
@@ -1050,6 +1173,7 @@ impl MeleePresentation {
             self.ranged_in_place,
             contact,
             self.rest_yaw,
+            self.action_clips,
         )?;
         Ok(())
     }
@@ -1757,6 +1881,54 @@ mod tests {
         melee.cancel(&mut commands);
         assert_eq!(role.model_alpha(), Some(0.44));
         entity.unload();
+    }
+
+    #[test]
+    fn pal3a_party_attack_clips_and_sounds_match_native_dispatcher() {
+        let g = crate::GameType::PAL3A;
+        let m = AttackMarkers::NATIVE;
+        assert_eq!(party_attack_clip_for_game(g, 0, 1), "z01");
+        assert_eq!(party_attack_clip_for_game(g, 1, 3), "z01");
+        assert_eq!(party_attack_clip_for_game(g, 1, 4), "z02");
+        assert_eq!(party_attack_clip_for_game(g, 2, 5), "z01");
+        assert_eq!(party_attack_clip_for_game(g, 2, 6), "z02");
+        assert_eq!(party_attack_clip_for_game(g, 3, 7), "z01");
+        assert_eq!(party_attack_clip_for_game(g, 4, 8), "z01");
+        assert_eq!(party_attack_clip_for_game(g, 4, 9), "z02");
+
+        assert_eq!(
+            party_attack_sound_for_game(g, 0, 1, false, m.primary, m),
+            Some("wd025")
+        );
+        assert_eq!(
+            party_attack_sound_for_game(g, 1, 3, false, m.primary, m),
+            Some("wd026")
+        );
+        assert_eq!(
+            party_attack_sound_for_game(g, 1, 4, false, m.primary, m),
+            Some("wd023")
+        );
+        assert_eq!(
+            party_attack_sound_for_game(g, 2, 5, false, m.primary, m),
+            Some("wd027")
+        );
+        assert_eq!(
+            party_attack_sound_for_game(g, 2, 6, false, m.primary, m),
+            Some("wd028")
+        );
+        assert_eq!(
+            party_attack_sound_for_game(g, 3, 7, false, m.primary, m),
+            Some("wd028")
+        );
+        assert_eq!(
+            party_attack_sound_for_game(g, 4, 9, false, m.primary, m),
+            Some("wd031")
+        );
+        assert_eq!(
+            party_attack_sound_for_game(g, 4, 8, false, m.primary, m),
+            Some("wd030")
+        );
+        assert_eq!(party_attack_sound_for_game(g, 0, 1, false, 0, m), None);
     }
 
     #[test]

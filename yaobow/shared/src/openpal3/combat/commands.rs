@@ -1835,7 +1835,7 @@ impl BattleCommands {
             enemy_cast_animation(data, profile.role_id, spell.spell_id)
                 .map_err(CommandError::Spell)?
         } else {
-            "z06"
+            self.battle.action_clips().magic
         };
         self.start_spell_presentation(
             id,
