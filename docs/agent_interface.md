@@ -2051,11 +2051,19 @@ silent caster Qi/MP cost deduction). Added
 `BattleCommands`, `BattleUiCommand::Skill` + `BattleUi::{skill_availability,begin_skill}` +
 executable `CBSkillList` rows with cancel-back-to-`CBSkillList` in `ui.rs`, and
 `BattlePresentationHost::queue_player_skill_command` + `SkillReady`/`SkillCancelled`
-handling (floating feedback, 3.0s skill banner, and death presentation). Special
-skill IDs (`0x1005` steal, `0x1006` 乾坤一掷, `0x1069`, `0x10d0`, `0x10d1`, `0x1132`)
-and extra-cost prerequisites (`prerequisite >= 0`) remain cleanly gated until
-individually verified. Verified with portable unit tests
-`skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled` and
+handling (floating feedback, 3.0s skill banner, and death presentation). Clean-room
+disassembly of `0x4f7200` (prerequisite affordability), `0x4f2910` (prerequisite
+deduction), `0x4f2690` (`ApplySkill` special IDs), `0x4ef0f6` (`0x1006`), and
+`0x4f17c0` (`0x1005` steal) further enabled special skills `0x1005` (steal money
+and items from `StealPool` with immediate `PersistentState` inventory sync),
+`0x1006` (洒金笺: heals `slot0.level * 2 + 40` HP and deducts healed amount in money),
+`0x1069` (heals caster for 50% of target HP lost), `0x10d0` (restores caster MP by
+`abs(hp_change)`), `0x10d1` (倾国银弹波: requires and deducts money), and prerequisites
+`0, 1, 2, 9, 10, 16` (HP/Qi/MP/Level/Money/Item `0x17e1` with immediate inventory
+sync); `0x1132` (unverified target flags `+0x56e/+0x56f`) and prerequisites `3..=8`
+remain cleanly gated. Verified with portable unit tests
+`special_skills_and_prerequisites_match_native_hooks`,
+`skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled`, and
 `skill_list_to_command_execution_and_cancel_roundtrip` across both full PAL3/PAL3A
 portable combat suites.
 

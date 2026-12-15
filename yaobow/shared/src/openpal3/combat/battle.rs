@@ -235,6 +235,11 @@ pub struct SkillTargetReport {
 pub struct SkillReport {
     pub skill_id: u32,
     pub targets: Vec<SkillTargetReport>,
+    pub source_hp_change: i32,
+    pub source_mp_change: i32,
+    pub money_change: i32,
+    pub stolen_items: Vec<(u32, i32)>,
+    pub consumed_item_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1295,13 +1300,14 @@ impl BattleState {
     }
 
     /// Native 0x4f1420 (`ExecuteSkill`) + 0x4f2690 (`ApplySkill`) + 0x4eef20 (`ApplyResources`
-    /// cmd 0x104) + 0x4f2910 (Qi/MP deduction) for ordinary owned `kind == 0` skills without
-    /// unverified special-ID hooks or extra-cost prerequisites.
+    /// cmd 0x104) + 0x4f7200 (prerequisite check) + 0x4f2910 (Qi/MP/money/item cost deduction)
+    /// for owned `kind == 0` skills.
     pub fn validate_player_skill(
         &self,
         source: usize,
         skill_id: u32,
         targets: SpellTargets,
+        inventory: Option<&crate::openpal3::states::inventory::InventoryState>,
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<Vec<usize>, SpellError> {
         if source >= 5 {
@@ -1322,16 +1328,64 @@ impl BattleState {
         if def.kind != 0 || !def.usable_by[source] {
             return Err(SpellError::UnsupportedKind);
         }
-        if def.prerequisite >= 0 {
-            return Err(SpellError::UnsupportedPrerequisite);
-        }
-        if matches!(def.id, 0x1005 | 0x1006 | 0x1069 | 0x10d0 | 0x10d1 | 0x1132)
-            || !matches!(def.target_mode, 1..=4)
-        {
+        // Native 0x4f26d3 (0x1132) toggles unverified target flags +0x56e/+0x56f.
+        if def.id == 0x1132 || !matches!(def.target_mode, 1..=4) {
             return Err(SpellError::UnsupportedKind);
         }
         if caster.vitals.current.qi < def.qi_cost || caster.vitals.current.mp < def.mp_cost {
             return Err(SpellError::InsufficientMp);
+        }
+        // Native 0x4f7200: prerequisite affordability check.
+        match def.prerequisite {
+            ..=-1 | 11..=15 => {}
+            0 => {
+                if caster.vitals.current.hp < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            1 => {
+                if caster.vitals.current.qi < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            2 => {
+                if caster.vitals.current.mp < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            9 => {
+                if caster.level < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            10 => {
+                if self.money < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+                if def.id == 0x1006 {
+                    let alive_party = (0..5)
+                        .filter(|&slot| {
+                            self.actor(slot).is_some_and(|a| {
+                                a.vitals.enabled && !a.vitals.removed && a.vitals.current.hp > 0
+                            })
+                        })
+                        .count() as i32;
+                    let slot0_level = self.actor(0).map_or(0, |a| a.level);
+                    let required = (slot0_level + 20) * alive_party * 2;
+                    if self.money < required {
+                        return Err(SpellError::InsufficientMp);
+                    }
+                } else if def.id == 0x10d1 && self.money < 1000 {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            16 => {
+                let inv = inventory.ok_or(SpellError::UnsupportedPrerequisite)?;
+                if inv.quantity(0x17e1) <= 0 {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            _ => return Err(SpellError::UnsupportedPrerequisite),
         }
         let unsupported_conditions = def.conditions[13..19].iter().any(|&v| v != 0)
             || def.conditions[22..].iter().any(|&v| v != 0)
@@ -1343,7 +1397,10 @@ impl BattleState {
         let has_condition = def.conditions[..13].iter().any(|&v| v != 0)
             || def.conditions[19..22].iter().any(|&v| v != 0);
         let has_resource = def.resource_amounts[..3].iter().any(|&v| v != 0);
-        if def.resource_amounts[3..].iter().any(|&v| v != 0) || (!has_resource && !has_condition) {
+        let has_special_effect = matches!(def.id, 0x1005 | 0x1006);
+        if def.resource_amounts[3..].iter().any(|&v| v != 0)
+            || (!has_resource && !has_condition && !has_special_effect)
+        {
             return Err(SpellError::UnsupportedResources);
         }
         let selected: Vec<_> = match (def.target_mode, targets) {
@@ -1383,12 +1440,14 @@ impl BattleState {
         source: usize,
         skill_id: u32,
         targets: SpellTargets,
+        inventory: Option<&crate::openpal3::states::inventory::InventoryState>,
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<SkillReport, SpellError> {
         self.resolve_player_skill_with_notices(
             source,
             skill_id,
             targets,
+            inventory,
             data,
             [false; ACTOR_SLOTS],
             |_, _| false,
@@ -1400,18 +1459,26 @@ impl BattleState {
         source: usize,
         skill_id: u32,
         targets: SpellTargets,
+        inventory: Option<&crate::openpal3::states::inventory::InventoryState>,
         data: &crate::openpal3::loaders::stats::StatsData,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(usize, ResourceNotice) -> bool,
     ) -> Result<SkillReport, SpellError> {
-        let selected = self.validate_player_skill(source, skill_id, targets, data)?;
+        let selected = self.validate_player_skill(source, skill_id, targets, inventory, data)?;
         let def = data.magic(skill_id).unwrap();
         let is_multi_target = matches!(targets, SpellTargets::Group(_));
         let mut report = SkillReport {
             skill_id,
             targets: vec![],
+            source_hp_change: 0,
+            source_mp_change: 0,
+            money_change: 0,
+            stolen_items: vec![],
+            consumed_item_id: None,
         };
+        let mut last_hp_delta = 0;
         for target in selected {
+            let target_hp_before = self.actors[target].as_ref().unwrap().vitals.current.hp;
             let actor = self.actors[target].as_mut().unwrap();
             let mut poison_changed = false;
             for (index, &request) in def.conditions[..5].iter().enumerate() {
@@ -1466,7 +1533,17 @@ impl BattleState {
                     }
                 };
 
-            let hp_change = if def.resource_amounts[0] != 0 {
+            let hp_change = if def.id == 0x1006 {
+                // Native 0x4ef0f6: heals each target by slot0.level * 2 + 40.
+                let delta = self.actor(0).map_or(0, |a| a.level) * 2 + 40;
+                self.apply_hp_with_notices(
+                    target,
+                    delta,
+                    source as i32,
+                    visible[target],
+                    &mut publish,
+                )
+            } else if def.resource_amounts[0] != 0 {
                 let max_hp = self.actors[target].as_ref().unwrap().vitals.maximum.hp;
                 let delta =
                     compute_skill_delta(&mut self.rng, def.resource_amounts[0], target, max_hp);
@@ -1502,6 +1579,38 @@ impl BattleState {
             } else {
                 0
             };
+            last_hp_delta = hp_change;
+            // Native 0x4f2690 (`ApplySkill`) special hooks.
+            if def.id == 0x1069 {
+                let target_hp_after = self.actors[target].as_ref().unwrap().vitals.current.hp;
+                let heal = ((target_hp_before - target_hp_after) / 2).abs();
+                if heal != 0 {
+                    report.source_hp_change +=
+                        self.apply_hp_with_notices(source, heal, -1, visible[source], &mut publish);
+                }
+            } else if def.id == 0x10d0 {
+                let mp_gain = hp_change.abs();
+                if mp_gain != 0 {
+                    let caster = self.actors[source].as_mut().unwrap();
+                    report.source_mp_change +=
+                        caster
+                            .vitals
+                            .change_mp_with_notices(mp_gain, false, |n| publish(source, n));
+                }
+            }
+            // Native 0x4f1673 -> 0x4f17c0 (`0x1005` steal).
+            if def.id == 0x1005 {
+                let mut pool = self.actors[target].as_ref().unwrap().steal_pool;
+                let theft = pool.take(&mut self.rng, || true);
+                self.actors[target].as_mut().unwrap().steal_pool = pool;
+                if theft.money != 0 {
+                    self.money += theft.money;
+                    report.money_change += theft.money;
+                }
+                if let Some((item_id, count)) = theft.item {
+                    report.stolen_items.push((item_id, count));
+                }
+            }
             report.targets.push(SkillTargetReport {
                 target,
                 hp_change,
@@ -1510,7 +1619,7 @@ impl BattleState {
                 poison_changed,
             });
         }
-        // Native 0x4f2910: deduct caster Qi and MP silently after target resolution.
+        // Native 0x4f2910: deduct caster Qi, MP, and extra-cost prerequisites after target resolution.
         if def.qi_cost != 0 {
             let caster = self.actors[source].as_mut().unwrap();
             caster
@@ -1522,6 +1631,21 @@ impl BattleState {
             caster
                 .vitals
                 .change_mp_with_notices(-def.mp_cost, false, |n| publish(source, n));
+        }
+        match def.prerequisite {
+            10 => {
+                let cost = if def.id == 0x1006 {
+                    last_hp_delta
+                } else {
+                    def.prerequisite_value
+                };
+                self.money -= cost;
+                report.money_change -= cost;
+            }
+            16 => {
+                report.consumed_item_id = Some(0x17e1);
+            }
+            _ => {}
         }
         Ok(report)
     }
@@ -2380,6 +2504,151 @@ mod tests {
             assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 10000);
             assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 10000);
         }
+    }
+
+    #[test]
+    fn special_skills_and_prerequisites_match_native_hooks() {
+        use crate::openpal3::states::{inventory::InventoryState, magic::MagicState};
+        use fileformats::pal3::gdb::MagicDefinition;
+
+        let make_skill = |id: u32, target_mode: u8, hp_amt: i16, prereq: i32, prereq_val: i32| {
+            let mut m = MagicDefinition {
+                id,
+                name: format!("skill_{id:x}"),
+                kind: 0,
+                usable_by: [true; 5],
+                target_mode,
+                prerequisite: prereq,
+                prerequisite_value: prereq_val,
+                ..Default::default()
+            };
+            m.resource_amounts[0] = hp_amt;
+            m
+        };
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&[
+            make_skill(0x1005, 3, 0, -1, 0),       // steal
+            make_skill(0x1006, 1, 0, 10, 0),       // 洒金笺 (level*2 + 40 HP heal, money cost)
+            make_skill(0x1069, 3, -100, -1, 0),    // HP lifesteal (50% of actual HP lost)
+            make_skill(0x10d0, 3, -80, -1, 0),     // MP drain (abs(hp_change))
+            make_skill(0x10d1, 3, -200, 10, 1000), // 倾国银弹波 (1000 money cost)
+            make_skill(0x10f0, 3, -50, 16, 1),     // prereq 16 (item 0x17e1)
+            make_skill(0x1132, 3, -50, -1, 0),     // unverified target flags -> stays gated
+        ]);
+        let mut magic = MagicState::default();
+        for id in [0x1005, 0x1006, 0x1069, 0x10d0, 0x10d1, 0x10f0, 0x1132] {
+            assert!(magic.learn(0, id, &data));
+        }
+
+        let mut actors = std::array::from_fn(|_| None);
+        let mut hero = PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 500,
+                qi: 100,
+                mp: 200,
+                ..Default::default()
+            },
+            Resources {
+                hp: 200,
+                qi: 100,
+                mp: 20,
+            },
+        );
+        hero.level = 10;
+        actors[0] = Some(hero);
+        let mut enemy = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 1000,
+                ..Default::default()
+            },
+            Resources {
+                hp: 1000,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        enemy.steal_pool = StealPool {
+            money: 50,
+            item_id: 6001,
+            item_count: 3,
+        };
+        actors[5] = Some(enemy);
+
+        let mut battle =
+            BattleState::new(actors, Opening::PartyReady, 1, 1500).with_party_magic(magic);
+
+        // 0x1132 remains gated.
+        assert_eq!(
+            battle.validate_player_skill(0, 0x1132, SpellTargets::Single(5), None, &data),
+            Err(SpellError::UnsupportedKind)
+        );
+
+        // 0x1005 steals money + item from enemy steal_pool.
+        let rep = battle
+            .resolve_player_skill(0, 0x1005, SpellTargets::Single(5), None, &data)
+            .unwrap();
+        assert!(rep.money_change > 0 && rep.money_change <= 50);
+        assert_eq!(rep.stolen_items.len(), 1);
+        assert_eq!(rep.stolen_items[0].0, 6001);
+        assert!((1..=3).contains(&rep.stolen_items[0].1));
+
+        // 0x1006 heals by slot0.level * 2 + 40 = 60 and deducts 60 money.
+        let money_before = battle.money();
+        let rep = battle
+            .resolve_player_skill(0, 0x1006, SpellTargets::Single(0), None, &data)
+            .unwrap();
+        assert_eq!(rep.targets[0].hp_change, 60);
+        assert_eq!(rep.money_change, -60);
+        assert_eq!(battle.money(), money_before - 60);
+        assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 260);
+
+        // 0x1069 heals caster by 50% of actual HP lost by target.
+        let hp_before = battle.actor(0).unwrap().vitals.current.hp;
+        let rep = battle
+            .resolve_player_skill(0, 0x1069, SpellTargets::Single(5), None, &data)
+            .unwrap();
+        let dmg = -rep.targets[0].hp_change;
+        assert_eq!(rep.source_hp_change, dmg / 2);
+        assert_eq!(
+            battle.actor(0).unwrap().vitals.current.hp,
+            hp_before + dmg / 2
+        );
+
+        // 0x10d0 drains abs(hp_change) MP to caster.
+        let mp_before = battle.actor(0).unwrap().vitals.current.mp;
+        let rep = battle
+            .resolve_player_skill(0, 0x10d0, SpellTargets::Single(5), None, &data)
+            .unwrap();
+        assert_eq!(rep.source_mp_change, rep.targets[0].hp_change.abs());
+        assert_eq!(
+            battle.actor(0).unwrap().vitals.current.mp,
+            mp_before + rep.targets[0].hp_change.abs()
+        );
+
+        // 0x10d1 deducts 1000 money; fails once money < 1000.
+        let money_before = battle.money();
+        let rep = battle
+            .resolve_player_skill(0, 0x10d1, SpellTargets::Single(5), None, &data)
+            .unwrap();
+        assert_eq!(rep.money_change, -1000);
+        assert_eq!(battle.money(), money_before - 1000);
+        assert_eq!(
+            battle.validate_player_skill(0, 0x10d1, SpellTargets::Single(5), None, &data),
+            Err(SpellError::InsufficientMp)
+        );
+
+        // Prerequisite 16 requires item 0x17e1 and reports consumed_item_id.
+        let mut inv = InventoryState::default();
+        assert_eq!(
+            battle.validate_player_skill(0, 0x10f0, SpellTargets::Single(5), Some(&inv), &data),
+            Err(SpellError::InsufficientMp)
+        );
+        inv.add_stack(0x17e1, 1);
+        let rep = battle
+            .resolve_player_skill(0, 0x10f0, SpellTargets::Single(5), Some(&inv), &data)
+            .unwrap();
+        assert_eq!(rep.consumed_item_id, Some(0x17e1));
     }
 
     #[test]

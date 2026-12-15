@@ -704,13 +704,14 @@ impl BattleCommands {
         source: usize,
         skill_id: u32,
         targets: SpellTargets,
+        inventory: Option<&crate::openpal3::states::inventory::InventoryState>,
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<ActionId, CommandError> {
         if !self.active {
             return Err(CommandError::NotActive);
         }
         self.battle
-            .validate_player_skill(source, skill_id, targets, data)
+            .validate_player_skill(source, skill_id, targets, inventory, data)
             .map_err(CommandError::Spell)?;
         if self.source_busy(source) {
             return Err(CommandError::Busy);
@@ -733,16 +734,22 @@ impl BattleCommands {
     pub fn resolve_player_skill_command(
         &mut self,
         id: ActionId,
+        inventory: Option<&crate::openpal3::states::inventory::InventoryState>,
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<super::battle::SkillReport, CommandError> {
-        self.resolve_player_skill_command_with_notices(id, data, [true; ACTOR_SLOTS], |_, _, _| {
-            false
-        })
+        self.resolve_player_skill_command_with_notices(
+            id,
+            inventory,
+            data,
+            [true; ACTOR_SLOTS],
+            |_, _, _| false,
+        )
     }
 
     pub(super) fn resolve_player_skill_command_with_notices(
         &mut self,
         id: ActionId,
+        inventory: Option<&crate::openpal3::states::inventory::InventoryState>,
         data: &crate::openpal3::loaders::stats::StatsData,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
@@ -760,6 +767,7 @@ impl BattleCommands {
                 command.source,
                 pending.skill_id,
                 pending.targets,
+                inventory,
                 data,
                 visible,
                 |target, notice| publish(queue, target, notice),
@@ -5377,16 +5385,16 @@ mod tests {
         let battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
         let mut commands = BattleCommands::new(battle);
 
-        // Special steal skill (0x1005) stays gated.
+        // Unverified target-flag skill (0x1132) stays gated.
         assert!(
             commands
-                .queue_player_skill(0, 0x1005, SpellTargets::Single(5), &data)
+                .queue_player_skill(0, 0x1132, SpellTargets::Single(5), None, &data)
                 .is_err()
         );
 
         // Single-ally skill applies percent HP heal (+30% of 200 = +60) and deducts 25 Qi.
         let id = commands
-            .queue_player_skill(0, 4110, SpellTargets::Single(0), &data)
+            .queue_player_skill(0, 4110, SpellTargets::Single(0), None, &data)
             .unwrap();
         let events = commands.advance_to(0.05).unwrap();
         assert!(
@@ -5396,10 +5404,16 @@ mod tests {
         );
         let mut notices = 0usize;
         let rep = commands
-            .resolve_player_skill_command_with_notices(id, &data, [true; ACTOR_SLOTS], |_, _, _| {
-                notices += 1;
-                true
-            })
+            .resolve_player_skill_command_with_notices(
+                id,
+                None,
+                &data,
+                [true; ACTOR_SLOTS],
+                |_, _, _| {
+                    notices += 1;
+                    true
+                },
+            )
             .unwrap();
         assert_eq!(rep.skill_id, 4110);
         assert_eq!(rep.targets[0].hp_change, 60);
@@ -5416,14 +5430,14 @@ mod tests {
             false,
         );
         let id_atk = commands
-            .queue_player_skill(0, 4111, SpellTargets::Single(5), &data)
+            .queue_player_skill(0, 4111, SpellTargets::Single(5), None, &data)
             .unwrap();
         let events = commands.advance_to(0.10).unwrap();
         assert!(events.iter().any(
             |e| matches!(e, CommandEvent::SkillReady { id: eid, source: 0 } if *eid == id_atk)
         ));
         let rep = commands
-            .resolve_player_skill_command(id_atk, &data)
+            .resolve_player_skill_command(id_atk, None, &data)
             .unwrap();
         assert!((-109..=-91).contains(&rep.targets[0].hp_change));
         assert_eq!(commands.battle().actor(0).unwrap().vitals.current.qi, 15);
@@ -5443,7 +5457,7 @@ mod tests {
             .current
             .qi = 30;
         let id_cancel = commands
-            .queue_player_skill(0, 4111, SpellTargets::Single(5), &data)
+            .queue_player_skill(0, 4111, SpellTargets::Single(5), None, &data)
             .unwrap();
         commands
             .battle_mut_for_test()

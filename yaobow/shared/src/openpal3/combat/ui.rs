@@ -1215,7 +1215,7 @@ impl BattleUi {
             .ok_or(CommandError::Spell(SpellError::UnsupportedKind))?;
         commands
             .battle()
-            .validate_player_skill(source, skill, targets, data)
+            .validate_player_skill(source, skill, targets, self.inventory.as_ref(), data)
             .map(|_| ())
             .map_err(CommandError::Spell)
     }
@@ -1391,7 +1391,7 @@ impl BattleUi {
             };
             if commands
                 .battle()
-                .validate_player_skill(source, skill, targets, data)
+                .validate_player_skill(source, skill, targets, self.inventory.as_ref(), data)
                 .is_err()
             {
                 return false;
@@ -1987,7 +1987,7 @@ impl BattleUi {
                     .spell_data
                     .as_ref()
                     .ok_or(CommandError::UnsupportedPresentation)?;
-                commands.queue_player_skill(source, skill, targets, data)
+                commands.queue_player_skill(source, skill, targets, self.inventory.as_ref(), data)
             }
         }
         .map(Some)
@@ -10887,7 +10887,7 @@ mod tests {
         assert!(ui.choose_target(&commands, 1));
         let action_id = ui.apply_pending(&mut commands).unwrap().unwrap();
         let report = commands
-            .resolve_player_skill_command(action_id, &data)
+            .resolve_player_skill_command(action_id, None, &data)
             .unwrap();
         assert_eq!(report.targets[0].hp_change, 50); // 25% of 200
         assert_eq!(commands.battle().actor(1).unwrap().vitals.current.hp, 150);

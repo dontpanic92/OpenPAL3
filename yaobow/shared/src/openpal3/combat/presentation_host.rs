@@ -55,6 +55,7 @@ pub struct PresentationHostStep {
     pub ui_command: Option<Result<ActionId, CommandError>>,
     pub escaped: bool,
     pub consumed_items: Vec<u32>,
+    pub stolen_items: Vec<(u32, i32)>,
 }
 
 #[cfg(test)]
@@ -9165,9 +9166,10 @@ impl BattlePresentationHost {
         let Some(data) = self.ui.spell_data_ref() else {
             return Err(CommandError::UnsupportedPresentation);
         };
+        let inventory = self.ui.inventory_ref();
         let id = self
             .commands
-            .queue_player_skill(source, skill, targets, data)?;
+            .queue_player_skill(source, skill, targets, inventory, data)?;
         self.queued[source] = Some(id);
         Ok(id)
     }
@@ -9865,12 +9867,14 @@ impl BattlePresentationHost {
                         .cloned()
                         .ok_or_else(|| anyhow::anyhow!("Skill resolution missing StatsData"))?;
                     let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
+                    let inventory = self.ui.inventory_ref().cloned();
                     let groups = &mut self.groups;
                     let feedbacks = &mut self.feedbacks;
                     let skill_report = self
                         .commands
                         .resolve_player_skill_command_with_notices(
                             id,
+                            inventory.as_ref(),
                             &data,
                             visible,
                             |root, target, notice| {
@@ -9878,6 +9882,18 @@ impl BattlePresentationHost {
                             },
                         )
                         .map_err(|error| anyhow::anyhow!("Skill resolution failed: {error:?}"))?;
+                    if let Some(item_id) = skill_report.consumed_item_id {
+                        if let Some(inv) = self.ui.inventory_mut() {
+                            inv.remove_one(item_id);
+                        }
+                        report.consumed_items.push(item_id);
+                    }
+                    for &(item_id, count) in &skill_report.stolen_items {
+                        if let Some(inv) = self.ui.inventory_mut() {
+                            inv.add_stack(item_id, count);
+                        }
+                        report.stolen_items.push((item_id, count));
+                    }
                     if let Some(def) = data.magic(skill_report.skill_id) {
                         if let Some((prev_source, prev_text, prev_start, mut prev_banner)) =
                             self.flee_banner.take()
