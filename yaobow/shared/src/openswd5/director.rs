@@ -19,11 +19,11 @@ use crate::scripting::lua50_32::{Lua5032Vm, LuaValue};
 
 use super::{
     asset_loader::AssetLoader,
-    scripting::{RESERVED_GLOBAL_NAMES, SWD5Context, create_lua_vm},
+    scripting::{create_lua_vm, SWD5Context, RESERVED_GLOBAL_NAMES},
 };
 
 pub struct OpenSWD5Director {
-    vm: Lua5032Vm<SWD5Context>,
+    vm: RefCell<Lua5032Vm<SWD5Context>>,
     vm_finished: Cell<bool>,
     context: Rc<RefCell<SWD5Context>>,
     // Reserved for free-fly camera control wiring; kept to preserve the
@@ -58,7 +58,7 @@ impl OpenSWD5Director {
         let vm = create_lua_vm(&asset_loader, context.clone()).unwrap();
 
         Self {
-            vm,
+            vm: RefCell::new(vm),
             vm_finished: Cell::new(false),
             context,
             control: FreeViewController::new(input),
@@ -74,6 +74,22 @@ impl OpenSWD5Director {
         self.context.clone()
     }
 
+    /// Start a named global Lua event/talk/trigger function (e.g. `t16`,
+    /// `mainevent002`, `Transfer1501`) on a fresh coroutine. Rejects the
+    /// call if another coroutine is still active so an in-progress cutscene
+    /// is never clobbered mid-yield.
+    pub fn start_script(&self, function: &str) -> anyhow::Result<()> {
+        if !self.vm_finished.get() {
+            anyhow::bail!("cannot start Lua function '{function}' while another script is running");
+        }
+        self.vm.borrow_mut().start_function(function)?;
+        self.vm_finished.set(false);
+        let mut ctx = self.context.borrow_mut();
+        ctx.set_vm_finished(false);
+        ctx.sleep(0.);
+        Ok(())
+    }
+
     /// Enumerate the Lua global table, dropping the host functions and
     /// stdlib entries listed in
     /// [`RESERVED_GLOBAL_NAMES`](super::scripting::RESERVED_GLOBAL_NAMES)
@@ -81,6 +97,7 @@ impl OpenSWD5Director {
     /// `/v1/script/globals` for the SWD5 family.
     pub fn script_globals(&self) -> Vec<(String, LuaValue)> {
         self.vm
+            .borrow()
             .enumerate_globals()
             .into_iter()
             .filter(|(name, _)| !RESERVED_GLOBAL_NAMES.contains(&name.as_str()))
@@ -120,15 +137,32 @@ impl IDirectorImpl for OpenSWD5Director {
             self.context.borrow_mut().fast_forward_skip();
         }
 
+        if advance && self.vm_finished.get() {
+            if let Some(next_fn) = self.context.borrow_mut().take_pending_script() {
+                if let Err(e) = self.start_script(&next_fn) {
+                    log::error!("Failed to start queued SWD5 script '{}': {:?}", next_fn, e);
+                }
+            }
+        }
+
         if advance && !self.vm_finished.get() && !self.context.borrow().is_sleeping() {
-            let sleep = self.vm.execute().unwrap();
-            if self.vm.is_coroutine_finished() {
-                log::info!("SWD5 script coroutine finished normally");
-                self.vm_finished.set(true);
-                self.context.borrow_mut().set_vm_finished(true);
-            } else {
-                let sleep = if fast_forward { 0. } else { sleep * 0.1 };
-                self.context.borrow_mut().sleep(sleep);
+            let result = self.vm.borrow().execute();
+            match result {
+                Ok(sleep) => {
+                    if self.vm.borrow().is_coroutine_finished() {
+                        log::info!("SWD5 script coroutine finished normally");
+                        self.vm_finished.set(true);
+                        self.context.borrow_mut().set_vm_finished(true);
+                    } else {
+                        let sleep = if fast_forward { 0. } else { sleep * 0.1 };
+                        self.context.borrow_mut().sleep(sleep);
+                    }
+                }
+                Err(e) => {
+                    log::error!("SWD5 script coroutine error: {:?}", e);
+                    self.vm_finished.set(true);
+                    self.context.borrow_mut().set_vm_finished(true);
+                }
             }
         }
 

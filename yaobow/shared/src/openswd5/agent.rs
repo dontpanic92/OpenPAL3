@@ -46,8 +46,8 @@ use agent_server::protocol::{
 };
 use radiance::input::Key;
 
-use crate::agent_common::AgentBridge;
 use crate::agent_common::handlers;
+use crate::agent_common::AgentBridge;
 use crate::openswd5::director::OpenSWD5Director;
 use crate::openswd5::scripting::SWD5Context;
 use crate::scripting::lua50_32::LuaValue;
@@ -124,18 +124,35 @@ pub fn dispatch_swd5_command(ctx: &Swd5DispatchCtx, command: AgentCommand) -> Ag
         C::ExitGame => AgentResponse::err(AgentError::not_implemented(
             "SWD5 family has no menu mode to exit to",
         )),
-        C::ChooseDialog(_) => AgentResponse::err(AgentError::not_implemented(
-            "SWD5-family message boxes (storymsg / talkmsg) are free-form text \
-             with no choice list; use /v1/dialog/advance instead",
-        )),
+        C::ChooseDialog(p) => {
+            let Some(context) = ctx.context.as_ref() else {
+                return AgentResponse::err(no_context_err());
+            };
+            let Ok(index) = usize::try_from(p.index) else {
+                return AgentResponse::err(AgentError::bad_request(format!(
+                    "choice index {} must be non-negative",
+                    p.index
+                )));
+            };
+            match context.borrow_mut().choose_dialog(index) {
+                Ok(()) => AgentResponse::Ok,
+                Err(msg) => AgentResponse::err(AgentError::bad_request(msg)),
+            }
+        }
         C::ChooseWorldMap(_) => AgentResponse::err(AgentError::not_implemented(
             "SWD5 family has no world-map prompt",
         )),
-        C::GetSceneTriggers | C::FireSceneTrigger(_) => {
-            AgentResponse::err(AgentError::not_implemented(
-                "SWD5-family maps carry no EVF-equivalent trigger volumes; the Lua \
-                 script drives all transitions directly",
-            ))
+        C::GetSceneTriggers => AgentResponse::err(AgentError::not_implemented(
+            "SWD5-family .fld trigger enumeration is not wired yet; fire named Lua events with /v1/scene/triggers/fire",
+        )),
+        C::FireSceneTrigger(p) => {
+            let Some(director) = ctx.director else {
+                return AgentResponse::err(no_context_err());
+            };
+            match director.start_script(&p.name) {
+                Ok(()) => AgentResponse::Ok,
+                Err(e) => AgentResponse::err(AgentError::conflict(format!("{e}"))),
+            }
         }
         C::GetSceneObjects | C::InteractObject(_) => {
             AgentResponse::err(AgentError::not_implemented(
@@ -326,6 +343,7 @@ pub fn build_snapshot(ctx: &Swd5DispatchCtx) -> StateSnapshot {
         // truth; `dialog.open` is the "waiting on the player" signal —
         // a driver should tap /v1/dialog/advance while it is `true`.
         snap.dialog = dialog_snapshot(context.dialog_text());
+        snap.dialog.choices = context.dialog_choices();
 
         if let Some((eye, target)) = context.camera_pose() {
             snap.camera_eye = eye;

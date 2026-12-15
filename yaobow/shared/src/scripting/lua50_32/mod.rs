@@ -136,6 +136,42 @@ impl<TContext> Lua5032Vm<TContext> {
         Ok(())
     }
 
+    /// Returns `true` if `function` is defined as a Lua/C function in the
+    /// shared global table. Safe to call even while a coroutine is suspended.
+    pub fn has_function(&self, function: &str) -> bool {
+        let Ok(cname) = std::ffi::CString::new(function) else {
+            return false;
+        };
+        unsafe {
+            let l = self.lua;
+            let top = lua50_32_sys::lua_gettop(l);
+            lua50_32_sys::lgetglobal(l, cname.as_ptr());
+            let is_fn = lua50_32_sys::lua_type(l, -1) == lua50_32_sys::LUA_TFUNCTION as i32;
+            lua50_32_sys::lua_settop(l, top);
+            is_fn
+        }
+    }
+
+    /// Replace the active coroutine with a fresh thread positioned at the
+    /// named global function. All previously registered host functions and
+    /// Lua globals remain intact because Lua 5.0 threads share `_G`.
+    ///
+    /// Anchors only the new thread on the main state's stack (`lua_settop(0)`)
+    /// so repeated event dispatches do not leak stack slots or threads.
+    pub fn start_function(&mut self, function: &str) -> anyhow::Result<()> {
+        if !self.has_function(function) {
+            bail!("Lua function '{}' is not defined", function);
+        }
+        let cname = std::ffi::CString::new(function)?;
+        unsafe {
+            lua50_32_sys::lua_settop(self.lua, 0);
+            let new_thread = lua50_32_sys::lua_newthread(self.lua);
+            lua50_32_sys::lgetglobal(new_thread, cname.as_ptr());
+            self.thread = new_thread;
+        }
+        Ok(())
+    }
+
     pub fn register(&self, name: &str, func: lua50_32_sys::lua_CFunction) {
         let cname = std::ffi::CString::new(name).unwrap();
 
@@ -402,6 +438,41 @@ mod tests {
             .collect();
 
         assert_eq!(names, vec!["aaa", "mmm", "zzz"]);
+    }
+
+    #[test]
+    fn start_function_runs_sequential_coroutines_sharing_globals() {
+        let mut vm = vm_with(
+            r#"
+            counter = 0
+            function first()
+                counter = counter + 1
+            end
+            function second()
+                counter = counter + 10
+            end
+            "#,
+        );
+        assert!(vm.has_function("first"));
+        assert!(!vm.has_function("missing_fn"));
+
+        vm.start_function("first").unwrap();
+        vm.execute().unwrap();
+        assert!(vm.is_coroutine_finished());
+        assert_eq!(
+            lookup(&vm.enumerate_globals(), "counter"),
+            Some(LuaValue::Number(1.0))
+        );
+
+        vm.start_function("second").unwrap();
+        vm.execute().unwrap();
+        assert!(vm.is_coroutine_finished());
+        assert_eq!(
+            lookup(&vm.enumerate_globals(), "counter"),
+            Some(LuaValue::Number(11.0))
+        );
+
+        assert!(vm.start_function("missing_fn").is_err());
     }
 
     #[test]

@@ -13,6 +13,8 @@ use radiance::{
 use super::asset_loader::AssetLoader;
 
 const SWDHC_HEAD_BONE_ID: u32 = 5400;
+const DEFAULT_WALK_SPEED: f32 = 5.0;
+const ROLE_ROTATE_DEG_PER_SEC: f32 = 240.0;
 
 pub struct Swd5Role {
     pub entity: ComRc<IEntity>,
@@ -22,8 +24,30 @@ pub struct Swd5Role {
     pub head_bone: Option<ComRc<IEntity>>,
     pub position: Vec3,
     pub direction_deg: f32,
+    pub walk_speed: f32,
+    pub move_target: Option<Vec3>,
+    pub rot_target: Option<f32>,
     pub visible: bool,
     pub motion_looping: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Swd5Trap {
+    pub position: Vec3,
+    pub direction_deg: f32,
+    pub visible: bool,
+    pub motion_id: i32,
+}
+
+impl Default for Swd5Trap {
+    fn default() -> Self {
+        Self {
+            position: Vec3::new(0., 0., 0.),
+            direction_deg: 0.,
+            visible: true,
+            motion_id: 0,
+        }
+    }
 }
 
 impl Swd5Role {
@@ -45,6 +69,67 @@ impl Swd5Role {
         {
             let m = *head_bone.world_transform().matrix();
             face.transform().borrow_mut().set_matrix(m);
+        }
+    }
+
+    fn update(&mut self, delta_sec: f32) {
+        let mut dirty = false;
+
+        if let Some(target) = self.move_target {
+            let dx = target.x - self.position.x;
+            let dy = target.y - self.position.y;
+            let dz = target.z - self.position.z;
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            let step = self.walk_speed.max(1.0) * delta_sec;
+            if dx.abs() > 1e-4 || dz.abs() > 1e-4 {
+                self.direction_deg = yaw_deg_to(self.position, target);
+            }
+            if dist <= step || step <= 0. {
+                self.position = target;
+                self.move_target = None;
+            } else {
+                let inv = step / dist;
+                self.position.x += dx * inv;
+                self.position.y += dy * inv;
+                self.position.z += dz * inv;
+            }
+            dirty = true;
+        }
+
+        if let Some(target_deg) = self.rot_target {
+            let step = ROLE_ROTATE_DEG_PER_SEC * delta_sec;
+            let next = move_angle_toward(self.direction_deg, target_deg, step);
+            self.direction_deg = next;
+            if shortest_angle_diff(next, target_deg).abs() < 1e-2 {
+                self.direction_deg = target_deg;
+                self.rot_target = None;
+            }
+            dirty = true;
+        }
+
+        if dirty {
+            self.apply_transform();
+        }
+        self.sync_face_to_head_bone();
+    }
+
+    fn finish_anims(&mut self) {
+        let mut dirty = false;
+        if let Some(target) = self.move_target.take() {
+            if (target.x - self.position.x).abs() > 1e-4
+                || (target.z - self.position.z).abs() > 1e-4
+            {
+                self.direction_deg = yaw_deg_to(self.position, target);
+            }
+            self.position = target;
+            dirty = true;
+        }
+        if let Some(target_deg) = self.rot_target.take() {
+            self.direction_deg = target_deg;
+            dirty = true;
+        }
+        if dirty {
+            self.apply_transform();
         }
     }
 }
@@ -72,6 +157,7 @@ pub struct Swd5Scene {
     camera_dis: f32,
     camera_anim: Option<CameraAnim>,
     roles: HashMap<i32, Swd5Role>,
+    traps: HashMap<i32, Swd5Trap>,
 }
 
 impl Swd5Scene {
@@ -90,12 +176,13 @@ impl Swd5Scene {
             camera_dis: 15.,
             camera_anim: None,
             roles: HashMap::new(),
+            traps: HashMap::new(),
         })
     }
 
     pub fn update(&mut self, delta_sec: f32) {
-        for role in self.roles.values() {
-            role.sync_face_to_head_bone();
+        for role in self.roles.values_mut() {
+            role.update(delta_sec);
         }
 
         let anim = match self.camera_anim.take() {
@@ -290,6 +377,9 @@ impl Swd5Scene {
                     head_bone,
                     position: pos,
                     direction_deg: 0.,
+                    walk_speed: DEFAULT_WALK_SPEED,
+                    move_target: None,
+                    rot_target: None,
                     visible: true,
                     motion_looping: true,
                 };
@@ -351,11 +441,85 @@ impl Swd5Scene {
         }
     }
 
-    pub fn set_role_dir(&mut self, role_id: i32, dir_deg: f32) {
+    pub fn finish_role_anims(&mut self) {
+        for role in self.roles.values_mut() {
+            role.finish_anims();
+        }
+    }
+
+    pub fn set_role_walk_speed(&mut self, role_id: i32, speed: f32) {
         if let Some(role) = self.roles.get_mut(&role_id) {
-            role.direction_deg = dir_deg;
+            role.walk_speed = if speed > 0. {
+                (speed * 4.0).max(2.0)
+            } else {
+                DEFAULT_WALK_SPEED
+            };
+        }
+    }
+
+    pub fn role_goto(&mut self, role_id: i32, target: Vec3) {
+        if let Some(role) = self.roles.get_mut(&role_id) {
+            role.move_target = Some(target);
+        }
+    }
+
+    pub fn is_role_moving(&self, role_id: i32) -> bool {
+        self.roles
+            .get(&role_id)
+            .is_some_and(|r| r.move_target.is_some())
+    }
+
+    pub fn stop_role_goto(&mut self, role_id: i32) {
+        if let Some(role) = self.roles.get_mut(&role_id) {
+            role.move_target = None;
+        }
+    }
+
+    pub fn set_role_pos(&mut self, role_id: i32, pos: Vec3) {
+        if let Some(role) = self.roles.get_mut(&role_id) {
+            role.position = pos;
+            role.move_target = None;
             role.apply_transform();
         }
+    }
+
+    pub fn get_role_pos(&self, role_id: i32) -> Option<Vec3> {
+        self.roles.get(&role_id).map(|r| r.position)
+    }
+
+    pub fn get_role_dir(&self, role_id: i32) -> f32 {
+        self.roles.get(&role_id).map_or(0., |r| r.direction_deg)
+    }
+
+    pub fn set_role_dir(&mut self, role_id: i32, dir_deg: f32, smooth: bool) {
+        if let Some(role) = self.roles.get_mut(&role_id) {
+            if smooth {
+                role.rot_target = Some(dir_deg);
+            } else {
+                role.rot_target = None;
+                role.direction_deg = dir_deg;
+                role.apply_transform();
+            }
+        }
+    }
+
+    pub fn is_role_rotating(&self, role_id: i32) -> bool {
+        self.roles
+            .get(&role_id)
+            .is_some_and(|r| r.rot_target.is_some())
+    }
+
+    pub fn angle_between_roles(&self, role_id: i32, target_role_id: i32) -> f32 {
+        let (Some(src), Some(dst)) = (self.roles.get(&role_id), self.roles.get(&target_role_id))
+        else {
+            return self.get_role_dir(role_id);
+        };
+        yaw_deg_to(src.position, dst.position)
+    }
+
+    pub fn set_role_watch_role(&mut self, role_id: i32, target_role_id: i32) {
+        let dir = self.angle_between_roles(role_id, target_role_id);
+        self.set_role_dir(role_id, dir, false);
     }
 
     pub fn set_role_visible(&mut self, role_id: i32, visible: bool) {
@@ -363,6 +527,65 @@ impl Swd5Scene {
             role.visible = visible;
             role.entity.set_visible(visible);
         }
+    }
+
+    pub fn hide_trap(&mut self, trap_id: i32, visible: bool) {
+        self.traps.entry(trap_id).or_default().visible = visible;
+    }
+
+    pub fn set_trap_pos(&mut self, trap_id: i32, pos: Vec3) {
+        self.traps.entry(trap_id).or_default().position = pos;
+    }
+
+    pub fn get_trap_pos(&self, trap_id: i32) -> Vec3 {
+        self.traps
+            .get(&trap_id)
+            .map_or(Vec3::new(0., 0., 0.), |t| t.position)
+    }
+
+    pub fn set_trap_dir(&mut self, trap_id: i32, dir_deg: f32) {
+        self.traps.entry(trap_id).or_default().direction_deg = dir_deg;
+    }
+
+    pub fn set_trap_motion(&mut self, trap_id: i32, motion_id: i32) {
+        self.traps.entry(trap_id).or_default().motion_id = motion_id;
+    }
+
+    pub fn angle_role_to_trap(&self, role_id: i32, trap_id: i32) -> f32 {
+        let Some(src) = self.roles.get(&role_id) else {
+            return 0.;
+        };
+        let dst = self.get_trap_pos(trap_id);
+        yaw_deg_to(src.position, dst)
+    }
+}
+
+fn yaw_deg_to(src: Vec3, dst: Vec3) -> f32 {
+    let dx = dst.x - src.x;
+    let dz = dst.z - src.z;
+    if dx.abs() < 1e-6 && dz.abs() < 1e-6 {
+        0.
+    } else {
+        dx.atan2(dz).to_degrees()
+    }
+}
+
+fn shortest_angle_diff(current_deg: f32, target_deg: f32) -> f32 {
+    let mut diff = (target_deg - current_deg) % 360.0;
+    if diff > 180.0 {
+        diff -= 360.0;
+    } else if diff < -180.0 {
+        diff += 360.0;
+    }
+    diff
+}
+
+fn move_angle_toward(current_deg: f32, target_deg: f32, max_delta: f32) -> f32 {
+    let diff = shortest_angle_diff(current_deg, target_deg);
+    if diff.abs() <= max_delta {
+        target_deg
+    } else {
+        current_deg + diff.signum() * max_delta
     }
 }
 
@@ -401,5 +624,30 @@ fn move_toward(current: f32, target: f32, max_delta: f32) -> f32 {
         target
     } else {
         current + diff.signum() * max_delta
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaw_deg_to_faces_cardinal_directions() {
+        let origin = Vec3::new(0., 0., 0.);
+        assert!((yaw_deg_to(origin, Vec3::new(0., 0., 5.)) - 0.).abs() < 1e-4);
+        assert!((yaw_deg_to(origin, Vec3::new(5., 0., 0.)) - 90.).abs() < 1e-4);
+        assert!((yaw_deg_to(origin, Vec3::new(-5., 0., 0.)) - -90.).abs() < 1e-4);
+        assert!((yaw_deg_to(origin, Vec3::new(0., 0., -5.)).abs() - 180.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn move_angle_toward_wraps_shortest_path() {
+        let next = move_angle_toward(170., -170., 15.);
+        assert!(
+            (shortest_angle_diff(next, -175.)).abs() < 1e-4,
+            "next={next}"
+        );
+        let done = move_angle_toward(170., -170., 25.);
+        assert!((done - -170.).abs() < 1e-4, "done={done}");
     }
 }
