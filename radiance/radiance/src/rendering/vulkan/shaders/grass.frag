@@ -44,11 +44,21 @@ void main() {
     if (ALPHA_TEST && sampled.a < mat.misc.x) {
         discard;
     }
+    // Upward-facing grass lighting matched to `terrain_splat.frag`:
+    // ambient + directional sun (N = (0, 1, 0), so N·L = max(sunDir.y, 0.0)),
+    // clamped to [0, 1] to match D3D9 COLOR0 saturation.
+    vec3 lit = perFrameUbo.ambient.rgb;
+    if (perFrameUbo.sunDir.w > 0.5) {
+        float ndlS = max(normalize(perFrameUbo.sunDir.xyz).y, 0.0);
+        lit += perFrameUbo.sunColor.rgb * ndlS;
+    }
+    lit = clamp(lit, vec3(0.0), vec3(1.0));
+
     // Per-cell coverage scales the overall alpha gain (`tint.a`). The grass
     // overlay loads `cao###` opaque (sampled.a == 1), so coverage is driven by
     // the density-derived `fragCoverage`; output is premultiplied.
     float cov = clamp(mat.tint.a * fragCoverage, 0.0, 1.0);
-    outColor = vec4(sampled.rgb * mat.tint.rgb * cov, sampled.a * cov);
+    outColor = vec4(sampled.rgb * mat.tint.rgb * lit * cov, sampled.a * cov);
 
     if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
         float d = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;

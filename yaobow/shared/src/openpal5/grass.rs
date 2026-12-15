@@ -111,13 +111,12 @@ const DEFAULT_BLADES: bool = true;
 const DEFAULT_OVERLAY: bool = false;
 
 /// Cells with density `<=` this grow blades (tunable via
-/// `PAL5_GRASS_BLADE_MAX_DENSITY`). **The `.ctr` density is the terrain
-/// grass-texture blend, NOT grass amount**: clean-room RE + the gate reference
-/// (`generated/pal5_grass.png`) prove density `1` is the grassy verge and the
-/// higher values (2/5/7) are the bare/transition stone path. So grass grows
-/// **only on the density-`1` verge** (`<= 1`); `2` is already path transition.
-/// See `generated/pal5_grass_re.md`.
-const DEFAULT_BLADE_MAX_DENSITY: u32 = 1;
+/// `PAL5_GRASS_BLADE_MAX_DENSITY`). In PAL5 `.ctr` files, `1` is lush verge
+/// grass, `2` is open grassy clearing (`CL012.dds`), `5` is cliff/mountain
+/// (`shan017.dds`), and `7` is the bare dirt/stone path. Growing blades on
+/// `1..=2` (with sparser coverage on `2`) populates grassy clearings while
+/// keeping paths and cliffs clean.
+const DEFAULT_BLADE_MAX_DENSITY: u32 = 2;
 
 /// Number of blade tufts per qualifying cell (tunable via
 /// `PAL5_GRASS_BLADES_PER_CELL`).
@@ -130,23 +129,45 @@ const DEFAULT_BLADES_PER_CELL: f32 = 2.0;
 const DEFAULT_CELL_COVERAGE: f32 = 0.78;
 
 /// Blade tuft height in world units (tunable via `PAL5_GRASS_BLADE_HEIGHT`).
-/// The reference grass is short, soft clumps — not tall reeds.
-const DEFAULT_BLADE_HEIGHT: f32 = 10.0;
+/// Matched to the 2:1 aspect ratio of the 4-strip `1024×128` `grassPack.dds`
+/// atlas (`256×128` per tuft).
+const DEFAULT_BLADE_HEIGHT: f32 = 12.0;
 
 /// Blade tuft half-width in world units (tunable via `PAL5_GRASS_BLADE_WIDTH`).
-const DEFAULT_BLADE_HALF_WIDTH: f32 = 7.0;
+/// Full width = `2 * half_w = 24.0` -> 2:1 width:height matching `grassPack.dds`.
+const DEFAULT_BLADE_HALF_WIDTH: f32 = 12.0;
 
-/// Blade colour multiplier (RGB); the procedural blade texture is near-white, so
-/// this supplies the green. A muted olive (not vivid green) to match the
-/// reference's soft, slightly-yellow verge grass. Tunable via
+/// Depth in world units that upright blade roots are sunk below the terrain
+/// heightfield so blades never hover above sloped ground.
+const DEFAULT_BLADE_SINK: f32 = 0.8;
+
+/// Maximum terrain slope (`|dy/dx|` or `|dy/dz|`) on which grass blades spawn.
+/// Prevents grass from sprouting sideways out of sheer cliff/gorge walls.
+const MAX_BLADE_SLOPE: f32 = 0.85;
+
+/// Blade colour multiplier (RGB) for the real `grassPack.dds` atlas (which
+/// already carries PAL5's painted olive-green grass colours). Tunable via
 /// `PAL5_GRASS_BLADE_TINT` (`"r,g,b"`).
-const DEFAULT_BLADE_TINT: [f32; 3] = [0.36, 0.50, 0.22];
+const DEFAULT_BLADE_TINT: [f32; 3] = [1.0, 1.0, 1.0];
+
+/// Fallback blade colour multiplier when `grassPack.dds` is unavailable and
+/// the near-white procedural texture is used instead.
+const FALLBACK_PROCEDURAL_BLADE_TINT: [f32; 3] = [0.36, 0.50, 0.22];
 
 /// Draw-distance for the blade layer (shorter than the overlay; tunable via
 /// `PAL5_GRASS_BLADE_DIST`).
 const DEFAULT_BLADE_DIST: f32 = 2200.0;
 
-/// Shared `TextureStore` key for the procedural blade texture (built once).
+/// VFS path to PAL5's shipped 4-strip (`1024×128`) grass atlas.
+const GRASS_PACK_PATH: &str = "/Texture/Grass/grassPack.dds";
+
+/// Number of horizontal sub-tiles in `grassPack.dds` (`4 × 256×128`).
+const GRASS_PACK_TILES: u32 = 4;
+
+/// Shared `TextureStore` key for the real grass-pack atlas texture.
+const GRASS_PACK_TEX_NAME: &str = "pal5_grass_pack";
+
+/// Shared `TextureStore` key for the fallback procedural blade texture.
 const BLADE_TEX_NAME: &str = "pal5_grass_blade";
 
 /// Build the grass-overlay entities for one terrain block from its `.ctr`
@@ -223,7 +244,7 @@ pub fn build_block_grass(
         }
     }
 
-    // --- Upright blade billboards over the denser cells ---
+    // --- Upright blade billboards over the grassy cells ---
     let blades_on = env_bool("PAL5_GRASS_BLADES", DEFAULT_BLADES);
     if blades_on {
         let blade_max = env_u32("PAL5_GRASS_BLADE_MAX_DENSITY", DEFAULT_BLADE_MAX_DENSITY);
@@ -232,14 +253,38 @@ pub fn build_block_grass(
         let blade_w = env_f32("PAL5_GRASS_BLADE_WIDTH", DEFAULT_BLADE_HALF_WIDTH);
         let blade_dist = env_f32("PAL5_GRASS_BLADE_DIST", DEFAULT_BLADE_DIST);
         let cell_cov = env_f32("PAL5_GRASS_CELL_COVERAGE", DEFAULT_CELL_COVERAGE).clamp(0.0, 1.0);
-        let blade_rgb = env_rgb("PAL5_GRASS_BLADE_TINT").unwrap_or(DEFAULT_BLADE_TINT);
+
+        let pack_img = grass_pack_image(asset_loader);
+        let (tex_name, atlas_tiles, default_tint, img) = match pack_img {
+            Some(img) => (
+                GRASS_PACK_TEX_NAME,
+                GRASS_PACK_TILES,
+                DEFAULT_BLADE_TINT,
+                img,
+            ),
+            None => (
+                BLADE_TEX_NAME,
+                1,
+                FALLBACK_PROCEDURAL_BLADE_TINT,
+                grass_blade_texture(),
+            ),
+        };
+        let blade_rgb = env_rgb("PAL5_GRASS_BLADE_TINT").unwrap_or(default_tint);
 
         if let Some(mesh) = scatter_blades(
-            leaves, &heights, blade_max, per_cell, cell_cov, blade_h, blade_w, lift,
+            leaves,
+            &heights,
+            blade_max,
+            per_cell,
+            cell_cov,
+            blade_h,
+            blade_w,
+            -DEFAULT_BLADE_SINK,
+            atlas_tiles,
         ) {
             let material = GrassMaterialDef::create_with_image(
-                BLADE_TEX_NAME,
-                Some(grass_blade_texture()),
+                tex_name,
+                Some(img),
                 BlendMode::AlphaTest,
                 [blade_rgb[0], blade_rgb[1], blade_rgb[2], 1.0],
                 wind_strength,
@@ -372,8 +417,8 @@ fn push_cell_quad(
 /// Scatter upright crossed-quad grass-blade billboards over the **low-density**
 /// cells (`1 <= density <= blade_max`). The `.ctr` density is the terrain
 /// grass-texture blend — low = grass-dominant verge/clearing, high = bare path —
-/// so grass grows on the low cells (see `generated/pal5_grass_re.md`). Returns
-/// `None` when no cell qualifies.
+/// so grass grows on the low cells. Steep cliff walls (`slope > MAX_BLADE_SLOPE`)
+/// are skipped so grass never sprouts sideways from sheer gorge faces.
 #[allow(clippy::too_many_arguments)]
 fn scatter_blades(
     leaves: &[GrassLeaf],
@@ -383,7 +428,8 @@ fn scatter_blades(
     cell_cov: f32,
     blade_h: f32,
     half_w: f32,
-    lift: f32,
+    y_offset: f32,
+    atlas_tiles: u32,
 ) -> Option<Mesh> {
     let (origin_x, origin_z) = heights.origin();
     let mut mb = MeshBuilder::new();
@@ -415,12 +461,14 @@ fn scatter_blades(
                 // Punch natural bare gaps: only a fraction of qualifying cells
                 // grow grass (hashed by absolute cell position so it is stable),
                 // so the verge reads as scattered clumps, not a solid carpet.
+                // Density 2 (open clearing) is sparser than density 1 (verge).
+                let eff_cov = if d <= 1 { cell_cov } else { cell_cov * 0.55 };
                 let cell_key = hash(
                     (leaf.tile_x as u32) << 16 | leaf.tile_z as u32,
                     rr as u32,
                     cc as u32,
                 );
-                if frac(cell_key) >= cell_cov {
+                if frac(cell_key) >= eff_cov {
                     continue;
                 }
                 let count = (per_cell.round() as i32).clamp(1, 16);
@@ -430,10 +478,28 @@ fn scatter_blades(
                     salt = salt.wrapping_add(1);
                     let px = x0 + frac(hash(salt, n, 0x9e37)) * cell_w;
                     let pz = z0 + frac(hash(salt, n, 0x85eb)) * cell_h;
-                    let py = heights.sample(px, pz) + lift;
-                    let hw = half_w * (0.7 + frac(hash(salt, n, 0x27d4)) * 0.6);
-                    let hh = blade_h * (0.7 + frac(hash(salt, n, 0x1656)) * 0.6);
-                    push_crossed_blade(&mut mb, px, py, pz, hw, hh);
+                    // Skip sheer cliff walls so grass doesn't sprout out of rock faces.
+                    if terrain_slope(heights, px, pz) > MAX_BLADE_SLOPE {
+                        continue;
+                    }
+                    let hw = half_w * (0.75 + frac(hash(salt, n, 0x27d4)) * 0.5);
+                    let hh = blade_h * (0.75 + frac(hash(salt, n, 0x1656)) * 0.5);
+                    let yaw = frac(hash(salt, n, 0x517c)) * std::f32::consts::PI;
+                    let tile_idx = hash(salt, n, 0x7f4a) % atlas_tiles.max(1);
+                    let flip_u = (hash(salt, n, 0x3c6e) & 1) != 0;
+                    push_crossed_blade(
+                        &mut mb,
+                        heights,
+                        px,
+                        pz,
+                        y_offset,
+                        hw,
+                        hh,
+                        yaw,
+                        tile_idx,
+                        atlas_tiles.max(1),
+                        flip_u,
+                    );
                 }
             }
         }
@@ -442,20 +508,60 @@ fn scatter_blades(
     mb.finish()
 }
 
-/// Append a crossed-billboard grass tuft (two perpendicular vertical quads)
-/// rooted at `(cx, cy, cz)`. `V = 1` at the root, `V = 0` at the tip; the wind
-/// tip weight is `1 - V` (roots pinned, tips bend). Coverage is `1` (the
-/// `AlphaTest` cutout is the silhouette).
-fn push_crossed_blade(mb: &mut MeshBuilder, cx: f32, cy: f32, cz: f32, half_w: f32, height: f32) {
+/// Estimate local terrain slope (`max(|dy/dx|, |dy/dz|)`) via central differences.
+fn terrain_slope(heights: &BlockHeightField, x: f32, z: f32) -> f32 {
+    const D: f32 = 8.0;
+    let dx = (heights.sample(x + D, z) - heights.sample(x - D, z)).abs() / (2.0 * D);
+    let dz = (heights.sample(x, z + D) - heights.sample(x, z - D)).abs() / (2.0 * D);
+    dx.max(dz)
+}
+
+/// Append a crossed-billboard grass tuft (two perpendicular vertical quads
+/// rotated by `yaw`) grounded at each quad endpoint on `heights`. `V = 1` at
+/// the root, `V = 0` at the tip; wind tip weight is `1 - V` (roots pinned,
+/// tips bend). Sub-tile `tile_idx` of `atlas_tiles` is sampled with half-texel
+/// inset to prevent atlas-seam or vertical-wrap bleed.
+#[allow(clippy::too_many_arguments)]
+fn push_crossed_blade(
+    mb: &mut MeshBuilder,
+    heights: &BlockHeightField,
+    cx: f32,
+    cz: f32,
+    y_offset: f32,
+    half_w: f32,
+    height: f32,
+    yaw: f32,
+    tile_idx: u32,
+    atlas_tiles: u32,
+    flip_u: bool,
+) {
+    let (sin_y, cos_y) = yaw.sin_cos();
     let quads = [
-        [(-half_w, 0.0), (half_w, 0.0)], // along X
-        [(0.0, -half_w), (0.0, half_w)], // along Z
+        (cos_y * half_w, sin_y * half_w),  // yaw
+        (-sin_y * half_w, cos_y * half_w), // yaw + 90 deg
     ];
-    for [(dx0, dz0), (dx1, dz1)] in quads {
-        let bl = mb.push_vertex(cx + dx0, cy, cz + dz0, 0.0, 1.0, 0.0, 1.0);
-        let br = mb.push_vertex(cx + dx1, cy, cz + dz1, 1.0, 1.0, 0.0, 1.0);
-        let tl = mb.push_vertex(cx + dx0, cy + height, cz + dz0, 0.0, 0.0, 1.0, 1.0);
-        let tr = mb.push_vertex(cx + dx1, cy + height, cz + dz1, 1.0, 0.0, 1.0, 1.0);
+
+    let tile_w = 1.0 / atlas_tiles as f32;
+    let u_pad = 0.5 / 1024.0;
+    let mut u0 = tile_idx as f32 * tile_w + u_pad;
+    let mut u1 = (tile_idx + 1) as f32 * tile_w - u_pad;
+    if flip_u {
+        std::mem::swap(&mut u0, &mut u1);
+    }
+    const V_TOP: f32 = 0.01;
+    const V_BOT: f32 = 0.99;
+
+    for (dx, dz) in quads {
+        let x0 = cx - dx;
+        let z0 = cz - dz;
+        let x1 = cx + dx;
+        let z1 = cz + dz;
+        let y0 = heights.sample(x0, z0) + y_offset;
+        let y1 = heights.sample(x1, z1) + y_offset;
+        let bl = mb.push_vertex(x0, y0, z0, u0, V_BOT, 0.0, 1.0);
+        let br = mb.push_vertex(x1, y1, z1, u1, V_BOT, 0.0, 1.0);
+        let tl = mb.push_vertex(x0, y0 + height, z0, u0, V_TOP, 1.0, 1.0);
+        let tr = mb.push_vertex(x1, y1 + height, z1, u1, V_TOP, 1.0, 1.0);
         mb.indices.extend_from_slice(&[bl, br, tl, tl, br, tr]);
     }
 }
@@ -636,6 +742,14 @@ fn grass_texture_bytes(asset_loader: &AssetLoader, tex_id: i32) -> Option<Vec<u8
     })
 }
 
+/// Load PAL5's shipped `/Texture/Grass/grassPack.dds` 4-strip grass atlas.
+/// Returns `None` if unavailable or undecodable (falling back to the procedural
+/// texture).
+fn grass_pack_image(asset_loader: &AssetLoader) -> Option<RgbaImage> {
+    let bytes = asset_loader.read_file(GRASS_PACK_PATH).ok()?;
+    image::load_from_memory(&bytes).ok().map(|i| i.to_rgba8())
+}
+
 /// Read raw `cao###` DDS bytes by id from the `/Texture/TerrainTexture/` path
 /// the terrain splat uses.
 fn load_cao_bytes(asset_loader: &AssetLoader, tex_id: i32) -> Option<Vec<u8>> {
@@ -759,22 +873,60 @@ mod tests {
             *v = 1;
         }
         let leaf = density_leaf(11, 0, 0, d);
-        let mesh = scatter_blades(&[leaf], &flat_heights(), 2, 2.0, 1.0, 26.0, 11.0, 0.0)
-            .expect("grass cells emit blades");
+        let mesh = scatter_blades(
+            &[leaf],
+            &flat_heights(),
+            2,
+            2.0,
+            1.0,
+            26.0,
+            11.0,
+            -DEFAULT_BLADE_SINK,
+            GRASS_PACK_TILES,
+        )
+        .expect("grass cells emit blades");
         // Crossed tuft = 2 quads = 8 verts, 12 indices.
         assert_eq!(mesh.vertices.len() % 8, 0);
         assert_eq!(mesh.indices.len(), mesh.vertices.len() / 8 * 12);
-        // Roots sit on the flat 100u terrain; tips rise above it.
+        // Roots are sunk slightly below the flat 100u terrain (never floating);
+        // tips rise well above it.
         let ymin = mesh.vertices.iter().map(|v| v.y).fold(f32::MAX, f32::min);
         let ymax = mesh.vertices.iter().map(|v| v.y).fold(f32::MIN, f32::max);
-        assert!((ymin - 100.0).abs() < 1e-3, "roots on the ground");
+        assert!(
+            (ymin - (100.0 - DEFAULT_BLADE_SINK)).abs() < 1e-3,
+            "roots grounded below terrain, got ymin={}",
+            ymin
+        );
         assert!(ymax > 100.0 + 15.0, "tips rise above the ground");
+
+        // Every quad's U coordinates stay strictly within a single 1/4 atlas strip
+        // (with half-texel inset) and V coordinates stay inside [0.01, 0.99].
+        for quad in mesh.uv_color.chunks_exact(4) {
+            let u_min = quad[0].u.min(quad[1].u);
+            let u_max = quad[0].u.max(quad[1].u);
+            let strip = (u_min * GRASS_PACK_TILES as f32).floor() as u32;
+            assert!(strip < GRASS_PACK_TILES);
+            let strip_lo = strip as f32 / GRASS_PACK_TILES as f32;
+            let strip_hi = (strip + 1) as f32 / GRASS_PACK_TILES as f32;
+            assert!(u_min > strip_lo && u_max < strip_hi, "UVs inset in strip");
+            assert!((quad[0].v - 0.99).abs() < 1e-4 && (quad[2].v - 0.01).abs() < 1e-4);
+        }
     }
 
     #[test]
     fn no_blades_when_all_cells_are_high_density_path() {
         let leaf = density_leaf(11, 0, 0, vec![7u8; 64]);
-        let mesh = scatter_blades(&[leaf], &flat_heights(), 2, 2.0, 1.0, 26.0, 11.0, 0.0);
+        let mesh = scatter_blades(
+            &[leaf],
+            &flat_heights(),
+            2,
+            2.0,
+            1.0,
+            26.0,
+            11.0,
+            -DEFAULT_BLADE_SINK,
+            GRASS_PACK_TILES,
+        );
         assert!(
             mesh.is_none(),
             "all cells are path (density 7 > blade_max=2)"
