@@ -239,7 +239,17 @@ pub(super) fn item_matches_tab(tab: usize, def: &ItemDefinition) -> bool {
 }
 
 /// Native `FillItemList` (`0x4f95f0..0x4f9782`) + `0x4f7050` spirit-bead charge gate.
+#[cfg(test)]
 pub(super) fn item_rows(data: &StatsData, inventory: &InventoryState, tab: usize) -> Vec<ItemRow> {
+    item_rows_with_charges(data, inventory, tab, [0; 7])
+}
+
+pub(super) fn item_rows_with_charges(
+    data: &StatsData,
+    inventory: &InventoryState,
+    tab: usize,
+    spirit_bead_charges: [u8; 7],
+) -> Vec<ItemRow> {
     let mut rows: Vec<ItemRow> = inventory
         .stacks()
         .iter()
@@ -247,8 +257,10 @@ pub(super) fn item_rows(data: &StatsData, inventory: &InventoryState, tab: usize
         .filter_map(|stack| {
             let def = data.item(stack.id)?;
             item_matches_tab(tab, def).then(|| ItemRow {
-                // Native 0x4f7050/0x4f70a0 disables uncharged Five Spirit Beads / Poison Pearl (6119..=6125).
-                enabled: !(6119..=6125).contains(&def.id),
+                // Native 0x4f7050/0x4f70a0 enables Five Spirit Beads / Poison Pearl (6119..=6125)
+                // only while their per-bead charge counter (`0xbfdb71..=0xbfdb77`) is > 0.
+                enabled: !super::battle::is_spirit_bead(def.id)
+                    || spirit_bead_charges[(def.id - 6119) as usize] > 0,
                 definition: def.clone(),
                 count: stack.count,
             })

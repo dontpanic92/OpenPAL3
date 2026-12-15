@@ -492,6 +492,11 @@ pub struct AttackReport {
 
 /// Headless ordinary physical combat state. Command scheduling, enemy decisions,
 /// special/on-hit effects and SCE/world lifecycle are separate integration layers.
+/// Native `0x4f7050`: Five Spirit Beads + Poison Pearl (`6119..=6125`, `0x17e7..=0x17ed`).
+pub fn is_spirit_bead(item_id: u32) -> bool {
+    (6119..=6125).contains(&item_id)
+}
+
 pub struct BattleState {
     actors: [Option<PhysicalActor>; ACTOR_SLOTS],
     timeline: InitiativeTimeline,
@@ -502,6 +507,8 @@ pub struct BattleState {
     party_magic: Option<MagicState>,
     protect_target: Option<usize>,
     favor_deltas: [i32; 5],
+    /// Native `0xbfdb71..=0xbfdb77`: per-bead charges for `6119..=6125` (initialized to 3 at `0x40be1d`).
+    spirit_bead_charges: [u8; 7],
     combined_actions: Option<(
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
@@ -536,8 +543,22 @@ impl BattleState {
             party_magic: None,
             protect_target: None,
             favor_deltas: [0; 5],
+            spirit_bead_charges: [3; 7],
             combined_actions: None,
         }
+    }
+
+    /// Native `0x4f70a0`: remaining charges for `6119..=6125` (default 3 per bead).
+    pub fn spirit_bead_charges(&self) -> [u8; 7] {
+        self.spirit_bead_charges
+    }
+
+    pub fn set_spirit_bead_charges(&mut self, charges: [u8; 7]) {
+        self.spirit_bead_charges = charges;
+    }
+
+    pub fn is_spirit_bead_charged(&self, item_id: u32) -> bool {
+        is_spirit_bead(item_id) && self.spirit_bead_charges[(item_id - 6119) as usize] > 0
     }
 
     pub fn favor_delta(&self, role: usize) -> i32 {
@@ -1367,10 +1388,12 @@ impl BattleState {
         if inventory.quantity(item_id) <= 0 {
             return Err(SpellError::NotOwned);
         }
+        if is_spirit_bead(item_id) && !self.is_spirit_bead_charged(item_id) {
+            return Err(SpellError::NotOwned);
+        }
         let item = data.item(item_id).ok_or(SpellError::UnknownSpell)?;
         if item.use_context & 1 == 0
             || item.use_kind != 0
-            || item.id == 0x1856
             || !matches!((item.category, item.use_scope), (1, 1 | 2) | (2, 3 | 4))
         {
             return Err(SpellError::UnsupportedKind);
@@ -1461,12 +1484,45 @@ impl BattleState {
     ) -> Result<ItemReport, SpellError> {
         let selected = self.validate_player_item(source, item_id, targets, inventory, data)?;
         let item = data.item(item_id).unwrap();
-        inventory.remove_one(item_id);
+        // Native `0x51517a..0x515198`: Spirit Beads (`6119..=6125`) decrement their charge
+        // counter (`0x4f7140`) instead of consuming the inventory stack (`0x40cf60`).
+        if is_spirit_bead(item_id) {
+            let slot = (item_id - 6119) as usize;
+            self.spirit_bead_charges[slot] = self.spirit_bead_charges[slot].saturating_sub(1);
+        } else {
+            inventory.remove_one(item_id);
+        }
         let mut report = ItemReport {
             item_id,
             targets: vec![],
         };
         for target in selected {
+            // Native `0x4f275e..0x4f2787`: item `0x1856` (`6230`) instantly kills a non-poisoned
+            // target (`ChangeRoleHP(target, -99999999, 1, -1)`), bypassing normal item effects.
+            if item.id == 0x1856
+                && !self.actors[target]
+                    .as_ref()
+                    .unwrap()
+                    .poison
+                    .active
+                    .contains(&true)
+            {
+                let hp_change = self.apply_hp_with_notices(
+                    target,
+                    -99_999_999,
+                    -1,
+                    visible[target],
+                    &mut publish,
+                );
+                report.targets.push(ItemTargetReport {
+                    target,
+                    hp_change,
+                    qi_change: 0,
+                    mp_change: 0,
+                    poison_changed: false,
+                });
+                continue;
+            }
             if item.category == 1 && item.conditions[24] == 2 {
                 self.revive_dead_actor(target);
             }
@@ -4512,5 +4568,102 @@ mod tests {
             super::super::ai::choose_player_ai_action(&battle, 0, None, Some(&data)),
             Some(super::super::ai::PlayerAiAction::Attack { target: 5 })
         );
+    }
+
+    #[test]
+    fn spirit_beads_consume_charges_without_depleting_inventory_and_item_1856_kills_unpoisoned() {
+        use fileformats::pal3::gdb::ItemDefinition;
+        let mut bead = ItemDefinition {
+            id: 6119,
+            category: 1,
+            use_context: 1,
+            use_scope: 1,
+            use_kind: 0,
+            ..Default::default()
+        };
+        bead.amounts[0] = 50;
+
+        let mut poison_cure_or_kill = ItemDefinition {
+            id: 0x1856,
+            category: 1,
+            use_context: 1,
+            use_scope: 1,
+            use_kind: 0,
+            ..Default::default()
+        };
+        poison_cure_or_kill.conditions[0] = 2; // Cure wind poison
+        poison_cure_or_kill.amounts[0] = 100;
+
+        let data =
+            crate::openpal3::loaders::stats::test_data_with_items(&[bead, poison_cure_or_kill]);
+
+        let mut p0 = actor();
+        p0.vitals.current.hp = 500;
+        p0.vitals.maximum.hp = 1000;
+        let mut p1 = p0.clone();
+        p1.poison.active[0] = true;
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(p0);
+        actors[1] = Some(p1);
+        actors[5] = Some(actor());
+
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        let mut inv = crate::openpal3::states::inventory::InventoryState::default();
+        inv.add_stack(6119, 1);
+        inv.add_stack(0x1856, 2);
+
+        // 1. Spirit Bead starts with 3 charges (`0x40be1d`), enabled in CBItemList, preserves inventory stack.
+        let rows = super::super::spell_selection::item_rows_with_charges(
+            &data,
+            &inv,
+            0,
+            battle.spirit_bead_charges(),
+        );
+        assert!(
+            rows.iter()
+                .find(|r| r.definition.id == 6119)
+                .unwrap()
+                .enabled
+        );
+        for expected_remaining in [2u8, 1, 0] {
+            let report = battle
+                .resolve_player_item(0, 6119, SpellTargets::Single(0), &mut inv, &data)
+                .unwrap();
+            assert_eq!(report.targets[0].hp_change, 50);
+            assert_eq!(inv.quantity(6119), 1);
+            assert_eq!(battle.spirit_bead_charges()[0], expected_remaining);
+        }
+        // At 0 charges: disabled in CBItemList (`0x4f9713`) and rejected with `NotOwned` (`0x4f70a0`).
+        let rows_after = super::super::spell_selection::item_rows_with_charges(
+            &data,
+            &inv,
+            0,
+            battle.spirit_bead_charges(),
+        );
+        assert!(
+            !rows_after
+                .iter()
+                .find(|r| r.definition.id == 6119)
+                .unwrap()
+                .enabled
+        );
+        assert_eq!(
+            battle.resolve_player_item(0, 6119, SpellTargets::Single(0), &mut inv, &data),
+            Err(SpellError::NotOwned)
+        );
+
+        // 2. Item `0x1856` (`6230`): cures/heals poisoned target (slot 1), kills non-poisoned target (slot 0).
+        let cured = battle
+            .resolve_player_item(0, 0x1856, SpellTargets::Single(1), &mut inv, &data)
+            .unwrap();
+        assert_eq!(cured.targets[0].hp_change, 100);
+        assert!(!battle.actor(1).unwrap().poison.active[0]);
+        assert!(battle.actor(1).unwrap().vitals.current.hp > 0);
+
+        let killed = battle
+            .resolve_player_item(0, 0x1856, SpellTargets::Single(0), &mut inv, &data)
+            .unwrap();
+        assert!(killed.targets[0].hp_change < 0);
+        assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 0);
     }
 }

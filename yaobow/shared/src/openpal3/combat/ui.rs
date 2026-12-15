@@ -2845,7 +2845,12 @@ impl BattleUi {
                         self.inventory.as_ref().cloned(),
                     ) {
                         let mut activated = None;
-                        for row in spell_selection::item_rows(&data, &inventory, self.item_tab) {
+                        for row in spell_selection::item_rows_with_charges(
+                            &data,
+                            &inventory,
+                            self.item_tab,
+                            commands.battle().spirit_bead_charges(),
+                        ) {
                             let executable = row.enabled
                                 && self.item_availability(commands, row.definition.id).is_ok();
                             let _disabled = ui.begin_disabled(!executable);
@@ -3235,7 +3240,12 @@ impl BattleUi {
             self.close_item();
             return;
         };
-        let rows = spell_selection::item_rows(&data, &inventory, self.item_tab);
+        let rows = spell_selection::item_rows_with_charges(
+            &data,
+            &inventory,
+            self.item_tab,
+            commands.battle().spirit_bead_charges(),
+        );
         let max_first = rows.len().saturating_sub(5);
         self.item_scroll[self.item_tab] = self.item_scroll[self.item_tab].min(max_first);
         let [width, height] = ui.io().display_size;
@@ -3307,7 +3317,12 @@ impl BattleUi {
                         }
                     }
                 }
-                let rows = spell_selection::item_rows(&data, &inventory, self.item_tab);
+                let rows = spell_selection::item_rows_with_charges(
+                    &data,
+                    &inventory,
+                    self.item_tab,
+                    commands.battle().spirit_bead_charges(),
+                );
                 let max_first = rows.len().saturating_sub(5);
                 let mut first = self.item_scroll[self.item_tab].min(max_first);
                 let mouse = if input.is_some() && pointer_enabled {

@@ -9900,7 +9900,9 @@ impl BattlePresentationHost {
                             },
                         )
                         .map_err(|error| anyhow::anyhow!("Item resolution failed: {error:?}"))?;
-                    report.consumed_items.push(item_report.item_id);
+                    if !super::battle::is_spirit_bead(item_report.item_id) {
+                        report.consumed_items.push(item_report.item_id);
+                    }
                     if let Some(def) = data.item(item_report.item_id) {
                         if let Some((prev_source, prev_text, prev_start, mut prev_banner)) =
                             self.flee_banner.take()

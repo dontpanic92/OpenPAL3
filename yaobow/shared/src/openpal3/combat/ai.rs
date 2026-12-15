@@ -913,7 +913,9 @@ fn pick_player_revive_item(
     inventory: &InventoryState,
     data: &StatsData,
 ) -> Option<PlayerAiAction> {
-    for row in spell_selection::item_rows(data, inventory, 0) {
+    for row in
+        spell_selection::item_rows_with_charges(data, inventory, 0, battle.spirit_bead_charges())
+    {
         if !row.enabled || row.definition.conditions[24] != 2 {
             continue;
         }
@@ -1012,7 +1014,9 @@ fn pick_player_heal_item(
     inventory: &InventoryState,
     data: &StatsData,
 ) -> Option<PlayerAiAction> {
-    for row in spell_selection::item_rows(data, inventory, 0) {
+    for row in
+        spell_selection::item_rows_with_charges(data, inventory, 0, battle.spirit_bead_charges())
+    {
         if !row.enabled || row.definition.amounts[0] <= 0 {
             continue;
         }
@@ -1111,7 +1115,9 @@ fn pick_player_offense_item(
         SpellTargets::Single(_) => 3,
         SpellTargets::Group(_) => 4,
     };
-    for row in spell_selection::item_rows(data, inventory, 1) {
+    for row in
+        spell_selection::item_rows_with_charges(data, inventory, 1, battle.spirit_bead_charges())
+    {
         if !row.enabled || row.definition.use_scope != want_mode {
             continue;
         }

@@ -1975,6 +1975,22 @@ verified and wired:
 - `profile.uses_items` no longer errors with `UnsupportedItems`; it draws the
   native `party_needs_area_action` 30% roll and matches `0x4014f0`'s `false`
   stub.
+
+**Five Spirit Beads / Poison Pearl (`6119..=6125`) & Item `0x1856` (`6230`) (`battle.rs`, `spell_selection.rs`, `ui.rs`, `ai.rs`, `presentation_host.rs`).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
+`0x4f7050` `IsSpiritBead`, `0x4f70a0` `IsSpiritBeadCharged`, `0x4f7140`
+`ConsumeSpiritBeadCharge`, `0x4f9713..0x4f9755` `CBItemList` enablement,
+`0x51517a..0x515198` non-consuming execution, and `0x4f275e..0x4f2787` +
+`0x4f3cc0` `IsPoisoned` in `ApplyItem`) verified and wired:
+- `BattleState` tracks per-bead charges (`[u8; 7]`, initialized to `[3; 7]`).
+  `CBItemList` (`item_rows_with_charges`), player auto-battle (`ai.rs`), and
+  `validate_player_item` enable `6119..=6125` only while charged (`> 0`).
+  Executing a Spirit Bead decrements its charge counter without removing the
+  bead from battle or persistent inventory (`presentation_host.rs` omits Spirit
+  Beads from `report.consumed_items`).
+- Item `0x1856` (`6230`) is now admitted: on a poisoned target (`0x4f3cc0`) it
+  runs normal item effects; on a non-poisoned target it applies
+  `ChangeRoleHP(target, -99999999, 1, -1)` (`0x4f2c70`) and returns.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 
