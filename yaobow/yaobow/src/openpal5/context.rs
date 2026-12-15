@@ -146,7 +146,7 @@ impl Pal5ScriptContext {
             lerp: None,
             actdrop: ActDrop::new(),
             dialog: None,
-            dialog_font_size: 18.0,
+            dialog_font_size: 25.0,
             dialog_panel,
             dialog_portraits: HashMap::new(),
             anykey_latch: false,
@@ -244,8 +244,8 @@ impl Pal5ScriptContext {
         self.actdrop.update(self.ui.ui(), delta_sec);
         self.update_audio();
         self.update_video();
-        self.update_dialog();
         self.update_wide_screen();
+        self.update_dialog();
     }
 
     pub fn is_movie_playing(&self) -> bool {
@@ -359,8 +359,9 @@ impl Pal5ScriptContext {
         let ui = self.ui.ui();
         if let Some(dialog) = &self.dialog {
             let [w, h] = ui.io().display_size;
-            let (scale, ox, oy) = design_canvas([w, h], 1440.0, 900.0);
-            let panel = [0.0, 751.0, 1440.0, 149.0];
+            let (scale, ox, oy) = dialog_canvas([w, h], 1440.0, 900.0);
+            let panel_pos = [0.0, canvas_x(oy, scale, 751.0)];
+            let panel_size = [w, 149.0 * scale];
             let name = dialog
                 .speaker
                 .and_then(|handle| self.npcs.get(&handle))
@@ -372,22 +373,20 @@ impl Pal5ScriptContext {
                 .and_then(|npc| portrait_sheet_name(npc.model_id));
 
             if let Some(panel_art) = self.dialog_panel.as_ref() {
-                draw_dialog_panel(
-                    ui,
-                    panel_art,
-                    [canvas_x(ox, scale, panel[0]), canvas_x(oy, scale, panel[1])],
-                    [panel[2] * scale, panel[3] * scale],
-                );
+                draw_dialog_panel(ui, panel_art, panel_pos, panel_size, scale);
             } else {
+                let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
                 ui.window("pal5_dialog_panel_fallback")
-                    .position([ox, oy + 751.0 * scale], imgui::Condition::Always)
-                    .size([1440.0 * scale, 149.0 * scale], imgui::Condition::Always)
+                    .position(panel_pos, imgui::Condition::Always)
+                    .size(panel_size, imgui::Condition::Always)
                     .movable(false)
                     .resizable(false)
                     .collapsible(false)
                     .title_bar(false)
+                    .no_decoration()
                     .bg_alpha(0.88)
                     .build(|| {});
+                border.pop();
             }
 
             if let Some(sheet_name) = portrait {
@@ -421,28 +420,40 @@ impl Pal5ScriptContext {
                 }
             }
 
+            let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
+            let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
             ui.window("pal5_dialog_text")
                 .position(
                     [canvas_x(ox, scale, 445.0), canvas_x(oy, scale, 760.0)],
                     imgui::Condition::Always,
                 )
-                .size([550.0 * scale, 140.0 * scale], imgui::Condition::Always)
+                .size([550.0 * scale, 134.0 * scale], imgui::Condition::Always)
                 .movable(false)
                 .resizable(false)
                 .collapsible(false)
                 .title_bar(false)
                 .draw_background(false)
+                .scroll_bar(false)
+                .no_decoration()
                 .build(|| {
                     let _font =
                         radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                    ui.set_window_font_scale(scale * 28.0 / 25.0);
-                    ui.text_colored([0.95, 0.82, 0.58, 1.0], name);
+                    let body_y = if name.is_empty() {
+                        6.0 * scale
+                    } else {
+                        ui.set_window_font_scale(scale * 28.0 / 25.0);
+                        // DialogBox1440.xml LabelName NormalCapFontFColor="-16649773" (0xFF01F1D3).
+                        ui.text_colored([1.0 / 255.0, 241.0 / 255.0, 211.0 / 255.0, 1.0], name);
+                        (36.0 * scale).max(ui.text_line_height() + 6.0 * scale)
+                    };
                     ui.set_window_font_scale(scale * dialog.font_size / 25.0);
-                    ui.set_cursor_pos([0.0, 36.0 * scale]);
-                    let token = ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 8.0 * scale]));
+                    ui.set_cursor_pos([0.0, body_y]);
+                    let token = ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 6.0 * scale]));
                     render_pal5_dialog_text(ui, dialog.text.as_str(), 550.0 * scale);
                     token.pop();
                 });
+            border.pop();
+            padding.pop();
         }
     }
 
@@ -453,6 +464,7 @@ impl Pal5ScriptContext {
         let ui = self.ui.ui();
         let [w, h] = ui.io().display_size;
         let bar = (h * 0.12).min(90.0);
+        let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
         for (name, y) in [
             ("pal5_letterbox_top", 0.0),
             ("pal5_letterbox_bottom", h - bar),
@@ -464,10 +476,12 @@ impl Pal5ScriptContext {
                 .resizable(false)
                 .collapsible(false)
                 .title_bar(false)
+                .no_decoration()
                 .draw_background(true)
                 .bg_alpha(1.0)
                 .build(|| {});
         }
+        border.pop();
     }
 
     fn apply_camera(&mut self, eye: Vec3, look: Vec3) {
@@ -1017,7 +1031,7 @@ impl Pal5ScriptContext {
     }
 
     pub fn ui_set_dialog_font_size(&mut self, size: f64) {
-        self.dialog_font_size = size as f32;
+        self.dialog_font_size = if size > 0.0 { size as f32 } else { 25.0 };
     }
 
     pub fn ui_close_start_menu(&mut self) {}
@@ -1049,12 +1063,12 @@ fn actor_look_target(position: &Vec3, forward: &Vec3) -> Vec3 {
     Vec3::new(position.x - forward.x, position.y, position.z - forward.z)
 }
 
-fn design_canvas(display: [f32; 2], width: f32, height: f32) -> (f32, f32, f32) {
+fn dialog_canvas(display: [f32; 2], width: f32, height: f32) -> (f32, f32, f32) {
     let scale = (display[0] / width).min(display[1] / height);
     (
         scale,
         (display[0] - width * scale) * 0.5,
-        (display[1] - height * scale) * 0.5,
+        display[1] - height * scale,
     )
 }
 
@@ -1071,6 +1085,8 @@ fn draw_image_window(
     uv0: [f32; 2],
     uv1: [f32; 2],
 ) {
+    let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
+    let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
     ui.window(name)
         .position(position, imgui::Condition::Always)
         .size(size, imgui::Condition::Always)
@@ -1087,17 +1103,78 @@ fn draw_image_window(
                 .uv1(uv1)
                 .build(ui);
         });
+    border.pop();
+    padding.pop();
 }
 
-fn draw_dialog_panel(ui: &imgui::Ui, sprite: &Sprite, position: [f32; 2], size: [f32; 2]) {
-    let border = (size[1] * 0.10).clamp(6.0, 16.0);
-    let source_border = 16.0 / 128.0;
-    let splits = [
-        (0.0, border, 0.0, source_border),
-        (border, size[0] - border, source_border, 1.0 - source_border),
-        (size[0] - border, size[0], 1.0 - source_border, 1.0),
+fn draw_nine_slice(
+    ui: &imgui::Ui,
+    tex_id: imgui::TextureId,
+    origin: [f32; 2],
+    size: [f32; 2],
+    uv_min: [f32; 2],
+    uv_max: [f32; 2],
+    uv_border: [f32; 2],
+    px_border: f32,
+) {
+    let bx = px_border.min(size[0] * 0.45);
+    let by = px_border.min(size[1] * 0.45);
+    let xs = [
+        (origin[0], origin[0] + bx, uv_min[0], uv_min[0] + uv_border[0]),
+        (
+            origin[0] + bx,
+            origin[0] + size[0] - bx,
+            uv_min[0] + uv_border[0],
+            uv_max[0] - uv_border[0],
+        ),
+        (
+            origin[0] + size[0] - bx,
+            origin[0] + size[0],
+            uv_max[0] - uv_border[0],
+            uv_max[0],
+        ),
     ];
+    let ys = [
+        (origin[1], origin[1] + by, uv_min[1], uv_min[1] + uv_border[1]),
+        (
+            origin[1] + by,
+            origin[1] + size[1] - by,
+            uv_min[1] + uv_border[1],
+            uv_max[1] - uv_border[1],
+        ),
+        (
+            origin[1] + size[1] - by,
+            origin[1] + size[1],
+            uv_max[1] - uv_border[1],
+            uv_max[1],
+        ),
+    ];
+    for (y0, y1, v0, v1) in ys {
+        if y1 <= y0 {
+            continue;
+        }
+        for (x0, x1, u0, u1) in xs {
+            if x1 <= x0 {
+                continue;
+            }
+            ui.set_cursor_pos([x0, y0]);
+            imgui::Image::new(tex_id, [x1 - x0, y1 - y0])
+                .uv0([u0, v0])
+                .uv1([u1, v1])
+                .build(ui);
+        }
+    }
+}
+
+fn draw_dialog_panel(
+    ui: &imgui::Ui,
+    sprite: &Sprite,
+    position: [f32; 2],
+    size: [f32; 2],
+    scale: f32,
+) {
     let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
+    let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
     ui.window("pal5_dialog_panel")
         .position(position, imgui::Condition::Always)
         .size(size, imgui::Condition::Always)
@@ -1109,20 +1186,32 @@ fn draw_dialog_panel(ui: &imgui::Ui, sprite: &Sprite, position: [f32; 2], size: 
         .scroll_bar(false)
         .no_decoration()
         .build(|| {
-            for (y0, y1, v0, v1) in [
-                (0.0, border, 0.0, source_border),
-                (border, size[1] - border, source_border, 1.0 - source_border),
-                (size[1] - border, size[1], 1.0 - source_border, 1.0),
-            ] {
-                for (x0, x1, u0, u1) in splits {
-                    ui.set_cursor_pos([x0, y0]);
-                    imgui::Image::new(sprite.imgui_texture_id(), [x1 - x0, y1 - y0])
-                        .uv0([u0 * 0.5, v0])
-                        .uv1([u1 * 0.5, v1])
-                        .build(ui);
-                }
-            }
+            let tex_id = sprite.imgui_texture_id();
+            // dhk@.dds (256x256) packs the dark translucent rounded panel in [0..200, 0..100]
+            // and the thin cyan lattice border in [112..201, 120..209].
+            draw_nine_slice(
+                ui,
+                tex_id,
+                [0.0, 0.0],
+                size,
+                [0.0, 0.0],
+                [200.0 / 256.0, 100.0 / 256.0],
+                [20.0 / 256.0, 20.0 / 256.0],
+                (18.0 * scale).clamp(8.0, 20.0),
+            );
+            let inset = (4.0 * scale).clamp(2.0, 6.0);
+            draw_nine_slice(
+                ui,
+                tex_id,
+                [inset, inset],
+                [(size[0] - 2.0 * inset).max(1.0), (size[1] - 2.0 * inset).max(1.0)],
+                [112.0 / 256.0, 120.0 / 256.0],
+                [201.0 / 256.0, 209.0 / 256.0],
+                [16.0 / 256.0, 16.0 / 256.0],
+                (16.0 * scale).clamp(8.0, 18.0),
+            );
         });
+    border.pop();
     padding.pop();
 }
 
@@ -1139,14 +1228,17 @@ fn portrait_sheet_name(model_id: i32) -> Option<&'static str> {
 }
 
 fn portrait_uv(expression: u32) -> ([f32; 2], [f32; 2]) {
+    // Portrait atlases (bq-*.dds) are 2048x2048 with 5x4 cells on a 400x500px grid
+    // and 398x498px active regions (matching uvlist.tb).
     let columns = 5u32;
     let index = expression.min(19);
     let column = index % columns;
     let row = index / columns;
-    (
-        [column as f32 / columns as f32, row as f32 / 4.0],
-        [(column + 1) as f32 / columns as f32, (row + 1) as f32 / 4.0],
-    )
+    let u0 = (column * 400) as f32 / 2048.0;
+    let u1 = (column * 400 + 398) as f32 / 2048.0;
+    let v0 = (row * 500 + 2) as f32 / 2048.0;
+    let v1 = (row * 500 + 500) as f32 / 2048.0;
+    ([u0, v0], [u1, v1])
 }
 
 fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
@@ -1280,5 +1372,22 @@ mod tests {
     fn pal5_primary_portrait_mapping_matches_authored_assets() {
         assert_eq!(portrait_sheet_name(1), Some("bq-l@"));
         assert_eq!(portrait_sheet_name(104), Some("bq-2NPC2@"));
+    }
+
+    #[test]
+    fn pal5_dialog_canvas_anchors_bottom_flush_with_viewport() {
+        let (scale, ox, oy) = dialog_canvas([800.0, 600.0], 1440.0, 900.0);
+        assert!((scale - 800.0 / 1440.0).abs() < 1e-5);
+        assert!(ox.abs() < 1e-4);
+        assert!(((oy + 900.0 * scale) - 600.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pal5_portrait_uv_uses_400x500_atlas_cells() {
+        let (uv0, uv1) = portrait_uv(4);
+        assert!((uv0[0] - 1600.0 / 2048.0).abs() < 1e-5);
+        assert!((uv1[0] - 1998.0 / 2048.0).abs() < 1e-5);
+        assert!((uv0[1] - 2.0 / 2048.0).abs() < 1e-5);
+        assert!((uv1[1] - 500.0 / 2048.0).abs() < 1e-5);
     }
 }
