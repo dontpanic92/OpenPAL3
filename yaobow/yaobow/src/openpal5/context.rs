@@ -116,6 +116,15 @@ struct ActiveBattle {
     fail_script: Option<u32>,
 }
 
+#[derive(Clone, Debug)]
+struct ActiveChoice {
+    prompt: String,
+    flag_id: i32,
+    callback_script_id: u32,
+    options: Vec<String>,
+    selected: usize,
+}
+
 pub struct Pal5ScriptContext {
     asset_loader: Rc<AssetLoader>,
     script_index: Rc<ScriptIndex>,
@@ -146,6 +155,7 @@ pub struct Pal5ScriptContext {
     map_events: Vec<MapEvent>,
     interactables: Vec<Interactable>,
     active_battle: Option<ActiveBattle>,
+    active_choice: Option<ActiveChoice>,
 
     cam_eye: Vec3,
     cam_look: Vec3,
@@ -220,6 +230,7 @@ impl Pal5ScriptContext {
             map_events: Vec::new(),
             interactables: Vec::new(),
             active_battle: None,
+            active_choice: None,
             cam_eye: Vec3::new(0.0, 0.0, 0.0),
             cam_look: Vec3::new(0.0, 0.0, 1.0),
             cam_mode: CameraMode::Static,
@@ -368,10 +379,134 @@ impl Pal5ScriptContext {
         if self.active_battle.is_some() {
             self.finish_battle(true);
         }
+        if self.active_choice.is_some() {
+            self.finish_choice(1);
+        }
     }
 
     pub fn is_battle_active(&self) -> bool {
         self.active_battle.is_some()
+    }
+
+    pub fn is_choice_active(&self) -> bool {
+        self.active_choice.is_some()
+    }
+
+    pub fn choice_state(&self) -> Option<(&str, &[String])> {
+        self.active_choice
+            .as_ref()
+            .map(|c| (c.prompt.as_str(), c.options.as_slice()))
+    }
+
+    pub fn ui_dialog_choose(
+        &mut self,
+        flag_id: f64,
+        callback_script_id: f64,
+        prompt_id: f64,
+        opt1: f64,
+        opt2: f64,
+        opt3: f64,
+    ) {
+        let prompt = self
+            .asset_loader
+            .string(prompt_id as i32)
+            .map(clean_dialog_markup)
+            .unwrap_or_default();
+        let mut options = Vec::new();
+        for id in [opt1 as i32, opt2 as i32, opt3 as i32] {
+            if id <= 0 {
+                continue;
+            }
+            if let Some(raw) = self.asset_loader.string(id) {
+                let text = clean_dialog_markup(raw);
+                if !text.trim().is_empty() {
+                    options.push(text);
+                }
+            }
+        }
+        if options.is_empty() {
+            options.push("继续".to_string());
+        }
+        log::info!(
+            "PAL5: ui.DialogChoose(flag={}, cb={}, prompt='{}', options={:?})",
+            flag_id as i32,
+            callback_script_id as u32,
+            prompt,
+            options
+        );
+        self.player_control = false;
+        self.active_choice = Some(ActiveChoice {
+            prompt,
+            flag_id: flag_id as i32,
+            callback_script_id: callback_script_id.max(0.0) as u32,
+            options,
+            selected: 0,
+        });
+    }
+
+    pub fn ui_popo_choose(
+        &mut self,
+        prompt_id: i32,
+        flag_id: i32,
+        callback_script_id: u32,
+        opt_ids: &[i32],
+    ) {
+        let prompt = self
+            .asset_loader
+            .string(prompt_id)
+            .map(clean_dialog_markup)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "请选择".to_string());
+        let mut options = Vec::new();
+        for (i, &id) in opt_ids.iter().enumerate() {
+            let text = self
+                .asset_loader
+                .string(id)
+                .map(clean_dialog_markup)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("选项 {} (#{})", i + 1, id));
+            options.push(text);
+        }
+        if options.is_empty() {
+            options.push("继续".to_string());
+        }
+        log::info!(
+            "PAL5: ui.PopoChoose(flag={}, cb={}, prompt='{}', options={:?})",
+            flag_id,
+            callback_script_id,
+            prompt,
+            options
+        );
+        self.player_control = false;
+        self.active_choice = Some(ActiveChoice {
+            prompt,
+            flag_id,
+            callback_script_id,
+            options,
+            selected: 0,
+        });
+    }
+
+    pub fn finish_choice(&mut self, one_based_index: usize) {
+        let Some(choice) = self.active_choice.take() else {
+            return;
+        };
+        let picked = one_based_index.clamp(1, choice.options.len().max(1));
+        self.flags.insert(choice.flag_id, picked as i32);
+        log::info!(
+            "PAL5: choice resolved flag[{}] = {} ('{}'), next_script={}",
+            choice.flag_id,
+            picked,
+            choice
+                .options
+                .get(picked - 1)
+                .map(String::as_str)
+                .unwrap_or(""),
+            choice.callback_script_id
+        );
+        if choice.callback_script_id != 0 {
+            self.queue_script(choice.callback_script_id);
+        }
     }
 
     pub fn battle_begin(&mut self, battle_map_id: f64, team_id: f64) {
@@ -439,6 +574,7 @@ impl Pal5ScriptContext {
             && !self.script_active
             && self.dialog.is_none()
             && self.active_battle.is_none()
+            && self.active_choice.is_none()
             && !self.is_movie_playing();
         if free_roam {
             self.update_player_exploration(delta_sec);
@@ -466,6 +602,66 @@ impl Pal5ScriptContext {
         self.update_wide_screen();
         self.update_dialog();
         self.update_battle();
+        self.update_choice();
+    }
+
+    fn update_choice(&mut self) {
+        let Some(mut choice) = self.active_choice.clone() else {
+            return;
+        };
+        let opt_count = choice.options.len().max(1);
+        let mut picked: Option<usize> = None;
+        {
+            let input = self.input_engine.borrow();
+            if input.get_key_state(Key::Up).pressed() || input.get_key_state(Key::W).pressed() {
+                choice.selected = (choice.selected + opt_count - 1) % opt_count;
+            }
+            if input.get_key_state(Key::Down).pressed() || input.get_key_state(Key::S).pressed() {
+                choice.selected = (choice.selected + 1) % opt_count;
+            }
+            if input.get_key_state(Key::Escape).pressed() {
+                picked = Some(opt_count);
+            } else if input.get_key_state(Key::Space).pressed()
+                || input.get_key_state(Key::GamePadSouth).pressed()
+            {
+                picked = Some(choice.selected + 1);
+            }
+        }
+
+        let ui = self.ui.ui();
+        let [w, h] = ui.io().display_size;
+        ui.window("pal5_choice_dialog")
+            .position([w * 0.5, h * 0.5], imgui::Condition::Always)
+            .position_pivot([0.5, 0.5])
+            .always_auto_resize(true)
+            .movable(false)
+            .resizable(false)
+            .collapsible(false)
+            .title_bar(false)
+            .bg_alpha(0.92)
+            .build(|| {
+                let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
+                if !choice.prompt.is_empty() {
+                    ui.text(&choice.prompt);
+                    ui.separator();
+                }
+                for (i, label) in choice.options.iter().enumerate() {
+                    let btn_text = if i == choice.selected {
+                        format!("> {label}")
+                    } else {
+                        format!("  {label}")
+                    };
+                    if ui.button(&btn_text) {
+                        picked = Some(i + 1);
+                    }
+                }
+            });
+
+        if let Some(one_based) = picked {
+            self.finish_choice(one_based);
+        } else if let Some(active) = self.active_choice.as_mut() {
+            active.selected = choice.selected;
+        }
     }
 
     fn update_battle(&mut self) {

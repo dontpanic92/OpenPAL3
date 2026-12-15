@@ -293,6 +293,27 @@ extern "C" fn pal5_player_get_weapon_model_id(state: *mut lua_State) -> i32 {
     2
 }
 
+extern "C" fn pal5_ui_popo_choose(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let top = lua50_32_sys::lua_gettop(state);
+        let prompt_id = lua50_32_sys::lua_tonumber(state, 1) as i32;
+        let flag_id = lua50_32_sys::lua_tonumber(state, 2) as i32;
+        let callback_script_id = lua50_32_sys::lua_tonumber(state, 3).max(0.0) as u32;
+        let count = lua50_32_sys::lua_tonumber(state, 4).max(0.0) as i32;
+        let mut opt_ids = Vec::new();
+        let max_arg = (4 + count).min(top);
+        for idx in 5..=max_arg {
+            opt_ids.push(lua50_32_sys::lua_tonumber(state, idx) as i32);
+        }
+        lua50_32_sys::lua_settop(state, 0);
+        context
+            .borrow_mut()
+            .ui_popo_choose(prompt_id, flag_id, callback_script_id, &opt_ids);
+    }
+    0
+}
+
 extern "C" fn pal5_battle_begin(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
@@ -478,6 +499,9 @@ pub fn create_lua_vm(
         a: number, b: number, c: number, d: number, e: number, f: number);
     cmd!(vm, "ui", "Dialog_t", ui_dialog_t,
         a: number, b: number, c: number, d: number, e: number, f: number);
+    cmd!(vm, "ui", "DialogChoose", ui_dialog_choose,
+        a: number, b: number, c: number, d: number, e: number, f: number);
+    vm.register_namespaced("ui", "PopoChoose", Some(pal5_ui_popo_choose));
     cmd!(vm, "ui", "Message", ui_message, t: string);
     cmd!(vm, "ui", "CloseStartMenu", ui_close_start_menu);
     cmd!(vm, "ui", "SetDialogFontSize", ui_set_dialog_font_size, a: number);
@@ -558,11 +582,9 @@ const STUBS: &[(&str, &str)] = &[
     ("effect", "MotionBlur"),
     ("effect", "SetFilterTexture"),
     ("ui", "CloseSmallRender"),
-    ("ui", "DialogChoose"),
     ("ui", "MirrorPic"),
     ("ui", "AddQuest"),
     ("ui", "FinishQuest"),
-    ("ui", "PopoChoose"),
     ("ui", "SetSmallRenderPos"),
     ("ui", "ShowHelpDlg"),
     ("ui", "ShowSmallRender"),

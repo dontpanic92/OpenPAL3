@@ -236,12 +236,17 @@ pub fn build_snapshot(ctx: &Pal5DispatchCtx) -> StateSnapshot {
         snap.script_running = !context.is_finished()
             && (context.is_script_active()
                 || context.is_movie_playing()
-                || context.is_battle_active());
+                || context.is_battle_active()
+                || context.is_choice_active());
         snap.movie_playing = context.is_movie_playing();
         if let Some((speaker, text)) = context.dialog_text() {
             snap.dialog.open = true;
             snap.dialog.text = text.to_string();
             snap.dialog.avatar = speaker.map_or(String::new(), |id| id.to_string());
+        } else if let Some((prompt, options)) = context.choice_state() {
+            snap.dialog.open = true;
+            snap.dialog.text = prompt.to_string();
+            snap.dialog.choices = options.to_vec();
         }
         let (eye, look) = context.camera_pose();
         snap.camera_eye = [eye.x, eye.y, eye.z];

@@ -233,6 +233,7 @@ impl IDirectorImpl for Pal5StoryDirector {
             advance
                 && !c.is_sleeping()
                 && !c.is_battle_active()
+                && !c.is_choice_active()
                 && (c.is_script_active() || c.has_pending_script())
         };
         if should_resume {
