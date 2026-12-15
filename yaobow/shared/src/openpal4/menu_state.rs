@@ -883,7 +883,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
 
     fn preview_texture(&self, id: i32, width: f32, height: f32, yaw: f32) -> i32 {
         let tab = self.active_tab();
-        if !(1..=2).contains(&tab) || !self.action_allowed(tab) {
+        if !matches!(tab, 1 | 2 | 4) || !self.action_allowed(tab) {
             return 0;
         }
         self.preview

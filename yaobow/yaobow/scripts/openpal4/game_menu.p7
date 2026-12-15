@@ -851,6 +851,12 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             else { if tab == 4 {
                 let delta = self.forging.paint(ui, c.x, c.y, c.scale, x, y, down, press, release, self.role);
                 if delta != 0 { self.next_role(delta); }
+                let prod = self.forging.preview_product_id();
+                if prod > 0 {
+                    self.paint_preview_rect(c, self.forging.layout.rect("ListEquipment"), prod, x, y, press, down);
+                } else {
+                    self.preview_item = 0;
+                }
             }
             else { if tab == 5 {
                 self.mission.paint(ui, c.x, c.y, c.scale, x, y, down, press, release);
@@ -1093,6 +1099,11 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let panel = layout.rect(if tab == 1 { "PropertyWindow" } else { "PanelList" });
         let bottom = if tab == 1 { self.toolbar.rect("Role").y } else { layout.rect("touxiang").y };
         let area = gui.Rect(label.x + label.w, 0.0, panel.x - label.x - label.w, bottom);
+        self.paint_preview_rect(c, area, id, x, y, press, down);
+    }
+    fn paint_preview_rect(self: &Self, c: &Canvas, area: gui.Rect,
+        id: int, x: float, y: float, press: bool, down: bool) {
+        if id <= 0 { self.preview_item = 0; return; }
         if area.w <= 0.0 || area.h <= 0.0 { return; }
         if self.preview_item != id {
             self.preview_item = id; self.preview_yaw = -0.1745329252;

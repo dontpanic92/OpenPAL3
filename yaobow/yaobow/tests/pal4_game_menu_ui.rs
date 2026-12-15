@@ -7869,6 +7869,15 @@ fn forging_tab_renders_native_captions_headers_columns_and_list_brushes() {
         )),
         "Found mode draws the selected prescription's product name inside StaticEquipmentCaption"
     );
+    assert!(
+        matches!(
+            h.host
+                .call_returning_data("preview_item", vec![h.menu.clone()])
+                .unwrap(),
+            Data::Int(3502)
+        ),
+        "Found mode binds the selected prescription's product for 3D offscreen preview"
+    );
     assert!(has_tex(&mode0_calls, 9500), "gy0:xian separator drawn");
     assert!(
         has_tex(&mode0_calls, 9501),

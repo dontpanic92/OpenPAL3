@@ -7222,12 +7222,13 @@ Inspection of owned `pal4_dump.exe` (`0x00492dc0..0x00493340`,
   `zi0:duanyetupu` (Smithery), and `zi0:zhulingtupu` (AddMagic).
 - `StaticEquipmentCaption` & `ButtonLeft`/`ButtonRight` (`0x0049a01e..0x0049a81a`,
   `0x00497680..0x00497c80`): in Found mode (`mode == 0`), `ButtonLeft`,
-  `ButtonRight`, and `StaticEquipmentCaption`'s default XML image are hidden and
+  `ButtonRight`, and `StaticEquipmentCaption`'s default XML image are hidden,
   the selected prescription's product name is drawn inside
-  `StaticEquipmentCaption`; in Smithery/AddMagic modes (`mode > 0`),
-  `StaticEquipmentCaption` switches to the active equipment's `zi0` category
-  image (`jian`, `shuangjian`, `qing`, `toubufanju`, `shengtifangju`,
-  `zhubufangju`, `peidaia`) or hides when empty.
+  `StaticEquipmentCaption`, and the product's rotating 3D offscreen preview is
+  rendered inside `ListEquipment`'s rect via `paint_preview_rect`; in
+  Smithery/AddMagic modes (`mode > 0`), `StaticEquipmentCaption` switches to
+  the active equipment's `zi0` category image (`jian`, `shuangjian`, `qing`,
+  `toubufanju`, `shengtifangju`, `zhubufangju`, `peidaia`) or hides when empty.
 - `ListPrescription` columns (`0x00498441..0x00498c5f`):
   - Mode 0 (Found): `0.50` `zi0:mingcheng` (37×17), `0.197` `zi0:leibie`
     (37×17), `0.197` `zi0:dengji` (37×17).

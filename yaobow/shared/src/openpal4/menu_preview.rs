@@ -157,7 +157,7 @@ impl Pal4MenuPreview {
                 .context("unknown property")?;
             (&item.model, &item.texture)
         } else {
-            ensure!(request.tab == 2, "unsupported preview tab");
+            ensure!(matches!(request.tab, 2 | 4), "unsupported preview tab");
             let item = self
                 .catalog
                 .equipment
@@ -165,8 +165,12 @@ impl Pal4MenuPreview {
                 .context("unknown equipment")?;
             (&item.model, &item.texture)
         };
-        let (path, chunks) =
-            read_preview_model(self.loader.vfs(), request.tab == 2, model, texture)?;
+        let (path, chunks) = read_preview_model(
+            self.loader.vfs(),
+            matches!(request.tab, 2 | 4),
+            model,
+            texture,
+        )?;
         let factory = self.loader.component_factory();
         let resolver = PreviewTextureResolver;
         let mut config = DffLoaderConfig::new(&resolver);

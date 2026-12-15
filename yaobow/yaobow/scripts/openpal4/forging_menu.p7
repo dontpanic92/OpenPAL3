@@ -39,6 +39,15 @@ pub struct ForgingMenu(
         self.layout.image("StaticPrescriptionCaption", 0, "zi0", "rongzhutupu");
     }
 
+    pub fn preview_product_id(self: &Self) -> int {
+        if self.mode != 0 { return 0; }
+        let count = self.game.prescription_count(0);
+        if count <= 0 || self.selected < 0 || self.selected >= count { return 0; }
+        let id = self.game.prescription_id(0, self.selected);
+        if id <= 0 { return 0; }
+        self.game.prescription_product(id)
+    }
+
     pub fn reset(self: &Self) {
         self.mode = 0;
         self.selected = 0;
