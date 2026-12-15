@@ -362,6 +362,20 @@ impl Harness {
                     }
                     menu.minimap_frame = frame;
                 }
+                pub fn record_forging_list_art(menu: &GameMenu) {
+                    let mut sprites: array<&native.Sprite> = [];
+                    for i in Range(0,22) {
+                        sprites.push(&native.Sprite(9500+i,0.0,0.0,1.0,1.0));
+                    }
+                    menu.forging.list_sprites = sprites;
+                }
+                pub fn record_mission_list_art(menu: &GameMenu) {
+                    let mut sprites: array<&native.Sprite> = [];
+                    for i in Range(0,16) {
+                        sprites.push(&native.Sprite(9600+i,0.0,0.0,1.0,1.0));
+                    }
+                    menu.mission.list_sprites = sprites;
+                }
                 pub fn minimap_visible(menu: &GameMenu) -> int { if menu.minimap_visible { 1 } else { 0 } }
                 pub fn prepare_minimap_for_test(menu: &GameMenu) { menu.prepare_minimap(); }
                 "#,
@@ -406,6 +420,8 @@ impl Harness {
                 anchor(menu.forging.layout, "ButtonFound",724.0,165.0,65.0,65.0);
                 anchor(menu.forging.layout, "ButtonSmithery",724.0,221.0,65.0,65.0);
                 anchor(menu.forging.layout, "ButtonAddMagic",724.0,273.0,65.0,65.0);
+                anchor(menu.forging.layout, "StaticEquipmentCaption",136.0,10.0,140.0,20.0);
+                anchor(menu.forging.layout, "ListEquipment",39.0,35.0,306.0,189.0);
                 anchor(menu.forging.layout, "ListPrescription",377.0,35.0,306.0,189.0);
                 anchor(menu.forging.layout, "EditPrescriptionInfo",387.0,249.0,292.0,99.0);
                 anchor(menu.forging.layout, "EditPrescriptionAttr",387.0,379.0,292.0,127.0);
@@ -568,6 +584,8 @@ impl Harness {
             pub fn record_equipment_portraits(menu: &game_menu.GameMenu) { game_menu.record_equipment_portraits(menu); }
             pub fn record_status_role_art(menu: &game_menu.GameMenu) { game_menu.record_status_role_art(menu); }
             pub fn record_minimap_hud_art(menu: &game_menu.GameMenu) { game_menu.record_minimap_hud_art(menu); }
+            pub fn record_forging_list_art(menu: &game_menu.GameMenu) { game_menu.record_forging_list_art(menu); }
+            pub fn record_mission_list_art(menu: &game_menu.GameMenu) { game_menu.record_mission_list_art(menu); }
             pub fn minimap_visible(menu: &game_menu.GameMenu) -> int { game_menu.minimap_visible(menu) }
             pub fn prepare_minimap_for_test(menu: &game_menu.GameMenu) { game_menu.prepare_minimap_for_test(menu); }
             pub fn frame(menu: &game_menu.GameMenu, ui: &radiance.IUiHost, x: float, y: float, down: bool) -> int {
@@ -7510,6 +7528,9 @@ fn mission_tab_filters_active_missions_and_unlocked_stories_from_globals() {
         let id = h.host.intern(ui);
         let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
         h.host.root(ui.clone());
+        h.host
+            .call_void("record_mission_list_art", vec![h.menu.clone()])
+            .unwrap();
 
         assert!(h.bridge.tab_enabled(5));
         assert!(h.bridge.open(5));
@@ -7544,11 +7565,49 @@ fn mission_tab_filters_active_missions_and_unlocked_stories_from_globals() {
         assert!(!has_text("未解锁章节"));
         assert!(has_text("黄山青鸾峰上拜祭亡父"));
 
-        // Click second story row -> updates ListStory memo.
-        h.click(&ui, ox + 450. * scale, 100. * scale);
+        // Click second story row -> updates ListStory memo and uses native MultiColumnList brushes.
+        h.click(&ui, ox + 450. * scale, 78. * scale);
         recorder.calls.borrow_mut().clear();
-        h.frame(ui.clone(), 0., 0., false);
+        h.frame(ui.clone(), ox + 450. * scale, 78. * scale, false);
         assert!(has_text("追赶大山猪进入石沉溪洞"));
+        let mission_calls = recorder.calls.borrow();
+        assert!(
+            !mission_calls.iter().any(|c| matches!(
+                c,
+                UiCall::FillRect { r, g, b, .. }
+                    if (*r - 0.95).abs() < 0.05 && (*g - 0.85).abs() < 0.05 && (*b - 0.35).abs() < 0.05
+            )),
+            "no fabricated yellow row fill in MissionWindow"
+        );
+        assert!(
+            mission_calls.iter().any(|c| matches!(
+                c,
+                UiCall::ImageRect {
+                    texture_com_id: 9600,
+                    ..
+                }
+            )) && mission_calls.iter().any(|c| matches!(
+                c,
+                UiCall::ImageRect {
+                    texture_com_id: 9601,
+                    ..
+                }
+            )) && mission_calls.iter().any(|c| matches!(
+                c,
+                UiCall::ImageRect {
+                    texture_com_id: 9602,
+                    ..
+                }
+            )) && mission_calls.iter().any(|c| matches!(
+                c,
+                UiCall::ImageRect {
+                    texture_com_id: 9603,
+                    ..
+                }
+            )),
+            "MissionWindow List draws native xian, selection, hover, and scrollbar track sprites"
+        );
+        drop(mission_calls);
 
         assert_eq!(
             serde_json::to_value(h.state.borrow().state()).unwrap(),
@@ -7699,6 +7758,193 @@ fn forging_tab_enforces_grants_and_atomically_crafts_founding_recipes() {
             vec![8101]
         );
     }
+}
+
+#[test]
+fn forging_tab_renders_native_captions_headers_columns_and_list_brushes() {
+    use shared::openpal4::gameplay::PrescriptionDefinition;
+    let mut custom = catalog();
+    let defs = Rc::get_mut(&mut custom).unwrap();
+    defs.prescriptions.insert(
+        8101,
+        PrescriptionDefinition {
+            id: 8101,
+            name: "锋灵刃".into(),
+            description: "铸造配方".into(),
+            property: "攻击+25".into(),
+            kind: 0,
+            equip_types: [false; 7],
+            product_id: 3502,
+            need_potential: 0,
+            skill_id: 0,
+            price: 450,
+            materials: [(3100, 2), (0, 0), (0, 0), (0, 0)],
+            bonus_stats: Default::default(),
+        },
+    );
+    defs.prescriptions.insert(
+        8000,
+        PrescriptionDefinition {
+            id: 8000,
+            name: "习武".into(),
+            description: "锻造配方".into(),
+            property: "武+20".into(),
+            kind: 1,
+            equip_types: [true, true, true, false, false, false, false],
+            product_id: 0,
+            need_potential: 3,
+            skill_id: 0,
+            price: 20,
+            materials: [(3100, 1), (0, 0), (0, 0), (0, 0)],
+            bonus_stats: Default::default(),
+        },
+    );
+    defs.prescriptions.insert(
+        8200,
+        PrescriptionDefinition {
+            id: 8200,
+            name: "灵愈".into(),
+            description: "注灵配方".into(),
+            property: "恢复精".into(),
+            kind: 2,
+            equip_types: [true, true, true, false, false, false, false],
+            product_id: 0,
+            need_potential: 2,
+            skill_id: 0,
+            price: 30,
+            materials: [(3100, 1), (0, 0), (0, 0), (0, 0)],
+            bonus_stats: Default::default(),
+        },
+    );
+    let h = Harness::with_catalog("OpenPAL4ForgingNativeChrome", custom);
+    {
+        let mut session = h.state.borrow_mut();
+        session
+            .state_mut()
+            .grant_smith_system(true, true, true, true);
+        session.state_mut().add_prescription(8101);
+        session.state_mut().add_prescription(8000);
+        session.state_mut().add_prescription(8200);
+    }
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let id = h.host.intern(ui);
+    let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    h.host.root(ui.clone());
+    h.host
+        .call_void("record_forging_list_art", vec![h.menu.clone()])
+        .unwrap();
+    assert!(h.bridge.open(4));
+    h.key(-1);
+
+    let has_tex = |calls: &[UiCall], tex: i32| -> bool {
+        calls
+            .iter()
+            .any(|call| matches!(call, UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == tex))
+    };
+    let has_yellow_fill = |calls: &[UiCall]| -> bool {
+        calls.iter().any(|call| {
+            matches!(
+                call,
+                UiCall::FillRect { r, g, b, .. }
+                    if (*r - 0.95).abs() < 0.05 && (*g - 0.85).abs() < 0.05 && (*b - 0.35).abs() < 0.05
+            )
+        })
+    };
+
+    // Mode 0 (Found): 3-column ListPrescription (name / category / level), native headers/brushes/scrollbar, product name in StaticEquipmentCaption, no yellow FillRect.
+    recorder.calls.borrow_mut().clear();
+    h.frame(ui.clone(), 450., 70., false);
+    let mode0_calls = recorder.calls.borrow().clone();
+    assert!(
+        !has_yellow_fill(&mode0_calls),
+        "no fabricated yellow row fill in Found mode"
+    );
+    let expected_product_name = h.bridge.item_name(3502);
+    assert!(
+        mode0_calls.iter().any(|call| matches!(
+            call,
+            UiCall::TextAt { x, y, s, .. }
+                if *s == expected_product_name && (*x - 136.).abs() < 2. && (*y - 14.).abs() < 2.
+        )),
+        "Found mode draws the selected prescription's product name inside StaticEquipmentCaption"
+    );
+    assert!(has_tex(&mode0_calls, 9500), "gy0:xian separator drawn");
+    assert!(
+        has_tex(&mode0_calls, 9501),
+        "OiramLook:MultiListSelectionBrush drawn"
+    );
+    assert!(
+        has_tex(&mode0_calls, 9502),
+        "gy0:xuanzhekuang hover brush drawn"
+    );
+    assert!(
+        has_tex(&mode0_calls, 9503),
+        "MultiList0:tiao scrollbar track drawn"
+    );
+    assert!(
+        has_tex(&mode0_calls, 9516),
+        "gy0:xian2 column divider drawn"
+    );
+    assert!(
+        has_tex(&mode0_calls, 9517) && has_tex(&mode0_calls, 9518) && has_tex(&mode0_calls, 9519),
+        "Found mode draws mingcheng + leibie + dengji headers"
+    );
+    assert!(
+        mode0_calls
+            .iter()
+            .any(|c| matches!(c, UiCall::TextAt { s, .. } if s == "锋灵刃"))
+            && mode0_calls
+                .iter()
+                .any(|c| matches!(c, UiCall::TextAt { s, .. } if s == "剑")),
+        "Found mode renders product category column"
+    );
+
+    // Mode 1 (Smithery): draws 73x17 xuyaoqianli header, need_potential=3, and 2-col ListEquipment.
+    h.click(&ui, 750., 250.);
+    recorder.calls.borrow_mut().clear();
+    h.frame(ui.clone(), 450., 70., false);
+    let mode1_calls = recorder.calls.borrow().clone();
+    assert!(
+        !has_yellow_fill(&mode1_calls),
+        "no fabricated yellow row fill in Smithery mode"
+    );
+    assert!(
+        has_tex(&mode1_calls, 9517) && has_tex(&mode1_calls, 9520) && has_tex(&mode1_calls, 9519),
+        "Smithery mode draws xuyaoqianli on ListPrescription and dengji on ListEquipment"
+    );
+    assert!(
+        mode1_calls
+            .iter()
+            .any(|c| matches!(c, UiCall::TextAt { s, .. } if s == "习武"))
+            && mode1_calls
+                .iter()
+                .any(|c| matches!(c, UiCall::TextAt { s, .. } if s == "3")),
+        "Smithery mode renders need_potential column"
+    );
+
+    // Mode 2 (AddMagic): draws xuyaolingxu header and renders need_potential=2.
+    h.click(&ui, 750., 300.);
+    recorder.calls.borrow_mut().clear();
+    h.frame(ui.clone(), 450., 70., false);
+    let mode2_calls = recorder.calls.borrow().clone();
+    assert!(
+        !has_yellow_fill(&mode2_calls),
+        "no fabricated yellow row fill in AddMagic mode"
+    );
+    assert!(
+        has_tex(&mode2_calls, 9521),
+        "AddMagic mode draws xuyaolingxu header"
+    );
+    assert!(
+        mode2_calls
+            .iter()
+            .any(|c| matches!(c, UiCall::TextAt { s, .. } if s == "灵愈"))
+            && mode2_calls
+                .iter()
+                .any(|c| matches!(c, UiCall::TextAt { s, .. } if s == "2")),
+        "AddMagic mode renders need_potential column"
+    );
 }
 
 #[test]

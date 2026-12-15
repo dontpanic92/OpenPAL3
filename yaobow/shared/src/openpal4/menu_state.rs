@@ -791,6 +791,28 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             .map_or(0, |recipe| recipe.product_id)
     }
 
+    fn prescription_need_potential(&self, id: i32) -> i32 {
+        self.catalog
+            .prescriptions
+            .get(&id)
+            .map_or(0, |recipe| recipe.need_potential)
+    }
+
+    fn equipment_kind(&self, id: i32) -> i32 {
+        self.catalog
+            .equipment
+            .get(&id)
+            .map_or(-1, |equip| match equip.kind {
+                EquipmentType::Sword => 0,
+                EquipmentType::DualSwords => 1,
+                EquipmentType::Zither => 2,
+                EquipmentType::Head => 3,
+                EquipmentType::Body => 4,
+                EquipmentType::Feet => 5,
+                EquipmentType::Accessory => 6,
+            })
+    }
+
     fn can_forge(&self, id: i32) -> bool {
         if !self.action_allowed(4) {
             return false;

@@ -7210,6 +7210,61 @@ Validation: `forged_equipment_survives_unequip_swap_preview_and_prunes_on_discar
 `cargo check -p shared -p yaobow --all-targets`, and `cargo build -p yaobow`
 passed.
 
+### `SmithWindow` and `MissionWindow` Native `MultiColumnList` Parity
+
+Inspection of owned `pal4_dump.exe` (`0x00492dc0..0x00493340`,
+`0x00496750..0x0049de00`), `SmithWindow.xml`, `MissionWindow.xml`, and
+`zi_0.imageset` confirmed:
+
+- `SmithWindow` sets left vertical banner `zuozi` to `zi0:zhuzao` (51×236,
+  `0x004971ac`) instead of XML default `zi0:duanye`, and switches
+  `StaticPrescriptionCaption` (92×20) per mode: `zi0:rongzhutupu` (Found),
+  `zi0:duanyetupu` (Smithery), and `zi0:zhulingtupu` (AddMagic).
+- `StaticEquipmentCaption` & `ButtonLeft`/`ButtonRight` (`0x0049a01e..0x0049a81a`,
+  `0x00497680..0x00497c80`): in Found mode (`mode == 0`), `ButtonLeft`,
+  `ButtonRight`, and `StaticEquipmentCaption`'s default XML image are hidden and
+  the selected prescription's product name is drawn inside
+  `StaticEquipmentCaption`; in Smithery/AddMagic modes (`mode > 0`),
+  `StaticEquipmentCaption` switches to the active equipment's `zi0` category
+  image (`jian`, `shuangjian`, `qing`, `toubufanju`, `shengtifangju`,
+  `zhubufangju`, `peidaia`) or hides when empty.
+- `ListPrescription` columns (`0x00498441..0x00498c5f`):
+  - Mode 0 (Found): `0.50` `zi0:mingcheng` (37×17), `0.197` `zi0:leibie`
+    (37×17), `0.197` `zi0:dengji` (37×17).
+  - Mode 1 (Smithery): `0.50` `zi0:mingcheng` (37×17), `0.395`
+    `zi0:xuyaoqianli` (73×17).
+  - Mode 2 (AddMagic): `0.50` `zi0:mingcheng` (37×17), `0.395`
+    `zi0:xuyaolingxu` (73×17).
+- `ListEquipment` columns (`0x0049a9c4..0x0049ab4d`): `0.50` `zi0:mingcheng`
+  (37×17), `0.395` `zi0:dengji` (37×17).
+- `MissionWindow` `List` sets `ShowHeader="False"` (titled by `ImageLabel`
+  `zi0:renwubiaoti` / `zi0:juqingzhangjie`), and both `SmithWindow` and
+  `MissionWindow` lists use `OiramLook:MultiListSelectionBrush`,
+  `gy0:xuanzhekuang`, `gy0:xian`, `gy0:xian2`, and `MultiList0` scrollbar
+  sprites (`tiao`, `fangjiao*`, `hk1..3`, `hkl1..3`).
+
+In `crosscom/idl/openpal4.idl`, `yaobow/shared/src/openpal4/menu_state.rs`,
+`yaobow/yaobow/scripts/openpal4/forging_menu.p7`, and
+`yaobow/yaobow/scripts/openpal4/mission_menu.p7`:
+
+- Added `IPal4MenuState::prescription_need_potential(id)` and
+  `IPal4MenuState::equipment_kind(id)`.
+- Replaced fabricated yellow `fill_rect` row highlights in both
+  `forging_menu.p7` and `mission_menu.p7` with native `MultiColumnList`
+  row separators, column dividers, selection/hover brushes, and `MultiList0`
+  scrollbars.
+- Updated `forging_menu.p7` to set `zuozi` (`zi0:zhuzao`), switch
+  `StaticPrescriptionCaption` per mode, paint native `zi0` column headers, and
+  render all columns for `ListPrescription` and `ListEquipment`.
+- Updated `mission_menu.p7` to respect `ShowHeader="False"` row geometry
+  (`list.y + 4.0`).
+
+Validation: `forging_tab_renders_native_captions_headers_columns_and_list_brushes`,
+`mission_tab_filters_active_missions_and_unlocked_stories_from_globals`, full
+75-test `pal4_game_menu_ui` suite, `cargo test -p shared --features pal4 --lib openpal4`,
+`cargo fmt --all -- --check`, `cargo check -p shared -p yaobow --all-targets`,
+and `cargo build -p yaobow`.
+
 
 
 

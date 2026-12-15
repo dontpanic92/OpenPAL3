@@ -8,14 +8,35 @@ pub struct ForgingMenu(
     pub game: &openpal4.IPal4MenuState,
     pub input: &scripting_services.IInputService,
     pub layout: &native.NativeLayout,
+    pub list_sprites: array<&native.Sprite>,
     pub mode: int,
     pub selected: int,
     pub equip_slot: int,
     pub scroll_y: float,
+    hovered_rx: int,
+    hovered_eq: int,
     held: int,
 ) {
     pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.layout = native.make(layout);
+        self.layout.image("zuozi", 0, "zi0", "zhuzao");
+        let images: array<string> = [
+            "xian", "MultiListSelectionBrush", "xuanzhekuang", "tiao",
+            "fangjiao", "fangjiao1", "fangjiao2", "fangjiaob", "fangjiaob1", "fangjiaob2",
+            "hk1", "hk2", "hk3", "hkl1", "hkl2", "hkl3", "xian2",
+            "mingcheng", "leibie", "dengji", "xuyaoqianli", "xuyaolingxu"
+        ];
+        let mut sprites: array<&native.Sprite> = [];
+        for i in Range(0, images.len()) {
+            let set_name = if i == 1 { "OiramLook" } else {
+                if i >= 17 { "zi0" } else {
+                    if i < 3 || i == 16 { "gy0" } else { "MultiList0" }
+                }
+            };
+            sprites.push(native.capture(self.layout, "StaticPrescriptionCaption", set_name, images[i]));
+        }
+        self.list_sprites = sprites;
+        self.layout.image("StaticPrescriptionCaption", 0, "zi0", "rongzhutupu");
     }
 
     pub fn reset(self: &Self) {
@@ -23,6 +44,8 @@ pub struct ForgingMenu(
         self.selected = 0;
         self.equip_slot = 0;
         self.scroll_y = 0.0;
+        self.hovered_rx = -1;
+        self.hovered_eq = -1;
         self.held = -1;
     }
 
@@ -33,22 +56,28 @@ pub struct ForgingMenu(
         release && self.held == key && native.contains(rect, x, y)
     }
 
-    fn visible(self: &Self, id: int) -> bool {
+    fn visible(self: &Self, id: int, has_eq_caption: bool) -> bool {
         let name = self.layout.names[id];
         if name == "ImgDisusedMask" || name == "StaticImageSystemBar" || name == "anniu" {
+            return false;
+        }
+        if self.mode == 0 && (name == "ButtonLeft" || name == "ButtonRight" || name == "StaticEquipmentCaption") {
+            return false;
+        }
+        if self.mode > 0 && name == "StaticEquipmentCaption" && !has_eq_caption {
             return false;
         }
         true
     }
 
     fn draw_layout(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
-        x: float, y: float, down: bool, can_act: bool) {
+        x: float, y: float, down: bool, can_act: bool, has_eq_caption: bool) {
         if self.layout.handle == null { return; }
         let handle = self.layout.handle!;
         let mode_buttons: array<string> = ["ButtonFound", "ButtonSmithery", "ButtonAddMagic"];
         for i in Range(0, handle.draw_count()) {
             let id = handle.draw_window_id(i);
-            if !self.visible(id) { continue; }
+            if !self.visible(id, has_eq_caption) { continue; }
             let name = self.layout.names[id];
             let mut enabled = true;
             let mut selected = false;
@@ -130,6 +159,77 @@ pub struct ForgingMenu(
         });
     }
 
+    fn paint_header_col(self: &Self, ui: &radiance.IUiHost, header_y: float, header_h: float,
+        col_x: float, seg_w: float, label_idx: int, label_w: float,
+        ox: float, oy: float, scale: float) {
+        if seg_w <= 0.0 { return; }
+        self.list_sprites[16].draw(ui, gui.Rect(col_x + seg_w - 2.0, header_y, 2.0, header_h), ox, oy, scale);
+        self.list_sprites[label_idx].draw(ui, gui.Rect(
+            col_x + (seg_w - label_w - 5.0) * 0.5, header_y + 2.5, label_w, 17.0), ox, oy, scale);
+    }
+
+    fn paint_header(self: &Self, ui: &radiance.IUiHost, list: gui.Rect,
+        w0: float, w1: float, w2: float,
+        l0: int, l1: int, l2: int,
+        lw0: float, lw1: float, lw2: float,
+        ox: float, oy: float, scale: float) {
+        if self.list_sprites.len() < 22 { return; }
+        let header = gui.Rect(list.x + 2.0, list.y + 2.0, max(0.0, list.w - 36.0), 22.0);
+        if header.w <= 0.0 { return; }
+        let s0 = w0 * list.w;
+        let s1 = w1 * list.w;
+        let s2 = w2 * list.w;
+        self.paint_header_col(ui, header.y, header.h, header.x, s0, l0, lw0, ox, oy, scale);
+        self.paint_header_col(ui, header.y, header.h, header.x + s0, s1, l1, lw1, ox, oy, scale);
+        if w2 > 0.0 {
+            self.paint_header_col(ui, header.y, header.h, header.x + s0 + s1, s2, l2, lw2, ox, oy, scale);
+        }
+        let body_w = max(0.0, list.w - 34.0);
+        self.list_sprites[0].draw(ui, gui.Rect(list.x + 2.0, list.y + 24.0, body_w, 4.0), ox, oy, scale);
+    }
+
+    fn paint_dividers(self: &Self, ui: &radiance.IUiHost, list: gui.Rect, body: gui.Rect,
+        w0: float, w1: float, w2: float, ox: float, oy: float, scale: float) {
+        if self.list_sprites.len() < 17 { return; }
+        let s0 = w0 * list.w;
+        let s1 = w1 * list.w;
+        let s2 = w2 * list.w;
+        self.list_sprites[16].draw(ui, gui.Rect(body.x + s0 - 2.0, body.y, 2.0, body.h), ox, oy, scale);
+        self.list_sprites[16].draw(ui, gui.Rect(body.x + s0 + s1 - 2.0, body.y, 2.0, body.h), ox, oy, scale);
+        if w2 > 0.0 {
+            self.list_sprites[16].draw(ui, gui.Rect(body.x + s0 + s1 + s2 - 2.0, body.y, 2.0, body.h), ox, oy, scale);
+        }
+    }
+
+    fn paint_scrollbar(self: &Self, ui: &radiance.IUiHost, list: gui.Rect,
+        content_h: float, scroll_y: float, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool) {
+        if self.list_sprites.len() < 16 { return; }
+        let bar_x = list.x + list.w - 34.0;
+        let up = gui.Rect(bar_x, list.y, 34.0, 29.0);
+        let dn = gui.Rect(bar_x, list.y + list.h - 29.0, 34.0, 29.0);
+        let track = gui.Rect(bar_x + 15.0, list.y + 29.0, 5.0, max(0.0, list.h - 58.0));
+        self.list_sprites[3].draw(ui, track, ox, oy, scale);
+        let up_s = if native.contains(up, x, y) { if down { 6 } else { 5 } } else { 4 };
+        let dn_s = if native.contains(dn, x, y) { if down { 9 } else { 8 } } else { 7 };
+        self.list_sprites[up_s].draw(ui, up, ox, oy, scale);
+        self.list_sprites[dn_s].draw(ui, dn, ox, oy, scale);
+        let page = max(1.0, list.h - 26.0);
+        let max_scroll = max(0.0, content_h - page);
+        if max_scroll <= 0.0 || track.h < 22.0 { return; }
+        let thumb_h = max(22.0, min(track.h, track.h * (page / max(page, content_h))));
+        let thumb_y = track.y + (track.h - thumb_h) * (scroll_y / max_scroll);
+        let thumb = gui.Rect(bar_x + 11.0, thumb_y, 12.0, thumb_h);
+        let active = native.contains(thumb, x, y);
+        let base = if active { 13 } else { 10 };
+        let mid_h = max(0.0, thumb.h - 22.0);
+        self.list_sprites[base].draw(ui, gui.Rect(thumb.x, thumb.y, 12.0, 11.0), ox, oy, scale);
+        if mid_h > 0.0 {
+            self.list_sprites[base + 1].draw(ui, gui.Rect(thumb.x, thumb.y + 11.0, 12.0, mid_h), ox, oy, scale);
+        }
+        self.list_sprites[base + 2].draw(ui, gui.Rect(thumb.x, thumb.y + thumb.h - 11.0, 12.0, 11.0), ox, oy, scale);
+    }
+
     pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
         x: float, y: float, down: bool, press: bool, release: bool, role: int) -> int {
         let mut role_delta = 0;
@@ -142,43 +242,99 @@ pub struct ForgingMenu(
             self.game.can_apply_smith(role, self.equip_slot, selected_id)
         };
 
-        self.draw_layout(ui, ox, oy, scale, x, y, down, can_act);
-        if self.hit(6050, self.layout.rect("ButtonLeft"), true, x, y, press, release) { role_delta = -1; }
-        if self.hit(6051, self.layout.rect("ButtonRight"), true, x, y, press, release) { role_delta = 1; }
+        let caption = if self.mode == 0 { "rongzhutupu" } else {
+            if self.mode == 1 { "duanyetupu" } else { "zhulingtupu" }
+        };
+        self.layout.image("StaticPrescriptionCaption", 0, "zi0", caption);
+        let mut has_eq_caption = false;
+        if self.mode > 0 {
+            let eq_id = self.game.equipped_item(role, self.equip_slot);
+            if eq_id > 0 {
+                let kind = self.game.equipment_kind(eq_id);
+                let eq_cap = if kind == 0 { "jian" } else {
+                    if kind == 1 { "shuangjian" } else {
+                        if kind == 2 { "qing" } else {
+                            if kind == 3 { "toubufanju" } else {
+                                if kind == 4 { "shengtifangju" } else {
+                                    if kind == 5 { "zhubufangju" } else { "peidaia" }
+                                }
+                            }
+                        }
+                    }
+                };
+                self.layout.image("StaticEquipmentCaption", 0, "zi0", eq_cap);
+                has_eq_caption = true;
+            }
+        }
+        self.draw_layout(ui, ox, oy, scale, x, y, down, can_act, has_eq_caption);
+        if self.mode == 0 && selected_id > 0 {
+            let prod = self.game.prescription_product(selected_id);
+            if prod > 0 {
+                let cap_rect = self.layout.rect("StaticEquipmentCaption");
+                if cap_rect.w > 0.0 && cap_rect.h > 0.0 {
+                    let pname = self.game.item_name(prod);
+                    ui.text_at_native(1, ox + cap_rect.x * scale, oy + (cap_rect.y + 4.0) * scale,
+                        13.0 * scale, cap_rect.w * scale, 0.0, 0.0, 0.0, 0.0, 1.0, pname);
+                }
+            }
+        }
+        if self.mode > 0 {
+            if self.hit(6050, self.layout.rect("ButtonLeft"), true, x, y, press, release) { role_delta = -1; }
+            if self.hit(6051, self.layout.rect("ButtonRight"), true, x, y, press, release) { role_delta = 1; }
+        }
 
         let mode_buttons: array<string> = ["ButtonFound", "ButtonSmithery", "ButtonAddMagic"];
         for m in Range(0, 3) {
             if self.hit(6100 + m, self.layout.rect(mode_buttons[m]),
                 self.game.smith_mode_granted(m), x, y, press, release) {
                 self.mode = m; self.selected = 0; self.scroll_y = 0.0;
+                self.hovered_rx = -1; self.hovered_eq = -1;
             }
         }
 
+        let eq_list = self.layout.rect("ListEquipment");
         if self.mode > 0 {
-            let eq_list = self.layout.rect("ListEquipment");
+            self.paint_header(ui, eq_list, 0.50, 0.395, 0.0, 17, 19, 0, 37.0, 37.0, 0.0, ox, oy, scale);
             let eq_body = gui.Rect(eq_list.x + 2.0, eq_list.y + 28.0,
                 max(0.0, eq_list.w - 34.0), max(0.0, eq_list.h - 30.0));
             if eq_body.w > 0.0 && eq_body.h > 0.0 {
+                self.hovered_eq = -1;
                 ui.clip_rect(ox + eq_body.x * scale, oy + eq_body.y * scale,
                     ox + (eq_body.x + eq_body.w) * scale, oy + (eq_body.y + eq_body.h) * scale, () => {
+                    self.paint_dividers(ui, eq_list, eq_body, 0.50, 0.395, 0.0, ox, oy, scale);
+                    let col1_x = eq_body.x + 0.50 * eq_list.w;
+                    let col1_w = 0.395 * eq_list.w;
                     for slot in Range(0, 6) {
                         let item_id = self.game.equipped_item(role, slot);
                         if item_id <= 0 { continue; }
                         let row_y = eq_body.y + (slot as float) * 27.0;
                         let hit_rect = gui.Rect(eq_body.x, row_y, eq_body.w, 27.0);
+                        if native.contains(eq_body, x, y) && native.contains(hit_rect, x, y) {
+                            self.hovered_eq = slot;
+                        }
                         if self.hit(6400 + slot, hit_rect, native.contains(eq_body, x, y), x, y, press, release) {
                             self.equip_slot = slot;
                         }
-                        if slot == self.equip_slot {
-                            ui.fill_rect(ox + eq_body.x * scale, oy + (row_y + 2.0) * scale,
-                                ox + (eq_body.x + eq_body.w) * scale, oy + (row_y + 26.0) * scale,
-                                0.95, 0.85, 0.35, 0.35);
+                        let brush_rect = gui.Rect(eq_body.x, row_y + 2.0, eq_body.w, 24.0);
+                        if slot == self.equip_slot && self.list_sprites.len() > 1 {
+                            self.list_sprites[1].draw(ui, brush_rect, ox, oy, scale);
+                        }
+                        if slot == self.hovered_eq && self.list_sprites.len() > 2 {
+                            self.list_sprites[2].draw(ui, brush_rect, ox, oy, scale);
+                        }
+                        if self.list_sprites.len() > 0 {
+                            self.list_sprites[0].draw(ui, gui.Rect(eq_body.x, row_y + 25.0, eq_body.w, 4.0), ox, oy, scale);
                         }
                         ui.text_at_native(1, ox + (eq_body.x + 7.0) * scale, oy + (row_y + 8.0) * scale,
                             13.0 * scale, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, self.game.item_name(item_id));
+                        let lvl = self.game.equipment_level_limit(role, item_id);
+                        ui.text_at_native(1, ox + (col1_x + (col1_w - 18.0) * 0.5) * scale,
+                            oy + (row_y + 8.0) * scale, 13.0 * scale, 0.0, 0.0,
+                            0.0, 0.0, 0.0, 1.0, number(lvl));
                     }
                 });
             }
+            self.paint_scrollbar(ui, eq_list, 6.0 * 27.0, 0.0, ox, oy, scale, x, y, down);
             let eq_id = self.game.equipped_item(role, self.equip_slot);
             if eq_id > 0 {
                 self.formatted(ui, "EditEquipmentInfo", self.game.item_description(eq_id), ox, oy, scale);
@@ -192,6 +348,12 @@ pub struct ForgingMenu(
         }
 
         let list = self.layout.rect("ListPrescription");
+        let rx_w0 = 0.50;
+        let rx_w1 = if self.mode == 0 { 0.197 } else { 0.395 };
+        let rx_w2 = if self.mode == 0 { 0.197 } else { 0.0 };
+        let rx_l1 = if self.mode == 0 { 18 } else { if self.mode == 1 { 20 } else { 21 } };
+        let rx_lw1 = if self.mode == 0 { 37.0 } else { 73.0 };
+        self.paint_header(ui, list, rx_w0, rx_w1, rx_w2, 17, rx_l1, 19, 37.0, rx_lw1, 37.0, ox, oy, scale);
         let body = gui.Rect(list.x + 2.0, list.y + 28.0, max(0.0, list.w - 34.0), max(0.0, list.h - 30.0));
         if native.contains(list, x, y) {
             let wheel = ui.mouse_wheel();
@@ -204,27 +366,58 @@ pub struct ForgingMenu(
         if self.selected >= count { self.selected = max(0, count - 1); }
 
         if body.w > 0.0 && body.h > 0.0 {
+            self.hovered_rx = -1;
             ui.clip_rect(ox + body.x * scale, oy + body.y * scale,
                 ox + (body.x + body.w) * scale, oy + (body.y + body.h) * scale, () => {
+                self.paint_dividers(ui, list, body, rx_w0, rx_w1, rx_w2, ox, oy, scale);
+                let col1_x = body.x + rx_w0 * list.w;
+                let col1_w = rx_w1 * list.w;
+                let col2_x = col1_x + col1_w;
+                let col2_w = rx_w2 * list.w;
                 for index in Range(0, count) {
                     let row_y = body.y + (index as float) * 27.0 - self.scroll_y;
                     if row_y + 27.0 < body.y || row_y > body.y + body.h { continue; }
                     let hit_rect = gui.Rect(body.x, row_y, body.w, 27.0);
+                    if native.contains(body, x, y) && native.contains(hit_rect, x, y) {
+                        self.hovered_rx = index;
+                    }
                     if self.hit(6200 + index, hit_rect, native.contains(body, x, y), x, y, press, release) {
                         self.selected = index;
                     }
-                    if index == self.selected {
-                        ui.fill_rect(ox + body.x * scale, oy + (row_y + 2.0) * scale,
-                            ox + (body.x + body.w) * scale, oy + (row_y + 26.0) * scale,
-                            0.95, 0.85, 0.35, 0.35);
+                    let brush_rect = gui.Rect(body.x, row_y + 2.0, body.w, 24.0);
+                    if index == self.selected && self.list_sprites.len() > 1 {
+                        self.list_sprites[1].draw(ui, brush_rect, ox, oy, scale);
+                    }
+                    if index == self.hovered_rx && self.list_sprites.len() > 2 {
+                        self.list_sprites[2].draw(ui, brush_rect, ox, oy, scale);
+                    }
+                    if self.list_sprites.len() > 0 {
+                        self.list_sprites[0].draw(ui, gui.Rect(body.x, row_y + 25.0, body.w, 4.0), ox, oy, scale);
                     }
                     let id = self.game.prescription_id(self.mode, index);
                     let gray = if self.mode == 0 && !self.game.can_forge(id) { 0.5 } else { 0.0 };
                     ui.text_at_native(1, ox + (body.x + 7.0) * scale, oy + (row_y + 8.0) * scale,
                         13.0 * scale, 0.0, 0.0, gray, gray, gray, 1.0, self.game.prescription_name(id));
+                    if self.mode == 0 {
+                        let prod = self.game.prescription_product(id);
+                        let kind = equipment_kind_label(self.game.equipment_kind(prod));
+                        let lvl = number(self.game.equipment_level_limit(role, prod));
+                        ui.text_at_native(1, ox + (col1_x + (col1_w - 26.0) * 0.5) * scale,
+                            oy + (row_y + 8.0) * scale, 13.0 * scale, 0.0, 0.0,
+                            gray, gray, gray, 1.0, kind);
+                        ui.text_at_native(1, ox + (col2_x + (col2_w - 18.0) * 0.5) * scale,
+                            oy + (row_y + 8.0) * scale, 13.0 * scale, 0.0, 0.0,
+                            gray, gray, gray, 1.0, lvl);
+                    } else {
+                        let need = number(self.game.prescription_need_potential(id));
+                        ui.text_at_native(1, ox + (col1_x + (col1_w - 18.0) * 0.5) * scale,
+                            oy + (row_y + 8.0) * scale, 13.0 * scale, 0.0, 0.0,
+                            gray, gray, gray, 1.0, need);
+                    }
                 }
             });
         }
+        self.paint_scrollbar(ui, list, (count as float) * 27.0, self.scroll_y, ox, oy, scale, x, y, down);
 
         let selected_id = if count > 0 { self.game.prescription_id(self.mode, self.selected) } else { 0 };
         let can_act = selected_id > 0 && if self.mode == 0 {
@@ -266,7 +459,18 @@ pub struct ForgingMenu(
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &ForgingMenu {
-    return &ForgingMenu(game, input, native.make(null), 0, 0, 0, 0.0, -1);
+    return &ForgingMenu(game, input, native.make(null), [], 0, 0, 0, 0.0, -1, -1, -1);
+}
+
+fn equipment_kind_label(kind: int) -> string {
+    if kind == 0 { return "剑"; }
+    if kind == 1 { return "双剑"; }
+    if kind == 2 { return "琴"; }
+    if kind == 3 { return "头部"; }
+    if kind == 4 { return "身体"; }
+    if kind == 5 { return "足部"; }
+    if kind == 6 { return "佩戴"; }
+    ""
 }
 
 fn number(n: int) -> string {

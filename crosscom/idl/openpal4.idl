@@ -209,6 +209,8 @@ interface IPal4MenuState: IUnknown {
     &str prescription_effect(int id);
     int prescription_price(int id);
     int prescription_product(int id);
+    int prescription_need_potential(int id);
+    int equipment_kind(int id);
     bool can_forge(int id);
     bool forge(int id);
     int equipped_potential_remaining(int role, int slot);

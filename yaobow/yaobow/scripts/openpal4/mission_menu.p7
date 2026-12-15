@@ -8,19 +8,36 @@ pub struct MissionMenu(
     pub game: &openpal4.IPal4MenuState,
     pub input: &scripting_services.IInputService,
     pub layout: &native.NativeLayout,
+    pub list_sprites: array<&native.Sprite>,
     pub mode: int,
     pub selected: int,
     pub scroll_y: float,
+    hovered: int,
     held: int,
 ) {
     pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.layout = native.make(layout);
+        let images: array<string> = [
+            "xian", "MultiListSelectionBrush", "xuanzhekuang", "tiao",
+            "fangjiao", "fangjiao1", "fangjiao2", "fangjiaob", "fangjiaob1", "fangjiaob2",
+            "hk1", "hk2", "hk3", "hkl1", "hkl2", "hkl3"
+        ];
+        let mut sprites: array<&native.Sprite> = [];
+        for i in Range(0, images.len()) {
+            let set_name = if i == 1 { "OiramLook" } else {
+                if i < 3 { "gy0" } else { "MultiList0" }
+            };
+            sprites.push(native.capture(self.layout, "ImageLabel", set_name, images[i]));
+        }
+        self.list_sprites = sprites;
+        self.layout.image("ImageLabel", 0, "zi0", "renwubiaoti");
     }
 
     pub fn reset(self: &Self) {
         self.mode = 0;
         self.selected = 0;
         self.scroll_y = 0.0;
+        self.hovered = -1;
         self.held = -1;
     }
 
@@ -99,6 +116,35 @@ pub struct MissionMenu(
         self.clamp_scroll();
     }
 
+    fn paint_scrollbar(self: &Self, ui: &radiance.IUiHost, list: gui.Rect,
+        content_h: float, scroll_y: float, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool) {
+        if self.list_sprites.len() < 16 { return; }
+        let bar_x = list.x + list.w - 34.0;
+        let up = gui.Rect(bar_x, list.y, 34.0, 29.0);
+        let dn = gui.Rect(bar_x, list.y + list.h - 29.0, 34.0, 29.0);
+        let track = gui.Rect(bar_x + 15.0, list.y + 29.0, 5.0, max(0.0, list.h - 58.0));
+        self.list_sprites[3].draw(ui, track, ox, oy, scale);
+        let up_s = if native.contains(up, x, y) { if down { 6 } else { 5 } } else { 4 };
+        let dn_s = if native.contains(dn, x, y) { if down { 9 } else { 8 } } else { 7 };
+        self.list_sprites[up_s].draw(ui, up, ox, oy, scale);
+        self.list_sprites[dn_s].draw(ui, dn, ox, oy, scale);
+        let page = max(1.0, list.h - 6.0);
+        let max_scroll = max(0.0, content_h - page);
+        if max_scroll <= 0.0 || track.h < 22.0 { return; }
+        let thumb_h = max(22.0, min(track.h, track.h * (page / max(page, content_h))));
+        let thumb_y = track.y + (track.h - thumb_h) * (scroll_y / max_scroll);
+        let thumb = gui.Rect(bar_x + 11.0, thumb_y, 12.0, thumb_h);
+        let active = native.contains(thumb, x, y);
+        let base = if active { 13 } else { 10 };
+        let mid_h = max(0.0, thumb.h - 22.0);
+        self.list_sprites[base].draw(ui, gui.Rect(thumb.x, thumb.y, 12.0, 11.0), ox, oy, scale);
+        if mid_h > 0.0 {
+            self.list_sprites[base + 1].draw(ui, gui.Rect(thumb.x, thumb.y + 11.0, 12.0, mid_h), ox, oy, scale);
+        }
+        self.list_sprites[base + 2].draw(ui, gui.Rect(thumb.x, thumb.y + thumb.h - 11.0, 12.0, 11.0), ox, oy, scale);
+    }
+
     pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
         x: float, y: float, down: bool, press: bool, release: bool) {
         self.layout.image("zj", 0, "zi0", if self.mode == 0 { "renwutishia" } else { "juqinggaishua" });
@@ -106,18 +152,18 @@ pub struct MissionMenu(
         self.draw_layout(ui, ox, oy, scale, x, y, down);
 
         if self.hit(5100, self.layout.rect("BtnMission"), true, x, y, press, release) {
-            self.mode = 0; self.selected = 0; self.scroll_y = 0.0;
+            self.mode = 0; self.selected = 0; self.scroll_y = 0.0; self.hovered = -1;
         }
         if self.hit(5101, self.layout.rect("BtnScenario"), true, x, y, press, release) {
-            self.mode = 1; self.selected = 0; self.scroll_y = 0.0;
+            self.mode = 1; self.selected = 0; self.scroll_y = 0.0; self.hovered = -1;
         }
 
         let list = self.layout.rect("List");
-        let body = gui.Rect(list.x + 2.0, list.y + 28.0, max(0.0, list.w - 34.0), max(0.0, list.h - 30.0));
+        let body = gui.Rect(list.x + 2.0, list.y + 4.0, max(0.0, list.w - 34.0), max(0.0, list.h - 6.0));
         if native.contains(list, x, y) {
             let wheel = ui.mouse_wheel();
             if wheel != 0.0 {
-                self.scroll_y = self.scroll_y - wheel * max(1.0, (list.h - 26.0) * 0.1);
+                self.scroll_y = self.scroll_y - wheel * max(1.0, (list.h - 6.0) * 0.1);
                 self.clamp_scroll();
             }
         }
@@ -125,19 +171,28 @@ pub struct MissionMenu(
         if self.selected >= count { self.selected = max(0, count - 1); }
 
         if body.w > 0.0 && body.h > 0.0 {
+            self.hovered = -1;
             ui.clip_rect(ox + body.x * scale, oy + body.y * scale,
                 ox + (body.x + body.w) * scale, oy + (body.y + body.h) * scale, () => {
                 for index in Range(0, count) {
                     let row_y = body.y + (index as float) * 27.0 - self.scroll_y;
                     if row_y + 27.0 < body.y || row_y > body.y + body.h { continue; }
                     let hit_rect = gui.Rect(body.x, row_y, body.w, 27.0);
+                    if native.contains(body, x, y) && native.contains(hit_rect, x, y) {
+                        self.hovered = index;
+                    }
                     if self.hit(5200 + index, hit_rect, native.contains(body, x, y), x, y, press, release) {
                         self.selected = index;
                     }
-                    if index == self.selected {
-                        ui.fill_rect(ox + body.x * scale, oy + (row_y + 2.0) * scale,
-                            ox + (body.x + body.w) * scale, oy + (row_y + 26.0) * scale,
-                            0.95, 0.85, 0.35, 0.35);
+                    let brush_rect = gui.Rect(body.x, row_y + 2.0, body.w, 24.0);
+                    if index == self.selected && self.list_sprites.len() > 1 {
+                        self.list_sprites[1].draw(ui, brush_rect, ox, oy, scale);
+                    }
+                    if index == self.hovered && self.list_sprites.len() > 2 {
+                        self.list_sprites[2].draw(ui, brush_rect, ox, oy, scale);
+                    }
+                    if self.list_sprites.len() > 0 {
+                        self.list_sprites[0].draw(ui, gui.Rect(body.x, row_y + 25.0, body.w, 4.0), ox, oy, scale);
                     }
                     let title = if self.mode == 0 {
                         self.game.mission_name(index)
@@ -149,6 +204,7 @@ pub struct MissionMenu(
                 }
             });
         }
+        self.paint_scrollbar(ui, list, (count as float) * 27.0, self.scroll_y, ox, oy, scale, x, y, down);
 
         if count > 0 {
             if self.mode == 0 {
@@ -193,5 +249,5 @@ pub struct MissionMenu(
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &MissionMenu {
-    return &MissionMenu(game, input, native.make(null), 0, 0, 0.0, -1);
+    return &MissionMenu(game, input, native.make(null), [], 0, 0, 0.0, -1, -1);
 }
