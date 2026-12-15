@@ -74,6 +74,10 @@ function global.WaitForCgEnd()
   while __pal5_movie_playing() == 1 do global.Wait(0.05) end
 end
 
+function global.WaitForCameraLerp()
+  while __pal5_camera_lerp_done() == 0 do global.Wait(0.05) end
+end
+
 local raw_map_change = map.Change
 function map.Change(variant, map_id)
   local script_id = raw_map_change(variant, map_id)
@@ -251,6 +255,15 @@ extern "C" fn pal5_player_at(state: *mut lua_State) -> i32 {
     1
 }
 
+extern "C" fn pal5_camera_lerp_done(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        lua50_32_sys::lua_settop(state, 0);
+        lua50_32_sys::lua_pushnumber(state, context.borrow().camera_lerp_done() as i32 as f64);
+    }
+    1
+}
+
 extern "C" fn pal5_poll_script(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
@@ -363,6 +376,7 @@ pub fn create_lua_vm(
     vm.register("__pal5_npc_anim_done", Some(pal5_npc_anim_done));
     vm.register("__pal5_npc_turn_done", Some(pal5_npc_turn_done));
     vm.register("__pal5_player_at", Some(pal5_player_at));
+    vm.register("__pal5_camera_lerp_done", Some(pal5_camera_lerp_done));
     vm.register("__pal5_poll_script", Some(pal5_poll_script));
     vm.register("__pal5_set_script_active", Some(pal5_set_script_active));
 
@@ -392,6 +406,7 @@ pub fn create_lua_vm(
     cmd!(vm, "player", "Add", player_add, a: number);
     cmd!(vm, "player", "SetPos", player_set_pos, a: number, b: number);
     cmd!(vm, "player", "SetAt", player_set_at, a: number, b: number, c: number);
+    cmd!(vm, "player", "SetAtPos", player_set_at_pos, a: number, b: number, c: number);
     cmd!(vm, "player", "Control", player_control, a: number);
     cmd!(vm, "player", "Stop", player_stop);
     cmd!(vm, "player", "MoveTo", player_move_to, a: number, b: number);
@@ -419,6 +434,7 @@ pub fn create_lua_vm(
     cmd!(vm, "npc", "SetPos3D", npc_set_pos_3d, a: number, b: number, c: number, d: number);
     cmd!(vm, "npc", "MoveTo", npc_move_to, a: number, b: number, c: number);
     cmd!(vm, "npc", "RunTo", npc_run_to, a: number, b: number, c: number);
+    cmd!(vm, "npc", "MoveBackTo", npc_move_back_to, a: number, b: number, c: number);
     cmd!(vm, "npc", "DashTo", npc_dash_to, a: number, b: number, c: number);
     cmd!(vm, "npc", "Stop", npc_stop, a: number);
     cmd!(vm, "npc", "SetVisible", npc_set_visible, a: number, b: number);
@@ -440,7 +456,7 @@ pub fn create_lua_vm(
     cmd!(vm, "camera", "ChangeCameraStaticEye", camera_change_static_eye,
         a: number, b: number, c: number, d: number, e: number, f: number);
     cmd!(vm, "camera", "ChangeCameraStaticToNpc", camera_change_static_to_npc,
-        a: number, b: number, c: number, d: number, e: number, f: number, g: number);
+        a: number, b: number, c: number, d: number);
     cmd!(vm, "camera", "ChangeCameraPath", camera_change_path, a: string, b: string);
     cmd!(vm, "camera", "ChangeCameraFixDegree", camera_change_fix_degree, a: number, b: number, c: number);
     cmd!(vm, "camera", "Save", camera_save);
@@ -490,29 +506,65 @@ pub fn create_lua_vm(
 const STUBS: &[(&str, &str)] = &[
     // global extras.
     ("global", "SetMotionSpeed"),
-    // player grants / stats.
+    ("global", "AddTimer"),
+    ("global", "CreateSE"),
+    ("global", "CreateSERot"),
+    ("global", "EndSceu67ne"),
+    ("global", "PlaySoundLoop"),
+    ("global", "Print"),
+    ("global", "StopLastSound"),
+    ("global", "WaitForNpcDisappear"),
+    // player grants / stats / lighting.
     ("player", "AddEquip"),
     ("player", "AddFormula"),
     ("player", "ChangeMP"),
     ("player", "ChangeHP"),
-    // npc AI / collision / attachments.
+    ("player", "AddPointLight"),
+    ("player", "AutoSave"),
+    ("player", "SetMoveMode"),
+    ("player", "SetPointLightFlash"),
+    ("player", "SetSpeed"),
+    // npc AI / collision / attachments / props.
     ("npc", "AddPatrolPoint"),
     ("npc", "SetPatrolType"),
     ("npc", "CreateSE"),
+    ("npc", "CreateScaledSE"),
+    ("npc", "CreateMonster"),
+    ("npc", "CreateObject"),
     ("npc", "Disable"),
     ("npc", "Enable"),
+    ("npc", "SetAnimSpeed"),
+    ("npc", "SetAppear"),
     ("npc", "SetCollisionType"),
     ("npc", "SetFightSpace"),
+    ("npc", "SetRefreshTime"),
+    ("npc", "SetRot"),
+    ("npc", "SetSEVisible"),
     ("npc", "SetViewSpace"),
+    ("npc", "StopSE"),
     ("npc", "AddRefItem"),
     ("npc", "RemoveRefItem"),
     // camera extras.
     ("camera", "Shake"),
     // map / effect / ui extras.
     ("map", "CreateNameSE"),
+    ("map", "EnablePreLight"),
+    ("map", "SceneEffect"),
+    ("map", "SetAmbColor"),
+    ("map", "SetDirColor"),
+    ("map", "SetGrassColor"),
+    ("map", "Weather"),
+    ("effect", "Heat"),
+    ("effect", "MotionBlur"),
     ("effect", "SetFilterTexture"),
+    ("ui", "CloseSmallRender"),
+    ("ui", "DialogChoose"),
     ("ui", "MirrorPic"),
     ("ui", "AddQuest"),
     ("ui", "FinishQuest"),
     ("ui", "PopoChoose"),
+    ("ui", "SetSmallRenderPos"),
+    ("ui", "ShowHelpDlg"),
+    ("ui", "ShowSmallRender"),
+    ("ui", "ShowWorldMap"),
 ];

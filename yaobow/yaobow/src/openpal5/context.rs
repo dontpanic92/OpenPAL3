@@ -362,6 +362,9 @@ impl Pal5ScriptContext {
         if let Some(target) = self.player_move_target.take() {
             self.apply_player_position(target);
         }
+        if let Some(lerp) = self.lerp.take() {
+            self.apply_camera(lerp.to_eye, lerp.to_look);
+        }
         if self.active_battle.is_some() {
             self.finish_battle(true);
         }
@@ -1181,6 +1184,12 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn player_set_at_pos(&mut self, role_id: f64, x: f64, z: f64) {
+        let dx = x - self.player_pos.x as f64;
+        let dz = z - self.player_pos.z as f64;
+        self.player_set_at(role_id, dx, dz);
+    }
+
     pub fn player_control(&mut self, on: f64) {
         self.player_control = on != 0.0;
         if self.player_control {
@@ -1367,6 +1376,23 @@ impl Pal5ScriptContext {
 
     pub fn npc_run_to(&mut self, handle: f64, x: f64, z: f64) {
         self.start_npc_move(handle as i32, x as f32, None, z as f32, true);
+    }
+
+    pub fn npc_move_back_to(&mut self, handle: f64, x: f64, z: f64) {
+        let (x, z) = (x as f32, z as f32);
+        let y = self
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.height_at(x, z))
+            .unwrap_or(0.0);
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.move_target = Some(Vec3::new(x, y, z));
+            npc.move_speed = 90.0;
+        }
+    }
+
+    pub fn camera_lerp_done(&self) -> bool {
+        self.lerp.is_none()
     }
 
     pub fn npc_set_visible(&mut self, handle: f64, visible: f64) {
@@ -1624,16 +1650,7 @@ impl Pal5ScriptContext {
         self.camera_change_static(ex, ey, ez, lx, ly, lz);
     }
 
-    pub fn camera_change_static_to_npc(
-        &mut self,
-        handle: f64,
-        ex: f64,
-        ey: f64,
-        ez: f64,
-        ox: f64,
-        oy: f64,
-        oz: f64,
-    ) {
+    pub fn camera_change_static_to_npc(&mut self, ex: f64, ey: f64, ez: f64, handle: f64) {
         let target = self
             .npcs
             .get(&(handle as i32))
@@ -1643,9 +1660,9 @@ impl Pal5ScriptContext {
             ex,
             ey,
             ez,
-            target.x as f64 + ox,
-            target.y as f64 + oy,
-            target.z as f64 + oz,
+            target.x as f64,
+            target.y as f64 + 60.0,
+            target.z as f64,
         );
     }
 
@@ -1723,7 +1740,14 @@ impl Pal5ScriptContext {
     }
 
     pub fn ui_message(&mut self, text: *const c_char) {
-        let text = decode_gbk(text);
+        let raw = decode_gbk(text);
+        let text = raw
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .and_then(|id| self.asset_loader.string(id))
+            .map(str::to_string)
+            .unwrap_or(raw);
         let visible_text = clean_dialog_markup(&text);
         self.dialog = Some(Dialog {
             speaker: None,
@@ -1765,6 +1789,11 @@ impl Pal5ScriptContext {
 
     pub fn map_change(&mut self, _variant: f64, map_id: f64) -> f64 {
         let map_id = map_id as i32;
+        // Clear map triggers before re-running the map script, even when
+        // staying on the same map_id, so repeated map.Change calls never
+        // accumulate duplicate triggers.
+        self.map_events.clear();
+        self.interactables.clear();
         self.ensure_scene(map_id);
         self.asset_loader.map_script_id(map_id).unwrap_or(0) as f64
     }
