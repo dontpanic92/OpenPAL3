@@ -47,7 +47,8 @@ pub enum EnemyAction {
     Physical {
         target: usize,
     },
-    /// None targets all opponents. Selection does not spend resources or cast.
+    /// None targets all living actors on the spell's target side (opponents for
+    /// `target_mode == 4`, allies for `target_mode == 2`). Selection does not spend resources or cast.
     Spell {
         spell_id: u32,
         target: Option<usize>,
@@ -122,9 +123,6 @@ fn choose_action(
     if data.is_none() && profile.spells.iter().any(|&id| id != 0) {
         return Err(AiError::UnsupportedCasting);
     }
-    if profile.uses_items {
-        return Err(AiError::UnsupportedItems);
-    }
     if actor.normal_attack == 914 {
         return Err(AiError::UnsupportedOnHitEffect);
     }
@@ -155,7 +153,8 @@ fn choose_action(
     if let Some(data) = data {
         for &id in profile.spells.iter().filter(|&&id| id != 0) {
             let spell = data.magic(id).ok_or(AiError::UnknownSpell)?;
-            if spell.kind != 2 || !matches!(spell.target_mode, 3 | 4) || id == 7711 {
+            if !matches!((spell.kind, spell.target_mode), (1 | 3, 1 | 2) | (2, 3 | 4)) || id == 7711
+            {
                 return Err(AiError::UnsupportedSpellKind);
             }
             if spell.prerequisite != -1 {
@@ -183,14 +182,33 @@ fn choose_action(
     let source_max = actor.vitals.maximum.hp;
     let healthy = source_hp >= source_max / 2;
     let critical = !healthy && source_hp < source_max / 4;
-    // Cache 0x4d94f0 counts present party members in bands 3..5, including
-    // disabled dead actors. Two or more enable an area-action attempt.
+    // Cache 0x4d94f0 counts present members in bands 3..5 (HP < max_hp / 2),
+    // including disabled dead actors. Two or more enable area-action attempts.
+    let enemy_needs_area_heal = actors[5..]
+        .iter()
+        .flatten()
+        .filter(|actor| actor.vitals.current.hp < actor.vitals.maximum.hp / 2)
+        .count()
+        >= 2;
     let party_needs_area_action = actors[..5]
         .iter()
         .flatten()
         .filter(|actor| actor.vitals.current.hp < actor.vitals.maximum.hp / 2)
         .count()
         >= 2;
+    let living_enemies: Vec<_> = actors[5..]
+        .iter()
+        .flatten()
+        .filter(|actor| actor.vitals.enabled)
+        .collect();
+    let average_enemy_hp = if living_enemies.is_empty() {
+        0
+    } else {
+        living_enemies
+            .iter()
+            .fold(0i32, |sum, actor| sum.wrapping_add(actor.vitals.current.hp))
+            / living_enemies.len() as i32
+    };
     let living_party: Vec<_> = actors[..5]
         .iter()
         .flatten()
@@ -205,13 +223,24 @@ fn choose_action(
             / living_party.len() as i32
     };
     let magic_sealed = actor.magic_sealed;
-    let select = |area: bool, hp: i32| {
+    let source_mp = actor.vitals.current.mp;
+    let select_offense = |area: bool, hp: i32| {
         if magic_sealed {
             return None;
         }
-        data.and_then(|data| {
-            select_offensive_spell(profile, data, actor.vitals.current.mp, area, hp)
-        })
+        data.and_then(|data| select_offensive_spell(profile, data, source_mp, area, hp))
+    };
+    let select_heal = |area: bool, delta: i32, max_hp: i32| {
+        if magic_sealed {
+            return None;
+        }
+        data.and_then(|data| select_heal_spell(profile, data, source_mp, area, delta, max_hp))
+    };
+    let select_cure = |area: bool, state_id: usize, max_hp: i32| {
+        if magic_sealed {
+            return None;
+        }
+        data.and_then(|data| select_cure_spell(profile, data, source_mp, area, state_id, max_hp))
     };
     // The original samples each slot in order, including absent slots, rather
     // than choosing uniformly among living party members.
@@ -225,27 +254,84 @@ fn choose_action(
     if start == 10 {
         start = 0;
     }
-    for (slot, actor) in actors.iter().enumerate().skip(start) {
-        let Some(actor) = actor else { continue };
-        if !actor.vitals.enabled {
+    for (slot, target_actor) in actors.iter().enumerate().skip(start) {
+        let Some(target_actor) = target_actor else {
+            continue;
+        };
+        if !target_actor.vitals.enabled {
             continue;
         }
         // Native `0x4d97f9`: Hermit (state 23, `invulnerable`) excludes a target from physical attacks.
-        let can_attack_target = at_rest[slot] && !actor.vitals.invulnerable;
-        // The critical tree tries an ordinary hit before any spell attempt.
+        let can_attack_target = at_rest[slot] && !target_actor.vitals.invulnerable;
+        // The critical tree (`0x4d7ef0`) tries an ordinary hit before any spell attempt.
         if critical && slot < 5 && can_attack_target {
             return Ok(Some(EnemyAction::Physical { target: slot }));
         }
-        if party_needs_area_action {
-            // The cached area attempt draws even if no eligible spell exists.
-            let roll = rng.next_u15() % 1024;
-            if roll < if healthy { 379 } else { 256 } && average_hp != 0 {
-                if let Some(spell_id) = select(true, average_hp) {
+        // Native `0x4d73ce` / `0x4d79f2` / `0x4d806f`: area heal when >= 2 enemies < 50% HP.
+        if enemy_needs_area_heal {
+            if let Some(spell_id) = select_heal(true, average_enemy_hp, source_max) {
+                return Ok(Some(EnemyAction::Spell {
+                    spell_id,
+                    target: None,
+                }));
+            }
+        }
+        // Wounded (`0x4d7a13`) and Critical (`0x4d8090`): self-heal when iterating own slot.
+        if !healthy && slot == source && source_hp < source_max / 2 {
+            if let Some(spell_id) = select_heal(false, source_max - source_hp, source_max) {
+                return Ok(Some(EnemyAction::Spell {
+                    spell_id,
+                    target: Some(source),
+                }));
+            }
+            if critical {
+                if let Some(spell_id) = select_heal(true, average_enemy_hp, source_max) {
                     return Ok(Some(EnemyAction::Spell {
                         spell_id,
                         target: None,
                     }));
                 }
+            }
+        }
+        // Native `0x4d7405` / `0x4d7a44` / `0x4d80d5`: single-target heal for injured ally.
+        let target_hp = target_actor.vitals.current.hp;
+        let target_max = target_actor.vitals.maximum.hp;
+        if slot >= 5 && target_hp < target_max / 2 {
+            if let Some(spell_id) = select_heal(false, target_max - target_hp, target_max) {
+                return Ok(Some(EnemyAction::Spell {
+                    spell_id,
+                    target: Some(slot),
+                }));
+            }
+        }
+        // Native `0x4d7486` / `0x4d7ac8` / `0x4d815c`: 50% chance to cure ally negative state.
+        if slot >= 5 {
+            if let Some(state_id) = first_curable_state(target_actor) {
+                if rng.next_u15() % 1024 < 512 {
+                    if let Some(spell_id) = select_cure(false, state_id, target_max) {
+                        return Ok(Some(EnemyAction::Spell {
+                            spell_id,
+                            target: Some(slot),
+                        }));
+                    }
+                }
+            }
+        }
+        if party_needs_area_action {
+            // The cached area attempt draws even if no eligible spell exists.
+            let roll = rng.next_u15() % 1024;
+            if roll < if healthy { 379 } else { 256 } && average_hp != 0 {
+                if let Some(spell_id) = select_offense(true, average_hp) {
+                    return Ok(Some(EnemyAction::Spell {
+                        spell_id,
+                        target: None,
+                    }));
+                }
+            }
+            // Native `0x4ed060`: when `uses_items` is set, draws a 30% roll and calls
+            // `0x4014f0`, which is an unimplemented stub (`xor al, al; ret 8`).
+            if profile.uses_items {
+                let _ = rng.next_u15() % 1024;
             }
         }
         if slot < 5 {
@@ -254,14 +340,14 @@ fn choose_action(
             let roll = rng.next_u15() % 1024;
             if roll < if healthy { 154 } else { 102 } {
                 if average_hp != 0 {
-                    if let Some(spell_id) = select(true, average_hp) {
+                    if let Some(spell_id) = select_offense(true, average_hp) {
                         return Ok(Some(EnemyAction::Spell {
                             spell_id,
                             target: None,
                         }));
                     }
                 }
-                if let Some(spell_id) = select(false, actor.vitals.current.hp) {
+                if let Some(spell_id) = select_offense(false, target_hp) {
                     return Ok(Some(EnemyAction::Spell {
                         spell_id,
                         target: Some(slot),
@@ -272,12 +358,79 @@ fn choose_action(
                 return Ok(Some(EnemyAction::Physical { target: slot }));
             }
         }
-        // Only the healthy tree has these nested enemy-side 30% attempts.
+        // Only the healthy tree (`0x4d7640..0x4d7720`) has these nested enemy-side 30% attempts.
         if slot >= 5 && healthy && rng.next_u15() % 1024 < 307 {
-            rng.next_u15();
+            if target_hp < target_max / 2 {
+                if let Some(spell_id) = select_heal(false, target_max - target_hp, target_max) {
+                    return Ok(Some(EnemyAction::Spell {
+                        spell_id,
+                        target: Some(slot),
+                    }));
+                }
+            }
+            if rng.next_u15() % 1024 < 307 && !magic_sealed {
+                if let Some(spell_id) =
+                    data.and_then(|data| select_buff_spell(profile, data, source_mp, false, rng))
+                {
+                    return Ok(Some(EnemyAction::Spell {
+                        spell_id,
+                        target: Some(slot),
+                    }));
+                }
+            }
         }
     }
     Ok(None)
+}
+
+/// Native `0x4f4aa0`: estimated HP delta of a magic definition for AI selection.
+fn estimate_heal_amount(spell: &fileformats::pal3::gdb::MagicDefinition, max_hp: i32) -> i32 {
+    match spell.resource_modes[0] {
+        0 => i32::from(spell.resource_amounts[0]),
+        1 => (f64::from(max_hp) * f64::from(spell.resource_amounts[0]) * 0.01) as i32,
+        2 => max_hp,
+        _ => 0,
+    }
+}
+
+/// Native `0x4f3c70` / `0x4f3dc0` / `0x4f3c20`: lowest active curable negative state ID (1..=25).
+fn first_curable_state(actor: &PhysicalActor) -> Option<usize> {
+    for i in 0..5 {
+        if actor.poison.active[i] {
+            return Some(i + 1);
+        }
+    }
+    if actor.stat_modifiers.active[1] {
+        return Some(7);
+    }
+    if actor.stat_modifiers.active[3] {
+        return Some(9);
+    }
+    if actor.stat_modifiers.active[5] {
+        return Some(11);
+    }
+    if actor.stat_modifiers.active[7] {
+        return Some(13);
+    }
+    if actor.cannot_evade {
+        return Some(14);
+    }
+    if actor.magic_sealed {
+        return Some(15);
+    }
+    if actor.item_sealed {
+        return Some(16);
+    }
+    if actor.sleep {
+        return Some(17);
+    }
+    if actor.chaos {
+        return Some(18);
+    }
+    if actor.double_damage {
+        return Some(19);
+    }
+    None
 }
 
 /// Native 0x4f5070: nearest signed base effect to requested HP, first tie wins.
@@ -293,13 +446,96 @@ fn select_offensive_spell(
     let mut distance = i32::MAX;
     for &id in profile.spells.iter().filter(|&&id| id != 0) {
         let spell = data.magic(id).unwrap();
-        if spell.target_mode != if area { 4 } else { 3 } || spell.mp_cost > mp {
+        if spell.kind != 2 || spell.target_mode != if area { 4 } else { 3 } || spell.mp_cost > mp {
             continue;
         }
         let delta = i32::from(spell.base_effect)
             .wrapping_abs()
             .wrapping_sub(hp.wrapping_abs())
             .wrapping_abs();
+        if delta < distance {
+            distance = delta;
+            best = Some(id);
+        }
+    }
+    best
+}
+
+/// Native `0x4f4da0`: healing magic (`kind == 3`) nearest to requested HP delta, first tie wins.
+fn select_heal_spell(
+    profile: &EnemyAiProfile,
+    data: &StatsData,
+    mp: i32,
+    area: bool,
+    target_delta: i32,
+    target_max_hp: i32,
+) -> Option<u32> {
+    let mut best = None;
+    let mut distance = i32::MAX;
+    for &id in profile.spells.iter().filter(|&&id| id != 0) {
+        let spell = data.magic(id).unwrap();
+        if spell.kind != 3 || spell.target_mode != if area { 2 } else { 1 } || spell.mp_cost > mp {
+            continue;
+        }
+        let est = estimate_heal_amount(spell, target_max_hp);
+        let delta = est
+            .wrapping_abs()
+            .wrapping_sub(target_delta.wrapping_abs())
+            .wrapping_abs();
+        if delta < distance {
+            distance = delta;
+            best = Some(id);
+        }
+    }
+    best
+}
+
+/// Native `0x4f5330`: random eligible ally buff magic (`kind == 1`).
+fn select_buff_spell(
+    profile: &EnemyAiProfile,
+    data: &StatsData,
+    mp: i32,
+    area: bool,
+    rng: &mut CombatRng,
+) -> Option<u32> {
+    let mut candidates = [0u32; 4];
+    let mut count = 0usize;
+    for &id in profile.spells.iter().filter(|&&id| id != 0) {
+        let spell = data.magic(id).unwrap();
+        if spell.kind == 1 && spell.target_mode == if area { 2 } else { 1 } && spell.mp_cost <= mp {
+            candidates[count] = id;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        None
+    } else {
+        Some(candidates[(rng.next_u15() as usize) % count])
+    }
+}
+
+/// Native `0x4f6370` + `0x4f6d30`: cure magic (`conditions[state_id - 1] == 2`) with minimal `abs(est_heal)`.
+fn select_cure_spell(
+    profile: &EnemyAiProfile,
+    data: &StatsData,
+    mp: i32,
+    area: bool,
+    state_id: usize,
+    target_max_hp: i32,
+) -> Option<u32> {
+    let cond_index = state_id.checked_sub(1)?;
+    let mut best = None;
+    let mut distance = i32::MAX;
+    for &id in profile.spells.iter().filter(|&&id| id != 0) {
+        let spell = data.magic(id).unwrap();
+        if spell.kind == 0
+            || spell.target_mode != if area { 2 } else { 1 }
+            || spell.mp_cost > mp
+            || spell.conditions.get(cond_index) != Some(&2)
+        {
+            continue;
+        }
+        let delta = estimate_heal_amount(spell, target_max_hp).wrapping_abs();
         if delta < distance {
             distance = delta;
             best = Some(id);
@@ -1509,9 +1745,9 @@ mod tests {
     fn unsupported_known_spell_categories_do_not_advance_rng() {
         use fileformats::pal3::gdb::MagicDefinition;
         let data = crate::openpal3::loaders::stats::test_data_with_magic(&[MagicDefinition {
-            id: 206,
-            kind: 1,
-            target_mode: 1,
+            id: 7711,
+            kind: 2,
+            target_mode: 3,
             prerequisite: -1,
             ..Default::default()
         }]);
@@ -1519,7 +1755,7 @@ mod tests {
         actors[0] = Some(actor());
         actors[5] = Some(actor());
         let mut profile = profile();
-        profile.spells[0] = 206;
+        profile.spells[0] = 7711;
         let mut rng = CombatRng::new(6);
         let before = rng;
         assert_eq!(
@@ -1527,6 +1763,151 @@ mod tests {
             Err(AiError::UnsupportedSpellKind)
         );
         assert_eq!(rng, before);
+    }
+
+    #[test]
+    fn enemy_ai_heals_cures_buffs_and_accepts_uses_items_stub() {
+        use fileformats::pal3::gdb::MagicDefinition;
+        let mut cure_conditions = [0i16; 25];
+        cure_conditions[0] = 2; // Cure Wind poison (state 1)
+        let mut buff_conditions = [0i16; 25];
+        buff_conditions[5] = 1; // Attack Up (state 6)
+        let mut heal40 = [0i16; 12];
+        heal40[0] = 40;
+        let mut heal80 = [0i16; 12];
+        heal80[0] = 80;
+        let mut heal60 = [0i16; 12];
+        heal60[0] = 60;
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&[
+            MagicDefinition {
+                id: 301,
+                kind: 3,
+                target_mode: 1,
+                mp_cost: 10,
+                resource_amounts: heal40,
+                prerequisite: -1,
+                ..Default::default()
+            },
+            MagicDefinition {
+                id: 302,
+                kind: 3,
+                target_mode: 1,
+                mp_cost: 15,
+                resource_amounts: heal80,
+                prerequisite: -1,
+                ..Default::default()
+            },
+            MagicDefinition {
+                id: 303,
+                kind: 3,
+                target_mode: 2,
+                mp_cost: 20,
+                resource_amounts: heal60,
+                prerequisite: -1,
+                ..Default::default()
+            },
+            MagicDefinition {
+                id: 304,
+                kind: 1,
+                target_mode: 1,
+                mp_cost: 10,
+                conditions: cure_conditions,
+                prerequisite: -1,
+                ..Default::default()
+            },
+            MagicDefinition {
+                id: 305,
+                kind: 1,
+                target_mode: 1,
+                mp_cost: 10,
+                conditions: buff_conditions,
+                prerequisite: -1,
+                ..Default::default()
+            },
+        ]);
+
+        // 1. Area heal when >= 2 enemies are below 50% HP (`0x4d9a70` / `0x4f4da0`).
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        let mut e5 = actor();
+        e5.vitals.current.hp = 40;
+        e5.vitals.current.mp = 100;
+        let mut e6 = actor();
+        e6.vitals.current.hp = 30;
+        actors[5] = Some(e5);
+        actors[6] = Some(e6);
+        let mut prof = profile();
+        prof.spells = [301, 302, 303, 0];
+        prof.uses_items = true;
+        let mut picked_area_heal = false;
+        for seed in 1..64 {
+            let mut rng = CombatRng::new(seed);
+            if choose_offensive_action(&actors, 5, &prof, &mut rng, [true; ACTOR_SLOTS], &data)
+                == Ok(Some(EnemyAction::Spell {
+                    spell_id: 303,
+                    target: None,
+                }))
+            {
+                picked_area_heal = true;
+                break;
+            }
+        }
+        assert!(picked_area_heal);
+
+        // 2. Single heal picks spell nearest to missing HP (`max_hp - hp = 70` -> 80 beats 40).
+        actors[6].as_mut().unwrap().vitals.current.hp = 100;
+        actors[5].as_mut().unwrap().vitals.current.hp = 30;
+        let mut picked_single = None;
+        for seed in 1..64 {
+            let mut rng = CombatRng::new(seed);
+            if let Ok(Some(EnemyAction::Spell {
+                spell_id,
+                target: Some(5),
+            })) =
+                choose_offensive_action(&actors, 5, &prof, &mut rng, [true; ACTOR_SLOTS], &data)
+            {
+                picked_single = Some(spell_id);
+                break;
+            }
+        }
+        assert_eq!(picked_single, Some(302));
+
+        // 3. Cure selects spell with `conditions[state_id - 1] == 2` for poisoned ally.
+        actors[5].as_mut().unwrap().vitals.current.hp = 100;
+        actors[6].as_mut().unwrap().poison.active[0] = true;
+        prof.spells = [304, 0, 0, 0];
+        let mut picked_cure = false;
+        for seed in 1..64 {
+            let mut rng = CombatRng::new(seed);
+            if choose_offensive_action(&actors, 5, &prof, &mut rng, [true; ACTOR_SLOTS], &data)
+                == Ok(Some(EnemyAction::Spell {
+                    spell_id: 304,
+                    target: Some(6),
+                }))
+            {
+                picked_cure = true;
+                break;
+            }
+        }
+        assert!(picked_cure);
+
+        // 4. Healthy tree buffs ally with `kind == 1, target_mode == 1`.
+        actors[6].as_mut().unwrap().poison.active[0] = false;
+        prof.spells = [305, 0, 0, 0];
+        let mut picked_buff = false;
+        for seed in 1..128 {
+            let mut rng = CombatRng::new(seed);
+            if choose_offensive_action(&actors, 5, &prof, &mut rng, [true; ACTOR_SLOTS], &data)
+                == Ok(Some(EnemyAction::Spell {
+                    spell_id: 305,
+                    target: Some(6),
+                }))
+            {
+                picked_buff = true;
+                break;
+            }
+        }
+        assert!(picked_buff);
     }
 
     #[test]

@@ -1037,8 +1037,12 @@ impl BattleCommands {
             Some(EnemyAction::Spell { spell_id, target }) => {
                 let targets = target.map_or_else(
                     || {
+                        let ally_group = data
+                            .magic(spell_id)
+                            .is_some_and(|spell| spell.target_mode == 2);
                         SpellTargets::Group(std::array::from_fn(|slot| {
-                            slot < 5 && self.battle.actor(slot).is_some_and(|a| a.vitals.enabled)
+                            (if ally_group { slot >= 5 } else { slot < 5 })
+                                && self.battle.actor(slot).is_some_and(|a| a.vitals.enabled)
                         }))
                     },
                     SpellTargets::Single,
@@ -4718,6 +4722,71 @@ mod tests {
         );
         assert!(commands.hit(id).unwrap().hp_change < 0);
         commands.complete(id).unwrap();
+    }
+
+    #[test]
+    fn enemy_area_heal_targets_living_enemies_not_party() {
+        use fileformats::pal3::gdb::{MagicDefinition, RoleDefinition};
+        let mut heal500 = [0i16; 12];
+        heal500[0] = 500;
+        let profile = EnemyAiProfile {
+            role_id: 701,
+            spells: [303, 0, 0, 0],
+            uses_items: false,
+        };
+        let data = crate::openpal3::loaders::stats::test_data_with_combat(
+            &[RoleDefinition {
+                id: 701,
+                spells: profile.spells,
+                spell_levels: [1, 0, 0, 0],
+                ..Default::default()
+            }],
+            &[MagicDefinition {
+                id: 303,
+                kind: 3,
+                target_mode: 2,
+                mp_cost: 20,
+                resource_amounts: heal500,
+                prerequisite: -1,
+                ..Default::default()
+            }],
+        );
+        let mut base = battle().actor(0).unwrap().clone();
+        base.vitals.current.hp = 4000;
+        base.vitals.maximum.hp = 10000;
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(base.clone());
+        actors[5] = Some(base.clone());
+        actors[6] = Some(base);
+        let mut commands =
+            BattleCommands::new(BattleState::new(actors, Opening::EnemiesReady, 1, 0));
+        let id = (0..64)
+            .find_map(|_| {
+                commands
+                    .queue_enemy_offensive_with_markers(
+                        5,
+                        &profile,
+                        [true; ACTOR_SLOTS],
+                        &data,
+                        None,
+                    )
+                    .unwrap()
+            })
+            .expect("area heal queued");
+        commands.set_running(true);
+        commands.advance_to(0.0).unwrap();
+        commands.advance_to(4.0).unwrap();
+        commands.advance_to(4.0).unwrap();
+        commands
+            .start_spell_presentation(id, spell_timing())
+            .unwrap();
+        let out = commands
+            .advance_spell_presentation(id, 1.0, spell_signals(), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(out.effect.unwrap().mp_change, -20);
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.hp, 4000);
+        assert!(commands.battle().actor(5).unwrap().vitals.current.hp > 4000);
+        assert!(commands.battle().actor(6).unwrap().vitals.current.hp > 4000);
     }
 
     #[test]

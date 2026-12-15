@@ -1957,6 +1957,24 @@ wired across all non-weapon slots in `setup.rs` (removing the shipped
 - Special items (`0x4ee390..0x4ee405`): 5-piece set (`80015`/`84018`/`83012` +
   `{8153, 8154}`) sets `money_shield_set` (absorbs HP damage from party money
   in `apply_hp_with_notices`); ornament `8110` sets `counter = true` (`+0x2bd`).
+
+**Enemy AI support/heal/buff/cure, `kind == 3` healing magic, and `uses_items` stub (`ai.rs`, `battle.rs`, `commands.rs`).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x4d7120..0x4d8580`,
+`0x4d94f0` AI cache, `0x4f4aa0` HP-delta estimate, `0x4f4da0` heal selector,
+`0x4f5070` offense selector, `0x4f5330` buff selector, `0x4f6370`+`0x4f6d30`
+cure selector, `0x4f3c20`/`0x4f3c4c` negative-state table, and `0x4ed060 -> 0x4014f0`)
+verified and wired:
+- `MagicDefinition.kind == 3` (healing/restore magic, `target_mode == 1 | 2`)
+  is now admitted alongside `kind == 1` in `battle.rs` (`0x4f2660` executes
+  both identically).
+- Enemy AI Healthy (`0x4d71e0`), Wounded (`0x4d7820`), and Critical (`0x4d7ef0`)
+  trees now select area heal (`enemy_needs_area_heal`, `0x4d9a70`), self/ally
+  single heal (`0x4d9920`), 50%-chance negative-state cure (`0x4dadd0`), and
+  Healthy-tree ally buff (`0x4d9e20`), and `commands.rs` builds ally-group
+  target masks (`slot >= 5`) for `target_mode == 2` enemy area spells.
+- `profile.uses_items` no longer errors with `UnsupportedItems`; it draws the
+  native `party_needs_area_action` 30% roll and matches `0x4014f0`'s `false`
+  stub.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

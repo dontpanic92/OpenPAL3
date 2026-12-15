@@ -1221,7 +1221,8 @@ impl BattleState {
         if !spell.usable_by[source] || !spell.elements.contains(&true) {
             return Err(SpellError::NotOwned);
         }
-        let unsupported_player_conditions = if spell.kind == 1 {
+        let is_ally_spell = matches!(spell.kind, 1 | 3);
+        let unsupported_player_conditions = if is_ally_spell {
             !matches!(spell.conditions[24], 0 | 2)
                 || spell.conditions[..5]
                     .iter()
@@ -1272,10 +1273,11 @@ impl BattleState {
             return Err(SpellError::InvalidActor);
         }
         let spell = data.magic(spell_id).ok_or(SpellError::UnknownSpell)?;
-        if !matches!((spell.kind, spell.target_mode), (1, 1 | 2) | (2, 3 | 4)) {
+        if !matches!((spell.kind, spell.target_mode), (1 | 3, 1 | 2) | (2, 3 | 4)) {
             return Err(SpellError::UnsupportedKind);
         }
-        let can_revive = spell.kind == 1 && spell.conditions[24] == 2;
+        let is_ally_spell = matches!(spell.kind, 1 | 3);
+        let can_revive = is_ally_spell && spell.conditions[24] == 2;
         if (spell.conditions[24] != 0 && !can_revive)
             || spell.conditions[..24]
                 .iter()
@@ -1285,7 +1287,7 @@ impl BattleState {
         }
         let has_condition_effect =
             spell.conditions[..24].iter().any(|&value| value != 0) || can_revive;
-        let invalid_resources = if spell.kind == 1 {
+        let invalid_resources = if is_ally_spell {
             spell.resource_amounts[0] < 0
                 || !matches!(spell.resource_modes[0], 0..=2)
                 || (spell.resource_amounts[0] == 0
@@ -1322,10 +1324,10 @@ impl BattleState {
         for &target in &selected {
             let actor = self.actor(target).ok_or(SpellError::InvalidTarget)?;
             let same_side = (source < 5) == (target < 5);
-            if (spell.kind == 1 && !same_side) || (spell.kind == 2 && same_side) {
+            if (is_ally_spell && !same_side) || (spell.kind == 2 && same_side) {
                 return Err(SpellError::InvalidTarget);
             }
-            if spell.kind == 1
+            if is_ally_spell
                 && (actor.vitals.removed
                     || (!can_revive && (!actor.vitals.enabled || actor.vitals.current.hp <= 0)))
             {
@@ -2257,7 +2259,7 @@ impl BattleState {
                 });
                 continue;
             }
-            if spell.kind == 1 && spell.conditions[24] == 2 {
+            if matches!(spell.kind, 1 | 3) && spell.conditions[24] == 2 {
                 self.revive_dead_actor(target);
             }
             let actor = self.actors[target].as_mut().unwrap();
