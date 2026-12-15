@@ -202,6 +202,7 @@ pub struct Pal5ScriptContext {
     sleep_sec: f32,
     script_active: bool,
     pending_script: Option<u32>,
+    needs_vm_reset: bool,
     finished: bool,
 }
 
@@ -276,6 +277,7 @@ impl Pal5ScriptContext {
             sleep_sec: 0.0,
             script_active: true,
             pending_script: None,
+            needs_vm_reset: false,
             finished: false,
         }
     }
@@ -325,6 +327,10 @@ impl Pal5ScriptContext {
 
     pub fn take_pending_script(&mut self) -> Option<u32> {
         self.pending_script.take()
+    }
+
+    pub fn take_needs_vm_reset(&mut self) -> bool {
+        std::mem::take(&mut self.needs_vm_reset)
     }
 
     pub fn map_events(&self) -> &[MapEvent] {
@@ -394,7 +400,12 @@ impl Pal5ScriptContext {
         self.pause_menu_open = false;
         self.pause_status_msg = None;
         self.wide_screen = false;
+        self.video_player.stop();
+        self.movie_texture = None;
         self.pending_script = None;
+        self.script_active = false;
+        self.needs_vm_reset = true;
+        self.finished = false;
         self.sleep_sec = 0.0;
         self.player_move_target = None;
         self.lerp = None;

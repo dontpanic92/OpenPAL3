@@ -86,10 +86,7 @@ function map.Change(variant, map_id)
   end
 end
 
-function __pal5_main()
-  __pal5_set_script_active(1)
-  NewGame()
-  __pal5_set_script_active(0)
+function __pal5_loop()
   while true do
     local next_id = __pal5_poll_script()
     if next_id and next_id > 0 then
@@ -100,6 +97,13 @@ function __pal5_main()
       global.Wait(0)
     end
   end
+end
+
+function __pal5_main()
+  __pal5_set_script_active(1)
+  NewGame()
+  __pal5_set_script_active(0)
+  __pal5_loop()
 end
 "#;
 

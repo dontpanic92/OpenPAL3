@@ -22,9 +22,13 @@ use super::context::Pal5ScriptContext;
 
 /// Script id of the canonical "start a new game" entry (`NewGame.lua`).
 const NEWGAME_SCRIPT_ID: u32 = 1;
+/// Shared Lua helper macros (`macro.lua`, e.g. `fade()`), normally included by
+/// `NewGame.lua`. Preloaded at VM startup so loading a save before `NewGame()`
+/// runs still has all shared helpers defined in `_G`.
+const MACRO_SCRIPT_ID: u32 = 9601;
 
 pub struct Pal5StoryDirector {
-    vm: Lua5032Vm<Pal5ScriptContext>,
+    vm: RefCell<Lua5032Vm<Pal5ScriptContext>>,
     context: Rc<RefCell<Pal5ScriptContext>>,
     /// Agent-server bridge. `None` for a normal windowed launch;
     /// `Some(_)` when `--pal5 --agent-port` was passed, in which case
@@ -75,6 +79,18 @@ impl Pal5StoryDirector {
         let context = Rc::new(RefCell::new(context));
         let vm = create_lua_vm(context.clone())?;
 
+        // Preload shared helper macros (`macro.lua`) so save-loads never miss
+        // helpers like `fade()` even when `NewGame()` is cancelled before it runs.
+        if let Ok((_name, macro_src)) = {
+            let c = context.borrow();
+            c.script_index()
+                .load_source(c.asset_loader().vfs(), MACRO_SCRIPT_ID)
+        } {
+            if let Err(e) = vm.load_chunk(&macro_src, "script:macro") {
+                log::warn!("PAL5: failed to preload macro.lua: {}", e);
+            }
+        }
+
         // Load the `NewGame` entry script, then enter via the harness'
         // `__pal5_main` wrapper (which calls `NewGame()` and flags
         // completion when it returns).
@@ -89,7 +105,7 @@ impl Pal5StoryDirector {
         let free_view = FreeViewController::new(input.clone());
 
         Ok(Self {
-            vm,
+            vm: RefCell::new(vm),
             context,
             #[cfg(feature = "agent")]
             agent_bridge,
@@ -228,6 +244,14 @@ impl IDirectorImpl for Pal5StoryDirector {
             self.context.borrow_mut().fast_forward_skip();
         }
 
+        if self.context.borrow_mut().take_needs_vm_reset() {
+            if let Err(e) = self.vm.borrow_mut().start_function("__pal5_loop") {
+                log::error!("PAL5: failed to reset script VM after load: {}", e);
+                self.context.borrow_mut().mark_finished();
+                return None;
+            }
+        }
+
         let should_resume = {
             let c = self.context.borrow();
             advance
@@ -237,7 +261,7 @@ impl IDirectorImpl for Pal5StoryDirector {
                 && (c.is_script_active() || c.has_pending_script())
         };
         if should_resume {
-            match self.vm.execute() {
+            match self.vm.borrow().execute() {
                 Ok(sleep) => {
                     let sleep = if fast_forward { 0.0 } else { sleep };
                     self.context.borrow_mut().set_sleep(sleep);

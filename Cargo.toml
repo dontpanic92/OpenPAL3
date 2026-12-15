@@ -59,6 +59,10 @@ cty = { git = "https://github.com/amazingfate/cty", branch = "loongarch" }
 [profile.release.package.lua50-32-sys]
 opt-level = 0
 
+# Pure-Rust Bink video decoding is too slow at opt-level = 0 in debug builds.
+[profile.dev.package.infinitier_bik_decoder]
+opt-level = 3
+
 [profile.release-with-symbol]
 inherits = "release"
 debug = true
