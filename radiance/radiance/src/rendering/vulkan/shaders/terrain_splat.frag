@@ -129,12 +129,16 @@ void main() {
         lit += perFrameUbo.lightColor[i].rgb * ndl * atten;
     }
 
-    // Directional sun (parallel, no attenuation); mirrors actor_lit.frag.
+    // Directional sun (parallel, no attenuation). Saturate total lighting to
+    // [0, 1] to match D3D9's 8-bit vertex-color (COLOR0) interpolator — e.g.
+    // kuangfengzhai's envinfo.env carries ambient ≈ 0.80 + sun = 1.0, which
+    // would otherwise blow out flat ground to 1.72x brightness.
     if (perFrameUbo.sunDir.w > 0.5) {
         vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
-        float ndlS = max(dot(N, Ls), 0.2);
+        float ndlS = max(dot(N, Ls), 0.0);
         lit += perFrameUbo.sunColor.rgb * ndlS * sunVisibility(fragWorldPos);
     }
+    lit = clamp(lit, vec3(0.0), vec3(1.0));
 
     outColor = vec4(col * lit * mat.tint.rgb, 1.0);
 

@@ -29,8 +29,8 @@
 //! survive intact.
 
 use crosscom::ComRc;
-use fileformats::pal5::alp::{WEIGHT_EDGE, terrain_texture_name};
-use fileformats::pal5::mp::{CELL_WORLD_SIZE, MpFile, PATCH_WORLD_SIZE};
+use fileformats::pal5::alp::{terrain_texture_name, WEIGHT_EDGE};
+use fileformats::pal5::mp::{MpFile, CELL_WORLD_SIZE, PATCH_WORLD_SIZE};
 use image::{Rgba, RgbaImage};
 use radiance::comdef::IEntity;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
@@ -103,16 +103,33 @@ pub fn build_terrain_entity(
 /// verbatim A8R8G8B8 copy: slot0←b2, slot1←b1, slot2←b0, slot3←b3).
 const SLOT_TO_BYTE: [usize; 4] = [2, 1, 0, 3];
 
+/// Pack non-negative layer texture ids to the front, preserving relative order
+/// and filling trailing unused slots with `-1`. `.alp` rasters always store a
+/// patch's `layer_count` active blend weights in the leading channels of
+/// `[b2, b1, b0, b3]`, even when `MpPatch::tex_table` contains `-1` holes
+/// (e.g. `[46, 1, -1, 215]` → `[46, 1, 215, -1]`).
+fn compact_layer_ids(ids: [i32; 4]) -> [i32; 4] {
+    let mut out = [-1; 4];
+    let mut n = 0;
+    for id in ids {
+        if id >= 0 {
+            out[n] = id;
+            n += 1;
+        }
+    }
+    out
+}
+
 /// The four terrain-texture layer ids for a patch (slot 0 first; `-1` = unused):
 /// the patch's own overlay palette ([`fileformats::pal5::mp::MpPatch::tex_table`])
 /// if it carries one, else the block footer default
-/// ([`fileformats::pal5::mp::MpFile::texture_ids`]). Both pair with the same
-/// `.alp` RGBA weights (identity channel order, remapped by [`SLOT_TO_BYTE`]).
+/// ([`fileformats::pal5::mp::MpFile::texture_ids`]), compacted to match `.alp`
+/// leading-channel packing.
 fn patch_layer_ids(patch: &fileformats::pal5::mp::MpPatch, footer: [i32; 4]) -> [i32; 4] {
     if patch.tex_table.iter().any(|&id| id >= 0) {
-        patch.tex_table
+        compact_layer_ids(patch.tex_table)
     } else {
-        footer
+        compact_layer_ids(footer)
     }
 }
 
@@ -203,9 +220,20 @@ fn build_group_geometry(
             _ => write_vertex_layer_weights(&mut atlas, patch, layer_ids, lx, lz),
         }
 
-        // Emit this patch's 17×17 vertex grid.
+        // Emit this patch's 17×17 vertex grid. Inset the weight-atlas UVs by
+        // half a texel so bilinear filtering stays strictly inside this patch's
+        // 64×64 tile (matching D3D9 per-patch CLAMP) and never bleeds into
+        // adjacent empty `(0,0,0,0)` tiles from other material groups.
+        let u_min = (lx * WEIGHT_EDGE) as f32 + 0.5;
+        let u_span = (WEIGHT_EDGE - 1) as f32;
+        let v_min = (lz * WEIGHT_EDGE) as f32 + 0.5;
+        let v_span = (WEIGHT_EDGE - 1) as f32;
+        let inv_atlas = 1.0 / ATLAS_EDGE as f32;
+        let inv_cells = 1.0 / (PATCH_EDGE - 1) as f32;
+
         let base_vert = vertices.len() as u32;
         for row in 0..PATCH_EDGE {
+            let v_atlas = (v_min + row as f32 * inv_cells * v_span) * inv_atlas;
             for col in 0..PATCH_EDGE {
                 let wx = patch.min_x + col as f32 * CELL_WORLD_SIZE;
                 let wz = patch.min_z + row as f32 * CELL_WORLD_SIZE;
@@ -213,12 +241,8 @@ fn build_group_geometry(
                 vertices.push(Vec3::new(wx, patch.heights[v], wz));
                 let nm = &patch.normals[v];
                 normals.push(Vec3::new(nm.x, nm.y, nm.z));
-                // Block-local UV addresses this patch's weight-atlas tile; the
-                // ground textures tile in world space in the shader.
-                texcoords.push(TexCoord::new(
-                    (wx - block_min_x) / (CELLS_PER_BLOCK as f32 * CELL_WORLD_SIZE),
-                    (wz - block_min_z) / (CELLS_PER_BLOCK as f32 * CELL_WORLD_SIZE),
-                ));
+                let u_atlas = (u_min + col as f32 * inv_cells * u_span) * inv_atlas;
+                texcoords.push(TexCoord::new(u_atlas, v_atlas));
             }
         }
         for row in 0..PATCH_EDGE - 1 {
@@ -247,7 +271,9 @@ fn build_group_geometry(
 
 /// Write a textured patch's 64×64 atlas tile from its `.alp` RGBA weights,
 /// mapping packed byte `b_{SLOT_TO_BYTE[slot]}` → slot and zeroing any slot
-/// whose overlay id is unused (`-1`).
+/// whose overlay id is unused (`-1`). If a fallback patch's remaining active
+/// weights sum to less than 255, renormalize (or fall back to slot 0) so no
+/// texel ever renders black.
 fn write_overlay_weights(
     atlas: &mut RgbaImage,
     ap: &fileformats::pal5::alp::AlpPatch,
@@ -261,9 +287,33 @@ fn write_overlay_weights(
         for c in 0..WEIGHT_EDGE {
             let t = r * WEIGHT_EDGE + c;
             let mut w = [0u8; 4];
+            let mut sum = 0u32;
             for slot in 0..4 {
                 if layer_ids[slot] >= 0 {
-                    w[slot] = ap.planes[SLOT_TO_BYTE[slot]][t];
+                    let v = ap.planes[SLOT_TO_BYTE[slot]][t];
+                    w[slot] = v;
+                    sum += v as u32;
+                }
+            }
+            if sum == 0 {
+                w[0] = 255;
+            } else if sum < 255 {
+                let mut scaled_sum = 0u32;
+                let mut max_slot = 0usize;
+                for slot in 0..4 {
+                    if w[slot] > 0 {
+                        let s = (w[slot] as u32 * 255 + sum / 2) / sum;
+                        w[slot] = s.min(255) as u8;
+                        scaled_sum += w[slot] as u32;
+                        if w[slot] >= w[max_slot] {
+                            max_slot = slot;
+                        }
+                    }
+                }
+                if scaled_sum < 255 {
+                    w[max_slot] = w[max_slot].saturating_add((255 - scaled_sum) as u8);
+                } else if scaled_sum > 255 {
+                    w[max_slot] = w[max_slot].saturating_sub((scaled_sum - 255) as u8);
                 }
             }
             atlas.put_pixel((base_x + c) as u32, (base_z + r) as u32, Rgba(w));
@@ -288,8 +338,13 @@ fn write_vertex_layer_weights(
             let vc = (c * (PATCH_EDGE - 1) + WEIGHT_EDGE / 2) / WEIGHT_EDGE;
             let v = vr.min(PATCH_EDGE - 1) * PATCH_EDGE + vc.min(PATCH_EDGE - 1);
             let layer = patch.vert_layer[v];
-            let slot = if (0..=3).contains(&layer) && layer_ids[layer as usize] >= 0 {
-                layer as usize
+            let slot = if (0..=3).contains(&layer) {
+                let tex_id = patch.tex_table[layer as usize];
+                if tex_id >= 0 {
+                    layer_ids.iter().position(|&id| id == tex_id).unwrap_or(0)
+                } else {
+                    0
+                }
             } else {
                 0
             };
@@ -528,5 +583,67 @@ fn fill_unknown_heights(height: &mut [f32], normal: &mut [Vec3], known: &mut [bo
         if !any_unknown || !changed {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fileformats::pal5::alp::{AlpPatch, WEIGHT_TEXELS};
+    use fileformats::pal5::mp::{MpPatch, MpVertexNormal};
+
+    fn dummy_patch(tex_table: [i32; 4]) -> MpPatch {
+        MpPatch {
+            min_x: 0.0,
+            min_z: 0.0,
+            heights: vec![0.0; PATCH_EDGE * PATCH_EDGE],
+            normals: vec![
+                MpVertexNormal {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                };
+                PATCH_EDGE * PATCH_EDGE
+            ],
+            tex_table,
+            vert_layer: vec![-1; PATCH_EDGE * PATCH_EDGE],
+            base_id: -1,
+        }
+    }
+
+    #[test]
+    fn patch_layer_ids_compacts_holes_to_match_alp_channels() {
+        let p = dummy_patch([46, 1, -1, 215]);
+        assert_eq!(patch_layer_ids(&p, [46, 106, 1, 215]), [46, 1, 215, -1]);
+
+        let fallback = dummy_patch([-1, -1, -1, -1]);
+        assert_eq!(
+            patch_layer_ids(&fallback, [-1, 10, -1, 20]),
+            [10, 20, -1, -1]
+        );
+    }
+
+    #[test]
+    fn write_overlay_weights_preserves_compacted_slot_and_renormalizes_fallback() {
+        // Construct an .alp patch with 3 active layers: b2=0, b1=0, b0=255, b3=0
+        // (SLOT_TO_BYTE = [2, 1, 0, 3], so slot 2 has weight 255).
+        let ap = AlpPatch {
+            layer_count: 3,
+            planes: vec![
+                vec![255u8; WEIGHT_TEXELS], // b0 -> slot 2
+                vec![0u8; WEIGHT_TEXELS],   // b1 -> slot 1
+                vec![0u8; WEIGHT_TEXELS],   // b2 -> slot 0
+                vec![0u8; WEIGHT_TEXELS],   // b3 -> slot 3
+            ],
+        };
+        let mut atlas =
+            RgbaImage::from_pixel(ATLAS_EDGE as u32, ATLAS_EDGE as u32, Rgba([0, 0, 0, 0]));
+        write_overlay_weights(&mut atlas, &ap, [46, 1, 215, -1], 0, 0);
+        assert_eq!(atlas.get_pixel(0, 0).0, [0, 0, 255, 0]);
+
+        // Fallback case where footer only has 1 layer while .alp has weight on slot 2:
+        // must never leave a pitch-black (0,0,0,0) texel.
+        write_overlay_weights(&mut atlas, &ap, [46, -1, -1, -1], 1, 0);
+        assert_eq!(atlas.get_pixel(WEIGHT_EDGE as u32, 0).0, [255, 0, 0, 0]);
     }
 }
