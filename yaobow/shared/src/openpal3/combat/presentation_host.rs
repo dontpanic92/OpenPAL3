@@ -8453,6 +8453,25 @@ impl BattlePresentationHost {
         &self.arena
     }
 
+    /// Native `0x4f8f14..0x4f8f98`: installs the 3D MV3 entity for a summoned enemy
+    /// (`7378` / `7395`) into `slot` (`5..=10`) and clears stale per-slot presentation state.
+    pub fn install_summoned_enemy(
+        &mut self,
+        slot: usize,
+        entity: crosscom::ComRc<radiance::comdef::IEntity>,
+    ) -> Result<()> {
+        self.arena.replace_enemy_actor(slot, entity)?;
+        self.queued[slot] = None;
+        self.melees[slot] = None;
+        self.guards[slot] = None;
+        self.casts[slot] = None;
+        self.reaction_playback[slot] = None;
+        self.idle_reactions[slot] = None;
+        self.guard_idle_playback[slot] = None;
+        self.actor_tasks[slot] = ActorTaskQueue::default();
+        Ok(())
+    }
+
     pub fn set_flee_supported(&mut self, supported: bool) {
         self.flee_supported = supported;
     }
@@ -10141,12 +10160,19 @@ impl BattlePresentationHost {
                 return Ok(report);
             }
             self.advance_presentations(delta_sec, &mut report)?;
+            if report.escaped {
+                terminal.select_flee();
+            }
         } else {
             self.advance_presentations(delta_sec, &mut report)?;
             self.accept_rendered_turns(&mut report)?;
         }
         report.entry_finished = true;
         Ok(report)
+    }
+
+    pub(super) fn flee_banner_active(&self) -> bool {
+        self.flee_banner.is_some()
     }
 
     fn prepare_victory_cleanup(&mut self) -> Result<()> {

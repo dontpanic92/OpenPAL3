@@ -183,6 +183,7 @@ pub struct AcceptedTurn {
     pub source: usize,
     pub processed: i32,
     pub poison: Vec<PoisonTick>,
+    pub summoned: Option<(usize, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1993,16 +1994,20 @@ impl BattleCommands {
                     self.rounds = self.rounds.wrapping_add(1);
                 }
                 let queue = &mut self.queue;
-                let poison = self
+                let (poison, summoned) = self
                     .battle
                     .process_poison_turn_with_notices(slot, visible, |target, notice| {
                         publish(queue, target, notice)
                     })
                     .unwrap();
+                if let Some((target_slot, _)) = summoned {
+                    self.processed_turns[target_slot] = 0;
+                }
                 report.turns.push(AcceptedTurn {
                     source: slot,
                     processed: self.processed_turns[slot],
                     poison,
+                    summoned,
                 });
             }
         }

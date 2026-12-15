@@ -197,6 +197,7 @@ pub struct BattleArena {
     pub selection: ArenaSelection,
     pub rest_positions: [Option<Vec3>; ACTOR_SLOTS],
     party_positions: [Vec3; 6],
+    enemy_positions: [Vec3; 6],
     visual_anchors: SpellVisualAnchors,
     actors: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
 }
@@ -261,11 +262,20 @@ impl BattleArena {
             config.positions[4],
             Vec3::new(-config.party_lineup[0], 0., -config.party_lineup[2]),
         ];
+        let enemy_positions = [
+            config.positions[5],
+            config.positions[6],
+            config.positions[7],
+            config.positions[8],
+            config.positions[9],
+            config.positions[10],
+        ];
         Ok(Self {
             scene,
             selection,
             rest_positions,
             party_positions,
+            enemy_positions,
             visual_anchors,
             actors: std::array::from_fn(|_| None),
         })
@@ -329,6 +339,21 @@ impl BattleArena {
         self.scene.add_entity(entity.clone());
         self.actors[slot] = Some(entity);
         Ok(())
+    }
+
+    /// Native `0x4f8f14..0x4f8f34`: installs a summoned enemy into an empty or
+    /// previously defeated enemy slot (`5..=10`), hiding any superseded entity.
+    pub fn replace_enemy_actor(&mut self, slot: usize, entity: ComRc<IEntity>) -> Result<Vec3> {
+        if !(5..ACTOR_SLOTS).contains(&slot) {
+            bail!("Invalid summoned enemy slot {slot}");
+        }
+        let position = self.enemy_positions[slot - 5];
+        self.rest_positions[slot] = Some(position);
+        if let Some(old) = self.actors[slot].take() {
+            old.set_visible(false);
+        }
+        self.add_actor(slot, entity)?;
+        Ok(position)
     }
 
     pub fn actor(&self, slot: usize) -> Option<ComRc<IEntity>> {

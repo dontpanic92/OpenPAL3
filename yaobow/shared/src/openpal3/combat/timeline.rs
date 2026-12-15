@@ -87,6 +87,24 @@ impl InitiativeTimeline {
         }
     }
 
+    /// Native `0x4dbe60` + `0x4db750(slot, 0, 0, 0)` + `0x4db660(slot)` + `0x4db920(slot, 0)`:
+    /// registers or resets a summoned enemy's initiative meter without drawing RNG.
+    pub fn register_slot(&mut self, slot: usize, speed: i32) {
+        if slot >= ACTOR_SLOTS {
+            return;
+        }
+        let rate = speed.wrapping_add(4).wrapping_mul(5) as u8;
+        self.meters[slot] = Some(InitiativeMeter {
+            ready: 0,
+            action: 0,
+            ready_crossings: 0,
+            ready_rate: rate,
+            action_rate: rate,
+            preparing: false,
+            held: false,
+        });
+    }
+
     pub fn meter(&self, slot: usize) -> Option<&InitiativeMeter> {
         self.meters.get(slot)?.as_ref()
     }

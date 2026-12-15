@@ -93,6 +93,15 @@ impl BattleTerminal {
         Some(self.phase)
     }
 
+    /// Native 0x500d50 transitions `[CBSystem + 0x78]` to 6 (`Other`) on successful flee.
+    pub fn select_flee(&mut self) -> Option<TerminalPhase> {
+        if self.phase != TerminalPhase::Fighting {
+            return None;
+        }
+        self.phase = TerminalPhase::Other;
+        Some(self.phase)
+    }
+
     /// Native 0x4f7f2e publishes only after the actual ending-group predicate.
     /// No guessed timeout or animation duration can complete a battle here.
     pub fn finish(&mut self, signals: TerminalSignals) -> Option<BattleOutcome> {

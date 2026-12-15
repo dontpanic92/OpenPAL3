@@ -60,7 +60,7 @@ pub struct BattleSettlement {
 }
 
 impl BattleSettlement {
-    /// Authored victory/defeat settlement. Escape admission/settlement is separate.
+    /// Authored victory, defeat, and flee (`BattleOutcome::Other`) settlement.
     /// Native reward-group allocation gates EXP application and loot, but not
     /// victory resource copyback. This method never changes the world or RNG.
     pub fn prepare(
@@ -70,9 +70,6 @@ impl BattleSettlement {
         outcome: BattleOutcome,
         reward_group_available: bool,
     ) -> Result<Self, SettlementFailure> {
-        if outcome == BattleOutcome::Other {
-            return Err(SettlementFailure::UnsupportedOutcome);
-        }
         let before = state.battle_fields();
         for role in 0..5 {
             if before.members[role] != battle.actor(role).is_some() {
@@ -114,6 +111,43 @@ impl BattleSettlement {
         if outcome == BattleOutcome::Defeat {
             // Native defeat copies exploration flags, not battle HP/Qi/MP/EXP
             // or its currency. Already-used/granted inventory is in state.
+            return Ok(Self {
+                before,
+                after: staged.battle_fields(),
+                report,
+            });
+        }
+        if outcome == BattleOutcome::Other {
+            // Native 0x4f7f97 -> 0x4ed870: flee writes back party HP (reviving KO
+            // members to 1 with the native -2 favor penalty via 0x4f34e0) plus
+            // in-battle magic/money/favor mutations, without 0x4ed680 Qi/MP/poison
+            // copyback or victory EXP/money/item rewards.
+            if let Some(magic) = battle.party_magic() {
+                *staged.magic_mut() = magic.clone();
+            }
+            for role in 0..5 {
+                let Some(actor) = battle.actor(role) else {
+                    continue;
+                };
+                let mut resources = staged.stats().character(role as i32).unwrap().current();
+                let delta = battle.favor_delta(role);
+                let mut favor = before.favor[role].wrapping_add(delta).clamp(0, 999);
+                let mut favor_changed = delta != 0;
+                if actor.vitals.current.hp <= 0 {
+                    resources.hp = 1;
+                    if battle.actor(0).is_some() && role != 4 {
+                        favor = favor.wrapping_sub(2).clamp(0, 999);
+                        favor_changed = true;
+                    }
+                } else {
+                    resources.hp = actor.vitals.current.hp;
+                }
+                if favor_changed {
+                    staged.set_battle_favor(role, favor);
+                }
+                staged.stats_mut().set_battle_resources(role, resources);
+            }
+            staged.set_battle_money(battle.money());
             return Ok(Self {
                 before,
                 after: staged.battle_fields(),
@@ -685,6 +719,7 @@ mod tests {
             (BattleOutcome::Victory, true, false, 1, 15),
             (BattleOutcome::Victory, true, true, 0, 15),
             (BattleOutcome::Victory, false, false, 0, 15),
+            (BattleOutcome::Other, true, false, 0, 15),
             (BattleOutcome::Defeat, true, false, 0, 14),
         ] {
             let mut state = original.clone();
@@ -718,6 +753,60 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn flee_settlement_matches_native_4ed870() {
+        let (mut state, baseline, data) = fixture();
+        state.party_mut().set_in_team(1, true);
+        state.set_battle_favor(0, 50);
+        state.set_battle_favor(1, 50);
+        let before_r0 = state.stats().character(0).unwrap().current();
+        let before_r1 = state.stats().character(1).unwrap().current();
+        let mut actors = std::array::from_fn(|slot| baseline.actor(slot).cloned());
+        let role0 = actors[0].as_mut().unwrap();
+        role0.vitals.current.hp = 42;
+        role0.vitals.current.qi = 7;
+        role0.vitals.current.mp = 3;
+        role0.poison.active[0] = true;
+        let max1 = state.stats().attributes(1, &data).unwrap();
+        let mut role1 = PhysicalActor::new(
+            state.stats().character(1).unwrap().level(),
+            max1,
+            Resources {
+                hp: 0,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        role1.vitals.enabled = false;
+        actors[1] = Some(role1);
+        let battle = BattleState::new(actors, Opening::PartyReady, 1, 123);
+
+        let plan =
+            BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Other, true).unwrap();
+        let report = plan.commit(&mut state).unwrap();
+
+        assert_eq!(report.pending_experience, [0; 5]);
+        assert_eq!(report.applied_experience, [0; 5]);
+        assert_eq!(report.money_gained, 0);
+        assert!(report.items.is_empty());
+        assert!(report.gains.is_empty());
+        assert_eq!(report.result_cards, [None; 5]);
+        assert_eq!(state.battle_fields().money, 123);
+
+        let after_r0 = state.stats().character(0).unwrap().current();
+        assert_eq!(after_r0.hp, 42);
+        assert_eq!(after_r0.qi, before_r0.qi);
+        assert_eq!(after_r0.mp, before_r0.mp);
+        assert_eq!(state.stats().character(0).unwrap().poisons(), &[0; 5]);
+        assert_eq!(state.battle_fields().favor[0], 50);
+
+        let after_r1 = state.stats().character(1).unwrap().current();
+        assert_eq!(after_r1.hp, 1);
+        assert_eq!(after_r1.qi, before_r1.qi);
+        assert_eq!(after_r1.mp, before_r1.mp);
+        assert_eq!(state.battle_fields().favor[1], 48);
     }
 
     #[test]

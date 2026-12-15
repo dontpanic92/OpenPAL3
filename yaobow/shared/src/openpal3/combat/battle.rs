@@ -126,6 +126,32 @@ pub struct PhysicalActor {
 }
 
 impl PhysicalActor {
+    /// Native `0x4f8bb0` (`AddEnemy`): constructs a fresh summoned enemy clone
+    /// at `target_slot` (`5..=10`) with full resources, reset status/timers,
+    /// and formation position `target_slot - 4`.
+    pub(super) fn clone_for_summon(&self, target_slot: usize) -> Self {
+        let mut actor = Self::new(
+            self.level,
+            self.attributes,
+            Resources {
+                hp: self.attributes.hp,
+                qi: self.attributes.qi,
+                mp: self.attributes.mp,
+            },
+        );
+        actor.role_id = self.role_id;
+        actor.is_boss = self.is_boss;
+        actor.turn_escape_chance = self.turn_escape_chance;
+        actor.normal_attack = self.normal_attack;
+        actor.qi_gain = self.qi_gain;
+        actor.poison_immune = self.poison_immune;
+        actor.reduced_pattern = self.reduced_pattern;
+        actor.element_table = self.element_table;
+        actor.steal_pool = self.steal_pool;
+        actor.formation = (target_slot as i32) - 4;
+        actor
+    }
+
     /// One-based native IDs; an unowned condition is not equivalent to inactive.
     pub(super) fn native_condition(&self, condition: i32) -> Option<bool> {
         Some(match condition {
@@ -2782,7 +2808,9 @@ impl BattleState {
     /// The host must honor native idle/UI/round-limit gates; elapsed time and
     /// readiness alone must not synthesize extra poison ticks.
     pub fn process_poison_turn(&mut self, slot: usize) -> Result<Vec<PoisonTick>, SpellError> {
-        self.process_poison_turn_with_notices(slot, [false; ACTOR_SLOTS], |_, _| false)
+        let (ticks, _) =
+            self.process_poison_turn_with_notices(slot, [false; ACTOR_SLOTS], |_, _| false)?;
+        Ok(ticks)
     }
 
     pub(super) fn process_poison_turn_with_notices(
@@ -2790,7 +2818,7 @@ impl BattleState {
         slot: usize,
         visible: [bool; ACTOR_SLOTS],
         mut publish: impl FnMut(usize, ResourceNotice) -> bool,
-    ) -> Result<Vec<PoisonTick>, SpellError> {
+    ) -> Result<(Vec<PoisonTick>, Option<(usize, u32)>), SpellError> {
         self.actor(slot).ok_or(SpellError::InvalidActor)?;
         let mut ticks = vec![];
         for index in 0..5 {
@@ -2948,7 +2976,39 @@ impl BattleState {
         } else if alive && role_id == Some(7372) && accepted_turns == 3 {
             self.apply_native_state(slot, 6);
         }
-        Ok(ticks)
+        // Native 0x4eceab..0x4ed001: enemy 7378 (`0x1cd2`, turn >= 3, 5% = 51/1024 into
+        // first empty or dead enemy slot 5..11) and enemy 7395 (`0x1ce3`, turn == 2,
+        // 20% = 205/1024 into first empty enemy slot 5..11) summon clones via `0x4f8bb0`.
+        let mut summoned = None;
+        if role_id == Some(7378) && accepted_turns >= 3 && (self.rng.next_u15() & 0x3ff) < 51 {
+            if let Some(target_slot) = (5..ACTOR_SLOTS).find(|&s| {
+                self.actors[s]
+                    .as_ref()
+                    .is_none_or(|a| !a.vitals.enabled || a.vitals.current.hp <= 0)
+            }) {
+                let clone = self.actors[slot]
+                    .as_ref()
+                    .unwrap()
+                    .clone_for_summon(target_slot);
+                let speed = clone.attributes.speed;
+                self.actors[target_slot] = Some(clone);
+                self.timeline.register_slot(target_slot, speed);
+                summoned = Some((target_slot, 7378));
+            }
+        }
+        if role_id == Some(7395) && accepted_turns == 2 && (self.rng.next_u15() & 0x3ff) < 205 {
+            if let Some(target_slot) = (5..ACTOR_SLOTS).find(|&s| self.actors[s].is_none()) {
+                let clone = self.actors[slot]
+                    .as_ref()
+                    .unwrap()
+                    .clone_for_summon(target_slot);
+                let speed = clone.attributes.speed;
+                self.actors[target_slot] = Some(clone);
+                self.timeline.register_slot(target_slot, speed);
+                summoned = Some((target_slot, 7395));
+            }
+        }
+        Ok((ticks, summoned))
     }
 
     fn validate_effect_pair(&self, source: usize, target: usize) -> Result<(), AttackError> {
@@ -5429,5 +5489,80 @@ mod tests {
         assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(false));
         battle.process_poison_turn(6).unwrap();
         assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(true));
+    }
+
+    #[test]
+    fn enemy_7378_and_7395_summoning_matches_native_4eceab_4f8bb0() {
+        // Find a seed whose first u15 draw satisfies `(draw & 0x3ff) < 51`.
+        let low_seed = (0u32..10_000)
+            .find(|&s| (CombatRng::new(s).next_u15() & 0x3ff) < 51)
+            .expect("seed with < 51 / 1024 draw");
+
+        // 7378: no roll on turns 1..2; on turn >= 3 summons into first empty OR dead slot.
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        let mut dead = actor();
+        dead.vitals.enabled = false;
+        dead.vitals.current.hp = 0;
+        actors[5] = Some(dead);
+        let mut summoner_7378 = actor();
+        summoner_7378.role_id = Some(7378);
+        summoner_7378.vitals.current.hp = 40;
+        actors[6] = Some(summoner_7378);
+
+        let mut battle = BattleState::new(actors, Opening::PartyReady, low_seed, 0);
+        let (_, s1) = battle
+            .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+            .unwrap();
+        let (_, s2) = battle
+            .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+            .unwrap();
+        assert_eq!(s1, None);
+        assert_eq!(s2, None);
+        assert_eq!(battle.rng().draws(), 0);
+        let (_, s3) = battle
+            .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+            .unwrap();
+        assert_eq!(s3, Some((5, 7378)));
+        let cloned = battle.actor(5).unwrap();
+        assert_eq!(cloned.role_id, Some(7378));
+        assert!(cloned.vitals.enabled);
+        assert_eq!(cloned.vitals.current.hp, cloned.vitals.maximum.hp);
+        assert_eq!(cloned.formation, 1);
+        assert_eq!(battle.timeline().meter(5).unwrap().ready, 0);
+
+        // 7395: only rolls on turn == 2, and skips dead slot 5 to summon into empty slot 7.
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        let mut dead = actor();
+        dead.vitals.enabled = false;
+        dead.vitals.current.hp = 0;
+        actors[5] = Some(dead);
+        let mut summoner_7395 = actor();
+        summoner_7395.role_id = Some(7395);
+        actors[6] = Some(summoner_7395);
+
+        let mut battle = BattleState::new(actors, Opening::PartyReady, low_seed, 0);
+        let (_, s1) = battle
+            .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+            .unwrap();
+        assert_eq!(s1, None);
+        assert_eq!(battle.rng().draws(), 0);
+        let (_, s2) = battle
+            .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+            .unwrap();
+        assert_eq!(s2, Some((7, 7395)));
+        assert!(!battle.actor(5).unwrap().vitals.enabled);
+        let cloned = battle.actor(7).unwrap();
+        assert_eq!(cloned.role_id, Some(7395));
+        assert_eq!(cloned.formation, 3);
+        assert!(battle.timeline().meter(7).is_some());
+        // Turn 3 must not roll again for 7395.
+        let draws_after_t2 = battle.rng().draws();
+        let (_, s3) = battle
+            .process_poison_turn_with_notices(6, [false; ACTOR_SLOTS], |_, _| false)
+            .unwrap();
+        assert_eq!(s3, None);
+        assert_eq!(battle.rng().draws(), draws_after_t2);
     }
 }

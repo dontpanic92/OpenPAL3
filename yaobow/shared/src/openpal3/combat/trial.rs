@@ -19,6 +19,7 @@ use super::{
     ending_ui::EndingUiInput,
     lifecycle::{
         BattleId, BattleOutcome, BattleReturn, BattleTerminal, StoryBattleRequest, TerminalPhase,
+        TerminalSignals,
     },
     presentation_host::BattlePresentationHost,
     settlement::BattleSettlement,
@@ -321,6 +322,27 @@ impl ActiveTrial {
                     .inventory_mut()
                     .remove_stack(item_id);
             }
+            if let Some(turns) = &step.turns {
+                for turn in &turns.turns {
+                    if let Some((slot, role_id)) = turn.summoned {
+                        if let Some(role) = state.asset_mgr().stats_data().combat_role(role_id) {
+                            let model = role.model.clone();
+                            let entity = create_mv3_entity(
+                                state.asset_mgr(),
+                                &model,
+                                "z1",
+                                format!("trial-battle-{slot}"),
+                                true,
+                            )
+                            .map_err(|error| {
+                                anyhow::anyhow!("Cannot load summoned actor {model}: {error:?}")
+                            })?;
+                            self.host.install_summoned_enemy(slot, entity)?;
+                            self.names[slot] = model;
+                        }
+                    }
+                }
+            }
             step.play_motion_audio(state)?;
             if let Some(Err(error)) = step.ui_command {
                 log::warn!("PAL3 trial command rejected: {error:?}");
@@ -333,7 +355,8 @@ impl ActiveTrial {
                 let outcome = match self.terminal.phase() {
                     TerminalPhase::Victory => BattleOutcome::Victory,
                     TerminalPhase::Defeat => BattleOutcome::Defeat,
-                    _ => bail!("Unsupported trial terminal phase"),
+                    TerminalPhase::Other => BattleOutcome::Other,
+                    TerminalPhase::Fighting => unreachable!(),
                 };
                 let plan = BattleSettlement::prepare(
                     self.host.commands().battle(),
@@ -343,7 +366,13 @@ impl ActiveTrial {
                     true,
                 )
                 .map_err(|error| anyhow::anyhow!("Cannot settle combat trial: {error:?}"))?;
-                let live_ending = if self.result_ui.is_some() {
+                let live_ending = if outcome == BattleOutcome::Other {
+                    // Native 0x4f7f7c..0x4f7fa9: flee skips Victory/Defeat result UI
+                    // and exits once active presentations (the FleeSuccess banner) finish.
+                    self.result_ui = None;
+                    self.host.draw_trial_ui(ui, &self.names);
+                    true
+                } else if self.result_ui.is_some() {
                     let report = (outcome == BattleOutcome::Victory).then_some(plan.report());
                     match self.host.begin_ending(
                         &state.asset_mgr(),
@@ -404,7 +433,30 @@ impl ActiveTrial {
             }
         }
         let (outcome, plan) = self.result.as_ref().unwrap();
-        let confirmed = if self.host.ending().is_some() {
+        let confirmed = if *outcome == BattleOutcome::Other {
+            scene.set_active(true);
+            let step = self
+                .host
+                .advance_trial(f64::from(delta), &mut self.terminal)?;
+            step.play_motion_audio(state)?;
+            if let Some(reason) = self.host.blocked() {
+                bail!("Battle flee presentation stopped: {reason}");
+            }
+            self.host.draw_trial_ui(ui, &self.names);
+            self.host.play_ui_audio(state)?;
+            if delta > 0. {
+                scene.update(delta);
+            }
+            let signals = TerminalSignals {
+                rounds: self.host.commands().rounds(),
+                blocking_hit_group: false,
+                victory_group_active: false,
+                active_presentations: i32::from(self.host.flee_banner_active()),
+            };
+            super::weapons::synchronize(&scene);
+            scene.set_active(false);
+            self.terminal.finish(signals).is_some()
+        } else if self.host.ending().is_some() {
             scene.set_active(true);
             let input = EndingUiInput {
                 pressed: ui.is_mouse_clicked(imgui::MouseButton::Left)

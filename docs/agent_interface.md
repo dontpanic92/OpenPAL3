@@ -2034,6 +2034,19 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   victory pose on Sleep (`17`) or Hold (`14`) per native `0x501da4..0x501e22`; and
   `BattlePresentationHost::enable_trial_casting` admits enemy ally-targeted spells
   (`target_mode` `1 | 2`).
+- Enemy turn-time summoning for `7378` (`0x1cd2`, `accepted_turns >= 3`, 5% =
+  `51/1024` into first empty or dead enemy slot `5..11`) and `7395` (`0x1ce3`,
+  `accepted_turns == 2`, 20% = `205/1024` into first empty enemy slot `5..11`)
+  now executes natively (`0x4eceab..0x4ed001` / `0x4f8bb0`) with fresh timeline
+  registration (`0x4dbe60`), `processed_turns` reset, and live 3D MV3 entity
+  installation via `BattleArena::replace_enemy_actor` / `BattlePresentationHost::install_summoned_enemy`.
+- Player flee (`BattleOutcome::Other` / `TerminalPhase::Other`) now settles and
+  exits natively (`0x4f7f7c..0x4f7fa9`, `0x4ed870..0x4ed8bc`): `BattleTerminal::select_flee`
+  transitions on `step.escaped`, `BattleSettlement::prepare` writes back party
+  HP (reviving KO members to `hp = 1` with the native `-2` favor penalty via
+  `0x4f34e0`) plus in-battle magic/money/favor mutations without Qi/MP/poison
+  copyback or victory XP/money/item rewards, and `ActiveTrial` waits for the
+  `"FleeSuccess"` banner without opening Victory/Defeat result UI.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 
