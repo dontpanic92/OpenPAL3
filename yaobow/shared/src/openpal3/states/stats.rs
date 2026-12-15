@@ -107,7 +107,7 @@ pub struct CharacterStats {
 }
 
 impl CharacterStats {
-    fn new(role: usize) -> Self {
+    fn new_for_game(game: crate::GameType, role: usize) -> Self {
         let level = [1, 1, 14, 10, 13][role];
         let grown = growth(role, level);
         let base = Attributes {
@@ -126,8 +126,46 @@ impl CharacterStats {
                 [1, 4, 3, 2, 2],
             ][role],
         };
-        let mut equipment = [None; 6];
-        equipment[5] = [None, Some(82201), Some(82101), Some(82301), Some(82001)][role];
+        let equipment = match game {
+            // Native PAL3A PlayerMgr::Init (0x40aa83..0x40b245):
+            // [cloth, hat, shoes, ornament1, ornament2, weapon].
+            crate::GameType::PAL3A => [
+                [Some(80001), None, Some(83002), None, None, Some(82101)],
+                [None, Some(84101), None, None, None, Some(82201)],
+                [
+                    Some(80102),
+                    Some(84102),
+                    Some(83101),
+                    None,
+                    None,
+                    Some(82301),
+                ],
+                [
+                    Some(80006),
+                    Some(84004),
+                    Some(83005),
+                    None,
+                    None,
+                    Some(82404),
+                ],
+                [
+                    Some(80005),
+                    Some(84007),
+                    Some(83006),
+                    None,
+                    None,
+                    Some(82508),
+                ],
+            ][role],
+            _ => [
+                None,
+                None,
+                None,
+                None,
+                None,
+                [None, Some(82201), Some(82101), Some(82301), Some(82001)][role],
+            ],
+        };
         Self {
             level,
             experience: [0, 0, 5594, 1943, 4341][role],
@@ -225,14 +263,17 @@ pub struct StatsState {
 
 impl Default for StatsState {
     fn default() -> Self {
-        Self {
-            characters: std::array::from_fn(CharacterStats::new),
-            magic_sword: MagicSwordStats::default(),
-        }
+        Self::new_for_game(crate::GameType::PAL3)
     }
 }
 
 impl StatsState {
+    pub fn new_for_game(game: crate::GameType) -> Self {
+        Self {
+            characters: std::array::from_fn(|role| CharacterStats::new_for_game(game, role)),
+            magic_sword: MagicSwordStats::default(),
+        }
+    }
     pub fn magic_sword_charge_config(&self) -> (u32, i32) {
         (
             self.magic_sword.spell_id,

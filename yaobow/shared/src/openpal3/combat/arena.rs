@@ -50,9 +50,21 @@ pub(super) fn rest_yaw(slot: usize) -> f32 {
     if slot < 5 { 45. } else { -135. }
 }
 
-/// Native 0x509540 chooses fixed battle bodies, independently of adventure models.
+/// Native PAL3 `0x509540` and PAL3A `0x4fc853..0x4fc894` choose fixed battle
+/// bodies per party slot, independently of adventure models.
+pub(super) fn party_battle_model_for_game(
+    game: crate::GameType,
+    slot: usize,
+) -> Option<&'static str> {
+    match game {
+        crate::GameType::PAL3 => ["101", "104", "106", "107", "102"].get(slot).copied(),
+        crate::GameType::PAL3A => ["101", "102", "103", "104", "105"].get(slot).copied(),
+        _ => None,
+    }
+}
+
 pub(super) fn party_battle_model(slot: usize) -> Option<&'static str> {
-    ["101", "104", "106", "107", "102"].get(slot).copied()
+    party_battle_model_for_game(crate::GameType::PAL3, slot)
 }
 
 pub struct ArenaConfig {
@@ -507,6 +519,36 @@ impl BattleArena {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn party_battle_models_match_native_pal3_and_pal3a() {
+        assert_eq!(
+            (0..6)
+                .map(|slot| party_battle_model_for_game(crate::GameType::PAL3, slot))
+                .collect::<Vec<_>>(),
+            vec![
+                Some("101"),
+                Some("104"),
+                Some("106"),
+                Some("107"),
+                Some("102"),
+                None,
+            ]
+        );
+        assert_eq!(
+            (0..6)
+                .map(|slot| party_battle_model_for_game(crate::GameType::PAL3A, slot))
+                .collect::<Vec<_>>(),
+            vec![
+                Some("101"),
+                Some("102"),
+                Some("103"),
+                Some("104"),
+                Some("105"),
+                None,
+            ]
+        );
+    }
 
     #[test]
     #[ignore = "requires PAL3_PARTY_BODY_ORACLE from the local original executable"]

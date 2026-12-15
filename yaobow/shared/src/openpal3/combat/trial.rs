@@ -13,7 +13,7 @@ use crate::openpal3::{
 
 use super::{
     CombatRng,
-    arena::{ArenaConfig, BattleArena, party_battle_model},
+    arena::{ArenaConfig, BattleArena, party_battle_model_for_game},
     commands::BattleCommands,
     ending_music::EndingMusicState,
     ending_ui::EndingUiInput,
@@ -222,7 +222,7 @@ impl ActiveTrial {
             };
             let (model, idle) = if slot < 5 {
                 (
-                    party_battle_model(slot)
+                    party_battle_model_for_game(assets.game(), slot)
                         .context("Missing party battle model")?
                         .to_owned(),
                     "z04",
@@ -1404,5 +1404,56 @@ mod tests {
             (original_camera.x, original_camera.y, original_camera.z)
         );
         scenes.unload_all_scenes();
+    }
+
+    #[test]
+    #[ignore = "requires original assets via PAL3A_ASSET_PATH; CPU scenes, not GPU rendering"]
+    fn shipped_pal3a_party_setup_and_models_load() {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            crate::GameType::PAL3A,
+        ));
+        let data = assets.stats_data();
+        let enemy_id = (1000u32..10000)
+            .find(|&id| {
+                data.combat_role(id).is_some_and(|role| {
+                    role.kind == 2
+                        && !role.model.is_empty()
+                        && role.attributes[0] > 0
+                        && role.attributes[0] < 500
+                })
+            })
+            .expect("authored PAL3A ordinary combat enemy");
+        let persistent = PersistentState::new("OpenPAL3A".into());
+        let setup = BattleSetup::new(
+            persistent.party(),
+            persistent.stats(),
+            persistent.magic(),
+            &data,
+            [Some(enemy_id), None, None, None, None, None],
+            Opening::Normal,
+            CombatRng::new(1),
+            persistent.money(),
+        )
+        .expect("PAL3A native starting equipment builds BattleSetup cleanly");
+        assert!(setup.battle.actor(0).is_some());
+        assert!(setup.battle.actor(5).is_some());
+
+        // PAL3A datascript/action.txt maps ACT_PreAttack to z03 (PAL3 uses z04).
+        for slot in 0..5 {
+            let model = party_battle_model_for_game(crate::GameType::PAL3A, slot).unwrap();
+            create_mv3_entity(
+                Rc::clone(&assets),
+                model,
+                "z03",
+                format!("pal3a-party-{slot}"),
+                true,
+            )
+            .unwrap_or_else(|e| panic!("PAL3A party slot {slot} ({model}/z03): {e:?}"));
+        }
     }
 }

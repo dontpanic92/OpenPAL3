@@ -85,6 +85,11 @@ pub struct PersistentState {
 
 impl PersistentState {
     pub fn new(app_name: String) -> Self {
+        let stats = if app_name == crate::GameType::PAL3A.app_name() {
+            StatsState::new_for_game(crate::GameType::PAL3A)
+        } else {
+            StatsState::default()
+        };
         Self {
             app_name,
             global_vars: HashMap::new(),
@@ -96,7 +101,7 @@ impl PersistentState {
             favor: [0; 5],
             play_seconds: 0.0,
             thumbnail_png: None,
-            stats: StatsState::default(),
+            stats,
             inventory: InventoryState::default(),
             magic: MagicState::default(),
             scene: None,

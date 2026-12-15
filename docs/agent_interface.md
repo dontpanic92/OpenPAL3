@@ -2073,6 +2073,14 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   and `EndingCamera::load`, verified against shipped PAL3A assets
   (`shipped_pal3a_arena_config_and_entry_load`, `shipped_pal3a_ending_cameras_load`,
   `shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_results`).
+- PAL3A party combat models & native starting equipment: recovered PAL3A's
+  party battle body table (`0x4fc853..0x4fc894`: `["101","102","103","104","105"]`)
+  into `party_battle_model_for_game` (`arena.rs`, `trial.rs`) and PAL3A's native
+  starting equipment (`0x40aa83..0x40b245`) into `StatsState::new_for_game` /
+  `PersistentState::new` (`stats.rs`, `persistent_state.rs`). Verified via
+  `shipped_pal3a_party_setup_and_models_load`; PAL3A trial execution remains
+  gated on wiring PAL3A's renumbered `datascript/action.txt` combat clip table
+  (`ACT_PreAttack=z03`, `ACT_StartDefence=z061`, `ACT_Defence=z062`, etc.).
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 
