@@ -283,7 +283,6 @@ static PAL4_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         normal_maps: false,
         fog_exempt: false,
         foliage_resolver: None,
-        skip_untextured_geometry: false,
     };
 
 #[cfg(feature = "pal5-runtime")]
@@ -299,7 +298,6 @@ static PAL5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         normal_maps: true,
         fog_exempt: false,
         foliage_resolver: None,
-        skip_untextured_geometry: false,
     };
 
 #[cfg(feature = "swd5-runtime")]
@@ -315,5 +313,4 @@ static SWD5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         normal_maps: false,
         fog_exempt: false,
         foliage_resolver: None,
-        skip_untextured_geometry: true,
     };

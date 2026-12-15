@@ -265,15 +265,17 @@ impl Swd5Scene {
 
                 let face_entity = asset_loader.load_role_face_dff(role_id).map(|face| {
                     // SWDHC face DFFs bake the head bone's rest rotation into
-                    // their clump root frame (`frame[0]`) so the face renders
-                    // upright standalone. Clear that root frame's transform
-                    // because `sync_face_to_head_bone` drives `face` directly
-                    // from the body's animated head bone (`5400`).
+                    // `frame[0]` and a 180-degree X flip into `frame[2]` so
+                    // the face renders upright facing +Z standalone. When
+                    // driven by the body's animated head bone (`5400`),
+                    // replace `frame[0]`'s transform with a 180-degree X flip
+                    // to cancel `frame[2]`'s rest flip while preserving head
+                    // bone alignment.
+                    let mut flip_x = radiance::math::Mat44::new_identity();
+                    flip_x.floats_mut()[1][1] = -1.;
+                    flip_x.floats_mut()[2][2] = -1.;
                     for child in face.children() {
-                        child
-                            .transform()
-                            .borrow_mut()
-                            .set_matrix(radiance::math::Mat44::new_identity());
+                        child.transform().borrow_mut().set_matrix(flip_x.clone());
                     }
                     entity.attach(face.clone());
                     face

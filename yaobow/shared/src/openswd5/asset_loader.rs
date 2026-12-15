@@ -1,15 +1,17 @@
 use std::{
-    io::{BufReader, Cursor},
-    path::PathBuf,
+    io::{BufReader, Cursor, Read},
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
+use anyhow::Context;
 use common::{read_ext::ReadExt, store_ext::StoreExt2};
 use crosscom::ComRc;
 use encoding::{DecoderTrap, Encoding};
 use fileformats::{
     binrw::BinRead,
     c00::C00,
+    rwbs::{clump::Clump, extension::Extension, frame::Frame, read_dff},
     swd5::{
         atp::{AtpEntry, AtpEntryData4, AtpFile},
         fld::Fld,
@@ -32,7 +34,7 @@ use crate::{
     loaders::{
         Swd5TextureResolver,
         anm::load_anm,
-        dff::{DffLoaderConfig, create_entity_from_dff_model},
+        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
     },
 };
 
@@ -110,30 +112,31 @@ impl AssetLoader {
         Ok(content)
     }
 
+    fn load_swd_dff(&self, path: &str, name: String) -> anyhow::Result<ComRc<IEntity>> {
+        let mut data = vec![];
+        self.vfs
+            .open(path)
+            .with_context(|| format!("opening DFF {path}"))?
+            .read_to_end(&mut data)
+            .with_context(|| format!("reading DFF {path}"))?;
+        let mut chunks = read_dff(&data).with_context(|| format!("parsing DFF {path}"))?;
+        filter_swd_helper_atomics(&mut chunks);
+        Ok(create_entity_from_dff_chunks(
+            &self.component_factory,
+            &self.vfs,
+            Path::new(path),
+            name,
+            true,
+            &DffLoaderConfig::new(&self.texture_resolver),
+            chunks,
+        ))
+    }
+
     pub fn load_scene_dff(&self, model_name: &str) -> anyhow::Result<ComRc<IScene>> {
         let path = format!("/Map/{}", model_name);
         println!("loading scene: {}", path);
 
-        let dff = create_entity_from_dff_model(
-            &self.component_factory,
-            &self.vfs,
-            &path,
-            model_name.to_string(),
-            true,
-            &DffLoaderConfig {
-                texture_resolver: &self.texture_resolver,
-                keep_right_to_render_only: false,
-                force_unique_materials: false,
-                ignore_root_frame_translation: false,
-
-                bsp_lightmap_tint: None,
-                dynamic_lighting: false,
-                normal_maps: false,
-                fog_exempt: false,
-                foliage_resolver: None,
-                skip_untextured_geometry: true,
-            },
-        )?;
+        let dff = self.load_swd_dff(&path, model_name.to_string())?;
 
         let scene = CoreScene::create();
         scene.add_entity(dff);
@@ -177,25 +180,7 @@ impl AssetLoader {
             .to_string();
 
         let vfs_path = self.resolve_model_path(&raw_path)?;
-        create_entity_from_dff_model(
-            &self.component_factory,
-            &self.vfs,
-            &vfs_path,
-            name,
-            true,
-            &DffLoaderConfig {
-                texture_resolver: &self.texture_resolver,
-                keep_right_to_render_only: false,
-                force_unique_materials: false,
-                ignore_root_frame_translation: false,
-                bsp_lightmap_tint: None,
-                dynamic_lighting: false,
-                normal_maps: false,
-                fog_exempt: false,
-                foliage_resolver: None,
-                skip_untextured_geometry: false,
-            },
-        )
+        self.load_swd_dff(&vfs_path, name)
     }
 
     pub fn load_role_dff(&self, role_id: i32) -> anyhow::Result<ComRc<IEntity>> {
@@ -463,6 +448,73 @@ impl AssetLoader {
     }
 }
 
+/// Strip non-renderable SWD5/SWDHC helper atomics from parsed RenderWare clumps.
+///
+/// Matches `SwdHC.exe` (`0x57c542` for object clumps, `0x59247c` for scene
+/// clumps): inspects every string `UserDataPlugin` entry on each atomic's frame
+/// regardless of key name (`name`, `test`, …) and drops helper/collision/portal
+/// atomics tagged with `~<float>`, `#ref`, `#mask`, `#_mask`, `#mask_only`,
+/// `#portal`, or secondary-group `!<n>` (`n - 1 > 0`).
+fn filter_swd_helper_atomics(chunks: &mut [Clump]) {
+    for chunk in chunks {
+        let frames = &chunk.frames;
+        chunk.atomics.retain(|atomic| {
+            frames
+                .get(atomic.frame as usize)
+                .map_or(true, |frame| !is_swd_non_renderable_frame(frame))
+        });
+    }
+}
+
+fn is_swd_non_renderable_frame(frame: &Frame) -> bool {
+    for ext in frame.extensions() {
+        let Extension::UserDataPlugin(plugin) = ext else {
+            continue;
+        };
+        for values in plugin.data().values() {
+            let Some(tag) = values.first().and_then(|v| v.get_string()) else {
+                continue;
+            };
+            if is_swd_non_renderable_tag(&tag) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_swd_non_renderable_tag(tag: &str) -> bool {
+    if tag.contains("#ref")
+        || tag.contains("#mask_only")
+        || tag.contains("#mask")
+        || tag.contains("#_mask")
+    {
+        return true;
+    }
+
+    let mut tokens = tag.split('_');
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    if first.starts_with('~') {
+        return true;
+    }
+
+    let mut cur = Some(first);
+    if cur == Some("*") {
+        cur = tokens.next();
+    }
+    if let Some(tok) = cur {
+        if let Some(rest) = tok.strip_prefix('!') {
+            if rest.parse::<i32>().ok().is_some_and(|n| n - 1 > 0) {
+                return true;
+            }
+            cur = tokens.next();
+        }
+    }
+    cur == Some("#portal")
+}
+
 fn extract_file_name(path: &str) -> Option<&str> {
     path.rsplit(['\\', '/']).next().filter(|s| !s.is_empty())
 }
@@ -509,6 +561,43 @@ mod tests {
         );
         assert_eq!(strip_swd_tags("plain text"), "plain text");
         assert_eq!(strip_swd_tags("unclosed ~[CF00 tag"), "unclosed ~[CF00 tag");
+    }
+
+    #[test]
+    fn swd_non_renderable_tag_matches_original_engine_rules() {
+        for hidden in [
+            "~15.0",
+            "~5.0",
+            "#ref_f0_9001",
+            "#mask_only",
+            "#mask_wall",
+            "#_mask",
+            "#portal_01",
+            "*_#portal_02",
+            "!2_lod",
+            "*_!3_group",
+        ] {
+            assert!(
+                is_swd_non_renderable_tag(hidden),
+                "expected {hidden:?} to be filtered"
+            );
+        }
+
+        for visible in [
+            "",
+            "tent_wall",
+            "#nf_03_sky",
+            "#ns_floor",
+            "#alpha_only_cloth",
+            "#outdoor_yard",
+            "*_unlit_lamp",
+            "!1_primary",
+        ] {
+            assert!(
+                !is_swd_non_renderable_tag(visible),
+                "expected {visible:?} to render"
+            );
+        }
     }
 
     #[test]

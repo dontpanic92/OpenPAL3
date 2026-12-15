@@ -527,7 +527,6 @@ fn load_dff(
                 normal_maps: false,
                 fog_exempt: false,
                 foliage_resolver: None,
-                skip_untextured_geometry: false,
             },
         )
         .map_err(|e| {
@@ -559,7 +558,6 @@ fn load_dff(
                 normal_maps: false,
                 fog_exempt: false,
                 foliage_resolver: None,
-                skip_untextured_geometry: false,
             },
         )
         .map_err(|e| {
