@@ -54,6 +54,7 @@ pub struct PresentationHostStep {
     pub turns: Option<TurnReport>,
     pub ui_command: Option<Result<ActionId, CommandError>>,
     pub escaped: bool,
+    pub consumed_items: Vec<u32>,
 }
 
 #[cfg(test)]
@@ -9110,6 +9111,67 @@ impl BattlePresentationHost {
         Ok(id)
     }
 
+    fn queue_player_item_command(
+        &mut self,
+        source: usize,
+        item: u32,
+        targets: super::magic::SpellTargets,
+    ) -> Result<ActionId, CommandError> {
+        if source >= 5
+            || !self.entry_finished
+            || self.blocked.is_some()
+            || self.ending.is_some()
+            || !self.turns_allowed
+            || self.round_limit_reached
+            || !self.arena.scene.is_active()
+            || self.queued[source].is_some()
+            || self.melees[source].is_some()
+            || self.guards[source].is_some()
+            || self.casts[source].is_some()
+        {
+            return Err(CommandError::NotReady);
+        }
+        let (Some(inventory), Some(data)) = (self.ui.inventory_ref(), self.ui.spell_data_ref())
+        else {
+            return Err(CommandError::UnsupportedPresentation);
+        };
+        let id = self
+            .commands
+            .queue_player_item(source, item, targets, inventory, data)?;
+        self.queued[source] = Some(id);
+        Ok(id)
+    }
+
+    fn queue_player_skill_command(
+        &mut self,
+        source: usize,
+        skill: u32,
+        targets: super::magic::SpellTargets,
+    ) -> Result<ActionId, CommandError> {
+        if source >= 5
+            || !self.entry_finished
+            || self.blocked.is_some()
+            || self.ending.is_some()
+            || !self.turns_allowed
+            || self.round_limit_reached
+            || !self.arena.scene.is_active()
+            || self.queued[source].is_some()
+            || self.melees[source].is_some()
+            || self.guards[source].is_some()
+            || self.casts[source].is_some()
+        {
+            return Err(CommandError::NotReady);
+        }
+        let Some(data) = self.ui.spell_data_ref() else {
+            return Err(CommandError::UnsupportedPresentation);
+        };
+        let id = self
+            .commands
+            .queue_player_skill(source, skill, targets, data)?;
+        self.queued[source] = Some(id);
+        Ok(id)
+    }
+
     fn queue_player_spell_command(
         &mut self,
         source: usize,
@@ -9505,12 +9567,12 @@ impl BattlePresentationHost {
                             source,
                             item,
                             targets,
-                        } => match (self.ui.inventory_ref(), self.ui.spell_data_ref()) {
-                            (Some(inventory), Some(data)) => self
-                                .commands
-                                .queue_player_item(source, item, targets, inventory, data),
-                            _ => Err(CommandError::UnsupportedPresentation),
-                        },
+                        } => self.queue_player_item_command(source, item, targets),
+                        BattleUiCommand::Skill {
+                            source,
+                            skill,
+                            targets,
+                        } => self.queue_player_skill_command(source, skill, targets),
                         BattleUiCommand::SetAi { .. }
                         | BattleUiCommand::SetLineup { .. }
                         | BattleUiCommand::SetProtect { .. } => {
@@ -9746,6 +9808,94 @@ impl BattlePresentationHost {
                     }
                 }
                 CommandEvent::FleeCancelled { id, source } if self.queued[source] == Some(id) => {
+                    self.queued[source] = None;
+                }
+                CommandEvent::ItemReady { id, source } if self.queued[source] == Some(id) => {
+                    self.queued[source] = None;
+                    let data = self
+                        .ui
+                        .spell_data_ref()
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("Item resolution missing StatsData"))?;
+                    let inventory = self
+                        .ui
+                        .inventory_mut()
+                        .ok_or_else(|| anyhow::anyhow!("Item resolution missing inventory"))?;
+                    let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
+                    let groups = &mut self.groups;
+                    let feedbacks = &mut self.feedbacks;
+                    let item_report = self
+                        .commands
+                        .resolve_player_item_command_with_notices(
+                            id,
+                            inventory,
+                            &data,
+                            visible,
+                            |root, target, notice| {
+                                publish_feedback_group(groups, feedbacks, root, target, notice, now)
+                            },
+                        )
+                        .map_err(|error| anyhow::anyhow!("Item resolution failed: {error:?}"))?;
+                    report.consumed_items.push(item_report.item_id);
+                    if let Some(def) = data.item(item_report.item_id) {
+                        if let Some((prev_source, prev_text, prev_start, mut prev_banner)) =
+                            self.flee_banner.take()
+                        {
+                            let step = prev_banner.advance(now, prev_start, 3.0, true, false);
+                            self.ui.apply_banner_text(prev_source, &prev_text, step);
+                        }
+                        let caption = def.name.clone();
+                        let mut banner = super::spell_name::SpellName::default();
+                        let step = banner.advance(now, now, 3.0, false, false);
+                        self.ui.apply_banner_text(source, &caption, step);
+                        if !step.finished {
+                            self.flee_banner = Some((source, caption, now, banner));
+                        }
+                    }
+                    self.apply_death_presentations()?;
+                }
+                CommandEvent::ItemCancelled { id, source } if self.queued[source] == Some(id) => {
+                    self.queued[source] = None;
+                }
+                CommandEvent::SkillReady { id, source } if self.queued[source] == Some(id) => {
+                    self.queued[source] = None;
+                    let data = self
+                        .ui
+                        .spell_data_ref()
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("Skill resolution missing StatsData"))?;
+                    let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
+                    let groups = &mut self.groups;
+                    let feedbacks = &mut self.feedbacks;
+                    let skill_report = self
+                        .commands
+                        .resolve_player_skill_command_with_notices(
+                            id,
+                            &data,
+                            visible,
+                            |root, target, notice| {
+                                publish_feedback_group(groups, feedbacks, root, target, notice, now)
+                            },
+                        )
+                        .map_err(|error| anyhow::anyhow!("Skill resolution failed: {error:?}"))?;
+                    if let Some(def) = data.magic(skill_report.skill_id) {
+                        if let Some((prev_source, prev_text, prev_start, mut prev_banner)) =
+                            self.flee_banner.take()
+                        {
+                            let step = prev_banner.advance(now, prev_start, 3.0, true, false);
+                            self.ui.apply_banner_text(prev_source, &prev_text, step);
+                        }
+                        let caption = def.name.clone();
+                        let mut banner = super::spell_name::SpellName::default();
+                        let step = banner.advance(now, now, 3.0, false, false);
+                        self.ui.apply_banner_text(source, &caption, step);
+                        if !step.finished {
+                            self.flee_banner = Some((source, caption, now, banner));
+                        }
+                    }
+                    self.apply_death_presentations()?;
+                }
+                CommandEvent::SkillCancelled { id, source } if self.queued[source] == Some(id) => {
                     self.queued[source] = None;
                 }
                 _ => bail!("Unexpected command in physical presentation host"),

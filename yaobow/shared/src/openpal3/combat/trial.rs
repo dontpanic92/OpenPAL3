@@ -298,6 +298,12 @@ impl ActiveTrial {
             let step = self
                 .host
                 .advance_trial(f64::from(delta), &mut self.terminal)?;
+            for &item_id in &step.consumed_items {
+                state
+                    .persistent_state_mut()
+                    .inventory_mut()
+                    .remove_one(item_id);
+            }
             step.play_motion_audio(state)?;
             if let Some(Err(error)) = step.ui_command {
                 log::warn!("PAL3 trial command rejected: {error:?}");

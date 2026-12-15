@@ -260,6 +260,10 @@ impl PersistentState {
         &self.inventory
     }
 
+    pub(crate) fn inventory_mut(&mut self) -> &mut InventoryState {
+        &mut self.inventory
+    }
+
     pub(crate) fn battle_fields(&self) -> BattleFields {
         BattleFields {
             stats: self.stats.clone(),

@@ -2030,11 +2030,34 @@ with atomic inventory consumption, condition/barrier/stat-modifier application,
 and strict gates for `use_kind != 0`, `category == 3` (spirit beads), and
 permanent stat items. `CBItemList` rows for executable items now activate
 `BattleUi::begin_item` -> target picking (with cancel-back-to-`CBItemList`) ->
-`BattleUiCommand::Item` -> `BattleCommands::{queue_player_item,resolve_player_item_command}`.
+`BattleUiCommand::Item` -> `BattleCommands::{queue_player_item,resolve_player_item_command_with_notices}` ->
+`CommandEvent::{ItemReady,ItemCancelled}` in `BattlePresentationHost` (with
+floating HP/Qi/MP feedback, item banner, death presentation, and immediate
+`PersistentState::inventory_mut().remove_one` sync in `trial.rs`).
 Verified with portable unit tests
-`combat_item_selection_and_resolution_match_native_formulas` and
-`item_list_to_command_execution_and_cancel_roundtrip` across both full
+`combat_item_selection_and_resolution_match_native_formulas`,
+`item_list_to_command_execution_and_cancel_roundtrip`, and
+`item_command_emits_item_ready_and_cancels_when_source_disabled` across both full
 PAL3/PAL3A portable combat suites.
+
+**Native Combat Skill (`特技`, `CBSkillList`, `kind == 0`, cmd `0x104`) Execution Parity.**
+Clean-room disassembly of `0x4f1420` (`ExecuteSkill`), `0x4f2690` (`ApplySkill`),
+`0x4ef00c..0x4ef114` (`ApplyResources` cmd `0x104`: signed `resource_amounts[0..3]`
+with native `±10%` shared-LCG variance on enemy targets and percent mode
+`(max * value) / 100` on single-target ally skills), and `0x4f2910` (post-loop
+silent caster Qi/MP cost deduction). Added
+`BattleState::{validate_player_skill,resolve_player_skill,resolve_player_skill_with_notices}`,
+`CommandKind::Skill` + `CommandEvent::{SkillReady,SkillCancelled}` in
+`BattleCommands`, `BattleUiCommand::Skill` + `BattleUi::{skill_availability,begin_skill}` +
+executable `CBSkillList` rows with cancel-back-to-`CBSkillList` in `ui.rs`, and
+`BattlePresentationHost::queue_player_skill_command` + `SkillReady`/`SkillCancelled`
+handling (floating feedback, 3.0s skill banner, and death presentation). Special
+skill IDs (`0x1005` steal, `0x1006` 乾坤一掷, `0x1069`, `0x10d0`, `0x10d1`, `0x1132`)
+and extra-cost prerequisites (`prerequisite >= 0`) remain cleanly gated until
+individually verified. Verified with portable unit tests
+`skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled` and
+`skill_list_to_command_execution_and_cancel_roundtrip` across both full PAL3/PAL3A
+portable combat suites.
 
 
 **UI-held actors before command admission.** An original-actor/art regression

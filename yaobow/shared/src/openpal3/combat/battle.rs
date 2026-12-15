@@ -218,7 +218,23 @@ pub struct ItemTargetReport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemReport {
+    pub item_id: u32,
     pub targets: Vec<ItemTargetReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillTargetReport {
+    pub target: usize,
+    pub hp_change: i32,
+    pub qi_change: i32,
+    pub mp_change: i32,
+    pub poison_changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillReport {
+    pub skill_id: u32,
+    pub targets: Vec<SkillTargetReport>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1179,7 +1195,10 @@ impl BattleState {
         let selected = self.validate_player_item(source, item_id, targets, inventory, data)?;
         let item = data.item(item_id).unwrap();
         inventory.remove_one(item_id);
-        let mut report = ItemReport { targets: vec![] };
+        let mut report = ItemReport {
+            item_id,
+            targets: vec![],
+        };
         for target in selected {
             let actor = self.actors[target].as_mut().unwrap();
             let mut poison_changed = false;
@@ -1271,6 +1290,238 @@ impl BattleState {
                 mp_change,
                 poison_changed,
             });
+        }
+        Ok(report)
+    }
+
+    /// Native 0x4f1420 (`ExecuteSkill`) + 0x4f2690 (`ApplySkill`) + 0x4eef20 (`ApplyResources`
+    /// cmd 0x104) + 0x4f2910 (Qi/MP deduction) for ordinary owned `kind == 0` skills without
+    /// unverified special-ID hooks or extra-cost prerequisites.
+    pub fn validate_player_skill(
+        &self,
+        source: usize,
+        skill_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<Vec<usize>, SpellError> {
+        if source >= 5 {
+            return Err(SpellError::InvalidActor);
+        }
+        let caster = self.actor(source).ok_or(SpellError::InvalidActor)?;
+        if !caster.vitals.enabled || caster.vitals.removed || caster.vitals.current.hp <= 0 {
+            return Err(SpellError::InvalidActor);
+        }
+        if caster.unsupported_equipment {
+            return Err(SpellError::UnsupportedEquipment);
+        }
+        let magic = self.party_magic().ok_or(SpellError::NotOwned)?;
+        if magic.progress(source as i32, skill_id).is_none() {
+            return Err(SpellError::NotOwned);
+        }
+        let def = data.magic(skill_id).ok_or(SpellError::UnknownSpell)?;
+        if def.kind != 0 || !def.usable_by[source] {
+            return Err(SpellError::UnsupportedKind);
+        }
+        if def.prerequisite >= 0 {
+            return Err(SpellError::UnsupportedPrerequisite);
+        }
+        if matches!(def.id, 0x1005 | 0x1006 | 0x1069 | 0x10d0 | 0x10d1 | 0x1132)
+            || !matches!(def.target_mode, 1..=4)
+        {
+            return Err(SpellError::UnsupportedKind);
+        }
+        if caster.vitals.current.qi < def.qi_cost || caster.vitals.current.mp < def.mp_cost {
+            return Err(SpellError::InsufficientMp);
+        }
+        let unsupported_conditions = def.conditions[13..19].iter().any(|&v| v != 0)
+            || def.conditions[22..].iter().any(|&v| v != 0)
+            || def.conditions[..13].iter().any(|&v| !matches!(v, 0..=2))
+            || def.conditions[19..22].iter().any(|&v| !matches!(v, 0..=2));
+        if unsupported_conditions {
+            return Err(SpellError::UnsupportedConditions);
+        }
+        let has_condition = def.conditions[..13].iter().any(|&v| v != 0)
+            || def.conditions[19..22].iter().any(|&v| v != 0);
+        let has_resource = def.resource_amounts[..3].iter().any(|&v| v != 0);
+        if def.resource_amounts[3..].iter().any(|&v| v != 0) || (!has_resource && !has_condition) {
+            return Err(SpellError::UnsupportedResources);
+        }
+        let selected: Vec<_> = match (def.target_mode, targets) {
+            (1 | 3, SpellTargets::Single(target)) => vec![target],
+            (2 | 4, SpellTargets::Group(mask)) => mask
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, selected)| selected.then_some(slot))
+                .collect(),
+            _ => return Err(SpellError::InvalidTarget),
+        };
+        if selected.is_empty() {
+            return Err(SpellError::InvalidTarget);
+        }
+        let ally_target = matches!(def.target_mode, 1 | 2);
+        for &target in &selected {
+            let actor = self.actor(target).ok_or(SpellError::InvalidTarget)?;
+            let same_side = target < 5;
+            if ally_target != same_side {
+                return Err(SpellError::InvalidTarget);
+            }
+            if !actor.vitals.enabled || actor.vitals.removed || actor.vitals.current.hp <= 0 {
+                return Err(SpellError::InvalidTarget);
+            }
+            if matches!(actor.role_id, Some(738 | 739)) {
+                return Err(SpellError::UnsupportedBoss);
+            }
+            if actor.unsupported_equipment {
+                return Err(SpellError::UnsupportedEquipment);
+            }
+        }
+        Ok(selected)
+    }
+
+    pub fn resolve_player_skill(
+        &mut self,
+        source: usize,
+        skill_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<SkillReport, SpellError> {
+        self.resolve_player_skill_with_notices(
+            source,
+            skill_id,
+            targets,
+            data,
+            [false; ACTOR_SLOTS],
+            |_, _| false,
+        )
+    }
+
+    pub(super) fn resolve_player_skill_with_notices(
+        &mut self,
+        source: usize,
+        skill_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> Result<SkillReport, SpellError> {
+        let selected = self.validate_player_skill(source, skill_id, targets, data)?;
+        let def = data.magic(skill_id).unwrap();
+        let is_multi_target = matches!(targets, SpellTargets::Group(_));
+        let mut report = SkillReport {
+            skill_id,
+            targets: vec![],
+        };
+        for target in selected {
+            let actor = self.actors[target].as_mut().unwrap();
+            let mut poison_changed = false;
+            for (index, &request) in def.conditions[..5].iter().enumerate() {
+                if request != 0 {
+                    poison_changed |= actor.poison.set(
+                        index,
+                        request == 1,
+                        actor.vitals.invulnerable,
+                        actor.poison_immune,
+                    );
+                }
+            }
+            let mut speed_changed = false;
+            for (index, &request) in def.conditions[5..13].iter().enumerate() {
+                if request != 0
+                    && actor
+                        .stat_modifiers
+                        .set(index, request == 1, actor.vitals.invulnerable)
+                    && index >= 6
+                {
+                    speed_changed = true;
+                }
+            }
+            for (index, &request) in def.conditions[19..22].iter().enumerate() {
+                if request != 0 {
+                    actor.set_barrier_condition(target, index, request == 1);
+                }
+            }
+            if speed_changed {
+                let speed = actor.effective_speed();
+                self.timeline.update_speed(target, speed);
+            }
+
+            let compute_skill_delta =
+                |rng: &mut CombatRng, amount: i16, target: usize, maximum: i32| -> i32 {
+                    let mut value = i32::from(amount);
+                    if target >= 5 {
+                        let spread = native_integer(value as f32 * 0.1_f32).abs();
+                        if spread != 0 {
+                            let delta = (rng.next_u15() as i32) % spread;
+                            if (rng.next_u15() & 0x3ff) >= 0x200 {
+                                value += delta;
+                            } else {
+                                value -= delta;
+                            }
+                        }
+                    }
+                    if !is_multi_target && target < 5 {
+                        ((i64::from(maximum) * i64::from(value)) / 100) as i32
+                    } else {
+                        value
+                    }
+                };
+
+            let hp_change = if def.resource_amounts[0] != 0 {
+                let max_hp = self.actors[target].as_ref().unwrap().vitals.maximum.hp;
+                let delta =
+                    compute_skill_delta(&mut self.rng, def.resource_amounts[0], target, max_hp);
+                self.apply_hp_with_notices(
+                    target,
+                    delta,
+                    source as i32,
+                    visible[target],
+                    &mut publish,
+                )
+            } else {
+                0
+            };
+            let qi_change = if def.resource_amounts[1] != 0 {
+                let max_qi = self.actors[target].as_ref().unwrap().vitals.maximum.qi;
+                let delta =
+                    compute_skill_delta(&mut self.rng, def.resource_amounts[1], target, max_qi);
+                let actor = self.actors[target].as_mut().unwrap();
+                actor
+                    .vitals
+                    .change_qi_with_notices(delta, visible[target], |n| publish(target, n))
+            } else {
+                0
+            };
+            let mp_change = if def.resource_amounts[2] != 0 {
+                let max_mp = self.actors[target].as_ref().unwrap().vitals.maximum.mp;
+                let delta =
+                    compute_skill_delta(&mut self.rng, def.resource_amounts[2], target, max_mp);
+                let actor = self.actors[target].as_mut().unwrap();
+                actor
+                    .vitals
+                    .change_mp_with_notices(delta, visible[target], |n| publish(target, n))
+            } else {
+                0
+            };
+            report.targets.push(SkillTargetReport {
+                target,
+                hp_change,
+                qi_change,
+                mp_change,
+                poison_changed,
+            });
+        }
+        // Native 0x4f2910: deduct caster Qi and MP silently after target resolution.
+        if def.qi_cost != 0 {
+            let caster = self.actors[source].as_mut().unwrap();
+            caster
+                .vitals
+                .change_qi_with_notices(-def.qi_cost, false, |n| publish(source, n));
+        }
+        if def.mp_cost != 0 {
+            let caster = self.actors[source].as_mut().unwrap();
+            caster
+                .vitals
+                .change_mp_with_notices(-def.mp_cost, false, |n| publish(source, n));
         }
         Ok(report)
     }

@@ -116,6 +116,22 @@ pub enum CommandEvent {
         id: ActionId,
         source: usize,
     },
+    ItemReady {
+        id: ActionId,
+        source: usize,
+    },
+    ItemCancelled {
+        id: ActionId,
+        source: usize,
+    },
+    SkillReady {
+        id: ActionId,
+        source: usize,
+    },
+    SkillCancelled {
+        id: ActionId,
+        source: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,11 +185,18 @@ enum CommandKind {
     Spell,
     Flee,
     Item,
+    Skill,
 }
 
 #[derive(Clone, Copy)]
 struct PendingItem {
     item_id: u32,
+    targets: SpellTargets,
+}
+
+#[derive(Clone, Copy)]
+struct PendingSkill {
+    skill_id: u32,
     targets: SpellTargets,
 }
 
@@ -217,6 +240,7 @@ struct PendingCommand {
     spell: Option<PendingSpell>,
     flee: Option<FleePhase>,
     item: Option<PendingItem>,
+    skill: Option<PendingSkill>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -632,20 +656,113 @@ impl BattleCommands {
         inventory: &mut crate::openpal3::states::inventory::InventoryState,
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<super::battle::ItemReport, CommandError> {
+        self.resolve_player_item_command_with_notices(
+            id,
+            inventory,
+            data,
+            [true; ACTOR_SLOTS],
+            |_, _, _| false,
+        )
+    }
+
+    pub(super) fn resolve_player_item_command_with_notices(
+        &mut self,
+        id: ActionId,
+        inventory: &mut crate::openpal3::states::inventory::InventoryState,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+    ) -> Result<super::battle::ItemReport, CommandError> {
         let slot = self.find(id)?;
         let command = self.queue[slot].unwrap();
         if command.kind != CommandKind::Item {
             return Err(CommandError::WrongCommand);
         }
         let pending = command.item.ok_or(CommandError::WrongCommand)?;
+        let queue = &mut self.queue;
         let report = self
             .battle
-            .resolve_player_item(
+            .resolve_player_item_with_notices(
                 command.source,
                 pending.item_id,
                 pending.targets,
                 inventory,
                 data,
+                visible,
+                |target, notice| publish(queue, target, notice),
+            )
+            .map_err(CommandError::Spell)?;
+        self.battle.timeline_mut().reset_progress(command.source);
+        self.battle.timeline_mut().hold_actor(command.source, false);
+        self.queue.set(slot, None);
+        Ok(report)
+    }
+
+    /// Native 0x4dcd40 (`ProcSkillList`) -> 0x4f1420 (`ExecuteSkill`) command submission.
+    pub fn queue_player_skill(
+        &mut self,
+        source: usize,
+        skill_id: u32,
+        targets: SpellTargets,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<ActionId, CommandError> {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
+        self.battle
+            .validate_player_skill(source, skill_id, targets, data)
+            .map_err(CommandError::Spell)?;
+        if self.source_busy(source) {
+            return Err(CommandError::Busy);
+        }
+        if !self.ready_actors().any(|slot| slot == source) {
+            return Err(CommandError::NotReady);
+        }
+        let target = match targets {
+            SpellTargets::Single(target) => target,
+            SpellTargets::Group(mask) => {
+                mask.iter().position(|&selected| selected).unwrap_or(source)
+            }
+        };
+        let id = self.insert_command(source, target, CommandKind::Skill)?;
+        let slot = self.find(id)?;
+        self.queue.command_mut(slot).skill = Some(PendingSkill { skill_id, targets });
+        Ok(id)
+    }
+
+    pub fn resolve_player_skill_command(
+        &mut self,
+        id: ActionId,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<super::battle::SkillReport, CommandError> {
+        self.resolve_player_skill_command_with_notices(id, data, [true; ACTOR_SLOTS], |_, _, _| {
+            false
+        })
+    }
+
+    pub(super) fn resolve_player_skill_command_with_notices(
+        &mut self,
+        id: ActionId,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+    ) -> Result<super::battle::SkillReport, CommandError> {
+        let slot = self.find(id)?;
+        let command = self.queue[slot].unwrap();
+        if command.kind != CommandKind::Skill {
+            return Err(CommandError::WrongCommand);
+        }
+        let pending = command.skill.ok_or(CommandError::WrongCommand)?;
+        let queue = &mut self.queue;
+        let report = self
+            .battle
+            .resolve_player_skill_with_notices(
+                command.source,
+                pending.skill_id,
+                pending.targets,
+                data,
+                visible,
+                |target, notice| publish(queue, target, notice),
             )
             .map_err(CommandError::Spell)?;
         self.battle.timeline_mut().reset_progress(command.source);
@@ -1026,6 +1143,55 @@ impl BattleCommands {
                 continue;
             }
             if command.kind == CommandKind::Item {
+                if !command.started {
+                    let can_use = self.battle.actor(command.source).is_some_and(|actor| {
+                        actor.vitals.enabled
+                            && actor.vitals.current.hp > 0
+                            && !actor.native_condition(16).unwrap_or(false)
+                    });
+                    if !can_use {
+                        self.release_pending_hold(command.source);
+                        self.queue.set(slot, None);
+                        items.push(RootScanItem::Event(CommandEvent::ItemCancelled {
+                            id: command.id,
+                            source: command.source,
+                        }));
+                    } else {
+                        self.battle.timeline_mut().hold_actor(command.source, true);
+                        command.started = true;
+                        self.queue.set(slot, Some(command));
+                        items.push(RootScanItem::Event(CommandEvent::ItemReady {
+                            id: command.id,
+                            source: command.source,
+                        }));
+                    }
+                }
+                continue;
+            }
+            if command.kind == CommandKind::Skill {
+                if !command.started {
+                    let can_use = self.battle.actor(command.source).is_some_and(|actor| {
+                        actor.vitals.enabled
+                            && actor.vitals.current.hp > 0
+                            && !actor.native_condition(16).unwrap_or(false)
+                    });
+                    if !can_use {
+                        self.release_pending_hold(command.source);
+                        self.queue.set(slot, None);
+                        items.push(RootScanItem::Event(CommandEvent::SkillCancelled {
+                            id: command.id,
+                            source: command.source,
+                        }));
+                    } else {
+                        self.battle.timeline_mut().hold_actor(command.source, true);
+                        command.started = true;
+                        self.queue.set(slot, Some(command));
+                        items.push(RootScanItem::Event(CommandEvent::SkillReady {
+                            id: command.id,
+                            source: command.source,
+                        }));
+                    }
+                }
                 continue;
             }
             if command.started {
@@ -1044,7 +1210,9 @@ impl BattleCommands {
                     .battle
                     .validate_physical(command.source, command.target),
                 CommandKind::Defend => self.validate_defend(command.source),
-                CommandKind::Spell | CommandKind::Flee | CommandKind::Item => unreachable!(),
+                CommandKind::Spell | CommandKind::Flee | CommandKind::Item | CommandKind::Skill => {
+                    unreachable!()
+                }
             };
             if let Err(reason) = validation {
                 self.release_pending_hold(command.source);
@@ -1082,7 +1250,9 @@ impl BattleCommands {
                     self.expire_defend(slot, command, &mut expired);
                     items.extend(expired.into_iter().map(RootScanItem::Event));
                 }
-                CommandKind::Spell | CommandKind::Flee | CommandKind::Item => unreachable!(),
+                CommandKind::Spell | CommandKind::Flee | CommandKind::Item | CommandKind::Skill => {
+                    unreachable!()
+                }
             }
         }
         Ok(items)
@@ -1313,6 +1483,10 @@ impl BattleCommands {
                 SpellTargets::Group(mask) => mask,
             },
             CommandKind::Item => match command.item.unwrap().targets {
+                SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
+                SpellTargets::Group(mask) => mask,
+            },
+            CommandKind::Skill => match command.skill.unwrap().targets {
                 SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
                 SpellTargets::Group(mask) => mask,
             },
@@ -1962,6 +2136,7 @@ impl BattleCommands {
                 spell: None,
                 flee: None,
                 item: None,
+                skill: None,
             }),
         );
         Ok(id)
@@ -4933,6 +5108,7 @@ mod tests {
                     spell: None,
                     flee: None,
                     item: None,
+                    skill: None,
                 }),
             );
             commands.advance_to(0.0).unwrap();
@@ -5039,5 +5215,247 @@ mod tests {
         assert!(commands.resolve_flee(id2, true, false).unwrap());
         assert!(commands.find(id2).is_err());
         assert!(commands.battle().timeline().paused());
+    }
+
+    #[test]
+    fn item_command_emits_item_ready_and_cancels_when_source_disabled() {
+        use crate::openpal3::{
+            loaders::stats::test_data_with_items, states::inventory::InventoryState,
+        };
+        use fileformats::pal3::gdb::ItemDefinition;
+
+        let mut heal = ItemDefinition {
+            id: 6311,
+            name: "止血草".into(),
+            category: 1,
+            use_kind: 0,
+            use_scope: 1,
+            use_context: 1,
+            ..Default::default()
+        };
+        heal.amounts[0] = 40;
+        let data = test_data_with_items(&[heal]);
+        let mut inventory = InventoryState::default();
+        inventory.add_stack(6311, 2);
+
+        let mut battle = battle();
+        battle
+            .timeline_mut()
+            .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+        battle.actor_mut_for_test(0).unwrap().vitals.current.hp = 50;
+        let mut commands = BattleCommands::new(battle);
+        commands.set_running(true);
+
+        let id = commands
+            .queue_player_item(0, 6311, SpellTargets::Single(0), &inventory, &data)
+            .unwrap();
+        let events = commands.advance_to(0.05).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CommandEvent::ItemReady { id: eid, source: 0 } if *eid == id))
+        );
+        let mut notices = 0usize;
+        let rep = commands
+            .resolve_player_item_command_with_notices(
+                id,
+                &mut inventory,
+                &data,
+                [true; ACTOR_SLOTS],
+                |_, _, _| {
+                    notices += 1;
+                    true
+                },
+            )
+            .unwrap();
+        assert_eq!(rep.item_id, 6311);
+        assert_eq!(rep.targets[0].hp_change, 40);
+        assert!(notices >= 1);
+        assert_eq!(inventory.quantity(6311), 1);
+        assert!(commands.find(id).is_err());
+
+        // If the queued actor is disabled before root-scan, emit ItemCancelled and keep inventory.
+        commands.battle_mut_for_test().timeline_mut().set_progress(
+            0,
+            super::super::timeline::READY_THRESHOLD,
+            0,
+            false,
+        );
+        let id2 = commands
+            .queue_player_item(0, 6311, SpellTargets::Single(0), &inventory, &data)
+            .unwrap();
+        commands
+            .battle_mut_for_test()
+            .actor_mut_for_test(0)
+            .unwrap()
+            .vitals
+            .enabled = false;
+        let events = commands.advance_to(0.10).unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, CommandEvent::ItemCancelled { id: eid, source: 0 } if *eid == id2)
+        ));
+        assert_eq!(inventory.quantity(6311), 1);
+        assert!(commands.find(id2).is_err());
+    }
+
+    #[test]
+    fn skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled() {
+        use crate::openpal3::{loaders::stats::test_data_with_magic, states::magic::MagicState};
+        use fileformats::pal3::gdb::MagicDefinition;
+
+        let mut heal_skill = MagicDefinition {
+            id: 4110,
+            kind: 0,
+            target_mode: 1,
+            qi_cost: 25,
+            prerequisite: -1,
+            name: "润物无声".into(),
+            usable_by: [true, false, false, false, false],
+            ..Default::default()
+        };
+        heal_skill.resource_amounts[0] = 30; // 30% of max HP for single-ally skill
+
+        let mut attack_skill = MagicDefinition {
+            id: 4111,
+            kind: 0,
+            target_mode: 3,
+            qi_cost: 20,
+            prerequisite: -1,
+            name: "飞岩术".into(),
+            usable_by: [true, false, false, false, false],
+            ..Default::default()
+        };
+        attack_skill.resource_amounts[0] = -100; // flat -100 with native ±10% enemy variance
+
+        let mut gated_steal = MagicDefinition {
+            id: 0x1005,
+            kind: 0,
+            target_mode: 3,
+            qi_cost: 10,
+            prerequisite: -1,
+            name: "飞龙探云手".into(),
+            usable_by: [true, false, false, false, false],
+            ..Default::default()
+        };
+        gated_steal.resource_amounts[0] = -10;
+
+        let data = test_data_with_magic(&[heal_skill, attack_skill, gated_steal]);
+        let mut magic = MagicState::default();
+        magic.learn(0, 4110, &data);
+        magic.learn(0, 4111, &data);
+        magic.learn(0, 0x1005, &data);
+
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 60,
+                mp: 100,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 300,
+                qi: 0,
+                mp: 0,
+                ..Default::default()
+            },
+            Resources {
+                hp: 300,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        let battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
+        let mut commands = BattleCommands::new(battle);
+
+        // Special steal skill (0x1005) stays gated.
+        assert!(
+            commands
+                .queue_player_skill(0, 0x1005, SpellTargets::Single(5), &data)
+                .is_err()
+        );
+
+        // Single-ally skill applies percent HP heal (+30% of 200 = +60) and deducts 25 Qi.
+        let id = commands
+            .queue_player_skill(0, 4110, SpellTargets::Single(0), &data)
+            .unwrap();
+        let events = commands.advance_to(0.05).unwrap();
+        assert!(
+            events.iter().any(
+                |e| matches!(e, CommandEvent::SkillReady { id: eid, source: 0 } if *eid == id)
+            )
+        );
+        let mut notices = 0usize;
+        let rep = commands
+            .resolve_player_skill_command_with_notices(id, &data, [true; ACTOR_SLOTS], |_, _, _| {
+                notices += 1;
+                true
+            })
+            .unwrap();
+        assert_eq!(rep.skill_id, 4110);
+        assert_eq!(rep.targets[0].hp_change, 60);
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.hp, 160);
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.qi, 35);
+        assert!(notices >= 1);
+        assert!(commands.find(id).is_err());
+
+        // Single-enemy skill applies -100 ±10% (-109..=-91) and deducts 20 Qi.
+        commands.battle_mut_for_test().timeline_mut().set_progress(
+            0,
+            super::super::timeline::READY_THRESHOLD,
+            0,
+            false,
+        );
+        let id_atk = commands
+            .queue_player_skill(0, 4111, SpellTargets::Single(5), &data)
+            .unwrap();
+        let events = commands.advance_to(0.10).unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, CommandEvent::SkillReady { id: eid, source: 0 } if *eid == id_atk)
+        ));
+        let rep = commands
+            .resolve_player_skill_command(id_atk, &data)
+            .unwrap();
+        assert!((-109..=-91).contains(&rep.targets[0].hp_change));
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.qi, 15);
+
+        // If source is disabled before root-scan, emit SkillCancelled and keep Qi intact.
+        commands.battle_mut_for_test().timeline_mut().set_progress(
+            0,
+            super::super::timeline::READY_THRESHOLD,
+            0,
+            false,
+        );
+        commands
+            .battle_mut_for_test()
+            .actor_mut_for_test(0)
+            .unwrap()
+            .vitals
+            .current
+            .qi = 30;
+        let id_cancel = commands
+            .queue_player_skill(0, 4111, SpellTargets::Single(5), &data)
+            .unwrap();
+        commands
+            .battle_mut_for_test()
+            .actor_mut_for_test(0)
+            .unwrap()
+            .vitals
+            .enabled = false;
+        let events = commands.advance_to(0.15).unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, CommandEvent::SkillCancelled { id: eid, source: 0 } if *eid == id_cancel)
+        ));
+        assert_eq!(commands.battle().actor(0).unwrap().vitals.current.qi, 30);
+        assert!(commands.find(id_cancel).is_err());
     }
 }
