@@ -188,6 +188,16 @@ fn pal5_texture_candidates(model_path: &Path, texture_name: &str) -> Vec<PathBuf
 
     if normalised
         .to_str()
+        .map(|s| s.contains("MonsterP5/boss/morongfuren/"))
+        .unwrap_or(false)
+    {
+        paths.push(PathBuf::from(format!(
+            "/Texture/MonsterP5/boss/murongfuren/{texture_name}.dds"
+        )));
+    }
+
+    if normalised
+        .to_str()
         .map(|s| s.contains("jianzhu"))
         .unwrap_or(false)
     {
@@ -201,6 +211,11 @@ fn pal5_texture_candidates(model_path: &Path, texture_name: &str) -> Vec<PathBuf
                 building_path
                     .join("jianzhu")
                     .join("ssd")
+                    .join(texture_name.to_string() + ".dds"),
+            );
+            paths.push(
+                building_path
+                    .join("yingdi")
                     .join(texture_name.to_string() + ".dds"),
             );
         }
@@ -251,6 +266,7 @@ mod pal5_texture_tests {
                 p("/Texture/BuildingP5/jianzhu/jz_szmu_D.dds"),
                 p("/Texture/BuildingP5/ZhuangShi/jz_szmu_D.dds"),
                 p("/Texture/BuildingP5/jianzhu/ssd/jz_szmu_D.dds"),
+                p("/Texture/BuildingP5/yingdi/jz_szmu_D.dds"),
             ],
             "backslash separators must produce the same candidates as forward slashes"
         );
@@ -268,8 +284,24 @@ mod pal5_texture_tests {
                 p("/Texture/BuildingP5/jianzhu/jz_szmu_D.dds"),
                 p("/Texture/BuildingP5/ZhuangShi/jz_szmu_D.dds"),
                 p("/Texture/BuildingP5/jianzhu/ssd/jz_szmu_D.dds"),
+                p("/Texture/BuildingP5/yingdi/jz_szmu_D.dds"),
             ],
             "forward-slash paths must produce the canonical candidate list"
+        );
+    }
+
+    #[test]
+    fn morongfuren_boss_resolves_murongfuren_textures() {
+        let got = pal5_texture_candidates(
+            Path::new("/Model/MonsterP5/boss/morongfuren/murongfuren.dff"),
+            "murongfuren_p5",
+        );
+        assert_eq!(
+            got,
+            vec![
+                p("/Texture/MonsterP5/boss/morongfuren/murongfuren_p5.dds"),
+                p("/Texture/MonsterP5/boss/murongfuren/murongfuren_p5.dds"),
+            ]
         );
     }
 

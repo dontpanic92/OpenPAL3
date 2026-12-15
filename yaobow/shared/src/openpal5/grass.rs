@@ -111,12 +111,12 @@ const DEFAULT_BLADES: bool = true;
 const DEFAULT_OVERLAY: bool = false;
 
 /// Cells with density `<=` this grow blades (tunable via
-/// `PAL5_GRASS_BLADE_MAX_DENSITY`). In PAL5 `.ctr` files, `1` is lush verge
-/// grass, `2` is open grassy clearing (`CL012.dds`), `5` is cliff/mountain
-/// (`shan017.dds`), and `7` is the bare dirt/stone path. Growing blades on
-/// `1..=2` (with sparser coverage on `2`) populates grassy clearings while
-/// keeping paths and cliffs clean.
-const DEFAULT_BLADE_MAX_DENSITY: u32 = 2;
+/// `PAL5_GRASS_BLADE_MAX_DENSITY`). In PAL5 `.ctr` files, `1` is lush grass
+/// (`kuangfengzhai` has 13k+ cells of `1`), whereas `2` is the default ground/
+/// floor material (indoor rooms like `sn_tangjiazhen`/`sn_kuangfengzhai` and
+/// dungeons like `jiujiaomigong` are filled entirely with `2`/`4` and zero `1`s),
+/// `5` is cliff/mountain (`shan017.dds`), and `7` is bare dirt/stone path.
+const DEFAULT_BLADE_MAX_DENSITY: u32 = 1;
 
 /// Number of blade tufts per qualifying cell (tunable via
 /// `PAL5_GRASS_BLADES_PER_CELL`).
