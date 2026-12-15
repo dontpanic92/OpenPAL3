@@ -282,6 +282,7 @@ pub struct GameplayCatalog {
     pub scene_names: HashMap<(String, String), String>,
     pub story_descriptions: BTreeMap<i32, (String, String)>,
     pub game_strings: BTreeMap<i32, String>,
+    pub monster_species_count: usize,
 }
 
 impl GameplayCatalog {
@@ -849,6 +850,9 @@ impl GameplayCatalog {
                     .game_strings
                     .insert(row.integer("ID")?, row.text("STRING")?);
             }
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "Monster") {
+            catalog.monster_species_count = table.rows.len();
         }
         Ok(catalog)
     }

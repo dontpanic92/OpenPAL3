@@ -542,6 +542,24 @@ impl Harness {
                 anchor(menu.system.layout, "BtnExit",732.0,437.0,60.0,60.0);
                 anchor(menu.system.layout, "ScroolAudio1",254.0,38.0,323.0,38.0);
                 anchor(menu.system.layout, "ScroolAudio2",255.0,76.0,323.0,38.0);
+                anchor(menu.system.layout, "SettingWindow1",41.0,126.0,642.0,135.0);
+                anchor(menu.system.layout, "BtnSeq1",152.0,169.0,79.0,32.0);
+                anchor(menu.system.layout, "BtnSeq2",233.0,169.0,79.0,32.0);
+                anchor(menu.system.layout, "BtnSeq3",314.0,169.0,79.0,32.0);
+                anchor(menu.system.layout, "BtnAuto1",152.0,210.0,79.0,32.0);
+                anchor(menu.system.layout, "BtnAuto2",233.0,210.0,79.0,32.0);
+                anchor(menu.system.layout, "BtnAuto3",314.0,210.0,79.0,32.0);
+                anchor(menu.system.layout, "BtnClip1",502.0,169.0,79.0,32.0);
+                anchor(menu.system.layout, "BtnClip2",583.0,169.0,79.0,32.0);
+                anchor(menu.system.layout, "BtnIntro1",502.0,210.0,79.0,32.0);
+                anchor(menu.system.layout, "BtnIntro2",583.0,210.0,79.0,32.0);
+                anchor(menu.system.layout, "SettingWindow2",41.0,259.0,641.0,227.0);
+                let stat_ids: array<string> = ["1","2","3","4","5","6","7","8","9","10","11","12","13","14"];
+                for i in Range(0,7) {
+                    let y = 298.0 + (i as float) * 24.0;
+                    anchor(menu.system.layout, "StaticInfo" + stat_ids[i], 131.0, y, 220.0, 23.0);
+                    anchor(menu.system.layout, "StaticInfo" + stat_ids[i + 7], 431.0, y, 230.0, 23.0);
+                }
                 anchor(menu.system.layout, "ImgDataMask",119.0,433.0,119.0,88.0);
                 anchor(menu.system.layout, "StaticDataMask",157.0,476.0,42.0,17.0);
                 let system_page_x: array<float> = [45.0,109.0,171.0,234.0,297.0,360.0,423.0,486.0,550.0,614.0];
@@ -2217,12 +2235,11 @@ fn system_audio_thumbs_use_native_size_travel_hover_and_captured_art_without_an_
                 .collect();
             assert_eq!(thumbs(), expected);
             assert!(
-                !recorder
-                    .calls
-                    .borrow()
-                    .iter()
-                    .any(|call| matches!(call, UiCall::TextAt { .. })),
-                "idle Settings uses authored image labels, without duplicate titles, endpoint captions or helper text"
+                !recorder.calls.borrow().iter().any(|call| matches!(
+                    call,
+                    UiCall::TextAt { y, .. } if *y < (259. * scale) as f32
+                )),
+                "idle Settings audio and toggle sections use authored image labels, without duplicate titles, endpoint captions or helper text"
             );
             assert!(
                 !recorder.calls.borrow().iter().any(|call| matches!(
@@ -8169,4 +8186,63 @@ fn help_window_opens_from_menu_and_hud_filters_by_plot_and_tracks_read_state() {
     h.state.borrow().advance_menu_input_frame();
     h.state.borrow().advance_menu_input_frame();
     assert!(!h.state.borrow().menu_input_blocked());
+}
+
+#[test]
+fn system_settings_renders_gameplay_toggles_and_statistics() {
+    let saves = SystemSaves::new();
+    let mut definitions = catalog();
+    let custom = Rc::get_mut(&mut definitions).unwrap();
+    custom.monster_species_count = 10;
+    let h = Harness::with_catalog(saves.namespace(), definitions);
+    {
+        let mut session = h.state.borrow_mut();
+        let state = session.state_mut();
+        state.add_quest_percentage(25);
+        state.add_equipment(3001, 1);
+    }
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let id = h.host.intern(ui);
+    let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    h.host.root(ui.clone());
+
+    // Verify native 0x005cc200 defaults: auto_save=0 (BtnAuto2), battle_seq=2 (BtnSeq3),
+    // show_intro=1 (BtnIntro1), clip_distance=1 (BtnClip2).
+    assert_eq!(h.bridge.gameplay_setting(0), 0);
+    assert_eq!(h.bridge.gameplay_setting(1), 2);
+    assert_eq!(h.bridge.gameplay_setting(2), 1);
+    assert_eq!(h.bridge.gameplay_setting(3), 1);
+
+    // Open System tab (6) and switch to Settings mode (BtnSystemSetting at 744+26, 360+26).
+    assert!(h.bridge.open(6));
+    h.key(-1);
+    h.frame(ui.clone(), 0., 0., false);
+    h.click(&ui, 770., 386.);
+
+    recorder.calls.borrow_mut().clear();
+    h.frame(ui.clone(), 0., 0., false);
+    let has_text = |needle: &str| {
+        recorder
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call, UiCall::TextAt { s, .. } if s.contains(needle)))
+    };
+    assert!(has_text("剧情的完成度    25.00%"));
+    assert!(has_text("击倒怪物种类    0.00%"));
+    assert!(has_text("开启宝箱比率    0.00%"));
+    assert!(has_text("战斗胜利比率    0.00%"));
+    assert!(has_text("获得特等战斗评分    0次"));
+    assert!(has_text("获得四等战斗评分    0次"));
+
+    // Click SettingWindow1 radio buttons: BtnSeq1 (0), BtnAuto3 (2), BtnClip1 (0), BtnIntro2 (0).
+    h.click(&ui, 152. + 40., 169. + 16.);
+    h.click(&ui, 314. + 40., 210. + 16.);
+    h.click(&ui, 502. + 40., 169. + 16.);
+    h.click(&ui, 583. + 40., 210. + 16.);
+    assert_eq!(h.bridge.gameplay_setting(1), 0);
+    assert_eq!(h.bridge.gameplay_setting(0), 2);
+    assert_eq!(h.bridge.gameplay_setting(3), 0);
+    assert_eq!(h.bridge.gameplay_setting(2), 0);
 }

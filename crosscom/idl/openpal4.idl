@@ -228,6 +228,9 @@ interface IPal4MenuState: IUnknown {
     &str help_tip_body(int category, int index);
     bool help_tip_unread(int category, int index);
     void mark_help_tip_read(int id);
+    int gameplay_setting(int kind);
+    void set_gameplay_setting(int kind, int value);
+    &str game_stat_text(int index);
 }
 [uuid(d8800081-5242-4c84-a965-c48c94c81102)]
 class Pal4MenuState: IPal4MenuState {}

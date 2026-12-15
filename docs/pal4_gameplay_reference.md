@@ -7298,7 +7298,35 @@ verification of `HelpWindow.xml` in `Q01` confirming native book frame,
 tab-preselected `人物属性`, `gy0:equiped` unread orbs, `gy0:xuanzhekuang`
 selection brushes, `MultiList0` scrollbars, and clean `【状态】` inline text.
 
+### Native System Settings `SettingWindow1` (gameplay toggles) & `SettingWindow2` (game statistics)
 
+Disassembly of `pal4_dump.exe` (`0x005cc200`, `0x0048073f..0x004807d0`,
+`0x004815e0..0x00481718`, `0x0047fde9..0x00480690`) and inspection of
+`layouts/SystemSetting.xml` + `Pal4db.db` (`GameString[156..167]`, `Monster`)
+establish the remaining two Settings sections (`mode == 2`):
 
+- **`SettingWindow1` (gameplay radio toggles):** 4 radio groups persisted in
+  `Pal4PersistentState` with native `0x005cc200` defaults:
+  - `auto_save` (`kind=0`, default `0`): `1`=`BtnAuto1` (开), `0`=`BtnAuto2` (关), `2`=`BtnAuto3` (询问).
+  - `battle_seq` (`kind=1`, default `2`): `0`=`BtnSeq1` (显示我方), `1`=`BtnSeq2` (显示敌方), `2`=`BtnSeq3` (显示全部).
+  - `show_intro` (`kind=2`, default `1`): `1`=`BtnIntro1` (开), `0`=`BtnIntro2` (关).
+  - `clip_distance` (`kind=3`, default `1`): `0`=`BtnClip1` (远), `1`=`BtnClip2` (近).
+  Clicking a radio button renders `draw_selected_texture_com_id` (`olSelectedImage`
+  red checkmark) on the same frame without invoking `save_audio_settings()`.
+- **`SettingWindow2` (游戏统计 / game statistics):** `StaticInfo1..12` formatted
+  from `Pal4db.db` `GameString[156..167]` (plot completion %, defeated monster
+  species %, collected equipment/property %, opened chests / `123.0` %, battle
+  win/flee ratios, and 5 battle-grade counters; `StaticInfo13..14` unused).
+- Moved sidebar mode-switch and `SettingWindow1` hit-tests ahead of `self.draw(...)`
+  in `system_menu.p7` so switching to Settings and toggling radio buttons take
+  effect on the click-release frame without a 1-frame overlay flash.
 
+Validation: `system_settings_renders_gameplay_toggles_and_statistics`,
+`system_audio_thumbs_use_native_size_travel_hover_and_captured_art_without_an_extra_track`,
+`system_audio_settings_entry_and_reentry_activate_music_focus_without_changing_gains`
+(plus 11 other `system` tests in `pal4_game_menu_ui`), 30/30 `shared --lib` tests,
+`cargo fmt --all`, `cargo build -p yaobow`, and live isolated 2560x1782 visual
+verification in `Q01` confirming zero 1-frame flash on Settings entry, native
+default checkmarks, all 4 radio groups toggling immediately, and aligned
+`StaticInfo1..12` table rows.
 

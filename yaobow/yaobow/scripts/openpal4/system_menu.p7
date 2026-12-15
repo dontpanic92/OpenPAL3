@@ -170,11 +170,26 @@ pub struct SystemMenu(
                 return false;
             }
             if ancestor == "SaveWindow0" { return self.mode < 2; }
-            if ancestor == "SettingWindow0" { return self.mode == 2; }
-            if ancestor == "SettingWindow1" || ancestor == "SettingWindow2" { return false; }
+            if ancestor == "SettingWindow0" || ancestor == "SettingWindow1" || ancestor == "SettingWindow2" {
+                return self.mode == 2;
+            }
             node = self.layout.parents[node];
         }
         true
+    }
+    fn setting_selected(self: &Self, name: string) -> bool {
+        if self.mode != 2 { return false; }
+        if name == "BtnSeq1" { return self.game.gameplay_setting(1) == 0; }
+        if name == "BtnSeq2" { return self.game.gameplay_setting(1) == 1; }
+        if name == "BtnSeq3" { return self.game.gameplay_setting(1) == 2; }
+        if name == "BtnAuto1" { return self.game.gameplay_setting(0) == 1; }
+        if name == "BtnAuto2" { return self.game.gameplay_setting(0) == 0; }
+        if name == "BtnAuto3" { return self.game.gameplay_setting(0) == 2; }
+        if name == "BtnClip1" { return self.game.gameplay_setting(3) == 0; }
+        if name == "BtnClip2" { return self.game.gameplay_setting(3) != 0; }
+        if name == "BtnIntro1" { return self.game.gameplay_setting(2) != 0; }
+        if name == "BtnIntro2" { return self.game.gameplay_setting(2) == 0; }
+        false
     }
     fn draw(self: &Self, ui: &radiance.IUiHost, art: &native.NativeLayout,
         ox: float, oy: float, scale: float, x: float, y: float, down: bool, modal: bool) {
@@ -193,16 +208,20 @@ pub struct SystemMenu(
             }
             let rect = art.rects[id];
             let over = native.contains(rect, x, y) && handle.draw_is_interactive(i);
+            let selected = !modal && !self.game.portable_save_active() && self.setting_selected(name);
             let state = if !self.waiting && (modal || self.modal < 0) && over {
                 if down { 2 } else { 1 }
             } else { 0 };
-            let image = if state == 2 {
+            let image = if selected {
+                &native.Sprite(handle.draw_selected_texture_com_id(i), handle.draw_selected_u0(i), handle.draw_selected_v0(i),
+                    handle.draw_selected_u1(i), handle.draw_selected_v1(i))
+            } else { if state == 2 {
                 &native.Sprite(handle.draw_pressed_texture_com_id(i), handle.draw_pressed_u0(i), handle.draw_pressed_v0(i),
                     handle.draw_pressed_u1(i), handle.draw_pressed_v1(i))
             } else { if state == 1 {
                 &native.Sprite(handle.draw_hover_texture_com_id(i), handle.draw_hover_u0(i), handle.draw_hover_v0(i),
                     handle.draw_hover_u1(i), handle.draw_hover_v1(i))
-            } else { &native.Sprite(0,0.0,0.0,0.0,0.0) } };
+            } else { &native.Sprite(0,0.0,0.0,0.0,0.0) } } };
             if image.texture != 0 { image.draw(ui, rect, ox, oy, scale); }
             else {
                 let base = &native.Sprite(handle.draw_texture_com_id(i), handle.draw_u0(i), handle.draw_v0(i),
@@ -269,19 +288,39 @@ pub struct SystemMenu(
         let portable = self.game.portable_save_active();
         let art = if portable { self.portable } else { self.layout };
         let rows = if portable { self.portable_rows } else { self.rows };
-        self.draw(ui,art,ox,oy,scale,x,y,down,false);
         let blocked = self.modal >= 0 || self.waiting;
+        let was_settings = self.mode == 2 && !portable;
         if portable && !blocked {
             if self.hit(3500,art.rect("BtnClose"),x,y,press,release) { self.game.close(); return; }
         }
         let buttons: array<string> = ["BtnSaveData","BtnLoadData","BtnSystemSetting","BtnExit"];
         for i in Range(0,4) {
-            if !blocked && !self.game.portable_save_active() {
+            if !blocked && !portable {
                 if self.hit(3000+i,self.layout.rect(buttons[i]),x,y,press,release) {
                     self.set_mode(i); self.feedback = ""; self.held = -1;
                 }
             }
         }
+        if was_settings && self.mode == 2 && !blocked && self.dragging < 0 {
+            let setting_names: array<string> = [
+                "BtnSeq1","BtnSeq2","BtnSeq3",
+                "BtnAuto1","BtnAuto2","BtnAuto3",
+                "BtnClip1","BtnClip2",
+                "BtnIntro1","BtnIntro2"
+            ];
+            let setting_kinds: array<int> = [1,1,1, 0,0,0, 3,3, 2,2];
+            let setting_vals: array<int> = [0,1,2, 1,0,2, 0,1, 1,0];
+            for i in Range(0, 10) {
+                let r = self.layout.rect(setting_names[i]);
+                if r.w > 0.0 && r.h > 0.0 {
+                    if self.hit(3600 + i, r, x, y, press, release) {
+                        self.game.set_gameplay_setting(setting_kinds[i], setting_vals[i]);
+                        self.held = -1;
+                    }
+                }
+            }
+        }
+        self.draw(ui,art,ox,oy,scale,x,y,down,false);
         if self.mode < 2 {
             let prefix = if portable { "BtnLoad" } else { "BtnData" };
             let selected = art.rect(prefix+number(self.page));
@@ -367,6 +406,26 @@ pub struct SystemMenu(
             if save_audio {
                 if !self.game.save_audio_settings() {
                     self.feedback="音量已应用，但设定保存失败。"; self.modal=4;
+                }
+            }
+            for i in Range(0, 12) {
+                let name = "StaticInfo" + number(i + 1);
+                let r = self.layout.rect(name);
+                if r.w > 0.0 && r.h > 0.0 {
+                    let value = self.game.game_stat_text(i);
+                    if value != "" {
+                        let size = 13.0 * scale;
+                        let left = ox + r.x * scale;
+                        let top = oy + r.y * scale;
+                        let right = ox + (r.x + r.w) * scale;
+                        let bottom = oy + (r.y + r.h) * scale;
+                        let ty = top + ui.pixel_aligned_native((r.h * scale - ui.text_line_height_native(1, size)) / 2.0);
+                        ui.clip_rect(left, top, right, bottom, () => {
+                            ui.text_at_native(1, left, ty, size, r.w * scale, 0.0,
+                                self.layout.color(name, 0), self.layout.color(name, 1),
+                                self.layout.color(name, 2), self.layout.color(name, 3), value);
+                        });
+                    }
                 }
             }
         }

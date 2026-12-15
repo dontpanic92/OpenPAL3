@@ -203,10 +203,46 @@ pub struct Pal4PersistentState {
     /// Native 256-bit `HelpWindow` read-tip set (`0x4a7330`), persisted as sorted tip IDs.
     #[serde(default)]
     read_help_tips: Vec<i32>,
+    /// Native `SystemSetting` `SettingWindow1` gameplay toggles (`0x005cc200` defaults):
+    /// `auto_save` (0=off, 1=on, 2=ask), `battle_seq` (0=party, 1=enemy, 2=all),
+    /// `show_intro` (1=on, 0=off), `clip_distance` (0=far, 1=near).
+    #[serde(default)]
+    auto_save: i32,
+    #[serde(default = "default_battle_seq")]
+    battle_seq: i32,
+    #[serde(default = "default_show_intro")]
+    show_intro: i32,
+    #[serde(default = "default_clip_distance")]
+    clip_distance: i32,
+    /// Native `SystemSetting` `SettingWindow2` (`StaticInfo1..12`) cumulative statistics.
+    #[serde(default)]
+    collected_equips: Vec<i32>,
+    #[serde(default)]
+    collected_properties: Vec<i32>,
+    #[serde(default)]
+    defeated_monsters: Vec<i32>,
+    #[serde(default)]
+    battle_wins: i32,
+    #[serde(default)]
+    battle_flees: i32,
+    #[serde(default)]
+    battle_grades: [i32; 5],
     #[serde(default)]
     play_seconds: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumbnail_png: Option<Vec<u8>>,
+}
+
+fn default_battle_seq() -> i32 {
+    2
+}
+
+fn default_show_intro() -> i32 {
+    1
+}
+
+fn default_clip_distance() -> i32 {
+    1
 }
 
 fn default_menu_grants() -> [bool; 8] {
@@ -281,6 +317,16 @@ impl Pal4PersistentState {
             prescriptions: Vec::new(),
             forged_instances: HashMap::new(),
             read_help_tips: Vec::new(),
+            auto_save: 0,
+            battle_seq: default_battle_seq(),
+            show_intro: default_show_intro(),
+            clip_distance: default_clip_distance(),
+            collected_equips: Vec::new(),
+            collected_properties: Vec::new(),
+            defeated_monsters: Vec::new(),
+            battle_wins: 0,
+            battle_flees: 0,
+            battle_grades: [0; 5],
             play_seconds: 0.0,
             thumbnail_png: None,
         }
@@ -621,6 +667,105 @@ impl Pal4PersistentState {
         if let Err(pos) = self.read_help_tips.binary_search(&id) {
             self.read_help_tips.insert(pos, id);
         }
+    }
+
+    /// Native `SystemSetting` `SettingWindow1` getter (`0x0048073f..0x004807d0`):
+    /// `0` = auto_save, `1` = battle_seq, `2` = show_intro, `3` = clip_distance.
+    pub fn gameplay_setting(&self, kind: i32) -> i32 {
+        match kind {
+            0 => self.auto_save,
+            1 => self.battle_seq,
+            2 => self.show_intro,
+            3 => self.clip_distance,
+            _ => 0,
+        }
+    }
+
+    /// Native `SystemSetting` `SettingWindow1` setter (`0x004815e0..0x00481718`).
+    pub fn set_gameplay_setting(&mut self, kind: i32, value: i32) {
+        match kind {
+            0 => self.auto_save = value.clamp(0, 2),
+            1 => self.battle_seq = value.clamp(0, 2),
+            2 => self.show_intro = if value != 0 { 1 } else { 0 },
+            3 => self.clip_distance = if value != 0 { 1 } else { 0 },
+            _ => {}
+        }
+    }
+
+    pub fn record_collected_equip(&mut self, id: i32) {
+        if id > 0 {
+            if let Err(pos) = self.collected_equips.binary_search(&id) {
+                self.collected_equips.insert(pos, id);
+            }
+        }
+    }
+
+    pub fn record_collected_property(&mut self, id: i32) {
+        if id > 0 {
+            if let Err(pos) = self.collected_properties.binary_search(&id) {
+                self.collected_properties.insert(pos, id);
+            }
+        }
+    }
+
+    pub fn collected_equipment_count(&self, catalog: &GameplayCatalog) -> usize {
+        let mut ids: std::collections::BTreeSet<i32> = self
+            .collected_equips
+            .iter()
+            .copied()
+            .filter(|id| catalog.equipment.contains_key(id))
+            .collect();
+        for (&id, &qty) in &self.inventory {
+            if qty > 0 && catalog.equipment.contains_key(&id) {
+                ids.insert(id);
+            }
+        }
+        for player in self.players.values() {
+            for id in player.equipment.ids() {
+                if id > 0 && catalog.equipment.contains_key(&id) {
+                    ids.insert(id);
+                }
+            }
+        }
+        ids.len()
+    }
+
+    pub fn collected_property_count(&self, catalog: &GameplayCatalog) -> usize {
+        let mut ids: std::collections::BTreeSet<i32> = self
+            .collected_properties
+            .iter()
+            .copied()
+            .filter(|id| catalog.properties.contains_key(id))
+            .collect();
+        for (&id, &qty) in &self.inventory {
+            if qty > 0 && catalog.properties.contains_key(&id) {
+                ids.insert(id);
+            }
+        }
+        ids.len()
+    }
+
+    pub fn opened_chest_count(&self) -> usize {
+        self.object_rewards
+            .values()
+            .filter(|progress| progress.remaining == 0)
+            .count()
+    }
+
+    pub fn defeated_monster_count(&self) -> usize {
+        self.defeated_monsters.len()
+    }
+
+    pub fn battle_wins(&self) -> i32 {
+        self.battle_wins
+    }
+
+    pub fn battle_flees(&self) -> i32 {
+        self.battle_flees
+    }
+
+    pub fn battle_grade_count(&self, grade: usize) -> i32 {
+        self.battle_grades.get(grade).copied().unwrap_or(0)
     }
 
     // --- Players -------------------------------------------------------
@@ -1410,6 +1555,7 @@ impl Pal4PersistentState {
         let after = self.equipment_count(equip_id);
         if after > before {
             let _ = self.record_equipment_grant(equip_id, after - before);
+            self.record_collected_equip(equip_id);
         } else if after < before {
             let available: Vec<_> = self
                 .recent_equipment
@@ -1492,6 +1638,9 @@ impl Pal4PersistentState {
             self.forget_property_stack(id);
         } else {
             self.inventory.insert(id, quantity);
+            if count > 0 {
+                self.record_collected_property(id);
+            }
             if before == 0 {
                 self.property_acquisition_order.push(id);
             }

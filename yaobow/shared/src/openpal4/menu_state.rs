@@ -990,6 +990,107 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         self.session.borrow_mut().state_mut().mark_help_tip_read(id);
     }
 
+    fn gameplay_setting(&self, kind: i32) -> i32 {
+        self.session.borrow().state().gameplay_setting(kind)
+    }
+
+    fn set_gameplay_setting(&self, kind: i32, value: i32) {
+        self.session
+            .borrow_mut()
+            .state_mut()
+            .set_gameplay_setting(kind, value);
+    }
+
+    fn game_stat_text(&self, index: i32) -> &str {
+        // Native `SystemSetting` `SettingWindow2` (`0x0047fde9..0x00480690`)
+        // formats `StaticInfo1..12` from `Pal4db.db` `GameString[156..167]`.
+        const FALLBACKS: [&str; 12] = [
+            "剧情的完成度    %.2f%%",
+            "击倒怪物种类    %.2f%%",
+            "装备收集比率    %.2f%%",
+            "道具收集比率    %.2f%%",
+            "开启宝箱比率    %.2f%%",
+            "战斗胜利比率    %.2f%%",
+            "战斗逃跑比率    %.2f%%",
+            "获得特等战斗评分    %d次",
+            "获得一等战斗评分    %d次",
+            "获得二等战斗评分    %d次",
+            "获得三等战斗评分    %d次",
+            "获得四等战斗评分    %d次",
+        ];
+        let Ok(idx) = usize::try_from(index) else {
+            return "";
+        };
+        let Some(&fallback) = FALLBACKS.get(idx) else {
+            return "";
+        };
+        let template = self
+            .catalog
+            .game_strings
+            .get(&(156 + index))
+            .map(String::as_str)
+            .unwrap_or(fallback);
+        let session = self.session.borrow();
+        let state = session.state();
+        let formatted = if idx < 7 {
+            let pct = match idx {
+                0 => (state.quest_percentage() as f32).clamp(0.0, 100.0),
+                1 => {
+                    if self.catalog.monster_species_count == 0 {
+                        0.0
+                    } else {
+                        (state.defeated_monster_count() as f32
+                            / self.catalog.monster_species_count as f32
+                            * 100.0)
+                            .clamp(0.0, 100.0)
+                    }
+                }
+                2 => {
+                    if self.catalog.equipment.is_empty() {
+                        0.0
+                    } else {
+                        (state.collected_equipment_count(&self.catalog) as f32
+                            / self.catalog.equipment.len() as f32
+                            * 100.0)
+                            .clamp(0.0, 100.0)
+                    }
+                }
+                3 => {
+                    if self.catalog.properties.is_empty() {
+                        0.0
+                    } else {
+                        (state.collected_property_count(&self.catalog) as f32
+                            / self.catalog.properties.len() as f32
+                            * 100.0)
+                            .clamp(0.0, 100.0)
+                    }
+                }
+                4 => {
+                    // Native `0x005cd470` multiplies opened chest count by 1.0/123.0 (`0x84a4bc`).
+                    (state.opened_chest_count() as f32 / 123.0 * 100.0).clamp(0.0, 100.0)
+                }
+                5 | 6 => {
+                    let wins = state.battle_wins().max(0) as f32;
+                    let flees = state.battle_flees().max(0) as f32;
+                    let total = wins + flees;
+                    if total <= 0.0 {
+                        0.0
+                    } else {
+                        let num = if idx == 5 { wins } else { flees };
+                        (num / total * 100.0).clamp(0.0, 100.0)
+                    }
+                }
+                _ => 0.0,
+            };
+            template.replacen("%.2f%%", &format!("{pct:.2}%"), 1)
+        } else {
+            let count = state.battle_grade_count(idx - 7);
+            template.replacen("%d", &count.to_string(), 1)
+        };
+        *self.scratch.borrow_mut() = formatted;
+        unsafe { (*self.scratch.as_ptr()).as_str() }
+    }
+
     fn preview_texture(&self, id: i32, width: f32, height: f32, yaw: f32) -> i32 {
         let tab = self.active_tab();
         if !matches!(tab, 1 | 2 | 4) || !self.action_allowed(tab) {
