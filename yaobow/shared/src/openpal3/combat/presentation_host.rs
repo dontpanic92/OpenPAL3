@@ -9903,7 +9903,30 @@ impl BattlePresentationHost {
                     if !super::battle::is_spirit_bead(item_report.item_id) {
                         report.consumed_items.push(item_report.item_id);
                     }
-                    if let Some(def) = data.item(item_report.item_id) {
+                    if item_report.formations_shuffled {
+                        self.arena.sync_party_formations(self.commands.battle());
+                    }
+                    if item_report.flee_requested {
+                        if let Some((prev_source, prev_text, prev_start, mut prev_banner)) =
+                            self.flee_banner.take()
+                        {
+                            let step = prev_banner.advance(now, prev_start, 3.0, true, false);
+                            self.ui.apply_banner_text(prev_source, &prev_text, step);
+                        }
+                        let escaped = !self.no_flee;
+                        let caption = if escaped {
+                            report.escaped = true;
+                            self.flee_labels.0.clone()
+                        } else {
+                            self.flee_labels.1.clone()
+                        };
+                        let mut banner = super::spell_name::SpellName::default();
+                        let step = banner.advance(now, now, 3.0, false, false);
+                        self.ui.apply_banner_text(source, &caption, step);
+                        if !step.finished {
+                            self.flee_banner = Some((source, caption, now, banner));
+                        }
+                    } else if let Some(def) = data.item(item_report.item_id) {
                         if let Some((prev_source, prev_text, prev_start, mut prev_banner)) =
                             self.flee_banner.take()
                         {

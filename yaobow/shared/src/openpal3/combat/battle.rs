@@ -438,6 +438,10 @@ pub struct ItemTargetReport {
 pub struct ItemReport {
     pub item_id: u32,
     pub targets: Vec<ItemTargetReport>,
+    /// Native `0x4f1fa0(2)` (`0x4f1fdf`): item requested guaranteed battle escape (subject to `no_flee`).
+    pub flee_requested: bool,
+    /// Native `0x4f1fa0(25)` (`0x4f2390`): item shuffled party five-element formation positions.
+    pub formations_shuffled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1364,9 +1368,9 @@ impl BattleState {
         Ok(selected)
     }
 
-    /// Native 0x4f2750 (`ApplyItem`) + 0x4eef20 (`ApplyResources`) + 0x4ef4a0
-    /// (`ApplyConditions`) for battle-usable recovery (`category == 1`) and
-    /// attack (`category == 2`) items with `use_kind == 0`.
+    /// Native 0x4f2750 (`ApplyItem`) + 0x4f2310 (`ApplyItemSpecial` -> `0x4f1fa0`) +
+    /// 0x4ef4a0 (`ApplyConditions`) + 0x4eef20 (`ApplyResources`) for battle-usable
+    /// recovery (`category == 1`) and attack (`category == 2`) items.
     pub fn validate_player_item(
         &self,
         source: usize,
@@ -1393,7 +1397,7 @@ impl BattleState {
         }
         let item = data.item(item_id).ok_or(SpellError::UnknownSpell)?;
         if item.use_context & 1 == 0
-            || item.use_kind != 0
+            || !matches!(item.use_kind, 0 | 1 | 2 | 24 | 25 | 30)
             || !matches!((item.category, item.use_scope), (1, 1 | 2) | (2, 3 | 4))
         {
             return Err(SpellError::UnsupportedKind);
@@ -1414,9 +1418,10 @@ impl BattleState {
         let has_condition =
             item.conditions[..24].iter().any(|&v| v != 0) || item.conditions[25] != 0 || can_revive;
         let has_resource = (0..3).any(|i| item.amounts[i] != 0 || item.modes[i] == 2);
+        let has_special_effect = matches!(item.use_kind, 1 | 2 | 25);
         if item.amounts[3..].iter().any(|&v| v != 0)
             || item.modes[..3].iter().any(|&m| !matches!(m, 0..=2))
-            || (!has_resource && !has_condition)
+            || (!has_resource && !has_condition && !has_special_effect)
         {
             return Err(SpellError::UnsupportedResources);
         }
@@ -1495,6 +1500,8 @@ impl BattleState {
         let mut report = ItemReport {
             item_id,
             targets: vec![],
+            flee_requested: false,
+            formations_shuffled: false,
         };
         for target in selected {
             // Native `0x4f275e..0x4f2787`: item `0x1856` (`6230`) instantly kills a non-poisoned
@@ -1523,11 +1530,58 @@ impl BattleState {
                 });
                 continue;
             }
+            // Native `0x4f278e` (`ApplyItemSpecial` -> `0x4f1fa0(source, target, item.use_kind)`),
+            // executed before `ApplyConditions` (`0x4ef4a0`) and `ApplyResources` (`0x4eef20`).
+            let mut poison_changed = false;
+            match item.use_kind {
+                1 => {
+                    // Native `0x4f1fc6` -> `0x4f3d10(target)`: apply random 5-element poison (0..5)
+                    // unless target is poison-immune (`0x4f3d90(target, 0x1a)`) or already poisoned (`0x4f3cc0`).
+                    let can_poison = self.actors[target].as_ref().is_some_and(|defender| {
+                        !defender.poison_immune && !defender.poison.active.contains(&true)
+                    });
+                    if can_poison {
+                        let poison_index = (self.rng.next_u15() % 5) as usize;
+                        let defender = self.actors[target].as_mut().unwrap();
+                        poison_changed |= defender.poison.set(
+                            poison_index,
+                            true,
+                            defender.vitals.invulnerable,
+                            defender.poison_immune,
+                        );
+                    }
+                }
+                2 => {
+                    // Native `0x4f1fdf`: guaranteed battle escape (subject to `no_flee`).
+                    report.flee_requested = true;
+                }
+                25 => {
+                    // Native `0x4f2125` -> `0x4f2390`: 32-swap Fisher-Yates shuffle of
+                    // party five-element formation positions `[1, 2, 3, 4, 5, 6]`.
+                    let mut positions = [1i32, 2, 3, 4, 5, 6];
+                    for _ in 0..32 {
+                        let a = (self.rng.next_u15() % 6) as usize;
+                        let b = (self.rng.next_u15() % 6) as usize;
+                        if a != b {
+                            positions.swap(a, b);
+                        }
+                    }
+                    for slot in 0..5 {
+                        if let Some(member) = self.actors[slot].as_mut() {
+                            if member.vitals.enabled {
+                                member.formation = positions[slot];
+                            }
+                        }
+                    }
+                    report.formations_shuffled = true;
+                }
+                // `0` (normal) and `24 | 30` (`0x4f22b7` native no-op).
+                _ => {}
+            }
             if item.category == 1 && item.conditions[24] == 2 {
                 self.revive_dead_actor(target);
             }
             let actor = self.actors[target].as_mut().unwrap();
-            let mut poison_changed = false;
             for (index, &request) in item.conditions[..5].iter().enumerate() {
                 if request != 0 {
                     poison_changed |= actor.poison.set(
@@ -4665,5 +4719,122 @@ mod tests {
             .unwrap();
         assert!(killed.targets[0].hp_change < 0);
         assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 0);
+    }
+
+    #[test]
+    fn player_item_special_use_kinds_match_native_4f1fa0() {
+        use crate::openpal3::states::inventory::InventoryState;
+        use fileformats::pal3::gdb::ItemDefinition;
+
+        let random_poison_bomb = ItemDefinition {
+            id: 6401,
+            name: "五毒珠试".into(),
+            category: 2,
+            use_context: 1,
+            use_scope: 3,
+            use_kind: 1,
+            ..Default::default()
+        };
+        let flee_item = ItemDefinition {
+            id: 6402,
+            name: "烟月神镜".into(),
+            category: 1,
+            use_context: 1,
+            use_scope: 1,
+            use_kind: 2,
+            ..Default::default()
+        };
+        let shuffle_item = ItemDefinition {
+            id: 6403,
+            name: "换阵符".into(),
+            category: 1,
+            use_context: 1,
+            use_scope: 1,
+            use_kind: 25,
+            ..Default::default()
+        };
+        let mut noop_with_heal = ItemDefinition {
+            id: 6404,
+            name: "特殊补血".into(),
+            category: 1,
+            use_context: 1,
+            use_scope: 1,
+            use_kind: 24,
+            ..Default::default()
+        };
+        noop_with_heal.amounts[0] = 50;
+
+        let data = crate::openpal3::loaders::stats::test_data_with_items(&[
+            random_poison_bomb,
+            flee_item,
+            shuffle_item,
+            noop_with_heal,
+        ]);
+
+        let mut p0 = actor();
+        p0.formation = 1;
+        p0.vitals.current.hp = 500;
+        p0.vitals.maximum.hp = 1000;
+        let mut p1 = actor();
+        p1.formation = 2;
+        let mut e5 = actor();
+        e5.poison_immune = false;
+        let mut e6 = actor();
+        e6.poison_immune = true;
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(p0);
+        actors[1] = Some(p1);
+        actors[5] = Some(e5);
+        actors[6] = Some(e6);
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 42, 0);
+
+        let mut inv = InventoryState::default();
+        inv.add_stack(6401, 3);
+        inv.add_stack(6402, 1);
+        inv.add_stack(6403, 1);
+        inv.add_stack(6404, 1);
+
+        // use_kind == 1: random poison on vulnerable enemy; skipped if already poisoned or immune.
+        let r1 = battle
+            .resolve_player_item(0, 6401, SpellTargets::Single(5), &mut inv, &data)
+            .unwrap();
+        assert!(r1.targets[0].poison_changed);
+        assert!(battle.actor(5).unwrap().poison.active.contains(&true));
+        let rng_before = *battle.rng();
+        let r1_again = battle
+            .resolve_player_item(0, 6401, SpellTargets::Single(5), &mut inv, &data)
+            .unwrap();
+        assert!(!r1_again.targets[0].poison_changed);
+        assert_eq!(*battle.rng(), rng_before);
+        let r1_immune = battle
+            .resolve_player_item(0, 6401, SpellTargets::Single(6), &mut inv, &data)
+            .unwrap();
+        assert!(!r1_immune.targets[0].poison_changed);
+        assert!(!battle.actor(6).unwrap().poison.active.contains(&true));
+
+        // use_kind == 2: guaranteed flee request.
+        let r2 = battle
+            .resolve_player_item(0, 6402, SpellTargets::Single(0), &mut inv, &data)
+            .unwrap();
+        assert!(r2.flee_requested);
+        assert!(!r2.formations_shuffled);
+
+        // use_kind == 25: 32-swap shuffle of party five-element positions 1..=6.
+        let r3 = battle
+            .resolve_player_item(0, 6403, SpellTargets::Single(0), &mut inv, &data)
+            .unwrap();
+        assert!(r3.formations_shuffled);
+        let f0 = battle.actor(0).unwrap().formation;
+        let f1 = battle.actor(1).unwrap().formation;
+        assert!((1..=6).contains(&f0));
+        assert!((1..=6).contains(&f1));
+        assert_ne!(f0, f1);
+
+        // use_kind == 24: native no-op falls through to normal resource recovery.
+        let r4 = battle
+            .resolve_player_item(0, 6404, SpellTargets::Single(0), &mut inv, &data)
+            .unwrap();
+        assert_eq!(r4.targets[0].hp_change, 50);
     }
 }

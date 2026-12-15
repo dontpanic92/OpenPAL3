@@ -1991,6 +1991,13 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
 - Item `0x1856` (`6230`) is now admitted: on a poisoned target (`0x4f3cc0`) it
   runs normal item effects; on a non-poisoned target it applies
   `ChangeRoleHP(target, -99999999, 1, -1)` (`0x4f2c70`) and returns.
+- Special item `use_kind` effects (`0x4f2310` `ApplyItemSpecial` -> `0x4f1fa0`)
+  are now supported before `ApplyConditions`/`ApplyResources`: `use_kind == 1`
+  (`0x4f3d10` random 5-element poison unless immune or already poisoned),
+  `use_kind == 2` (`0x4f1fdf` guaranteed battle escape subject to `no_flee`,
+  updating `report.escaped` and flee banner in `presentation_host.rs`),
+  `use_kind == 25` (`0x4f2390` 32-swap shuffle of party five-element positions
+  `1..=6` with arena sync), and `use_kind == 24 | 30` (`0x4f22b7` native no-op).
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 
