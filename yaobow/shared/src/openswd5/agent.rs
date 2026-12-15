@@ -41,8 +41,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use agent_server::protocol::{
-    AgentCommand, AgentError, AgentResponse, DialogSnapshot, NamedGlobal, ScriptEvalParams,
-    ScriptEvalResponse, ScriptGlobalsParams, ScriptGlobalsResponse, StateSnapshot, TeleportParams,
+    AgentCommand, AgentError, AgentResponse, DialogSnapshot, NamedGlobal, NpcEntry,
+    SceneObjectsResponse, SceneTriggersResponse, ScriptEvalParams, ScriptEvalResponse,
+    ScriptGlobalsParams, ScriptGlobalsResponse, StateSnapshot, TeleportParams, TriggerEntry,
 };
 use radiance::input::Key;
 
@@ -142,9 +143,7 @@ pub fn dispatch_swd5_command(ctx: &Swd5DispatchCtx, command: AgentCommand) -> Ag
         C::ChooseWorldMap(_) => AgentResponse::err(AgentError::not_implemented(
             "SWD5 family has no world-map prompt",
         )),
-        C::GetSceneTriggers => AgentResponse::err(AgentError::not_implemented(
-            "SWD5-family .fld trigger enumeration is not wired yet; fire named Lua events with /v1/scene/triggers/fire",
-        )),
+        C::GetSceneTriggers => handle_scene_triggers(ctx),
         C::FireSceneTrigger(p) => {
             let Some(director) = ctx.director else {
                 return AgentResponse::err(no_context_err());
@@ -154,13 +153,8 @@ pub fn dispatch_swd5_command(ctx: &Swd5DispatchCtx, command: AgentCommand) -> Ag
                 Err(e) => AgentResponse::err(AgentError::conflict(format!("{e}"))),
             }
         }
-        C::GetSceneObjects | C::InteractObject(_) => {
-            AgentResponse::err(AgentError::not_implemented(
-                "SWD5 family has no role/actor entities (chang_role_map, set_motion \
-                 and set_walks are stubs), so there is nothing to enumerate or \
-                 interact with until game-layer role loading lands",
-            ))
-        }
+        C::GetSceneObjects => handle_scene_objects(ctx),
+        C::InteractObject(p) => handle_interact_object(ctx, &p.name),
         C::SetDebugCamera(_) => AgentResponse::err(AgentError::not_implemented(
             "SWD5 family has no free-fly debug-camera mode; place the camera \
              directly with /v1/camera/pose",
@@ -299,6 +293,93 @@ fn handle_script_eval(ctx: &Swd5DispatchCtx, params: ScriptEvalParams) -> AgentR
     }
 }
 
+fn handle_scene_triggers(ctx: &Swd5DispatchCtx) -> AgentResponse {
+    let Some(context) = ctx.context.as_ref() else {
+        return AgentResponse::err(no_context_err());
+    };
+    let context = context.borrow();
+    let triggers = context
+        .scene_triggers()
+        .into_iter()
+        .map(|t| {
+            let function = match ctx.director {
+                Some(d) if d.has_script_function(&t.script_name) => t.script_name.clone(),
+                Some(d) => {
+                    let lower = t.script_name.to_ascii_lowercase();
+                    if d.has_script_function(&lower) {
+                        lower
+                    } else {
+                        t.script_name.clone()
+                    }
+                }
+                None => t.script_name.clone(),
+            };
+            TriggerEntry {
+                name: t.script_name,
+                function,
+                center: t.position,
+                half_size: t.extents,
+                shape: "box".to_string(),
+            }
+        })
+        .collect();
+    AgentResponse::SceneTriggers(SceneTriggersResponse {
+        scene: context.current_map_id().to_string(),
+        block: String::new(),
+        triggers,
+    })
+}
+
+fn handle_scene_objects(ctx: &Swd5DispatchCtx) -> AgentResponse {
+    let Some(context) = ctx.context.as_ref() else {
+        return AgentResponse::err(no_context_err());
+    };
+    let context = context.borrow();
+    let npcs = context
+        .scene_roles()
+        .into_iter()
+        .map(|(role_id, position, visible)| {
+            let candidate = format!("t{role_id}");
+            let talk_function = match ctx.director {
+                Some(d) if d.has_script_function(&candidate) => candidate,
+                _ => String::new(),
+            };
+            NpcEntry {
+                name: format!("role_{role_id}"),
+                position,
+                visible,
+                talk_function,
+            }
+        })
+        .collect();
+    AgentResponse::SceneObjects(SceneObjectsResponse {
+        scene: context.current_map_id().to_string(),
+        block: String::new(),
+        npcs,
+        objects: Vec::new(),
+    })
+}
+
+fn handle_interact_object(ctx: &Swd5DispatchCtx, name: &str) -> AgentResponse {
+    let Some(director) = ctx.director else {
+        return AgentResponse::err(no_context_err());
+    };
+    let talk_fn = if let Some(id) = name
+        .strip_prefix("role_")
+        .and_then(|s| s.parse::<i32>().ok())
+    {
+        format!("t{id}")
+    } else if let Ok(id) = name.parse::<i32>() {
+        format!("t{id}")
+    } else {
+        name.to_string()
+    };
+    match director.start_script(&talk_fn) {
+        Ok(()) => AgentResponse::Ok,
+        Err(e) => AgentResponse::err(AgentError::conflict(format!("{e}"))),
+    }
+}
+
 fn no_context_err() -> AgentError {
     AgentError::conflict("no SWD5 director is active yet; retry once /v1/state responds")
 }
@@ -335,6 +416,8 @@ pub fn build_snapshot(ctx: &Swd5DispatchCtx) -> StateSnapshot {
         // SWD5 scenes are numeric map ids; expose the current one as
         // the `scene` field so callers can correlate map changes.
         snap.scene = context.current_map_id().to_string();
+        snap.leader = context.main_role_id();
+        snap.leader_pos = context.leader_pos();
         // The VM is "running" whenever it isn't parked in a `sleep`.
         snap.script_running = !context.is_vm_finished() && !context.is_sleeping();
         snap.movie_playing = context.is_movie_playing();
@@ -574,23 +657,19 @@ mod tests {
     }
 
     #[test]
-    fn role_dependent_commands_report_the_real_blocker() {
+    fn scene_object_and_trigger_commands_conflict_without_director() {
         let bridge = bridge();
-        let resp = dispatch_swd5_command(&ctx(&bridge), AgentCommand::GetSceneObjects);
-
-        match resp {
-            AgentResponse::Error(e) => {
-                assert_eq!(
-                    e.kind,
-                    agent_server::protocol::AgentErrorKind::NotImplemented
-                );
-                assert!(
-                    e.message.contains("role"),
-                    "message should name the missing feature: {}",
-                    e.message
-                );
+        for cmd in [
+            AgentCommand::GetSceneObjects,
+            AgentCommand::GetSceneTriggers,
+        ] {
+            let resp = dispatch_swd5_command(&ctx(&bridge), cmd);
+            match resp {
+                AgentResponse::Error(e) => {
+                    assert_eq!(e.kind, agent_server::protocol::AgentErrorKind::Conflict);
+                }
+                other => panic!("expected conflict without director, got {other:?}"),
             }
-            other => panic!("expected not_implemented, got {other:?}"),
         }
     }
 }

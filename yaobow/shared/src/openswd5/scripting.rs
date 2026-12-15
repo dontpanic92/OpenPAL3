@@ -73,6 +73,12 @@ pub struct SWD5Context {
     movie_texture: Option<TextureId>,
     actdrop: ActDrop,
     anykey_down: bool,
+
+    follow_cam_yaw: f32,
+    follow_cam_pitch: f32,
+    follow_cam_dist: f32,
+    active_trigger: Option<String>,
+    interact_prompt: Option<(i32, String)>,
 }
 
 impl SWD5Context {
@@ -121,6 +127,11 @@ impl SWD5Context {
             movie_texture: None,
             actdrop: ActDrop::new(),
             anykey_down: false,
+            follow_cam_yaw: 0.,
+            follow_cam_pitch: 22.,
+            follow_cam_dist: 45.,
+            active_trigger: None,
+            interact_prompt: None,
         }
     }
 
@@ -152,6 +163,205 @@ impl SWD5Context {
     /// Current map id, exposed to the agent-server state snapshot.
     pub fn current_map_id(&self) -> i32 {
         self.current_map_id
+    }
+
+    pub fn main_role_id(&self) -> i32 {
+        self.main_role_id
+    }
+
+    pub fn leader_pos(&self) -> [f32; 3] {
+        let p = self.get_role_pos_vec(self.main_role_id);
+        [p.x, p.y, p.z]
+    }
+
+    pub fn role_display_name(&self, role_id: i32) -> String {
+        self.asset_loader
+            .load_role_name(role_id)
+            .unwrap_or_else(|| format!("role_{role_id}"))
+    }
+
+    pub fn scene_triggers(&self) -> Vec<fileformats::swd5::fld::FldTrigger> {
+        self.scene
+            .as_ref()
+            .map(|s| s.triggers().to_vec())
+            .unwrap_or_default()
+    }
+
+    pub fn scene_roles(&self) -> Vec<(i32, [f32; 3], bool)> {
+        self.scene
+            .as_ref()
+            .map(|s| {
+                s.roles_snapshot()
+                    .into_iter()
+                    .map(|(id, p, vis)| (id, [p.x, p.y, p.z], vis))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn has_open_dialog(&self) -> bool {
+        self.select_msg.is_some()
+            || self.talk_msg.is_some()
+            || self.story_msg.is_some()
+            || self.mission_msg.is_some()
+    }
+
+    /// Free-roam player movement, third-person follow camera, NPC proximity
+    /// interaction, and `.fld` trigger-volume dispatch. Called each frame when
+    /// no Lua cutscene coroutine is running.
+    ///
+    /// Returns the name of a Lua event/talk/trigger function to start if the
+    /// player walked into a trigger or pressed interact next to an NPC.
+    pub fn update_free_roam<F>(&mut self, delta_sec: f32, mut has_fn: F) -> Option<String>
+    where
+        F: FnMut(&str) -> bool,
+    {
+        if !self.vm_finished
+            || self.player_locked
+            || self.has_open_dialog()
+            || self.is_movie_playing()
+        {
+            self.interact_prompt = None;
+            return None;
+        }
+
+        if self.scene.is_none() {
+            self.interact_prompt = None;
+            return None;
+        }
+
+        // Read player movement, camera orbit, and interact inputs.
+        let (move_fwd, move_right, cam_orbit, sprint, interact_pressed) = {
+            let input = self.input_engine.borrow();
+            let fwd = (input.get_key_state(Key::W).is_down()
+                || input.get_key_state(Key::Up).is_down()) as i32
+                - (input.get_key_state(Key::S).is_down()
+                    || input.get_key_state(Key::Down).is_down()) as i32;
+            let right = (input.get_key_state(Key::D).is_down()
+                || input.get_key_state(Key::Right).is_down()) as i32
+                - (input.get_key_state(Key::A).is_down()
+                    || input.get_key_state(Key::Left).is_down()) as i32;
+            let orbit = (input.get_key_state(Key::E).is_down()) as i32
+                - (input.get_key_state(Key::Q).is_down()) as i32;
+            let sprint = input.get_key_state(Key::Tab).is_down();
+            let interact = input.get_key_state(Key::Space).pressed()
+                || input.get_key_state(Key::F).pressed()
+                || input.get_key_state(Key::Enter).pressed()
+                || input.get_key_state(Key::GamePadSouth).pressed();
+            (fwd as f32, right as f32, orbit as f32, sprint, interact)
+        };
+
+        const CAM_ORBIT_DEG_PER_SEC: f32 = 90.0;
+        const PLAYER_WALK_SPEED: f32 = 35.0;
+        const PLAYER_RUN_SPEED: f32 = 60.0;
+        const NPC_INTERACT_RADIUS: f32 = 28.0;
+
+        if cam_orbit != 0. {
+            self.follow_cam_yaw =
+                (self.follow_cam_yaw + cam_orbit * CAM_ORBIT_DEG_PER_SEC * delta_sec) % 360.0;
+        }
+
+        let main_role_id = self.main_role_id;
+        let current_map_id = self.current_map_id;
+        let camera_mode = self.camera_mode;
+
+        let mut player_pos = self.get_role_pos_vec(main_role_id);
+
+        if let Some(scene) = self.scene.as_mut() {
+            // Compute screen-relative XZ basis from the current camera orientation.
+            let look_dir = Vec3::sub(&scene.camera_look_at, &scene.camera_position);
+            let fwd_len = (look_dir.x * look_dir.x + look_dir.z * look_dir.z).sqrt();
+            let (fx, fz) = if fwd_len > 1e-4 {
+                (look_dir.x / fwd_len, look_dir.z / fwd_len)
+            } else {
+                (0.0, 1.0)
+            };
+            // Right-handed Y-up: forward × up = (-fz, 0, fx).
+            let (rx, rz) = (-fz, fx);
+
+            let mut mx = fx * move_fwd + rx * move_right;
+            let mut mz = fz * move_fwd + rz * move_right;
+            let mlen = (mx * mx + mz * mz).sqrt();
+            if mlen > 1e-4 && delta_sec > 0. {
+                mx /= mlen;
+                mz /= mlen;
+                let speed = if sprint {
+                    PLAYER_RUN_SPEED
+                } else {
+                    PLAYER_WALK_SPEED
+                };
+                let delta = Vec3::new(mx * speed * delta_sec, 0., mz * speed * delta_sec);
+                let yaw_deg = mx.atan2(mz).to_degrees();
+                if let Some(new_pos) = scene.move_role_player(main_role_id, delta, yaw_deg) {
+                    player_pos = new_pos;
+                    self.role_locations
+                        .insert(main_role_id, (current_map_id, new_pos));
+                }
+            }
+
+            if camera_mode == 0 {
+                scene.set_follow_camera(
+                    player_pos,
+                    self.follow_cam_yaw,
+                    self.follow_cam_pitch,
+                    self.follow_cam_dist,
+                );
+            }
+        }
+
+        // Check `.fld` trigger volumes (edge-triggered so standing in a trigger
+        // after it returns doesn't re-fire every frame). `.fld` trigger names
+        // are often mixed-case (e.g. `Transfer002`) while the Lua globals are
+        // lowercase (`transfer002`), so try exact match then ASCII-lowercase.
+        let hit_trigger = self
+            .scene
+            .as_ref()
+            .and_then(|s| s.find_trigger_at(player_pos))
+            .map(|t| t.script_name.clone());
+        match hit_trigger {
+            Some(name) => {
+                let resolved = if has_fn(&name) {
+                    Some(name)
+                } else {
+                    let lower = name.to_ascii_lowercase();
+                    if has_fn(&lower) {
+                        Some(lower)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(fn_name) = resolved {
+                    if self.active_trigger.as_deref() != Some(fn_name.as_str()) {
+                        self.active_trigger = Some(fn_name.clone());
+                        self.interact_prompt = None;
+                        return Some(fn_name);
+                    }
+                }
+            }
+            None => {
+                self.active_trigger = None;
+            }
+        }
+
+        // Check nearest interactable NPC with a `t<role_id>` talk handler.
+        let nearest = self.scene.as_ref().and_then(|s| {
+            s.find_nearest_role_matching(main_role_id, player_pos, NPC_INTERACT_RADIUS, |id| {
+                has_fn(&format!("t{id}"))
+            })
+        });
+
+        if let Some((role_id, _dist)) = nearest {
+            let display_name = self.role_display_name(role_id);
+            self.interact_prompt = Some((role_id, display_name));
+            if interact_pressed {
+                self.interact_prompt = None;
+                return Some(format!("t{role_id}"));
+            }
+        } else {
+            self.interact_prompt = None;
+        }
+
+        None
     }
 
     /// Whether a bik movie is currently playing — surfaced to the
@@ -359,7 +569,35 @@ impl SWD5Context {
         self.update_talkmsg();
         self.update_missionmsg();
         self.update_selectmsg();
+        self.update_interact_prompt();
         self.update_video();
+    }
+
+    fn update_interact_prompt(&self) {
+        let Some((_, ref name)) = self.interact_prompt else {
+            return;
+        };
+        let ui = self.ui.ui();
+        let (origin, box_size) = calc_43_box(ui);
+        let width = 260.0_f32.min(box_size[0] * 0.45);
+        let height = 38.0;
+        let pos = [
+            origin[0] + (box_size[0] - width) * 0.5,
+            origin[1] + box_size[1] - height - 24.0,
+        ];
+        let bg = ui.push_style_color(imgui::StyleColor::WindowBg, [0.06, 0.08, 0.14, 0.85]);
+        ui.window("interact_prompt")
+            .position(pos, imgui::Condition::Always)
+            .size([width, height], imgui::Condition::Always)
+            .movable(false)
+            .resizable(false)
+            .collapsible(false)
+            .title_bar(false)
+            .no_inputs()
+            .build(|| {
+                ui.text(format!("[Space / F] Talk: {name}"));
+            });
+        bg.pop();
     }
 
     fn update_storymsg(&mut self) {
@@ -690,6 +928,7 @@ impl SWD5Context {
     fn chang_map(&mut self, map_id: f64, x: f64, y: f64, z: f64) {
         let map_id = map_id as i32;
         let player_pos = Vec3::new(x as f32, y as f32, z as f32);
+        self.active_trigger = None;
 
         if self.current_map_id == map_id && self.scene.is_some() {
             if let Some(scene) = self.scene.as_mut() {

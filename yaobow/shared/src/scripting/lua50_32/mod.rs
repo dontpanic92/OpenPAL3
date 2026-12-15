@@ -145,7 +145,8 @@ impl<TContext> Lua5032Vm<TContext> {
         unsafe {
             let l = self.lua;
             let top = lua50_32_sys::lua_gettop(l);
-            lua50_32_sys::lgetglobal(l, cname.as_ptr());
+            lua50_32_sys::lua_pushstring(l, cname.as_ptr());
+            lua50_32_sys::lua_rawget(l, lua50_32_sys::LUA_GLOBALSINDEX);
             let is_fn = lua50_32_sys::lua_type(l, -1) == lua50_32_sys::LUA_TFUNCTION as i32;
             lua50_32_sys::lua_settop(l, top);
             is_fn

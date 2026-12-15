@@ -74,6 +74,10 @@ impl OpenSWD5Director {
         self.context.clone()
     }
 
+    pub fn has_script_function(&self, function: &str) -> bool {
+        self.vm.borrow().has_function(function)
+    }
+
     /// Start a named global Lua event/talk/trigger function (e.g. `t16`,
     /// `mainevent002`, `Transfer1501`) on a fresh coroutine. Rejects the
     /// call if another coroutine is still active so an in-progress cutscene
@@ -82,7 +86,20 @@ impl OpenSWD5Director {
         if !self.vm_finished.get() {
             anyhow::bail!("cannot start Lua function '{function}' while another script is running");
         }
-        self.vm.borrow_mut().start_function(function)?;
+        let target = {
+            let vm = self.vm.borrow();
+            if vm.has_function(function) {
+                function.to_string()
+            } else {
+                let lower = function.to_ascii_lowercase();
+                if vm.has_function(&lower) {
+                    lower
+                } else {
+                    function.to_string()
+                }
+            }
+        };
+        self.vm.borrow_mut().start_function(&target)?;
         self.vm_finished.set(false);
         let mut ctx = self.context.borrow_mut();
         ctx.set_vm_finished(false);
@@ -141,6 +158,20 @@ impl IDirectorImpl for OpenSWD5Director {
             if let Some(next_fn) = self.context.borrow_mut().take_pending_script() {
                 if let Err(e) = self.start_script(&next_fn) {
                     log::error!("Failed to start queued SWD5 script '{}': {:?}", next_fn, e);
+                }
+            } else {
+                let triggered = self
+                    .context
+                    .borrow_mut()
+                    .update_free_roam(effective_dt, |name| self.vm.borrow().has_function(name));
+                if let Some(next_fn) = triggered {
+                    if let Err(e) = self.start_script(&next_fn) {
+                        log::error!(
+                            "Failed to start free-roam SWD5 script '{}': {:?}",
+                            next_fn,
+                            e
+                        );
+                    }
                 }
             }
         }

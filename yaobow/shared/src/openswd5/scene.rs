@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crosscom::ComRc;
+use fileformats::swd5::fld::FldTrigger;
 use radiance::{
     comdef::{
         IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IHAnimBoneComponent,
@@ -158,6 +159,7 @@ pub struct Swd5Scene {
     camera_anim: Option<CameraAnim>,
     roles: HashMap<i32, Swd5Role>,
     traps: HashMap<i32, Swd5Trap>,
+    triggers: Vec<FldTrigger>,
 }
 
 impl Swd5Scene {
@@ -177,7 +179,80 @@ impl Swd5Scene {
             camera_anim: None,
             roles: HashMap::new(),
             traps: HashMap::new(),
+            triggers: fld.triggers,
         })
+    }
+
+    pub fn triggers(&self) -> &[FldTrigger] {
+        &self.triggers
+    }
+
+    pub fn find_trigger_at(&self, pos: Vec3) -> Option<&FldTrigger> {
+        let p = [pos.x, pos.y, pos.z];
+        self.triggers
+            .iter()
+            .find(|t| !t.script_name.is_empty() && t.contains_point(p))
+    }
+
+    pub fn roles_snapshot(&self) -> Vec<(i32, Vec3, bool)> {
+        let mut out: Vec<(i32, Vec3, bool)> = self
+            .roles
+            .iter()
+            .map(|(&id, r)| (id, r.position, r.visible))
+            .collect();
+        out.sort_by_key(|(id, _, _)| *id);
+        out
+    }
+
+    pub fn find_nearest_role_matching<F>(
+        &self,
+        exclude_role_id: i32,
+        origin: Vec3,
+        max_dist: f32,
+        mut predicate: F,
+    ) -> Option<(i32, f32)>
+    where
+        F: FnMut(i32) -> bool,
+    {
+        let mut best: Option<(i32, f32)> = None;
+        for (&id, role) in &self.roles {
+            if id == exclude_role_id || !role.visible || !predicate(id) {
+                continue;
+            }
+            let dx = role.position.x - origin.x;
+            let dz = role.position.z - origin.z;
+            let dist = (dx * dx + dz * dz).sqrt();
+            if dist <= max_dist && best.map_or(true, |(_, d)| dist < d) {
+                best = Some((id, dist));
+            }
+        }
+        best
+    }
+
+    /// Player-driven movement in free-roam mode. Moves `role_id` by `delta`,
+    /// faces `yaw_deg`, and returns the new world position.
+    pub fn move_role_player(&mut self, role_id: i32, delta: Vec3, yaw_deg: f32) -> Option<Vec3> {
+        let role = self.roles.get_mut(&role_id)?;
+        role.move_target = None;
+        role.rot_target = None;
+        role.position = Vec3::add(&role.position, &delta);
+        role.direction_deg = yaw_deg;
+        role.apply_transform();
+        Some(role.position)
+    }
+
+    /// Position the third-person follow camera around `target_pos` (at chest
+    /// height) using the same orbit convention as `set_camera_delta`.
+    pub fn set_follow_camera(
+        &mut self,
+        target_pos: Vec3,
+        yaw_deg: f32,
+        pitch_deg: f32,
+        distance: f32,
+    ) {
+        self.camera_anim = None;
+        self.camera_look_at = Vec3::new(target_pos.x, target_pos.y + 12.0, target_pos.z);
+        self.set_camera_delta(yaw_deg, pitch_deg, distance);
     }
 
     pub fn update(&mut self, delta_sec: f32) {
