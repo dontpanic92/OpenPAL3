@@ -1,6 +1,8 @@
 pub mod animated_mesh;
+pub mod armature;
 pub mod event;
 pub mod geometry;
+pub mod hanim_bone;
 pub mod morph_target;
 pub mod skinned_mesh;
 pub mod static_mesh;

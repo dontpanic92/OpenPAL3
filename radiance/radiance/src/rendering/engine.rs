@@ -23,7 +23,7 @@ pub trait RenderingEngine {
     /// consume it. Submit between `begin_frame` and `render`; callers must
     /// resubmit each frame, including after surface-loss or resize skips.
     #[cfg(not(vita))]
-    fn submit_pal3_quads(
+    fn submit_quads(
         &mut self,
         draws: Vec<super::Pal3QuadDraw>,
     ) -> Result<(), Vec<super::Pal3QuadDraw>> {

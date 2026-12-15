@@ -1,7 +1,6 @@
 use super::descriptor_managers::DescriptorManager;
 use super::helpers;
 use super::imgui::ImguiRenderer;
-use super::render_object::VulkanRenderObject;
 use super::shadow_map::ShadowMap;
 use super::swapchain::SwapChain;
 use super::{adhoc_command_runner::AdhocCommandRunner, device::Device};
@@ -10,9 +9,8 @@ use super::{
     factory::VulkanComponentFactory,
     uniform_buffers::{DynamicUniformBufferManager, PerFrameUniformBuffer},
 };
-use crate::comdef::{IEntity, IEntityExt, IScene, ISceneExt};
+use crate::comdef::{IEntity, IScene, ISceneExt};
 use crate::math::{Mat44, Vec3};
-use crate::rendering::{BlendMode, RenderObject, RenderingComponent};
 use crate::scene::{Camera, Viewport};
 use crate::{
     imgui::{ImguiContext, ImguiFrame},
@@ -130,38 +128,11 @@ pub struct VulkanRenderingEngine {
     /// on swapchain drop (the new swapchain's image indexing is fresh).
     last_presented_image_index: Option<u32>,
 
-    // Per-frame scratch storage. Hoisted onto the engine so each pass
-    // reuses the prior frame's capacity instead of allocating a fresh
-    // `Vec` for every extraction — addresses the per-frame allocator
-    // churn flagged in `generated/engine_analysis.md` ("Render extraction
-    // allocates and downcasts every frame"). Each pass calls `clear()`
-    // on these at entry; the `Rc<VulkanRenderObject>` clones are cheap
-    // (single non-atomic refcount bump) and avoid the storage-borrow
-    // lifetime problem that `&VulkanRenderObject` would create.
-    scratch_components: Vec<(Rc<RenderingComponent>, Mat44)>,
-    scratch_opaque: Vec<Rc<VulkanRenderObject>>,
-    scratch_cutout: Vec<Rc<VulkanRenderObject>>,
-    scratch_transparent: Vec<(f32, usize, usize, Rc<VulkanRenderObject>)>,
-    scratch_transparent_ordered: Vec<Rc<VulkanRenderObject>>,
-    // Shadow-caster candidates from the last `bucketize_visible`: every opaque
-    // / cutout render object paired with its world AABB, collected WITHOUT
-    // camera-frustum culling (so casters outside the camera view still feed the
-    // shadow map). Kept in two lists to preserve opaque-then-cutout shadow-pass
-    // batching. Per-cascade subsets are derived into `scratch_shadow_casters`.
-    scratch_caster_candidates_opaque: Vec<(Rc<VulkanRenderObject>, Option<([f32; 3], [f32; 3])>)>,
-    scratch_caster_candidates_cutout: Vec<(Rc<VulkanRenderObject>, Option<([f32; 3], [f32; 3])>)>,
-    // Per-cascade shadow-caster draw lists (length `CASCADE_COUNT`), each
-    // light-frustum-culled from the candidate lists. Persistent so the
-    // per-frame cull avoids reallocating.
-    scratch_shadow_casters: Vec<Vec<Rc<VulkanRenderObject>>>,
-    // View-space depth band [near, far] of the visible shadow casters from the
-    // last `bucketize_visible`, used to fit the CSM cascade splits to actual
-    // scene geometry. `None` when nothing is visible.
-    scratch_caster_band: Option<(f32, f32)>,
+    scratch: super::culling::FrameScratch,
 }
 
 impl RenderingEngine for VulkanRenderingEngine {
-    fn submit_pal3_quads(
+    fn submit_quads(
         &mut self,
         draws: Vec<crate::rendering::Pal3QuadDraw>,
     ) -> Result<(), Vec<crate::rendering::Pal3QuadDraw>> {
@@ -302,7 +273,7 @@ impl RenderingEngine for VulkanRenderingEngine {
             return;
         }
         let entities = scene.visible_entities();
-        Self::update_camera_clips(&entities, &scene.camera());
+        super::culling::update_camera_clips(&entities, &scene.camera());
         target.draw_frame_mut().prepare(&entities);
 
         // Build opaque / cutout / transparent buckets (mirrors `render_objects`).
@@ -315,21 +286,7 @@ impl RenderingEngine for VulkanRenderingEngine {
         };
 
         // Editor render-target preview doesn't run a shadow pass.
-        let mut caster_band = None;
-        let mut caster_candidates_opaque = Vec::new();
-        let mut caster_candidates_cutout = Vec::new();
-        Self::bucketize_visible(
-            &entities,
-            &scene.camera(),
-            &mut self.scratch_components,
-            &mut self.scratch_opaque,
-            &mut self.scratch_cutout,
-            &mut self.scratch_transparent,
-            &mut self.scratch_transparent_ordered,
-            &mut caster_candidates_opaque,
-            &mut caster_candidates_cutout,
-            &mut caster_band,
-        );
+        self.scratch.bucketize_visible(&entities, &scene.camera());
 
         // Update target's per-frame UBO with the scene's camera + lights.
         let mut ubo = PerFrameUniformBuffer::new(&camera_view, &camera_proj);
@@ -356,9 +313,9 @@ impl RenderingEngine for VulkanRenderingEngine {
             target_extent,
             target_descriptor,
             target.clear_color(),
-            &self.scratch_opaque,
-            &self.scratch_cutout,
-            &self.scratch_transparent_ordered,
+            &self.scratch.opaque,
+            &self.scratch.cutout,
+            &self.scratch.transparent_ordered,
             target.draw_frame(),
         ) {
             // Fence is still signaled (we never reset it), so the next
@@ -398,167 +355,16 @@ impl RenderingEngine for VulkanRenderingEngine {
     }
 
     fn capture_last_frame(&mut self) -> Option<crate::rendering::CapturedFrame> {
-        // Pre-flight: bail without device wait when there's nothing to
-        // read back. Headless boots and post-`drop_swapchain` states
-        // hit this fast-path and return `None`.
         let image_index = self.last_presented_image_index?;
         let swapchain = self.swapchain.as_ref()?;
-
-        let extent = swapchain.image_extent();
-        let format = swapchain.format();
-        let image = swapchain.image(image_index as usize);
-
-        if extent.width == 0 || extent.height == 0 {
-            log::debug!("capture_last_frame: zero-extent swapchain image");
-            return None;
-        }
-
-        // Determine pixel layout. We only support the two 8-bit color
-        // formats actually picked by `creation_helpers::get_format` on
-        // every platform we ship — anything exotic returns `None` with
-        // a debug log so callers can surface a 501.
-        let bgra_needs_swap = match format.format {
-            vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB => false,
-            vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => true,
-            other => {
-                log::debug!(
-                    "capture_last_frame: unsupported swapchain format {:?}",
-                    other
-                );
-                return None;
-            }
-        };
-
-        let width = extent.width;
-        let height = extent.height;
-        let byte_count = (width as usize) * (height as usize) * 4;
-
-        // Allocate the host-visible staging buffer. `Uniform` would be
-        // semantically wrong, so call the low-level constructor with
-        // `TRANSFER_DST` usage directly. `MemoryUsage::AutoPreferHost`
-        // gives us a mapped + host-coherent allocation.
-        let allocator = self.allocator.as_ref()?.clone();
-        let mut staging = match super::buffer::Buffer::new_staging_dst(&allocator, byte_count) {
-            Ok(b) => b,
-            Err(e) => {
-                log::error!("capture_last_frame: staging buffer alloc failed: {e}");
-                return None;
-            }
-        };
-
-        // Block until every in-flight frame is done so the swapchain
-        // image is safe to read. Coarse, but fine for an off-the-hot-
-        // path one-shot like this.
-        self.device.wait_idle();
-
-        // Record + submit the readback in a single one-shot command
-        // buffer: PRESENT_SRC_KHR → TRANSFER_SRC_OPTIMAL → copy →
-        // PRESENT_SRC_KHR.
-        let copy_extent = vk::Extent3D {
-            width,
-            height,
-            depth: 1,
-        };
-        let buffer_handle = staging.vk_buffer();
-
-        let submit_result = self
-            .adhoc_command_runner
-            .run_commands_one_shot(|device, &cb| {
-                let subresource = vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .base_mip_level(0)
-                    .level_count(1)
-                    .base_array_layer(0)
-                    .layer_count(1);
-
-                let to_transfer_src = vk::ImageMemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::MEMORY_READ)
-                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
-                    .old_layout(vk::ImageLayout::PRESENT_SRC_KHR)
-                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(image)
-                    .subresource_range(subresource);
-
-                device.cmd_pipeline_barrier(
-                    cb,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[],
-                    &[to_transfer_src],
-                );
-
-                let copy_region = vk::BufferImageCopy::default()
-                    .buffer_offset(0)
-                    .buffer_row_length(0)
-                    .buffer_image_height(0)
-                    .image_subresource(
-                        vk::ImageSubresourceLayers::default()
-                            .aspect_mask(vk::ImageAspectFlags::COLOR)
-                            .mip_level(0)
-                            .base_array_layer(0)
-                            .layer_count(1),
-                    )
-                    .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
-                    .image_extent(copy_extent);
-
-                unsafe {
-                    device.vk_device().cmd_copy_image_to_buffer(
-                        cb,
-                        image,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        buffer_handle,
-                        &[copy_region],
-                    );
-                }
-
-                let back_to_present = vk::ImageMemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::TRANSFER_READ)
-                    .dst_access_mask(vk::AccessFlags::MEMORY_READ)
-                    .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                    .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(image)
-                    .subresource_range(subresource);
-
-                device.cmd_pipeline_barrier(
-                    cb,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[],
-                    &[back_to_present],
-                );
-            });
-
-        if let Err(e) = submit_result {
-            log::error!("capture_last_frame: command submit failed: {e}");
-            return None;
-        }
-
-        // The one-shot runner queue-wait-idles before returning, so
-        // the staging buffer is safe to read here.
-        let mut rgba = staging.read_into_vec(byte_count);
-
-        if bgra_needs_swap {
-            // BGRA → RGBA in place. Done in-CPU instead of via a
-            // shader because the cost is negligible for one-off
-            // screenshots and avoids touching pipeline cache.
-            for px in rgba.chunks_exact_mut(4) {
-                px.swap(0, 2);
-            }
-        }
-
-        Some(crate::rendering::CapturedFrame {
-            width,
-            height,
-            rgba,
-        })
+        let allocator = self.allocator.as_ref()?;
+        super::readback::capture_swapchain_image(
+            &self.device,
+            allocator,
+            &self.adhoc_command_runner,
+            swapchain,
+            image_index,
+        )
     }
 }
 
@@ -788,17 +594,7 @@ impl VulkanRenderingEngine {
             imgui,
             pending_offscreen_waits: Vec::new(),
             last_presented_image_index: None,
-            scratch_components: Vec::new(),
-            scratch_opaque: Vec::new(),
-            scratch_cutout: Vec::new(),
-            scratch_transparent: Vec::new(),
-            scratch_transparent_ordered: Vec::new(),
-            scratch_caster_candidates_opaque: Vec::new(),
-            scratch_caster_candidates_cutout: Vec::new(),
-            scratch_shadow_casters: (0..super::shadow_map::CASCADE_COUNT)
-                .map(|_| Vec::new())
-                .collect(),
-            scratch_caster_band: None,
+            scratch: super::culling::FrameScratch::new(),
             logical_extent,
         };
 
@@ -945,7 +741,7 @@ impl VulkanRenderingEngine {
         self.device
             .wait_for_fences(&[self.in_flight_fences[frame]], true, u64::MAX)?;
         if let Some(camera) = camera {
-            Self::update_camera_clips(&entities, camera);
+            super::culling::update_camera_clips(&entities, camera);
         }
         let quads = std::mem::take(&mut self.pending_quads)
             .into_iter()
@@ -996,27 +792,9 @@ impl VulkanRenderingEngine {
         // skip bucketization entirely and clear the scratch buckets so
         // the empty 3D pass just clears the framebuffer.
         if let Some(cam) = camera {
-            Self::bucketize_visible(
-                &entities,
-                cam,
-                &mut self.scratch_components,
-                &mut self.scratch_opaque,
-                &mut self.scratch_cutout,
-                &mut self.scratch_transparent,
-                &mut self.scratch_transparent_ordered,
-                &mut self.scratch_caster_candidates_opaque,
-                &mut self.scratch_caster_candidates_cutout,
-                &mut self.scratch_caster_band,
-            );
+            self.scratch.bucketize_visible(&entities, cam);
         } else {
-            self.scratch_components.clear();
-            self.scratch_opaque.clear();
-            self.scratch_cutout.clear();
-            self.scratch_transparent.clear();
-            self.scratch_transparent_ordered.clear();
-            self.scratch_caster_candidates_opaque.clear();
-            self.scratch_caster_candidates_cutout.clear();
-            self.scratch_caster_band = None;
+            self.scratch.clear_scene();
         }
 
         // Shadows run only when the scene has a directional sun (and a camera
@@ -1025,40 +803,30 @@ impl VulkanRenderingEngine {
 
         // Directional CSM: fit one light frustum per camera-view cascade and
         // cull the shadow casters against each cascade's light-space volume
-        // BEFORE recording the depth pass. Caster culling is done against the
-        // light frustum (not the camera frustum) so casters whose shadow falls
-        // into view but whose body is off-screen still write depth. Reused
-        // below for the per-frame UBO upload.
+        // BEFORE recording the depth pass.
         let cascade_data = if shadows_enabled {
             let (Some(cam), Some((sun_dir, _))) = (camera, lighting.2) else {
                 unreachable!()
             };
-            let (matrices, splits, volumes) = Self::compute_cascades(
+            let (matrices, splits, volumes) = super::culling::compute_cascades(
                 cam,
                 Vec3::new(sun_dir[0], sun_dir[1], sun_dir[2]),
-                self.scratch_caster_band,
+                self.scratch.caster_band,
             );
-            Self::cull_shadow_casters(
-                &self.scratch_caster_candidates_opaque,
-                &self.scratch_caster_candidates_cutout,
-                &volumes,
-                &mut self.scratch_shadow_casters,
-            );
+            self.scratch.cull_shadow_casters(&volumes);
             Some((matrices, splits))
         } else {
-            for list in self.scratch_shadow_casters.iter_mut() {
-                list.clear();
-            }
+            self.scratch.clear_shadow_casters();
             None
         };
 
         let command_buffer = swapchain!()
             .record_command_buffers(
                 image_index as usize,
-                &self.scratch_opaque,
-                &self.scratch_cutout,
-                &self.scratch_transparent_ordered,
-                &self.scratch_shadow_casters,
+                &self.scratch.opaque,
+                &self.scratch.cutout,
+                &self.scratch.transparent_ordered,
+                &self.scratch.shadow_casters,
                 &self.draw_frames[frame],
                 viewport,
                 ui_frame,
@@ -1196,378 +964,6 @@ impl VulkanRenderingEngine {
                 self.physical_device,
                 self.surface.unwrap(),
             )
-        }
-    }
-
-    /// Walk the visible entity list once, collecting rendering components +
-    /// world matrices into `components_out`, then filter each
-    /// `VulkanRenderObject` through frustum culling and bucket the
-    /// survivors into `opaque_out` / `cutout_out` / `transparent_out`
-    /// by `BlendMode`. The transparent bucket is sorted back-to-front
-    /// using camera distance + a stable tie-break, then projected into
-    /// `transparent_ordered_out` for the renderer.
-    ///
-    /// Compute the per-cascade light-space matrices and view-space split depths
-    /// for the directional CSM. Splits the camera view frustum along depth
-    /// (practical split, blending log + uniform) over `[near, min(far, cap)]`,
-    /// then fits a light frustum to each slice's world corners.
-    fn compute_cascades(
-        camera: &Camera,
-        sun_dir: Vec3,
-        caster_band: Option<(f32, f32)>,
-    ) -> (
-        [Mat44; super::shadow_map::CASCADE_COUNT],
-        [f32; super::shadow_map::CASCADE_COUNT],
-        [super::shadow_map::CascadeVolume; super::shadow_map::CASCADE_COUNT],
-    ) {
-        use super::shadow_map::{CASCADE_COUNT, CASCADE_SPLIT_LAMBDA, SHADOW_FAR_CAP};
-
-        // Camera world basis (right = col0, up = col1, forward = -col2).
-        let cm = camera.transform().matrix();
-        let cm = cm.floats();
-        let cam_pos = Vec3::new(cm[0][3], cm[1][3], cm[2][3]);
-        let right = Vec3::normalized(&Vec3::new(cm[0][0], cm[1][0], cm[2][0]));
-        let up = Vec3::normalized(&Vec3::new(cm[0][1], cm[1][1], cm[2][1]));
-        let fwd = Vec3::normalized(&Vec3::new(-cm[0][2], -cm[1][2], -cm[2][2]));
-
-        // Half-extent of the view frustum per unit forward depth (from the
-        // projection diagonal): tan_h = 1 / proj[0][0], tan_v = 1 / proj[1][1].
-        let pm = camera.projection_matrix().floats();
-        let tan_h = 1.0 / pm[0][0];
-        let tan_v = 1.0 / pm[1][1];
-
-        // Distribute the cascades over the depth band the visible casters
-        // actually occupy, not the full camera near..far range. For the
-        // fixed 3/4 overhead RPG cameras, all geometry sits in a narrow band
-        // far from the camera; splitting the whole near..far_cap range would
-        // waste the near cascade on empty space and leave one huge low-res
-        // far cascade covering everything. Clamp the band into the camera's
-        // valid depth range and add a small margin so edge geometry isn't
-        // clipped by cascade selection.
-        let cam_near = camera.near_clip().max(1.0);
-        let cam_far = camera.far_clip().min(SHADOW_FAR_CAP).max(cam_near + 1.0);
-        let (near, far) = match caster_band {
-            Some((band_near, band_far)) if band_far > band_near => {
-                let margin = (band_far - band_near) * 0.05;
-                let n = (band_near - margin).max(cam_near);
-                let f = (band_far + margin).min(cam_far).max(n + 1.0);
-                (n, f)
-            }
-            _ => (cam_near, cam_far),
-        };
-
-        // Practical cascade split distances (view-space, increasing).
-        let mut splits = [0.0f32; CASCADE_COUNT];
-        for i in 0..CASCADE_COUNT {
-            let p = (i + 1) as f32 / CASCADE_COUNT as f32;
-            let log = near * (far / near).powf(p);
-            let uniform = near + (far - near) * p;
-            splits[i] = CASCADE_SPLIT_LAMBDA * log + (1.0 - CASCADE_SPLIT_LAMBDA) * uniform;
-        }
-
-        // Corners of the camera sub-frustum slice between forward depths `n`
-        // and `f`.
-        let slice_corners = |n: f32, f: f32| -> [Vec3; 8] {
-            let mut corners = [Vec3::new_zeros(); 8];
-            for (k, &d) in [n, f].iter().enumerate() {
-                let center = Vec3::add(&cam_pos, &Vec3::scalar_mul(d, &fwd));
-                let hw = d * tan_h;
-                let hv = d * tan_v;
-                let rx = Vec3::scalar_mul(hw, &right);
-                let uy = Vec3::scalar_mul(hv, &up);
-                let base = k * 4;
-                corners[base] = Vec3::add(&Vec3::add(&center, &rx), &uy);
-                corners[base + 1] = Vec3::add(&Vec3::sub(&center, &rx), &uy);
-                corners[base + 2] =
-                    Vec3::add(&Vec3::add(&center, &rx), &Vec3::scalar_mul(-1.0, &uy));
-                corners[base + 3] =
-                    Vec3::add(&Vec3::sub(&center, &rx), &Vec3::scalar_mul(-1.0, &uy));
-            }
-            corners
-        };
-
-        let mut matrices = [Mat44::new_identity(); CASCADE_COUNT];
-        let mut volumes = [super::shadow_map::CascadeVolume {
-            view: Mat44::new_identity(),
-            radius: 1.0,
-            near: 1.0,
-            far: 1.0,
-        }; CASCADE_COUNT];
-        let mut last = near;
-        for i in 0..CASCADE_COUNT {
-            let corners = slice_corners(last, splits[i]);
-            volumes[i] = super::shadow_map::cascade_volume(&corners, sun_dir);
-            matrices[i] = super::shadow_map::cascade_view_proj(&corners, sun_dir);
-            last = splits[i];
-        }
-
-        (matrices, splits, volumes)
-    }
-
-    /// Every output Vec is `clear()`ed (capacity retained) before
-    /// population, so callers should pass the engine's persistent
-    /// scratch fields to avoid per-frame allocations.
-    fn update_camera_clips(entities: &[ComRc<IEntity>], camera: &Camera) {
-        let eye = camera.transform().position();
-        for entity in entities {
-            if let Some(rendering) = entity.get_rendering_component() {
-                for object in rendering.vulkan_render_objects() {
-                    object.update_camera_clip(entity.world_transform().matrix(), &eye);
-                }
-            }
-        }
-    }
-
-    fn bucketize_visible(
-        entities: &[ComRc<IEntity>],
-        camera: &Camera,
-        components_out: &mut Vec<(Rc<RenderingComponent>, Mat44)>,
-        opaque_out: &mut Vec<Rc<VulkanRenderObject>>,
-        cutout_out: &mut Vec<Rc<VulkanRenderObject>>,
-        transparent_out: &mut Vec<(f32, usize, usize, Rc<VulkanRenderObject>)>,
-        transparent_ordered_out: &mut Vec<Rc<VulkanRenderObject>>,
-        caster_candidates_opaque_out: &mut Vec<(
-            Rc<VulkanRenderObject>,
-            Option<([f32; 3], [f32; 3])>,
-        )>,
-        caster_candidates_cutout_out: &mut Vec<(
-            Rc<VulkanRenderObject>,
-            Option<([f32; 3], [f32; 3])>,
-        )>,
-        caster_band_out: &mut Option<(f32, f32)>,
-    ) {
-        components_out.clear();
-        opaque_out.clear();
-        cutout_out.clear();
-        transparent_out.clear();
-        transparent_ordered_out.clear();
-        caster_candidates_opaque_out.clear();
-        caster_candidates_cutout_out.clear();
-        *caster_band_out = None;
-
-        for entity in entities {
-            if let Some(rc) = entity.get_rendering_component() {
-                components_out.push((rc, entity.world_transform().matrix().clone()));
-            }
-        }
-
-        let camera_world = {
-            let m = camera.transform().matrix();
-            [m[0][3], m[1][3], m[2][3]]
-        };
-        // Camera forward (= -col2 of the world transform), used to accumulate
-        // the view-space depth band the visible shadow casters occupy so the
-        // CSM split range can be fitted to actual geometry.
-        let cam_fwd = {
-            let m = camera.transform().matrix().floats();
-            let f = Vec3::new(-m[0][2], -m[1][2], -m[2][2]);
-            Vec3::normalized(&f)
-        };
-        let mut band_near = f32::MAX;
-        let mut band_far = f32::MIN;
-        let band_min_depth = camera.near_clip().max(1.0);
-        let frustum = camera.frustum();
-
-        let mut culled_count: u64 = 0;
-        let mut total_count: u64 = 0;
-        for (entity_idx, (rendering, world)) in components_out.iter().enumerate() {
-            let m = world.floats();
-            for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
-                if vro.camera_clipped() {
-                    continue;
-                }
-                total_count += 1;
-                let world_aabb = vro
-                    .local_aabb()
-                    .map(|(lmin, lmax)| crate::math::transform_aabb(lmin, lmax, world));
-                let visible = match world_aabb {
-                    Some((wmin, wmax)) => crate::math::aabb_visible(wmin, wmax, &frustum),
-                    // Render objects without a known local AABB (backends or
-                    // callers that don't track bounds) are "always visible".
-                    None => true,
-                };
-                if !visible {
-                    culled_count += 1;
-                }
-                match vro.material().key().blend {
-                    BlendMode::Opaque => {
-                        // Every opaque caster feeds the shadow map regardless of
-                        // camera visibility; the main color pass only draws the
-                        // camera-visible ones.
-                        caster_candidates_opaque_out.push((vro.clone(), world_aabb));
-                        if visible {
-                            Self::accumulate_caster_band(
-                                world_aabb,
-                                &camera_world,
-                                &cam_fwd,
-                                band_min_depth,
-                                &mut band_near,
-                                &mut band_far,
-                            );
-                            opaque_out.push(vro.clone());
-                        }
-                    }
-                    BlendMode::AlphaTest => {
-                        caster_candidates_cutout_out.push((vro.clone(), world_aabb));
-                        if visible {
-                            Self::accumulate_caster_band(
-                                world_aabb,
-                                &camera_world,
-                                &cam_fwd,
-                                band_min_depth,
-                                &mut band_near,
-                                &mut band_far,
-                            );
-                            cutout_out.push(vro.clone());
-                        }
-                    }
-                    BlendMode::AlphaBlend | BlendMode::Additive | BlendMode::Multiply => {
-                        // Blended geometry doesn't cast shadows; drop when the
-                        // camera can't see it. PAL5 tree canopies/leaf cards are
-                        // graded-alpha (→ AlphaBlend) but must cast leaf-shaped
-                        // shadows: route visible alpha-blended casters into the
-                        // cutout caster bucket so the alpha-clip depth pass draws
-                        // their silhouette.
-                        if !visible {
-                            continue;
-                        }
-                        if vro.material().params().casts_shadow {
-                            caster_candidates_cutout_out.push((vro.clone(), world_aabb));
-                            Self::accumulate_caster_band(
-                                world_aabb,
-                                &camera_world,
-                                &cam_fwd,
-                                band_min_depth,
-                                &mut band_near,
-                                &mut band_far,
-                            );
-                        }
-                        let c = vro.local_centroid();
-                        // Affine transform: world_pos = M * [c, 1].
-                        let wx = m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2] + m[0][3];
-                        let wy = m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2] + m[1][3];
-                        let wz = m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2] + m[2][3];
-                        let dx = wx - camera_world[0];
-                        let dy = wy - camera_world[1];
-                        let dz = wz - camera_world[2];
-                        transparent_out.push((
-                            dx * dx + dy * dy + dz * dz,
-                            entity_idx,
-                            ro_idx,
-                            vro.clone(),
-                        ));
-                    }
-                }
-            }
-        }
-        crate::perf::gauge("vulkan.render.total_vros", total_count);
-        crate::perf::gauge("vulkan.render.culled_vros", culled_count);
-        crate::perf::gauge("vulkan.render.opaque_draws", opaque_out.len() as u64);
-        crate::perf::gauge("vulkan.render.cutout_draws", cutout_out.len() as u64);
-        crate::perf::gauge(
-            "vulkan.render.transparent_draws",
-            transparent_out.len() as u64,
-        );
-        #[cfg(debug_assertions)]
-        log::trace!(
-            "frustum cull: drew {} / {} render objects ({} culled)",
-            total_count - culled_count,
-            total_count,
-            culled_count,
-        );
-
-        // Render_Last follows ordinary scene transparency.
-        // Otherwise back-to-front: farthest from the camera first. Tie-break by
-        // loader-supplied order (entity index, then render-object index)
-        // so equal-distance siblings draw in a deterministic, file-defined
-        // sequence rather than a hash-randomized one.
-        transparent_out.sort_by(|a, b| {
-            a.3.material()
-                .params()
-                .render_last
-                .cmp(&b.3.material().params().render_last)
-                .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
-                .then(a.1.cmp(&b.1))
-                .then(a.2.cmp(&b.2))
-        });
-        transparent_ordered_out.extend(transparent_out.iter().map(|(_, _, _, ro)| ro.clone()));
-
-        if band_far > band_near {
-            *caster_band_out = Some((band_near.max(0.0), band_far));
-        }
-    }
-
-    /// Build the per-cascade shadow-caster draw lists by culling the candidate
-    /// casters (collected without camera-frustum rejection) against each
-    /// cascade's light-space volume. Opaque candidates precede cutout ones so
-    /// the depth pass keeps its program batching. Candidates without a known
-    /// world AABB are conservatively drawn into every cascade.
-    fn cull_shadow_casters(
-        opaque: &[(Rc<VulkanRenderObject>, Option<([f32; 3], [f32; 3])>)],
-        cutout: &[(Rc<VulkanRenderObject>, Option<([f32; 3], [f32; 3])>)],
-        volumes: &[super::shadow_map::CascadeVolume],
-        out: &mut [Vec<Rc<VulkanRenderObject>>],
-    ) {
-        for (cascade, list) in out.iter_mut().enumerate() {
-            list.clear();
-            let volume = &volumes[cascade];
-            for (vro, world_aabb) in opaque.iter().chain(cutout.iter()) {
-                let include = match world_aabb {
-                    Some((wmin, wmax)) => volume.intersects_world_aabb(*wmin, *wmax),
-                    None => true,
-                };
-                if include {
-                    list.push(vro.clone());
-                }
-            }
-        }
-    }
-
-    /// Expand the running view-space depth band `[band_near, band_far]` to
-    /// include a visible caster's world AABB. Camera-centered skybox-scale
-    /// meshes (AABB larger than `SKYBOX_EXTENT`) are skipped so the band
-    /// reflects the real scene geometry, not the sky dome. AABB corners at or
-    /// behind the camera near plane (`depth < min_depth`) are ignored too —
-    /// otherwise a mesh that envelops the camera (e.g. an overhead tree
-    /// canopy) would collapse `band_near` to ~0 and defeat the band fit.
-    fn accumulate_caster_band(
-        world_aabb: Option<([f32; 3], [f32; 3])>,
-        camera_world: &[f32; 3],
-        cam_fwd: &Vec3,
-        min_depth: f32,
-        band_near: &mut f32,
-        band_far: &mut f32,
-    ) {
-        const SKYBOX_EXTENT: f32 = 3000.0;
-        let Some((wmin, wmax)) = world_aabb else {
-            return;
-        };
-        let ex = wmax[0] - wmin[0];
-        let ey = wmax[1] - wmin[1];
-        let ez = wmax[2] - wmin[2];
-        if ex.max(ey).max(ez) > SKYBOX_EXTENT {
-            return;
-        }
-        for &cx in &[wmin[0], wmax[0]] {
-            for &cy in &[wmin[1], wmax[1]] {
-                for &cz in &[wmin[2], wmax[2]] {
-                    let d = Vec3::new(
-                        cx - camera_world[0],
-                        cy - camera_world[1],
-                        cz - camera_world[2],
-                    );
-                    let depth = Vec3::dot(&d, cam_fwd);
-                    if depth < min_depth {
-                        continue;
-                    }
-                    if depth < *band_near {
-                        *band_near = depth;
-                    }
-                    if depth > *band_far {
-                        *band_far = depth;
-                    }
-                }
-            }
         }
     }
 }

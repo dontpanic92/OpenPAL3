@@ -1,0 +1,359 @@
+use std::rc::Rc;
+
+use crosscom::ComRc;
+
+use super::{
+    render_object::VulkanRenderObject,
+    shadow_map::{
+        CASCADE_COUNT, CASCADE_SPLIT_LAMBDA, CascadeVolume, SHADOW_FAR_CAP, cascade_view_proj,
+        cascade_volume,
+    },
+};
+use crate::{
+    comdef::{IEntity, IEntityExt},
+    math::{Mat44, Vec3},
+    rendering::{BlendMode, RenderObject, RenderingComponent},
+    scene::Camera,
+};
+
+type CasterCandidate = (Rc<VulkanRenderObject>, Option<([f32; 3], [f32; 3])>);
+
+/// Per-frame scratch storage hoisted onto `VulkanRenderingEngine` so each pass
+/// reuses the prior frame's capacity instead of allocating fresh `Vec`s every
+/// frame.
+pub(super) struct FrameScratch {
+    components: Vec<(Rc<RenderingComponent>, Mat44)>,
+    pub(super) opaque: Vec<Rc<VulkanRenderObject>>,
+    pub(super) cutout: Vec<Rc<VulkanRenderObject>>,
+    transparent: Vec<(f32, usize, usize, Rc<VulkanRenderObject>)>,
+    pub(super) transparent_ordered: Vec<Rc<VulkanRenderObject>>,
+    caster_candidates_opaque: Vec<CasterCandidate>,
+    caster_candidates_cutout: Vec<CasterCandidate>,
+    pub(super) shadow_casters: Vec<Vec<Rc<VulkanRenderObject>>>,
+    pub(super) caster_band: Option<(f32, f32)>,
+}
+
+impl FrameScratch {
+    pub(super) fn new() -> Self {
+        Self {
+            components: Vec::new(),
+            opaque: Vec::new(),
+            cutout: Vec::new(),
+            transparent: Vec::new(),
+            transparent_ordered: Vec::new(),
+            caster_candidates_opaque: Vec::new(),
+            caster_candidates_cutout: Vec::new(),
+            shadow_casters: (0..CASCADE_COUNT).map(|_| Vec::new()).collect(),
+            caster_band: None,
+        }
+    }
+
+    pub(super) fn clear_scene(&mut self) {
+        self.components.clear();
+        self.opaque.clear();
+        self.cutout.clear();
+        self.transparent.clear();
+        self.transparent_ordered.clear();
+        self.caster_candidates_opaque.clear();
+        self.caster_candidates_cutout.clear();
+        self.caster_band = None;
+    }
+
+    pub(super) fn clear_shadow_casters(&mut self) {
+        for list in &mut self.shadow_casters {
+            list.clear();
+        }
+    }
+
+    pub(super) fn bucketize_visible(&mut self, entities: &[ComRc<IEntity>], camera: &Camera) {
+        self.clear_scene();
+
+        for entity in entities {
+            if let Some(rc) = entity.get_rendering_component() {
+                self.components
+                    .push((rc, entity.world_transform().matrix().clone()));
+            }
+        }
+
+        let camera_world = {
+            let m = camera.transform().matrix();
+            [m[0][3], m[1][3], m[2][3]]
+        };
+        let cam_fwd = {
+            let m = camera.transform().matrix().floats();
+            let f = Vec3::new(-m[0][2], -m[1][2], -m[2][2]);
+            Vec3::normalized(&f)
+        };
+        let mut band_near = f32::MAX;
+        let mut band_far = f32::MIN;
+        let band_min_depth = camera.near_clip().max(1.0);
+        let frustum = camera.frustum();
+
+        let mut culled_count: u64 = 0;
+        let mut total_count: u64 = 0;
+        for (entity_idx, (rendering, world)) in self.components.iter().enumerate() {
+            let m = world.floats();
+            for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
+                if vro.camera_clipped() {
+                    continue;
+                }
+                total_count += 1;
+                let world_aabb = vro
+                    .local_aabb()
+                    .map(|(lmin, lmax)| crate::math::transform_aabb(lmin, lmax, world));
+                let visible = match world_aabb {
+                    Some((wmin, wmax)) => crate::math::aabb_visible(wmin, wmax, &frustum),
+                    None => true,
+                };
+                if !visible {
+                    culled_count += 1;
+                }
+                match vro.material().key().blend {
+                    BlendMode::Opaque => {
+                        self.caster_candidates_opaque
+                            .push((vro.clone(), world_aabb));
+                        if visible {
+                            accumulate_caster_band(
+                                world_aabb,
+                                &camera_world,
+                                &cam_fwd,
+                                band_min_depth,
+                                &mut band_near,
+                                &mut band_far,
+                            );
+                            self.opaque.push(vro.clone());
+                        }
+                    }
+                    BlendMode::AlphaTest => {
+                        self.caster_candidates_cutout
+                            .push((vro.clone(), world_aabb));
+                        if visible {
+                            accumulate_caster_band(
+                                world_aabb,
+                                &camera_world,
+                                &cam_fwd,
+                                band_min_depth,
+                                &mut band_near,
+                                &mut band_far,
+                            );
+                            self.cutout.push(vro.clone());
+                        }
+                    }
+                    BlendMode::AlphaBlend | BlendMode::Additive | BlendMode::Multiply => {
+                        if !visible {
+                            continue;
+                        }
+                        if vro.material().params().casts_shadow {
+                            self.caster_candidates_cutout
+                                .push((vro.clone(), world_aabb));
+                            accumulate_caster_band(
+                                world_aabb,
+                                &camera_world,
+                                &cam_fwd,
+                                band_min_depth,
+                                &mut band_near,
+                                &mut band_far,
+                            );
+                        }
+                        let c = vro.local_centroid();
+                        let wx = m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2] + m[0][3];
+                        let wy = m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2] + m[1][3];
+                        let wz = m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2] + m[2][3];
+                        let dx = wx - camera_world[0];
+                        let dy = wy - camera_world[1];
+                        let dz = wz - camera_world[2];
+                        self.transparent.push((
+                            dx * dx + dy * dy + dz * dz,
+                            entity_idx,
+                            ro_idx,
+                            vro.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        crate::perf::gauge("vulkan.render.total_vros", total_count);
+        crate::perf::gauge("vulkan.render.culled_vros", culled_count);
+        crate::perf::gauge("vulkan.render.opaque_draws", self.opaque.len() as u64);
+        crate::perf::gauge("vulkan.render.cutout_draws", self.cutout.len() as u64);
+        crate::perf::gauge(
+            "vulkan.render.transparent_draws",
+            self.transparent.len() as u64,
+        );
+        #[cfg(debug_assertions)]
+        log::trace!(
+            "frustum cull: drew {} / {} render objects ({} culled)",
+            total_count - culled_count,
+            total_count,
+            culled_count,
+        );
+
+        self.transparent.sort_by(|a, b| {
+            a.3.material()
+                .params()
+                .render_last
+                .cmp(&b.3.material().params().render_last)
+                .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
+                .then(a.1.cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+        });
+        self.transparent_ordered
+            .extend(self.transparent.iter().map(|(_, _, _, ro)| ro.clone()));
+
+        if band_far > band_near {
+            self.caster_band = Some((band_near.max(0.0), band_far));
+        }
+    }
+
+    /// Build the per-cascade shadow-caster draw lists by culling the candidate
+    /// casters (collected without camera-frustum rejection) against each
+    /// cascade's light-space volume.
+    pub(super) fn cull_shadow_casters(&mut self, volumes: &[CascadeVolume]) {
+        for (cascade, list) in self.shadow_casters.iter_mut().enumerate() {
+            list.clear();
+            let volume = &volumes[cascade];
+            for (vro, world_aabb) in self
+                .caster_candidates_opaque
+                .iter()
+                .chain(self.caster_candidates_cutout.iter())
+            {
+                let include = match world_aabb {
+                    Some((wmin, wmax)) => volume.intersects_world_aabb(*wmin, *wmax),
+                    None => true,
+                };
+                if include {
+                    list.push(vro.clone());
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn update_camera_clips(entities: &[ComRc<IEntity>], camera: &Camera) {
+    let eye = camera.transform().position();
+    for entity in entities {
+        if let Some(rendering) = entity.get_rendering_component() {
+            for object in rendering.vulkan_render_objects() {
+                object.update_camera_clip(entity.world_transform().matrix(), &eye);
+            }
+        }
+    }
+}
+
+/// Compute the per-cascade light-space matrices and view-space split depths
+/// for the directional CSM.
+pub(super) fn compute_cascades(
+    camera: &Camera,
+    sun_dir: Vec3,
+    caster_band: Option<(f32, f32)>,
+) -> (
+    [Mat44; CASCADE_COUNT],
+    [f32; CASCADE_COUNT],
+    [CascadeVolume; CASCADE_COUNT],
+) {
+    let cm = camera.transform().matrix();
+    let cm = cm.floats();
+    let cam_pos = Vec3::new(cm[0][3], cm[1][3], cm[2][3]);
+    let right = Vec3::normalized(&Vec3::new(cm[0][0], cm[1][0], cm[2][0]));
+    let up = Vec3::normalized(&Vec3::new(cm[0][1], cm[1][1], cm[2][1]));
+    let fwd = Vec3::normalized(&Vec3::new(-cm[0][2], -cm[1][2], -cm[2][2]));
+
+    let pm = camera.projection_matrix().floats();
+    let tan_h = 1.0 / pm[0][0];
+    let tan_v = 1.0 / pm[1][1];
+
+    let cam_near = camera.near_clip().max(1.0);
+    let cam_far = camera.far_clip().min(SHADOW_FAR_CAP).max(cam_near + 1.0);
+    let (near, far) = match caster_band {
+        Some((band_near, band_far)) if band_far > band_near => {
+            let margin = (band_far - band_near) * 0.05;
+            let n = (band_near - margin).max(cam_near);
+            let f = (band_far + margin).min(cam_far).max(n + 1.0);
+            (n, f)
+        }
+        _ => (cam_near, cam_far),
+    };
+
+    let mut splits = [0.0f32; CASCADE_COUNT];
+    for i in 0..CASCADE_COUNT {
+        let p = (i + 1) as f32 / CASCADE_COUNT as f32;
+        let log = near * (far / near).powf(p);
+        let uniform = near + (far - near) * p;
+        splits[i] = CASCADE_SPLIT_LAMBDA * log + (1.0 - CASCADE_SPLIT_LAMBDA) * uniform;
+    }
+
+    let slice_corners = |n: f32, f: f32| -> [Vec3; 8] {
+        let mut corners = [Vec3::new_zeros(); 8];
+        for (k, &d) in [n, f].iter().enumerate() {
+            let center = Vec3::add(&cam_pos, &Vec3::scalar_mul(d, &fwd));
+            let hw = d * tan_h;
+            let hv = d * tan_v;
+            let rx = Vec3::scalar_mul(hw, &right);
+            let uy = Vec3::scalar_mul(hv, &up);
+            let base = k * 4;
+            corners[base] = Vec3::add(&Vec3::add(&center, &rx), &uy);
+            corners[base + 1] = Vec3::add(&Vec3::sub(&center, &rx), &uy);
+            corners[base + 2] = Vec3::add(&Vec3::add(&center, &rx), &Vec3::scalar_mul(-1.0, &uy));
+            corners[base + 3] = Vec3::add(&Vec3::sub(&center, &rx), &Vec3::scalar_mul(-1.0, &uy));
+        }
+        corners
+    };
+
+    let mut matrices = [Mat44::new_identity(); CASCADE_COUNT];
+    let mut volumes = [CascadeVolume {
+        view: Mat44::new_identity(),
+        radius: 1.0,
+        near: 1.0,
+        far: 1.0,
+    }; CASCADE_COUNT];
+    let mut last = near;
+    for i in 0..CASCADE_COUNT {
+        let corners = slice_corners(last, splits[i]);
+        volumes[i] = cascade_volume(&corners, sun_dir);
+        matrices[i] = cascade_view_proj(&corners, sun_dir);
+        last = splits[i];
+    }
+
+    (matrices, splits, volumes)
+}
+
+fn accumulate_caster_band(
+    world_aabb: Option<([f32; 3], [f32; 3])>,
+    camera_world: &[f32; 3],
+    cam_fwd: &Vec3,
+    min_depth: f32,
+    band_near: &mut f32,
+    band_far: &mut f32,
+) {
+    const SKYBOX_EXTENT: f32 = 3000.0;
+    let Some((wmin, wmax)) = world_aabb else {
+        return;
+    };
+    let ex = wmax[0] - wmin[0];
+    let ey = wmax[1] - wmin[1];
+    let ez = wmax[2] - wmin[2];
+    if ex.max(ey).max(ez) > SKYBOX_EXTENT {
+        return;
+    }
+    for &cx in &[wmin[0], wmax[0]] {
+        for &cy in &[wmin[1], wmax[1]] {
+            for &cz in &[wmin[2], wmax[2]] {
+                let d = Vec3::new(
+                    cx - camera_world[0],
+                    cy - camera_world[1],
+                    cz - camera_world[2],
+                );
+                let depth = Vec3::dot(&d, cam_fwd);
+                if depth < min_depth {
+                    continue;
+                }
+                if depth < *band_near {
+                    *band_near = depth;
+                }
+                if depth > *band_far {
+                    *band_far = depth;
+                }
+            }
+        }
+    }
+}

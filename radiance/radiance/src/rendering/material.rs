@@ -489,20 +489,15 @@ impl SimpleMaterialDef {
         get_reader: impl FnOnce(&str) -> Option<R>,
         sampler: SamplerDef,
     ) -> MaterialDef {
-        let texture =
-            TextureStore::get_or_update(texture_name, || match get_reader(texture_name) {
-                Some(mut r) => {
-                    let mut buf = Vec::new();
-                    r.read_to_end(&mut buf).unwrap();
-                    image::load_from_memory(&buf)
-                        .or_else(|_| image::load_from_memory_with_format(&buf, ImageFormat::Tga))
-                        .and_then(|img| Ok(img.to_rgba8()))
-                        .ok()
-                }
-                _ => None,
-            });
-
-        Self::create_internal(texture, sampler)
+        let texture = TextureStore::get_or_update(texture_name, || {
+            decode_texture_reader(get_reader(texture_name))
+        });
+        single_texture_material(
+            ShaderProgram::TexturedNoLight,
+            "simple_material",
+            texture,
+            sampler,
+        )
     }
 
     pub fn create2(texture_name: &str, data: Option<Vec<u8>>) -> MaterialDef {
@@ -517,7 +512,12 @@ impl SimpleMaterialDef {
     pub fn create2_opaque(texture_name: &str, data: Option<Vec<u8>>) -> MaterialDef {
         let texture =
             TextureStore::get_or_update_opaque(texture_name, || decode_texture_data(data));
-        Self::create_internal(texture, SamplerDef::default())
+        single_texture_material(
+            ShaderProgram::TexturedNoLight,
+            "simple_material",
+            texture,
+            SamplerDef::default(),
+        )
     }
 
     pub fn create2_with_sampler(
@@ -526,8 +526,12 @@ impl SimpleMaterialDef {
         sampler: SamplerDef,
     ) -> MaterialDef {
         let texture = TextureStore::get_or_update(texture_name, || decode_texture_data(data));
-
-        Self::create_internal(texture, sampler)
+        single_texture_material(
+            ShaderProgram::TexturedNoLight,
+            "simple_material",
+            texture,
+            sampler,
+        )
     }
 
     /// Build a `SimpleMaterialDef` directly from an already-decoded
@@ -547,27 +551,45 @@ impl SimpleMaterialDef {
         sampler: SamplerDef,
     ) -> MaterialDef {
         let texture = TextureStore::get_or_update(texture_name, || image);
-        Self::create_internal(texture, sampler)
-    }
-
-    fn create_internal(texture_def: Arc<TextureDef>, sampler: SamplerDef) -> MaterialDef {
-        MaterialDef::builder(ShaderProgram::TexturedNoLight)
-            .debug_name("simple_material")
-            .textures_with_samplers(vec![texture_def], vec![sampler])
-            .build()
+        single_texture_material(
+            ShaderProgram::TexturedNoLight,
+            "simple_material",
+            texture,
+            sampler,
+        )
     }
 }
 
 /// Decode raw texture bytes (DDS / TGA / PNG / …) into an `RgbaImage`,
-/// trying the auto-detected format first and falling back to TGA. Shared
-/// by [`SimpleMaterialDef::create2`] and
-/// [`SimpleMaterialDef::create2_opaque`].
-fn decode_texture_data(data: Option<Vec<u8>>) -> Option<image::RgbaImage> {
-    let data = data?;
-    image::load_from_memory(&data)
-        .or_else(|_| image::load_from_memory_with_format(&data, ImageFormat::Tga))
+/// trying the auto-detected format first and falling back to TGA.
+fn decode_texture_bytes(bytes: &[u8]) -> Option<image::RgbaImage> {
+    image::load_from_memory(bytes)
+        .or_else(|_| image::load_from_memory_with_format(bytes, ImageFormat::Tga))
         .map(|img| img.to_rgba8())
         .ok()
+}
+
+fn decode_texture_data(data: Option<Vec<u8>>) -> Option<image::RgbaImage> {
+    decode_texture_bytes(&data?)
+}
+
+fn decode_texture_reader<R: Read>(reader: Option<R>) -> Option<image::RgbaImage> {
+    let mut reader = reader?;
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).unwrap();
+    decode_texture_bytes(&buf)
+}
+
+fn single_texture_material(
+    shader: ShaderProgram,
+    debug_name: &str,
+    texture: Arc<TextureDef>,
+    sampler: SamplerDef,
+) -> MaterialDef {
+    MaterialDef::builder(shader)
+        .debug_name(debug_name)
+        .textures_with_samplers(vec![texture], vec![sampler])
+        .build()
 }
 
 /// Builds a PAL5 grass-wind material ([`ShaderProgram::GrassWind`]). The vertex
@@ -595,20 +617,14 @@ impl GrassMaterialDef {
     ) -> MaterialDef {
         let texture =
             TextureStore::get_or_update_opaque(texture_name, || decode_texture_data(data));
-
-        let mut params = MaterialParams::default();
-        params.tint = tint;
-        params.uv_scale = [wind_strength, wind_speed];
-
-        MaterialDef::builder(ShaderProgram::GrassWind)
-            .debug_name(texture_name)
-            .textures_with_samplers(vec![texture], vec![SamplerDef::default()])
-            // `blend()` resets alpha_ref/depth to the mode default, so it MUST
-            // precede `params()` (which restores our tint + wind tunables).
-            .blend(BlendMode::AlphaBlend)
-            .cull(CullMode::None)
-            .params(params)
-            .build()
+        Self::build_material(
+            texture_name,
+            texture,
+            BlendMode::AlphaBlend,
+            tint,
+            wind_strength,
+            wind_speed,
+        )
     }
 
     /// Upright grass-blade billboard material from an already-decoded
@@ -625,7 +641,24 @@ impl GrassMaterialDef {
         wind_speed: f32,
     ) -> MaterialDef {
         let texture = TextureStore::get_or_update(texture_name, || image);
+        Self::build_material(
+            texture_name,
+            texture,
+            blend,
+            tint,
+            wind_strength,
+            wind_speed,
+        )
+    }
 
+    fn build_material(
+        texture_name: &str,
+        texture: Arc<TextureDef>,
+        blend: BlendMode,
+        tint: [f32; 4],
+        wind_strength: f32,
+        wind_speed: f32,
+    ) -> MaterialDef {
         let mut params = MaterialParams::default();
         params.tint = tint;
         params.uv_scale = [wind_strength, wind_speed];
@@ -728,23 +761,15 @@ impl LitMaterialDef {
         get_reader: impl FnOnce(&str) -> Option<R>,
         sampler: SamplerDef,
     ) -> MaterialDef {
-        let texture =
-            TextureStore::get_or_update(texture_name, || match get_reader(texture_name) {
-                Some(mut r) => {
-                    let mut buf = Vec::new();
-                    r.read_to_end(&mut buf).unwrap();
-                    image::load_from_memory(&buf)
-                        .or_else(|_| image::load_from_memory_with_format(&buf, ImageFormat::Tga))
-                        .and_then(|img| Ok(img.to_rgba8()))
-                        .ok()
-                }
-                _ => None,
-            });
-
-        MaterialDef::builder(ShaderProgram::TexturedDynamicLit)
-            .debug_name("lit_material")
-            .textures_with_samplers(vec![texture], vec![sampler])
-            .build()
+        let texture = TextureStore::get_or_update(texture_name, || {
+            decode_texture_reader(get_reader(texture_name))
+        });
+        single_texture_material(
+            ShaderProgram::TexturedDynamicLit,
+            "lit_material",
+            texture,
+            sampler,
+        )
     }
 
     /// Build a dynamically-lit material directly from an already-decoded
@@ -758,10 +783,12 @@ impl LitMaterialDef {
         sampler: SamplerDef,
     ) -> MaterialDef {
         let texture = TextureStore::get_or_update(texture_name, || image);
-        MaterialDef::builder(ShaderProgram::TexturedDynamicLit)
-            .debug_name("lit_material")
-            .textures_with_samplers(vec![texture], vec![sampler])
-            .build()
+        single_texture_material(
+            ShaderProgram::TexturedDynamicLit,
+            "lit_material",
+            texture,
+            sampler,
+        )
     }
 }
 
@@ -805,26 +832,18 @@ impl Pal3ActorMaterialDef {
         get_reader: impl FnOnce(&str) -> Option<R>,
         sampler: SamplerDef,
     ) -> MaterialDef {
-        let load = || match get_reader(texture_name) {
-            Some(mut r) => {
-                let mut buf = Vec::new();
-                r.read_to_end(&mut buf).unwrap();
-                image::load_from_memory(&buf)
-                    .or_else(|_| image::load_from_memory_with_format(&buf, ImageFormat::Tga))
-                    .and_then(|img| Ok(img.to_rgba8()))
-                    .ok()
-            }
-            _ => None,
-        };
+        let load = || decode_texture_reader(get_reader(texture_name));
         #[cfg(vulkan)]
         let texture = TextureStore::get_or_update_straight(texture_name, load);
         #[cfg(not(vulkan))]
         let texture = TextureStore::get_or_update(texture_name, load);
 
-        MaterialDef::builder(ShaderProgram::Pal3Actor)
-            .debug_name("pal3_actor_material")
-            .textures_with_samplers(vec![texture], vec![sampler])
-            .build()
+        single_texture_material(
+            ShaderProgram::Pal3Actor,
+            "pal3_actor_material",
+            texture,
+            sampler,
+        )
     }
 }
 
@@ -838,23 +857,15 @@ impl Pal3GeomMaterialDef {
         texture_name: &str,
         get_reader: impl FnOnce(&str) -> Option<R>,
     ) -> MaterialDef {
-        let texture =
-            TextureStore::get_or_update(texture_name, || match get_reader(texture_name) {
-                Some(mut r) => {
-                    let mut buf = Vec::new();
-                    r.read_to_end(&mut buf).unwrap();
-                    image::load_from_memory(&buf)
-                        .or_else(|_| image::load_from_memory_with_format(&buf, ImageFormat::Tga))
-                        .and_then(|img| Ok(img.to_rgba8()))
-                        .ok()
-                }
-                _ => None,
-            });
-
-        MaterialDef::builder(ShaderProgram::Pal3Geom)
-            .debug_name("pal3_geom_material")
-            .textures_with_samplers(vec![texture], vec![SamplerDef::default()])
-            .build()
+        let texture = TextureStore::get_or_update(texture_name, || {
+            decode_texture_reader(get_reader(texture_name))
+        });
+        single_texture_material(
+            ShaderProgram::Pal3Geom,
+            "pal3_geom_material",
+            texture,
+            SamplerDef::default(),
+        )
     }
 }
 
@@ -866,23 +877,15 @@ impl Pal3PropMaterialDef {
         texture_name: &str,
         get_reader: impl FnOnce(&str) -> Option<R>,
     ) -> MaterialDef {
-        let texture =
-            TextureStore::get_or_update_straight(texture_name, || match get_reader(texture_name) {
-                Some(mut r) => {
-                    let mut buf = Vec::new();
-                    r.read_to_end(&mut buf).unwrap();
-                    image::load_from_memory(&buf)
-                        .or_else(|_| image::load_from_memory_with_format(&buf, ImageFormat::Tga))
-                        .and_then(|img| Ok(img.to_rgba8()))
-                        .ok()
-                }
-                _ => None,
-            });
-
-        MaterialDef::builder(ShaderProgram::Pal3Prop)
-            .debug_name("pal3_prop_material")
-            .textures_with_samplers(vec![texture], vec![SamplerDef::default()])
-            .build()
+        let texture = TextureStore::get_or_update_straight(texture_name, || {
+            decode_texture_reader(get_reader(texture_name))
+        });
+        single_texture_material(
+            ShaderProgram::Pal3Prop,
+            "pal3_prop_material",
+            texture,
+            SamplerDef::default(),
+        )
     }
 }
 

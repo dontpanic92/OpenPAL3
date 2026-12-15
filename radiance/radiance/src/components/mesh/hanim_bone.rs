@@ -1,0 +1,192 @@
+use std::cell::RefCell;
+
+use crosscom::ComRc;
+
+use crate::{
+    comdef::{IComponentImpl, IEntity, IEntityExt, IHAnimBoneComponentImpl},
+    math::{Mat44, Quaternion, Vec3},
+};
+
+use super::skinned_mesh::AnimKeyFrame;
+
+pub struct HAnimBoneComponent {
+    entity: ComRc<IEntity>,
+    id: u32,
+    props: RefCell<HAnimBoneProps>,
+}
+
+ComObject_HAnimBoneComponent!(super::HAnimBoneComponent);
+
+struct HAnimBoneProps {
+    bond_pose: Mat44,
+    frames: Vec<AnimKeyFrame>,
+    last_time: f32,
+    max_time: f32,
+}
+
+/// Select the keyframe segment containing `time` and the interpolation factor
+/// within it.
+///
+/// Returns `(from_index, next_index, pct)` where `from_index` is the last
+/// keyframe at or before `time`, `next_index` is the following keyframe (or
+/// `from_index` itself at the end of the list), and `pct` is the clamped
+/// `[0, 1]` blend factor across the segment's *duration*.
+///
+/// Extracted as a pure function so the off-by-one / denominator behaviour can
+/// be unit-tested without an entity. `frames` is assumed non-empty and sorted
+/// by ascending `timestamp` (the loaders guarantee both).
+pub(super) fn sample_frames(frames: &[AnimKeyFrame], time: f32) -> (usize, usize, f32) {
+    if frames.is_empty() {
+        return (0, 0, 0.);
+    }
+
+    let from_index = frames
+        .iter()
+        .rposition(|t| t.timestamp <= time)
+        .unwrap_or(0);
+
+    let next_index = (from_index + 1).min(frames.len() - 1);
+
+    let from_ts = frames[from_index].timestamp;
+    let next_ts = frames[next_index].timestamp;
+    let segment = next_ts - from_ts;
+    let pct = if from_index == next_index || segment <= 0.0 {
+        0.
+    } else {
+        ((time - from_ts) / segment).clamp(0.0, 1.0)
+    };
+
+    (from_index, next_index, pct)
+}
+
+impl HAnimBoneProps {
+    pub fn update(&mut self, entity: ComRc<IEntity>, delta_sec: f32) {
+        // `clear_animation` installs an empty track, and some shipped
+        // animations carry fewer tracks than the armature has bones.
+        // A bone with no keys simply keeps whatever pose it has.
+        if self.frames.is_empty() {
+            return;
+        }
+
+        self.last_time = self.last_time + delta_sec;
+
+        // Hold on the final keyframe once this bone runs out of keys instead of
+        // wrapping back to 0. Looping is the armature's responsibility: it
+        // resets *every* bone's timestamp together via `reset_animation_state`,
+        // which keeps all bones in phase. Wrapping here per-bone — using each
+        // bone's own `max_time`, which differs because bones have different
+        // keyframe counts/durations — desynced the skeleton and made the mesh
+        // appear to split into disconnected parts.
+        if self.last_time > self.max_time {
+            self.last_time = self.max_time;
+        }
+
+        let (from_index, next_frame_index, pct) = sample_frames(&self.frames, self.last_time);
+
+        let rotation = Quaternion::slerp(
+            &self.frames[from_index].rotation,
+            &self.frames[next_frame_index].rotation,
+            pct,
+        );
+
+        let position = Vec3::lerp(
+            &self.frames[from_index].position,
+            &self.frames[next_frame_index].position,
+            pct,
+        );
+
+        let mut frame_mat = rotation.to_rotate_matrix();
+        frame_mat[0][3] = position.x;
+        frame_mat[1][3] = position.y;
+        frame_mat[2][3] = position.z;
+
+        let b = entity.transform();
+        b.borrow_mut().set_matrix(frame_mat);
+    }
+}
+
+impl HAnimBoneComponent {
+    pub fn new(entity: ComRc<IEntity>, id: u32) -> Self {
+        Self {
+            entity,
+            id,
+            props: RefCell::new(HAnimBoneProps {
+                bond_pose: Mat44::new_identity(),
+                frames: vec![],
+                last_time: 0.,
+                max_time: 0.,
+            }),
+        }
+    }
+}
+
+impl IHAnimBoneComponentImpl for HAnimBoneComponent {
+    fn reset_timestamp(&self) {
+        self.props.borrow_mut().last_time = 0.;
+    }
+}
+
+impl HAnimBoneComponent {
+    /// Inherent counterpart to the formerly-IDL `set_keyframes`.
+    ///
+    /// A bone whose animation carries no track at all is legal in the
+    /// shipped data (PAL4's M07 cutscene actors hit this); treating it
+    /// as a fatal error aborts the process, because this runs behind a
+    /// `extern "system"` COM thunk that cannot unwind.
+    pub fn set_keyframes(&self, keyframes: Vec<AnimKeyFrame>) {
+        let max_time = keyframes.last().map(|f| f.timestamp).unwrap_or(0.);
+        let mut props = self.props.borrow_mut();
+        props.max_time = max_time;
+        props.frames = keyframes;
+    }
+
+    /// Inherent counterpart to the formerly-IDL `set_bond_pose`.
+    pub fn set_bond_pose(&self, matrix: Mat44) {
+        self.props.borrow_mut().bond_pose = matrix;
+    }
+
+    /// Inherent counterpart to the formerly-IDL `bond_pose`.
+    pub fn bond_pose(&self) -> Mat44 {
+        self.props.borrow().bond_pose.clone()
+    }
+}
+
+/// Extension trait exposing `HAnimBoneComponent`'s formerly-IDL
+/// accessors on a `ComRc<IHAnimBoneComponent>` handle.
+pub trait IHAnimBoneComponentExt {
+    fn bone_id(&self) -> u32;
+    fn set_keyframes(&self, keyframes: Vec<AnimKeyFrame>);
+    fn set_bond_pose(&self, matrix: Mat44);
+    fn bond_pose(&self) -> Mat44;
+}
+
+impl IHAnimBoneComponentExt for ComRc<crate::comdef::IHAnimBoneComponent> {
+    fn bone_id(&self) -> u32 {
+        self.inner::<HAnimBoneComponent>().id
+    }
+    fn set_keyframes(&self, keyframes: Vec<AnimKeyFrame>) {
+        self.inner::<HAnimBoneComponent>().set_keyframes(keyframes)
+    }
+    fn set_bond_pose(&self, matrix: Mat44) {
+        self.inner::<HAnimBoneComponent>().set_bond_pose(matrix)
+    }
+    fn bond_pose(&self) -> Mat44 {
+        self.inner::<HAnimBoneComponent>().bond_pose()
+    }
+}
+
+impl IComponentImpl for HAnimBoneComponent {
+    fn on_loading(&self) {}
+
+    fn on_unloading(&self) {}
+
+    fn on_updating(&self, delta_sec: f32) {
+        if self.props.borrow().frames.is_empty() {
+            return;
+        }
+
+        self.props
+            .borrow_mut()
+            .update(self.entity.clone(), delta_sec);
+    }
+}

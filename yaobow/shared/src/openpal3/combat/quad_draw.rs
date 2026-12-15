@@ -83,7 +83,7 @@ impl QuadRenderBatch {
         renderer: &mut dyn radiance::rendering::RenderingEngine,
     ) -> Result<(), Self> {
         renderer
-            .submit_pal3_quads(self.draws)
+            .submit_quads(self.draws)
             .map_err(|draws| Self { draws })
     }
 }
@@ -578,10 +578,7 @@ mod tests {
         }
 
         impl radiance::rendering::RenderingEngine for Sink {
-            fn submit_pal3_quads(
-                &mut self,
-                draws: Vec<Pal3QuadDraw>,
-            ) -> Result<(), Vec<Pal3QuadDraw>> {
+            fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
                 if self.reject {
                     Err(draws)
                 } else {

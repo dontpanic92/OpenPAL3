@@ -388,7 +388,7 @@ mod tests {
 
     #[cfg(not(vita))]
     impl radiance::rendering::RenderingEngine for Sink {
-        fn submit_pal3_quads(
+        fn submit_quads(
             &mut self,
             draws: Vec<radiance::rendering::Pal3QuadDraw>,
         ) -> Result<(), Vec<radiance::rendering::Pal3QuadDraw>> {

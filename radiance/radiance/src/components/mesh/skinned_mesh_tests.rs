@@ -1,0 +1,173 @@
+use super::super::hanim_bone::sample_frames;
+use super::*;
+use crate::comdef::IHAnimBoneComponent;
+use crate::math::{Quaternion, Vec3};
+
+fn kf(timestamp: f32) -> AnimKeyFrame {
+    AnimKeyFrame {
+        rotation: Quaternion::new(0., 0., 0., 1.),
+        position: Vec3::new(0., 0., 0.),
+        timestamp,
+    }
+}
+
+/// An empty track must not index out of bounds: `clear_animation`
+/// installs one on every bone, and it used to abort the process
+/// (the panic could not unwind through the COM thunk).
+#[test]
+fn sample_frames_tolerates_an_empty_track() {
+    assert_eq!(sample_frames(&[], 1.5), (0, 0, 0.));
+}
+
+#[test]
+fn skin_matrix_rotates_normals_without_translation() {
+    let mut matrix = Mat44::new_identity();
+    matrix[0][0] = 0.0;
+    matrix[0][1] = -1.0;
+    matrix[1][0] = 1.0;
+    matrix[1][1] = 0.0;
+    matrix[0][3] = 200.0;
+    matrix[1][3] = -50.0;
+
+    let normal = transform_normal(&Vec3::new(1.0, 0.0, 0.0), &matrix);
+    assert!((normal.x - 0.0).abs() < 1e-6);
+    assert!((normal.y - 1.0).abs() < 1e-6);
+    assert!((normal.z - 0.0).abs() < 1e-6);
+}
+
+#[test]
+fn normalize_or_uses_bind_normal_for_degenerate_blend() {
+    let fallback = Vec3::new(0.0, 1.0, 0.0);
+    let normal = normalize_or(Vec3::new(0.0, 0.0, 0.0), fallback);
+    assert!((normal.y - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn sample_picks_segment_at_or_before_time() {
+    let frames = vec![kf(0.), kf(0.1), kf(0.2), kf(0.3)];
+    // 0.15 sits in the [0.1, 0.2] segment, half-way through.
+    let (from, next, pct) = sample_frames(&frames, 0.15);
+    assert_eq!((from, next), (1, 2));
+    assert!((pct - 0.5).abs() < 1e-6, "pct = {pct}");
+}
+
+#[test]
+fn sample_pct_uses_segment_duration_not_abs_timestamp() {
+    // Non-uniform spacing: a 0.4-wide segment between 0.6 and 1.0.
+    let frames = vec![kf(0.), kf(0.6), kf(1.0)];
+    let (from, next, pct) = sample_frames(&frames, 0.8);
+    assert_eq!((from, next), (1, 2));
+    // (0.8 - 0.6) / (1.0 - 0.6) = 0.5, not 0.8 / 1.0.
+    assert!((pct - 0.5).abs() < 1e-6, "pct = {pct}");
+}
+
+#[test]
+fn sample_clamps_at_and_past_end() {
+    let frames = vec![kf(0.), kf(0.1), kf(0.2)];
+    let (from, next, pct) = sample_frames(&frames, 0.2);
+    assert_eq!((from, next), (2, 2));
+    assert_eq!(pct, 0.0);
+
+    // Past the end (would only happen transiently) still clamps, never
+    // extrapolates.
+    let (from, next, pct) = sample_frames(&frames, 5.0);
+    assert_eq!((from, next), (2, 2));
+    assert_eq!(pct, 0.0);
+}
+
+#[test]
+fn sample_before_first_keyframe_holds_first() {
+    let frames = vec![kf(0.5), kf(1.0)];
+    let (from, next, pct) = sample_frames(&frames, 0.0);
+    assert_eq!((from, next), (0, 1));
+    assert_eq!(pct, 0.0);
+}
+
+#[test]
+fn sample_single_keyframe_holds() {
+    let frames = vec![kf(0.)];
+    let (from, next, pct) = sample_frames(&frames, 1.0);
+    assert_eq!((from, next), (0, 0));
+    assert_eq!(pct, 0.0);
+}
+
+#[test]
+fn bones_of_different_length_stay_in_phase() {
+    // Two bones, different keyframe durations. At the same shared clock
+    // time they must agree on phase: the longer bone keeps interpolating
+    // while the shorter one holds its final pose, rather than wrapping and
+    // desyncing (the "broken into parts" bug).
+    let long = vec![kf(0.), kf(0.2), kf(0.4)];
+    let short = vec![kf(0.), kf(0.2)];
+
+    let t = 0.3;
+    let (lf, ln, lpct) = sample_frames(&long, t);
+    assert_eq!((lf, ln), (1, 2));
+    assert!((lpct - 0.5).abs() < 1e-6);
+
+    // Shorter bone is past its last keyframe: holds, never wraps to 0.
+    let (sf, sn, spct) = sample_frames(&short, t);
+    assert_eq!((sf, sn), (1, 1));
+    assert_eq!(spct, 0.0);
+}
+
+#[test]
+fn armature_initializes_bind_pose_world_transforms_and_mirrors_frames() {
+    use crate::comdef::IComponent;
+    use crate::scene::CoreEntity;
+
+    let parent = CoreEntity::create("actor".to_string(), true);
+    let root_bone = CoreEntity::create("root_bone".to_string(), false);
+    let child_bone = CoreEntity::create("child_bone".to_string(), false);
+    let mirror_frame = CoreEntity::create("child_frame".to_string(), true);
+
+    let mut bind_mat = Mat44::new_identity();
+    bind_mat[1][3] = 24.0;
+    child_bone.transform().borrow_mut().set_matrix(bind_mat);
+    root_bone.attach(child_bone.clone());
+
+    for (id, bone) in [(1u32, root_bone.clone()), (2u32, child_bone.clone())] {
+        let comp = ComRc::<IComponent>::from_object(HAnimBoneComponent::new(bone.clone(), id));
+        bone.add_component(IHAnimBoneComponent::uuid(), comp);
+    }
+
+    let armature = ComRc::<IArmatureComponent>::from_object(ArmatureComponent::new(
+        parent,
+        root_bone.clone(),
+        vec![root_bone, child_bone.clone()],
+    ));
+
+    // Even before any animation plays (`NoAnimation`), `ArmatureComponent::new`
+    // must have computed bind-pose world transforms on the bone hierarchy.
+    let bind_world_y = child_bone.world_transform().matrix()[1][3];
+    assert!(
+        (bind_world_y - 24.0).abs() < 1e-5,
+        "expected bind world y=24.0, got {bind_world_y}"
+    );
+
+    // Mirror animated bone local transform onto the scene-graph frame entity.
+    armature.set_frame_mirrors(vec![(child_bone.clone(), mirror_frame.clone())]);
+    let root_track = vec![kf(0.0), kf(1.0)];
+    let child_track = vec![
+        AnimKeyFrame {
+            rotation: Quaternion::new(0., 0., 0., 1.),
+            position: Vec3::new(0., 24., 0.),
+            timestamp: 0.0,
+        },
+        AnimKeyFrame {
+            rotation: Quaternion::new(0., 0., 0., 1.),
+            position: Vec3::new(5., 30., -2.),
+            timestamp: 1.0,
+        },
+    ];
+    armature.set_animation(vec![root_track, child_track], vec![]);
+    armature
+        .query_interface::<IComponent>()
+        .unwrap()
+        .on_updating(0.5);
+
+    let mirrored = mirror_frame.transform().borrow().matrix().clone();
+    assert!((mirrored[0][3] - 2.5).abs() < 1e-4, "x={}", mirrored[0][3]);
+    assert!((mirrored[1][3] - 27.0).abs() < 1e-4, "y={}", mirrored[1][3]);
+    assert!((mirrored[2][3] - -1.0).abs() < 1e-4, "z={}", mirrored[2][3]);
+}
