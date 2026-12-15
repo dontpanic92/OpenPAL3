@@ -1243,11 +1243,36 @@ No file is written merely by opening the page. See the portable-save
 return trace below for the callback and validation evidence.
 Unknown or modified attached effects are not silently ignored.
 
-Earth-pearl property 3067 is a separate native special case despite its
-zero menu-use flag. Its `0x004735c0` handler starts an `EarthBall` scripted
-continuation rather than function 9121, which is also registered to the no-op.
-Return-destination and continuation handling remain unverified/unimplemented;
-the item stays disabled rather than teleporting to a guessed entrance.
+Earth-pearl property 3067 (`0xbfb`, 土灵珠) is a separate native special case
+despite its zero `can_use_in_menu` database flag:
+- Eligibility (`0x004e4e5c..0x004e4e78`, `0x004722dc..0x004724b2`): requires
+  free exploration (`0x423190->0x426260`, not menu-forced / system-busy /
+  player-locked) and queries `Pal4db.db` `Scene` by exact `(SCENE, SECTION)`
+  match (`0x472710`), enabling Use iff `Scene.EARTHBALL > 0`. Discard stays
+  disabled (`0x00472521..0x00472529`).
+- Activation (`0x0047287e..0x004728a1`, `0x004735c0..0x004736f3`): bypasses
+  the character target selector (`0x4b61a0`), records `3067` in the active
+  category's `property_use_cache` (`0x4c6c60`) without consuming the item,
+  plays `WA43.wav` (`0x8aeed4`), launches `"EarthBall"` on the active scene's
+  `.csb` module (`[scene_mgr + 0xd4]`, `PFNSkipScript[EarthBall]`), and fires
+  menu-close (`0x8a6ec4`). All 19 dungeon scripts (`M01..M20` except `M04`)
+  implement `EarthBall()` with standard syscalls (`giPlayerLock`, `giFadeOut`,
+  `giArenaIsBlock`/`giArenaLoad`, `giPlayerCurrentSetPos`/`Ang`,
+  `giCameraSet`, `giFadeIn`, `giWaitFade`, `giPlayerUnLock`, and plot-gated
+  refusal dialogs such as `M17.csb`).
+- Normal property-use sound (`0x00472930..0x00472a35`): target-use callback
+  plays `WD001.WAV` (`0x8a7334`) before applying the item skill and consuming
+  one copy (no floating numbers or particle effects are triggered by `0x472930`).
+- Implementation & validation: `GameplayCatalog::scene_earthball` /
+  `scene_allows_earth_ball`, `Pal4Session::request_earth_ball_in_category` /
+  `queue_ui_sound`, `Pal4MenuState::can_use` / `use_item_in_category` /
+  `item_target`, and `OpenPAL4Director` UI sound draining + `EarthBall`
+  dispatch. Verified with `earth_ball_gating_activation_and_property_use_sounds`
+  plus isolated live acceptance: in `Q01/Q01` (`EARTHBALL=0`) `使用`/`丢弃`
+  stay disabled; in `M01/1` (`EARTHBALL=1`) activating `土灵珠` closes the
+  menu immediately, runs `M01.csb::EarthBall()` teleporting from `(100,0,100)`
+  to the entrance `(-638.57, 40.06, 2595.76)`, preserves `inventory[3067]=1`,
+  and caches `3067` in `property_use_cache[2]`.
 
 Validation includes recorded-host item use, save-page entry/cancellation,
 one-copy consumption and rejected duplicate use, story/menu gating, food
@@ -3158,8 +3183,9 @@ Browsing, acquisition and Discard do not select a new cached reference.
 The portable-save hide callback `0x00472c50` similarly stores remaining
 3182 or zero only when SaveWindow actually hides, not when it opens,
 refreshes after saving, or cancels an overwrite confirmation.
-The unsupported EarthBall special-use branch `0x00472895` also writes
-the cache; this evidence does not enable that unsupported action.
+The EarthBall special-use branch `0x00472895` also writes `3067` into
+the category's `property_use_cache` without consuming the item before
+invoking `0x004735c0` (`WA43.wav` + active scene `EarthBall()`).
 
 These are persistent references: native save
 `0x004c7107..0x004c712c` writes five four-byte cache values interleaved

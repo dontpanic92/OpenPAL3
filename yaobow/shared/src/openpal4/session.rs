@@ -90,6 +90,8 @@ pub struct Pal4SessionTransient {
     help_open: Cell<bool>,
     portable_save: Cell<bool>,
     portable_property_category: Cell<Option<i32>>,
+    pending_earth_ball: Cell<bool>,
+    pending_ui_sounds: RefCell<Vec<&'static str>>,
     menu_input_cooldown: Cell<u8>,
     menu_host_available: Cell<bool>,
     /// `true` while a `giShowWorldMap` continuation is waiting for
@@ -300,6 +302,38 @@ impl Pal4Session {
             .portable_property_category
             .set(Some(category));
         true
+    }
+
+    /// Native Earth-pearl (`0xbfb` / `3067`) activation (`0x0047287e..0x004728a1`,
+    /// `0x004735c0`): caches `3067` for the current Property category without
+    /// consuming it, queues `WA43.wav`, schedules the current scene's
+    /// `.csb::EarthBall()`, and closes the gameplay menu.
+    pub(crate) fn request_earth_ball_in_category(&mut self, category: i32) -> bool {
+        if self.menu_tab() != Some(1)
+            || self.menu_forced()
+            || self.system_busy()
+            || self.state.player_locked()
+            || !self.state.has_equipment(3067)
+        {
+            return false;
+        }
+        self.state.record_property_use(category, 3067);
+        self.transient.pending_earth_ball.set(true);
+        self.queue_ui_sound("WA43");
+        self.close_menu();
+        true
+    }
+
+    pub fn take_pending_earth_ball(&self) -> bool {
+        self.transient.pending_earth_ball.replace(false)
+    }
+
+    pub fn queue_ui_sound(&self, sound: &'static str) {
+        self.transient.pending_ui_sounds.borrow_mut().push(sound);
+    }
+
+    pub fn take_pending_ui_sounds(&self) -> Vec<&'static str> {
+        std::mem::take(&mut *self.transient.pending_ui_sounds.borrow_mut())
     }
 
     pub(crate) fn request_system_action(&self, action: SystemAction) -> bool {

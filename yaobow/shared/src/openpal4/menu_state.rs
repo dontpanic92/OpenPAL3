@@ -1425,6 +1425,17 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             return false;
         }
         let session = self.session.borrow();
+        if self.catalog.is_earth_ball_item(id) {
+            let state = session.state();
+            return self.available.get()
+                && !session.menu_forced()
+                && !session.system_busy()
+                && !state.player_locked()
+                && state.has_equipment(id)
+                && self
+                    .catalog
+                    .scene_allows_earth_ball(state.scene_name(), state.block_name());
+        }
         if self.catalog.is_portable_save_item(id) {
             return self.available.get()
                 && !session.menu_forced()
@@ -1445,6 +1456,9 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             return false;
         }
         let mut session = self.session.borrow_mut();
+        if self.catalog.is_earth_ball_item(id) {
+            return session.request_earth_ball_in_category(category);
+        }
         if self.catalog.is_portable_save_item(id) {
             if !session.request_portable_save_in_category(category) {
                 return false;
@@ -1458,10 +1472,15 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             .use_property(role as usize, id, &self.catalog);
         if used {
             session.state_mut().record_property_use(category, id);
+            // Native target-use callback `0x00472936` plays `WD001.WAV`.
+            session.queue_ui_sound("WD001");
         }
         used
     }
     fn item_target(&self, id: i32) -> i32 {
+        if self.catalog.is_earth_ball_item(id) || self.catalog.is_portable_save_item(id) {
+            return 0;
+        }
         self.catalog
             .properties
             .get(&id)

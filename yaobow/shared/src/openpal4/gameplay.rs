@@ -280,6 +280,7 @@ pub struct GameplayCatalog {
     pub help_categories: Vec<HelpCategory>,
     pub help_tips: Vec<HelpTipDefinition>,
     pub scene_names: HashMap<(String, String), String>,
+    pub scene_earthball: HashMap<(String, String), bool>,
     pub story_descriptions: BTreeMap<i32, (String, String)>,
     pub game_strings: BTreeMap<i32, String>,
     pub monster_species_count: usize,
@@ -347,6 +348,29 @@ impl GameplayCatalog {
                 tip.category == category && (0..256).contains(&tip.id) && tip.quest_id <= plot
             })
             .collect()
+    }
+
+    /// Native `PropertyWindow` (`0x0047287e`, `0x004e4e5c`): Earth-pearl
+    /// property `3067` (`0xbfb`, 土灵珠) is reusable and invokes the active
+    /// scene's `.csb::EarthBall()` script when `Scene.EARTHBALL > 0`.
+    pub fn is_earth_ball_item(&self, id: i32) -> bool {
+        id == 3067 && self.properties.contains_key(&id)
+    }
+
+    pub fn scene_allows_earth_ball(&self, scene: &str, section: &str) -> bool {
+        if let Some(&allowed) = self
+            .scene_earthball
+            .get(&(scene.to_string(), section.to_string()))
+        {
+            return allowed;
+        }
+        self.scene_earthball
+            .iter()
+            .find_map(|((s, b), &allowed)| {
+                (s.eq_ignore_ascii_case(scene) && b.eq_ignore_ascii_case(section))
+                    .then_some(allowed)
+            })
+            .unwrap_or(false)
     }
 
     pub fn is_portable_save_item(&self, id: i32) -> bool {
@@ -828,10 +852,16 @@ impl GameplayCatalog {
         if let Some(table) = database.tables.iter().find(|t| t.name == "Scene") {
             for values in &table.rows {
                 let row = Row { table, values };
-                catalog.scene_names.insert(
-                    (row.text("SCENE")?, row.text("SECTION")?),
-                    row.text("NAME")?,
-                );
+                let scene = row.text("SCENE")?;
+                let section = row.text("SECTION")?;
+                catalog
+                    .scene_names
+                    .insert((scene.clone(), section.clone()), row.text("NAME")?);
+                if let Ok(earthball) = row.integer("EARTHBALL") {
+                    catalog
+                        .scene_earthball
+                        .insert((scene, section), earthball > 0);
+                }
             }
         }
         if let Some(table) = database.tables.iter().find(|t| t.name == "StoryDesc") {

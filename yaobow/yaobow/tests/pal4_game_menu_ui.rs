@@ -8317,3 +8317,67 @@ fn system_settings_keyboard_focus_traverses_setting_window1_graph() {
     h.key(39);
     assert!((h.bridge.audio_volume(false) - 0.65).abs() < 0.000002);
 }
+
+#[test]
+fn earth_ball_gating_activation_and_property_use_sounds() {
+    let mut definitions = Rc::try_unwrap(catalog()).unwrap();
+    definitions.properties.insert(
+        3067,
+        PropertyDefinition {
+            id: 3067,
+            name: "土灵珠".into(),
+            description: "可瞬间回到迷宫入口。".into(),
+            detail: "可瞬间回到迷宫入口。".into(),
+            category: 2,
+            target: 0,
+            model: String::new(),
+            texture: String::new(),
+            usable_by: [true; 4],
+            usable_in_menu: false,
+            droppable: false,
+            price: 0,
+            skill_id: 0,
+        },
+    );
+    definitions
+        .scene_earthball
+        .insert(("Q01".into(), "Q01".into()), false);
+    definitions
+        .scene_earthball
+        .insert(("M01".into(), "1".into()), true);
+    let custom = Rc::new(definitions);
+    let h = Harness::with_catalog("earth_ball", custom.clone());
+    {
+        let mut session = h.state.borrow_mut();
+        session.state_mut().set_scene("Q01".into(), "Q01".into());
+        session.state_mut().add_property(3067, 1, &custom).unwrap();
+        session.state_mut().add_property(3000, 2, &custom).unwrap();
+        session.state_mut().player_mut(0).hp = 10;
+    }
+
+    assert!(h.bridge.open(1));
+    // Non-dungeon scene (`EARTHBALL == 0`): disabled and non-droppable.
+    assert!(!h.bridge.can_discard(3067));
+    assert_eq!(h.bridge.item_target(3067), 0);
+    assert!(!h.bridge.can_use(0, 3067));
+    assert!(!h.bridge.use_item_in_category(0, 3067, 2));
+    assert!(!h.state.borrow().take_pending_earth_ball());
+
+    // Normal property use queues native `WD001` sound feedback.
+    assert!(h.bridge.use_item_in_category(0, 3000, 1));
+    assert_eq!(h.state.borrow().take_pending_ui_sounds(), vec!["WD001"]);
+
+    // Dungeon scene (`EARTHBALL > 0`): enabled, reusable, caches 3067, queues WA43,
+    // schedules EarthBall, and closes the menu without consuming the pearl.
+    h.state
+        .borrow_mut()
+        .state_mut()
+        .set_scene("M01".into(), "1".into());
+    assert!(h.bridge.can_use(0, 3067));
+    assert!(h.bridge.use_item_in_category(0, 3067, 2));
+    assert_eq!(h.bridge.item_quantity(3067), 1);
+    assert_eq!(h.state.borrow().state().cached_property(2), 3067);
+    assert!(h.state.borrow().take_pending_earth_ball());
+    assert_eq!(h.state.borrow().take_pending_ui_sounds(), vec!["WA43"]);
+    assert_eq!(h.bridge.active_tab(), -1);
+}

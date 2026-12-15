@@ -897,6 +897,30 @@ impl IDirectorImpl for OpenPAL4Director {
                     .vm_context_mut()
                     .switch_leader_in_scene(new_leader);
             }
+            for sound in session.borrow().take_pending_ui_sounds() {
+                if let Err(err) = self.vm.borrow_mut().vm_context_mut().play_sound(sound) {
+                    log::debug!("PAL4 menu UI sound '{sound}' failed: {err:#}");
+                }
+            }
+            if session.borrow().take_pending_earth_ball() {
+                let module = self.vm.borrow().vm_context.scene.borrow().module.clone();
+                if let Some(module) = module {
+                    if module
+                        .borrow()
+                        .functions
+                        .iter()
+                        .any(|f| f.name == "EarthBall")
+                    {
+                        self.vm
+                            .borrow_mut()
+                            .set_function_by_name2(module, "EarthBall");
+                    } else {
+                        log::warn!(
+                            "EarthBall requested, but current scene module has no EarthBall()"
+                        );
+                    }
+                }
+            }
             menu_state.update_preview(session.borrow().menu_tab());
             if session.borrow().menu_tab().is_some() {
                 self.vm.borrow_mut().vm_context_mut().update(delta_sec);
