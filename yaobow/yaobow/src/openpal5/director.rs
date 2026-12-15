@@ -228,7 +228,11 @@ impl IDirectorImpl for Pal5StoryDirector {
             self.context.borrow_mut().fast_forward_skip();
         }
 
-        if advance && !self.context.borrow().is_sleeping() {
+        let should_resume = {
+            let c = self.context.borrow();
+            advance && !c.is_sleeping() && (c.is_script_active() || c.has_pending_script())
+        };
+        if should_resume {
             match self.vm.execute() {
                 Ok(sleep) => {
                     let sleep = if fast_forward { 0.0 } else { sleep };

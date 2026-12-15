@@ -56,13 +56,36 @@ function global.WaitForNpcTurn(handle)
   while __pal5_npc_turn_done(handle) == 0 do global.Wait(0.05) end
 end
 
+function global.WaitForPlayerPos(x, z)
+  while __pal5_player_at(x, z) == 0 do global.Wait(0.05) end
+end
+
 function global.WaitForCgEnd()
   while __pal5_movie_playing() == 1 do global.Wait(0.05) end
 end
 
+local raw_map_change = map.Change
+function map.Change(variant, map_id)
+  local script_id = raw_map_change(variant, map_id)
+  if script_id and script_id > 0 then
+    global.CallScript(script_id)
+  end
+end
+
 function __pal5_main()
+  __pal5_set_script_active(1)
   NewGame()
-  __pal5_done()
+  __pal5_set_script_active(0)
+  while true do
+    local next_id = __pal5_poll_script()
+    if next_id and next_id > 0 then
+      __pal5_set_script_active(1)
+      global.CallScript(next_id)
+      __pal5_set_script_active(0)
+    else
+      global.Wait(0)
+    end
+  end
 end
 "#;
 
@@ -207,6 +230,56 @@ extern "C" fn pal5_npc_turn_done(state: *mut lua_State) -> i32 {
     1
 }
 
+extern "C" fn pal5_player_at(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let x = lua50_32_sys::lua_tonumber(state, 1);
+        let z = lua50_32_sys::lua_tonumber(state, 2);
+        lua50_32_sys::lua_settop(state, 0);
+        lua50_32_sys::lua_pushnumber(state, context.borrow().player_at(x, z) as i32 as f64);
+    }
+    1
+}
+
+extern "C" fn pal5_poll_script(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let next = context.borrow_mut().take_pending_script().unwrap_or(0);
+        lua50_32_sys::lua_settop(state, 0);
+        lua50_32_sys::lua_pushnumber(state, next as f64);
+    }
+    1
+}
+
+extern "C" fn pal5_set_script_active(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let active = lua50_32_sys::lua_tonumber(state, 1) != 0.0;
+        lua50_32_sys::lua_settop(state, 0);
+        context.borrow_mut().set_script_active(active);
+    }
+    0
+}
+
+extern "C" fn pal5_player_get_weapon_model_id(state: *mut lua_State) -> i32 {
+    unsafe {
+        lua50_32_sys::lua_settop(state, 0);
+        lua50_32_sys::lua_pushnumber(state, 0.0);
+        lua50_32_sys::lua_pushnumber(state, 0.0);
+    }
+    2
+}
+
+extern "C" fn pal5_battle_begin(state: *mut lua_State) -> i32 {
+    unsafe {
+        let battle_id = lua50_32_sys::lua_tonumber(state, 1) as i32;
+        let arg2 = lua50_32_sys::lua_tonumber(state, 2) as i32;
+        lua50_32_sys::lua_settop(state, 0);
+        log::info!("PAL5: battle.Begin({battle_id}, {arg2}) [stubbed until combat bridge]");
+    }
+    0
+}
+
 /// `__pal5_load(id)` — resolve, read (auto-decrypt) and execute a script
 /// by id so its functions are defined on the shared state, then push and
 /// return its entry function (or nil). Used by the harness'
@@ -278,6 +351,9 @@ pub fn create_lua_vm(
     vm.register("__pal5_npc_at", Some(pal5_npc_at));
     vm.register("__pal5_npc_anim_done", Some(pal5_npc_anim_done));
     vm.register("__pal5_npc_turn_done", Some(pal5_npc_turn_done));
+    vm.register("__pal5_player_at", Some(pal5_player_at));
+    vm.register("__pal5_poll_script", Some(pal5_poll_script));
+    vm.register("__pal5_set_script_active", Some(pal5_set_script_active));
 
     // Coroutine yields.
     vm.register_namespaced("global", "Wait", Some(pal5_wait));
@@ -302,18 +378,35 @@ pub fn create_lua_vm(
 
     // ---- player ----
     cmd!(vm, "player", "Create", player_create, a: number, b: number, c: number);
+    cmd!(vm, "player", "Add", player_add, a: number);
     cmd!(vm, "player", "SetPos", player_set_pos, a: number, b: number);
+    cmd!(vm, "player", "SetAt", player_set_at, a: number, b: number, c: number);
+    cmd!(vm, "player", "Control", player_control, a: number);
+    cmd!(vm, "player", "Stop", player_stop);
+    cmd!(vm, "player", "MoveTo", player_move_to, a: number, b: number);
+    cmd!(vm, "player", "GetMainPlayer", player_get_main_player => num);
     cmd!(vm, "player", "SetVisible", player_set_visible, a: number, b: number);
     cmd!(vm, "player", "Remove", player_remove, a: number);
     cmd!(vm, "player", "IsPlayerInTeam", player_is_in_team, a: number => num);
     cmd!(vm, "player", "GetItemCount", player_get_item_count, a: number => num);
+    vm.register_namespaced(
+        "player",
+        "GetWeaponModelID",
+        Some(pal5_player_get_weapon_model_id),
+    );
 
     // ---- npc ----
     cmd!(vm, "npc", "Create", npc_create, a: number, b: number, c: number, d: number);
+    cmd!(vm, "npc", "CreateFloat", npc_create_float, a: number, b: number, c: number, d: number, e: number);
+    cmd!(vm, "npc", "CreateMonster", npc_create_monster, a: number, b: number, c: number, d: number);
+    cmd!(vm, "npc", "CreateObject", npc_create_object, a: number, b: number, c: number, d: number, e: number);
+    cmd!(vm, "npc", "CreateChest", npc_create_chest, a: number, b: number, c: number, d: number);
     cmd!(vm, "npc", "SetPos", npc_set_pos, a: number, b: number, c: number);
     cmd!(vm, "npc", "SetPos3D", npc_set_pos_3d, a: number, b: number, c: number, d: number);
     cmd!(vm, "npc", "MoveTo", npc_move_to, a: number, b: number, c: number);
     cmd!(vm, "npc", "RunTo", npc_run_to, a: number, b: number, c: number);
+    cmd!(vm, "npc", "DashTo", npc_dash_to, a: number, b: number, c: number);
+    cmd!(vm, "npc", "Stop", npc_stop, a: number);
     cmd!(vm, "npc", "SetVisible", npc_set_visible, a: number, b: number);
     cmd!(vm, "npc", "Destroy", npc_destroy, a: number);
     cmd!(vm, "npc", "IsCreated", npc_is_created, a: number => num);
@@ -332,11 +425,21 @@ pub fn create_lua_vm(
         a: number, b: number, c: number, d: number, e: number, f: number);
     cmd!(vm, "camera", "ChangeCameraStaticEye", camera_change_static_eye,
         a: number, b: number, c: number, d: number, e: number, f: number);
+    cmd!(vm, "camera", "ChangeCameraPath", camera_change_path, a: string, b: string);
+    cmd!(vm, "camera", "ChangeCameraFixDegree", camera_change_fix_degree, a: number, b: number, c: number);
+    cmd!(vm, "camera", "Save", camera_save);
+    cmd!(vm, "camera", "Resume", camera_resume);
+    cmd!(vm, "camera", "ChangeCameraBindNpc", camera_change_bind_npc,
+        a: number, b: number, c: number, d: number);
+    cmd!(vm, "camera", "SetBindNpcOffset", camera_set_bind_npc_offset,
+        a: number, b: number, c: number);
     cmd!(vm, "camera", "ResetLerp", camera_reset_lerp, a: number);
 
     // ---- effect ----
     cmd!(vm, "effect", "FadeIn", effect_fade_in, a: number, b: number);
     cmd!(vm, "effect", "FadeOut", effect_fade_out, a: number, b: number);
+    cmd!(vm, "effect", "FadeInWhite", effect_fade_in_white, a: number, b: number);
+    cmd!(vm, "effect", "FadeOutWhite", effect_fade_out_white, a: number, b: number);
 
     // ---- ui ----
     cmd!(vm, "ui", "Dialog", ui_dialog,
@@ -347,10 +450,15 @@ pub fn create_lua_vm(
 
     // ---- map ----
     cmd!(vm, "map", "ChangeNoScript", map_change_no_script, a: number, b: number);
-    cmd!(vm, "map", "Change", map_change, a: number, b: number);
+    cmd!(vm, "map", "Change", map_change, a: number, b: number => num);
     cmd!(vm, "map", "GetCurrentMapID", map_get_current_map_id => num);
+    cmd!(vm, "map", "AddEvent", map_add_event,
+        a: number, b: number, c: number, d: number, e: number);
 
-    // ---- stubs (logged no-ops for the bootstrap) ----
+    // ---- battle ----
+    vm.register_namespaced("battle", "Begin", Some(pal5_battle_begin));
+
+    // ---- stubs (logged no-ops for deferred systems) ----
     for (ns, name) in STUBS {
         vm.register_namespaced(ns, name, Some(pal5_stub));
     }
@@ -359,38 +467,39 @@ pub fn create_lua_vm(
     Ok(vm)
 }
 
-/// Commands registered as no-ops for the first-segment bootstrap. These
-/// either have no visible effect for the intro (item/magic grants,
-/// patrol AI) or are deferred (camera paths and gameplay systems). They
-/// MUST still be registered so the scripts don't hit `call nil`.
+/// Commands registered as no-ops for deferred gameplay systems. They
+/// MUST still be registered so scripts don't hit `call nil`.
 const STUBS: &[(&str, &str)] = &[
-    // player grants / control.
+    // global extras.
+    ("global", "SetMotionSpeed"),
+    // player grants / stats.
     ("player", "AddItem"),
     ("player", "AddMagic"),
     ("player", "AddEquip"),
     ("player", "AddFormula"),
-    ("player", "Control"),
-    ("player", "Stop"),
-    ("player", "SetAt"),
+    ("player", "AddMoney"),
     ("player", "ChangeMP"),
     ("player", "ChangeHP"),
-    // npc behaviour not visible in a single static frame.
+    // npc AI / collision / attachments.
     ("npc", "AddPatrolPoint"),
     ("npc", "SetPatrolType"),
     ("npc", "CreateSE"),
-    ("npc", "CreateObject"),
-    ("npc", "CreateChest"),
+    ("npc", "Disable"),
+    ("npc", "Enable"),
+    ("npc", "SetCollisionType"),
+    ("npc", "SetFightSpace"),
+    ("npc", "SetViewSpace"),
+    ("npc", "AddRefItem"),
+    ("npc", "RemoveRefItem"),
     // camera extras.
-    ("camera", "ChangeCameraPath"),
     ("camera", "ChangeCameraStaticToNpc"),
-    ("camera", "Save"),
-    ("camera", "Resume"),
     ("camera", "Shake"),
     // map / effect / ui extras.
-    ("map", "AddEvent"),
     ("map", "CreateNameSE"),
     ("effect", "SetFilterTexture"),
     ("ui", "MirrorPic"),
     ("ui", "Dialog_t"),
     ("ui", "AddQuest"),
+    ("ui", "FinishQuest"),
+    ("ui", "PopoChoose"),
 ];

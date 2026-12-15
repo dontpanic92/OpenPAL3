@@ -17,8 +17,8 @@ use radiance::{
 };
 
 use crate::loaders::{
+    dff::{create_entity_from_dff_model, DffLoaderConfig},
     FoliageCard, FoliageResolver, Pal5TextureResolver,
-    dff::{DffLoaderConfig, create_entity_from_dff_model},
 };
 
 /// PAL5 leaf/sprite-card resolver backed by `Config/uvlist.tb`. Maps a model's
@@ -83,6 +83,7 @@ pub struct AssetLoader {
     npc_models: HashMap<i32, i32>,
     npc_names: HashMap<i32, String>,
     map_names: HashMap<i32, String>,
+    map_scripts: HashMap<i32, u32>,
     strings: HashMap<i32, String>,
     music_paths: HashMap<i32, String>,
     sound_paths: HashMap<i32, String>,
@@ -97,7 +98,7 @@ impl AssetLoader {
         let foliage_resolver = load_foliage_resolver(&vfs);
         let npc_models = load_npc_models(&vfs);
         let npc_names = load_npc_names(&vfs);
-        let map_names = load_map_names(&vfs);
+        let (map_names, map_scripts) = load_map_info(&vfs);
         let strings = load_strings(&vfs);
         let music_paths = load_path_list(&vfs, "/Config/Data/music.lst");
         let sound_paths = load_path_list(&vfs, "/Config/Data/sound.lst");
@@ -109,6 +110,7 @@ impl AssetLoader {
             npc_models,
             npc_names,
             map_names,
+            map_scripts,
             strings,
             music_paths,
             sound_paths,
@@ -326,6 +328,10 @@ impl AssetLoader {
         self.map_names.get(&map_id).map(String::as_str)
     }
 
+    pub fn map_script_id(&self, map_id: i32) -> Option<u32> {
+        self.map_scripts.get(&map_id).copied()
+    }
+
     pub fn string(&self, string_id: i32) -> Option<&str> {
         self.strings.get(&string_id).map(String::as_str)
     }
@@ -528,34 +534,47 @@ fn load_npc_names(vfs: &MiniFs) -> HashMap<i32, String> {
         .collect()
 }
 
-fn load_map_names(vfs: &MiniFs) -> HashMap<i32, String> {
+fn load_map_info(vfs: &MiniFs) -> (HashMap<i32, String>, HashMap<i32, u32>) {
     let Ok(raw) = vfs.read_to_end("/Config/Data/MapInfo.ini") else {
-        return HashMap::new();
+        return (HashMap::new(), HashMap::new());
     };
-    let text = decode_gbk(raw);
+    parse_map_info(&decode_gbk(raw))
+}
+
+fn parse_map_info(text: &str) -> (HashMap<i32, String>, HashMap<i32, u32>) {
     let mut maps = HashMap::new();
+    let mut scripts = HashMap::new();
     let mut id = None;
     let mut name = None;
+    let mut script_id = None;
+    let mut flush =
+        |id: &mut Option<i32>, name: &mut Option<String>, script_id: &mut Option<u32>| {
+            if let Some(map_id) = id.take() {
+                if let Some(map_name) = name.take() {
+                    maps.insert(map_id, map_name);
+                }
+                if let Some(sid) = script_id.take() {
+                    scripts.insert(map_id, sid);
+                }
+            } else {
+                *name = None;
+                *script_id = None;
+            }
+        };
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') && line.ends_with(']') {
-            if let (Some(id), Some(name)) = (id.take(), name.take()) {
-                maps.insert(id, name);
-            } else {
-                id = None;
-                name = None;
-            }
+            flush(&mut id, &mut name, &mut script_id);
         } else if let Some((key, value)) = line.split_once('=') {
             match key.trim() {
                 "ID" => id = value.trim().parse().ok(),
                 "Name" => name = Some(value.trim().to_string()),
+                "scriptID" => script_id = value.trim().parse().ok(),
                 _ => {}
             }
         }
     }
-    if let (Some(id), Some(name)) = (id, name) {
-        maps.insert(id, name);
-    }
-    maps
+    flush(&mut id, &mut name, &mut script_id);
+    (maps, scripts)
 }
 
 fn load_strings(vfs: &MiniFs) -> HashMap<i32, String> {
@@ -775,5 +794,26 @@ mod tests {
     fn missing_entry_returns_none() {
         let r = resolver(&[]);
         assert!(r.resolve_card(6140).is_none());
+    }
+
+    #[test]
+    fn parse_map_info_keys_by_id_not_section_header() {
+        let ini = "\
+[12]
+ID=14
+Name=kuangfengshanlu
+scriptID=1112
+
+[20]
+ID=24
+Name=kuangfengzhai
+scriptID=1118
+";
+        let (maps, scripts) = parse_map_info(ini);
+        assert_eq!(maps.get(&14).map(String::as_str), Some("kuangfengshanlu"));
+        assert_eq!(scripts.get(&14), Some(&1112));
+        assert_eq!(maps.get(&24).map(String::as_str), Some("kuangfengzhai"));
+        assert_eq!(scripts.get(&24), Some(&1118));
+        assert!(!maps.contains_key(&12));
     }
 }

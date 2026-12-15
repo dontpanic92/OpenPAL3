@@ -70,6 +70,42 @@ struct Npc {
     next_animation: Option<i32>,
 }
 
+#[derive(Clone, Debug)]
+pub struct MapEvent {
+    pub x: f32,
+    pub z: f32,
+    pub radius: f32,
+    pub script_id: u32,
+    pub event_type: i32,
+    pub inside: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Interactable {
+    handle: i32,
+    x: f32,
+    z: f32,
+    script_id: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CameraMode {
+    Static,
+    FollowPlayer,
+    BindNpc {
+        handle: i32,
+        offset: [f32; 3],
+        look_offset: [f32; 3],
+    },
+}
+
+#[derive(Clone, Copy)]
+struct SavedCamera {
+    eye: Vec3,
+    look: Vec3,
+    mode: CameraMode,
+}
+
 pub struct Pal5ScriptContext {
     asset_loader: Rc<AssetLoader>,
     script_index: Rc<ScriptIndex>,
@@ -86,9 +122,24 @@ pub struct Pal5ScriptContext {
     flags: HashMap<i32, i32>,
     npcs: HashMap<i32, Npc>,
     players: HashMap<i32, ComRc<IEntity>>,
+    party: Vec<i32>,
+    player_pos: Vec3,
+    player_facing: Vec3,
+    player_visible: HashMap<i32, bool>,
+    player_control: bool,
+    player_move_target: Option<Vec3>,
+    player_anim: Option<i32>,
+
+    map_events: Vec<MapEvent>,
+    interactables: Vec<Interactable>,
 
     cam_eye: Vec3,
     cam_look: Vec3,
+    cam_mode: CameraMode,
+    saved_camera: Option<SavedCamera>,
+    follow_yaw: f32,
+    follow_pitch: f32,
+    follow_distance: f32,
     pending_lerp_ms: f32,
     lerp: Option<CameraLerp>,
 
@@ -106,6 +157,8 @@ pub struct Pal5ScriptContext {
     wide_screen: bool,
 
     sleep_sec: f32,
+    script_active: bool,
+    pending_script: Option<u32>,
     finished: bool,
 }
 
@@ -140,8 +193,22 @@ impl Pal5ScriptContext {
             flags: HashMap::new(),
             npcs: HashMap::new(),
             players: HashMap::new(),
+            party: Vec::new(),
+            player_pos: Vec3::new_zeros(),
+            player_facing: Vec3::new(0.0, 0.0, 1.0),
+            player_visible: HashMap::new(),
+            player_control: false,
+            player_move_target: None,
+            player_anim: None,
+            map_events: Vec::new(),
+            interactables: Vec::new(),
             cam_eye: Vec3::new(0.0, 0.0, 0.0),
             cam_look: Vec3::new(0.0, 0.0, 1.0),
+            cam_mode: CameraMode::Static,
+            saved_camera: None,
+            follow_yaw: 0.0,
+            follow_pitch: 0.38,
+            follow_distance: 260.0,
             pending_lerp_ms: 0.0,
             lerp: None,
             actdrop: ActDrop::new(),
@@ -156,6 +223,8 @@ impl Pal5ScriptContext {
             movie_texture: None,
             wide_screen: false,
             sleep_sec: 0.0,
+            script_active: true,
+            pending_script: None,
             finished: false,
         }
     }
@@ -177,6 +246,42 @@ impl Pal5ScriptContext {
 
     pub fn is_sleeping(&self) -> bool {
         self.sleep_sec > 0.0
+    }
+
+    pub fn set_script_active(&mut self, active: bool) {
+        self.script_active = active;
+        if !active && self.player_control && self.cam_mode == CameraMode::Static {
+            self.cam_mode = CameraMode::FollowPlayer;
+        }
+    }
+
+    pub fn is_script_active(&self) -> bool {
+        self.script_active
+    }
+
+    pub fn queue_script(&mut self, script_id: u32) {
+        if script_id == 0 {
+            return;
+        }
+        log::info!("PAL5: queueing script {script_id}");
+        self.pending_script = Some(script_id);
+        self.sleep_sec = 0.0;
+    }
+
+    pub fn has_pending_script(&self) -> bool {
+        self.pending_script.is_some()
+    }
+
+    pub fn take_pending_script(&mut self) -> Option<u32> {
+        self.pending_script.take()
+    }
+
+    pub fn map_events(&self) -> &[MapEvent] {
+        &self.map_events
+    }
+
+    pub fn flags(&self) -> &HashMap<i32, i32> {
+        &self.flags
     }
 
     pub fn mark_finished(&mut self) {
@@ -203,12 +308,22 @@ impl Pal5ScriptContext {
             .to_string()
     }
 
-    /// Leader (player 1) world position for the agent snapshot, if the
-    /// player entity has been created.
+    /// Leader (first party member, falling back to role 1) world position for
+    /// the agent snapshot, if the player entity has been created.
     pub fn leader_position(&self) -> Option<[f32; 3]> {
-        let entity = self.players.get(&1)?;
-        let pos = entity.transform().borrow().position();
-        Some([pos.x, pos.y, pos.z])
+        let leader_id = self.leader_role_id();
+        if let Some(entity) = self.players.get(&leader_id) {
+            let pos = entity.transform().borrow().position();
+            return Some([pos.x, pos.y, pos.z]);
+        }
+        if !self.party.is_empty() {
+            return Some([self.player_pos.x, self.player_pos.y, self.player_pos.z]);
+        }
+        None
+    }
+
+    fn leader_role_id(&self) -> i32 {
+        self.party.first().copied().unwrap_or(1)
     }
 
     /// Agent fast-forward tick: collapse any pending `Wait` sleep and
@@ -226,6 +341,9 @@ impl Pal5ScriptContext {
                 npc.entity.transform().borrow_mut().set_position(&target);
             }
         }
+        if let Some(target) = self.player_move_target.take() {
+            self.apply_player_position(target);
+        }
     }
 
     /// Per-frame update (runs every frame, even while sleeping).
@@ -239,8 +357,31 @@ impl Pal5ScriptContext {
             }
         }
 
-        self.update_camera_lerp(delta_sec);
+        self.update_player_script_move(delta_sec);
+        let free_roam = self.player_control
+            && !self.script_active
+            && self.dialog.is_none()
+            && !self.is_movie_playing();
+        if free_roam {
+            self.update_player_exploration(delta_sec);
+            if self.pending_script.is_none() {
+                self.update_map_triggers();
+            }
+        }
+
         self.update_npcs(delta_sec);
+        self.update_camera_lerp(delta_sec);
+        if self.lerp.is_none() {
+            match self.cam_mode {
+                CameraMode::FollowPlayer => self.update_follow_camera(delta_sec),
+                CameraMode::BindNpc {
+                    handle,
+                    offset,
+                    look_offset,
+                } => self.update_bind_npc_camera(handle, offset, look_offset),
+                CameraMode::Static => {}
+            }
+        }
         self.actdrop.update(self.ui.ui(), delta_sec);
         self.update_audio();
         self.update_video();
@@ -321,6 +462,204 @@ impl Pal5ScriptContext {
         if done {
             self.lerp = None;
         }
+    }
+
+    fn apply_player_position(&mut self, pos: Vec3) {
+        self.player_pos = pos;
+        for e in self.players.values() {
+            e.transform().borrow_mut().set_position(&pos);
+        }
+    }
+
+    fn apply_player_facing(&mut self, dir: Vec3) {
+        let len = (dir.x * dir.x + dir.z * dir.z).sqrt();
+        if len < 1e-4 {
+            return;
+        }
+        let fwd = Vec3::new(dir.x / len, 0.0, dir.z / len);
+        self.player_facing = fwd;
+        for e in self.players.values() {
+            let pos = e.transform().borrow().position();
+            e.transform()
+                .borrow_mut()
+                .look_at(&actor_look_target(&pos, &fwd));
+        }
+    }
+
+    fn set_leader_anim(&mut self, animation_id: i32, looping: bool) {
+        if self.player_anim == Some(animation_id) {
+            return;
+        }
+        let leader_id = self.leader_role_id();
+        let Some(entity) = self.players.get(&leader_id) else {
+            return;
+        };
+        let Some(path) = self
+            .asset_loader
+            .animation_path(leader_id, animation_id)
+            .map(str::to_string)
+        else {
+            return;
+        };
+        if let Ok(keyframes) = load_anm(self.asset_loader.vfs(), format!("/Model/{path}")) {
+            if let Some(armature) = npc_armature(entity) {
+                armature.set_animation(keyframes, vec![]);
+                armature.set_looping(looping);
+                armature.set_hold_end(!looping);
+                armature.play();
+                self.player_anim = Some(animation_id);
+            }
+        }
+    }
+
+    fn update_player_script_move(&mut self, delta_sec: f32) {
+        let Some(target) = self.player_move_target else {
+            return;
+        };
+        let current = self.player_pos;
+        let dx = target.x - current.x;
+        let dz = target.z - current.z;
+        let dist = (dx * dx + dz * dz).sqrt();
+        let step = 140.0 * delta_sec;
+        if step >= dist || dist < 1.0 {
+            self.apply_player_position(target);
+            self.player_move_target = None;
+            self.set_leader_anim(200, true);
+        } else {
+            let nx = current.x + dx * (step / dist);
+            let nz = current.z + dz * (step / dist);
+            let ny = self
+                .scene
+                .as_ref()
+                .and_then(|s| s.height_at(nx, nz))
+                .unwrap_or(current.y);
+            self.apply_player_position(Vec3::new(nx, ny, nz));
+            self.apply_player_facing(Vec3::new(dx, 0.0, dz));
+            self.set_leader_anim(202, true);
+        }
+    }
+
+    fn update_player_exploration(&mut self, delta_sec: f32) {
+        if self.player_move_target.is_some() {
+            return;
+        }
+        let (forward_in, right_in, orbit_in, walk_mod) = {
+            let input = self.input_engine.borrow();
+            let fwd = (input.get_key_state(Key::W).is_down()
+                || input.get_key_state(Key::Up).is_down()) as i32
+                - (input.get_key_state(Key::S).is_down()
+                    || input.get_key_state(Key::Down).is_down()) as i32;
+            let right = (input.get_key_state(Key::D).is_down()
+                || input.get_key_state(Key::Right).is_down()) as i32
+                - (input.get_key_state(Key::A).is_down()
+                    || input.get_key_state(Key::Left).is_down()) as i32;
+            let orbit = (input.get_key_state(Key::E).is_down() as i32)
+                - (input.get_key_state(Key::Q).is_down() as i32);
+            (fwd as f32, right as f32, orbit as f32, false)
+        };
+
+        if orbit_in != 0.0 {
+            self.follow_yaw += orbit_in * 1.8 * delta_sec;
+        }
+
+        if forward_in == 0.0 && right_in == 0.0 {
+            self.set_leader_anim(200, true);
+            return;
+        }
+
+        // Move relative to the horizontal camera forward/right vectors.
+        let mut cam_fwd_x = self.cam_look.x - self.cam_eye.x;
+        let mut cam_fwd_z = self.cam_look.z - self.cam_eye.z;
+        let cam_len = (cam_fwd_x * cam_fwd_x + cam_fwd_z * cam_fwd_z).sqrt();
+        if cam_len > 1e-3 {
+            cam_fwd_x /= cam_len;
+            cam_fwd_z /= cam_len;
+        } else {
+            cam_fwd_x = 0.0;
+            cam_fwd_z = 1.0;
+        }
+        // Left-handed Y-up: right = cross(up, fwd) = (fwd_z, 0, -fwd_x).
+        let cam_right_x = cam_fwd_z;
+        let cam_right_z = -cam_fwd_x;
+
+        let mut mx = cam_fwd_x * forward_in + cam_right_x * right_in;
+        let mut mz = cam_fwd_z * forward_in + cam_right_z * right_in;
+        let mlen = (mx * mx + mz * mz).sqrt();
+        if mlen < 1e-4 {
+            return;
+        }
+        mx /= mlen;
+        mz /= mlen;
+
+        let speed = if walk_mod { 110.0 } else { 240.0 };
+        let nx = self.player_pos.x + mx * speed * delta_sec;
+        let nz = self.player_pos.z + mz * speed * delta_sec;
+
+        if let Some(ny) = self.scene.as_ref().and_then(|s| s.height_at(nx, nz)) {
+            self.apply_player_position(Vec3::new(nx, ny, nz));
+        }
+        self.apply_player_facing(Vec3::new(mx, 0.0, mz));
+        self.set_leader_anim(if walk_mod { 202 } else { 203 }, true);
+    }
+
+    fn update_map_triggers(&mut self) {
+        let pos = self.player_pos;
+        if let Some(script_id) = poll_map_event_trigger(&mut self.map_events, pos) {
+            self.queue_script(script_id);
+            return;
+        }
+
+        // Space / Enter interacts with the nearest chest/object within range.
+        let interact = {
+            let input = self.input_engine.borrow();
+            input.get_key_state(Key::Space).pressed()
+                || input.get_key_state(Key::GamePadSouth).pressed()
+        };
+        if interact {
+            let nearest = self
+                .interactables
+                .iter()
+                .filter_map(|item| {
+                    let dx = pos.x - item.x;
+                    let dz = pos.z - item.z;
+                    let dist = (dx * dx + dz * dz).sqrt();
+                    (dist <= 95.0).then_some((dist, item.script_id))
+                })
+                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some((_, script_id)) = nearest {
+                self.queue_script(script_id);
+            }
+        }
+    }
+
+    fn update_follow_camera(&mut self, _delta_sec: f32) {
+        let look = Vec3::new(
+            self.player_pos.x,
+            self.player_pos.y + 65.0,
+            self.player_pos.z,
+        );
+        let horiz = self.follow_distance * self.follow_pitch.cos();
+        let ex = look.x - self.follow_yaw.sin() * horiz;
+        let ez = look.z - self.follow_yaw.cos() * horiz;
+        let mut ey = look.y + self.follow_distance * self.follow_pitch.sin();
+        if let Some(ground) = self.scene.as_ref().and_then(|s| s.height_at(ex, ez)) {
+            ey = ey.max(ground + 25.0);
+        }
+        self.apply_camera(Vec3::new(ex, ey, ez), look);
+    }
+
+    fn update_bind_npc_camera(&mut self, handle: i32, offset: [f32; 3], look_offset: [f32; 3]) {
+        let Some(npc) = self.npcs.get(&handle) else {
+            return;
+        };
+        let p = npc.entity.transform().borrow().position();
+        let look = Vec3::new(
+            p.x + look_offset[0],
+            p.y + 60.0 + look_offset[1],
+            p.z + look_offset[2],
+        );
+        let eye = Vec3::new(look.x + offset[0], look.y + offset[1], look.z + offset[2]);
+        self.apply_camera(eye, look);
     }
 
     fn update_audio(&mut self) {
@@ -504,11 +843,11 @@ impl Pal5ScriptContext {
         if self.scene_loaded && self.current_map_id == Some(map_id) {
             return;
         }
-        let Some(scene_name) = self.asset_loader.map_name(map_id) else {
+        let Some(scene_name) = self.asset_loader.map_name(map_id).map(str::to_string) else {
             log::error!("PAL5: no MapInfo entry for map id {map_id}");
             return;
         };
-        match Pal5Scene::load(&self.asset_loader, scene_name) {
+        match Pal5Scene::load(&self.asset_loader, &scene_name) {
             Ok(scene) => {
                 if self.scene_loaded {
                     self.scene_manager.pop_scene();
@@ -518,7 +857,11 @@ impl Pal5ScriptContext {
                 self.scene_loaded = true;
                 self.current_map_id = Some(map_id);
                 self.npcs.clear();
+                self.map_events.clear();
+                self.interactables.clear();
                 self.players.clear();
+                self.player_anim = None;
+                self.respawn_party();
                 log::info!("PAL5: loaded scene '{scene_name}' (map {map_id})");
             }
             Err(e) => log::error!("PAL5: failed to load scene '{scene_name}': {e}"),
@@ -526,6 +869,7 @@ impl Pal5ScriptContext {
     }
 
     fn spawn_model(&self, model_id: i32, x: f32, z: f32) -> Option<ComRc<IEntity>> {
+        let scene = self.scene.as_ref()?;
         let item = self.asset_loader.index.get(&(model_id as u32))?;
         let file_path = item.file_path.to_string();
         if !file_path.ends_with(".dff") {
@@ -533,18 +877,12 @@ impl Pal5ScriptContext {
         }
         match self.asset_loader.load_model(&file_path) {
             Ok(entity) => {
-                let y = self
-                    .scene
-                    .as_ref()
-                    .and_then(|scene| scene.height_at(x, z))
-                    .unwrap_or(0.0);
+                let y = scene.height_at(x, z).unwrap_or(0.0);
                 entity
                     .transform()
                     .borrow_mut()
                     .set_position(&Vec3::new(x, y, z));
-                if let Some(scene) = &self.scene {
-                    scene.scene.add_entity(entity.clone());
-                }
+                scene.scene.add_entity(entity.clone());
                 Some(entity)
             }
             Err(e) => {
@@ -561,7 +899,10 @@ impl Pal5ScriptContext {
     }
 
     pub fn global_begin_scene(&mut self, _scene_id: f64) {
-        self.ensure_scene(BOOTSTRAP_MAP_ID);
+        if !self.scene_loaded {
+            self.ensure_scene(BOOTSTRAP_MAP_ID);
+        }
+        self.player_control = false;
     }
 
     pub fn global_end_scene(&mut self) {}
@@ -648,10 +989,53 @@ impl Pal5ScriptContext {
 
     // ---- command handlers: player --------------------------------
 
-    pub fn player_create(&mut self, role_id: f64, x: f64, z: f64) {
-        if let Some(e) = self.spawn_model(role_id as i32, x as f32, z as f32) {
-            self.players.insert(role_id as i32, e);
+    fn respawn_party(&mut self) {
+        if self.scene.is_none() {
+            return;
         }
+        let pos = self.player_pos;
+        let leader = self.leader_role_id();
+        let vis = *self.player_visible.get(&leader).unwrap_or(&true);
+        if vis {
+            if let Some(e) = self.spawn_model(leader, pos.x, pos.z) {
+                e.set_visible(true);
+                self.players.insert(leader, e);
+            }
+        }
+        self.apply_player_facing(self.player_facing);
+        self.player_anim = None;
+        self.set_leader_anim(200, true);
+    }
+
+    pub fn player_create(&mut self, role_id: f64, x: f64, z: f64) {
+        let role_id = role_id as i32;
+        if !self.party.contains(&role_id) {
+            self.party.push(role_id);
+        }
+        let is_leader = role_id == self.leader_role_id();
+        let vis = *self.player_visible.entry(role_id).or_insert(true);
+        if self.party.len() == 1 {
+            let y = self
+                .scene
+                .as_ref()
+                .and_then(|s| s.height_at(x as f32, z as f32))
+                .unwrap_or(0.0);
+            self.player_pos = Vec3::new(x as f32, y, z as f32);
+        }
+        if !is_leader || !vis {
+            return;
+        }
+        if let Some(e) = self.spawn_model(role_id, x as f32, z as f32) {
+            e.set_visible(true);
+            self.players.insert(role_id, e);
+            self.player_anim = None;
+            self.set_leader_anim(200, true);
+        }
+    }
+
+    pub fn player_add(&mut self, role_id: f64) {
+        let pos = self.player_pos;
+        self.player_create(role_id, pos.x as f64, pos.z as f64);
     }
 
     pub fn player_set_pos(&mut self, x: f64, z: f64) {
@@ -660,27 +1044,83 @@ impl Pal5ScriptContext {
             .as_ref()
             .and_then(|scene| scene.height_at(x as f32, z as f32))
             .unwrap_or(0.0);
-        for e in self.players.values() {
-            e.transform()
-                .borrow_mut()
-                .set_position(&Vec3::new(x as f32, y, z as f32));
+        self.player_move_target = None;
+        self.apply_player_position(Vec3::new(x as f32, y, z as f32));
+    }
+
+    pub fn player_set_at(&mut self, _role_id: f64, dx: f64, dz: f64) {
+        self.apply_player_facing(Vec3::new(dx as f32, 0.0, dz as f32));
+        // Point follow camera behind the player's new facing direction.
+        let len = (dx * dx + dz * dz).sqrt();
+        if len > 1e-4 {
+            self.follow_yaw = (dx as f32).atan2(dz as f32);
         }
     }
 
+    pub fn player_control(&mut self, on: f64) {
+        self.player_control = on != 0.0;
+        if self.player_control {
+            self.player_move_target = None;
+            if self.cam_mode == CameraMode::Static {
+                self.cam_mode = CameraMode::FollowPlayer;
+            }
+            self.set_leader_anim(200, true);
+        }
+    }
+
+    pub fn player_stop(&mut self) {
+        self.player_move_target = None;
+        self.set_leader_anim(200, true);
+    }
+
+    pub fn player_move_to(&mut self, x: f64, z: f64) {
+        let y = self
+            .scene
+            .as_ref()
+            .and_then(|s| s.height_at(x as f32, z as f32))
+            .unwrap_or(self.player_pos.y);
+        self.player_move_target = Some(Vec3::new(x as f32, y, z as f32));
+    }
+
+    pub fn player_at(&self, x: f64, z: f64) -> bool {
+        self.player_move_target.is_none()
+            || ((self.player_pos.x - x as f32).abs() < 2.0
+                && (self.player_pos.z - z as f32).abs() < 2.0)
+    }
+
+    pub fn player_get_main_player(&mut self) -> f64 {
+        self.leader_role_id() as f64
+    }
+
     pub fn player_set_visible(&mut self, role_id: f64, visible: f64) {
-        if let Some(e) = self.players.get(&(role_id as i32)) {
-            e.set_visible(visible != 0.0);
+        let role_id = role_id as i32;
+        let vis = visible != 0.0;
+        self.player_visible.insert(role_id, vis);
+        if let Some(e) = self.players.get(&role_id) {
+            e.set_visible(vis && role_id == self.leader_role_id());
+        } else if vis && role_id == self.leader_role_id() {
+            let pos = self.player_pos;
+            if let Some(e) = self.spawn_model(role_id, pos.x, pos.z) {
+                e.set_visible(true);
+                self.players.insert(role_id, e);
+                self.apply_player_facing(self.player_facing);
+                self.player_anim = None;
+                self.set_leader_anim(200, true);
+            }
         }
     }
 
     pub fn player_remove(&mut self, role_id: f64) {
-        if let Some(e) = self.players.remove(&(role_id as i32)) {
+        let role_id = role_id as i32;
+        self.party.retain(|&id| id != role_id);
+        self.player_visible.remove(&role_id);
+        if let Some(e) = self.players.remove(&role_id) {
             e.set_visible(false);
         }
     }
 
-    pub fn player_is_in_team(&mut self, _role_id: f64) -> f64 {
-        1.0
+    pub fn player_is_in_team(&mut self, role_id: f64) -> f64 {
+        self.party.contains(&(role_id as i32)) as i32 as f64
     }
 
     pub fn player_get_item_count(&mut self, _item_id: f64) -> f64 {
@@ -711,6 +1151,47 @@ impl Pal5ScriptContext {
                 handle
             );
         }
+    }
+
+    pub fn npc_create_float(&mut self, npc_id: f64, handle: f64, x: f64, y: f64, z: f64) {
+        self.npc_create(npc_id, handle, x, z);
+        self.npc_set_pos_3d(handle, x, y, z);
+    }
+
+    pub fn npc_create_monster(&mut self, monster_id: f64, handle: f64, x: f64, z: f64) {
+        self.npc_create(monster_id, handle, x, z);
+    }
+
+    pub fn npc_create_object(&mut self, obj_id: f64, handle: f64, x: f64, z: f64, script_id: f64) {
+        self.npc_create(obj_id, handle, x, z);
+        let sid = script_id as u32;
+        if sid > 0 {
+            self.interactables.push(Interactable {
+                handle: handle as i32,
+                x: x as f32,
+                z: z as f32,
+                script_id: sid,
+            });
+        }
+    }
+
+    pub fn npc_create_chest(&mut self, handle: f64, x: f64, z: f64, script_id: f64) {
+        // Default chest model id 2041 (or skip gracefully if absent).
+        self.npc_create_object(2041.0, handle, x, z, script_id);
+    }
+
+    pub fn npc_dash_to(&mut self, handle: f64, x: f64, z: f64) {
+        self.start_npc_move(handle as i32, x as f32, None, z as f32, true);
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.move_speed = npc.move_speed.max(260.0);
+        }
+    }
+
+    pub fn npc_stop(&mut self, handle: f64) {
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.move_target = None;
+        }
+        self.npc_set_anim(handle, 200.0);
     }
 
     pub fn npc_set_pos(&mut self, handle: f64, x: f64, z: f64) {
@@ -922,6 +1403,7 @@ impl Pal5ScriptContext {
     // ---- command handlers: camera --------------------------------
 
     pub fn camera_change_static(&mut self, ex: f64, ey: f64, ez: f64, lx: f64, ly: f64, lz: f64) {
+        self.cam_mode = CameraMode::Static;
         let eye = Vec3::new(ex as f32, ey as f32, ez as f32);
         let look = Vec3::new(lx as f32, ly as f32, lz as f32);
         if self.pending_lerp_ms > 0.0 {
@@ -937,6 +1419,54 @@ impl Pal5ScriptContext {
         } else {
             self.lerp = None;
             self.apply_camera(eye, look);
+        }
+    }
+
+    pub fn camera_change_path(&mut self, _cam: *const c_char, _path: *const c_char) {
+        self.lerp = None;
+        self.cam_mode = CameraMode::FollowPlayer;
+    }
+
+    pub fn camera_change_fix_degree(&mut self, dist: f64, pitch_deg: f64, yaw_deg: f64) {
+        self.lerp = None;
+        if dist > 20.0 {
+            self.follow_distance = dist as f32;
+        }
+        self.follow_pitch = (pitch_deg as f32).to_radians().clamp(0.1, 1.2);
+        self.follow_yaw = (yaw_deg as f32).to_radians();
+        self.cam_mode = CameraMode::FollowPlayer;
+    }
+
+    pub fn camera_save(&mut self) {
+        self.saved_camera = Some(SavedCamera {
+            eye: self.cam_eye,
+            look: self.cam_look,
+            mode: self.cam_mode,
+        });
+    }
+
+    pub fn camera_resume(&mut self) {
+        if let Some(saved) = self.saved_camera.take() {
+            self.lerp = None;
+            self.cam_mode = saved.mode;
+            self.apply_camera(saved.eye, saved.look);
+        } else {
+            self.cam_mode = CameraMode::FollowPlayer;
+        }
+    }
+
+    pub fn camera_change_bind_npc(&mut self, handle: f64, ox: f64, oy: f64, oz: f64) {
+        self.lerp = None;
+        self.cam_mode = CameraMode::BindNpc {
+            handle: handle as i32,
+            offset: [ox as f32, oy as f32, oz as f32],
+            look_offset: [0.0, 0.0, 0.0],
+        };
+    }
+
+    pub fn camera_set_bind_npc_offset(&mut self, ox: f64, oy: f64, oz: f64) {
+        if let CameraMode::BindNpc { look_offset, .. } = &mut self.cam_mode {
+            *look_offset = [ox as f32, oy as f32, oz as f32];
         }
     }
 
@@ -983,6 +1513,14 @@ impl Pal5ScriptContext {
     pub fn effect_fade_out(&mut self, _arg: f64, speed: f64) {
         let sp = (speed as f32).max(0.05);
         self.actdrop.set_darkness(InterpValue::new(0.0, 1.0, sp));
+    }
+
+    pub fn effect_fade_in_white(&mut self, arg: f64, speed: f64) {
+        self.effect_fade_in(arg, speed);
+    }
+
+    pub fn effect_fade_out_white(&mut self, arg: f64, speed: f64) {
+        self.effect_fade_out(arg, speed);
     }
 
     // ---- command handlers: ui ------------------------------------
@@ -1046,9 +1584,44 @@ impl Pal5ScriptContext {
         self.current_map_id.unwrap_or(0) as f64
     }
 
-    pub fn map_change(&mut self, _variant: f64, map_id: f64) {
-        self.ensure_scene(map_id as i32);
+    pub fn map_change(&mut self, _variant: f64, map_id: f64) -> f64 {
+        let map_id = map_id as i32;
+        self.ensure_scene(map_id);
+        self.asset_loader.map_script_id(map_id).unwrap_or(0) as f64
     }
+
+    pub fn map_add_event(&mut self, x: f64, z: f64, radius: f64, script_id: f64, event_type: f64) {
+        let sid = script_id as u32;
+        if sid == 0 {
+            return;
+        }
+        self.map_events.push(MapEvent {
+            x: x as f32,
+            z: z as f32,
+            radius: (radius as f32).max(1.0),
+            script_id: sid,
+            event_type: event_type as i32,
+            inside: false,
+        });
+    }
+}
+
+fn poll_map_event_trigger(events: &mut [MapEvent], pos: Vec3) -> Option<u32> {
+    let mut triggered = None;
+    for ev in events {
+        let dx = pos.x - ev.x;
+        let dz = pos.z - ev.z;
+        let dist = (dx * dx + dz * dz).sqrt();
+        if dist <= ev.radius {
+            if !ev.inside && triggered.is_none() {
+                ev.inside = true;
+                triggered = Some(ev.script_id);
+            }
+        } else if dist > ev.radius * 1.15 {
+            ev.inside = false;
+        }
+    }
+    triggered
 }
 
 fn lerp_vec3(a: &Vec3, b: &Vec3, t: f32) -> Vec3 {
@@ -1120,7 +1693,12 @@ fn draw_nine_slice(
     let bx = px_border.min(size[0] * 0.45);
     let by = px_border.min(size[1] * 0.45);
     let xs = [
-        (origin[0], origin[0] + bx, uv_min[0], uv_min[0] + uv_border[0]),
+        (
+            origin[0],
+            origin[0] + bx,
+            uv_min[0],
+            uv_min[0] + uv_border[0],
+        ),
         (
             origin[0] + bx,
             origin[0] + size[0] - bx,
@@ -1135,7 +1713,12 @@ fn draw_nine_slice(
         ),
     ];
     let ys = [
-        (origin[1], origin[1] + by, uv_min[1], uv_min[1] + uv_border[1]),
+        (
+            origin[1],
+            origin[1] + by,
+            uv_min[1],
+            uv_min[1] + uv_border[1],
+        ),
         (
             origin[1] + by,
             origin[1] + size[1] - by,
@@ -1204,7 +1787,10 @@ fn draw_dialog_panel(
                 ui,
                 tex_id,
                 [inset, inset],
-                [(size[0] - 2.0 * inset).max(1.0), (size[1] - 2.0 * inset).max(1.0)],
+                [
+                    (size[0] - 2.0 * inset).max(1.0),
+                    (size[1] - 2.0 * inset).max(1.0),
+                ],
                 [112.0 / 256.0, 120.0 / 256.0],
                 [201.0 / 256.0, 209.0 / 256.0],
                 [16.0 / 256.0, 16.0 / 256.0],
@@ -1389,5 +1975,47 @@ mod tests {
         assert!((uv1[0] - 1998.0 / 2048.0).abs() < 1e-5);
         assert!((uv0[1] - 2.0 / 2048.0).abs() < 1e-5);
         assert!((uv1[1] - 500.0 / 2048.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn map_event_trigger_is_edge_triggered_with_hysteresis() {
+        let mut events = vec![MapEvent {
+            x: 100.0,
+            z: 200.0,
+            radius: 50.0,
+            script_id: 7002,
+            event_type: 0,
+            inside: false,
+        }];
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(0.0, 0.0, 0.0)),
+            None
+        );
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 220.0)),
+            Some(7002)
+        );
+        // Staying inside or right at hysteresis margin does not re-fire.
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 220.0)),
+            None
+        );
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 255.0)),
+            None
+        );
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 220.0)),
+            None
+        );
+        // Leaving past 1.15x radius re-arms the trigger.
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 265.0)),
+            None
+        );
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 220.0)),
+            Some(7002)
+        );
     }
 }

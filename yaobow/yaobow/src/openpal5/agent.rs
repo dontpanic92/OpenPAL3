@@ -18,10 +18,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use agent_server::protocol::{AgentCommand, AgentError, AgentResponse, StateSnapshot};
+use agent_server::protocol::{
+    AgentCommand, AgentError, AgentResponse, NamedGlobal, SceneTriggersResponse,
+    ScriptGlobalsResponse, StateSnapshot, TriggerEntry,
+};
 use radiance::input::Key;
-use shared::agent_common::AgentBridge;
 use shared::agent_common::handlers;
+use shared::agent_common::AgentBridge;
 
 use super::context::Pal5ScriptContext;
 
@@ -90,10 +93,96 @@ pub fn dispatch_pal5_command(ctx: &Pal5DispatchCtx, command: AgentCommand) -> Ag
             AgentResponse::Ok
         }
 
+        C::TeleportPlayer(p) => match ctx.context.as_ref() {
+            Some(context) => {
+                context
+                    .borrow_mut()
+                    .player_set_pos(p.pos[0] as f64, p.pos[2] as f64);
+                AgentResponse::Ok
+            }
+            None => AgentResponse::err(AgentError::bad_request(
+                "PAL5 scene not ready: no player to teleport yet",
+            )),
+        },
+        C::GetSceneTriggers => match ctx.context.as_ref() {
+            Some(context) => {
+                let c = context.borrow();
+                let triggers = c
+                    .map_events()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ev)| TriggerEntry {
+                        name: format!("ev_{i}_{}", ev.script_id),
+                        function: ev.script_id.to_string(),
+                        center: [ev.x, 0.0, ev.z],
+                        half_size: [ev.radius, 100.0, ev.radius],
+                        shape: "cylinder".to_string(),
+                    })
+                    .collect();
+                AgentResponse::SceneTriggers(SceneTriggersResponse {
+                    scene: c.current_scene_name(),
+                    block: String::new(),
+                    triggers,
+                })
+            }
+            None => AgentResponse::SceneTriggers(SceneTriggersResponse::default()),
+        },
+        C::FireSceneTrigger(p) => match ctx.context.as_ref() {
+            Some(context) => {
+                let mut c = context.borrow_mut();
+                let target_id = p.name.parse::<u32>().ok().or_else(|| {
+                    c.map_events()
+                        .iter()
+                        .enumerate()
+                        .find(|(i, ev)| format!("ev_{i}_{}", ev.script_id) == p.name)
+                        .map(|(_, ev)| ev.script_id)
+                });
+                match target_id {
+                    Some(id) => {
+                        c.queue_script(id);
+                        AgentResponse::Ok
+                    }
+                    None => AgentResponse::err(AgentError::bad_request(format!(
+                        "PAL5 trigger '{}' not found",
+                        p.name
+                    ))),
+                }
+            }
+            None => AgentResponse::err(AgentError::bad_request("PAL5 scene not ready")),
+        },
+        C::GetScriptGlobals(p) => match ctx.context.as_ref() {
+            Some(context) => {
+                let c = context.borrow();
+                let mut pairs: Vec<(i32, i32)> = c.flags().iter().map(|(&k, &v)| (k, v)).collect();
+                pairs.sort_by_key(|(k, _)| *k);
+                let total = pairs.len();
+                let iter = pairs.into_iter().skip(p.start);
+                let named: Vec<NamedGlobal> = match p.limit {
+                    Some(lim) => iter.take(lim).collect::<Vec<_>>(),
+                    None => iter.collect(),
+                }
+                .into_iter()
+                .map(|(k, v)| NamedGlobal {
+                    name: format!("flag_{k}"),
+                    value: serde_json::json!(v),
+                })
+                .collect();
+                AgentResponse::ScriptGlobals(ScriptGlobalsResponse {
+                    len: total,
+                    start: p.start,
+                    globals: Vec::new(),
+                    named,
+                })
+            }
+            None => AgentResponse::ScriptGlobals(ScriptGlobalsResponse {
+                len: 0,
+                start: p.start,
+                globals: Vec::new(),
+                named: Vec::new(),
+            }),
+        },
+
         // --- not yet implemented for PAL5 ---------------------------------
-        C::TeleportPlayer(_) => AgentResponse::err(AgentError::not_implemented(
-            "PAL5 has no controlled-role teleport surface yet",
-        )),
         C::SaveSlot(_) | C::EnterNewGame | C::EnterLoadGame(_) | C::LoadSlot(_) => {
             AgentResponse::err(AgentError::not_implemented(
                 "PAL5 save/load + mode control are not implemented (single bootstrap script)",
@@ -108,15 +197,9 @@ pub fn dispatch_pal5_command(ctx: &Pal5DispatchCtx, command: AgentCommand) -> Ag
         C::ChooseWorldMap(_) => {
             AgentResponse::err(AgentError::not_implemented("PAL5 has no world-map prompt"))
         }
-        C::GetSceneTriggers | C::FireSceneTrigger(_) => AgentResponse::err(
-            AgentError::not_implemented("PAL5 scene-trigger enumeration deferred"),
-        ),
         C::GetSceneObjects | C::InteractObject(_) => AgentResponse::err(
             AgentError::not_implemented("PAL5 scene-object enumeration deferred"),
         ),
-        C::GetScriptGlobals(_) => AgentResponse::err(AgentError::not_implemented(
-            "PAL5 script-globals exposure deferred (Lua flag table)",
-        )),
         C::ScriptEval(_) => AgentResponse::err(AgentError::not_implemented(
             "PAL5 script_eval is not supported",
         )),
@@ -151,7 +234,7 @@ pub fn build_snapshot(ctx: &Pal5DispatchCtx) -> StateSnapshot {
             snap.leader_pos = pos;
         }
         snap.script_running =
-            !context.is_finished() && (!context.is_sleeping() || context.is_movie_playing());
+            !context.is_finished() && (context.is_script_active() || context.is_movie_playing());
         snap.movie_playing = context.is_movie_playing();
         if let Some((speaker, text)) = context.dialog_text() {
             snap.dialog.open = true;
