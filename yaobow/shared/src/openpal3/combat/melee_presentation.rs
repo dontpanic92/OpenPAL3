@@ -16,7 +16,7 @@ use super::{
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
     ending_group::EndingGroup,
     group_scheduler::GroupRoot,
-    movement::{ActorTravel, TravelStep, apply_heading},
+    movement::{ActorTravel, TravelStep, apply_heading, finite, heading, normalize, reflected},
     reaction_presentation::{HitReaction, ReactionStep, idle_clip},
     resources::ResourceNotice,
     timeline::ACTOR_SLOTS,
@@ -26,6 +26,7 @@ pub(super) enum Phase {
     Queued,
     PendingBlinkApproach(ActorBlinkTravel, ActorTravel),
     BlinkApproach(ActorBlinkTravel),
+    FaceTarget(f32),
     Approach(ActorTravel),
     TravelComplete,
     StartAttack,
@@ -127,6 +128,7 @@ pub struct MeleePresentation {
     target: usize,
     entity: ComRc<IEntity>,
     enemy_role: Option<u32>,
+    ranged_in_place: bool,
     attack_clip: &'static str,
     rest: Vec3,
     rest_yaw: f32,
@@ -176,7 +178,7 @@ impl MeleePresentation {
         source: usize,
         actor: &PhysicalActor,
     ) -> Result<(&'static str, &'static str, &'static str)> {
-        if source == 2 {
+        if source == 2 && actor.weapon_subtype != 5 {
             bail!("Long Kui still requires weapon and combat-group alpha bindings");
         }
         Self::motion_clips(source, actor)
@@ -192,6 +194,7 @@ impl MeleePresentation {
                 "z03",
                 "z04",
             ),
+            2 if actor.weapon_subtype == 5 => ("z01", "z03", "z04"),
             2 if actor.weapon_subtype == 7 && !actor.unsupported_turn_effects => {
                 ("z02", "z03", "z04")
             }
@@ -345,9 +348,21 @@ impl MeleePresentation {
         let controller = RoleController::get_role_controller(entity.clone())
             .ok_or_else(|| anyhow::anyhow!("Missing melee role controller"))?;
         let role = controller.inner::<RoleController>();
-        let phase = Self::approach_phase(entity.clone(), source, actor.role_id, contact, rest_yaw)?;
+        let ranged_in_place = source < 5 && actor.weapon_subtype == 5;
+        let phase = Self::approach_phase(
+            entity.clone(),
+            source,
+            actor.role_id,
+            ranged_in_place,
+            contact,
+            rest_yaw,
+        )?;
         // Validate the return destination before the first movement/hit.
-        if source == 2 {
+        if ranged_in_place {
+            if !finite(contact) || !finite(rest) {
+                bail!("Invalid ranged attack coordinates");
+            }
+        } else if source == 2 {
             ActorBlinkTravel::new(entity.clone(), source, rest, rest_yaw)?;
         } else {
             ActorTravel::new(entity.clone(), source, actor.role_id, rest)?;
@@ -362,6 +377,7 @@ impl MeleePresentation {
             target,
             entity,
             enemy_role: actor.role_id,
+            ranged_in_place,
             attack_clip,
             rest,
             rest_yaw,
@@ -384,9 +400,26 @@ impl MeleePresentation {
         entity: ComRc<IEntity>,
         source: usize,
         enemy_role: Option<u32>,
+        ranged_in_place: bool,
         contact: Vec3,
         rest_yaw: f32,
     ) -> Result<Phase> {
+        if ranged_in_place {
+            if !finite(contact) {
+                bail!("Invalid ranged attack target position");
+            }
+            let origin = entity.transform().borrow().position();
+            if !finite(origin) {
+                bail!("Invalid ranged attack origin position");
+            }
+            let delta = Vec3::sub(&reflected(contact), &reflected(origin));
+            let yaw = if super::movement::length(delta) < f64::from(0.005f32) {
+                rest_yaw
+            } else {
+                heading(normalize(delta))
+            };
+            return Ok(Phase::FaceTarget(yaw));
+        }
         let standard = ActorTravel::new(entity.clone(), source, enemy_role, contact)?;
         Ok(if source == 2 {
             Phase::PendingBlinkApproach(
@@ -408,6 +441,7 @@ impl MeleePresentation {
             Phase::PendingBlinkApproach(blink, standard) => {
                 vec![Phase::BlinkApproach(blink), Phase::Approach(standard)]
             }
+            Phase::StartReturn if self.ranged_in_place => vec![Phase::RestoreBlinkRest],
             Phase::StartReturn if self.source == 2 => vec![
                 Phase::BlinkReturn(ActorBlinkTravel::new(
                     self.entity.clone(),
@@ -723,6 +757,14 @@ impl MeleePresentation {
                 result.travel = Some(step.travel);
                 result.travel_particle = step.particle;
             }
+            Phase::FaceTarget(yaw) => {
+                let enabled = commands.battle().actor(self.source).unwrap().vitals.enabled;
+                if !enabled {
+                    bail!("Disabled ranged approach source");
+                }
+                apply_heading(&mut self.entity.transform().borrow_mut(), yaw);
+                self.phase = Phase::StartAttack;
+            }
             Phase::Approach(mut travel) => {
                 let enabled = commands.battle().actor(self.source).unwrap().vitals.enabled;
                 let step = travel.advance(delta_sec, enabled)?;
@@ -982,6 +1024,7 @@ impl MeleePresentation {
             self.entity.clone(),
             self.source,
             self.enemy_role,
+            self.ranged_in_place,
             contact,
             self.rest_yaw,
         )?;
@@ -1483,6 +1526,106 @@ mod tests {
         let cancelled = melee.cancel(&mut commands);
         assert!(cancelled.finished && cancelled.cancelled);
         assert_eq!(cancelled.stop_sound, Some("we013"));
+        entity.unload();
+    }
+
+    #[test]
+    fn long_kui_bow_faces_target_in_place_without_blink_and_restores_rest_yaw() {
+        let mut bow = PhysicalActor::new(
+            20,
+            Attributes {
+                hp: 10000,
+                attack: 350,
+                defense: 30,
+                speed: 3,
+                ..Default::default()
+            },
+            Resources {
+                hp: 10000,
+                ..Default::default()
+            },
+        );
+        bow.weapon_subtype = 5;
+        bow.hit_divisor = 2;
+        bow.normal_attack = 924;
+        assert_eq!(
+            MeleePresentation::clips(2, &bow).unwrap(),
+            ("z01", "z03", "z04")
+        );
+
+        let enemy = PhysicalActor::new(
+            20,
+            Attributes {
+                hp: 10000,
+                attack: 350,
+                defense: 30,
+                speed: 3,
+                ..Default::default()
+            },
+            Resources {
+                hp: 10000,
+                ..Default::default()
+            },
+        );
+        let mut actors = std::array::from_fn(|_| None);
+        actors[2] = Some(bow);
+        actors[5] = Some(enemy);
+        let mut commands = BattleCommands::new(BattleState::new(
+            actors,
+            super::super::timeline::Opening::PartyReady,
+            1,
+            0,
+        ));
+        let id = commands
+            .queue_attack_with_markers(2, 5, AttackMarkers::NATIVE)
+            .unwrap();
+        commands.advance_to(0.).unwrap();
+
+        let (entity, controller) = blink_melee_fixture();
+        let role = controller.inner::<RoleController>();
+        let mut melee = MeleePresentation::start(
+            &mut commands,
+            id,
+            entity.clone(),
+            Vec3::new(100., 0., 0.),
+            Vec3::new(0., 0., 0.),
+            37.,
+        )
+        .unwrap();
+
+        // Approach faces target in place without blink travel or sound.
+        let face = melee.advance(&mut commands, 0.1, true, || true).unwrap();
+        assert!(face.travel.is_none());
+        assert_eq!(entity.transform().borrow().position().x, 0.);
+        assert_eq!(role.model_alpha(), None);
+
+        // Next tick starts z01 attack in place.
+        let start = melee.advance(&mut commands, 0.1, true, || true).unwrap();
+        assert!(start.travel.is_none());
+        assert_eq!(start.footstep_volume, Some(0.25));
+        assert_eq!(entity.transform().borrow().position().x, 0.);
+
+        // Step animation through completion; Long Kui stays at rest, never blinks, and finishes.
+        let mut saw_wd024 = false;
+        let mut saw_hits = 0usize;
+        let mut finished = false;
+        for _ in 0..40 {
+            entity.update(0.1);
+            let step = melee.advance(&mut commands, 0.1, true, || true).unwrap();
+            assert!(step.travel.is_none());
+            assert_eq!(role.model_alpha(), None);
+            assert_eq!(entity.transform().borrow().position().x, 0.);
+            if step.attack_sounds.contains(&"wd024") {
+                saw_wd024 = true;
+            }
+            saw_hits += step.hits.len();
+            if step.finished {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished);
+        assert!(saw_wd024 || saw_hits == 0);
         entity.unload();
     }
 

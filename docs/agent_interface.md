@@ -1911,6 +1911,17 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x4fe660..0x4fe8a7`,
   approach heading on arrival (`0x4fe865` → `0x50e0d0`).
 - `MeleePresentation::motion_clips` and `phase_travel_sound` admit slot 3 with
   `"z02"`/`"wd027"` (`weapon_subtype == 4`) or `"z01"`/`"wd026"` otherwise.
+
+**Long Kui (slot 2) bow ranged attack (`weapon_subtype == 5`, `melee_presentation.rs`).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x4fe70a..0x4fe75c`,
+`0x50e160..0x50e318`, `0x50e5f2..0x50e63f`, `0x50a2b0..0x50a475`,
+`0x50e737..0x50e772`, `0x50e947..0x50e99c`, `0x4ff062`) verified and wired:
+- `source < 5 && weapon_subtype == 5` stays at `rest`, faces the target in place
+  (`Phase::FaceTarget`, `0x50e160`), plays `"z01"` (`0x50e550`, skipping primary
+  marker and firing `hit_divisor` hits + `"wd024"` on secondary marker), and
+  restores `rest_yaw` + idle `"z04"` without blinking or touching model alpha.
+- Long Kui scythe (`weapon_subtype == 7`) remains gated on weapon/combat-group
+  alpha bindings (`MeleePresentation::clips`).
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 
