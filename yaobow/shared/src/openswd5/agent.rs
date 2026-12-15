@@ -319,7 +319,7 @@ pub fn build_snapshot(ctx: &Swd5DispatchCtx) -> StateSnapshot {
         // the `scene` field so callers can correlate map changes.
         snap.scene = context.current_map_id().to_string();
         // The VM is "running" whenever it isn't parked in a `sleep`.
-        snap.script_running = !context.is_sleeping();
+        snap.script_running = !context.is_vm_finished() && !context.is_sleeping();
         snap.movie_playing = context.is_movie_playing();
 
         // Live message-box text. `script_running` is the VM-level

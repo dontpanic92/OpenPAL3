@@ -198,6 +198,15 @@ impl<TContext> Lua5032Vm<TContext> {
         }
     }
 
+    /// Returns `true` once the coroutine's entry function has returned normally
+    /// (as opposed to being suspended in `lua_yield`).
+    pub fn is_coroutine_finished(&self) -> bool {
+        unsafe {
+            let mut ar: lua50_32_sys::lua_Debug = std::mem::zeroed();
+            lua50_32_sys::lua_getstack(self.thread, 0, &mut ar) == 0
+        }
+    }
+
     /// Enumerate the script's global table as `(name, value)` pairs,
     /// sorted by name.
     ///

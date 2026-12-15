@@ -1,4 +1,10 @@
-use std::{cell::RefCell, collections::HashMap, os::raw::c_char, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ffi::CString,
+    os::raw::c_char,
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 use encoding::{DecoderTrap, Encoding};
@@ -8,6 +14,7 @@ use radiance::{
     audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec},
     comdef::ISceneManager,
     input::{InputEngine, Key},
+    math::Vec3,
     radiance::UiManager,
     rendering::{ComponentFactory, Sprite, VideoPlayer},
     utils::{act_drop::ActDrop, interp_value::InterpValue},
@@ -15,7 +22,10 @@ use radiance::{
 
 use crate::scripting::lua50_32::Lua5032Vm;
 
-use super::{asset_loader::AssetLoader, scene::Swd5Scene};
+use super::{
+    asset_loader::{AssetLoader, strip_swd_tags},
+    scene::Swd5Scene,
+};
 
 pub struct SWD5Context {
     asset_loader: Rc<AssetLoader>,
@@ -30,6 +40,15 @@ pub struct SWD5Context {
     /// Current map id (set by `chang_map`). Surfaced to the agent
     /// snapshot as the `scene` field. `0` before the first map load.
     current_map_id: i32,
+    /// Story / event flags controlled by `fon`, `foff`, `isfon`.
+    flags: HashSet<i32>,
+    /// Active main role id (default `1` = Yanfeng in SWDHC).
+    main_role_id: i32,
+    /// Script-recorded `(map_id, position)` for roles placed via `chang_role_map`.
+    role_locations: HashMap<i32, (i32, Vec3)>,
+    player_locked: bool,
+    camera_mode: i32,
+    vm_finished: bool,
 
     bgm_source: Box<dyn AudioMemorySource>,
     sound_sources: HashMap<i32, RefCell<Box<dyn AudioMemorySource>>>,
@@ -41,6 +60,7 @@ pub struct SWD5Context {
     /// that closes the message box it accompanies.
     intro_pic: Option<IntroPic>,
     talk_msg: Option<TalkMsg>,
+    mission_msg: Option<String>,
 
     movie_texture: Option<TextureId>,
     actdrop: ActDrop,
@@ -69,12 +89,19 @@ impl SWD5Context {
             scene: None,
             sleep_sec: 0.,
             current_map_id: 0,
+            flags: HashSet::new(),
+            main_role_id: 1,
+            role_locations: HashMap::new(),
+            player_locked: false,
+            camera_mode: 0,
+            vm_finished: false,
             bgm_source,
             sound_sources: HashMap::new(),
             story_msg: None,
             story_pic: None,
             intro_pic: None,
             talk_msg: None,
+            mission_msg: None,
             movie_texture: None,
             actdrop: ActDrop::new(),
             anykey_down: false,
@@ -88,6 +115,14 @@ impl SWD5Context {
 
     pub fn is_sleeping(&self) -> bool {
         self.sleep_sec > 0.
+    }
+
+    pub fn set_vm_finished(&mut self, finished: bool) {
+        self.vm_finished = finished;
+    }
+
+    pub fn is_vm_finished(&self) -> bool {
+        self.vm_finished
     }
 
     /// Current map id, exposed to the agent-server state snapshot.
@@ -109,6 +144,10 @@ impl SWD5Context {
     pub fn dialog_text(&self) -> Option<(String, String)> {
         if let Some(talk) = self.talk_msg.as_ref() {
             return Some((talk.name.clone(), talk.text.clone()));
+        }
+
+        if let Some(mission) = self.mission_msg.as_ref() {
+            return Some(("Mission".to_string(), mission.clone()));
         }
 
         self.story_msg
@@ -237,12 +276,23 @@ impl SWD5Context {
         self.story_msg = None;
         self.talk_msg = None;
         self.intro_pic = None;
+        self.mission_msg = None;
+        if self.video_player.get_state() == radiance::video::VideoStreamState::Playing {
+            self.video_player.stop();
+        }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.finish_camera_anim();
+        }
     }
 
     pub fn update(&mut self, delta_sec: f32) {
         if self.is_sleeping() {
             self.sleep_sec -= delta_sec;
             self.anykey_down = self.anykey_down || self.anykey_down();
+        }
+
+        if let Some(scene) = self.scene.as_mut() {
+            scene.update(delta_sec);
         }
 
         self.actdrop.update(self.ui.ui(), delta_sec);
@@ -252,6 +302,7 @@ impl SWD5Context {
         self.update_intro_pic();
         self.update_storymsg();
         self.update_talkmsg();
+        self.update_missionmsg();
         self.update_video();
     }
 
@@ -283,17 +334,65 @@ impl SWD5Context {
 
         let ui = self.ui.ui();
         if let Some(talk_msg) = &self.talk_msg {
+            let (origin, box_size) = calc_43_box(ui);
+            let width = box_size[0] * 0.84;
+            let height = box_size[1] * 0.22;
+            let pos = [
+                origin[0] + (box_size[0] - width) * 0.5,
+                origin[1] + box_size[1] - height - box_size[1] * 0.05,
+            ];
+
+            let bg = ui.push_style_color(imgui::StyleColor::WindowBg, [0.05, 0.06, 0.10, 0.80]);
             ui.window("talk_msg")
-                .position([200., 200.], imgui::Condition::Always)
-                .size([800., 800.], imgui::Condition::Always)
+                .position(pos, imgui::Condition::Always)
+                .size([width, height], imgui::Condition::Always)
                 .movable(false)
                 .resizable(false)
                 .collapsible(false)
                 .title_bar(false)
-                .draw_background(false)
+                .scroll_bar(false)
                 .build(|| {
-                    ui.text(talk_msg.text.as_str());
+                    if !talk_msg.name.is_empty() {
+                        let color =
+                            ui.push_style_color(imgui::StyleColor::Text, [1.0, 0.88, 0.45, 1.0]);
+                        ui.text(talk_msg.name.as_str());
+                        color.pop();
+                        ui.separator();
+                    }
+                    ui.text_wrapped(talk_msg.text.as_str());
                 });
+            bg.pop();
+        }
+    }
+
+    fn update_missionmsg(&mut self) {
+        if self.anykey_down() {
+            self.mission_msg = None;
+        }
+
+        let ui = self.ui.ui();
+        if let Some(mission_msg) = &self.mission_msg {
+            let (origin, box_size) = calc_43_box(ui);
+            let width = box_size[0] * 0.72;
+            let height = box_size[1] * 0.14;
+            let pos = [
+                origin[0] + (box_size[0] - width) * 0.5,
+                origin[1] + box_size[1] * 0.40,
+            ];
+
+            let bg = ui.push_style_color(imgui::StyleColor::WindowBg, [0.10, 0.07, 0.04, 0.88]);
+            ui.window("mission_msg")
+                .position(pos, imgui::Condition::Always)
+                .size([width, height], imgui::Condition::Always)
+                .movable(false)
+                .resizable(false)
+                .collapsible(false)
+                .title_bar(false)
+                .scroll_bar(false)
+                .build(|| {
+                    ui.text_wrapped(mission_msg.as_str());
+                });
+            bg.pop();
         }
     }
 
@@ -432,15 +531,21 @@ impl SWD5Context {
                 .pressed()
     }
 
-    fn isfon(&mut self, _f: f64) -> i32 {
-        0
+    fn isfon(&mut self, f: f64) -> i32 {
+        self.flags.contains(&(f as i32)) as i32
     }
 
-    fn fon(&mut self, _f: f64) {}
+    fn fon(&mut self, f: f64) {
+        self.flags.insert(f as i32);
+    }
 
-    fn foff(&mut self, _f: f64) {}
+    fn foff(&mut self, f: f64) {
+        self.flags.remove(&(f as i32));
+    }
 
-    fn lock_player(&mut self, _f: f64) {}
+    fn lock_player(&mut self, f: f64) {
+        self.player_locked = f != 0.;
+    }
 
     fn dark(&mut self, speed: f64) {
         self.actdrop
@@ -452,11 +557,32 @@ impl SWD5Context {
             .set_darkness(InterpValue::new(1., 0., 0.1 * speed as f32));
     }
 
-    fn chang_map(&mut self, map_id: f64, _x: f64, _y: f64, _z: f64) {
+    fn chang_map(&mut self, map_id: f64, x: f64, y: f64, z: f64) {
         let map_id = map_id as i32;
+        let player_pos = Vec3::new(x as f32, y as f32, z as f32);
+
+        if self.current_map_id == map_id && self.scene.is_some() {
+            if let Some(scene) = self.scene.as_mut() {
+                scene.spawn_or_move_role(&self.asset_loader, self.main_role_id, player_pos);
+            }
+            self.role_locations
+                .insert(self.main_role_id, (map_id, player_pos));
+            return;
+        }
+
         let scene = Swd5Scene::load(&self.asset_loader, map_id);
         match scene {
-            Ok(scene) => {
+            Ok(mut scene) => {
+                // Place main role and any roles previously assigned to this map.
+                scene.spawn_or_move_role(&self.asset_loader, self.main_role_id, player_pos);
+                self.role_locations
+                    .insert(self.main_role_id, (map_id, player_pos));
+                for (&role_id, &(role_map, pos)) in &self.role_locations {
+                    if role_id != self.main_role_id && role_map == map_id {
+                        scene.spawn_or_move_role(&self.asset_loader, role_id, pos);
+                    }
+                }
+
                 self.scene_manager.pop_scene();
                 self.scene_manager.push_scene(scene.scene.clone());
 
@@ -467,9 +593,15 @@ impl SWD5Context {
         }
     }
 
-    fn wait_camera(&mut self) {}
+    fn iscamera_run(&mut self) -> i32 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.is_camera_running() as i32)
+    }
 
-    fn camera_mode(&mut self, _mode: f64) {}
+    fn camera_mode(&mut self, mode: f64) {
+        self.camera_mode = mode as i32;
+    }
 
     fn story_music_off(&mut self, _f1: f64, _f2: f64) {
         self.bgm_source.stop();
@@ -486,11 +618,73 @@ impl SWD5Context {
         }
     }
 
-    fn chang_role_map(&mut self, _map_id: f64, _f2: f64, _f3: f64, _f4: f64) {}
+    fn chang_role_map(&mut self, role_id: f64, map_id: f64, x: f64, y: f64, z: f64) {
+        let role_id = role_id as i32;
+        let map_id = map_id as i32;
+        let pos = Vec3::new(x as f32, y as f32, z as f32);
+        self.role_locations.insert(role_id, (map_id, pos));
+        if map_id == self.current_map_id {
+            if let Some(scene) = self.scene.as_mut() {
+                scene.spawn_or_move_role(&self.asset_loader, role_id, pos);
+            }
+        }
+    }
 
-    fn set_motion(&mut self, _f1: f64, _f2: f64) {}
+    fn set_motion(&mut self, role_id: f64, motion_id: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_motion(&self.asset_loader, role_id as i32, motion_id as i32);
+        }
+    }
 
-    fn set_walks(&mut self, _f1: f64, _f2: f64) {}
+    fn isrole_motion(&mut self, role_id: f64) -> i32 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.is_role_motion_playing(role_id as i32) as i32)
+    }
+
+    fn set_walks(&mut self, _role_id: f64, _speed: f64) {}
+
+    fn hide_role(&mut self, role_id: f64, visible: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_visible(role_id as i32, visible != 0.);
+        }
+    }
+
+    fn set_dir(&mut self, role_id: f64, dir: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_dir(role_id as i32, dir as f32);
+        }
+    }
+
+    fn set_role_watch_move(&mut self, _role_id: f64, _mode: f64) {}
+
+    fn set_role_watch_back(&mut self, _role_id: f64) {}
+
+    fn use_role_weapon(&mut self, _role_id: f64, _enabled: f64) {}
+
+    fn get_mainrole(&mut self) -> i32 {
+        self.main_role_id
+    }
+
+    fn role_name_big5(&self, role_id: i32) -> CString {
+        let name = self
+            .asset_loader
+            .load_role_name(role_id)
+            .unwrap_or_default();
+        let bytes = encoding::all::BIG5_2003
+            .encode(&name, encoding::EncoderTrap::Ignore)
+            .unwrap_or_default();
+        CString::new(bytes).unwrap_or_default()
+    }
+
+    fn missionmsg(&mut self, mission_id: f64, _mode: f64) {
+        let id = mission_id as i32;
+        let text = self
+            .asset_loader
+            .load_mission_text(id)
+            .unwrap_or_else(|| format!("Mission #{id}"));
+        self.mission_msg = Some(text);
+    }
 
     fn play_sound(&mut self, sound_id: f64, _volume: f64) {
         let sound_id = sound_id as i32;
@@ -515,7 +709,7 @@ impl SWD5Context {
     }
 
     fn storymsg(&mut self, text: *const c_char) {
-        let text = decode_big5(text);
+        let text = strip_swd_tags(&decode_big5(text));
         let [width, height] = self.ui.ui().io().display_size;
 
         self.story_msg = Some(StoryMsg {
@@ -525,14 +719,14 @@ impl SWD5Context {
     }
 
     fn talkmsg(&mut self, name: *const c_char, text: *const c_char) {
-        let name = decode_big5(name);
-        let text = decode_big5(text);
+        let name = strip_swd_tags(&decode_big5(name));
+        let text = strip_swd_tags(&decode_big5(text));
 
         self.talk_msg = Some(TalkMsg { name, text });
     }
 
     fn storymsgpos(&mut self, text: *const c_char, x: f64, y: f64) {
-        let text = decode_big5(text);
+        let text = strip_swd_tags(&decode_big5(text));
         let (start, size) = calc_43_box(self.ui.ui());
         let x = x as f32 / 960. * size[0];
         let y = y as f32 / 720. * size[1];
@@ -578,17 +772,31 @@ impl SWD5Context {
     }
 
     fn set_camera_src_pos(&mut self, x: f64, y: f64, z: f64) {
-        let scene = self.scene.as_mut().unwrap();
-        scene.set_camera_lookat(x as f32, y as f32, z as f32);
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_camera_lookat(x as f32, y as f32, z as f32);
+        }
     }
 
     fn set_camera_pos(&mut self, x: f64, y: f64, z: f64) {
-        println!("set_camera_pos({}, {}, {})", x, y, z);
+        // `camerainfo` passes `(0, 0, 0)` when using orbit mode (`set_view_camera`).
+        if x == 0. && y == 0. && z == 0. {
+            return;
+        }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_camera_pos(x as f32, y as f32, z as f32);
+        }
     }
 
-    fn chang_camera_view(&mut self, dx: f64, dy: f64, dis: f64, _time: f64) {
-        let scene = self.scene.as_mut().unwrap();
-        scene.set_camera_delta(dx as f32, dy as f32, dis as f32);
+    fn chang_camera_view(&mut self, dx: f64, dy: f64, dis: f64, time: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.start_camera_view(dx as f32, dy as f32, dis as f32, time as f32);
+        }
+    }
+
+    fn chang_camera_rot(&mut self, dx: f64, dy: f64, speed: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.start_camera_rot(dx as f32, dy as f32, speed as f32);
+        }
     }
 
     fn set_role_face_motion(&mut self, _role: f64, _face_motion: f64) {}
@@ -674,17 +882,26 @@ pub fn create_lua_vm(
     def_func!(vm, undark, speed: number);
     vm.register("sleep", Some(sleep));
     def_func!(vm, chang_map, map: number, x: number, y: number, z: number);
-    def_func!(vm, wait_camera);
+    def_func!(vm, iscamera_run -> number);
     def_func!(vm, camera_mode, f: number);
     def_func!(vm, story_music_off, f1: number, f2: number);
     def_func!(vm, story_music, music_id: number, f2: number, f3: number, f4: number, f5: number, f6: number);
-    def_func!(vm, chang_role_map, map_id: number, f2: number, f3: number, f4: number);
-    def_func!(vm, set_motion, f1: number, f2: number);
-    def_func!(vm, set_walks, f1: number, f2: number);
+    def_func!(vm, chang_role_map, role_id: number, map_id: number, x: number, y: number, z: number);
+    def_func!(vm, set_motion, role_id: number, motion_id: number);
+    def_func!(vm, isrole_motion, role_id: number -> number);
+    def_func!(vm, set_walks, role_id: number, speed: number);
+    def_func!(vm, hide_role, role_id: number, visible: number);
+    def_func!(vm, set_dir, role_id: number, dir: number);
+    def_func!(vm, set_role_watch_move, role_id: number, mode: number);
+    def_func!(vm, set_role_watch_back, role_id: number);
+    def_func!(vm, use_role_weapon, role_id: number, enabled: number);
+    def_func!(vm, get_mainrole -> number);
+    vm.register("get_rolename", Some(get_rolename));
     def_func!(vm, play_sound, sound_id: number, volume: number);
     def_func!(vm, storymsg, text: string);
     def_func!(vm, storymsgpos, text: string, x: number, y: number);
     def_func!(vm, talkmsg, name: string, text: string);
+    def_func!(vm, missionmsg, mission_id: number, mode: number);
     def_func!(vm, anykey -> number);
     def_func!(vm, openstorypic, pic_id: number);
     def_func!(vm, intromsg, pic_id: number, x: number, y: number);
@@ -695,6 +912,7 @@ pub fn create_lua_vm(
     def_func!(vm, set_camera_src_pos, x: number, y: number, z: number);
     def_func!(vm, set_camera_pos, x: number, y: number, z: number);
     def_func!(vm, chang_camera_view, dx: number, dy: number, dis: number, time: number);
+    def_func!(vm, chang_camera_rot, dx: number, dy: number, speed: number);
     def_func!(vm, set_role_face_motion, role: number, face_motion: number);
 
     Ok(vm)
@@ -716,17 +934,26 @@ pub const RESERVED_GLOBAL_NAMES: &[&str] = &[
     "undark",
     "sleep",
     "chang_map",
-    "wait_camera",
+    "iscamera_run",
     "camera_mode",
     "story_music_off",
     "story_music",
     "chang_role_map",
     "set_motion",
+    "isrole_motion",
     "set_walks",
+    "hide_role",
+    "set_dir",
+    "set_role_watch_move",
+    "set_role_watch_back",
+    "use_role_weapon",
+    "get_mainrole",
+    "get_rolename",
     "play_sound",
     "storymsg",
     "storymsgpos",
     "talkmsg",
+    "missionmsg",
     "anykey",
     "openstorypic",
     "intromsg",
@@ -737,6 +964,7 @@ pub const RESERVED_GLOBAL_NAMES: &[&str] = &[
     "set_camera_src_pos",
     "set_camera_pos",
     "chang_camera_view",
+    "chang_camera_rot",
     "set_role_face_motion",
     // Lua 5.0 stdlib (base / table / io / string / math / debug / loadlib).
     "_G",
@@ -789,6 +1017,19 @@ extern "C" fn sleep(state: *mut lua_State) -> i32 {
         lua50_32_sys::lua_pushnumber(state, delay);
         lua50_32_sys::lua_yield(state, 1)
     }
+}
+
+extern "C" fn get_rolename(state: *mut lua_State) -> i32 {
+    unsafe {
+        let v = lua50_32_sys::lua_touserdata(state, lua50_32_sys::LUA_GLOBALSINDEX - 1);
+        let context = &*(v as *const RefCell<SWD5Context>);
+        let role_id = lua50_32_sys::lua_tonumber(state, 1) as i32;
+        lua50_32_sys::lua_remove(state, 1);
+        let name = context.borrow().role_name_big5(role_id);
+        lua50_32_sys::lua_pushstring(state, name.as_ptr());
+        log::warn!("get_rolename({}) -> {:?}", role_id, name);
+    }
+    1
 }
 
 /// Rejection message for a `/v1/script/eval` call naming a function

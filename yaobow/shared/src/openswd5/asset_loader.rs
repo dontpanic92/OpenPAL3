@@ -13,13 +13,15 @@ use fileformats::{
     swd5::{
         atp::{AtpEntry, AtpEntryData4, AtpFile},
         fld::Fld,
+        gll::GllFile,
         map::Map,
         mapsdat::{MapData, MapsData},
     },
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
-    comdef::IScene,
+    comdef::{IEntity, IScene},
+    components::mesh::skinned_mesh::AnimKeyFrame,
     rendering::{ComponentFactory, Sprite},
     scene::CoreScene,
     utils::SeekRead,
@@ -29,6 +31,7 @@ use crate::{
     GameType,
     loaders::{
         Swd5TextureResolver,
+        anm::load_anm,
         dff::{DffLoaderConfig, create_entity_from_dff_model},
     },
 };
@@ -39,6 +42,7 @@ pub struct AssetLoader {
     component_factory: Rc<dyn ComponentFactory>,
     index: Vec<Option<AtpEntry>>,
     maps: Vec<MapData>,
+    missions: Option<GllFile>,
     texture_resolver: Swd5TextureResolver,
 }
 
@@ -50,6 +54,7 @@ impl AssetLoader {
     ) -> Rc<Self> {
         let index = Self::load_index(&vfs).unwrap();
         let maps = Self::load_map_data(&vfs, game).unwrap();
+        let missions = Self::load_missions(&vfs);
 
         Rc::new(Self {
             game,
@@ -57,6 +62,7 @@ impl AssetLoader {
             component_factory,
             index,
             maps,
+            missions,
             texture_resolver: Swd5TextureResolver {},
         })
     }
@@ -125,6 +131,136 @@ impl AssetLoader {
         let scene = CoreScene::create();
         scene.add_entity(dff);
         Ok(scene)
+    }
+
+    fn atp_entry(&self, id: i32) -> Option<&AtpEntry> {
+        if id <= 0 {
+            return None;
+        }
+        self.index.get((id - 1) as usize)?.as_ref()
+    }
+
+    pub fn load_role_name(&self, role_id: i32) -> Option<String> {
+        let entry = self.atp_entry(role_id)?;
+        let name = entry.data2.as_ref()?.name.as_ref()?;
+        Some(name.to_string())
+    }
+
+    pub fn load_mission_text(&self, mission_id: i32) -> Option<String> {
+        if mission_id < 0 {
+            return None;
+        }
+        let raw = self.missions.as_ref()?.record(mission_id as usize)?;
+        if raw.is_empty() {
+            return None;
+        }
+        Some(decode_gll_string(raw))
+    }
+
+    pub fn load_role_dff(&self, role_id: i32) -> anyhow::Result<ComRc<IEntity>> {
+        let entry = self
+            .atp_entry(role_id)
+            .ok_or_else(|| anyhow::anyhow!("No ATP entry for role {role_id}"))?;
+        let d41 = match entry.data4.as_ref() {
+            Some(AtpEntryData4::Data1(d41)) => d41,
+            _ => anyhow::bail!("Role {role_id} does not have a Data1 model payload"),
+        };
+        let raw_path = d41
+            .file
+            .as_ref()
+            .and_then(|f| f.path.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("Role {role_id} has no model path"))?
+            .to_string();
+
+        let vfs_path = self.resolve_model_path(&raw_path)?;
+        create_entity_from_dff_model(
+            &self.component_factory,
+            &self.vfs,
+            &vfs_path,
+            format!("role_{role_id}"),
+            true,
+            &DffLoaderConfig {
+                texture_resolver: &self.texture_resolver,
+                keep_right_to_render_only: false,
+                force_unique_materials: false,
+                ignore_root_frame_translation: false,
+                bsp_lightmap_tint: None,
+                dynamic_lighting: false,
+                normal_maps: false,
+                fog_exempt: false,
+                foliage_resolver: None,
+            },
+        )
+    }
+
+    /// Load a role's motion keyframes and whether the motion loops
+    /// (`unknown5 == u32::MAX` or `0` in the ATP sub-file record).
+    pub fn load_role_motion(
+        &self,
+        role_id: i32,
+        motion_id: i32,
+    ) -> anyhow::Result<(Vec<Vec<AnimKeyFrame>>, bool)> {
+        let entry = self
+            .atp_entry(role_id)
+            .ok_or_else(|| anyhow::anyhow!("No ATP entry for role {role_id}"))?;
+        let d41 = match entry.data4.as_ref() {
+            Some(AtpEntryData4::Data1(d41)) => d41,
+            _ => anyhow::bail!("Role {role_id} does not have a Data1 payload"),
+        };
+        let sub_file = d41
+            .sub_files
+            .as_ref()
+            .and_then(|subs| subs.iter().find(|sf| sf.unknown3 == Some(motion_id as u32)))
+            .ok_or_else(|| anyhow::anyhow!("Motion {motion_id} not found for role {role_id}"))?;
+        let raw_path = sub_file
+            .path
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Motion {motion_id} for role {role_id} has no path"))?
+            .to_string();
+        let file_name = extract_file_name(&raw_path).ok_or_else(|| {
+            anyhow::anyhow!("Invalid motion path for role {role_id}/{motion_id}: {raw_path}")
+        })?;
+
+        let vfs_path = self.resolve_fmb_path("/Motion/Model", file_name)?;
+        let keyframes = load_anm(&self.vfs, &vfs_path)?;
+        let looping = sub_file
+            .unknown5
+            .map_or(true, |count| count == u32::MAX || count == 0);
+        Ok((keyframes, looping))
+    }
+
+    fn resolve_model_path(&self, raw_path: &str) -> anyhow::Result<String> {
+        let normalized = raw_path
+            .trim()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_string();
+        if !normalized.is_empty() {
+            let loose = format!("/Model/{normalized}");
+            if self.vfs.open(&loose).is_ok() {
+                return Ok(loose);
+            }
+            let loose_lower = format!("/Model/{}", normalized.to_ascii_lowercase());
+            if self.vfs.open(&loose_lower).is_ok() {
+                return Ok(loose_lower);
+            }
+        }
+        let file_name = extract_file_name(raw_path)
+            .ok_or_else(|| anyhow::anyhow!("Invalid model path: {raw_path}"))?;
+        self.resolve_fmb_path("/Model/Model", file_name)
+    }
+
+    fn resolve_fmb_path(&self, mount: &str, file_name: &str) -> anyhow::Result<String> {
+        let exact = format!("{mount}/{file_name}");
+        if self.vfs.open(&exact).is_ok() {
+            return Ok(exact);
+        }
+        let lower = format!("{mount}/{}", file_name.to_ascii_lowercase());
+        if self.vfs.open(&lower).is_ok() {
+            return Ok(lower);
+        }
+        anyhow::bail!("FMB asset not found: {exact}")
     }
 
     pub fn load_story_pic(&self, pic_id: i32) -> anyhow::Result<Sprite> {
@@ -225,6 +361,17 @@ impl AssetLoader {
         Ok(entries)
     }
 
+    fn load_missions(vfs: &MiniFs) -> Option<GllFile> {
+        let content = vfs.read_to_end("/Script/Mission.GLL").ok()?;
+        match GllFile::read(&content) {
+            Ok(gll) => Some(gll),
+            Err(e) => {
+                log::warn!("Failed to parse /Script/Mission.GLL: {}", e);
+                None
+            }
+        }
+    }
+
     pub fn load_map_data(vfs: &MiniFs, game: GameType) -> anyhow::Result<Vec<MapData>> {
         let path = match game {
             GameType::SWD5 => "/Script/MAPS.DAT",
@@ -237,5 +384,63 @@ impl AssetLoader {
         let mut reader = Cursor::new(content);
         let data = MapsData::read(&mut reader)?;
         Ok(data.maps)
+    }
+}
+
+fn extract_file_name(path: &str) -> Option<&str> {
+    path.rsplit(['\\', '/']).next().filter(|s| !s.is_empty())
+}
+
+fn decode_gll_string(raw: &[u8]) -> String {
+    // SWDHC GLL string records end with `%Q\xff\xff` (4-byte control trailer).
+    let trimmed = raw
+        .strip_suffix(&[b'%', b'Q', 0xFF, 0xFF])
+        .or_else(|| raw.strip_suffix(&[0xFF, 0xFF]))
+        .unwrap_or(raw);
+    let decoded = encoding::all::BIG5_2003
+        .decode(trimmed, DecoderTrap::Ignore)
+        .unwrap_or_default();
+    strip_swd_tags(&decoded)
+}
+
+/// Strip inline SWD5/SWDHC markup tags such as `~[CF00]` (color) and `~[R]` (reset).
+pub(crate) fn strip_swd_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find("~[") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 2..];
+        if let Some(close) = after.find(']') {
+            rest = &after[close + 1..];
+        } else {
+            out.push_str(&rest[idx..]);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_swd_tags_removes_color_and_reset_markup() {
+        assert_eq!(
+            strip_swd_tags("將任務告知：~[CF00]游兆~[R]、~[CF00]徒維~[R]"),
+            "將任務告知：游兆、徒維"
+        );
+        assert_eq!(strip_swd_tags("plain text"), "plain text");
+        assert_eq!(strip_swd_tags("unclosed ~[CF00 tag"), "unclosed ~[CF00 tag");
+    }
+
+    #[test]
+    fn decode_gll_string_strips_trailer_and_tags() {
+        let mut raw = encoding::all::BIG5_2003
+            .encode("~[CF00]橫艾~[R]", encoding::EncoderTrap::Strict)
+            .unwrap();
+        raw.extend_from_slice(&[b'%', b'Q', 0xFF, 0xFF]);
+        assert_eq!(decode_gll_string(&raw), "橫艾");
     }
 }

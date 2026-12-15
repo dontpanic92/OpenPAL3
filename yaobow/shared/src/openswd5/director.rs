@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 use radiance::{
@@ -21,6 +24,7 @@ use super::{
 
 pub struct OpenSWD5Director {
     vm: Lua5032Vm<SWD5Context>,
+    vm_finished: Cell<bool>,
     context: Rc<RefCell<SWD5Context>>,
     // Reserved for free-fly camera control wiring; kept to preserve the
     // controller's lifetime even though no path drives it yet.
@@ -55,6 +59,7 @@ impl OpenSWD5Director {
 
         Self {
             vm,
+            vm_finished: Cell::new(false),
             context,
             control: FreeViewController::new(input),
             #[cfg(feature = "agent")]
@@ -115,10 +120,16 @@ impl IDirectorImpl for OpenSWD5Director {
             self.context.borrow_mut().fast_forward_skip();
         }
 
-        if advance && !self.context.borrow().is_sleeping() {
+        if advance && !self.vm_finished.get() && !self.context.borrow().is_sleeping() {
             let sleep = self.vm.execute().unwrap();
-            let sleep = if fast_forward { 0. } else { sleep * 0.1 };
-            self.context.borrow_mut().sleep(sleep);
+            if self.vm.is_coroutine_finished() {
+                log::info!("SWD5 script coroutine finished normally");
+                self.vm_finished.set(true);
+                self.context.borrow_mut().set_vm_finished(true);
+            } else {
+                let sleep = if fast_forward { 0. } else { sleep * 0.1 };
+                self.context.borrow_mut().sleep(sleep);
+            }
         }
 
         None
