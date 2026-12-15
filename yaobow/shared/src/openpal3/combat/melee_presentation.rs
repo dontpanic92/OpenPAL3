@@ -233,9 +233,6 @@ impl MeleePresentation {
         source: usize,
         actor: &PhysicalActor,
     ) -> Result<(&'static str, &'static str, &'static str)> {
-        if game != crate::GameType::PAL3A && source == 2 && actor.weapon_subtype != 5 {
-            bail!("Long Kui still requires weapon and combat-group alpha bindings");
-        }
         Self::motion_clips_with(game, source, actor)
     }
 
@@ -1354,7 +1351,7 @@ mod tests {
         assert_eq!(weapons.len(), 2);
         let (mut commands, mut melee, _, _) =
             blink_melee_on_entity(2, false, entity.clone(), controller.clone());
-        assert!(MeleePresentation::preflight_actor(commands.battle(), 2, &entity).is_err());
+        MeleePresentation::preflight_actor(commands.battle(), 2, &entity).unwrap();
         let mut particles = 0;
         let mut hits = 0;
         let mut sounds = vec![];
@@ -1401,7 +1398,7 @@ mod tests {
     fn blink_melee_dispatches_followup_and_rest_on_separate_scans_and_hits_only_at_markers() {
         let (mut commands, mut melee, entity, controller) = blink_melee(2, false);
         let role = controller.inner::<RoleController>();
-        assert!(MeleePresentation::preflight_actor(commands.battle(), 2, &entity).is_err());
+        MeleePresentation::preflight_actor(commands.battle(), 2, &entity).unwrap();
         assert_eq!(melee.tasks.tasks().len(), 2);
         assert!(matches!(
             melee.tasks.tasks()[0].payload,
@@ -1953,8 +1950,14 @@ mod tests {
             Some("wd023"),
         );
         assert_eq!(party_attack_sound(1, 0, false, 0, markers), None);
-        let actor = PhysicalActor::new(1, Default::default(), Default::default());
+        let mut actor = PhysicalActor::new(1, Default::default(), Default::default());
         assert!(MeleePresentation::clips(2, &actor).is_err());
+        actor.weapon_subtype = 7;
+        assert_eq!(
+            MeleePresentation::clips(2, &actor).unwrap(),
+            ("z02", "z03", "z04")
+        );
+        actor.weapon_subtype = 0;
         assert_eq!(
             MeleePresentation::clips(3, &actor).unwrap(),
             ("z01", "z03", "z04")

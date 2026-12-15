@@ -81,6 +81,8 @@ pub struct GlobalState {
     crt_rng_seed: u32,
     default_scene_bgm: HashMap<String, String>,
     default_combat_bgm: HashMap<String, String>,
+    current_bgm: Option<String>,
+    pre_combat_bgm: Option<String>,
     video_player: Box<VideoPlayer>,
     audio_mix: Arc<Pal3AudioMix>,
 
@@ -127,6 +129,8 @@ impl GlobalState {
             crt_rng_seed: if cfg!(test) { 6 } else { rand::random() },
             default_scene_bgm,
             default_combat_bgm,
+            current_bgm: None,
+            pre_combat_bgm: None,
             video_player,
             audio_mix,
             pass_through_wall: false,
@@ -275,6 +279,7 @@ impl GlobalState {
         let data = self.asset_mgr.load_music_data(name);
         self.bgm_source.set_data(data, AudioCodec::Mp3);
         self.bgm_source.play(true);
+        self.current_bgm = Some(name.to_owned());
     }
 
     pub fn combat_bgm(&self, scene_name: &str) -> Option<&str> {
@@ -294,9 +299,34 @@ impl GlobalState {
         let Ok(data) = self.asset_mgr.try_load_music_data(&name) else {
             return false;
         };
+        if self.pre_combat_bgm.is_none() {
+            self.pre_combat_bgm = self.current_bgm.clone();
+        }
         self.bgm_source.set_data(data, AudioCodec::Mp3);
         self.bgm_source.play(true);
         true
+    }
+
+    /// Restore adventure BGM after returning from battle (matching native
+    /// `SoundMgr` resuming scene/script stream 0/2 when combat stream 1 stops).
+    pub fn restore_adventure_bgm(&mut self) {
+        self.bgm_source.stop();
+        if let Some(name) = self.pre_combat_bgm.take() {
+            if let Ok(data) = self.asset_mgr.try_load_music_data(&name) {
+                self.bgm_source.set_data(data, AudioCodec::Mp3);
+                self.bgm_source.play(true);
+                self.current_bgm = Some(name);
+                return;
+            }
+        }
+        self.current_bgm = None;
+        let has_scene = {
+            let p_state = self.persistent_state.borrow();
+            p_state.scene_name().is_some() && p_state.sub_scene_name().is_some()
+        };
+        if has_scene {
+            self.play_default_bgm();
+        }
     }
 
     pub fn play_default_bgm(&mut self) {
@@ -322,12 +352,18 @@ impl GlobalState {
                 self.play_bgm(&name);
             } else {
                 self.bgm_source.stop();
+                self.current_bgm = None;
             }
         }
     }
 
     pub fn bgm_source(&mut self) -> &mut dyn AudioSource {
         self.bgm_source.as_mut()
+    }
+
+    #[cfg(test)]
+    pub fn current_bgm(&self) -> Option<&str> {
+        self.current_bgm.as_deref()
     }
 
     pub fn advance_ending_music(

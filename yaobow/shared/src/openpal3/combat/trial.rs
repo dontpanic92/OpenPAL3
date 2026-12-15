@@ -369,6 +369,7 @@ impl ActiveTrial {
         if matches!(action, BattleReturn::ContinueStory { .. }) {
             scenes.pop_scene();
             self.adventure.set_active(self.adventure_active);
+            state.restore_adventure_bgm();
         }
         log::info!(
             "PAL3 combat trial settled: {:?}, {outcome:?}, return={action:?}",

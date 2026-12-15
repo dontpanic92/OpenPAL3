@@ -1055,12 +1055,15 @@ fn run_shipped_ordinary_world_encounter_trial(
     ));
     let data = assets.stats_data();
     let mut persistent = PersistentState::new(game_name.to_owned());
+    persistent.set_scene_name(scene_name.to_owned(), sub_scene.to_owned());
     for _ in 0..25 {
         assert!(persistent.advance_level(0, &data));
     }
     persistent.stats_mut().fill_all_resources(&data);
     let persistent = Rc::new(RefCell::new(persistent));
     let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent);
+    state.play_default_bgm();
+    let expected_scene_bgm = state.current_bgm().map(str::to_owned);
     state.story_battle_mut().enable_trial();
     assert!(
         state.combat_bgm(scene_name).is_some(),
@@ -1198,6 +1201,11 @@ fn run_shipped_ordinary_world_encounter_trial(
     }
     assert!(driver.active.is_none());
     assert!(adventure.is_active());
+    assert_eq!(
+        state.current_bgm(),
+        expected_scene_bgm.as_deref(),
+        "{game_name} adventure BGM must be restored after battle settlement"
+    );
     assert!(
         !monster_entity.visible(),
         "{game_name} defeated world monster must be retired after battle settlement"
