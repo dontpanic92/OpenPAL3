@@ -164,6 +164,13 @@ impl ImguiRenderer {
         };
 
         if draw_data.total_idx_count > 0 {
+            #[cfg(target_os = "ios")]
+            if draw_data.draw_lists_count() > 1 && draw_data.total_vtx_count <= u16::MAX as i32 {
+                self.cmd_draw_merged_zero_base_vertex(command_buffer, draw_data);
+            } else {
+                self.renderer.cmd_draw(command_buffer, draw_data).unwrap();
+            }
+            #[cfg(not(target_os = "ios"))]
             self.renderer.cmd_draw(command_buffer, draw_data).unwrap();
         }
         let descriptors = images
@@ -172,6 +179,86 @@ impl ImguiRenderer {
             .collect::<Vec<_>>();
         self.additive
             .draw(command_buffer, draw_data, &images, &descriptors);
+    }
+
+    /// Flatten multiple ImGui draw lists into a single temporary `ImDrawList`
+    /// with rebased `u16` indices so `vkCmdDrawIndexed` always uses
+    /// `vertexOffset == 0` (required by iOS Simulator's `GPU Family Apple 2`).
+    #[cfg(target_os = "ios")]
+    fn cmd_draw_merged_zero_base_vertex(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        draw_data: &DrawData,
+    ) {
+        let mut merged_vtx: Vec<sys::ImDrawVert> =
+            Vec::with_capacity(draw_data.total_vtx_count as usize);
+        let mut merged_idx: Vec<sys::ImDrawIdx> =
+            Vec::with_capacity(draw_data.total_idx_count as usize);
+        let mut merged_cmd: Vec<sys::ImDrawCmd> = Vec::new();
+
+        unsafe {
+            let raw_data = &*(draw_data as *const DrawData as *const sys::ImDrawData);
+            let list_ptrs =
+                std::slice::from_raw_parts(raw_data.CmdLists, raw_data.CmdListsCount as usize);
+            for &list_ptr in list_ptrs {
+                let list = &*list_ptr;
+                let base_vtx = merged_vtx.len() as u32;
+                let base_idx = merged_idx.len() as u32;
+
+                let vtx =
+                    std::slice::from_raw_parts(list.VtxBuffer.Data, list.VtxBuffer.Size as usize);
+                let idx =
+                    std::slice::from_raw_parts(list.IdxBuffer.Data, list.IdxBuffer.Size as usize);
+                let cmds =
+                    std::slice::from_raw_parts(list.CmdBuffer.Data, list.CmdBuffer.Size as usize);
+
+                merged_vtx.extend_from_slice(vtx);
+                merged_idx.extend(idx.iter().map(|&i| (i as u32 + base_vtx) as sys::ImDrawIdx));
+                for cmd in cmds {
+                    let mut c = *cmd;
+                    // Rebase indices if the individual draw command had its own VtxOffset.
+                    if c.VtxOffset != 0 {
+                        let start = (base_idx + c.IdxOffset) as usize;
+                        let end = start + c.ElemCount as usize;
+                        for elem in &mut merged_idx[start..end] {
+                            *elem = (*elem as u32 + c.VtxOffset) as sys::ImDrawIdx;
+                        }
+                        c.VtxOffset = 0;
+                    }
+                    c.IdxOffset += base_idx;
+                    merged_cmd.push(c);
+                }
+            }
+
+            let mut merged_list: sys::ImDrawList = std::mem::zeroed();
+            merged_list.VtxBuffer = sys::ImVector_ImDrawVert {
+                Size: merged_vtx.len() as std::ffi::c_int,
+                Capacity: merged_vtx.capacity() as std::ffi::c_int,
+                Data: merged_vtx.as_mut_ptr(),
+            };
+            merged_list.IdxBuffer = sys::ImVector_ImDrawIdx {
+                Size: merged_idx.len() as std::ffi::c_int,
+                Capacity: merged_idx.capacity() as std::ffi::c_int,
+                Data: merged_idx.as_mut_ptr(),
+            };
+            merged_list.CmdBuffer = sys::ImVector_ImDrawCmd {
+                Size: merged_cmd.len() as std::ffi::c_int,
+                Capacity: merged_cmd.capacity() as std::ffi::c_int,
+                Data: merged_cmd.as_mut_ptr(),
+            };
+
+            let mut list_ptr: *mut sys::ImDrawList = &mut merged_list;
+            let merged_raw = sys::ImDrawData {
+                Valid: true,
+                CmdListsCount: 1,
+                TotalIdxCount: merged_idx.len() as std::ffi::c_int,
+                TotalVtxCount: merged_vtx.len() as std::ffi::c_int,
+                CmdLists: &mut list_ptr,
+                ..*raw_data
+            };
+            let merged_ref = &*(&merged_raw as *const sys::ImDrawData as *const DrawData);
+            self.renderer.cmd_draw(command_buffer, merged_ref).unwrap();
+        }
     }
 }
 

@@ -16,24 +16,38 @@ pub struct ImguiPlatform {
     context: Rc<RefCell<Context>>,
     window: Rc<Window>,
     active_touch: Option<u64>,
+    touch_controls: Rc<RefCell<crate::input::TouchControls>>,
+}
+
+fn window_logical_size(window: &Window) -> (f32, f32) {
+    let scale = window.scale_factor().max(1.0) as f32;
+    // On iOS `inner_size()` subtracts safe-area insets while `CAMetalLayer`
+    // covers the full view bounds (`outer_size()`).
+    #[cfg(target_os = "ios")]
+    let size = window.outer_size();
+    #[cfg(not(target_os = "ios"))]
+    let size = window.inner_size();
+    (size.width as f32 / scale, size.height as f32 / scale)
 }
 
 impl ImguiPlatform {
     pub fn new(context: Rc<RefCell<Context>>, platform: &mut Platform) -> Rc<RefCell<Self>> {
         let window = platform.get_window().clone();
+        let touch_controls = platform.touch_controls();
         {
             let mut ctx = context.borrow_mut();
             let io = ctx.io_mut();
-            let scale = window.scale_factor().max(1.0) as f32;
-            let size = window.inner_size();
-            io.display_size = [size.width as f32 / scale, size.height as f32 / scale];
+            let (lw, lh) = window_logical_size(&window);
+            io.display_size = [lw, lh];
             io.display_framebuffer_scale = [1.0, 1.0];
+            touch_controls.borrow_mut().set_display_size(lw, lh);
         }
 
         let imgui_platform = Rc::new(RefCell::new(Self {
             context: context.clone(),
             window,
             active_touch: None,
+            touch_controls,
         }));
 
         let window_clone = imgui_platform.clone();
@@ -51,14 +65,16 @@ impl ImguiPlatform {
 
     pub fn new_frame(&mut self) {
         let mut context = self.context.borrow_mut();
-        let scale = self.window.scale_factor().max(1.0) as f32;
-        let size = self.window.inner_size();
+        let (lw, lh) = window_logical_size(&self.window);
         let io = context.io_mut();
-        io.display_size = [size.width as f32 / scale, size.height as f32 / scale];
+        io.display_size = [lw, lh];
         io.display_framebuffer_scale = [1.0, 1.0];
+        self.touch_controls.borrow_mut().set_display_size(lw, lh);
     }
 
-    pub fn prepare_render(&mut self, _ui: &mut imgui::Ui) {}
+    pub fn prepare_render(&mut self, ui: &mut imgui::Ui) {
+        self.touch_controls.borrow().draw_overlay(ui);
+    }
 
     fn handle_window_event(&mut self, event: &WindowEvent) {
         let scale = self.window.scale_factor().max(1.0) as f32;
@@ -72,6 +88,10 @@ impl ImguiPlatform {
                 id,
                 ..
             }) => {
+                // Skip touches owned by the virtual gamepad overlay.
+                if self.touch_controls.borrow().is_touch_captured(*id) {
+                    return;
+                }
                 let lx = *x as f32 / scale;
                 let ly = *y as f32 / scale;
                 // On iOS, UIKit touch IDs are pointer addresses (not 0), so

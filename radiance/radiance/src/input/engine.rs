@@ -34,6 +34,8 @@ pub struct CoreInputEngine {
     keyboard: KeyboardInput,
     gamepad: GamepadInput,
     mouse: MouseInput,
+    #[cfg(any(ios, android))]
+    touch_controls: Rc<RefCell<super::TouchControls>>,
 }
 
 impl CoreInputEngine {
@@ -64,6 +66,8 @@ impl CoreInputEngine {
             keyboard: KeyboardInput,
             gamepad: GamepadInput::new(),
             mouse: MouseInput::new(),
+            #[cfg(any(ios, android))]
+            touch_controls: platform.touch_controls(),
         }));
 
         engine.borrow_mut().input_engine = Rc::downgrade(&engine);
@@ -79,19 +83,55 @@ impl CoreInputEngine {
 
         #[cfg(any(linux, macos, ios, android))]
         {
+            #[cfg(any(ios, android))]
+            let window = platform.get_window().clone();
             let window_self = _self.clone();
             platform.add_window_event_callback(Box::new(move |_window_id, event| {
                 let mut me = window_self.borrow_mut();
-                let CoreInputEngine {
-                    last_key_states,
-                    last_mouse_button_states,
-                    last_mouse_wheel,
-                    keyboard,
-                    mouse,
-                    ..
-                } = &mut *me;
-                keyboard.process_window_event(last_key_states, event);
-                mouse.process_window_event(last_mouse_button_states, last_mouse_wheel, event);
+                {
+                    let CoreInputEngine {
+                        last_key_states,
+                        last_mouse_button_states,
+                        last_mouse_wheel,
+                        keyboard,
+                        mouse,
+                        ..
+                    } = &mut *me;
+                    keyboard.process_window_event(last_key_states, event);
+                    mouse.process_window_event(last_mouse_button_states, last_mouse_wheel, event);
+                }
+
+                #[cfg(any(ios, android))]
+                if let winit::event::WindowEvent::Touch(touch) = event {
+                    let scale = window.scale_factor().max(1.0) as f32;
+                    let lx = touch.location.x as f32 / scale;
+                    let ly = touch.location.y as f32 / scale;
+                    let phase = match touch.phase {
+                        winit::event::TouchPhase::Started => super::TouchEventPhase::Started,
+                        winit::event::TouchPhase::Moved => super::TouchEventPhase::Moved,
+                        winit::event::TouchPhase::Ended => super::TouchEventPhase::Ended,
+                        winit::event::TouchPhase::Cancelled => super::TouchEventPhase::Cancelled,
+                    };
+                    if !me
+                        .touch_controls
+                        .borrow_mut()
+                        .handle_touch(touch.id, phase, [lx, ly])
+                    {
+                        let CoreInputEngine {
+                            last_mouse_button_states,
+                            last_mouse_delta,
+                            mouse,
+                            ..
+                        } = &mut *me;
+                        mouse.process_touch_event(
+                            last_mouse_button_states,
+                            last_mouse_delta,
+                            touch.id,
+                            touch.phase,
+                            (lx, ly),
+                        );
+                    }
+                }
             }));
 
             let device_self = _self;
@@ -149,6 +189,10 @@ impl InputEngineInternal for CoreInputEngine {
     fn update(&mut self, _delta_sec: f32) {
         self.gamepad
             .process_message(&mut self.last_key_states, &mut self.axis_states);
+        #[cfg(any(ios, android))]
+        self.touch_controls
+            .borrow_mut()
+            .apply_to_input(&mut self.last_key_states, &mut self.axis_states);
 
         swap(&mut self.key_states, &mut self.last_key_states);
         for (next_state, cur_state) in self

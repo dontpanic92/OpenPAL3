@@ -50,6 +50,8 @@ pub struct Platform {
     about_to_wait_callbacks: Rc<RefCell<Vec<AboutToWaitCallback>>>,
     lifecycle_callbacks: Rc<RefCell<Vec<LifecycleCallback>>>,
     quit_requested: Rc<Cell<bool>>,
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    touch_controls: Rc<RefCell<crate::input::TouchControls>>,
 }
 
 impl Platform {
@@ -74,7 +76,14 @@ impl Platform {
             about_to_wait_callbacks: Rc::new(RefCell::new(vec![])),
             lifecycle_callbacks: Rc::new(RefCell::new(vec![])),
             quit_requested: Rc::new(Cell::new(false)),
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            touch_controls: Rc::new(RefCell::new(crate::input::TouchControls::new())),
         }
+    }
+
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    pub fn touch_controls(&self) -> Rc<RefCell<crate::input::TouchControls>> {
+        self.touch_controls.clone()
     }
 
     pub fn show_error_dialog(title: &str, msg: &str) {

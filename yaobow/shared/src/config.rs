@@ -154,11 +154,36 @@ impl YaobowConfig {
 
     /// Loads the config. Never panics: missing or malformed files yield an
     /// empty config. A `./yaobow.toml` in the cwd is honored as a read-only
-    /// dev fallback when the primary location does not exist.
+    /// dev fallback when the primary location does not exist. On iOS, also
+    /// checks `~/Documents/yaobow.toml` and auto-discovers game directories
+    /// under `~/Documents/<config_key>` for any unconfigured game.
     pub fn load() -> Self {
+        #[allow(unused_mut)]
+        let mut cfg = Self::load_raw();
+        #[cfg(target_os = "ios")]
+        if let Some(home) = std::env::var_os("HOME") {
+            let docs = PathBuf::from(home).join("Documents");
+            cfg.populate_default_asset_paths_from(&docs);
+        }
+        cfg
+    }
+
+    fn load_raw() -> Self {
         let primary = Self::config_path();
         if let Some(cfg) = Self::try_load_from(&primary) {
             return cfg;
+        }
+
+        #[cfg(target_os = "ios")]
+        if let Some(home) = std::env::var_os("HOME") {
+            let docs_cfg = PathBuf::from(home).join("Documents").join(CONFIG_FILE_NAME);
+            if let Some(cfg) = Self::try_load_from(&docs_cfg) {
+                log::info!(
+                    "loaded yaobow config from iOS Documents: {}",
+                    docs_cfg.display()
+                );
+                return cfg;
+            }
         }
 
         let cwd_fallback = PathBuf::from(CONFIG_FILE_NAME);
@@ -171,6 +196,24 @@ impl YaobowConfig {
         }
 
         Self::default()
+    }
+
+    /// Fill in empty `asset_path` entries by looking for `<root>/<config_key>`
+    /// (case-insensitive check for lowercase or uppercase folder name).
+    pub fn populate_default_asset_paths_from(&mut self, root: &std::path::Path) {
+        if !root.is_dir() {
+            return;
+        }
+        for &game in GameType::all() {
+            if !self.asset_path_for(game).is_empty() {
+                continue;
+            }
+            let key = game.config_key();
+            let candidates = [root.join(key), root.join(key.to_ascii_uppercase())];
+            if let Some(found) = candidates.into_iter().find(|p| p.is_dir()) {
+                self.set_asset_path(game, found.to_string_lossy().into_owned());
+            }
+        }
     }
 
     fn try_load_from(path: &std::path::Path) -> Option<Self> {
@@ -313,6 +356,33 @@ mod tests {
             let cfg = YaobowConfig::load();
             assert!(cfg.game.is_empty());
         });
+    }
+
+    #[test]
+    fn populate_default_asset_paths_discovers_unconfigured_games() {
+        let dir = std::env::temp_dir().join(format!("yaobow-docs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("PAL3")).unwrap();
+        std::fs::create_dir_all(dir.join("pal4")).unwrap();
+
+        let mut cfg = YaobowConfig::default();
+        cfg.set_asset_path(GameType::PAL4, "/custom/pal4".to_string());
+        cfg.populate_default_asset_paths_from(&dir);
+
+        let pal3_path = std::path::Path::new(cfg.asset_path_for(GameType::PAL3));
+        assert!(pal3_path.is_dir());
+        assert!(
+            pal3_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("pal3")
+        );
+        // Existing explicit paths must not be overwritten.
+        assert_eq!(cfg.asset_path_for(GameType::PAL4), "/custom/pal4");
+        assert!(cfg.asset_path_for(GameType::PAL5).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

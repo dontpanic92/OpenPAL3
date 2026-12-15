@@ -22,11 +22,11 @@ use radiance::{
 use radiance_scripting::install_imgui_ui_renderer;
 #[cfg(feature = "agent")]
 use shared::agent_common::{
-    install_global_log_sink, start_agent_server, AgentBootOptions, AgentBridge,
+    AgentBootOptions, AgentBridge, install_global_log_sink, start_agent_server,
 };
 #[cfg(all(feature = "agent", feature = "pal4"))]
 use shared::openpal4::agent::Pal4AgentBridge;
-use shared::{config::YaobowConfig, GameType};
+use shared::{GameType, config::YaobowConfig};
 
 use crate::comdef::yaobow_services::IYaobowScriptApp;
 use crate::script_source::install_script_factory;
@@ -637,10 +637,13 @@ pub fn resolve_asset_path(game: GameType) -> Option<String> {
     }
     #[cfg(target_os = "ios")]
     {
-        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-            .join("Documents")
-            .join("yaobow");
-        return Some(root.join(game.app_name()).to_string_lossy().into_owned());
+        let configured = YaobowConfig::load().asset_path_for(game).to_string();
+        if !configured.is_empty() {
+            return Some(configured);
+        }
+        let docs = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+            .join("Documents");
+        return Some(docs.join(game.config_key()).to_string_lossy().into_owned());
     }
     #[cfg(vita)]
     {

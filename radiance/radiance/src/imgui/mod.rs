@@ -428,6 +428,9 @@ fn add_game_font_face(context: &mut Context, data: &[u8], size_pixels: f32) -> i
         size_pixels,
         config: Some(FontConfig {
             rasterizer_multiply: 1.75,
+            #[cfg(target_os = "ios")]
+            glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
+            #[cfg(not(target_os = "ios"))]
             glyph_ranges: FontGlyphRanges::chinese_full(),
             glyph_offset: [0.0, -size_pixels * 0.06],
             ..FontConfig::default()
@@ -459,6 +462,9 @@ fn add_native_game_font_face(
             oversample_h: 1,
             oversample_v: 1,
             pixel_snap_h: true,
+            #[cfg(target_os = "ios")]
+            glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
+            #[cfg(not(target_os = "ios"))]
             glyph_ranges: FontGlyphRanges::chinese_full(),
             glyph_offset: [0., ascent - ascent.ceil()],
             ..FontConfig::default()

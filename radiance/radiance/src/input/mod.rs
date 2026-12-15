@@ -1,11 +1,13 @@
 pub use engine::CoreInputEngine;
 pub use synthetic::SyntheticInputBridge;
+pub use touch_controls::{TouchControls, TouchEventPhase};
 
 mod engine;
 mod gamepad;
 mod keyboard;
 mod mouse;
 mod synthetic;
+pub mod touch_controls;
 
 use std::{cell::RefCell, rc::Rc};
 

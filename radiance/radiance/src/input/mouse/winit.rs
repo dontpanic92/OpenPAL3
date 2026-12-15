@@ -7,11 +7,57 @@ use winit::event::{
 // wheel deltas are comparable across LineDelta / PixelDelta backends.
 const LINE_PIXEL_HEIGHT: f32 = 16.0;
 
-pub struct MouseInput;
+pub struct MouseInput {
+    #[cfg(any(ios, android))]
+    active_touch: Option<(u64, f32, f32)>,
+}
 
 impl MouseInput {
     pub fn new() -> Self {
-        Self
+        Self {
+            #[cfg(any(ios, android))]
+            active_touch: None,
+        }
+    }
+
+    /// Translate an uncaptured single-finger touch into left-mouse button
+    /// press/release and drag deltas (for 3D camera rotation and clicking).
+    #[cfg(any(ios, android))]
+    pub fn process_touch_event(
+        &mut self,
+        button_states: &mut [KeyState],
+        delta: &mut (f32, f32),
+        id: u64,
+        phase: winit::event::TouchPhase,
+        pos: (f32, f32),
+    ) {
+        use winit::event::TouchPhase;
+        match phase {
+            TouchPhase::Started => {
+                if self.active_touch.is_none() {
+                    self.active_touch = Some((id, pos.0, pos.1));
+                    set_button(button_states, MouseButton::Left, true);
+                }
+            }
+            TouchPhase::Moved => {
+                if let Some((active_id, prev_x, prev_y)) = &mut self.active_touch {
+                    if *active_id == id {
+                        delta.0 += pos.0 - *prev_x;
+                        delta.1 += pos.1 - *prev_y;
+                        *prev_x = pos.0;
+                        *prev_y = pos.1;
+                    }
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if let Some((active_id, _, _)) = self.active_touch {
+                    if active_id == id {
+                        self.active_touch = None;
+                        set_button(button_states, MouseButton::Left, false);
+                    }
+                }
+            }
+        }
     }
 
     /// Drain a `DeviceEvent` for mouse motion. winit delivers raw
