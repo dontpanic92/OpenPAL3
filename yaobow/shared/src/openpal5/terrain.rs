@@ -28,6 +28,8 @@
 //! toward black). The weight atlas is loaded **raw** so its four channels
 //! survive intact.
 
+use std::sync::Arc;
+
 use crosscom::ComRc;
 use fileformats::pal5::alp::{terrain_texture_name, WEIGHT_EDGE};
 use fileformats::pal5::mp::{MpFile, CELL_WORLD_SIZE, PATCH_WORLD_SIZE};
@@ -35,7 +37,7 @@ use image::{Rgba, RgbaImage};
 use radiance::comdef::IEntity;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::Vec3;
-use radiance::rendering::{MaterialDef, TerrainLayer, TerrainSplatMaterialDef};
+use radiance::rendering::{MaterialDef, TerrainSplatMaterialDef, TextureDef, TextureStore};
 use radiance::scene::CoreEntity;
 
 use super::asset_loader::{AssetLoader, MapBlock};
@@ -159,6 +161,37 @@ fn build_block_geometries(
         }
     }
 
+    // Every patch `(lx, lz)` in the 16×16 block grid belongs to exactly one
+    // material group, so its 64×64 weight tile is disjoint from every other
+    // group's tiles. Build a single 1024×1024 weight atlas for the whole block
+    // and share it across all groups instead of uploading N identical-sized
+    // sparse atlases per block.
+    let block_atlas_name = format!("pal5_terrain/{}_{}_{}", map_name, block.row, block.col);
+    let shared_atlas = TextureStore::get_or_update_raw(&block_atlas_name, || {
+        let mut atlas =
+            RgbaImage::from_pixel(ATLAS_EDGE as u32, ATLAS_EDGE as u32, Rgba([0, 0, 0, 0]));
+        for (layer_ids, patch_idxs) in &groups {
+            for &pi in patch_idxs {
+                let patch = &mp.patches[pi];
+                let lx = ((patch.min_x - block_min_x) / PATCH_WORLD_SIZE).round() as i64;
+                let lz = ((patch.min_z - block_min_z) / PATCH_WORLD_SIZE).round() as i64;
+                if !(0..PATCHES_PER_BLOCK as i64).contains(&lx)
+                    || !(0..PATCHES_PER_BLOCK as i64).contains(&lz)
+                {
+                    continue;
+                }
+                let (lx, lz) = (lx as usize, lz as usize);
+                match block.alp.as_ref().and_then(|alp| alp.patch(lx, lz)) {
+                    Some(ap) if ap.planes.len() >= 4 => {
+                        write_overlay_weights(&mut atlas, ap, *layer_ids, lx, lz);
+                    }
+                    _ => write_vertex_layer_weights(&mut atlas, patch, *layer_ids, lx, lz),
+                }
+            }
+        }
+        Some(atlas)
+    });
+
     let mut geometries = Vec::new();
     for (gi, (layer_ids, patch_idxs)) in groups.iter().enumerate() {
         if let Some(g) = build_group_geometry(
@@ -170,6 +203,7 @@ fn build_block_geometries(
             *layer_ids,
             patch_idxs,
             gi,
+            &shared_atlas,
         ) {
             geometries.push(g);
         }
@@ -177,9 +211,8 @@ fn build_block_geometries(
     geometries
 }
 
-/// Build one material group's geometry: every patch's 17×17 grid plus a weight
-/// atlas whose per-patch tile carries the `.alp` blend weights for the group's
-/// four layer textures.
+/// Build one material group's geometry: every patch's 17×17 grid referencing
+/// its disjoint `64×64` tile inside the block's shared `1024×1024` weight atlas.
 #[allow(clippy::too_many_arguments)]
 fn build_group_geometry(
     asset_loader: &AssetLoader,
@@ -190,6 +223,7 @@ fn build_group_geometry(
     layer_ids: [i32; 4],
     patch_idxs: &[usize],
     group_idx: usize,
+    shared_atlas: &Arc<TextureDef>,
 ) -> Option<Geometry> {
     let mp = &block.mp;
 
@@ -197,7 +231,6 @@ fn build_group_geometry(
     let mut normals = Vec::new();
     let mut texcoords = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    let mut atlas = RgbaImage::from_pixel(ATLAS_EDGE as u32, ATLAS_EDGE as u32, Rgba([0, 0, 0, 0]));
 
     for &pi in patch_idxs {
         let patch = &mp.patches[pi];
@@ -210,20 +243,10 @@ fn build_group_geometry(
         }
         let (lx, lz) = (lx as usize, lz as usize);
 
-        // Weight tile from the `.alp` RGBA raster (remapped by SLOT_TO_BYTE),
-        // zeroing unused layer slots; fall back to the patch's own per-vertex
-        // layer assignment when the block has no decoded `.alp`.
-        match block.alp.as_ref().and_then(|alp| alp.patch(lx, lz)) {
-            Some(ap) if ap.planes.len() >= 4 => {
-                write_overlay_weights(&mut atlas, ap, layer_ids, lx, lz);
-            }
-            _ => write_vertex_layer_weights(&mut atlas, patch, layer_ids, lx, lz),
-        }
-
         // Emit this patch's 17×17 vertex grid. Inset the weight-atlas UVs by
         // half a texel so bilinear filtering stays strictly inside this patch's
         // 64×64 tile (matching D3D9 per-patch CLAMP) and never bleeds into
-        // adjacent empty `(0,0,0,0)` tiles from other material groups.
+        // adjacent tiles from other material groups.
         let u_min = (lx * WEIGHT_EDGE) as f32 + 0.5;
         let u_span = (WEIGHT_EDGE - 1) as f32;
         let v_min = (lz * WEIGHT_EDGE) as f32 + 0.5;
@@ -259,7 +282,14 @@ fn build_group_geometry(
         return None;
     }
 
-    let material = group_material(asset_loader, map_name, block, layer_ids, group_idx, atlas);
+    let material = group_material(
+        asset_loader,
+        map_name,
+        block,
+        layer_ids,
+        group_idx,
+        shared_atlas.clone(),
+    );
     Some(Geometry::new(
         &vertices,
         Some(&normals),
@@ -364,44 +394,41 @@ fn group_material(
     block: &MapBlock,
     layer_ids: [i32; 4],
     group_idx: usize,
-    atlas: RgbaImage,
+    shared_atlas: Arc<TextureDef>,
 ) -> MaterialDef {
     let base_name = layer_ids
         .iter()
         .find(|&&id| id >= 0)
         .and_then(|&id| terrain_texture_name(id as u8))
         .unwrap_or(FALLBACK_TEXTURE);
-    let load_layer = |id: i32| -> TerrainLayer {
+    let layer_path = |id: i32| -> String {
         let name = if id >= 0 {
             terrain_texture_name(id as u8).unwrap_or(base_name)
         } else {
             base_name
         };
-        let path = format!("/Texture/TerrainTexture/{}", name);
-        TerrainLayer {
-            name: path.clone(),
-            data: asset_loader.read_file(&path).ok(),
-        }
+        format!("/Texture/TerrainTexture/{}", name)
     };
-    let layers = [
-        load_layer(layer_ids[0]),
-        load_layer(layer_ids[1]),
-        load_layer(layer_ids[2]),
-        load_layer(layer_ids[3]),
+    let paths = [
+        layer_path(layer_ids[0]),
+        layer_path(layer_ids[1]),
+        layer_path(layer_ids[2]),
+        layer_path(layer_ids[3]),
     ];
     let active_layers = layer_ids.iter().filter(|&&id| id >= 0).count().max(1) as u8;
-    let atlas_name = format!(
-        "pal5_terrain/{}_{}_{}_{}",
-        map_name, block.row, block.col, group_idx
-    );
-    TerrainSplatMaterialDef::create(
+    TerrainSplatMaterialDef::create_lazy(
         &format!(
             "{}_terrain_{}_{}_{}",
             map_name, block.row, block.col, group_idx
         ),
-        layers,
-        &atlas_name,
-        atlas,
+        [
+            paths[0].as_str(),
+            paths[1].as_str(),
+            paths[2].as_str(),
+            paths[3].as_str(),
+        ],
+        |path| asset_loader.read_file(path).ok(),
+        shared_atlas,
         active_layers,
         TEX_TILE_WORLD,
     )

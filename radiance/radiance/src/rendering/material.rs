@@ -500,6 +500,20 @@ impl SimpleMaterialDef {
         )
     }
 
+    pub fn create_lazy_with_sampler(
+        texture_name: &str,
+        load_image: impl FnOnce() -> Option<image::RgbaImage>,
+        sampler: SamplerDef,
+    ) -> MaterialDef {
+        let texture = TextureStore::get_or_update(texture_name, load_image);
+        single_texture_material(
+            ShaderProgram::TexturedNoLight,
+            "simple_material",
+            texture,
+            sampler,
+        )
+    }
+
     pub fn create2(texture_name: &str, data: Option<Vec<u8>>) -> MaterialDef {
         Self::create2_with_sampler(texture_name, data, SamplerDef::default())
     }
@@ -741,6 +755,47 @@ impl TerrainSplatMaterialDef {
             .params(params)
             .build()
     }
+
+    /// Build a terrain splat material with lazy layer decoding and a shared
+    /// weight-atlas `TextureDef` (e.g. one `1024×1024` atlas shared across all
+    /// material groups of a terrain block). `load_layer` is invoked only on
+    /// `TextureStore` cache miss so repeated groups never re-read or re-decode
+    /// the same ground `.dds`.
+    pub fn create_lazy(
+        debug_name: &str,
+        layer_names: [&str; 4],
+        mut load_layer: impl FnMut(&str) -> Option<Vec<u8>>,
+        weight_atlas: Arc<TextureDef>,
+        active_layers: u8,
+        tile_world: f32,
+    ) -> MaterialDef {
+        let mut textures: Vec<Arc<TextureDef>> = layer_names
+            .into_iter()
+            .map(|name| {
+                TextureStore::get_or_update_opaque(name, || decode_texture_data(load_layer(name)))
+            })
+            .collect();
+        textures.push(weight_atlas);
+
+        let samplers = vec![SamplerDef::default(); textures.len()];
+
+        let mut params = MaterialParams::default();
+        params.alpha_ref = active_layers as f32;
+        let inv_tile = if tile_world != 0.0 {
+            1.0 / tile_world
+        } else {
+            0.0
+        };
+        params.uv_scale = [inv_tile, inv_tile];
+
+        MaterialDef::builder(ShaderProgram::TerrainSplat)
+            .debug_name(debug_name)
+            .textures_with_samplers(textures, samplers)
+            .blend(BlendMode::Opaque)
+            .cull(CullMode::None)
+            .params(params)
+            .build()
+    }
 }
 
 /// Builds a dynamically-lit textured material ([`ShaderProgram::TexturedDynamicLit`]).
@@ -790,6 +845,20 @@ impl LitMaterialDef {
             sampler,
         )
     }
+
+    pub fn create_lazy_with_sampler(
+        texture_name: &str,
+        load_image: impl FnOnce() -> Option<image::RgbaImage>,
+        sampler: SamplerDef,
+    ) -> MaterialDef {
+        let texture = TextureStore::get_or_update(texture_name, load_image);
+        single_texture_material(
+            ShaderProgram::TexturedDynamicLit,
+            "lit_material",
+            texture,
+            sampler,
+        )
+    }
 }
 
 /// Builds PAL5's diffuse + tangent-space-normal material. PAL5 keeps the
@@ -804,8 +873,18 @@ impl Pal5NormalLitMaterialDef {
         normal: Option<image::RgbaImage>,
         sampler: SamplerDef,
     ) -> MaterialDef {
-        let diffuse = TextureStore::get_or_update(texture_name, || diffuse);
-        let normal = TextureStore::get_or_update_straight(normal_name, || normal);
+        Self::create_lazy_with_sampler(texture_name, normal_name, || diffuse, || normal, sampler)
+    }
+
+    pub fn create_lazy_with_sampler(
+        texture_name: &str,
+        normal_name: &str,
+        load_diffuse: impl FnOnce() -> Option<image::RgbaImage>,
+        load_normal: impl FnOnce() -> Option<image::RgbaImage>,
+        sampler: SamplerDef,
+    ) -> MaterialDef {
+        let diffuse = TextureStore::get_or_update(texture_name, load_diffuse);
+        let normal = TextureStore::get_or_update_straight(normal_name, load_normal);
         MaterialDef::builder(ShaderProgram::Pal5NormalLit)
             .debug_name("pal5_normal_lit_material")
             .textures_with_samplers(vec![diffuse, normal], vec![sampler.clone(), sampler])

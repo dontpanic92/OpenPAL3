@@ -1,13 +1,27 @@
 use ash::prelude::VkResult;
 use ash::vk;
+use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::buffer::Buffer;
 use super::device::Device;
+
+/// Flush an active upload batch automatically once staged host memory reaches
+/// this threshold so loading a huge scene never exhausts host-visible memory.
+const BATCH_STAGING_FLUSH_BYTES: u64 = 128 * 1024 * 1024;
+
+struct UploadBatch {
+    command_buffer: vk::CommandBuffer,
+    staging_buffers: Vec<Buffer>,
+    staged_bytes: u64,
+    depth: usize,
+}
 
 pub struct AdhocCommandRunner {
     device: Rc<Device>,
     command_pool: vk::CommandPool,
     queue: vk::Queue,
+    batch: RefCell<Option<UploadBatch>>,
 }
 
 impl AdhocCommandRunner {
@@ -16,37 +30,133 @@ impl AdhocCommandRunner {
             device,
             command_pool,
             queue,
+            batch: RefCell::new(None),
         }
     }
 
+    fn allocate_and_begin_primary(&self) -> VkResult<vk::CommandBuffer> {
+        let allocation_info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(self.command_pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        let command_buffers = self.device.allocate_command_buffers(&allocation_info)?;
+        let cb = command_buffers[0];
+        let begin_info = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        self.device.begin_command_buffer(cb, &begin_info)?;
+        Ok(cb)
+    }
+
+    fn submit_and_free(&self, cb: vk::CommandBuffer) -> VkResult<()> {
+        self.device.end_command_buffer(cb)?;
+        let command_buffers = [cb];
+        let submit_info = vk::SubmitInfo::default().command_buffers(&command_buffers);
+        self.device
+            .queue_submit(self.queue, &[submit_info], vk::Fence::default())?;
+        self.device.queue_wait_idle(self.queue)?;
+        self.device
+            .free_command_buffers(self.command_pool, &command_buffers);
+        Ok(())
+    }
+
+    /// Begin a batched upload scope. Calls may nest; the command buffer is
+    /// submitted and staging buffers freed when the matching outermost
+    /// [`end_batch`](Self::end_batch) runs.
+    pub fn begin_batch(&self) -> VkResult<()> {
+        let mut slot = self.batch.borrow_mut();
+        if let Some(batch) = slot.as_mut() {
+            batch.depth += 1;
+            return Ok(());
+        }
+        let cb = self.allocate_and_begin_primary()?;
+        *slot = Some(UploadBatch {
+            command_buffer: cb,
+            staging_buffers: Vec::new(),
+            staged_bytes: 0,
+            depth: 1,
+        });
+        Ok(())
+    }
+
+    /// End a batched upload scope, submitting and waiting when depth reaches 0.
+    pub fn end_batch(&self) -> VkResult<()> {
+        let finished = {
+            let mut slot = self.batch.borrow_mut();
+            let Some(batch) = slot.as_mut() else {
+                return Ok(());
+            };
+            batch.depth -= 1;
+            if batch.depth > 0 {
+                return Ok(());
+            }
+            slot.take()
+        };
+        if let Some(batch) = finished {
+            let res = self.submit_and_free(batch.command_buffer);
+            // Staging buffers drop here, strictly after queue_wait_idle.
+            drop(batch.staging_buffers);
+            return res;
+        }
+        Ok(())
+    }
+
+    /// Record a synchronous one-shot command buffer (submits and waits
+    /// immediately). Safe for callers that read back results or borrow
+    /// stack-local buffers.
     pub fn run_commands_one_shot<F: FnOnce(&Rc<Device>, &vk::CommandBuffer)>(
         &self,
         record_command: F,
     ) -> VkResult<()> {
-        let command_buffers = {
-            let allocation_info = vk::CommandBufferAllocateInfo::default()
-                .command_pool(self.command_pool)
-                .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(1);
-            self.device.allocate_command_buffers(&allocation_info)?
+        let cb = self.allocate_and_begin_primary()?;
+        record_command(&self.device, &cb);
+        self.submit_and_free(cb)
+    }
+
+    /// Record an upload command that consumes an owned staging `Buffer`.
+    /// When inside a [`begin_batch`](Self::begin_batch) scope, commands are
+    /// appended to the active batch command buffer and `staging` is retained
+    /// until the batch flushes (avoiding per-upload `vkQueueWaitIdle` stalls).
+    /// Outside a batch scope, executes as a synchronous one-shot submission.
+    pub fn run_commands_batched_with_staging<F: FnOnce(&Rc<Device>, &vk::CommandBuffer, &Buffer)>(
+        &self,
+        staging: Buffer,
+        record_command: F,
+    ) -> VkResult<()> {
+        let flush_batch = {
+            let mut slot = self.batch.borrow_mut();
+            if let Some(batch) = slot.as_mut() {
+                record_command(&self.device, &batch.command_buffer, &staging);
+                batch.staged_bytes += staging.size();
+                batch.staging_buffers.push(staging);
+                if batch.staged_bytes >= BATCH_STAGING_FLUSH_BYTES {
+                    let depth = batch.depth;
+                    let old = slot.take().unwrap();
+                    let next_cb = self.allocate_and_begin_primary()?;
+                    *slot = Some(UploadBatch {
+                        command_buffer: next_cb,
+                        staging_buffers: Vec::new(),
+                        staged_bytes: 0,
+                        depth,
+                    });
+                    Some(old)
+                } else {
+                    return Ok(());
+                }
+            } else {
+                drop(slot);
+                let cb = self.allocate_and_begin_primary()?;
+                record_command(&self.device, &cb, &staging);
+                let res = self.submit_and_free(cb);
+                drop(staging);
+                return res;
+            }
         };
 
-        let begin_info = vk::CommandBufferBeginInfo::default()
-            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        self.device
-            .begin_command_buffer(command_buffers[0], &begin_info)?;
-
-        record_command(&self.device, &command_buffers[0]);
-        self.device.end_command_buffer(command_buffers[0])?;
-
-        let submit_info = vk::SubmitInfo::default().command_buffers(&command_buffers);
-        self.device
-            .queue_submit(self.queue, &[submit_info], vk::Fence::default())?;
-
-        self.device.queue_wait_idle(self.queue)?;
-        self.device
-            .free_command_buffers(self.command_pool, &command_buffers);
-
+        if let Some(old) = flush_batch {
+            let res = self.submit_and_free(old.command_buffer);
+            drop(old.staging_buffers);
+            return res;
+        }
         Ok(())
     }
 

@@ -95,7 +95,7 @@ impl VulkanTexture {
         // three `vkQueueSubmit` + `vkQueueWaitIdle` round-trips, then
         // one after this change to Round 1; staying at one per
         // texture even with mip generation is the point.
-        command_runner.run_commands_one_shot(|dev, cb| {
+        command_runner.run_commands_batched_with_staging(buffer, |dev, cb, staging| {
             // Step 1: bring mip 0 to TRANSFER_DST and copy the staging buffer.
             image.record_transit_layout_range(
                 vk::ImageLayout::UNDEFINED,
@@ -105,7 +105,7 @@ impl VulkanTexture {
                 dev,
                 cb,
             );
-            image.record_copy_from(&buffer, row_length, dev, cb);
+            image.record_copy_from(staging, row_length, dev, cb);
 
             // Step 2: walk the chain. For each level i > 0: transition
             // level i-1 SRC, transition level i DST (UNDEFINED on

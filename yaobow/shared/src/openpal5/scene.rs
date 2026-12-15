@@ -18,6 +18,8 @@ impl Pal5Scene {
     }
 
     pub fn load(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
+        let _upload_batch =
+            radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
         scene.camera_mut().set_fov43(45_f32.to_radians());
 

@@ -21,7 +21,7 @@ mod vulkan;
 mod vitagl;
 
 pub use engine::{CapturedFrame, RenderingEngine};
-pub use factory::ComponentFactory;
+pub use factory::{ComponentFactory, UploadBatchGuard};
 pub use material::{
     BlendMode, CullMode, DepthMode, GradientYMaterialDef, GrassMaterialDef, LightMapMaterialDef,
     LitMaterialDef, MaterialDef, MaterialDefBuilder, MaterialKey, MaterialParams,

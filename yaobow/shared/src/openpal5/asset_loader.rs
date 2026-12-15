@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io::Cursor, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, io::Cursor, path::Path, rc::Rc};
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
@@ -7,6 +7,7 @@ use fileformats::{
     binrw::BinRead,
     nod::NodFile,
     role_bin::{AssetItem, RoleBinFile},
+    rwbs::{clump::Clump, read_dff},
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
@@ -17,7 +18,7 @@ use radiance::{
 };
 
 use crate::loaders::{
-    dff::{create_entity_from_dff_model, DffLoaderConfig},
+    dff::{create_entity_from_dff_chunks_ref, DffLoaderConfig},
     FoliageCard, FoliageResolver, Pal5TextureResolver,
 };
 
@@ -102,6 +103,11 @@ pub struct AssetLoader {
     animation_paths: HashMap<(String, i32), String>,
     texture_resolver: Pal5TextureResolver,
     foliage_resolver: Option<Pal5FoliageResolver>,
+    /// Parsed `.dff` clump cache keyed by normalised VFS path. PAL5 `.nod`
+    /// scenes instantiate the same trees/rocks/props dozens to hundreds of
+    /// times; caching the parsed RWBS clumps eliminates redundant `Model.pkg`
+    /// reads and `read_dff` parses.
+    dff_cache: RefCell<HashMap<String, Rc<Vec<Clump>>>>,
 }
 
 impl AssetLoader {
@@ -131,6 +137,7 @@ impl AssetLoader {
             animation_paths,
             texture_resolver: Pal5TextureResolver {},
             foliage_resolver,
+            dff_cache: RefCell::new(HashMap::new()),
         })
     }
 
@@ -436,6 +443,26 @@ impl AssetLoader {
     /// model's materials out of scene fog (`fog_exempt`). Used by
     /// [`load_skybox`](Self::load_skybox): the camera-locked sky dome must
     /// never fade to the fog color.
+    fn load_dff_clumps(&self, model_path: &str) -> anyhow::Result<Rc<Vec<Clump>>> {
+        if let Some(cached) = self.dff_cache.borrow().get(model_path) {
+            return Ok(cached.clone());
+        }
+        let data = self
+            .vfs
+            .read_to_end(model_path)
+            .map_err(|e| anyhow::anyhow!("opening/reading DFF {model_path}: {e}"))?;
+        let chunks =
+            read_dff(&data).map_err(|e| anyhow::anyhow!("parsing DFF {model_path}: {e}"))?;
+        let rc = Rc::new(chunks);
+        let mut cache = self.dff_cache.borrow_mut();
+        // Bound cache size across long multi-chapter play sessions.
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(model_path.to_string(), rc.clone());
+        Ok(rc)
+    }
+
     fn load_model_ex(&self, model_path: &str, fog_exempt: bool) -> anyhow::Result<ComRc<IEntity>> {
         // PAL5's `role_*.bin` stores Windows backslash separators in
         // `file_path`; normalise to forward slashes so downstream log
@@ -444,11 +471,12 @@ impl AssetLoader {
         // `/` → `\` internally, so the pkg lookup for the `.dff`
         // itself keeps working unchanged.
         let model_path = format!("/Model/{}", model_path.replace('\\', "/"));
-        create_entity_from_dff_model(
+        let chunks = self.load_dff_clumps(&model_path)?;
+        Ok(create_entity_from_dff_chunks_ref(
             &self.component_factory,
             &self.vfs,
+            Path::new(&model_path),
             model_path.clone(),
-            model_path,
             true,
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
@@ -465,7 +493,8 @@ impl AssetLoader {
                     .as_ref()
                     .map(|r| r as &dyn FoliageResolver),
             },
-        )
+            &chunks,
+        ))
     }
 
     /// Load the scene's skybox model by its `role_*.bin` asset id (the

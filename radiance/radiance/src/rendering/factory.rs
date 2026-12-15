@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use imgui::TextureId;
 
 use super::{
@@ -6,6 +8,17 @@ use super::{
 };
 
 pub trait ComponentFactory {
+    /// Begin batching GPU buffer/texture upload commands into a single
+    /// submission. Calls may nest; the batch flushes when the outermost
+    /// [`end_upload_batch`](Self::end_upload_batch) runs (or earlier if staged
+    /// upload memory exceeds the backend's cap). Backends without batching
+    /// ignore these calls.
+    fn begin_upload_batch(&self) {}
+
+    /// Finish a batched upload scope started by
+    /// [`begin_upload_batch`](Self::begin_upload_batch).
+    fn end_upload_batch(&self) {}
+
     fn supports_pal4_effects(&self) -> bool {
         false
     }
@@ -54,4 +67,25 @@ pub trait ComponentFactory {
     /// Backends that don't yet support offscreen rendering (vitagl) panic
     /// with a clear message — see the per-backend impl for status.
     fn create_render_target(&self, width: u32, height: u32) -> Box<dyn RenderTarget>;
+}
+
+/// RAII scope guard that calls `begin_upload_batch` on creation and
+/// `end_upload_batch` on drop, ensuring batches flush even on early `?` returns.
+pub struct UploadBatchGuard {
+    factory: Rc<dyn ComponentFactory>,
+}
+
+impl UploadBatchGuard {
+    pub fn new(factory: &Rc<dyn ComponentFactory>) -> Self {
+        factory.begin_upload_batch();
+        Self {
+            factory: factory.clone(),
+        }
+    }
+}
+
+impl Drop for UploadBatchGuard {
+    fn drop(&mut self) {
+        self.factory.end_upload_batch();
+    }
 }

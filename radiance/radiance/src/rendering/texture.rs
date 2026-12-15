@@ -185,11 +185,33 @@ fn premultiply_alpha(image: &mut RgbaImage) {
 }
 
 lazy_static::lazy_static! {
-    static ref TEXTURE_STORE: RwLock<LruCache<String, Arc<TextureDef>>> = RwLock::new(LruCache::new(NonZero::new(100).unwrap()));
+    static ref TEXTURE_STORE: RwLock<LruCache<String, Arc<TextureDef>>> = RwLock::new(LruCache::new(NonZero::new(4096).unwrap()));
 }
 
 pub struct TextureStore;
 impl TextureStore {
+    pub fn contains(name: &str) -> bool {
+        Self::contains_inner(name, AlphaHandling::Classify)
+    }
+
+    pub fn contains_straight(name: &str) -> bool {
+        Self::contains_inner(name, AlphaHandling::Straight)
+    }
+
+    pub fn contains_opaque(name: &str) -> bool {
+        Self::contains_inner(name, AlphaHandling::ForceOpaque)
+    }
+
+    pub fn contains_raw(name: &str) -> bool {
+        Self::contains_inner(name, AlphaHandling::Raw)
+    }
+
+    fn contains_inner(name: &str, alpha: AlphaHandling) -> bool {
+        let store = TEXTURE_STORE.read().unwrap();
+        let cache_key = format!("{}:{name}", alpha as u8);
+        store.contains(&cache_key)
+    }
+
     pub fn get_or_update_straight(
         name: &str,
         update: impl FnOnce() -> Option<RgbaImage>,
@@ -399,5 +421,20 @@ mod tests {
         let px = img.get_pixel(0, 0);
         // RGB preserved (not premultiplied down toward black), alpha forced.
         assert_eq!(px.0, [200, 180, 120, 255]);
+    }
+
+    #[test]
+    fn contains_tracks_alpha_lane() {
+        let name = "test::contains_lane_isolation";
+        assert!(!TextureStore::contains(name));
+        assert!(!TextureStore::contains_straight(name));
+        assert!(!TextureStore::contains_opaque(name));
+        assert!(!TextureStore::contains_raw(name));
+
+        let _ = TextureStore::get_or_update_straight(name, || Some(RgbaImage::new(2, 2)));
+        assert!(TextureStore::contains_straight(name));
+        assert!(!TextureStore::contains(name));
+        assert!(!TextureStore::contains_opaque(name));
+        assert!(!TextureStore::contains_raw(name));
     }
 }

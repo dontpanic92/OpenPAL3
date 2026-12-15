@@ -111,6 +111,18 @@ pub struct VulkanComponentFactory {
 }
 
 impl ComponentFactory for VulkanComponentFactory {
+    fn begin_upload_batch(&self) {
+        if let Err(err) = self.command_runner.begin_batch() {
+            log::warn!("VulkanComponentFactory: begin_upload_batch failed: {err:?}");
+        }
+    }
+
+    fn end_upload_batch(&self) {
+        if let Err(err) = self.command_runner.end_batch() {
+            log::warn!("VulkanComponentFactory: end_upload_batch failed: {err:?}");
+        }
+    }
+
     fn supports_pal4_effects(&self) -> bool {
         true
     }

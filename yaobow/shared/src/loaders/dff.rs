@@ -153,6 +153,18 @@ pub fn create_entity_from_dff_chunks(
     config: &DffLoaderConfig,
     chunks: Vec<Clump>,
 ) -> ComRc<IEntity> {
+    create_entity_from_dff_chunks_ref(component_factory, vfs, path, name, visible, config, &chunks)
+}
+
+pub fn create_entity_from_dff_chunks_ref(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    visible: bool,
+    config: &DffLoaderConfig,
+    chunks: &[Clump],
+) -> ComRc<IEntity> {
     let entity = CoreEntity::create(name, visible);
     for chunk in chunks {
         load_clump(chunk, entity.clone(), component_factory, vfs, path, config);
@@ -207,7 +219,7 @@ pub(crate) struct SkinnedMeshInfo {
 }
 
 fn load_clump(
-    chunk: Clump,
+    chunk: &Clump,
     parent: ComRc<IEntity>,
     component_factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
@@ -1487,6 +1499,54 @@ fn detect_blend(material: &Material, md: &MaterialDef) -> BlendMode {
 /// `SamplerDef` via [`rw_sampler_def`] and forwarded to the material,
 /// so CLAMP / MIRROR / BORDER addressing and NEAREST filtering reach
 /// the GPU sampler instead of being silently dropped.
+enum NormalMapLookup {
+    /// Already present in `TextureStore` — no VFS read or DDS decode needed.
+    Cached,
+    /// Newly resolved raw bytes from VFS; decode lazily on `TextureStore` miss.
+    Bytes(Vec<u8>),
+    /// Confirmed absent (or cached negative).
+    Missing,
+}
+
+static MISSING_NORMAL_MAPS: std::sync::OnceLock<std::sync::RwLock<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+fn try_resolve_normal_map(
+    vfs: &MiniFs,
+    model_path: &Path,
+    normal_name: &str,
+    texture_resolver: &dyn TextureResolver,
+) -> NormalMapLookup {
+    if radiance::rendering::TextureStore::contains_straight(normal_name) {
+        return NormalMapLookup::Cached;
+    }
+
+    let neg_key = format!(
+        "{}|{}",
+        model_path.parent().and_then(|p| p.to_str()).unwrap_or(""),
+        normal_name
+    );
+    let neg_cache = MISSING_NORMAL_MAPS.get_or_init(|| Default::default());
+    if neg_cache.read().unwrap().contains(&neg_key) {
+        return NormalMapLookup::Missing;
+    }
+
+    match texture_resolver.resolve_texture(vfs, model_path, normal_name) {
+        Some(bytes) => NormalMapLookup::Bytes(bytes),
+        None => {
+            neg_cache.write().unwrap().insert(neg_key);
+            NormalMapLookup::Missing
+        }
+    }
+}
+
+fn decode_texture_bytes(bytes: &[u8]) -> Option<image::RgbaImage> {
+    image::load_from_memory(bytes)
+        .or_else(|_| image::load_from_memory_with_format(bytes, image::ImageFormat::Tga))
+        .ok()
+        .map(|img| img.to_rgba8())
+}
+
 fn load_material_texture(
     texture: &fileformats::rwbs::material::Texture,
     vfs: &MiniFs,
@@ -1499,15 +1559,26 @@ fn load_material_texture(
     if texture.mask_name.is_empty() {
         if dynamic_lighting && normal_maps {
             let normal_name = format!("{}_N", texture.name);
-            if let Some(normal) = decode_texture(vfs, model_path, &normal_name, texture_resolver) {
-                let diffuse = decode_texture(vfs, model_path, &texture.name, texture_resolver);
-                return radiance::rendering::Pal5NormalLitMaterialDef::create_with_images_and_sampler(
-                    &texture.name,
-                    &normal_name,
-                    diffuse,
-                    Some(normal),
-                    sampler.clone(),
-                );
+            match try_resolve_normal_map(vfs, model_path, &normal_name, texture_resolver) {
+                NormalMapLookup::Cached => {
+                    return radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                        &texture.name,
+                        &normal_name,
+                        || decode_texture(vfs, model_path, &texture.name, texture_resolver),
+                        || decode_texture(vfs, model_path, &normal_name, texture_resolver),
+                        sampler.clone(),
+                    );
+                }
+                NormalMapLookup::Bytes(normal_bytes) => {
+                    return radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                        &texture.name,
+                        &normal_name,
+                        || decode_texture(vfs, model_path, &texture.name, texture_resolver),
+                        move || decode_texture_bytes(&normal_bytes),
+                        sampler.clone(),
+                    );
+                }
+                NormalMapLookup::Missing => {}
             }
         }
         let name = texture.name.clone();
@@ -1520,7 +1591,7 @@ fn load_material_texture(
                     model_path
                 );
             }
-            data.and_then(|data| Some(std::io::Cursor::new(data)))
+            data.map(std::io::Cursor::new)
         };
         return if dynamic_lighting {
             radiance::rendering::LitMaterialDef::create_with_sampler(&name, get_reader, sampler)
@@ -1533,7 +1604,7 @@ fn load_material_texture(
     let main_name = texture.name.clone();
     let mask_name = texture.mask_name.clone();
     let model_path_buf = model_path.to_path_buf();
-    let composite = {
+    let build_composite = move || {
         let main = decode_texture(vfs, &model_path_buf, &main_name, texture_resolver);
         let mask = decode_texture(vfs, &model_path_buf, &mask_name, texture_resolver);
         match (main, mask) {
@@ -1561,26 +1632,38 @@ fn load_material_texture(
     };
     if dynamic_lighting && normal_maps {
         let normal_name = format!("{}_N", texture.name);
-        if let Some(normal) = decode_texture(vfs, model_path, &normal_name, texture_resolver) {
-            return radiance::rendering::Pal5NormalLitMaterialDef::create_with_images_and_sampler(
-                &composite_name,
-                &normal_name,
-                composite,
-                Some(normal),
-                sampler,
-            );
+        match try_resolve_normal_map(vfs, model_path, &normal_name, texture_resolver) {
+            NormalMapLookup::Cached => {
+                return radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                    &composite_name,
+                    &normal_name,
+                    build_composite,
+                    || decode_texture(vfs, model_path, &normal_name, texture_resolver),
+                    sampler,
+                );
+            }
+            NormalMapLookup::Bytes(normal_bytes) => {
+                return radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                    &composite_name,
+                    &normal_name,
+                    build_composite,
+                    move || decode_texture_bytes(&normal_bytes),
+                    sampler,
+                );
+            }
+            NormalMapLookup::Missing => {}
         }
     }
     if dynamic_lighting {
-        radiance::rendering::LitMaterialDef::create_with_image_and_sampler(
+        radiance::rendering::LitMaterialDef::create_lazy_with_sampler(
             &composite_name,
-            composite,
+            build_composite,
             sampler,
         )
     } else {
-        radiance::rendering::SimpleMaterialDef::create_with_image_and_sampler(
+        radiance::rendering::SimpleMaterialDef::create_lazy_with_sampler(
             &composite_name,
-            composite,
+            build_composite,
             sampler,
         )
     }

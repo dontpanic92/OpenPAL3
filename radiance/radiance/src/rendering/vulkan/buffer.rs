@@ -110,7 +110,7 @@ impl Buffer {
             BufferType::Uniform => vk::BufferUsageFlags::UNIFORM_BUFFER,
         };
 
-        let mut buffer = Buffer::new_buffer(
+        let buffer = Buffer::new_buffer(
             allocator,
             size_of::<T>(),
             data.len(),
@@ -118,7 +118,19 @@ impl Buffer {
             vk_mem::MemoryUsage::AutoPreferDevice,
         )?;
 
-        buffer.copy_from(&staging_buffer, command_runner)?;
+        let dst_vk_buffer = buffer.buffer;
+        command_runner.run_commands_batched_with_staging(
+            staging_buffer,
+            |device, &command_buffer, src_buffer| {
+                let copy_region = vk::BufferCopy::default().size(src_buffer.buffer_size);
+                device.cmd_copy_buffer(
+                    command_buffer,
+                    src_buffer.buffer,
+                    dst_vk_buffer,
+                    &[copy_region],
+                );
+            },
+        )?;
         Ok(buffer)
     }
 
