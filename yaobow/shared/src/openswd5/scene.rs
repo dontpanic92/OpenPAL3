@@ -2,16 +2,24 @@ use std::collections::HashMap;
 
 use crosscom::ComRc;
 use radiance::{
-    comdef::{IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IScene, ISceneExt},
+    comdef::{
+        IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IHAnimBoneComponent,
+        IHAnimBoneComponentExt, IScene, ISceneExt,
+    },
     components::mesh::skinned_mesh::AnimationState,
     math::Vec3,
 };
 
 use super::asset_loader::AssetLoader;
 
+const SWDHC_HEAD_BONE_ID: u32 = 5400;
+
 pub struct Swd5Role {
     pub entity: ComRc<IEntity>,
     pub armature: Option<ComRc<IArmatureComponent>>,
+    pub hair_armature: Option<ComRc<IArmatureComponent>>,
+    pub face_entity: Option<ComRc<IEntity>>,
+    pub head_bone: Option<ComRc<IEntity>>,
     pub position: Vec3,
     pub direction_deg: f32,
     pub visible: bool,
@@ -30,6 +38,14 @@ impl Swd5Role {
                 self.position.z + 1.,
             ))
             .rotate_axis_angle_local(&Vec3::UP, self.direction_deg.to_radians());
+    }
+
+    fn sync_face_to_head_bone(&self) {
+        if let (Some(face), Some(head_bone)) = (self.face_entity.as_ref(), self.head_bone.as_ref())
+        {
+            let m = *head_bone.world_transform().matrix();
+            face.transform().borrow_mut().set_matrix(m);
+        }
     }
 }
 
@@ -78,6 +94,10 @@ impl Swd5Scene {
     }
 
     pub fn update(&mut self, delta_sec: f32) {
+        for role in self.roles.values() {
+            role.sync_face_to_head_bone();
+        }
+
         let anim = match self.camera_anim.take() {
             Some(a) => a,
             None => return,
@@ -233,16 +253,46 @@ impl Swd5Scene {
         match asset_loader.load_role_dff(role_id) {
             Ok(entity) => {
                 let armature = find_armature(&entity);
+                let head_bone = armature
+                    .as_ref()
+                    .and_then(|a| find_bone_by_id(a, SWDHC_HEAD_BONE_ID));
+
+                let hair_armature = asset_loader.load_role_hair_dff(role_id).and_then(|hair| {
+                    let hair_arm = find_armature(&hair);
+                    entity.attach(hair);
+                    hair_arm
+                });
+
+                let face_entity = asset_loader.load_role_face_dff(role_id).map(|face| {
+                    // SWDHC face DFFs bake the head bone's rest rotation into
+                    // their clump root frame (`frame[0]`) so the face renders
+                    // upright standalone. Clear that root frame's transform
+                    // because `sync_face_to_head_bone` drives `face` directly
+                    // from the body's animated head bone (`5400`).
+                    for child in face.children() {
+                        child
+                            .transform()
+                            .borrow_mut()
+                            .set_matrix(radiance::math::Mat44::new_identity());
+                    }
+                    entity.attach(face.clone());
+                    face
+                });
+
                 entity.set_visible(true);
                 let role = Swd5Role {
                     entity: entity.clone(),
                     armature,
+                    hair_armature,
+                    face_entity,
+                    head_bone,
                     position: pos,
                     direction_deg: 0.,
                     visible: true,
                     motion_looping: true,
                 };
                 role.apply_transform();
+                role.sync_face_to_head_bone();
                 self.scene.add_entity(entity);
                 self.roles.insert(role_id, role);
             }
@@ -263,6 +313,13 @@ impl Swd5Scene {
         };
         match asset_loader.load_role_motion(role_id, motion_id) {
             Ok((keyframes, looping)) => {
+                if let Some(hair_armature) = role.hair_armature.as_ref() {
+                    let (hair_keys, hair_loop) = asset_loader
+                        .load_role_hair_motion(role_id, motion_id)
+                        .unwrap_or_else(|| (keyframes.clone(), looping));
+                    hair_armature.set_animation(hair_keys, vec![]);
+                    hair_armature.set_looping(hair_loop);
+                }
                 armature.set_animation(keyframes, vec![]);
                 armature.set_looping(looping);
                 role.motion_looping = looping;
@@ -317,6 +374,20 @@ fn find_armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
     for child in entity.children() {
         if let Some(a) = find_armature(&child) {
             return Some(a);
+        }
+    }
+    None
+}
+
+fn find_bone_by_id(armature: &ComRc<IArmatureComponent>, bone_id: u32) -> Option<ComRc<IEntity>> {
+    for bone in armature.bones() {
+        if let Some(comp) = bone
+            .get_component(IHAnimBoneComponent::uuid())
+            .and_then(|c| c.query_interface::<IHAnimBoneComponent>())
+        {
+            if comp.bone_id() == bone_id {
+                return Some(bone);
+            }
         }
     }
     None

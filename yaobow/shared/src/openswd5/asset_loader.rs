@@ -41,6 +41,8 @@ pub struct AssetLoader {
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
     index: Vec<Option<AtpEntry>>,
+    hair_index: Vec<Option<AtpEntry>>,
+    face_index: Vec<Option<AtpEntry>>,
     maps: Vec<MapData>,
     missions: Option<GllFile>,
     texture_resolver: Swd5TextureResolver,
@@ -53,6 +55,8 @@ impl AssetLoader {
         game: GameType,
     ) -> Rc<Self> {
         let index = Self::load_index(&vfs).unwrap();
+        let hair_index = Self::load_atp_file(&vfs, 18);
+        let face_index = Self::load_atp_file(&vfs, 19);
         let maps = Self::load_map_data(&vfs, game).unwrap();
         let missions = Self::load_missions(&vfs);
 
@@ -61,6 +65,8 @@ impl AssetLoader {
             vfs,
             component_factory,
             index,
+            hair_index,
+            face_index,
             maps,
             missions,
             texture_resolver: Swd5TextureResolver {},
@@ -125,6 +131,7 @@ impl AssetLoader {
                 normal_maps: false,
                 fog_exempt: false,
                 foliage_resolver: None,
+                skip_untextured_geometry: true,
             },
         )?;
 
@@ -157,19 +164,16 @@ impl AssetLoader {
         Some(decode_gll_string(raw))
     }
 
-    pub fn load_role_dff(&self, role_id: i32) -> anyhow::Result<ComRc<IEntity>> {
-        let entry = self
-            .atp_entry(role_id)
-            .ok_or_else(|| anyhow::anyhow!("No ATP entry for role {role_id}"))?;
+    fn load_atp_dff(&self, entry: &AtpEntry, name: String) -> anyhow::Result<ComRc<IEntity>> {
         let d41 = match entry.data4.as_ref() {
             Some(AtpEntryData4::Data1(d41)) => d41,
-            _ => anyhow::bail!("Role {role_id} does not have a Data1 model payload"),
+            _ => anyhow::bail!("{name} does not have a Data1 model payload"),
         };
         let raw_path = d41
             .file
             .as_ref()
             .and_then(|f| f.path.as_ref())
-            .ok_or_else(|| anyhow::anyhow!("Role {role_id} has no model path"))?
+            .ok_or_else(|| anyhow::anyhow!("{name} has no model path"))?
             .to_string();
 
         let vfs_path = self.resolve_model_path(&raw_path)?;
@@ -177,7 +181,7 @@ impl AssetLoader {
             &self.component_factory,
             &self.vfs,
             &vfs_path,
-            format!("role_{role_id}"),
+            name,
             true,
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
@@ -189,8 +193,76 @@ impl AssetLoader {
                 normal_maps: false,
                 fog_exempt: false,
                 foliage_resolver: None,
+                skip_untextured_geometry: false,
             },
         )
+    }
+
+    pub fn load_role_dff(&self, role_id: i32) -> anyhow::Result<ComRc<IEntity>> {
+        let entry = self
+            .atp_entry(role_id)
+            .ok_or_else(|| anyhow::anyhow!("No ATP entry for role {role_id}"))?;
+        self.load_atp_dff(entry, format!("role_{role_id}"))
+    }
+
+    pub fn load_role_hair_dff(&self, role_id: i32) -> Option<ComRc<IEntity>> {
+        if role_id <= 0 {
+            return None;
+        }
+        let entry = self.hair_index.get((role_id - 1) as usize)?.as_ref()?;
+        match self.load_atp_dff(entry, format!("role_{role_id}_hair")) {
+            Ok(e) => Some(e),
+            Err(err) => {
+                log::debug!("No hair DFF for role {role_id}: {err}");
+                None
+            }
+        }
+    }
+
+    pub fn load_role_face_dff(&self, role_id: i32) -> Option<ComRc<IEntity>> {
+        if role_id <= 0 {
+            return None;
+        }
+        let entry = self.face_index.get((role_id - 1) as usize)?.as_ref()?;
+        match self.load_atp_dff(entry, format!("role_{role_id}_face")) {
+            Ok(e) => Some(e),
+            Err(err) => {
+                log::debug!("No face DFF for role {role_id}: {err}");
+                None
+            }
+        }
+    }
+
+    fn load_atp_motion(
+        &self,
+        entry: &AtpEntry,
+        motion_id: i32,
+        label: &str,
+    ) -> anyhow::Result<(Vec<Vec<AnimKeyFrame>>, bool)> {
+        let d41 = match entry.data4.as_ref() {
+            Some(AtpEntryData4::Data1(d41)) => d41,
+            _ => anyhow::bail!("{label} does not have a Data1 payload"),
+        };
+        let sub_file = d41
+            .sub_files
+            .as_ref()
+            .and_then(|subs| subs.iter().find(|sf| sf.unknown3 == Some(motion_id as u32)))
+            .ok_or_else(|| anyhow::anyhow!("Motion {motion_id} not found for {label}"))?;
+        let raw_path = sub_file
+            .path
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Motion {motion_id} for {label} has no path"))?
+            .to_string();
+        let file_name = extract_file_name(&raw_path).ok_or_else(|| {
+            anyhow::anyhow!("Invalid motion path for {label}/{motion_id}: {raw_path}")
+        })?;
+
+        let vfs_path = self.resolve_fmb_path("/Motion/Model", file_name)?;
+        let keyframes = load_anm(&self.vfs, &vfs_path)?;
+        let looping = sub_file
+            .unknown5
+            .map_or(true, |count| count == u32::MAX || count == 0);
+        Ok((keyframes, looping))
     }
 
     /// Load a role's motion keyframes and whether the motion loops
@@ -203,30 +275,20 @@ impl AssetLoader {
         let entry = self
             .atp_entry(role_id)
             .ok_or_else(|| anyhow::anyhow!("No ATP entry for role {role_id}"))?;
-        let d41 = match entry.data4.as_ref() {
-            Some(AtpEntryData4::Data1(d41)) => d41,
-            _ => anyhow::bail!("Role {role_id} does not have a Data1 payload"),
-        };
-        let sub_file = d41
-            .sub_files
-            .as_ref()
-            .and_then(|subs| subs.iter().find(|sf| sf.unknown3 == Some(motion_id as u32)))
-            .ok_or_else(|| anyhow::anyhow!("Motion {motion_id} not found for role {role_id}"))?;
-        let raw_path = sub_file
-            .path
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Motion {motion_id} for role {role_id} has no path"))?
-            .to_string();
-        let file_name = extract_file_name(&raw_path).ok_or_else(|| {
-            anyhow::anyhow!("Invalid motion path for role {role_id}/{motion_id}: {raw_path}")
-        })?;
+        self.load_atp_motion(entry, motion_id, &format!("role {role_id}"))
+    }
 
-        let vfs_path = self.resolve_fmb_path("/Motion/Model", file_name)?;
-        let keyframes = load_anm(&self.vfs, &vfs_path)?;
-        let looping = sub_file
-            .unknown5
-            .map_or(true, |count| count == u32::MAX || count == 0);
-        Ok((keyframes, looping))
+    pub fn load_role_hair_motion(
+        &self,
+        role_id: i32,
+        motion_id: i32,
+    ) -> Option<(Vec<Vec<AnimKeyFrame>>, bool)> {
+        if role_id <= 0 {
+            return None;
+        }
+        let entry = self.hair_index.get((role_id - 1) as usize)?.as_ref()?;
+        self.load_atp_motion(entry, motion_id, &format!("role {role_id} hair"))
+            .ok()
     }
 
     fn resolve_model_path(&self, raw_path: &str) -> anyhow::Result<String> {
@@ -359,6 +421,20 @@ impl AssetLoader {
         }
 
         Ok(entries)
+    }
+
+    fn load_atp_file(vfs: &MiniFs, file_num: u32) -> Vec<Option<AtpEntry>> {
+        let path = format!("/ACT/{:0>8}.atp", file_num);
+        let Ok(content) = vfs.read_to_end(&path) else {
+            return vec![];
+        };
+        match AtpFile::read(&content) {
+            Ok(atp) => atp.files,
+            Err(e) => {
+                log::warn!("Failed to parse {}: {}", path, e);
+                vec![]
+            }
+        }
     }
 
     fn load_missions(vfs: &MiniFs) -> Option<GllFile> {

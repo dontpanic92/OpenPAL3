@@ -99,6 +99,12 @@ pub struct DffLoaderConfig<'a> {
     /// games leave it `None` (their DFFs carry no `prt` tag, so the path is a
     /// no-op for them anyway). See `generated/pal5_leaf_re.md`.
     pub foliage_resolver: Option<&'a dyn FoliageResolver>,
+
+    /// When `true`, skip non-billboard atomics whose geometry carries no
+    /// textured materials. SWD5/SWDHC map DFFs embed untextured helper
+    /// volumes (e.g. `~15.0`, `#ref_f0_*`, `#mask_only`, collision boxes)
+    /// that would otherwise render as solid-color placeholder geometry.
+    pub skip_untextured_geometry: bool,
 }
 
 impl<'a> DffLoaderConfig<'a> {
@@ -114,6 +120,7 @@ impl<'a> DffLoaderConfig<'a> {
             normal_maps: false,
             fog_exempt: false,
             foliage_resolver: None,
+            skip_untextured_geometry: false,
         }
     }
 }
@@ -452,7 +459,6 @@ fn load_clump(
         // DFFs are unaffected.
         let two_sided = is_foliage_frame(frame);
         let billboard = is_billboard_frame(frame);
-
         // Texture-less PAL5 wind-billboard leaves. Some trees (e.g.
         // `zw_shulin`, `zw_dongzhu`) ship `[w]/[W]` leaf quads whose
         // material carries no texture (RW `textured=0`) and no UV set —
@@ -492,6 +498,10 @@ fn load_clump(
                 }
                 None => {}
             }
+            continue;
+        }
+
+        if config.skip_untextured_geometry && !geometry_has_texture(geometry) {
             continue;
         }
 

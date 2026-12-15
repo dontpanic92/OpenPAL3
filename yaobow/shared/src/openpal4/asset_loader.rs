@@ -180,6 +180,7 @@ impl AssetLoader {
             normal_maps: false,
             fog_exempt: false,
             foliage_resolver: None,
+            skip_untextured_geometry: false,
         };
         let bsp = create_entity_from_bsp_model(
             &self.component_factory,
@@ -205,6 +206,7 @@ impl AssetLoader {
             normal_maps: false,
             fog_exempt: false,
             foliage_resolver: None,
+            skip_untextured_geometry: false,
         };
         self.attach_uv_overlay(
             &scene,
@@ -312,6 +314,7 @@ impl AssetLoader {
             normal_maps: false,
             fog_exempt: false,
             foliage_resolver: None,
+            skip_untextured_geometry: false,
         };
         if self.vfs.exists(&path) {
             create_entity_from_dff_model(
@@ -361,6 +364,7 @@ impl AssetLoader {
                 normal_maps: false,
                 fog_exempt: false,
                 foliage_resolver: None,
+                skip_untextured_geometry: false,
             },
             chunks,
         );
@@ -651,6 +655,7 @@ impl AssetLoader {
                 normal_maps: false,
                 fog_exempt: false,
                 foliage_resolver: None,
+                skip_untextured_geometry: false,
             },
         )?;
 
@@ -766,6 +771,7 @@ impl AssetLoader {
                 normal_maps: false,
                 fog_exempt: false,
                 foliage_resolver: None,
+                skip_untextured_geometry: false,
             },
         )
         .map_err(|e| log::warn!("try_load_scene_water: failed to load {}: {:#}", path, e))
@@ -878,6 +884,7 @@ impl AssetLoader {
                     normal_maps: false,
                     fog_exempt: false,
                     foliage_resolver: None,
+                    skip_untextured_geometry: false,
                 },
             )
             .map_err(|e| log::warn!("try_load_dff: failed to load {}: {:#}", path, e))

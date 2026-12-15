@@ -464,6 +464,7 @@ impl AssetLoader {
                     .foliage_resolver
                     .as_ref()
                     .map(|r| r as &dyn FoliageResolver),
+                skip_untextured_geometry: false,
             },
         )
     }

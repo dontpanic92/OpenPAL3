@@ -623,9 +623,6 @@ impl IComponentImpl for ArmatureComponent {
 
 pub struct HAnimBoneComponent {
     entity: ComRc<IEntity>,
-    // Stable bone id from the source asset, kept for diagnostics and future
-    // lookup use even though no current path reads it.
-    #[allow(dead_code)]
     id: u32,
     props: RefCell<HAnimBoneProps>,
 }
@@ -769,12 +766,16 @@ impl HAnimBoneComponent {
 /// Extension trait exposing `HAnimBoneComponent`'s formerly-IDL
 /// accessors on a `ComRc<IHAnimBoneComponent>` handle.
 pub trait IHAnimBoneComponentExt {
+    fn bone_id(&self) -> u32;
     fn set_keyframes(&self, keyframes: Vec<AnimKeyFrame>);
     fn set_bond_pose(&self, matrix: Mat44);
     fn bond_pose(&self) -> Mat44;
 }
 
 impl IHAnimBoneComponentExt for ComRc<crate::comdef::IHAnimBoneComponent> {
+    fn bone_id(&self) -> u32 {
+        self.inner::<HAnimBoneComponent>().id
+    }
     fn set_keyframes(&self, keyframes: Vec<AnimKeyFrame>) {
         self.inner::<HAnimBoneComponent>().set_keyframes(keyframes)
     }
