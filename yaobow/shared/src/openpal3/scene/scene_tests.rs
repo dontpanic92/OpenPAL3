@@ -1,0 +1,812 @@
+use super::*;
+use crate::openpal3::combat::lifecycle::{BattleOutcome, BattleReturn, StoryBattleLifecycle};
+use crate::openpal3::loaders::scn_loader::ScnRole;
+use radiance::{
+    comdef::IComponent,
+    scene::{CoreEntity, CoreScene},
+};
+
+fn role(kind: u8) -> ScnRole {
+    ScnRole {
+        index: 7,
+        b1: kind,
+        name: "test".into(),
+        w42: 0,
+        facing: 0.,
+        nav_layer: 0,
+        position_x: 0.,
+        position_z: 0.,
+        flag_0x54: 1,
+        dw58: 0,
+        sce_proc_id: 0,
+        dw60: 0,
+        action_name: "attack".into(),
+        dw74: 7301,
+        dw78: 0,
+        dw7c: 0,
+        path_mode: 1,
+        waypoint_count: 0,
+        patrol_path: vec![],
+        dw148: 0,
+        dw14c: 0,
+        move_speed: 0,
+        dw154: vec![],
+    }
+}
+
+pub(crate) fn fixture(
+    game: crate::GameType,
+) -> (ScnScene, Vec<(ComRc<IEntity>, ComRc<IRoleController>)>) {
+    let root = CoreScene::create();
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(mini_fs::MiniFs::new(true)),
+        game,
+    ));
+    let scene = ScnScene::new(
+        root.clone(),
+        &assets,
+        "fixture",
+        "x",
+        ScnFile {
+            cpk_name: "fixture".into(),
+            scn_name: "x".into(),
+            scn_base_name: "x".into(),
+            scene_type: 0,
+            is_night: false,
+            skybox_id: 0,
+            roles: vec![role(2), role(2), role(2), role(1)],
+            nodes: vec![],
+        },
+        NavFile {
+            version: 1,
+            maps: vec![],
+            unknown2: vec![],
+        },
+    );
+    let mut instances = vec![];
+    // Slot0 represents a failed load; every authored ID deliberately collides.
+    for ordinal in 1..4 {
+        let entity = CoreEntity::create("ROLE_7".into(), true);
+        let (controller, _) = super::super::role_action_fixture_for_game(entity.clone(), game);
+        entity.add_component(
+            IRoleController::uuid(),
+            controller.query_interface::<IComponent>().unwrap(),
+        );
+        root.add_entity(entity.clone());
+        if scene.nav.native {
+            scene.source_role_entities.borrow_mut()[ordinal] = Some(entity.clone());
+        }
+        instances.push((entity, controller));
+    }
+    (scene, instances)
+}
+
+#[test]
+fn file_role_presence_uses_live_source_slots_and_rebinds_after_restore() {
+    struct Checkpoint(std::path::PathBuf);
+    impl Drop for Checkpoint {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_dir(self.0.parent().unwrap());
+        }
+    }
+    let checkpoint = Checkpoint(
+        std::env::temp_dir()
+            .join(format!(
+                "yaobow-role-presence-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+            ))
+            .join("slot.json"),
+    );
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (source, actors) = fixture(game);
+        let mut state = PersistentState::new(game.app_name().into());
+        state.set_scene_name("fixture".into(), "x".into());
+        source.bind_role_presence(&mut state);
+        actors[0]
+            .1
+            .inner::<RoleController>()
+            .set_script_presence(256);
+        actors[2]
+            .1
+            .inner::<RoleController>()
+            .set_script_presence(-1);
+        source
+            .capture_encounter_owner(2)
+            .unwrap()
+            .finish(BattleReturn::ContinueStory {
+                restore_input: true,
+            });
+        state.save_to_path(&checkpoint.0).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&checkpoint.0).unwrap()).unwrap();
+        assert_eq!(
+            json["scene_role_presence"],
+            serde_json::json!([null, 0, 0, 255])
+        );
+        let mut saved =
+            PersistentState::load_from_path(game.app_name(), &checkpoint.0).unwrap();
+        let (loaded, new_actors) = fixture(game);
+        let paused = new_actors[0].1.inner::<RoleController>();
+        paused.start_script_back_step(75.);
+        let playback = paused.playback_id();
+        loaded.restore_role_presence(&saved).unwrap();
+        assert_eq!(paused.presence(), 0);
+        assert!(!new_actors[0].0.visible());
+        assert!(!paused.script_task_active());
+        paused.set_native_presence(1);
+        assert!(paused.script_task_active());
+        assert_eq!(paused.playback_id(), playback);
+        paused.set_native_presence(0);
+        assert_eq!(new_actors[1].1.inner::<RoleController>().presence(), 0);
+        assert_eq!(new_actors[2].1.inner::<RoleController>().presence(), 255);
+        loaded.bind_role_presence(&mut saved);
+        new_actors[1]
+            .1
+            .inner::<RoleController>()
+            .set_script_presence(17);
+        saved.save_to_path(&checkpoint.0).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&checkpoint.0).unwrap()).unwrap();
+        assert_eq!(
+            json["scene_role_presence"],
+            serde_json::json!([null, 0, 17, 255])
+        );
+
+        source.on_unloading();
+        saved.set_scene_name("fixture".into(), "x".into());
+        assert!(saved.scene_role_presence().is_none());
+        let (fresh, fresh_actors) = fixture(game);
+        fresh.bind_role_presence(&mut saved);
+        assert!(
+            fresh_actors
+                .iter()
+                .all(|(_, role)| role.inner::<RoleController>().presence() == 1)
+        );
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(
+            json["scene_role_presence"],
+            serde_json::json!([null, 1, 1, 1])
+        );
+    }
+}
+
+#[test]
+fn file_role_presence_rejects_mismatched_counts_and_keeps_model_holes() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (source, actors) = fixture(game);
+        let mut state = PersistentState::new(game.app_name().into());
+        state.set_scene_name("fixture".into(), "x".into());
+        source.bind_role_presence(&mut state);
+        actors[0].1.inner::<RoleController>().set_script_presence(0);
+        actors[1]
+            .1
+            .inner::<RoleController>()
+            .set_script_presence(255);
+        let json = serde_json::to_value(&state).unwrap();
+        let saved = serde_json::from_value(json.clone()).unwrap();
+        let (loaded, new_actors) = fixture(game);
+        loaded.source_role_entities.borrow_mut()[1] = None;
+        loaded.restore_role_presence(&saved).unwrap();
+        assert_eq!(new_actors[0].1.inner::<RoleController>().presence(), 1);
+        assert_eq!(new_actors[1].1.inner::<RoleController>().presence(), 255);
+
+        let mut malformed = json.clone();
+        malformed["scene_role_presence"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        malformed["scene_role_presence"][2] = serde_json::json!(0);
+        let malformed = serde_json::from_value(malformed).unwrap();
+        assert!(loaded.restore_role_presence(&malformed).is_err());
+        assert_eq!(new_actors[1].1.inner::<RoleController>().presence(), 255);
+        let mut invalid_byte = json;
+        invalid_byte["scene_role_presence"][1] = serde_json::json!(256);
+        assert!(serde_json::from_value::<PersistentState>(invalid_byte).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ROLE_STATE_ORACLE; presence-only checkpoint projection"]
+fn original_role_state_presence_replays_through_checkpoint_serialization() {
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_ROLE_STATE_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(native["cases"].as_array().unwrap().len(), 60);
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        for case in native["cases"].as_array().unwrap() {
+            let (source, actors) = fixture(game);
+            let mut state = PersistentState::new(game.app_name().into());
+            state.set_scene_name("fixture".into(), "x".into());
+            source.bind_role_presence(&mut state);
+            actors[1]
+                .1
+                .inner::<RoleController>()
+                .set_native_presence(case["source"]["presence"].as_i64().unwrap() as u32);
+            let saved = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+            let (loaded, new_actors) = fixture(game);
+            loaded.restore_role_presence(&saved).unwrap();
+            assert_eq!(
+                new_actors[1].1.inner::<RoleController>().presence(),
+                case["after"]["presence"].as_u64().unwrap() as u32,
+                "{case}",
+            );
+            assert!(new_actors[0].1.inner::<RoleController>().is_active());
+        }
+    }
+}
+
+#[test]
+fn encounter_owner_return_targets_source_slot_and_preserves_inactive_work() {
+    let (scene, instances) = fixture(crate::GameType::PAL3);
+    assert!(scene.load_role(0).is_none());
+    assert!(scene.capture_encounter_owner(0).is_none());
+    assert!(scene.capture_encounter_owner(3).is_none());
+    assert!(scene.capture_encounter_owner(4).is_none());
+    assert!(std::ptr::eq(
+        &*scene.get_role_entity(7).unwrap(),
+        &*instances[0].0
+    ));
+    let (entity, controller) = &instances[1];
+    let role = controller.inner::<RoleController>();
+    role.set_proc_id(321);
+    role.set_nav_layer(1);
+    role.set_patrol(vec![Vec3::new(0., 0., 0.), Vec3::new(0., 0., 60.)], 0, 20.);
+    role.walk();
+    role.start_script_back_step(75.);
+    let playback = role.playback_id();
+    scene
+        .capture_encounter_owner(2)
+        .unwrap()
+        .finish(BattleReturn::GameOver);
+    assert!(role.is_active() && entity.visible());
+    assert_eq!(role.playback_id(), playback);
+
+    let owner = scene.capture_encounter_owner(2).unwrap();
+    let mut lifecycle = StoryBattleLifecycle::default();
+    let id = lifecycle.request([7301, 0, 0, 0, 0, 0], true).unwrap();
+    lifecycle.begin(id).unwrap();
+    lifecycle
+        .finish_presentation(id, BattleOutcome::Victory)
+        .unwrap();
+    assert!(lifecycle.settle(id, || Err("failed commit")).is_err());
+    assert!(role.is_active() && entity.visible());
+    owner.finish(lifecycle.settle(id, || Ok::<_, ()>(())).unwrap());
+    assert!(!role.is_active() && !entity.visible());
+    assert!(instances[0].1.inner::<RoleController>().is_active());
+    assert!(instances[0].0.visible());
+    assert_eq!(role.proc_id(), 321);
+    assert_eq!(role.nav_layer(), 1);
+    assert_eq!(role.playback_id(), playback);
+    scene.step_patrols(10.);
+    role.on_updating(10.);
+    assert_eq!(entity.transform().borrow().position().z, 0.);
+    assert_eq!(role.patrol_target().unwrap().z, 0.);
+    role.set_active(true);
+    assert!(role.script_task_active());
+    role.on_updating(0.125);
+    assert_eq!(entity.transform().borrow().position().z, 8.75);
+}
+
+#[test]
+fn captured_encounter_owner_cannot_retarget_a_reloaded_scene() {
+    let (old, old_instances) = fixture(crate::GameType::PAL3);
+    let captured = old.capture_encounter_owner(2).unwrap();
+    old.on_unloading();
+    assert!(old.capture_encounter_owner(2).is_none());
+    let (new, new_instances) = fixture(crate::GameType::PAL3);
+    captured.finish(BattleReturn::ContinueStory {
+        restore_input: true,
+    });
+    assert!(!old_instances[1].1.inner::<RoleController>().is_active());
+    assert!(new_instances[1].1.inner::<RoleController>().is_active());
+    assert!(new.capture_encounter_owner(2).is_some());
+
+    let (pal3a, instances) = fixture(crate::GameType::PAL3A);
+    let owner = pal3a.capture_encounter_owner(2).unwrap();
+    let role = instances[1].1.inner::<RoleController>();
+    role.set_patrol(vec![Vec3::new(0., 0., 0.), Vec3::new(0., 0., 60.)], 0, 20.);
+    role.set_active(false);
+    pal3a.step_patrols(0.);
+    assert_eq!(role.patrol_target().unwrap().z, 0.);
+    role.set_native_presence(256);
+    owner.finish(BattleReturn::ContinueStory {
+        restore_input: true,
+    });
+    assert_eq!(role.presence(), 0);
+    assert!(instances[0].1.inner::<RoleController>().is_active());
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_ROLE_INITIALIZATION_ORACLE; CPU models only"]
+fn original_role_presence_initialization_matches_loaded_role_variants() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    use crate::openpal3::loaders::nav_loader::NavMap;
+
+    let vfs = Rc::new(packfs::init_virtual_fs(
+        std::env::var("PAL3_ASSET_PATH").unwrap(),
+        None,
+    ));
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        vfs.clone(),
+    ));
+    let root = assets.load_scn("m01", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let loaded = component.inner::<ScnScene>();
+    let ordinal = loaded
+        .source_role_entities
+        .borrow()
+        .iter()
+        .position(Option::is_some)
+        .unwrap();
+    let template = &loaded.scn_file.roles[ordinal];
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_ROLE_INITIALIZATION_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(native["cases"].as_array().unwrap().len(), 160);
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            vfs.clone(),
+            game,
+        ));
+        for case in native["cases"].as_array().unwrap().iter().filter(|case| {
+            case["model_present"] == true && matches!(case["movement"].as_u64().unwrap(), 0 | 2)
+        }) {
+            let mut source = template.clone();
+            source.flag_0x54 = case["presence"].as_u64().unwrap() as u32;
+            source.sce_proc_id = case["proc"].as_u64().unwrap() as u32;
+            source.b1 = case["kind"].as_u64().unwrap() as u8;
+            source.position_x = 0.;
+            source.position_z = 0.;
+            source.nav_layer = 0;
+            source.patrol_path = if case["movement"] == 2 {
+                vec![Vec3::new(0., 0., 0.), Vec3::new(10., 0., 0.)]
+            } else {
+                vec![]
+            };
+            let proc_id = source.sce_proc_id as i32;
+            let expected = case["after"]["presence"].as_u64().unwrap() != 0;
+            let mut file = loaded.scn_file.clone();
+            file.roles = vec![source];
+            file.nodes.clear();
+            let scene = ScnScene::new(
+                CoreScene::create(),
+                &assets,
+                "fixture",
+                "x",
+                file,
+                NavFile {
+                    version: 1,
+                    maps: vec![NavMap {
+                        layer_triggers: None,
+                        max_coord: Vec3::new(20., 0., 20.),
+                        min_coord: Vec3::new(0., 0., 0.),
+                        width: 1,
+                        height: 1,
+                        map: vec![
+                            vec![
+                                NavMapPoint {
+                                    height: 0.,
+                                    distance_to_border: 0
+                                };
+                                2
+                            ];
+                            2
+                        ],
+                    }],
+                    unknown2: vec![],
+                },
+            );
+            let entity = scene
+                .load_role(0)
+                .expect("Verified original role model must load");
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            assert!(
+                entity
+                    .get_component(radiance::comdef::IAnimatedMeshComponent::uuid())
+                    .is_some()
+            );
+            assert_eq!(
+                role.presence(),
+                case["after"]["presence"].as_u64().unwrap() as u32,
+                "{case}"
+            );
+            assert_eq!(
+                role.is_active(),
+                expected,
+                "{}, presence={}, proc={proc_id}, mode={}",
+                game.config_key(),
+                case["presence"],
+                case["movement"]
+            );
+            assert_eq!(entity.visible(), expected);
+            assert_eq!(role.proc_id(), proc_id);
+            if expected && case["kind"] == 2 {
+                scene
+                    .capture_encounter_owner(0)
+                    .unwrap()
+                    .finish(BattleReturn::ContinueStory {
+                        restore_input: true,
+                    });
+                assert!(!role.is_active());
+                scene.on_unloading();
+                let reloaded = scene.load_role(0).unwrap();
+                let reloaded = RoleController::get_role_controller(reloaded).unwrap();
+                assert!(reloaded.inner::<RoleController>().is_active());
+                assert_eq!(
+                    reloaded.inner::<RoleController>().presence(),
+                    case["after"]["presence"].as_u64().unwrap() as u32
+                );
+                assert_eq!(reloaded.inner::<RoleController>().proc_id(), proc_id);
+                assert!(!role.is_active());
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ROLE_GROUND_ORACLE from local original NAV ground samples"]
+fn role_ground_samples_match_original_navigation_and_indexed_floor_rules() {
+    use crate::openpal3::loaders::nav_loader::NavMap;
+
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_ROLE_GROUND_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    for case in native["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(native["missing"].as_array().unwrap())
+        .chain(native["edges"].as_array().unwrap())
+    {
+        let scalar = |value: &serde_json::Value| value.as_f64().unwrap() as f32;
+        let layer = case["layer"].as_u64().unwrap() as usize;
+        let origin = Vec3::new(scalar(&case["origin"][0]), 0., scalar(&case["origin"][2]));
+        let block = scalar(&case["block"]);
+        let nav = Nav::new(
+            NavFile {
+                version: 1,
+                maps: (0..2)
+                    .map(|_| NavMap {
+                        layer_triggers: None,
+                        min_coord: origin,
+                        max_coord: Vec3::new(
+                            scalar(&case["maximum"][0]),
+                            0.,
+                            scalar(&case["maximum"][2]),
+                        ),
+                        width: 3,
+                        height: 2,
+                        map: [[123.25, -5., 22.], [66., 88., 99.]]
+                            .into_iter()
+                            .map(|row| {
+                                row.into_iter()
+                                    .map(|height| NavMapPoint {
+                                        height,
+                                        distance_to_border: case["clearance"].as_u64().unwrap()
+                                            as u32,
+                                    })
+                                    .collect()
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                unknown2: vec![],
+            },
+            true,
+        );
+        let kind = case["kind"].as_u64().unwrap() as u16;
+        if case["indexed"] == true {
+            nav.floors.borrow_mut().insert(
+                0,
+                MechanismFloor {
+                    kind,
+                    layer,
+                    position: Vec3::new(0., scalar(&case["floor_y"]), 0.),
+                    rotation: 0.,
+                    min: origin,
+                    max: Vec3::new(origin.x + block * 3., 0., origin.z + block * 2.),
+                    enabled: case["active"] == true && !matches!(kind, 11 | 44),
+                },
+            );
+        }
+        let point = Vec3::new(
+            scalar(&case["point"][0]),
+            scalar(&case["point"][1]),
+            scalar(&case["point"][2]),
+        );
+        assert_eq!(
+            nav.role_ground_height(layer, &point),
+            scalar(&case["height"]),
+            "{case}",
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_ROLE_FIXED_HEIGHT_ORACLE; CPU models only"]
+fn original_role_fixed_height_matches_loaded_npc_presentation() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    use crate::openpal3::loaders::nav_loader::NavMap;
+
+    let vfs = Rc::new(packfs::init_virtual_fs(
+        std::env::var("PAL3_ASSET_PATH").unwrap(),
+        None,
+    ));
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        vfs.clone(),
+    ));
+    let root = assets.load_scn("m01", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let loaded = component.inner::<ScnScene>();
+    let ordinal = loaded
+        .source_role_entities
+        .borrow()
+        .iter()
+        .position(Option::is_some)
+        .unwrap();
+    let template = &loaded.scn_file.roles[ordinal];
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_ROLE_FIXED_HEIGHT_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(native["cases"].as_array().unwrap().len(), 216);
+    let logical_ground = native["cases"][0]["initialized"]["logical"][1]
+        .as_f64()
+        .unwrap() as f32;
+    let ground = logical_ground - 1.;
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(super::super::mechanism_tests::UnusedFactory),
+            vfs.clone(),
+            game,
+        ));
+        for case in native["cases"].as_array().unwrap() {
+            let mut source = template.clone();
+            source.b1 = case["kind"].as_u64().unwrap() as u8;
+            source.flag_0x54 = case["presence"].as_u64().unwrap() as u32;
+            source.sce_proc_id = case["proc"].as_u64().unwrap() as u32;
+            source.dw58 = case["movement"].as_u64().unwrap() as u32;
+            source.dw60 = (case["height"].as_f64().unwrap() as f32).to_bits();
+            source.dw14c = u32::from(case["playing"].as_bool().unwrap());
+            source.position_x = 10.;
+            source.position_z = 30.;
+            source.nav_layer = 0;
+            source.patrol_path = vec![Vec3::new(10., 0., 30.), Vec3::new(40., 0., 60.)];
+            source.move_speed = 20;
+            let mut file = loaded.scn_file.clone();
+            file.roles = vec![source];
+            file.nodes.clear();
+            let scene = ScnScene::new(
+                CoreScene::create(),
+                &assets,
+                "fixture",
+                "x",
+                file,
+                NavFile {
+                    version: 1,
+                    maps: vec![NavMap {
+                        layer_triggers: None,
+                        max_coord: Vec3::new(48., 0., 48.),
+                        min_coord: Vec3::new(0., 0., 0.),
+                        width: 3,
+                        height: 3,
+                        map: vec![
+                            vec![
+                                NavMapPoint {
+                                    height: ground,
+                                    distance_to_border: 0,
+                                };
+                                3
+                            ];
+                            3
+                        ],
+                    }],
+                    unknown2: vec![],
+                },
+            );
+            let entity = scene.load_role(0).unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            assert_eq!(
+                role.script_movement_source(),
+                (case["kind"].as_u64().unwrap() as u8, 20)
+            );
+            let expected_y = case["initialized"]["logical"][1].as_f64().unwrap() as f32;
+            let position = entity.transform().borrow().position();
+            assert_eq!(
+                [position.x, position.y, position.z],
+                [10., expected_y, 30.],
+                "{}: {case}",
+                game.config_key(),
+            );
+            if case["movement"] == 3 {
+                assert!(role.patrol_target().is_none());
+                scene.scene.add_entity(entity.clone());
+                scene.step_patrols(10.);
+                let position = entity.transform().borrow().position();
+                assert_eq!([position.x, position.y, position.z], [10., expected_y, 30.]);
+            } else if role.has_patrol() {
+                scene.scene.add_entity(entity.clone());
+                scene.step_patrols(0.125);
+                assert_eq!(entity.transform().borrow().position().y, logical_ground);
+                role.place_script_position(Vec3::new(10., 0., 30.)).unwrap();
+            }
+            role.start_script_back_step(75.);
+            controller.on_updating(0.);
+            let accepted = case["presence"] != 0
+                && (f64::from(logical_ground) - f64::from(expected_y)).abs() <= 45.;
+            assert_eq!(
+                entity.transform().borrow().position().y,
+                if accepted { logical_ground } else { expected_y },
+                "{}: {case}",
+                game.config_key(),
+            );
+            if case["presence"] != 0 {
+                assert_eq!(role.script_task_active(), accepted, "{case}");
+            }
+            if accepted {
+                scene.nav.floors.borrow_mut().insert(
+                    1,
+                    MechanismFloor {
+                        kind: 22,
+                        layer: 0,
+                        position: Vec3::new(0., ground + 10., 0.),
+                        rotation: 0.,
+                        min: Vec3::new(0., 0., 0.),
+                        max: Vec3::new(100., 0., 100.),
+                        enabled: true,
+                    },
+                );
+                controller.on_updating(0.);
+                assert_eq!(
+                    entity.transform().borrow().position().y,
+                    logical_ground + 10.
+                );
+                assert!(role.script_task_active());
+            }
+            let busy = role.script_task_active();
+            let presence = role.presence();
+            let placement = role.place_script_grid((0, 2)).unwrap();
+            assert_eq!(
+                [placement.x, placement.y, placement.z],
+                [6., logical_ground + if accepted { 10. } else { 0. }, 30.],
+                "{case}",
+            );
+            assert_eq!(role.script_task_active(), busy, "{case}");
+            assert_eq!(role.presence(), presence, "{case}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3_ASSET_PATH; CPU scenes only"]
+fn shipped_encounter_owner_slots_survive_synchronous_and_deferred_loading() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for (map, block) in [("m01", "1"), ("m24", "3")] {
+        let mut checkpoint = None;
+        for deferred in [false, true] {
+            let root = if deferred {
+                assets.load_scn_deferred(map, block)
+            } else {
+                assets.load_scn(map, block)
+            };
+            let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+            component.on_loading();
+            let component = component.query_interface::<IScnSceneComponent>().unwrap();
+            let scene = component.inner::<ScnScene>();
+            if deferred {
+                assert!(
+                    scene
+                        .source_role_entities
+                        .borrow()
+                        .iter()
+                        .all(Option::is_none)
+                );
+                let mut finished = false;
+                for _ in 0..1000 {
+                    if scene.advance_loading() == 1. {
+                        finished = true;
+                        break;
+                    }
+                }
+                assert!(finished, "{map}/{block} must finish loading");
+            }
+            let sources = scene.source_role_entities.borrow();
+            assert_eq!(sources.len(), scene.scn_file.roles.len());
+            let loaded: Vec<_> = sources.iter().filter_map(Clone::clone).collect();
+            let published: Vec<_> = root
+                .root_entities()
+                .into_iter()
+                .filter(|entity| entity.name().starts_with("ROLE_"))
+                .skip(6)
+                .collect();
+            assert_eq!(loaded.len(), published.len());
+            for (ordinal, (source, entity)) in
+                scene.scn_file.roles.iter().zip(sources.iter()).enumerate()
+            {
+                assert_eq!(
+                    scene.capture_encounter_owner(ordinal).is_some(),
+                    source.b1 == 2 && entity.is_some(),
+                    "{map}/{block}, deferred={deferred}, source{ordinal}"
+                );
+                if let Some(entity) = entity {
+                    let controller =
+                        RoleController::get_role_controller(entity.clone()).unwrap();
+                    assert_eq!(
+                        controller.inner::<RoleController>().is_active(),
+                        source.flag_0x54 as u8 != 0,
+                        "{map}/{block}, deferred={deferred}, source{ordinal} presence"
+                    );
+                    if source.b1 != 2 && source.dw58 == 3 {
+                        assert_eq!(
+                            entity.transform().borrow().position().y,
+                            f32::from_bits(source.dw60),
+                            "{map}/{block}, deferred={deferred}, source{ordinal} fixed height",
+                        );
+                    }
+                }
+            }
+            for (source, published) in loaded.iter().zip(&published) {
+                assert!(std::ptr::eq(&**source, &**published));
+            }
+            assert!(
+                scene.scn_file.roles.iter().any(|source| source.b1 == 2),
+                "{map}/{block} must exercise actual encounter sources"
+            );
+            if let Some(saved) = &checkpoint {
+                scene.restore_role_presence(saved).unwrap();
+                for (ordinal, entity) in sources.iter().enumerate() {
+                    if let Some(entity) = entity {
+                        let controller =
+                            RoleController::get_role_controller(entity.clone()).unwrap();
+                        assert_eq!(
+                            controller.inner::<RoleController>().presence(),
+                            u32::from(ordinal as u8),
+                            "{map}/{block}, restored source{ordinal}",
+                        );
+                    }
+                }
+            } else {
+                let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+                state.set_scene_name(map.into(), block.into());
+                scene.bind_role_presence(&mut state);
+                for (ordinal, entity) in sources.iter().enumerate() {
+                    if let Some(entity) = entity {
+                        let controller =
+                            RoleController::get_role_controller(entity.clone()).unwrap();
+                        controller
+                            .inner::<RoleController>()
+                            .set_native_presence(0x100 + ordinal as u32);
+                    }
+                }
+                checkpoint =
+                    Some(serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap());
+            }
+        }
+    }
+}

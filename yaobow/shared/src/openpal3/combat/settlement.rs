@@ -1,3 +1,5 @@
+use fileformats::pal3::gdb::RoleDefinition;
+
 use crate::openpal3::{
     loaders::stats::StatsData,
     states::{
@@ -71,31 +73,9 @@ impl BattleSettlement {
         reward_group_available: bool,
     ) -> Result<Self, SettlementFailure> {
         let before = state.battle_fields();
-        for role in 0..5 {
-            if before.members[role] != battle.actor(role).is_some() {
-                return Err(SettlementFailure::RosterChanged);
-            }
-            if let Some(actor) = battle.actor(role) {
-                if actor.level != before.stats.character(role as i32).unwrap().level()
-                    || actor.unsupported_equipment
-                {
-                    return Err(SettlementFailure::UnsupportedActor);
-                }
-                if !actor.experience_bonus_percent.is_finite()
-                    || !actor.money_bonus_percent.is_finite()
-                {
-                    return Err(SettlementFailure::InvalidParameters);
-                }
-            }
-        }
+        validate_party_roster(battle, &before)?;
         let mut staged = state.clone();
-        // Native 0x4ed8c0 repairs missing weapons for all saved characters.
-        for role in 0..5 {
-            if staged.stats().character(role).unwrap().equipment()[5].is_none() {
-                data.item(6603).ok_or(SettlementFailure::UnknownItem)?;
-                staged.stats_mut().set_equipment(role, 5, Some(6603), data);
-            }
-        }
+        repair_missing_weapons(&mut staged, data)?;
         let mut report = SettlementReport {
             pending_experience: [0; 5],
             applied_experience: [0; 5],
@@ -118,36 +98,7 @@ impl BattleSettlement {
             });
         }
         if outcome == BattleOutcome::Other {
-            // Native 0x4f7f97 -> 0x4ed870: flee writes back party HP (reviving KO
-            // members to 1 with the native -2 favor penalty via 0x4f34e0) plus
-            // in-battle magic/money/favor mutations, without 0x4ed680 Qi/MP/poison
-            // copyback or victory EXP/money/item rewards.
-            if let Some(magic) = battle.party_magic() {
-                *staged.magic_mut() = magic.clone();
-            }
-            for role in 0..5 {
-                let Some(actor) = battle.actor(role) else {
-                    continue;
-                };
-                let mut resources = staged.stats().character(role as i32).unwrap().current();
-                let delta = battle.favor_delta(role);
-                let mut favor = before.favor[role].wrapping_add(delta).clamp(0, 999);
-                let mut favor_changed = delta != 0;
-                if actor.vitals.current.hp <= 0 {
-                    resources.hp = 1;
-                    if battle.actor(0).is_some() && role != 4 {
-                        favor = favor.wrapping_sub(2).clamp(0, 999);
-                        favor_changed = true;
-                    }
-                } else {
-                    resources.hp = actor.vitals.current.hp;
-                }
-                if favor_changed {
-                    staged.set_battle_favor(role, favor);
-                }
-                staged.stats_mut().set_battle_resources(role, resources);
-            }
-            staged.set_battle_money(battle.money());
+            apply_flee_copyback(battle, &before, &mut staged);
             return Ok(Self {
                 before,
                 after: staged.battle_fields(),
@@ -157,249 +108,27 @@ impl BattleSettlement {
         if let Some(magic) = battle.party_magic() {
             *staged.magic_mut() = magic.clone();
         }
-        let mut definitions = [None; 6];
-        let mut total_exp = 0i32;
-        let mut base_money = 0i32;
-        let mut latest = None;
-        for index in 0..6 {
-            let Some(actor) = battle.actor(index + 5) else {
-                continue;
-            };
-            if actor.unsupported_equipment {
-                return Err(SettlementFailure::UnsupportedActor);
-            }
-            let definition = data
-                .combat_role(actor.role_id.ok_or(SettlementFailure::UnknownRole)?)
-                .ok_or(SettlementFailure::UnknownRole)?;
-            definitions[index] = Some(definition);
-            if !actor.vitals.enabled && !actor.escaped {
-                total_exp = total_exp.wrapping_add(definition.experience);
-                base_money = base_money.wrapping_add(i32::from(definition.money));
-                if let Some(credit) = actor.death_credit {
-                    if !credit.time.is_finite() {
-                        return Err(SettlementFailure::InvalidParameters);
-                    }
-                    if credit.time > latest.map_or(0.0, |c: DeathCredit| c.time) {
-                        latest = Some(credit);
-                    }
-                }
-            }
-        }
-        // 0x4fa930 uses the first latest-death tie and its same-time killer
-        // cohort; it does not add an unconditional last-hit bonus.
-        if let Some(credit) = latest {
-            let mut cohort = 0i32;
-            for (index, definition) in definitions.iter().enumerate() {
-                let Some(definition) = definition else {
-                    continue;
-                };
-                let actor = battle.actor(index + 5).unwrap();
-                if actor
-                    .death_credit
-                    .is_some_and(|other| other.time >= credit.time && other.source == credit.source)
-                {
-                    cohort = cohort.wrapping_add(definition.experience);
-                }
-            }
-            if let Some(pending) = usize::try_from(credit.source)
-                .ok()
-                .and_then(|role| report.pending_experience.get_mut(role))
-            {
-                *pending = cohort.wrapping_mul(3) / 10;
-            }
-        }
-        let divisor = (0..5)
-            .filter(|&role| {
-                battle
-                    .actor(role)
-                    .is_some_and(|actor| actor.vitals.enabled && !actor.vitals.removed)
-            })
-            .count() as i32;
-        let share = if divisor > 0 {
-            total_exp / divisor
-        } else {
-            total_exp
-        };
-        for role in 0..5 {
-            let Some(actor) = battle.actor(role) else {
-                continue;
-            };
-            if actor.vitals.current.hp > 0 {
-                let pending = report.pending_experience[role].wrapping_add(share);
-                report.pending_experience[role] = native_integer(
-                    (f64::from(pending)
-                        * (100.0 + f64::from(actor.experience_bonus_percent))
-                        * f64::from(0.01f32)) as f32,
-                );
-            }
-        }
+        let (definitions, total_exp, base_money) =
+            collect_defeated_enemy_rewards(battle, data, &mut report)?;
+        distribute_pending_experience(battle, total_exp, &mut report);
         let mut current: [Option<Resources>; 5] =
             std::array::from_fn(|role| battle.actor(role).map(|actor| actor.vitals.current));
         let mut maximum: [Option<Resources>; 5] =
             std::array::from_fn(|role| battle.actor(role).map(|actor| actor.vitals.maximum));
         if reward_group_available {
-            for role in 0..5 {
-                let Some(actor) = battle.actor(role) else {
-                    continue;
-                };
-                if !actor.vitals.enabled {
-                    continue;
-                }
-                let experience = before
-                    .stats
-                    .character(role as i32)
-                    .unwrap()
-                    .experience()
-                    .wrapping_add(report.pending_experience[role]);
-                let level = data.level_for_experience(experience).max(actor.level);
-                let delta = staged
-                    .stats_mut()
-                    .apply_battle_progress(role, experience, level)
-                    .ok_or(SettlementFailure::InvalidParameters)?;
-                report.applied_experience[role] = report.pending_experience[role];
-                report.levels[role] = level;
-                let learned = if level > actor.level {
-                    report.gains.push(Gain::Level {
-                        role: role as i32,
-                        level,
-                    });
-                    // Native ordinary battle level-up refills all three pools.
-                    current[role] = Some(Resources {
-                        hp: actor.vitals.maximum.hp.wrapping_add(delta[0]),
-                        qi: actor.vitals.maximum.qi.wrapping_add(delta[1]),
-                        mp: actor.vitals.maximum.mp.wrapping_add(delta[2]),
-                    });
-                    maximum[role] = current[role];
-                    staged
-                        .magic_mut()
-                        .learn_after_level_up_gains(role as i32, level, data)
-                } else {
-                    staged
-                        .magic_mut()
-                        .refresh_spell_learning_gains(role as i32, level, data)
-                };
-                for gain in learned {
-                    report.gains.push(match gain {
-                        MagicGain::Learned(spell) => {
-                            report.learned_spells.push((role as i32, spell));
-                            Gain::LearnedSpell {
-                                role: role as i32,
-                                spell,
-                            }
-                        }
-                        MagicGain::Rank { spell, level } => Gain::SpellLevel {
-                            role: role as i32,
-                            spell,
-                            level,
-                        },
-                    });
-                }
-            }
-            if base_money > 0 {
-                let bonus: f64 = (0..5)
-                    .filter_map(|role| battle.actor(role))
-                    .map(|actor| f64::from(actor.money_bonus_percent))
-                    .sum();
-                let money = base_money.wrapping_add(native_truncate(
-                    f64::from(base_money) * bonus * f64::from(0.01f32),
-                ));
-                if money > 0 {
-                    report.money_gained = money;
-                }
-            }
-            for (index, definition) in definitions.iter().enumerate() {
-                let Some(definition) = definition else {
-                    continue;
-                };
-                let actor = battle.actor(index + 5).unwrap();
-                if actor.vitals.enabled || actor.escaped {
-                    continue;
-                }
-                if definition.reward_item != 0 && definition.reward_item_count > 0 {
-                    report.items.push((
-                        definition.reward_item,
-                        i32::from(definition.reward_item_count),
-                    ));
-                }
-                if actor.extra_drop != 0 {
-                    report.items.push((actor.extra_drop, 1));
-                }
-            }
-            for &(id, count) in &report.items {
-                if !staged.add_item(id as i32, count, data) {
-                    return Err(SettlementFailure::UnknownItem);
-                }
-            }
-            for role in 0..5 {
-                let Some(actor) = battle.actor(role) else {
-                    continue;
-                };
-                let mut spell_uses = [0; 6];
-                for definition in data.magics().filter(|definition| {
-                    matches!(definition.kind, 1..=3) && definition.usable_by[role]
-                }) {
-                    let Some(progress) = staged.magic().progress(role as i32, definition.id) else {
-                        continue;
-                    };
-                    let group = if definition
-                        .elements
-                        .iter()
-                        .filter(|&&element| element)
-                        .count()
-                        > 1
-                    {
-                        5
-                    } else {
-                        let Some(group) = [0, 1, 3, 2, 4]
-                            .iter()
-                            .position(|&element| definition.elements[element])
-                        else {
-                            continue;
-                        };
-                        group
-                    };
-                    spell_uses[group] += u16::from(progress.uses);
-                }
-                report.result_cards[role] = Some(ExpCharacter {
-                    level: report.levels[role],
-                    earned_experience: report.pending_experience[role],
-                    current: current[role].unwrap(),
-                    maximum: maximum[role].unwrap(),
-                    spell_uses,
-                    conditions: actor.poison.active,
-                });
-            }
+            apply_victory_rewards(
+                battle,
+                &before,
+                &mut staged,
+                data,
+                &definitions,
+                base_money,
+                &mut current,
+                &mut maximum,
+                &mut report,
+            )?;
         }
-        for role in 0..5 {
-            let Some(mut resources) = current[role] else {
-                continue;
-            };
-            let delta = battle.favor_delta(role);
-            let mut favor = before.favor[role].wrapping_add(delta).clamp(0, 999);
-            let mut favor_changed = delta != 0;
-            if resources.hp <= 0 {
-                resources.hp = 1;
-                if battle.actor(0).is_some() && role != 4 {
-                    favor = favor.wrapping_sub(2).clamp(0, 999);
-                    favor_changed = true;
-                }
-            }
-            if favor_changed {
-                staged.set_battle_favor(role, favor);
-            }
-            // Native 0x4ed680 recomputes equipment maxima but retains the
-            // copied current values, even after loot changes equipment.
-            staged.stats_mut().set_battle_resources(role, resources);
-            // Native 0x4ed800..0x4ed861: write back battle poison flags to persistent party stats.
-            if let Some(actor) = battle.actor(role) {
-                for (index, &active) in actor.poison.active.iter().enumerate() {
-                    staged
-                        .stats_mut()
-                        .set_poison(role as i32, index, u8::from(active));
-                }
-            }
-        }
-        staged.set_battle_money(battle.money().wrapping_add(report.money_gained));
+        write_back_victory_resources(battle, &before, &mut staged, &current, report.money_gained);
         Ok(Self {
             before,
             after: staged.battle_fields(),
@@ -418,6 +147,352 @@ impl BattleSettlement {
         state.commit_battle_fields(&self.before, self.after)?;
         Ok(self.report)
     }
+}
+
+fn validate_party_roster(
+    battle: &BattleState,
+    before: &BattleFields,
+) -> Result<(), SettlementFailure> {
+    for role in 0..5 {
+        if before.members[role] != battle.actor(role).is_some() {
+            return Err(SettlementFailure::RosterChanged);
+        }
+        if let Some(actor) = battle.actor(role) {
+            if actor.level != before.stats.character(role as i32).unwrap().level()
+                || actor.unsupported_equipment
+            {
+                return Err(SettlementFailure::UnsupportedActor);
+            }
+            if !actor.experience_bonus_percent.is_finite() || !actor.money_bonus_percent.is_finite()
+            {
+                return Err(SettlementFailure::InvalidParameters);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Native 0x4ed8c0 repairs missing weapons for all saved characters.
+fn repair_missing_weapons(
+    staged: &mut PersistentState,
+    data: &StatsData,
+) -> Result<(), SettlementFailure> {
+    for role in 0..5 {
+        if staged.stats().character(role).unwrap().equipment()[5].is_none() {
+            data.item(6603).ok_or(SettlementFailure::UnknownItem)?;
+            staged.stats_mut().set_equipment(role, 5, Some(6603), data);
+        }
+    }
+    Ok(())
+}
+
+/// Native 0x4f7f97 -> 0x4ed870: flee writes back party HP (reviving KO members to 1 with
+/// the native -2 favor penalty via 0x4f34e0) plus in-battle magic/money/favor mutations,
+/// without 0x4ed680 Qi/MP/poison copyback or victory EXP/money/item rewards.
+fn apply_flee_copyback(battle: &BattleState, before: &BattleFields, staged: &mut PersistentState) {
+    if let Some(magic) = battle.party_magic() {
+        *staged.magic_mut() = magic.clone();
+    }
+    for role in 0..5 {
+        let Some(actor) = battle.actor(role) else {
+            continue;
+        };
+        let mut resources = staged.stats().character(role as i32).unwrap().current();
+        let delta = battle.favor_delta(role);
+        let mut favor = before.favor[role].wrapping_add(delta).clamp(0, 999);
+        let mut favor_changed = delta != 0;
+        if actor.vitals.current.hp <= 0 {
+            resources.hp = 1;
+            if battle.actor(0).is_some() && role != 4 {
+                favor = favor.wrapping_sub(2).clamp(0, 999);
+                favor_changed = true;
+            }
+        } else {
+            resources.hp = actor.vitals.current.hp;
+        }
+        if favor_changed {
+            staged.set_battle_favor(role, favor);
+        }
+        staged.stats_mut().set_battle_resources(role, resources);
+    }
+    staged.set_battle_money(battle.money());
+}
+
+fn collect_defeated_enemy_rewards<'a>(
+    battle: &BattleState,
+    data: &'a StatsData,
+    report: &mut SettlementReport,
+) -> Result<([Option<&'a RoleDefinition>; 6], i32, i32), SettlementFailure> {
+    let mut definitions = [None; 6];
+    let mut total_exp = 0i32;
+    let mut base_money = 0i32;
+    let mut latest = None;
+    for index in 0..6 {
+        let Some(actor) = battle.actor(index + 5) else {
+            continue;
+        };
+        if actor.unsupported_equipment {
+            return Err(SettlementFailure::UnsupportedActor);
+        }
+        let definition = data
+            .combat_role(actor.role_id.ok_or(SettlementFailure::UnknownRole)?)
+            .ok_or(SettlementFailure::UnknownRole)?;
+        definitions[index] = Some(definition);
+        if !actor.vitals.enabled && !actor.escaped {
+            total_exp = total_exp.wrapping_add(definition.experience);
+            base_money = base_money.wrapping_add(i32::from(definition.money));
+            if let Some(credit) = actor.death_credit {
+                if !credit.time.is_finite() {
+                    return Err(SettlementFailure::InvalidParameters);
+                }
+                if credit.time > latest.map_or(0.0, |c: DeathCredit| c.time) {
+                    latest = Some(credit);
+                }
+            }
+        }
+    }
+    // 0x4fa930 uses the first latest-death tie and its same-time killer
+    // cohort; it does not add an unconditional last-hit bonus.
+    if let Some(credit) = latest {
+        let mut cohort = 0i32;
+        for (index, definition) in definitions.iter().enumerate() {
+            let Some(definition) = definition else {
+                continue;
+            };
+            let actor = battle.actor(index + 5).unwrap();
+            if actor
+                .death_credit
+                .is_some_and(|other| other.time >= credit.time && other.source == credit.source)
+            {
+                cohort = cohort.wrapping_add(definition.experience);
+            }
+        }
+        if let Some(pending) = usize::try_from(credit.source)
+            .ok()
+            .and_then(|role| report.pending_experience.get_mut(role))
+        {
+            *pending = cohort.wrapping_mul(3) / 10;
+        }
+    }
+    Ok((definitions, total_exp, base_money))
+}
+
+fn distribute_pending_experience(
+    battle: &BattleState,
+    total_exp: i32,
+    report: &mut SettlementReport,
+) {
+    let divisor = (0..5)
+        .filter(|&role| {
+            battle
+                .actor(role)
+                .is_some_and(|actor| actor.vitals.enabled && !actor.vitals.removed)
+        })
+        .count() as i32;
+    let share = if divisor > 0 {
+        total_exp / divisor
+    } else {
+        total_exp
+    };
+    for role in 0..5 {
+        let Some(actor) = battle.actor(role) else {
+            continue;
+        };
+        if actor.vitals.current.hp > 0 {
+            let pending = report.pending_experience[role].wrapping_add(share);
+            report.pending_experience[role] = native_integer(
+                (f64::from(pending)
+                    * (100.0 + f64::from(actor.experience_bonus_percent))
+                    * f64::from(0.01f32)) as f32,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_victory_rewards(
+    battle: &BattleState,
+    before: &BattleFields,
+    staged: &mut PersistentState,
+    data: &StatsData,
+    definitions: &[Option<&RoleDefinition>; 6],
+    base_money: i32,
+    current: &mut [Option<Resources>; 5],
+    maximum: &mut [Option<Resources>; 5],
+    report: &mut SettlementReport,
+) -> Result<(), SettlementFailure> {
+    for role in 0..5 {
+        let Some(actor) = battle.actor(role) else {
+            continue;
+        };
+        if !actor.vitals.enabled {
+            continue;
+        }
+        let experience = before
+            .stats
+            .character(role as i32)
+            .unwrap()
+            .experience()
+            .wrapping_add(report.pending_experience[role]);
+        let level = data.level_for_experience(experience).max(actor.level);
+        let delta = staged
+            .stats_mut()
+            .apply_battle_progress(role, experience, level)
+            .ok_or(SettlementFailure::InvalidParameters)?;
+        report.applied_experience[role] = report.pending_experience[role];
+        report.levels[role] = level;
+        let learned = if level > actor.level {
+            report.gains.push(Gain::Level {
+                role: role as i32,
+                level,
+            });
+            // Native ordinary battle level-up refills all three pools.
+            current[role] = Some(Resources {
+                hp: actor.vitals.maximum.hp.wrapping_add(delta[0]),
+                qi: actor.vitals.maximum.qi.wrapping_add(delta[1]),
+                mp: actor.vitals.maximum.mp.wrapping_add(delta[2]),
+            });
+            maximum[role] = current[role];
+            staged
+                .magic_mut()
+                .learn_after_level_up_gains(role as i32, level, data)
+        } else {
+            staged
+                .magic_mut()
+                .refresh_spell_learning_gains(role as i32, level, data)
+        };
+        for gain in learned {
+            report.gains.push(match gain {
+                MagicGain::Learned(spell) => {
+                    report.learned_spells.push((role as i32, spell));
+                    Gain::LearnedSpell {
+                        role: role as i32,
+                        spell,
+                    }
+                }
+                MagicGain::Rank { spell, level } => Gain::SpellLevel {
+                    role: role as i32,
+                    spell,
+                    level,
+                },
+            });
+        }
+    }
+    if base_money > 0 {
+        let bonus: f64 = (0..5)
+            .filter_map(|role| battle.actor(role))
+            .map(|actor| f64::from(actor.money_bonus_percent))
+            .sum();
+        let money = base_money.wrapping_add(native_truncate(
+            f64::from(base_money) * bonus * f64::from(0.01f32),
+        ));
+        if money > 0 {
+            report.money_gained = money;
+        }
+    }
+    for (index, definition) in definitions.iter().enumerate() {
+        let Some(definition) = definition else {
+            continue;
+        };
+        let actor = battle.actor(index + 5).unwrap();
+        if actor.vitals.enabled || actor.escaped {
+            continue;
+        }
+        if definition.reward_item != 0 && definition.reward_item_count > 0 {
+            report.items.push((
+                definition.reward_item,
+                i32::from(definition.reward_item_count),
+            ));
+        }
+        if actor.extra_drop != 0 {
+            report.items.push((actor.extra_drop, 1));
+        }
+    }
+    for &(id, count) in &report.items {
+        if !staged.add_item(id as i32, count, data) {
+            return Err(SettlementFailure::UnknownItem);
+        }
+    }
+    for role in 0..5 {
+        let Some(actor) = battle.actor(role) else {
+            continue;
+        };
+        let mut spell_uses = [0; 6];
+        for definition in data
+            .magics()
+            .filter(|definition| matches!(definition.kind, 1..=3) && definition.usable_by[role])
+        {
+            let Some(progress) = staged.magic().progress(role as i32, definition.id) else {
+                continue;
+            };
+            let group = if definition
+                .elements
+                .iter()
+                .filter(|&&element| element)
+                .count()
+                > 1
+            {
+                5
+            } else {
+                let Some(group) = [0, 1, 3, 2, 4]
+                    .iter()
+                    .position(|&element| definition.elements[element])
+                else {
+                    continue;
+                };
+                group
+            };
+            spell_uses[group] += u16::from(progress.uses);
+        }
+        report.result_cards[role] = Some(ExpCharacter {
+            level: report.levels[role],
+            earned_experience: report.pending_experience[role],
+            current: current[role].unwrap(),
+            maximum: maximum[role].unwrap(),
+            spell_uses,
+            conditions: actor.poison.active,
+        });
+    }
+    Ok(())
+}
+
+fn write_back_victory_resources(
+    battle: &BattleState,
+    before: &BattleFields,
+    staged: &mut PersistentState,
+    current: &[Option<Resources>; 5],
+    money_gained: i32,
+) {
+    for role in 0..5 {
+        let Some(mut resources) = current[role] else {
+            continue;
+        };
+        let delta = battle.favor_delta(role);
+        let mut favor = before.favor[role].wrapping_add(delta).clamp(0, 999);
+        let mut favor_changed = delta != 0;
+        if resources.hp <= 0 {
+            resources.hp = 1;
+            if battle.actor(0).is_some() && role != 4 {
+                favor = favor.wrapping_sub(2).clamp(0, 999);
+                favor_changed = true;
+            }
+        }
+        if favor_changed {
+            staged.set_battle_favor(role, favor);
+        }
+        // Native 0x4ed680 recomputes equipment maxima but retains the
+        // copied current values, even after loot changes equipment.
+        staged.stats_mut().set_battle_resources(role, resources);
+        // Native 0x4ed800..0x4ed861: write back battle poison flags to persistent party stats.
+        if let Some(actor) = battle.actor(role) {
+            for (index, &active) in actor.poison.active.iter().enumerate() {
+                staged
+                    .stats_mut()
+                    .set_poison(role as i32, index, u8::from(active));
+            }
+        }
+    }
+    staged.set_battle_money(battle.money().wrapping_add(money_gained));
 }
 
 fn native_truncate(value: f64) -> i32 {

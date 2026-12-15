@@ -1,0 +1,554 @@
+use std::{cell::RefCell, ffi::CString, os::raw::c_char};
+
+use encoding::Encoding;
+use radiance::{audio::Codec, math::Vec3, utils::interp_value::InterpValue};
+
+use super::super::asset_loader::strip_swd_tags;
+use super::super::scene::Swd5Scene;
+use super::SWD5Context;
+use super::ui::{IntroPic, SelectMsg, StoryMsg, TalkMsg, calc_43_box, decode_big5};
+
+impl SWD5Context {
+    pub(super) fn isfon(&mut self, f: f64) -> i32 {
+        self.flags.contains(&(f as i32)) as i32
+    }
+
+    pub(super) fn fon(&mut self, f: f64) {
+        self.flags.insert(f as i32);
+    }
+
+    pub(super) fn foff(&mut self, f: f64) {
+        self.flags.remove(&(f as i32));
+    }
+
+    pub(super) fn lock_player(&mut self, f: f64) {
+        self.player_locked = f != 0.;
+    }
+
+    pub(super) fn dark(&mut self, speed: f64) {
+        self.actdrop
+            .set_darkness(InterpValue::new(0., 1., 0.1 * speed as f32));
+    }
+
+    pub(super) fn undark(&mut self, speed: f64) {
+        self.actdrop
+            .set_darkness(InterpValue::new(1., 0., 0.1 * speed as f32));
+    }
+
+    pub(super) fn chang_map(&mut self, map_id: f64, x: f64, y: f64, z: f64) {
+        let map_id = map_id as i32;
+        let player_pos = Vec3::new(x as f32, y as f32, z as f32);
+        self.active_trigger = None;
+
+        if self.current_map_id == map_id && self.scene.is_some() {
+            if let Some(scene) = self.scene.as_mut() {
+                scene.spawn_or_move_role(&self.asset_loader, self.main_role_id, player_pos);
+            }
+            self.role_locations
+                .insert(self.main_role_id, (map_id, player_pos));
+            return;
+        }
+
+        let scene = Swd5Scene::load(&self.asset_loader, map_id);
+        match scene {
+            Ok(mut scene) => {
+                // Place main role and any roles previously assigned to this map.
+                scene.spawn_or_move_role(&self.asset_loader, self.main_role_id, player_pos);
+                self.role_locations
+                    .insert(self.main_role_id, (map_id, player_pos));
+                for (&role_id, &(role_map, pos)) in &self.role_locations {
+                    if role_id != self.main_role_id && role_map == map_id {
+                        scene.spawn_or_move_role(&self.asset_loader, role_id, pos);
+                    }
+                }
+
+                self.scene_manager.pop_scene();
+                self.scene_manager.push_scene(scene.scene.clone());
+
+                self.scene = Some(scene);
+                self.current_map_id = map_id;
+            }
+            Err(e) => log::error!("chang_map {}: {:?}", map_id, e),
+        }
+    }
+
+    pub(super) fn iscamera_run(&mut self) -> i32 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.is_camera_running() as i32)
+    }
+
+    pub(super) fn camera_mode(&mut self, mode: f64) {
+        self.camera_mode = mode as i32;
+    }
+
+    pub(super) fn story_music_off(&mut self, _f1: f64, _f2: f64) {
+        self.bgm_source.stop();
+    }
+
+    pub(super) fn story_music(
+        &mut self,
+        music_id: f64,
+        _f2: f64,
+        _f3: f64,
+        _f4: f64,
+        _f5: f64,
+        _f6: f64,
+    ) {
+        let data = self.asset_loader.load_music(music_id as i32);
+        match data {
+            Ok(data) => {
+                self.bgm_source.set_data(data, Codec::Mp3);
+                self.bgm_source.play(true);
+            }
+            Err(_) => return,
+        }
+    }
+
+    pub(super) fn chang_role_map(&mut self, role_id: f64, map_id: f64, x: f64, y: f64, z: f64) {
+        let role_id = role_id as i32;
+        let map_id = map_id as i32;
+        let pos = Vec3::new(x as f32, y as f32, z as f32);
+        self.role_locations.insert(role_id, (map_id, pos));
+        if map_id == self.current_map_id {
+            if let Some(scene) = self.scene.as_mut() {
+                scene.spawn_or_move_role(&self.asset_loader, role_id, pos);
+            }
+        }
+    }
+
+    pub(super) fn set_motion(&mut self, role_id: f64, motion_id: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_motion(&self.asset_loader, role_id as i32, motion_id as i32);
+        }
+    }
+
+    pub(super) fn isrole_motion(&mut self, role_id: f64) -> i32 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.is_role_motion_playing(role_id as i32) as i32)
+    }
+
+    pub(super) fn set_walks(&mut self, role_id: f64, speed: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_walk_speed(role_id as i32, speed as f32);
+        }
+    }
+
+    pub(super) fn hide_role(&mut self, role_id: f64, visible: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_visible(role_id as i32, visible != 0.);
+        }
+    }
+
+    pub(super) fn set_dir(&mut self, role_id: f64, dir: f64, isslow: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_dir(role_id as i32, dir as f32, isslow != 0.);
+        }
+    }
+
+    pub(super) fn isrole_rot(&mut self, role_id: f64) -> i32 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.is_role_rotating(role_id as i32) as i32)
+    }
+
+    pub(super) fn role_goto(&mut self, role_id: f64, x: f64, y: f64, z: f64, _mode: f64) {
+        let role_id = role_id as i32;
+        let target = Vec3::new(x as f32, y as f32, z as f32);
+        self.role_locations
+            .insert(role_id, (self.current_map_id, target));
+        if let Some(scene) = self.scene.as_mut() {
+            scene.role_goto(role_id, target);
+        }
+    }
+
+    pub(super) fn isrole_goto(&mut self, role_id: f64) -> i32 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.is_role_moving(role_id as i32) as i32)
+    }
+
+    pub(super) fn stop_role_goto(&mut self, role_id: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.stop_role_goto(role_id as i32);
+        }
+    }
+
+    pub(super) fn set_role_pos(&mut self, role_id: f64, x: f64, y: f64, z: f64) {
+        let role_id = role_id as i32;
+        let pos = Vec3::new(x as f32, y as f32, z as f32);
+        self.role_locations
+            .insert(role_id, (self.current_map_id, pos));
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_pos(role_id, pos);
+        }
+    }
+
+    pub(super) fn get_role_pos_vec(&self, role_id: i32) -> Vec3 {
+        if let Some(pos) = self.scene.as_ref().and_then(|s| s.get_role_pos(role_id)) {
+            return pos;
+        }
+        self.role_locations
+            .get(&role_id)
+            .map_or(Vec3::new(0., 0., 0.), |(_, pos)| *pos)
+    }
+
+    pub(super) fn get_role_nowdir(&mut self, role_id: f64) -> f64 {
+        self.scene
+            .as_ref()
+            .map_or(0., |s| s.get_role_dir(role_id as i32) as f64)
+    }
+
+    pub(super) fn get_role_changedir(&mut self, role_id: f64, target_role_id: f64) -> f64 {
+        self.scene.as_ref().map_or(0., |s| {
+            s.angle_between_roles(role_id as i32, target_role_id as i32) as f64
+        })
+    }
+
+    pub(super) fn set_role_watch_role(&mut self, role_id: f64, target_role_id: f64, _mode: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_watch_role(role_id as i32, target_role_id as i32);
+        }
+    }
+
+    pub(super) fn set_role_watch_move(&mut self, _role_id: f64, _mode: f64) {}
+
+    pub(super) fn set_role_watch_back(&mut self, _role_id: f64) {}
+
+    pub(super) fn use_role_weapon(&mut self, _role_id: f64, _enabled: f64) {}
+
+    pub(super) fn set_role_weapon(&mut self, role_id: f64, weapon_id: f64) {
+        self.role_weapons.insert(role_id as i32, weapon_id as i32);
+    }
+
+    pub(super) fn get_role_weapon(&mut self, role_id: f64) -> i32 {
+        self.role_weapons
+            .get(&(role_id as i32))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(super) fn is_role_weapon(&mut self, role_id: f64) -> i32 {
+        self.role_weapons
+            .get(&(role_id as i32))
+            .is_some_and(|&w| w > 0) as i32
+    }
+
+    pub(super) fn hide_trap(&mut self, trap_id: f64, visible: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.hide_trap(trap_id as i32, visible != 0.);
+        }
+    }
+
+    pub(super) fn set_trap_pos(&mut self, trap_id: f64, x: f64, y: f64, z: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_trap_pos(trap_id as i32, Vec3::new(x as f32, y as f32, z as f32));
+        }
+    }
+
+    pub(super) fn get_trap_pos_vec(&self, trap_id: i32) -> Vec3 {
+        self.scene
+            .as_ref()
+            .map_or(Vec3::new(0., 0., 0.), |s| s.get_trap_pos(trap_id))
+    }
+
+    pub(super) fn set_trap_dir(&mut self, trap_id: f64, dir: f64, _isslow: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_trap_dir(trap_id as i32, dir as f32);
+        }
+    }
+
+    pub(super) fn set_trap_motion(&mut self, trap_id: f64, motion_id: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_trap_motion(trap_id as i32, motion_id as i32);
+        }
+    }
+
+    pub(super) fn is_trap_motion(&mut self, _trap_id: f64) -> i32 {
+        0
+    }
+
+    pub(super) fn get_trap_changedir(&mut self, role_id: f64, trap_id: f64) -> f64 {
+        self.scene.as_ref().map_or(0., |s| {
+            s.angle_role_to_trap(role_id as i32, trap_id as i32) as f64
+        })
+    }
+
+    pub(super) fn add_fight_team(&mut self, role_id: f64) {
+        let id = role_id as i32;
+        if !self.fight_team.contains(&id) {
+            self.fight_team.push(id);
+        }
+    }
+
+    pub(super) fn move_fight_team(&mut self, role_id: f64) {
+        let id = role_id as i32;
+        self.fight_team.retain(|&r| r != id);
+    }
+
+    pub(super) fn isin_fight_team(&mut self, role_id: f64) -> i32 {
+        self.fight_team.contains(&(role_id as i32)) as i32
+    }
+
+    pub(super) fn additem(&mut self, item_id: f64, count: f64) {
+        let id = item_id as i32;
+        let delta = (count as i32).max(0);
+        *self.inventory.entry(id).or_insert(0) += delta;
+    }
+
+    pub(super) fn deleteitem(&mut self, item_id: f64, count: f64) {
+        let id = item_id as i32;
+        let delta = (count as i32).max(0);
+        if let Some(entry) = self.inventory.get_mut(&id) {
+            *entry = (*entry - delta).max(0);
+        }
+    }
+
+    pub(super) fn checkitem(&mut self, item_id: f64) -> i32 {
+        self.inventory.get(&(item_id as i32)).copied().unwrap_or(0)
+    }
+
+    pub(super) fn item_name_big5(&self, item_id: i32) -> CString {
+        let name = format!("Item#{item_id}");
+        CString::new(name).unwrap_or_default()
+    }
+
+    pub(super) fn scene_music(&mut self, music_id: f64, f2: f64, f3: f64, f4: f64) {
+        self.story_music(music_id, f2, f3, f4, 0., 0.);
+    }
+
+    pub(super) fn story_fadetime(&mut self, time: f64) {
+        self.story_fade_time = time as f32;
+    }
+
+    pub(super) fn random(&mut self, bound: f64) -> i32 {
+        let n = bound as i32;
+        if n <= 0 {
+            return 0;
+        }
+        // Simple deterministic xorshift64* PRNG for script ambient variety.
+        let mut x = self.rng_state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng_state = x;
+        let r = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        (r % n as u64) as i32
+    }
+
+    pub(super) fn restore_team(&mut self) {}
+
+    pub(super) fn restore_passion(&mut self) {}
+
+    pub(super) fn set_fightmode(&mut self, _a: f64, _b: f64) {}
+
+    pub(super) fn call_fight(&mut self, battle_id: f64) {
+        log::warn!(
+            "call_fight({}) skipped (combat not yet implemented)",
+            battle_id as i32
+        );
+    }
+
+    pub(super) fn npcmsg(&mut self, _role_id: f64, name: *const c_char, text: *const c_char) {
+        self.talkmsg(name, text);
+    }
+
+    pub(super) fn showmsg(&mut self, text: *const c_char) {
+        let text = strip_swd_tags(&decode_big5(text));
+        self.talk_msg = Some(TalkMsg {
+            name: String::new(),
+            text,
+        });
+    }
+
+    pub(super) fn mapmsg(&mut self, map_id: f64, _mode: f64) {
+        log::info!("mapmsg(map_id={})", map_id as i32);
+    }
+
+    pub(super) fn selmsg(&mut self, _count: f64, prompt: *const c_char) {
+        let prompt = strip_swd_tags(&decode_big5(prompt));
+        self.select_msg = Some(SelectMsg {
+            prompt,
+            choices: Vec::new(),
+            selected: 0,
+        });
+    }
+
+    pub(super) fn setselect(&mut self, answer_id: f64, label: *const c_char) {
+        let label = strip_swd_tags(&decode_big5(label));
+        let sel = self.select_msg.get_or_insert_with(|| SelectMsg {
+            prompt: String::new(),
+            choices: Vec::new(),
+            selected: 0,
+        });
+        sel.choices.push((answer_id as i32, label));
+    }
+
+    pub(super) fn getselectanwser(&mut self) -> i32 {
+        self.last_select_answer
+    }
+
+    pub(super) fn get_mainrole(&mut self) -> i32 {
+        self.main_role_id
+    }
+
+    pub(super) fn role_name_big5(&self, role_id: i32) -> CString {
+        let name = self
+            .asset_loader
+            .load_role_name(role_id)
+            .unwrap_or_default();
+        let bytes = encoding::all::BIG5_2003
+            .encode(&name, encoding::EncoderTrap::Ignore)
+            .unwrap_or_default();
+        CString::new(bytes).unwrap_or_default()
+    }
+
+    pub(super) fn missionmsg(&mut self, mission_id: f64, _mode: f64) {
+        let id = mission_id as i32;
+        let text = self
+            .asset_loader
+            .load_mission_text(id)
+            .unwrap_or_else(|| format!("Mission #{id}"));
+        self.mission_msg = Some(text);
+    }
+
+    pub(super) fn play_sound(&mut self, sound_id: f64, _volume: f64) {
+        let sound_id = sound_id as i32;
+        let data = self.asset_loader.load_sound(sound_id);
+        match data {
+            Ok(data) => {
+                let mut source = self.audio_engine.create_source();
+                source.set_data(data, Codec::Mp3);
+                source.play(false);
+
+                self.sound_sources.insert(sound_id, RefCell::new(source));
+            }
+            Err(_) => return,
+        }
+    }
+
+    pub(super) fn stop_sound(&mut self, sound_id: f64) {
+        let sound_id = sound_id as i32;
+        self.sound_sources
+            .remove(&sound_id)
+            .map(|source| source.borrow_mut().stop());
+    }
+
+    pub(super) fn storymsg(&mut self, text: *const c_char) {
+        let text = strip_swd_tags(&decode_big5(text));
+        let [width, height] = self.ui.ui().io().display_size;
+
+        self.story_msg = Some(StoryMsg {
+            text,
+            position: [width / 2. - 300., height / 2. - 200.],
+        });
+    }
+
+    pub(super) fn talkmsg(&mut self, name: *const c_char, text: *const c_char) {
+        let name = strip_swd_tags(&decode_big5(name));
+        let text = strip_swd_tags(&decode_big5(text));
+
+        self.talk_msg = Some(TalkMsg { name, text });
+    }
+
+    pub(super) fn storymsgpos(&mut self, text: *const c_char, x: f64, y: f64) {
+        let text = strip_swd_tags(&decode_big5(text));
+        let (start, size) = calc_43_box(self.ui.ui());
+        let x = x as f32 / 960. * size[0];
+        let y = y as f32 / 720. * size[1];
+
+        self.story_msg = Some(StoryMsg {
+            text,
+            position: [x + start[0], y + start[1]],
+        });
+    }
+
+    pub(super) fn openstorypic(&mut self, pic_id: f64) {
+        let data = self.asset_loader.load_story_pic(pic_id as i32);
+        match data {
+            Ok(sprite) => {
+                self.story_pic = Some(sprite);
+            }
+            Err(e) => log::error!("openstorypic: {:?}", e),
+        }
+    }
+
+    pub(super) fn closestorypic(&mut self) {
+        self.story_pic = None;
+    }
+
+    /// Show a character introduction name-card at `(x, y)`.
+    ///
+    /// `pic_id` indexes the same global ATP resource table
+    /// `openstorypic` uses (id 9002 -> `intro001` ->
+    /// `/Texture/Texture/intro001.png`); the SWDHC scripts call this
+    /// right after `dark_out`, just before the character's first
+    /// `talkinfo` line. `x` / `y` are in the game's 960x720 design
+    /// space, same as `storymsgpos`.
+    pub(super) fn intromsg(&mut self, pic_id: f64, x: f64, y: f64) {
+        match self.asset_loader.load_story_pic(pic_id as i32) {
+            Ok(sprite) => {
+                self.intro_pic = Some(IntroPic {
+                    sprite,
+                    position: [x as f32, y as f32],
+                })
+            }
+            Err(e) => log::error!("intromsg: {:?}", e),
+        }
+    }
+
+    pub(super) fn set_camera_src_pos(&mut self, x: f64, y: f64, z: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_camera_lookat(x as f32, y as f32, z as f32);
+        }
+    }
+
+    pub(super) fn set_camera_pos(&mut self, x: f64, y: f64, z: f64) {
+        // `camerainfo` passes `(0, 0, 0)` when using orbit mode (`set_view_camera`).
+        if x == 0. && y == 0. && z == 0. {
+            return;
+        }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_camera_pos(x as f32, y as f32, z as f32);
+        }
+    }
+
+    pub(super) fn chang_camera_view(&mut self, dx: f64, dy: f64, dis: f64, time: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.start_camera_view(dx as f32, dy as f32, dis as f32, time as f32);
+        }
+    }
+
+    pub(super) fn chang_camera_rot(&mut self, dx: f64, dy: f64, speed: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.start_camera_rot(dx as f32, dy as f32, speed as f32);
+        }
+    }
+
+    pub(super) fn set_role_face_motion(&mut self, _role: f64, _face_motion: f64) {}
+
+    pub(super) fn play_movie(&mut self, id: f64) {
+        let reader = self.asset_loader.load_movie_data(id as u32);
+        match reader {
+            Ok(reader) => {
+                self.video_player.play(
+                    self.component_factory.clone(),
+                    self.audio_engine.clone(),
+                    reader,
+                    radiance::video::Codec::Bik,
+                    false,
+                );
+            }
+            Err(e) => log::error!("play_movie: {:?}", e),
+        }
+    }
+
+    pub(super) fn is_play_movie(&mut self) -> f64 {
+        (self.video_player.get_state() == radiance::video::VideoStreamState::Playing) as u32 as f64
+    }
+
+    pub(super) fn anykey(&mut self) -> i32 {
+        (self.anykey_down || self.anykey_down()) as i32
+    }
+}

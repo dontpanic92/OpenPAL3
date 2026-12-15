@@ -1,0 +1,1040 @@
+use super::*;
+use crate::openpal3::{
+    asset_manager::AssetManager,
+    combat::lifecycle::{BattleSettings, LifecycleError, StoryBattleLifecycle},
+    scene::{RoleController, encounter_owner_fixture, mechanism_tests::UnusedFactory},
+    states::{persistent_state::PersistentState, stats::Resource},
+};
+use radiance::{
+    audio::{
+        AudioCustomDecoderSource, AudioEngine, AudioMemorySource, AudioSource, AudioSourceState,
+        Codec,
+    },
+    scene::DefaultSceneManager,
+};
+use std::cell::RefCell;
+
+struct SilentAudio;
+struct SilentSource;
+
+impl AudioEngine for SilentAudio {
+    fn create_source(&self) -> Box<dyn AudioMemorySource> {
+        Box::new(SilentSource)
+    }
+    fn create_custom_decoder_source(&self) -> Box<dyn AudioCustomDecoderSource> {
+        unreachable!()
+    }
+}
+
+impl AudioSource for SilentSource {
+    fn update(&mut self) {}
+    fn play(&mut self, _: bool) {}
+    fn restart(&mut self) {}
+    fn pause(&mut self) {}
+    fn resume(&mut self) {}
+    fn stop(&mut self) {}
+    fn state(&self) -> AudioSourceState {
+        AudioSourceState::Stopped
+    }
+}
+
+impl AudioMemorySource for SilentSource {
+    fn set_data(&mut self, _: Vec<u8>, _: Codec) {}
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3_ENCOUNTER_RETURN_ORACLE; controlled settlement"]
+fn original_battle_owner_host_handoffs_match_without_retiring_on_failed_requests_or_commits() {
+    let vfs = Rc::new(packfs::init_virtual_fs(
+        std::env::var("PAL3_ASSET_PATH").unwrap(),
+        None,
+    ));
+    let assets = Rc::new(AssetManager::new(Rc::new(UnusedFactory), vfs.clone()));
+    let native: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("PAL3_ENCOUNTER_RETURN_ORACLE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let cases = native["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 72);
+    for (index, case) in cases.iter().enumerate() {
+        let mut state = GlobalState::new(
+            assets.clone(),
+            Rc::new(SilentAudio),
+            Rc::new(RefCell::new(PersistentState::new("OpenPAL3".into()))),
+        );
+        let enemies = [7301, 0, 0, 0, 0, 0];
+        let stale = state.request_story_battle(enemies).unwrap();
+        state.story_battle_mut().begin(stale).unwrap();
+        state
+            .story_battle_mut()
+            .finish_presentation(stale, BattleOutcome::Victory)
+            .unwrap();
+        state
+            .story_battle_mut()
+            .settle(stale, || Ok::<_, ()>(()))
+            .unwrap();
+        state.take_battle_return(stale).unwrap();
+
+        let (source, roles) = encounter_owner_fixture(crate::GameType::PAL3);
+        let presence = case["presence"].as_u64().unwrap() as u32;
+        for (_, role) in &roles {
+            role.inner::<RoleController>().set_native_presence(presence);
+        }
+        let restore_input = index % 2 == 0;
+        state.set_adv_input_enabled(restore_input);
+        assert_eq!(
+            state.request_battle([-1, 0, 0, 0, 0, 0], source.capture_encounter_owner(2)),
+            Err(LifecycleError::InvalidEnemy)
+        );
+        assert_eq!(state.adv_input_enabled(), restore_input);
+        state
+            .story_battle_mut()
+            .configure(BattleSettings {
+                game_over_enabled: case["game_over_enabled"].as_bool().unwrap(),
+                ..Default::default()
+            })
+            .unwrap();
+        let owner = match case["owner_kind"].as_str().unwrap() {
+            "enemy" => source.capture_encounter_owner(1),
+            "other" => source.capture_encounter_owner(2),
+            "none" => None,
+            _ => panic!("Unknown supplied owner"),
+        };
+        let id = state.request_battle(enemies, owner).unwrap();
+        assert!(!state.adv_input_enabled());
+        assert_eq!(
+            state.request_battle(enemies, source.capture_encounter_owner(2)),
+            Err(LifecycleError::Busy)
+        );
+        assert_eq!(
+            state.take_battle_return(stale),
+            Err(LifecycleError::UnknownBattle)
+        );
+        state.story_battle_mut().begin(id).unwrap();
+        let outcome = match case["result"].as_u64().unwrap() {
+            2 => BattleOutcome::Victory,
+            3 => BattleOutcome::Defeat,
+            4 => BattleOutcome::Other,
+            _ => panic!("Unverified battle result"),
+        };
+        state
+            .story_battle_mut()
+            .finish_presentation(id, outcome)
+            .unwrap();
+        assert!(
+            state
+                .story_battle_mut()
+                .settle(id, || Err("failed commit"))
+                .is_err()
+        );
+        assert_eq!(
+            state.take_battle_return(id),
+            Err(LifecycleError::WrongPhase)
+        );
+        // Result4 still uses a controlled commit, not admitted escape settlement.
+        let action = state
+            .story_battle_mut()
+            .settle(id, || Ok::<_, ()>(()))
+            .unwrap();
+        for (_, role) in &roles {
+            assert_eq!(role.inner::<RoleController>().presence(), presence);
+        }
+        assert_eq!(state.take_battle_return(id).unwrap(), Some(action));
+        let game_over = case["game_over"].as_bool().unwrap();
+        assert_eq!(action == BattleReturn::GameOver, game_over);
+        assert_eq!(state.adv_input_enabled(), restore_input && !game_over);
+        for ((entity, role), native_slot) in roles.iter().zip([0, 2, 1]) {
+            let expected = case["after"][native_slot].as_u64().unwrap() as u32;
+            assert_eq!(
+                role.inner::<RoleController>().presence(),
+                expected,
+                "case {index}, native owner {native_slot}"
+            );
+            assert_eq!(entity.visible(), expected != 0);
+        }
+        if game_over {
+            assert_eq!(state.take_battle_return(id).unwrap(), None);
+        } else {
+            for (_, role) in &roles {
+                role.inner::<RoleController>().set_active(true);
+            }
+            let next = state.request_story_battle(enemies).unwrap();
+            assert_eq!(
+                state.take_battle_return(id),
+                Err(LifecycleError::UnknownBattle)
+            );
+            state.story_battle_mut().begin(next).unwrap();
+            state
+                .story_battle_mut()
+                .finish_presentation(next, BattleOutcome::Victory)
+                .unwrap();
+            state
+                .story_battle_mut()
+                .settle(next, || Ok::<_, ()>(()))
+                .unwrap();
+            state.take_battle_return(next).unwrap();
+            assert!(
+                roles
+                    .iter()
+                    .all(|(_, role)| role.inner::<RoleController>().is_active())
+            );
+        }
+    }
+}
+
+#[test]
+fn pal3a_captured_encounter_owner_settles_and_restores_input() {
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0.join("music.txt"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    let fixture =
+        Fixture(std::env::temp_dir().join(format!("yaobow-pal3a-owner-{}", std::process::id(),)));
+    std::fs::create_dir(&fixture.0).unwrap();
+    std::fs::write(fixture.0.join("music.txt"), "").unwrap();
+    let vfs = mini_fs::MiniFs::new(true).mount(
+        "/basedata/basedata/datascript",
+        mini_fs::LocalFs::new(&fixture.0),
+    );
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(vfs),
+        crate::GameType::PAL3A,
+    ));
+    let mut state = GlobalState::new(
+        assets,
+        Rc::new(SilentAudio),
+        Rc::new(RefCell::new(PersistentState::new("OpenPAL3A".into()))),
+    );
+    let (source, roles) = encounter_owner_fixture(crate::GameType::PAL3A);
+    let id = state
+        .request_battle(
+            [7301, 0, 0, 0, 0, 0],
+            Some(source.capture_encounter_owner(1).unwrap()),
+        )
+        .unwrap();
+    assert!(!state.adv_input_enabled());
+    assert!(roles[0].1.inner::<RoleController>().is_active());
+    state.story_battle_mut().begin(id).unwrap();
+    state
+        .story_battle_mut()
+        .finish_presentation(id, BattleOutcome::Victory)
+        .unwrap();
+    state
+        .story_battle_mut()
+        .settle(id, || Ok::<_, ()>(()))
+        .unwrap();
+    assert_eq!(
+        state.take_battle_return(id).unwrap(),
+        Some(BattleReturn::ContinueStory {
+            restore_input: true
+        })
+    );
+    assert!(!roles[0].1.inner::<RoleController>().is_active());
+    assert!(roles[1].1.inner::<RoleController>().is_active());
+    assert!(state.adv_input_enabled());
+    assert!(!state.story_battle().suspended());
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3_ASSET_PATH; CPU scenes, not GPU rendering"]
+fn shipped_trial_fights_settles_once_and_restores_the_original_scene() {
+    run_trials(false);
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3_ASSET_PATH; CPU scenes, not GPU rendering"]
+fn shipped_native_result_groups_preserve_paused_battle_and_settle_once_on_completion() {
+    run_trials(true);
+}
+
+fn run_trials(native_ui: bool) {
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let data = assets.stats_data();
+    let persistent = PersistentState::new("OpenPAL3".into());
+    let initial_stats = persistent.stats().clone();
+    let persistent = Rc::new(RefCell::new(persistent));
+    let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent.clone());
+    let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
+    let adventure = assets.load_scn("q01", "x");
+    scenes.push_scene(adventure.clone());
+    adventure.set_active(true);
+    let original_camera = adventure.camera().transform().position();
+
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+
+    struct Textures;
+    impl radiance_scripting::TextureResolver for Textures {
+        fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(id as usize))
+        }
+    }
+    let skin = native_ui.then(|| {
+        let cache = radiance_scripting::services::texture_cache::ImguiTextureCache::new(Rc::new(
+            UnusedFactory,
+        ));
+        Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &radiance_scripting::services::sprite::SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        )
+    });
+
+    // An unknown authored role must fail setup and leave the adventure intact.
+    let mut rejected = StoryBattleLifecycle::default();
+    rejected.request([99999, 0, 0, 0, 0, 0], true).unwrap();
+    let error = ActiveTrial::prepare(
+        &state,
+        &scenes,
+        context.frame(),
+        *rejected.current().unwrap(),
+    )
+    .err()
+    .expect("Unsupported special boss must not enter trial execution");
+    context.render();
+    assert!(
+        error.to_string().to_lowercase().contains("unsupported"),
+        "{error:#}"
+    );
+    assert!(adventure.is_active());
+    assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
+    for (case_index, (enemy, outcome, restore_input, game_over, max_rounds, cast_stage)) in [
+        (7301, BattleOutcome::Victory, true, true, i32::MAX, None),
+        (7301, BattleOutcome::Victory, false, true, i32::MAX, None),
+        (706, BattleOutcome::Defeat, true, false, i32::MAX, None),
+        (7301, BattleOutcome::Defeat, true, false, i32::MAX, None),
+        (706, BattleOutcome::Victory, true, true, 0, None),
+        (
+            706,
+            BattleOutcome::Victory,
+            true,
+            true,
+            1,
+            Some("preparing"),
+        ),
+        (706, BattleOutcome::Victory, true, true, 1, Some("casting")),
+        (
+            706,
+            BattleOutcome::Victory,
+            true,
+            true,
+            1,
+            Some("after_effect"),
+        ),
+        (
+            706,
+            BattleOutcome::Victory,
+            true,
+            false,
+            i32::MAX,
+            Some("xue_jian"),
+        ),
+        (7301, BattleOutcome::Defeat, false, true, i32::MAX, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let xue_trial = cast_stage == Some("xue_jian");
+        let cast_stage = cast_stage.filter(|stage| *stage != "xue_jian");
+        let enemy_slot = if xue_trial { 8 } else { 5 };
+        let source = if xue_trial { 1 } else { 0 };
+        persistent
+            .borrow_mut()
+            .party_mut()
+            .set_in_team(1, xue_trial);
+        *persistent.borrow_mut().stats_mut() = initial_stats.clone();
+        if outcome == BattleOutcome::Victory || enemy == 706 {
+            for _ in 0..39 {
+                assert!(persistent.borrow_mut().advance_level(0, &data));
+                if xue_trial {
+                    assert!(persistent.borrow_mut().advance_level(1, &data));
+                }
+            }
+            persistent
+                .borrow_mut()
+                .stats_mut()
+                .fill_all_resources(&data);
+        }
+        if outcome == BattleOutcome::Defeat && enemy != 706 {
+            assert!(
+                persistent
+                    .borrow_mut()
+                    .stats_mut()
+                    .set_resource(0, Resource::Hp, 1, &data,)
+            );
+        }
+        state
+            .story_battle_mut()
+            .configure(BattleSettings {
+                game_over_enabled: game_over,
+                max_rounds,
+                ..Default::default()
+            })
+            .unwrap();
+        state.set_adv_input_enabled(restore_input);
+        let before = persistent.borrow().battle_fields();
+        let (owner_scene, owner_roles) = encounter_owner_fixture(crate::GameType::PAL3);
+        let owned = case_index % 2 == 1;
+        let enemies = if xue_trial {
+            [0, 0, 0, 706, 706, 0]
+        } else {
+            [
+                enemy as i32,
+                0,
+                0,
+                0,
+                0,
+                if cast_stage.is_some() { 7301 } else { 0 },
+            ]
+        };
+        let id = if owned {
+            state.request_battle(enemies, owner_scene.capture_encounter_owner(2))
+        } else {
+            state.request_story_battle(enemies)
+        }
+        .unwrap();
+        let mut driver = StoryBattleTrial::default();
+        driver.ui_skin = skin.clone();
+        assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
+        context.render();
+        assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+        assert!(!adventure.is_active());
+        assert!(!std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
+        let mut attacks = 0;
+        let mut enemy_acted = false;
+        let initial_enemy_hp = driver
+            .active
+            .as_ref()
+            .unwrap()
+            .host
+            .commands()
+            .battle()
+            .actor(enemy_slot)
+            .unwrap()
+            .vitals
+            .current
+            .hp;
+        let initial_enemy_mp = driver
+            .active
+            .as_ref()
+            .unwrap()
+            .host
+            .commands()
+            .battle()
+            .actor(enemy_slot)
+            .unwrap()
+            .vitals
+            .current
+            .mp;
+        let mut enemy_cast = false;
+        let mut cast_queued = false;
+        let mut round_armed = false;
+        let mut checked_pause = false;
+        for _ in 0..18000 {
+            if let Some(active) = &mut driver.active {
+                active.host.arena().scene.set_active(true);
+                if let Some(stage) = cast_stage {
+                    use crate::openpal3::combat::timeline::READY_THRESHOLD;
+                    if active.host.entry_finished() && !cast_queued {
+                        let timeline = active
+                            .host
+                            .commands_mut_for_test()
+                            .battle_mut_for_test()
+                            .timeline_mut();
+                        timeline.hold_actor(10, true);
+                        timeline.set_progress(5, READY_THRESHOLD, 0, false);
+                        active.host.queue_enemy_spell_for_test(5, 207);
+                        cast_queued = true;
+                    }
+                    if cast_queued
+                        && !round_armed
+                        && match stage {
+                            "preparing" => true,
+                            "casting" => enemy_acted,
+                            "after_effect" => {
+                                active
+                                    .host
+                                    .commands()
+                                    .battle()
+                                    .actor(5)
+                                    .unwrap()
+                                    .vitals
+                                    .current
+                                    .mp
+                                    < initial_enemy_mp
+                            }
+                            _ => unreachable!(),
+                        }
+                    {
+                        let timeline = active
+                            .host
+                            .commands_mut_for_test()
+                            .battle_mut_for_test()
+                            .timeline_mut();
+                        timeline.hold_actor(10, false);
+                        timeline.set_progress(10, READY_THRESHOLD - 1, 0, false);
+                        round_armed = true;
+                    }
+                }
+                let enemy_role = RoleController::get_role_controller(
+                    active.host.arena().actor(enemy_slot).unwrap(),
+                )
+                .unwrap();
+                enemy_acted |= matches!(
+                    enemy_role
+                        .inner::<RoleController>()
+                        .active_animation_name()
+                        .as_str(),
+                    "g" | "x1" | "x2"
+                );
+                enemy_cast |= active
+                    .host
+                    .commands()
+                    .battle()
+                    .actor(enemy_slot)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .mp
+                    < initial_enemy_mp;
+                if active.result.is_none()
+                    && (outcome == BattleOutcome::Victory || xue_trial)
+                    && max_rounds == i32::MAX
+                    && enemy_acted
+                    && active
+                        .host
+                        .commands()
+                        .ready_actors()
+                        .any(|slot| slot == source)
+                    && (xue_trial || !active.host.has_pending_presentations())
+                    && active.host.select_source(source)
+                {
+                    let target = (5..ACTOR_SLOTS)
+                        .find(|&slot| {
+                            active
+                                .host
+                                .commands()
+                                .battle()
+                                .actor(slot)
+                                .is_some_and(|actor| {
+                                    actor.vitals.enabled && actor.vitals.current.hp > 0
+                                })
+                        })
+                        .unwrap();
+                    assert!(active.host.select_attack_target(target));
+                    attacks += 1;
+                } else if native_ui && active.result.is_none() {
+                    if outcome == BattleOutcome::Defeat && !xue_trial {
+                        // Keep slot 0 unguarded so Defeat fixtures take full enemy damage
+                        // instead of pausing the timeline on an auto-opened wheel or defending.
+                        active
+                            .host
+                            .commands_mut_for_test()
+                            .battle_mut_for_test()
+                            .timeline_mut()
+                            .set_progress(0, 0, 0, false);
+                        active.host.cancel_selection();
+                    } else if let Some(open) = active.host.command_ui().selected_source() {
+                        // With BattleUiSkin installed, native PAL3 auto-opens the command wheel
+                        // for ready party slots and pauses the timeline until the player acts;
+                        // hold non-source slots (or yield while waiting for enemy turns / round limits).
+                        if open != source {
+                            let timeline = active
+                                .host
+                                .commands_mut_for_test()
+                                .battle_mut_for_test()
+                                .timeline_mut();
+                            timeline.set_progress(open, 0, 0, false);
+                            timeline.hold_actor(open, true);
+                            active.host.cancel_selection();
+                        } else if !active.host.select_defend() {
+                            active
+                                .host
+                                .commands_mut_for_test()
+                                .battle_mut_for_test()
+                                .timeline_mut()
+                                .set_progress(
+                                    open,
+                                    crate::openpal3::combat::timeline::READY_THRESHOLD - 1,
+                                    0,
+                                    false,
+                                );
+                            active.host.cancel_selection();
+                        }
+                    }
+                }
+            }
+            driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+            context.render();
+            assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+            scenes.scene().unwrap().update(1. / 60.);
+            if !checked_pause {
+                let active = driver.active.as_ref().unwrap();
+                let role =
+                    RoleController::get_role_controller(active.host.arena().actor(source).unwrap())
+                        .unwrap();
+                let role = role.inner::<RoleController>();
+                let animation = role.active_animation();
+                let mesh = animation.inner::<radiance::components::mesh::AnimatedMeshComponent>();
+                if role.active_animation_name() == "z01" && !mesh.is_to_end() {
+                    for _ in 0..3 {
+                        driver.update(&mut state, &scenes, context.frame(), 0.);
+                        context.render();
+                        scenes.scene().unwrap().update(10.);
+                    }
+                    assert!(
+                        !mesh.is_to_end(),
+                        "Paused trial playback advanced on the renderer clock"
+                    );
+                    checked_pause = true;
+                }
+            }
+            if driver.active.as_ref().unwrap().result.is_some() {
+                break;
+            }
+        }
+        let active = driver.active.as_ref().unwrap();
+        assert_eq!(
+            active.result.as_ref().map(|result| result.0),
+            Some(outcome),
+            "enemy {enemy}, source {source}, attacks {attacks}, actor {:?}",
+            active.host.commands().battle().actor(source)
+        );
+        assert!(active.host.entry_finished());
+        if max_rounds == i32::MAX {
+            assert!(enemy_acted);
+        }
+        if enemy == 706
+            && !xue_trial
+            && (max_rounds == i32::MAX || cast_stage == Some("after_effect"))
+        {
+            assert!(
+                enemy_cast,
+                "B06 never applied its actual AI-selected spell; source {source}"
+            );
+        }
+        if max_rounds != i32::MAX {
+            assert_eq!(attacks, 0);
+            assert_eq!(active.host.commands().rounds(), max_rounds);
+            assert!(
+                active
+                    .host
+                    .commands()
+                    .battle()
+                    .actor(enemy_slot)
+                    .unwrap()
+                    .vitals
+                    .enabled
+            );
+            if cast_stage.is_some() {
+                assert!(active.host.has_pending_presentations(), "{cast_stage:?}");
+                assert!(round_armed);
+            }
+            let resources = active
+                .host
+                .commands()
+                .battle()
+                .actor(0)
+                .unwrap()
+                .vitals
+                .current;
+            let poison = active
+                .host
+                .commands()
+                .battle()
+                .actor(0)
+                .unwrap()
+                .poison
+                .clone();
+            for _ in 0..240 {
+                driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+                context.render();
+                scenes.scene().unwrap().update(1. / 60.);
+            }
+            let frozen = driver.active.as_ref().unwrap();
+            assert_eq!(
+                frozen
+                    .host
+                    .commands()
+                    .battle()
+                    .actor(0)
+                    .unwrap()
+                    .vitals
+                    .current,
+                resources
+            );
+            assert_eq!(
+                frozen.host.commands().battle().actor(0).unwrap().poison,
+                poison
+            );
+        } else if outcome == BattleOutcome::Victory {
+            assert!(attacks > 0);
+            assert!(checked_pause);
+            assert!(
+                !active
+                    .host
+                    .commands()
+                    .battle()
+                    .actor(enemy_slot)
+                    .unwrap()
+                    .vitals
+                    .enabled
+            );
+        } else {
+            if xue_trial {
+                assert!(attacks > 0);
+                assert!(
+                    active
+                        .host
+                        .commands()
+                        .battle()
+                        .actor(enemy_slot)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .hp
+                        < initial_enemy_hp,
+                    "Xue Jian's authored attack markers never damaged the enemy"
+                );
+            } else {
+                assert_eq!(attacks, 0);
+            }
+            assert!(
+                !active
+                    .host
+                    .commands()
+                    .battle()
+                    .actor(0)
+                    .unwrap()
+                    .vitals
+                    .enabled
+            );
+        }
+        assert_eq!(
+            persistent.borrow().battle_fields(),
+            before,
+            "settlement preceded confirmation"
+        );
+        let expected = driver
+            .active
+            .as_ref()
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+            .1
+            .report()
+            .clone();
+        if native_ui {
+            let active = driver.active.as_ref().unwrap();
+            let live_ending = active.host.ending().is_some();
+            if cast_stage.is_some() {
+                assert!(
+                    !live_ending && active.result_ui.is_some(),
+                    "mid-cast max_rounds must stay on standalone result UI"
+                );
+            } else if outcome == BattleOutcome::Victory && !xue_trial {
+                assert!(
+                    live_ending && active.result_ui.is_none(),
+                    "ordinary victory must use live 3D + native UI ending"
+                );
+            }
+            let clock = if live_ending {
+                Some(active.host.time())
+            } else {
+                active.result_ui.as_ref().unwrap().time_for_test()
+            };
+            for _ in 0..3 {
+                driver.update(&mut state, &scenes, context.frame(), 0.);
+                context.render();
+            }
+            let after_pause = driver.active.as_ref().unwrap();
+            assert_eq!(
+                if live_ending {
+                    Some(after_pause.host.time())
+                } else {
+                    after_pause.result_ui.as_ref().unwrap().time_for_test()
+                },
+                clock,
+            );
+            assert_eq!(persistent.borrow().battle_fields(), before);
+        }
+        context.io_mut().add_key_event(imgui::Key::Enter, true);
+        driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+        context.render();
+        if native_ui {
+            assert!(
+                driver.active.is_some(),
+                "One press bypassed the result group"
+            );
+            assert_eq!(persistent.borrow().battle_fields(), before);
+            for _ in 0..1000 {
+                driver.update(&mut state, &scenes, context.frame(), 0.1);
+                context.render();
+                if driver.active.is_none() || driver.blocked.is_some() {
+                    break;
+                }
+                assert_eq!(persistent.borrow().battle_fields(), before);
+            }
+        }
+        assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+        assert!(driver.active.is_none());
+        let returned = outcome == BattleOutcome::Victory || !game_over;
+        assert_eq!(
+            owner_roles[1].1.inner::<RoleController>().is_active(),
+            !owned || !returned,
+            "Only a returning battle's captured instance may retire"
+        );
+        assert!(owner_roles[0].1.inner::<RoleController>().is_active());
+        assert!(owner_roles[2].1.inner::<RoleController>().is_active());
+        assert_eq!(
+            std::ptr::eq(&*scenes.scene().unwrap(), &*adventure),
+            returned
+        );
+        assert_eq!(adventure.is_active(), returned);
+        assert_eq!(state.adv_input_enabled(), restore_input && returned);
+        assert_eq!(state.story_battle().suspended(), !returned);
+        assert_eq!(
+            state.story_battle().script_result(),
+            Some(outcome == BattleOutcome::Victory)
+        );
+        assert_eq!(
+            persistent.borrow().money(),
+            before.money + expected.money_gained
+        );
+        let settled = persistent.borrow().battle_fields();
+        context.io_mut().add_key_event(imgui::Key::Enter, false);
+        assert_eq!(
+            driver.update(&mut state, &scenes, context.frame(), 1. / 60.),
+            !returned
+        );
+        context.render();
+        assert_eq!(persistent.borrow().battle_fields(), settled);
+        if returned {
+            assert!(state.take_battle_return(id).is_err());
+        } else {
+            assert_eq!(state.take_battle_return(id).unwrap(), None);
+            assert!(driver.game_over);
+        }
+        assert_eq!(state.story_battle().settings(), BattleSettings::default());
+    }
+    let camera = adventure.camera().transform().position();
+    assert_eq!(
+        (camera.x, camera.y, camera.z),
+        (original_camera.x, original_camera.y, original_camera.z)
+    );
+    scenes.unload_all_scenes();
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3A_ASSET_PATH; CPU scenes, not GPU rendering"]
+fn shipped_pal3a_party_setup_and_models_load() {
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let data = assets.stats_data();
+    let enemy_id = (1000u32..10000)
+        .find(|&id| {
+            data.combat_role(id).is_some_and(|role| {
+                role.kind == 2
+                    && !role.model.is_empty()
+                    && role.attributes[0] > 0
+                    && role.attributes[0] < 500
+            })
+        })
+        .expect("authored PAL3A ordinary combat enemy");
+    let persistent = PersistentState::new("OpenPAL3A".into());
+    let setup = BattleSetup::new(
+        persistent.party(),
+        persistent.stats(),
+        persistent.magic(),
+        &data,
+        [Some(enemy_id), None, None, None, None, None],
+        Opening::Normal,
+        CombatRng::new(1),
+        persistent.money(),
+    )
+    .expect("PAL3A native starting equipment builds BattleSetup cleanly");
+    assert!(setup.battle.actor(0).is_some());
+    assert!(setup.battle.actor(5).is_some());
+
+    // PAL3A datascript/action.txt maps ACT_PreAttack to z03 (PAL3 uses z04).
+    for slot in 0..5 {
+        let model = party_battle_model_for_game(crate::GameType::PAL3A, slot).unwrap();
+        create_mv3_entity(
+            Rc::clone(&assets),
+            model,
+            "z03",
+            format!("pal3a-party-{slot}"),
+            true,
+        )
+        .unwrap_or_else(|e| panic!("PAL3A party slot {slot} ({model}/z03): {e:?}"));
+    }
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3A_ASSET_PATH; CPU scenes, not GPU rendering"]
+fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let data = assets.stats_data();
+    let enemy_id = (1000u32..10000)
+        .find(|&id| {
+            data.combat_role(id).is_some_and(|role| {
+                role.kind == 2
+                    && !role.model.is_empty()
+                    && role.attributes[0] > 0
+                    && role.attributes[0] < 500
+            })
+        })
+        .expect("authored PAL3A ordinary combat enemy") as i32;
+    let mut persistent = PersistentState::new("OpenPAL3A".into());
+    for _ in 0..20 {
+        assert!(persistent.advance_level(0, &data));
+    }
+    persistent.stats_mut().fill_all_resources(&data);
+    let persistent = Rc::new(RefCell::new(persistent));
+    let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent);
+    state.story_battle_mut().enable_trial();
+    let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
+    let adventure = assets.load_scn("m12", "1");
+    scenes.push_scene(adventure.clone());
+    adventure.set_active(true);
+
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+
+    struct Textures;
+    impl radiance_scripting::TextureResolver for Textures {
+        fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(id as usize))
+        }
+    }
+    let cache =
+        radiance_scripting::services::texture_cache::ImguiTextureCache::new(Rc::new(UnusedFactory));
+    let skin = Rc::new(
+        super::super::ui_skin::BattleUiSkin::load(
+            &assets,
+            &radiance_scripting::services::sprite::SpriteUploader::new(&cache),
+            Rc::new(RefCell::new(Textures)),
+        )
+        .unwrap(),
+    );
+    let mut driver = StoryBattleTrial {
+        ui_skin: Some(skin),
+        ..StoryBattleTrial::default()
+    };
+
+    let id = state
+        .request_battle([enemy_id, 0, 0, 0, 0, 0], None)
+        .unwrap();
+    assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
+    context.render();
+    assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+    assert!(!adventure.is_active());
+    assert_eq!(driver.active.as_ref().unwrap().id, id);
+
+    let mut guarded = false;
+    let mut attacks = 0u32;
+    for _ in 0..12000 {
+        if let Some(active) = &mut driver.active {
+            active.host.arena().scene.set_active(true);
+            if active.result.is_none()
+                && active.host.entry_finished()
+                && active.host.commands().ready_actors().any(|slot| slot == 0)
+                && !active.host.has_pending_presentations()
+                && active.host.select_source(0)
+            {
+                if !guarded {
+                    assert!(active.host.select_defend());
+                    guarded = true;
+                } else if active
+                    .host
+                    .commands()
+                    .battle()
+                    .actor(5)
+                    .is_some_and(|actor| actor.vitals.enabled && actor.vitals.current.hp > 0)
+                {
+                    assert!(active.host.select_attack_target(5));
+                    attacks += 1;
+                }
+            }
+        }
+        driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+        context.render();
+        assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+        scenes.scene().unwrap().update(1. / 60.);
+        if driver.active.as_ref().is_some_and(|a| a.result.is_some()) {
+            break;
+        }
+    }
+    assert!(guarded, "PAL3A slot 0 should execute Guard (z061/z062)");
+    assert!(
+        attacks > 0,
+        "PAL3A slot 0 should execute Melee Attack (z04/z01/z03)"
+    );
+    let outcome = driver
+        .active
+        .as_ref()
+        .and_then(|a| a.result.as_ref().map(|(outcome, _)| *outcome))
+        .expect("PAL3A battle should reach Victory");
+    assert_eq!(outcome, BattleOutcome::Victory);
+
+    let active = driver.active.as_ref().unwrap();
+    assert!(
+        active.host.ending().is_some() && active.result_ui.is_none(),
+        "PAL3A ordinary victory must use live 3D (z15) + native UI ending"
+    );
+
+    // Dismiss PAL3A native victory UI and confirm adventure scene restoration.
+    context.io_mut().add_key_event(imgui::Key::Enter, true);
+    driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+    context.render();
+    context.io_mut().add_key_event(imgui::Key::Enter, false);
+    for _ in 0..1000 {
+        driver.update(&mut state, &scenes, context.frame(), 0.1);
+        context.render();
+        assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+        if driver.active.is_none() {
+            break;
+        }
+    }
+    assert!(
+        driver.active.is_none(),
+        "PAL3A trial should settle and close"
+    );
+    assert!(
+        adventure.is_active(),
+        "PAL3A adventure scene should be restored"
+    );
+    assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
+    scenes.unload_all_scenes();
+}

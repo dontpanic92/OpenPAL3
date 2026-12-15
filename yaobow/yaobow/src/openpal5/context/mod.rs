@@ -1,0 +1,935 @@
+//! PAL5 story-runtime command context (game-specific Rust).
+//!
+//! Holds all engine handles + script state the PAL5 Lua command
+//! handlers need, and implements the handlers themselves. The Lua
+//! bridge (the `extern "C"` trampolines + registration + harness) lives
+//! in [`super::commands`]; the per-frame driver in [`super::director`].
+//!
+//! Submodules:
+//! - [`actors`]: player and NPC spawning, movement, animation, and exploration input.
+//! - [`camera`]: follow/static/bound camera modes and smooth camera lerping.
+//! - [`ui`]: dialog rendering, choices, pause menu, battle overlay, and GBK/markup helpers.
+
+mod actors;
+mod camera;
+mod ui;
+
+pub use ui::decode_gbk;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::os::raw::c_char;
+use std::rc::Rc;
+
+use crosscom::ComRc;
+use imgui::TextureId;
+use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec as AudioCodec};
+use radiance::comdef::{IEntity, IEntityExt, ISceneManager};
+use radiance::input::{InputEngine, Key};
+use radiance::math::Vec3;
+use radiance::radiance::UiManager;
+use radiance::rendering::{ComponentFactory, Sprite, VideoPlayer};
+use radiance::utils::act_drop::ActDrop;
+use radiance::utils::interp_value::InterpValue;
+use radiance::video::VideoStreamState;
+
+use shared::openpal5::asset_loader::AssetLoader;
+use shared::openpal5::scene::Pal5Scene;
+use shared::openpal5::script::ScriptIndex;
+
+const BOOTSTRAP_MAP_ID: i32 = 24;
+
+struct CameraLerp {
+    from_eye: Vec3,
+    from_look: Vec3,
+    to_eye: Vec3,
+    to_look: Vec3,
+    duration: f32,
+    elapsed: f32,
+}
+
+struct Dialog {
+    speaker: Option<i32>,
+    text: String,
+    visible_text: String,
+    font_size: f32,
+    side: DialogSide,
+    expression: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DialogSide {
+    Left,
+    Right,
+}
+
+struct Npc {
+    entity: ComRc<IEntity>,
+    model_id: i32,
+    source_id: i32,
+    facing: Vec3,
+    move_target: Option<Vec3>,
+    move_speed: f32,
+    animation: Option<i32>,
+    next_animation: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Pal5SaveData {
+    pub map_id: i32,
+    pub player_pos: [f32; 3],
+    pub player_facing: [f32; 3],
+    pub party: Vec<i32>,
+    pub flags: HashMap<i32, i32>,
+    pub inventory: HashMap<i32, i32>,
+    pub money: i32,
+    pub magics: Vec<i32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MapEvent {
+    pub x: f32,
+    pub z: f32,
+    pub radius: f32,
+    pub script_id: u32,
+    pub event_type: i32,
+    pub inside: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Interactable {
+    handle: i32,
+    x: f32,
+    z: f32,
+    script_id: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CameraMode {
+    Static,
+    FollowPlayer,
+    BindNpc {
+        handle: i32,
+        offset: [f32; 3],
+        look_offset: [f32; 3],
+    },
+}
+
+#[derive(Clone, Copy)]
+struct SavedCamera {
+    eye: Vec3,
+    look: Vec3,
+    mode: CameraMode,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveBattle {
+    battle_map_id: i32,
+    team_id: u32,
+    team_name: String,
+    monsters: Vec<u32>,
+    end_script: Option<u32>,
+    fail_script: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveChoice {
+    prompt: String,
+    flag_id: i32,
+    callback_script_id: u32,
+    options: Vec<String>,
+    selected: usize,
+}
+
+pub struct Pal5ScriptContext {
+    asset_loader: Rc<AssetLoader>,
+    script_index: Rc<ScriptIndex>,
+    scene_manager: ComRc<ISceneManager>,
+    component_factory: Rc<dyn ComponentFactory>,
+    audio_engine: Rc<dyn AudioEngine>,
+    input_engine: Rc<RefCell<dyn InputEngine>>,
+    ui: Rc<UiManager>,
+
+    scene: Option<Pal5Scene>,
+    scene_loaded: bool,
+    current_map_id: Option<i32>,
+
+    flags: HashMap<i32, i32>,
+    inventory: HashMap<i32, i32>,
+    money: i32,
+    magics: Vec<i32>,
+    npcs: HashMap<i32, Npc>,
+    players: HashMap<i32, ComRc<IEntity>>,
+    party: Vec<i32>,
+    player_pos: Vec3,
+    player_facing: Vec3,
+    player_visible: HashMap<i32, bool>,
+    player_control: bool,
+    player_move_target: Option<Vec3>,
+    player_anim: Option<i32>,
+
+    map_events: Vec<MapEvent>,
+    interactables: Vec<Interactable>,
+    active_battle: Option<ActiveBattle>,
+    active_choice: Option<ActiveChoice>,
+    pause_menu_open: bool,
+    pause_slot_summaries: [Option<String>; 5],
+    pause_status_msg: Option<String>,
+
+    cam_eye: Vec3,
+    cam_look: Vec3,
+    cam_mode: CameraMode,
+    saved_camera: Option<SavedCamera>,
+    follow_yaw: f32,
+    follow_pitch: f32,
+    follow_distance: f32,
+    pending_lerp_ms: f32,
+    lerp: Option<CameraLerp>,
+
+    actdrop: ActDrop,
+    dialog: Option<Dialog>,
+    dialog_font_size: f32,
+    dialog_panel: Option<Sprite>,
+    dialog_portraits: HashMap<String, Sprite>,
+    anykey_latch: bool,
+
+    bgm: Box<dyn AudioMemorySource>,
+    sounds: Vec<RefCell<Box<dyn AudioMemorySource>>>,
+    video_player: Box<VideoPlayer>,
+    movie_texture: Option<TextureId>,
+    wide_screen: bool,
+
+    sleep_sec: f32,
+    script_active: bool,
+    pending_script: Option<u32>,
+    finished: bool,
+}
+
+impl Pal5ScriptContext {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        asset_loader: Rc<AssetLoader>,
+        script_index: Rc<ScriptIndex>,
+        scene_manager: ComRc<ISceneManager>,
+        component_factory: Rc<dyn ComponentFactory>,
+        audio_engine: Rc<dyn AudioEngine>,
+        input_engine: Rc<RefCell<dyn InputEngine>>,
+        ui: Rc<UiManager>,
+    ) -> Self {
+        let bgm = audio_engine.create_source();
+        let video_player = component_factory.create_video_player();
+        let dialog_panel = asset_loader
+            .load_ui_image("dhk@")
+            .ok()
+            .map(|image| Sprite::load_from_image(image, component_factory.as_ref()));
+        Self {
+            asset_loader,
+            script_index,
+            scene_manager,
+            component_factory,
+            audio_engine,
+            input_engine,
+            ui,
+            scene: None,
+            scene_loaded: false,
+            current_map_id: None,
+            flags: HashMap::new(),
+            inventory: HashMap::new(),
+            money: 0,
+            magics: Vec::new(),
+            npcs: HashMap::new(),
+            players: HashMap::new(),
+            party: Vec::new(),
+            player_pos: Vec3::new_zeros(),
+            player_facing: Vec3::new(0.0, 0.0, 1.0),
+            player_visible: HashMap::new(),
+            player_control: false,
+            player_move_target: None,
+            player_anim: None,
+            map_events: Vec::new(),
+            interactables: Vec::new(),
+            active_battle: None,
+            active_choice: None,
+            pause_menu_open: false,
+            pause_slot_summaries: [None, None, None, None, None],
+            pause_status_msg: None,
+            cam_eye: Vec3::new(0.0, 0.0, 0.0),
+            cam_look: Vec3::new(0.0, 0.0, 1.0),
+            cam_mode: CameraMode::Static,
+            saved_camera: None,
+            follow_yaw: 0.0,
+            follow_pitch: 0.38,
+            follow_distance: 260.0,
+            pending_lerp_ms: 0.0,
+            lerp: None,
+            actdrop: ActDrop::new(),
+            dialog: None,
+            dialog_font_size: 25.0,
+            dialog_panel,
+            dialog_portraits: HashMap::new(),
+            anykey_latch: false,
+            bgm,
+            sounds: Vec::new(),
+            video_player,
+            movie_texture: None,
+            wide_screen: false,
+            sleep_sec: 0.0,
+            script_active: true,
+            pending_script: None,
+            finished: false,
+        }
+    }
+
+    // ---- driver-facing helpers -----------------------------------
+
+    pub fn script_index(&self) -> &Rc<ScriptIndex> {
+        &self.script_index
+    }
+
+    pub fn asset_loader(&self) -> &Rc<AssetLoader> {
+        &self.asset_loader
+    }
+
+    pub fn set_sleep(&mut self, sec: f32) {
+        self.sleep_sec = sec.max(0.0);
+        self.anykey_latch = false;
+    }
+
+    pub fn is_sleeping(&self) -> bool {
+        self.sleep_sec > 0.0
+    }
+
+    pub fn set_script_active(&mut self, active: bool) {
+        self.script_active = active;
+        if !active && self.player_control && self.cam_mode == CameraMode::Static {
+            self.cam_mode = CameraMode::FollowPlayer;
+        }
+    }
+
+    pub fn is_script_active(&self) -> bool {
+        self.script_active
+    }
+
+    pub fn queue_script(&mut self, script_id: u32) {
+        if script_id == 0 {
+            return;
+        }
+        log::info!("PAL5: queueing script {script_id}");
+        self.pending_script = Some(script_id);
+        self.sleep_sec = 0.0;
+    }
+
+    pub fn has_pending_script(&self) -> bool {
+        self.pending_script.is_some()
+    }
+
+    pub fn take_pending_script(&mut self) -> Option<u32> {
+        self.pending_script.take()
+    }
+
+    pub fn map_events(&self) -> &[MapEvent] {
+        &self.map_events
+    }
+
+    pub fn flags(&self) -> &HashMap<i32, i32> {
+        &self.flags
+    }
+
+    pub fn money(&self) -> i32 {
+        self.money
+    }
+
+    pub fn party(&self) -> &[i32] {
+        &self.party
+    }
+
+    pub fn snapshot_save_data(&self) -> Pal5SaveData {
+        Pal5SaveData {
+            map_id: self.current_map_id.unwrap_or(14),
+            player_pos: [self.player_pos.x, self.player_pos.y, self.player_pos.z],
+            player_facing: [
+                self.player_facing.x,
+                self.player_facing.y,
+                self.player_facing.z,
+            ],
+            party: self.party.clone(),
+            flags: self.flags.clone(),
+            inventory: self.inventory.clone(),
+            money: self.money,
+            magics: self.magics.clone(),
+        }
+    }
+
+    pub fn save_slot_path(slot: i32) -> std::path::PathBuf {
+        shared::ydirs::save_dir()
+            .join(shared::GameType::PAL5.app_name())
+            .join("Save")
+            .join(format!("{slot}.json"))
+    }
+
+    pub fn save_to_slot(&self, slot: i32) -> anyhow::Result<std::path::PathBuf> {
+        let path = Self::save_slot_path(slot);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(&self.snapshot_save_data())?;
+        std::fs::write(&path, json)?;
+        log::info!("PAL5: saved slot {} to {}", slot, path.display());
+        Ok(path)
+    }
+
+    pub fn load_from_slot(&mut self, slot: i32) -> anyhow::Result<()> {
+        let path = Self::save_slot_path(slot);
+        let raw = std::fs::read_to_string(&path)?;
+        let data: Pal5SaveData = serde_json::from_str(&raw)?;
+        self.apply_save_data(data);
+        log::info!("PAL5: loaded slot {} from {}", slot, path.display());
+        Ok(())
+    }
+
+    pub fn apply_save_data(&mut self, data: Pal5SaveData) {
+        self.dialog = None;
+        self.active_battle = None;
+        self.active_choice = None;
+        self.pause_menu_open = false;
+        self.pause_status_msg = None;
+        self.wide_screen = false;
+        self.pending_script = None;
+        self.sleep_sec = 0.0;
+        self.player_move_target = None;
+        self.lerp = None;
+
+        self.flags = data.flags;
+        self.inventory = data.inventory;
+        self.money = data.money;
+        self.magics = data.magics;
+        self.party = data.party;
+        self.player_facing = Vec3::new(
+            data.player_facing[0],
+            data.player_facing[1],
+            data.player_facing[2],
+        );
+
+        // Reload map triggers and NPCs via the map's init script.
+        self.map_events.clear();
+        self.interactables.clear();
+        self.ensure_scene(data.map_id);
+        if let Some(sid) = self.asset_loader.map_script_id(data.map_id) {
+            if sid != 0 {
+                self.queue_script(sid);
+            }
+        }
+
+        self.player_set_pos(data.player_pos[0] as f64, data.player_pos[2] as f64);
+        let leader = self.leader_role_id();
+        self.player_set_visible(leader as f64, 1.0);
+        self.player_control = true;
+        self.cam_mode = CameraMode::FollowPlayer;
+        self.update_follow_camera(0.0);
+    }
+
+    pub fn mark_finished(&mut self) {
+        self.finished = true;
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    pub fn current_scene_name(&self) -> String {
+        self.current_map_id
+            .and_then(|id| self.asset_loader.map_name(id))
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// Leader (first party member, falling back to role 1) world position for
+    /// the agent snapshot, if the player entity has been created.
+    pub fn leader_position(&self) -> Option<[f32; 3]> {
+        let leader_id = self.leader_role_id();
+        if let Some(entity) = self.players.get(&leader_id) {
+            let pos = entity.transform().borrow().position();
+            return Some([pos.x, pos.y, pos.z]);
+        }
+        if !self.party.is_empty() {
+            return Some([self.player_pos.x, self.player_pos.y, self.player_pos.z]);
+        }
+        None
+    }
+
+    fn leader_role_id(&self) -> i32 {
+        self.party.first().copied().unwrap_or(1)
+    }
+
+    /// Agent fast-forward tick: collapse any pending `Wait` sleep and
+    /// dismiss the current dialog so the Lua VM resumes immediately
+    /// this frame. Mirrors PAL3's SCE fast-forward, which skips
+    /// `giWait` / dialog waits.
+    pub fn fast_forward_skip(&mut self) {
+        self.sleep_sec = 0.0;
+        self.dialog = None;
+        if self.video_player.get_state() != VideoStreamState::Stopped {
+            self.video_player.stop();
+        }
+        for npc in self.npcs.values_mut() {
+            if let Some(target) = npc.move_target.take() {
+                npc.entity.transform().borrow_mut().set_position(&target);
+            }
+        }
+        if let Some(target) = self.player_move_target.take() {
+            self.apply_player_position(target);
+        }
+        if let Some(lerp) = self.lerp.take() {
+            self.apply_camera(lerp.to_eye, lerp.to_look);
+        }
+        if self.active_battle.is_some() {
+            self.finish_battle(true);
+        }
+        if self.active_choice.is_some() {
+            self.finish_choice(1);
+        }
+    }
+
+    pub fn update(&mut self, delta_sec: f32) {
+        self.anykey_latch = self.anykey_pressed();
+        if self.is_sleeping() {
+            self.sleep_sec -= delta_sec;
+            // A keypress fast-forwards the current Wait (skip dialog).
+            if self.anykey_latch {
+                self.sleep_sec = 0.0;
+            }
+        }
+
+        self.update_player_script_move(delta_sec);
+        let can_free_roam = self.player_control
+            && !self.script_active
+            && self.dialog.is_none()
+            && self.active_battle.is_none()
+            && self.active_choice.is_none()
+            && !self.is_movie_playing();
+        if can_free_roam
+            && self
+                .input_engine
+                .borrow()
+                .get_key_state(Key::Escape)
+                .pressed()
+        {
+            self.pause_menu_open = !self.pause_menu_open;
+            self.pause_status_msg = None;
+            if self.pause_menu_open {
+                self.refresh_pause_slot_summaries();
+            }
+        }
+        let free_roam = can_free_roam && !self.pause_menu_open;
+        if free_roam {
+            self.update_player_exploration(delta_sec);
+            if self.pending_script.is_none() {
+                self.update_map_triggers();
+            }
+        }
+
+        self.update_npcs(delta_sec);
+        self.update_camera_lerp(delta_sec);
+        if self.lerp.is_none() {
+            match self.cam_mode {
+                CameraMode::FollowPlayer => self.update_follow_camera(delta_sec),
+                CameraMode::BindNpc {
+                    handle,
+                    offset,
+                    look_offset,
+                } => self.update_bind_npc_camera(handle, offset, look_offset),
+                CameraMode::Static => {}
+            }
+        }
+        self.actdrop.update(self.ui.ui(), delta_sec);
+        self.update_audio();
+        self.update_video();
+        self.update_wide_screen();
+        self.update_dialog();
+        self.update_battle();
+        self.update_choice();
+        self.update_pause_menu();
+    }
+
+    pub fn is_movie_playing(&self) -> bool {
+        self.video_player.get_state() == VideoStreamState::Playing
+    }
+
+    pub fn dialog_text(&self) -> Option<(Option<i32>, &str)> {
+        self.dialog
+            .as_ref()
+            .map(|dialog| (dialog.speaker, dialog.visible_text.as_str()))
+    }
+
+    fn update_map_triggers(&mut self) {
+        let pos = self.player_pos;
+        if let Some(script_id) = poll_map_event_trigger(&mut self.map_events, pos) {
+            self.queue_script(script_id);
+            return;
+        }
+
+        // Space / Enter interacts with the nearest chest/object within range.
+        let interact = {
+            let input = self.input_engine.borrow();
+            input.get_key_state(Key::Space).pressed()
+                || input.get_key_state(Key::GamePadSouth).pressed()
+        };
+        if interact {
+            let nearest = self
+                .interactables
+                .iter()
+                .filter_map(|item| {
+                    let dx = pos.x - item.x;
+                    let dz = pos.z - item.z;
+                    let dist = (dx * dx + dz * dz).sqrt();
+                    (dist <= 95.0).then_some((dist, item.script_id))
+                })
+                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some((_, script_id)) = nearest {
+                self.queue_script(script_id);
+            }
+        }
+    }
+
+    fn update_audio(&mut self) {
+        for s in &self.sounds {
+            s.borrow_mut().update();
+        }
+        self.sounds
+            .retain(|s| s.borrow().state() != AudioSourceState::Stopped);
+        self.bgm.update();
+    }
+
+    fn update_video(&mut self) {
+        if self.video_player.get_state() != VideoStreamState::Playing {
+            return;
+        }
+        if self.anykey_pressed() {
+            self.video_player.stop();
+            return;
+        }
+        let Some(source_size) = self.video_player.get_source_size() else {
+            return;
+        };
+        self.movie_texture = shared::utils::play_movie(
+            self.ui.ui(),
+            &mut self.video_player,
+            self.movie_texture,
+            source_size,
+            false,
+        );
+    }
+
+    fn anykey_pressed(&self) -> bool {
+        let input = self.input_engine.borrow();
+        input.get_key_state(Key::Space).pressed()
+            || input.get_key_state(Key::Escape).pressed()
+            || input.get_key_state(Key::GamePadSouth).pressed()
+    }
+
+    fn ensure_scene(&mut self, map_id: i32) {
+        if self.scene_loaded && self.current_map_id == Some(map_id) {
+            return;
+        }
+        let Some(scene_name) = self.asset_loader.map_name(map_id).map(str::to_string) else {
+            log::error!("PAL5: no MapInfo entry for map id {map_id}");
+            return;
+        };
+        match Pal5Scene::load(&self.asset_loader, &scene_name) {
+            Ok(scene) => {
+                if self.scene_loaded {
+                    self.scene_manager.pop_scene();
+                }
+                self.scene_manager.push_scene(scene.scene.clone());
+                self.scene = Some(scene);
+                self.scene_loaded = true;
+                self.current_map_id = Some(map_id);
+                self.npcs.clear();
+                self.map_events.clear();
+                self.interactables.clear();
+                self.players.clear();
+                self.player_anim = None;
+                self.respawn_party();
+                log::info!("PAL5: loaded scene '{scene_name}' (map {map_id})");
+            }
+            Err(e) => log::error!("PAL5: failed to load scene '{scene_name}': {e}"),
+        }
+    }
+
+    pub fn global_print(&mut self, text: *const c_char) {
+        log::info!("[PAL5 script] {}", decode_gbk(text));
+    }
+
+    pub fn global_begin_scene(&mut self, _scene_id: f64) {
+        if !self.scene_loaded {
+            self.ensure_scene(BOOTSTRAP_MAP_ID);
+        }
+        self.player_control = false;
+    }
+
+    pub fn global_end_scene(&mut self) {}
+
+    pub fn global_set_wide_screen(&mut self, on: f64) {
+        self.wide_screen = on != 0.0;
+    }
+
+    pub fn global_play_music(&mut self, music_id: f64, _vol: f64) {
+        let id = music_id as i32;
+        if id < 0 {
+            self.bgm.stop();
+            return;
+        }
+        match self.asset_loader.load_music(id) {
+            Ok(data) => {
+                let codec = self.audio_codec_for_music(id);
+                self.bgm.set_data(data, codec);
+                self.bgm.play(true);
+            }
+            Err(e) => log::error!("PAL5: PlayMusic({id}) failed: {e}"),
+        }
+    }
+
+    pub fn global_get_music_id(&mut self) -> f64 {
+        0.0
+    }
+
+    pub fn global_music_fade_in(&mut self, _ms: f64) {}
+
+    pub fn global_music_fade_out(&mut self, _ms: f64) {
+        self.bgm.stop();
+    }
+
+    pub fn global_play_sound(&mut self, sound_id: f64, volume: f64) {
+        let sound_id = sound_id as i32;
+        match self.asset_loader.load_sound(sound_id) {
+            Ok(data) => {
+                let mut source = self.audio_engine.create_source();
+                source.set_data(data, AudioCodec::Wav);
+                source.set_gain((volume as f32 / 100.0).clamp(0.0, 1.0));
+                source.play(false);
+                self.sounds.push(RefCell::new(source));
+            }
+            Err(e) => log::error!("PAL5: PlaySound({sound_id}) failed: {e}"),
+        }
+    }
+
+    pub fn global_stop_last_sound(&mut self) {}
+
+    pub fn global_play_cg(&mut self, cg_id: f64) {
+        let cg_id = cg_id as i32;
+        match self.asset_loader.load_movie(cg_id) {
+            Ok(reader) => {
+                self.video_player.play(
+                    self.component_factory.clone(),
+                    self.audio_engine.clone(),
+                    reader,
+                    radiance::video::Codec::Bik,
+                    false,
+                );
+            }
+            Err(e) => log::error!("PAL5: PlayCg({cg_id}) failed: {e}"),
+        }
+    }
+
+    fn audio_codec_for_music(&self, music_id: i32) -> AudioCodec {
+        if (201..=210).contains(&music_id) {
+            AudioCodec::Wav
+        } else {
+            AudioCodec::Mp3
+        }
+    }
+
+    // ---- command handlers: flag ----------------------------------
+
+    pub fn flag_set_value(&mut self, flag: f64, value: f64) {
+        self.flags.insert(flag as i32, value as i32);
+    }
+
+    pub fn flag_get_value(&mut self, flag: f64) -> f64 {
+        *self.flags.get(&(flag as i32)).unwrap_or(&0) as f64
+    }
+
+    // ---- command handlers: player --------------------------------
+
+    pub fn effect_fade_in(&mut self, _arg: f64, speed: f64) {
+        // FadeIn = reveal the scene (darkness 1 -> 0).
+        let sp = (speed as f32).max(0.05);
+        self.actdrop.set_darkness(InterpValue::new(1.0, 0.0, sp));
+    }
+
+    pub fn effect_fade_out(&mut self, _arg: f64, speed: f64) {
+        let sp = (speed as f32).max(0.05);
+        self.actdrop.set_darkness(InterpValue::new(0.0, 1.0, sp));
+    }
+
+    pub fn effect_fade_in_white(&mut self, arg: f64, speed: f64) {
+        self.effect_fade_in(arg, speed);
+    }
+
+    pub fn effect_fade_out_white(&mut self, arg: f64, speed: f64) {
+        self.effect_fade_out(arg, speed);
+    }
+
+    // ---- command handlers: ui ------------------------------------
+
+    pub fn map_change_no_script(&mut self, _variant: f64, map_id: f64) {
+        self.ensure_scene(map_id as i32);
+    }
+
+    pub fn map_get_current_map_id(&mut self) -> f64 {
+        self.current_map_id.unwrap_or(0) as f64
+    }
+
+    pub fn map_change(&mut self, _variant: f64, map_id: f64) -> f64 {
+        let map_id = map_id as i32;
+        // Clear map triggers before re-running the map script, even when
+        // staying on the same map_id, so repeated map.Change calls never
+        // accumulate duplicate triggers.
+        self.map_events.clear();
+        self.interactables.clear();
+        self.ensure_scene(map_id);
+        self.asset_loader.map_script_id(map_id).unwrap_or(0) as f64
+    }
+
+    pub fn map_add_event(&mut self, x: f64, z: f64, radius: f64, script_id: f64, event_type: f64) {
+        let sid = script_id as u32;
+        if sid == 0 {
+            return;
+        }
+        self.map_events.push(MapEvent {
+            x: x as f32,
+            z: z as f32,
+            radius: (radius as f32).max(1.0),
+            script_id: sid,
+            event_type: event_type as i32,
+            inside: false,
+        });
+    }
+}
+
+fn poll_map_event_trigger(events: &mut [MapEvent], pos: Vec3) -> Option<u32> {
+    let mut triggered = None;
+    for ev in events {
+        let dx = pos.x - ev.x;
+        let dz = pos.z - ev.z;
+        let dist = (dx * dx + dz * dz).sqrt();
+        if dist <= ev.radius {
+            if !ev.inside && triggered.is_none() {
+                ev.inside = true;
+                triggered = Some(ev.script_id);
+            }
+        } else if dist > ev.radius * 1.15 {
+            ev.inside = false;
+        }
+    }
+    triggered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::actors::actor_look_target;
+    use super::ui::{clean_dialog_markup, dialog_canvas, portrait_sheet_name, portrait_uv};
+    use super::*;
+
+    #[test]
+    fn actor_look_target_reverses_transform_target_for_forward_axis() {
+        let position = Vec3::new(10.0, 20.0, 30.0);
+        let target = actor_look_target(&position, &Vec3::new(1.0, 0.0, -1.0));
+        assert_eq!([target.x, target.y, target.z], [9.0, 20.0, 31.0]);
+    }
+
+    #[test]
+    fn pal5_dialog_markup_strips_control_tokens_but_keeps_text() {
+        assert_eq!(
+            clean_dialog_markup("唉，赶紧\\1\\2cff9900|去山口\\1\\2r|吧。"),
+            "唉，赶紧去山口吧。"
+        );
+    }
+
+    #[test]
+    fn pal5_primary_portrait_mapping_matches_authored_assets() {
+        assert_eq!(portrait_sheet_name(1), Some("bq-l@"));
+        assert_eq!(portrait_sheet_name(104), Some("bq-2NPC2@"));
+    }
+
+    #[test]
+    fn pal5_dialog_canvas_anchors_bottom_flush_with_viewport() {
+        let (scale, ox, oy) = dialog_canvas([800.0, 600.0], 1440.0, 900.0);
+        assert!((scale - 800.0 / 1440.0).abs() < 1e-5);
+        assert!(ox.abs() < 1e-4);
+        assert!(((oy + 900.0 * scale) - 600.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pal5_portrait_uv_uses_400x500_atlas_cells() {
+        let (uv0, uv1) = portrait_uv(4);
+        assert!((uv0[0] - 1600.0 / 2048.0).abs() < 1e-5);
+        assert!((uv1[0] - 1998.0 / 2048.0).abs() < 1e-5);
+        assert!((uv0[1] - 2.0 / 2048.0).abs() < 1e-5);
+        assert!((uv1[1] - 500.0 / 2048.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn map_event_trigger_is_edge_triggered_with_hysteresis() {
+        let mut events = vec![MapEvent {
+            x: 100.0,
+            z: 200.0,
+            radius: 50.0,
+            script_id: 7002,
+            event_type: 0,
+            inside: false,
+        }];
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(0.0, 0.0, 0.0)),
+            None
+        );
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 220.0)),
+            Some(7002)
+        );
+        // Staying inside or right at hysteresis margin does not re-fire.
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 220.0)),
+            None
+        );
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 255.0)),
+            None
+        );
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 220.0)),
+            None
+        );
+        // Leaving past 1.15x radius re-arms the trigger.
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 265.0)),
+            None
+        );
+        assert_eq!(
+            poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 220.0)),
+            Some(7002)
+        );
+    }
+
+    #[test]
+    fn pal5_save_data_json_round_trip_preserves_story_state() {
+        let mut flags = HashMap::new();
+        flags.insert(5001, 17);
+        flags.insert(5002, 1);
+        let mut inventory = HashMap::new();
+        inventory.insert(2001, 3);
+        let original = Pal5SaveData {
+            map_id: 70,
+            player_pos: [3218.0, 12.5, 1829.0],
+            player_facing: [0.0, 0.0, -1.0],
+            party: vec![1, 2],
+            flags,
+            inventory,
+            money: 1500,
+            magics: vec![101, 102],
+        };
+        let json = serde_json::to_string(&original).expect("serialize");
+        let restored: Pal5SaveData = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(restored, original);
+    }
+}

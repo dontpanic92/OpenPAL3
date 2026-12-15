@@ -560,6 +560,19 @@ impl GameplayCatalog {
 
     pub fn from_database(database: &Database) -> Result<Self> {
         let mut catalog = Self::default();
+        catalog.load_roles(database)?;
+        catalog.load_levels(database)?;
+        catalog.load_equipment(database)?;
+        catalog.load_properties(database)?;
+        catalog.load_skills(database)?;
+        catalog.load_magics(database)?;
+        catalog.load_stunts(database)?;
+        catalog.load_prescriptions(database)?;
+        catalog.load_story_and_ui_tables(database)?;
+        Ok(catalog)
+    }
+
+    fn load_roles(&mut self, database: &Database) -> Result<()> {
         let table = required_table(database, "Role")?;
         for values in &table.rows {
             let row = Row { table, values };
@@ -572,15 +585,15 @@ impl GameplayCatalog {
                 stats: row.stats()?,
             };
             ensure!(
-                catalog.roles.insert(slot, role).is_none(),
+                self.roles.insert(slot, role).is_none(),
                 "duplicate role {id}"
             );
         }
-        ensure!(
-            catalog.roles.len() == PLAYER_COUNT,
-            "PAL4 requires four roles"
-        );
+        ensure!(self.roles.len() == PLAYER_COUNT, "PAL4 requires four roles");
+        Ok(())
+    }
 
+    fn load_levels(&mut self, database: &Database) -> Result<()> {
         let table = required_table(database, "UpgradeData")?;
         for values in &table.rows {
             let row = Row { table, values };
@@ -592,17 +605,20 @@ impl GameplayCatalog {
                 stats: row.stats()?,
             };
             ensure!(
-                catalog.levels.insert((slot, level), entry).is_none(),
+                self.levels.insert((slot, level), entry).is_none(),
                 "duplicate progression row for player {slot}, level {level}"
             );
         }
         for slot in 0..PLAYER_COUNT {
             ensure!(
-                catalog.levels.contains_key(&(slot, 1)),
+                self.levels.contains_key(&(slot, 1)),
                 "missing level one for player {slot}"
             );
         }
+        Ok(())
+    }
 
+    fn load_equipment(&mut self, database: &Database) -> Result<()> {
         let table = required_table(database, "Equip")?;
         for values in &table.rows {
             let row = Row { table, values };
@@ -622,18 +638,19 @@ impl GameplayCatalog {
                 stats: row.stats()?,
             };
             ensure!(
-                catalog.equipment.insert(id, equipment).is_none(),
+                self.equipment.insert(id, equipment).is_none(),
                 "duplicate equipment {id}"
             );
         }
+        Ok(())
+    }
+
+    fn load_properties(&mut self, database: &Database) -> Result<()> {
         let table = required_table(database, "Property")?;
         for values in &table.rows {
             let row = Row { table, values };
             let id = row.integer("ID")?;
-            ensure!(
-                !catalog.equipment.contains_key(&id),
-                "ambiguous item ID {id}"
-            );
+            ensure!(!self.equipment.contains_key(&id), "ambiguous item ID {id}");
             let property = PropertyDefinition {
                 id,
                 name: row.text("PA_NAME")?,
@@ -650,10 +667,14 @@ impl GameplayCatalog {
                 skill_id: row.integer("PA_ATTACHED_SKILL")?,
             };
             ensure!(
-                catalog.properties.insert(id, property).is_none(),
+                self.properties.insert(id, property).is_none(),
                 "duplicate property {id}"
             );
         }
+        Ok(())
+    }
+
+    fn load_skills(&mut self, database: &Database) -> Result<()> {
         let table = required_table(database, "Skill")?;
         for values in &table.rows {
             let row = Row { table, values };
@@ -676,65 +697,150 @@ impl GameplayCatalog {
                 status: row.integer("STATUS_ID")?,
             };
             ensure!(
-                catalog.skills.insert(id, skill).is_none(),
+                self.skills.insert(id, skill).is_none(),
                 "duplicate skill {id}"
             );
         }
-        if let Some(table) = database.tables.iter().find(|t| t.name == "Magic") {
-            for values in &table.rows {
-                let row = Row { table, values };
-                let id = row.integer("ID")?;
-                let element = row.integer("FELEMENTS")?;
-                let Ok(element) = usize::try_from(element) else {
-                    continue;
-                };
-                if element >= MAGIC_ELEMENT_COUNT {
-                    continue;
+        Ok(())
+    }
+
+    fn load_magics(&mut self, database: &Database) -> Result<()> {
+        let Some(table) = database.tables.iter().find(|t| t.name == "Magic") else {
+            return Ok(());
+        };
+        for values in &table.rows {
+            let row = Row { table, values };
+            let id = row.integer("ID")?;
+            let element = row.integer("FELEMENTS")?;
+            let Ok(element) = usize::try_from(element) else {
+                continue;
+            };
+            if element >= MAGIC_ELEMENT_COUNT {
+                continue;
+            }
+            let magic = MagicDefinition {
+                id,
+                name: row.text("NAME")?,
+                description: row.text("DESCRIPTION")?,
+                prop: row.text("PROP")?,
+                element,
+                need_total_used_point: row.integer("NEED_TOTAL_USED_POINT")?,
+                need_point: row.integer("NEED_POINT")?,
+                parent_magic: row.integer("PARENT_MAGIC")?,
+                attached_skill: row.integer("ATTACHED_SKILL")?,
+                consumed_mp: row.integer("CONSUMED_MP")?,
+                target: row.integer("TARGET")?,
+                ai_cmd_type: row.integer("AI_CMD_TYPE")?,
+            };
+            ensure!(
+                self.magics.insert(id, magic).is_none(),
+                "duplicate magic {id}"
+            );
+        }
+        Ok(())
+    }
+
+    fn load_stunts(&mut self, database: &Database) -> Result<()> {
+        let Some(table) = database.tables.iter().find(|t| t.name == "Stunt") else {
+            return Ok(());
+        };
+        for values in &table.rows {
+            let row = Row { table, values };
+            let id = row.integer("ID")?;
+            let stunt = StuntDefinition {
+                id,
+                name: row.text("NAME")?,
+                description: row.text("DESCRIPTION")?,
+                prop: row.text("PROP")?,
+                level_limits: row.player_integers("_LV_LMT")?,
+                consumed_rage: row.integer("CONSUMED_RAGE")?,
+                ai_cmd_type: row.integer("AI_CMD_TYPE")?,
+                target: row.integer("TARGET")?,
+            };
+            ensure!(
+                self.stunts.insert(id, stunt).is_none(),
+                "duplicate stunt {id}"
+            );
+        }
+        Ok(())
+    }
+
+    fn load_prescriptions(&mut self, database: &Database) -> Result<()> {
+        const BONUS_INT_COLS: [(&str, &str); 19] = [
+            ("PRI_MAX_HP", "CA_MAX_HP"),
+            ("PRI_ADDED_RAGE", "CA_ADDITIONAL_RAGE"),
+            ("PRI_MAX_MP", "CA_MAX_MP"),
+            ("PRI_WU", "CA_PHYSICAL"),
+            ("PRI_DEFENCE", "CA_TOUGHNESS"),
+            ("PRI_SPEED", "CA_SPEED"),
+            ("PRI_LUCKY", "CA_LUCKY"),
+            ("PRI_MAGIC_ATTACK", "CA_WILL"),
+            ("EFE_WATER", "EFE_WATER"),
+            ("EFE_FIRE", "EFE_FIRE"),
+            ("EFE_THUNDER", "EFE_THUNDER"),
+            ("EFE_AIR", "EFE_AIR"),
+            ("EFE_EARTH", "EFE_EARTH"),
+            ("PAA_PHYSICAL_ADD", "CA_ATTACK_PHYSICAL_ADDITIONAL"),
+            ("PAA_WATER_ADD", "CA_ATTACK_WATER_ADDITIONAL"),
+            ("PAA_FIRE_ADD", "CA_ATTACK_FIRE_ADDITIONAL"),
+            ("PAA_THUNDER_ADD", "CA_ATTACK_THUNDER_ADDITIONAL"),
+            ("PAA_AIR_ADD", "CA_ATTACK_AIR_ADDITIONAL"),
+            ("PAA_EARTH_ADD", "CA_ATTACK_EARTH_ADDITIONAL"),
+        ];
+        let Some(table) = database.tables.iter().find(|t| t.name == "Prescription") else {
+            return Ok(());
+        };
+        for values in &table.rows {
+            let row = Row { table, values };
+            let id = row.integer("ID")?;
+            let mut bonus_stats = CharacterStats::default();
+            for &(src, dst) in &BONUS_INT_COLS {
+                if let Ok(v) = row.integer(src) {
+                    if v != 0 {
+                        bonus_stats.integers.insert(dst.to_string(), v);
+                    }
                 }
-                let magic = MagicDefinition {
-                    id,
-                    name: row.text("NAME")?,
-                    description: row.text("DESCRIPTION")?,
-                    prop: row.text("PROP")?,
-                    element,
-                    need_total_used_point: row.integer("NEED_TOTAL_USED_POINT")?,
-                    need_point: row.integer("NEED_POINT")?,
-                    parent_magic: row.integer("PARENT_MAGIC")?,
-                    attached_skill: row.integer("ATTACHED_SKILL")?,
-                    consumed_mp: row.integer("CONSUMED_MP")?,
-                    target: row.integer("TARGET")?,
-                    ai_cmd_type: row.integer("AI_CMD_TYPE")?,
-                };
-                ensure!(
-                    catalog.magics.insert(id, magic).is_none(),
-                    "duplicate magic {id}"
-                );
             }
+            let prescription = PrescriptionDefinition {
+                id,
+                name: row.text("PRA_NAME")?,
+                description: row.text("PRA_DESCRIPTION")?,
+                property: row.text("PRA_PROPERTY")?,
+                kind: row.integer("TYPE")?,
+                equip_types: [
+                    row.integer("EET_SWORD").unwrap_or(0) != 0,
+                    row.integer("EET_DSWORD").unwrap_or(0) != 0,
+                    row.integer("EET_INSTRUMENT").unwrap_or(0) != 0,
+                    row.integer("EET_HELMET").unwrap_or(0) != 0,
+                    row.integer("EET_CORSELET").unwrap_or(0) != 0,
+                    row.integer("EET_LEGHARNESS").unwrap_or(0) != 0,
+                    row.integer("EET_ORNAMENT").unwrap_or(0) != 0,
+                ],
+                product_id: row.integer("PRA_PRODUCT_ID")?,
+                need_potential: row.integer("PRA_NEED_POTENTIAL")?,
+                skill_id: row.integer("PRA_SKILL_ID")?,
+                price: row.integer("PRA_PRICE")?,
+                materials: [
+                    (row.integer("P_MAT_1")?, row.integer("P_MAT_1_NUMBER")?),
+                    (row.integer("P_MAT_2")?, row.integer("P_MAT_2_NUMBER")?),
+                    (row.integer("P_MAT_3")?, row.integer("P_MAT_3_NUMBER")?),
+                    (row.integer("P_MAT_4")?, row.integer("P_MAT_4_NUMBER")?),
+                ],
+                bonus_stats,
+            };
+            ensure!(
+                self.prescriptions.insert(id, prescription).is_none(),
+                "duplicate prescription {id}"
+            );
         }
-        if let Some(table) = database.tables.iter().find(|t| t.name == "Stunt") {
-            for values in &table.rows {
-                let row = Row { table, values };
-                let id = row.integer("ID")?;
-                let stunt = StuntDefinition {
-                    id,
-                    name: row.text("NAME")?,
-                    description: row.text("DESCRIPTION")?,
-                    prop: row.text("PROP")?,
-                    level_limits: row.player_integers("_LV_LMT")?,
-                    consumed_rage: row.integer("CONSUMED_RAGE")?,
-                    ai_cmd_type: row.integer("AI_CMD_TYPE")?,
-                    target: row.integer("TARGET")?,
-                };
-                ensure!(
-                    catalog.stunts.insert(id, stunt).is_none(),
-                    "duplicate stunt {id}"
-                );
-            }
-        }
+        Ok(())
+    }
+
+    fn load_story_and_ui_tables(&mut self, database: &Database) -> Result<()> {
         if let Some(table) = database.tables.iter().find(|t| t.name == "Mission") {
             for values in &table.rows {
                 let row = Row { table, values };
-                catalog.missions.push(MissionDefinition {
+                self.missions.push(MissionDefinition {
                     depended_id: row.integer("DEPENDED_ID")?,
                     trunk: row.integer("TRUNK")?,
                     quest_id: row.integer("QUEST_ID")?,
@@ -748,90 +854,23 @@ impl GameplayCatalog {
         if let Some(table) = database.tables.iter().find(|t| t.name == "Story") {
             for values in &table.rows {
                 let row = Row { table, values };
-                catalog.stories.push(StoryDefinition {
+                self.stories.push(StoryDefinition {
                     id: row.integer("ID")?,
                     name: row.text("NAME")?,
                     memo: row.text("MEMO")?,
                 });
             }
         }
-        if let Some(table) = database.tables.iter().find(|t| t.name == "Prescription") {
-            const BONUS_INT_COLS: [(&str, &str); 19] = [
-                ("PRI_MAX_HP", "CA_MAX_HP"),
-                ("PRI_ADDED_RAGE", "CA_ADDITIONAL_RAGE"),
-                ("PRI_MAX_MP", "CA_MAX_MP"),
-                ("PRI_WU", "CA_PHYSICAL"),
-                ("PRI_DEFENCE", "CA_TOUGHNESS"),
-                ("PRI_SPEED", "CA_SPEED"),
-                ("PRI_LUCKY", "CA_LUCKY"),
-                ("PRI_MAGIC_ATTACK", "CA_WILL"),
-                ("EFE_WATER", "EFE_WATER"),
-                ("EFE_FIRE", "EFE_FIRE"),
-                ("EFE_THUNDER", "EFE_THUNDER"),
-                ("EFE_AIR", "EFE_AIR"),
-                ("EFE_EARTH", "EFE_EARTH"),
-                ("PAA_PHYSICAL_ADD", "CA_ATTACK_PHYSICAL_ADDITIONAL"),
-                ("PAA_WATER_ADD", "CA_ATTACK_WATER_ADDITIONAL"),
-                ("PAA_FIRE_ADD", "CA_ATTACK_FIRE_ADDITIONAL"),
-                ("PAA_THUNDER_ADD", "CA_ATTACK_THUNDER_ADDITIONAL"),
-                ("PAA_AIR_ADD", "CA_ATTACK_AIR_ADDITIONAL"),
-                ("PAA_EARTH_ADD", "CA_ATTACK_EARTH_ADDITIONAL"),
-            ];
-            for values in &table.rows {
-                let row = Row { table, values };
-                let id = row.integer("ID")?;
-                let mut bonus_stats = CharacterStats::default();
-                for &(src, dst) in &BONUS_INT_COLS {
-                    if let Ok(v) = row.integer(src) {
-                        if v != 0 {
-                            bonus_stats.integers.insert(dst.to_string(), v);
-                        }
-                    }
-                }
-                let prescription = PrescriptionDefinition {
-                    id,
-                    name: row.text("PRA_NAME")?,
-                    description: row.text("PRA_DESCRIPTION")?,
-                    property: row.text("PRA_PROPERTY")?,
-                    kind: row.integer("TYPE")?,
-                    equip_types: [
-                        row.integer("EET_SWORD").unwrap_or(0) != 0,
-                        row.integer("EET_DSWORD").unwrap_or(0) != 0,
-                        row.integer("EET_INSTRUMENT").unwrap_or(0) != 0,
-                        row.integer("EET_HELMET").unwrap_or(0) != 0,
-                        row.integer("EET_CORSELET").unwrap_or(0) != 0,
-                        row.integer("EET_LEGHARNESS").unwrap_or(0) != 0,
-                        row.integer("EET_ORNAMENT").unwrap_or(0) != 0,
-                    ],
-                    product_id: row.integer("PRA_PRODUCT_ID")?,
-                    need_potential: row.integer("PRA_NEED_POTENTIAL")?,
-                    skill_id: row.integer("PRA_SKILL_ID")?,
-                    price: row.integer("PRA_PRICE")?,
-                    materials: [
-                        (row.integer("P_MAT_1")?, row.integer("P_MAT_1_NUMBER")?),
-                        (row.integer("P_MAT_2")?, row.integer("P_MAT_2_NUMBER")?),
-                        (row.integer("P_MAT_3")?, row.integer("P_MAT_3_NUMBER")?),
-                        (row.integer("P_MAT_4")?, row.integer("P_MAT_4_NUMBER")?),
-                    ],
-                    bonus_stats,
-                };
-                ensure!(
-                    catalog.prescriptions.insert(id, prescription).is_none(),
-                    "duplicate prescription {id}"
-                );
-            }
-        }
         if let Some(table) = database.tables.iter().find(|t| t.name == "Tutorial") {
             for values in &table.rows {
                 let row = Row { table, values };
-                catalog
-                    .tutorials
+                self.tutorials
                     .insert(row.integer("ID")?, row.text("STRING")?);
             }
         }
         if let Some(ui_enum) = database.enums.iter().find(|e| e.name == "UI") {
             for value in &ui_enum.values {
-                catalog.help_categories.push(HelpCategory {
+                self.help_categories.push(HelpCategory {
                     id: value.value,
                     name: value.name.clone(),
                 });
@@ -840,7 +879,7 @@ impl GameplayCatalog {
         if let Some(table) = database.tables.iter().find(|t| t.name == "HelpTips") {
             for values in &table.rows {
                 let row = Row { table, values };
-                catalog.help_tips.push(HelpTipDefinition {
+                self.help_tips.push(HelpTipDefinition {
                     id: row.integer("ID")?,
                     category: row.integer("WINDOW")?,
                     title: row.text("CLASS")?,
@@ -854,20 +893,17 @@ impl GameplayCatalog {
                 let row = Row { table, values };
                 let scene = row.text("SCENE")?;
                 let section = row.text("SECTION")?;
-                catalog
-                    .scene_names
+                self.scene_names
                     .insert((scene.clone(), section.clone()), row.text("NAME")?);
                 if let Ok(earthball) = row.integer("EARTHBALL") {
-                    catalog
-                        .scene_earthball
-                        .insert((scene, section), earthball > 0);
+                    self.scene_earthball.insert((scene, section), earthball > 0);
                 }
             }
         }
         if let Some(table) = database.tables.iter().find(|t| t.name == "StoryDesc") {
             for values in &table.rows {
                 let row = Row { table, values };
-                catalog.story_descriptions.insert(
+                self.story_descriptions.insert(
                     row.integer("ID")?,
                     (row.text("CHAPTER")?, row.text("MEMO")?),
                 );
@@ -876,15 +912,14 @@ impl GameplayCatalog {
         if let Some(table) = database.tables.iter().find(|t| t.name == "GameString") {
             for values in &table.rows {
                 let row = Row { table, values };
-                catalog
-                    .game_strings
+                self.game_strings
                     .insert(row.integer("ID")?, row.text("STRING")?);
             }
         }
         if let Some(table) = database.tables.iter().find(|t| t.name == "Monster") {
-            catalog.monster_species_count = table.rows.len();
+            self.monster_species_count = table.rows.len();
         }
-        Ok(catalog)
+        Ok(())
     }
 }
 

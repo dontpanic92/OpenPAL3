@@ -1,0 +1,211 @@
+use std::os::raw::c_char;
+
+use radiance::comdef::IEntityExt;
+use radiance::math::Vec3;
+
+use super::{CameraLerp, CameraMode, Pal5ScriptContext, SavedCamera};
+
+impl Pal5ScriptContext {
+    pub fn camera_lerp_remaining(&self) -> f32 {
+        self.lerp
+            .as_ref()
+            .map(|l| (l.duration - l.elapsed).max(0.0))
+            .unwrap_or(0.0)
+    }
+
+    /// Current scene name for the agent snapshot — empty until the
+    /// bootstrap scene has been loaded.
+
+    pub(super) fn update_camera_lerp(&mut self, delta_sec: f32) {
+        let Some(lerp) = self.lerp.as_mut() else {
+            return;
+        };
+        lerp.elapsed += delta_sec;
+        let t = if lerp.duration > 0.0 {
+            (lerp.elapsed / lerp.duration).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let eye = lerp_vec3(&lerp.from_eye, &lerp.to_eye, t);
+        let look = lerp_vec3(&lerp.from_look, &lerp.to_look, t);
+        let done = t >= 1.0;
+        self.apply_camera(eye, look);
+        if done {
+            self.lerp = None;
+        }
+    }
+
+    pub(super) fn update_follow_camera(&mut self, _delta_sec: f32) {
+        let look = Vec3::new(
+            self.player_pos.x,
+            self.player_pos.y + 65.0,
+            self.player_pos.z,
+        );
+        let horiz = self.follow_distance * self.follow_pitch.cos();
+        let ex = look.x - self.follow_yaw.sin() * horiz;
+        let ez = look.z - self.follow_yaw.cos() * horiz;
+        let mut ey = look.y + self.follow_distance * self.follow_pitch.sin();
+        if let Some(ground) = self.scene.as_ref().and_then(|s| s.height_at(ex, ez)) {
+            ey = ey.max(ground + 25.0);
+        }
+        self.apply_camera(Vec3::new(ex, ey, ez), look);
+    }
+
+    pub(super) fn update_bind_npc_camera(
+        &mut self,
+        handle: i32,
+        offset: [f32; 3],
+        look_offset: [f32; 3],
+    ) {
+        let Some(npc) = self.npcs.get(&handle) else {
+            return;
+        };
+        let p = npc.entity.transform().borrow().position();
+        let look = Vec3::new(
+            p.x + look_offset[0],
+            p.y + 60.0 + look_offset[1],
+            p.z + look_offset[2],
+        );
+        let eye = Vec3::new(look.x + offset[0], look.y + offset[1], look.z + offset[2]);
+        self.apply_camera(eye, look);
+    }
+
+    pub(super) fn apply_camera(&mut self, eye: Vec3, look: Vec3) {
+        if let Some(cam) = self.scene_manager.camera() {
+            cam.set_position(eye.x, eye.y, eye.z);
+            cam.look_at(look.x, look.y, look.z);
+        }
+        self.cam_eye = eye;
+        self.cam_look = look;
+    }
+
+    pub fn camera_lerp_done(&self) -> bool {
+        self.lerp.is_none()
+    }
+
+    pub fn camera_change_static(&mut self, ex: f64, ey: f64, ez: f64, lx: f64, ly: f64, lz: f64) {
+        self.cam_mode = CameraMode::Static;
+        let eye = Vec3::new(ex as f32, ey as f32, ez as f32);
+        let look = Vec3::new(lx as f32, ly as f32, lz as f32);
+        if self.pending_lerp_ms > 0.0 {
+            self.lerp = Some(CameraLerp {
+                from_eye: self.cam_eye,
+                from_look: self.cam_look,
+                to_eye: eye,
+                to_look: look,
+                duration: self.pending_lerp_ms / 1000.0,
+                elapsed: 0.0,
+            });
+            self.pending_lerp_ms = 0.0;
+        } else {
+            self.lerp = None;
+            self.apply_camera(eye, look);
+        }
+    }
+
+    pub fn camera_change_path(&mut self, _cam: *const c_char, _path: *const c_char) {
+        self.lerp = None;
+        self.cam_mode = CameraMode::FollowPlayer;
+    }
+
+    pub fn camera_change_fix_degree(&mut self, dist: f64, pitch_deg: f64, yaw_deg: f64) {
+        self.lerp = None;
+        if dist > 20.0 {
+            self.follow_distance = dist as f32;
+        }
+        self.follow_pitch = (pitch_deg as f32).to_radians().clamp(0.1, 1.2);
+        self.follow_yaw = (yaw_deg as f32).to_radians();
+        self.cam_mode = CameraMode::FollowPlayer;
+    }
+
+    pub fn camera_save(&mut self) {
+        self.saved_camera = Some(SavedCamera {
+            eye: self.cam_eye,
+            look: self.cam_look,
+            mode: self.cam_mode,
+        });
+    }
+
+    pub fn camera_resume(&mut self) {
+        if let Some(saved) = self.saved_camera.take() {
+            self.lerp = None;
+            self.cam_mode = saved.mode;
+            self.apply_camera(saved.eye, saved.look);
+        } else {
+            self.cam_mode = CameraMode::FollowPlayer;
+        }
+    }
+
+    pub fn camera_change_bind_npc(&mut self, handle: f64, ox: f64, oy: f64, oz: f64) {
+        self.lerp = None;
+        self.cam_mode = CameraMode::BindNpc {
+            handle: handle as i32,
+            offset: [ox as f32, oy as f32, oz as f32],
+            look_offset: [0.0, 0.0, 0.0],
+        };
+    }
+
+    pub fn camera_set_bind_npc_offset(&mut self, ox: f64, oy: f64, oz: f64) {
+        if let CameraMode::BindNpc { look_offset, .. } = &mut self.cam_mode {
+            *look_offset = [ox as f32, oy as f32, oz as f32];
+        }
+    }
+
+    pub fn camera_change_static_eye(
+        &mut self,
+        ex: f64,
+        ey: f64,
+        ez: f64,
+        lx: f64,
+        ly: f64,
+        lz: f64,
+    ) {
+        self.camera_change_static(ex, ey, ez, lx, ly, lz);
+    }
+
+    pub fn camera_change_static_to_npc(&mut self, ex: f64, ey: f64, ez: f64, handle: f64) {
+        let target = self
+            .npcs
+            .get(&(handle as i32))
+            .map(|npc| npc.entity.transform().borrow().position())
+            .unwrap_or(self.player_pos);
+        self.camera_change_static(
+            ex,
+            ey,
+            ez,
+            target.x as f64,
+            target.y as f64 + 60.0,
+            target.z as f64,
+        );
+    }
+
+    pub fn camera_reset_lerp(&mut self, ms: f64) {
+        self.pending_lerp_ms = ms as f32;
+    }
+
+    /// Place the camera at an absolute pose (used by the agent server's
+    /// `/v1/camera/pose`). Cancels any in-flight lerp and pending-lerp
+    /// request so the pose is not immediately animated away. Stable only
+    /// while the debug camera is enabled (plot frozen); otherwise the
+    /// next scripted camera command will overwrite it.
+    pub fn set_camera_pose(&mut self, eye: Vec3, look: Vec3) {
+        self.lerp = None;
+        self.pending_lerp_ms = 0.0;
+        self.apply_camera(eye, look);
+    }
+
+    /// Current camera pose `(eye, look)` for the agent state snapshot.
+    pub fn camera_pose(&self) -> (Vec3, Vec3) {
+        (self.cam_eye, self.cam_look)
+    }
+
+    // ---- command handlers: effect --------------------------------
+}
+
+fn lerp_vec3(a: &Vec3, b: &Vec3, t: f32) -> Vec3 {
+    Vec3::new(
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t,
+        a.z + (b.z - a.z) * t,
+    )
+}

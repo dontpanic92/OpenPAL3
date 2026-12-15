@@ -366,109 +366,17 @@ impl ObjectMotion {
 
     pub fn from_entry(entry: &GobEntry, kind: u32) -> Option<RefCell<Self>> {
         if let Some(quake) = QuakeMotion::from_entry(entry, kind) {
-            return Some(RefCell::new(Self {
-                initial_transform: quake.initial_transform,
-                render_ready: true,
-                target: quake.target,
-                duration: quake.duration,
-                stored: true,
-                sound: quake.sound.clone(),
-                sound_source: None,
-                rollback: None,
-                linear: None,
-                sequential: None,
-                quake: Some(quake),
-                progress: MotionProgress {
-                    active: entry.active != 0,
-                    visible: !entry.is_initially_hidden(),
-                    remaining: -1,
-                    elapsed: None,
-                    stopped_pose: None,
-                    linear: None,
-                    rollback: None,
-                    sequential: None,
-                    quake: None,
-                },
-            }));
+            return Some(RefCell::new(Self::from_quake(entry, quake)));
         }
         if let Some(sequential) = SequentialMotion::from_entry(entry, kind) {
-            return Some(RefCell::new(Self {
-                initial_transform: sequential.initial_transform,
-                render_ready: kind == GobObjectType::FLOAT
-                    || entry
-                        .get_property(Fixed::CLIP)
-                        .or_else(|| entry.get_parameter(Fixed::CLIP))
-                        .and_then(GobProperty::value_i32)
-                        .unwrap_or(0)
-                        == 0,
-                target: Transform::from_matrix(sequential.initial_transform).position(),
-                duration: 1.,
-                stored: sequential.stored,
-                sound: sequential.sound.clone(),
-                sound_source: None,
-                rollback: None,
-                linear: None,
-                sequential: Some(sequential),
-                quake: None,
-                progress: MotionProgress {
-                    active: entry.active != 0,
-                    visible: !entry.is_initially_hidden(),
-                    remaining: -1,
-                    elapsed: None,
-                    stopped_pose: None,
-                    linear: None,
-                    rollback: None,
-                    sequential: None,
-                    quake: None,
-                },
-            }));
+            return Some(RefCell::new(Self::from_sequential(entry, kind, sequential)));
         }
         use fileformats::pal4::gob::GobFloatProperty;
         let floating = kind == GobObjectType::FLOAT;
-        let integer = |name, default| {
-            entry
-                .get_property(name)
-                .or_else(|| entry.get_parameter(name))
-                .and_then(GobProperty::value_i32)
-                .unwrap_or(default)
-        };
-        if (!floating && kind != GobObjectType::MACHINE)
-            || !entry.research_function.to_string().ok()?.is_empty()
-            || (!floating
-                && entry
-                    .parameters
-                    .iter()
-                    .any(|p| p.name().starts_with("PAL4_GAMEOBJECT_float")))
-            || (floating && !super::platforms::supported_metadata(entry))
-            || (!floating && integer(Fixed::CLIP, 0) != 0)
-            || (!floating && integer(Fixed::AUTO_DISAPPEAR, 0) != 0)
-            || integer(Fixed::VALIDFOR, -1) != -1
-            || integer(Fixed::MARKER, 0) != 0
-        {
+        if !supports_simple_motion_entry(entry, kind, floating) {
             return None;
         }
-        let mut tasks = Vec::new();
-        for property in &entry.parameters {
-            if let GobProperty::GobPropertyObjectArray(array) = property {
-                if property.name() == Machine::CONDITION {
-                    if array.0.iter().any(|condition| {
-                        condition
-                            .get_property(Machine::PROPID)
-                            .and_then(GobProperty::value_i32)
-                            .is_some_and(|id| id >= 0)
-                    }) {
-                        return None;
-                    }
-                } else if property.name().starts_with(Machine::TASK_LIST_PREFIX) {
-                    tasks.extend(&array.0);
-                }
-            }
-        }
-        let (start, movement, rollback_task) = match tasks.as_slice() {
-            [start, movement] => (*start, *movement, None),
-            [start, movement, rollback] => (*start, *movement, Some(*rollback)),
-            _ => return None,
-        };
+        let (start, movement, rollback_task) = extract_motion_tasks(entry)?;
         let movement_type = movement.get_property(Task::TYPE)?.value_i32()?;
         let combined = movement_type == 10;
         let rotating = movement_type == 1;
@@ -478,48 +386,17 @@ impl ObjectMotion {
         {
             return None;
         }
-        let (target_properties, effect_property, sound_property, sound_time_property) = if combined
-        {
-            (
-                [
-                    Task::MOVMENT_POS_X,
-                    Task::MOVMENT_POS_Y,
-                    Task::MOVMENT_POS_Z,
-                ],
-                Task::MOVMENT_EFFECT_NAME,
-                Task::MOVMENT_SOUND_NAME,
-                Task::MOVMENT_SOUND_TIME,
-            )
-        } else if rotating {
-            (
-                [
-                    Task::ROTATE_TARGET_X,
-                    Task::ROTATE_TARGET_Y,
-                    Task::ROTATE_TARGET_Z,
-                ],
-                Task::ROTATE_EFFECT_NAME,
-                Task::ROTATE_SOUND_NAME,
-                Task::ROTATE_SOUND_TIME,
-            )
-        } else {
-            (
-                [
-                    Task::MOVE_TARGET_X,
-                    Task::MOVE_TARGET_Y,
-                    Task::MOVE_TARGET_Z,
-                ],
-                Task::MOVE_EFFECT_NAME,
-                Task::MOVE_SOUND_NAME,
-                Task::MOVE_SOUND_TIME,
-            )
-        };
+        let (target_properties, effect_property, sound_property, sound_time_property) =
+            movement_task_properties(movement_type);
         if floating
-            && (integer(GobFloatProperty::TOUCH_TYPE, 1) != 1
-                || (rollback_task.is_some() && integer(GobFloatProperty::AUTO_TOUCH, 0) != 1))
+            && (entry_integer(entry, GobFloatProperty::TOUCH_TYPE, 1) != 1
+                || (rollback_task.is_some()
+                    && entry_integer(entry, GobFloatProperty::AUTO_TOUCH, 0) != 1))
         {
             return None;
         }
-        let automatic = integer(
+        let automatic = entry_integer(
+            entry,
             if floating {
                 GobFloatProperty::AUTO_TOUCH
             } else {
@@ -527,24 +404,20 @@ impl ObjectMotion {
             },
             0,
         );
-        let repeat = integer(Machine::REPEAT, 0);
+        let repeat = entry_integer(entry, Machine::REPEAT, 0);
         if !matches!(automatic, 0 | 1)
             || !matches!(repeat, 0 | 1)
             || (rollback_task.is_none() && (repeat != 0 || (!floating && automatic != 0)))
         {
             return None;
         }
-        let scalar = |task: &fileformats::pal4::gob::GobObject, name| {
-            task.get_property(name)
-                .and_then(GobProperty::value_f32)
-                .filter(|value| value.is_finite())
-        };
-        for task in tasks {
+        let all_tasks = [Some(start), Some(movement), rollback_task];
+        for task in all_tasks.into_iter().flatten() {
             if task
                 .get_property(Task::WAIT_MODE)
                 .and_then(GobProperty::value_i32)
                 != Some(1)
-                || !scalar(task, Task::WAIT_TIME).is_some_and(|time| {
+                || !task_scalar(task, Task::WAIT_TIME).is_some_and(|time| {
                     if rollback_task.is_some() || floating {
                         time >= 0.
                     } else {
@@ -559,7 +432,7 @@ impl ObjectMotion {
             .get_property(Task::TYPE)
             .and_then(GobProperty::value_i32)
             != Some(16)
-            || scalar(start, Task::EXPT_TIME) != Some(0.)
+            || task_scalar(start, Task::EXPT_TIME) != Some(0.)
             || movement
                 .get_property(effect_property)
                 .and_then(GobProperty::value_string)
@@ -576,153 +449,93 @@ impl ObjectMotion {
         {
             return None;
         }
-        let mut rollback = if let Some(task) = rollback_task {
-            if task
-                .get_property(Task::TYPE)
-                .and_then(GobProperty::value_i32)
-                != Some(6)
-                || scalar(task, Task::EXPT_TIME) != Some(0.)
-                || !sound.is_empty()
-                || (integer(Fixed::STORE, 0) != 0 && !(floating && combined))
-                || (floating && !combined && (entry.rotation[0] != 0. || entry.rotation[2] != 0.))
-                || (combined && entry.rotation.iter().any(|angle| !angle.is_finite()))
-            {
-                return None;
-            }
-            Some(RollbackProgram {
-                waits: [
-                    scalar(start, Task::WAIT_TIME)?,
-                    scalar(movement, Task::WAIT_TIME)?,
-                    scalar(task, Task::WAIT_TIME)?,
-                ],
-                phase: RollbackPhase::Idle,
-                repeat: repeat != 0,
-                automatic_pending: automatic != 0 && entry.active != 0,
-                outbound_start: None,
-                return_start: None,
-                yaw: if combined {
-                    scalar(movement, Task::MOVMENT_ROT_X)?;
-                    scalar(movement, Task::MOVMENT_ROT_Z)?;
-                    Some(RollbackYaw {
-                        target: scalar(movement, Task::MOVMENT_ROT_Y)
-                            .filter(|yaw| (0. ..=360.).contains(yaw))?
-                            .to_radians(),
-                        reference: Vec3::new(0., 0., 0.),
-                        outbound_start: None,
-                        return_start: None,
-                    })
-                } else {
-                    None
-                },
-            })
-        } else {
-            None
+        let mut rollback = match rollback_task {
+            Some(task) => Some(build_rollback_program(
+                entry, start, movement, task, sound, floating, combined, repeat, automatic,
+            )?),
+            None => None,
         };
         let mut linear = if (floating || rotating) && rollback_task.is_none() {
-            Some(LinearProgram {
-                waits: [
-                    scalar(start, Task::WAIT_TIME)?,
-                    scalar(movement, Task::WAIT_TIME)?,
-                ],
-                group: None,
-                start: None,
-                automatic_pending: automatic != 0 && entry.active != 0,
-                yaw: if rotating {
-                    scalar(movement, Task::ROTATE_TARGET_X)?;
-                    scalar(movement, Task::ROTATE_TARGET_Z)?;
-                    Some(LinearYaw {
-                        target: scalar(movement, Task::ROTATE_TARGET_Y)
-                            .filter(|yaw| (0. ..=360.).contains(yaw))?
-                            .to_radians(),
-                        reference: Vec3::new(0., 0., 0.),
-                        start: None,
-                    })
-                } else {
-                    None
-                },
-            })
+            Some(build_linear_program(
+                entry, start, movement, rotating, automatic,
+            )?)
         } else {
             None
         };
-        let duration = scalar(movement, Task::EXPT_TIME).filter(|time| *time > 0.)?;
-        let start_scalar = |name| match start.get_property(name) {
-            None if floating => Some(0.),
-            _ => scalar(start, name),
-        };
-        let position = Vec3::new(
-            start_scalar(Task::START_POS_X)?,
-            start_scalar(Task::START_POS_Y)?,
-            start_scalar(Task::START_POS_Z)?,
-        );
-        let rotation = Vec3::new(
-            start_scalar(Task::START_ROT_X)?,
-            start_scalar(Task::START_ROT_Y)?,
-            start_scalar(Task::START_ROT_Z)?,
+        let duration = task_scalar(movement, Task::EXPT_TIME).filter(|time| *time > 0.)?;
+        let (initial_transform, position, rotation) = initial_motion_pose(entry, start, floating)?;
+        let reference = Vec3::new(
+            rotation.x.to_radians(),
+            rotation.y.to_radians(),
+            rotation.z.to_radians(),
         );
         if let Some(yaw) = rollback.as_mut().and_then(|rollback| rollback.yaw.as_mut()) {
-            yaw.reference = Vec3::new(
-                rotation.x.to_radians(),
-                rotation.y.to_radians(),
-                rotation.z.to_radians(),
-            );
+            yaw.reference = reference;
         }
         if let Some(yaw) = linear.as_mut().and_then(|linear| linear.yaw.as_mut()) {
-            yaw.reference = Vec3::new(
-                rotation.x.to_radians(),
-                rotation.y.to_radians(),
-                rotation.z.to_radians(),
-            );
+            yaw.reference = reference;
         }
-        let scale = entry
-            .get_property(Fixed::SCALE)
-            .and_then(GobProperty::value_f32)
-            .unwrap_or(1.);
-        if !scale.is_finite() || scale <= 0. {
-            return None;
-        }
-        let mut transform = Transform::new();
-        transform
-            .scale_local(&Vec3::new(scale, scale, scale))
-            .rotate_axis_angle_local(&Vec3::BACK, rotation.z.to_radians())
-            .rotate_axis_angle_local(&Vec3::UP, rotation.y.to_radians())
-            .rotate_axis_angle_local(&Vec3::EAST, rotation.x.to_radians())
-            .set_position(&position);
+        let remaining = if floating {
+            -1
+        } else {
+            entry_integer(entry, Fixed::RESEARCH_NUM, -1)
+        };
         Some(RefCell::new(Self {
-            initial_transform: *transform.matrix(),
+            initial_transform,
             render_ready: true,
             target: if rotating {
                 position
             } else {
                 Vec3::new(
-                    scalar(movement, target_properties[0])?,
-                    scalar(movement, target_properties[1])?,
-                    scalar(movement, target_properties[2])?,
+                    task_scalar(movement, target_properties[0])?,
+                    task_scalar(movement, target_properties[1])?,
+                    task_scalar(movement, target_properties[2])?,
                 )
             },
             duration,
-            stored: integer(Fixed::STORE, 0) != 0,
+            stored: entry_integer(entry, Fixed::STORE, 0) != 0,
             sound: (!sound.is_empty()).then(|| sound.to_owned()),
             sound_source: None,
             rollback,
             linear,
             sequential: None,
             quake: None,
-            progress: MotionProgress {
-                active: entry.active != 0,
-                visible: !entry.is_initially_hidden(),
-                remaining: if floating {
-                    -1
-                } else {
-                    integer(Fixed::RESEARCH_NUM, -1)
-                },
-                elapsed: None,
-                stopped_pose: None,
-                linear: None,
-                rollback: None,
-                sequential: None,
-                quake: None,
-            },
+            progress: initial_motion_progress(entry, remaining),
         }))
+    }
+
+    fn from_quake(entry: &GobEntry, quake: QuakeMotion) -> Self {
+        Self {
+            initial_transform: quake.initial_transform,
+            render_ready: true,
+            target: quake.target,
+            duration: quake.duration,
+            stored: true,
+            sound: quake.sound.clone(),
+            sound_source: None,
+            rollback: None,
+            linear: None,
+            sequential: None,
+            quake: Some(quake),
+            progress: initial_motion_progress(entry, -1),
+        }
+    }
+
+    fn from_sequential(entry: &GobEntry, kind: u32, sequential: SequentialMotion) -> Self {
+        Self {
+            initial_transform: sequential.initial_transform,
+            render_ready: kind == GobObjectType::FLOAT || entry_integer(entry, Fixed::CLIP, 0) == 0,
+            target: Transform::from_matrix(sequential.initial_transform).position(),
+            duration: 1.,
+            stored: sequential.stored,
+            sound: sequential.sound.clone(),
+            sound_source: None,
+            rollback: None,
+            linear: None,
+            sequential: Some(sequential),
+            quake: None,
+            progress: initial_motion_progress(entry, -1),
+        }
     }
 
     fn start(&mut self, entity: &ComRc<IEntity>) -> bool {
@@ -2378,6 +2191,243 @@ impl crate::scripting::angelscript::ScriptVm<Pal4VmContext> {
             }
         }
     }
+}
+
+fn initial_motion_progress(entry: &GobEntry, remaining: i32) -> MotionProgress {
+    MotionProgress {
+        active: entry.active != 0,
+        visible: !entry.is_initially_hidden(),
+        remaining,
+        elapsed: None,
+        stopped_pose: None,
+        linear: None,
+        rollback: None,
+        sequential: None,
+        quake: None,
+    }
+}
+
+fn entry_integer(entry: &GobEntry, name: &str, default: i32) -> i32 {
+    entry
+        .get_property(name)
+        .or_else(|| entry.get_parameter(name))
+        .and_then(GobProperty::value_i32)
+        .unwrap_or(default)
+}
+
+fn task_scalar(task: &fileformats::pal4::gob::GobObject, name: &str) -> Option<f32> {
+    task.get_property(name)
+        .and_then(GobProperty::value_f32)
+        .filter(|value| value.is_finite())
+}
+
+fn supports_simple_motion_entry(entry: &GobEntry, kind: u32, floating: bool) -> bool {
+    let Ok(research_fn) = entry.research_function.to_string() else {
+        return false;
+    };
+    !((!floating && kind != GobObjectType::MACHINE)
+        || !research_fn.is_empty()
+        || (!floating
+            && entry
+                .parameters
+                .iter()
+                .any(|p| p.name().starts_with("PAL4_GAMEOBJECT_float")))
+        || (floating && !super::platforms::supported_metadata(entry))
+        || (!floating && entry_integer(entry, Fixed::CLIP, 0) != 0)
+        || (!floating && entry_integer(entry, Fixed::AUTO_DISAPPEAR, 0) != 0)
+        || entry_integer(entry, Fixed::VALIDFOR, -1) != -1
+        || entry_integer(entry, Fixed::MARKER, 0) != 0)
+}
+
+fn extract_motion_tasks(
+    entry: &GobEntry,
+) -> Option<(
+    &fileformats::pal4::gob::GobObject,
+    &fileformats::pal4::gob::GobObject,
+    Option<&fileformats::pal4::gob::GobObject>,
+)> {
+    let mut tasks = Vec::new();
+    for property in &entry.parameters {
+        if let GobProperty::GobPropertyObjectArray(array) = property {
+            if property.name() == Machine::CONDITION {
+                if array.0.iter().any(|condition| {
+                    condition
+                        .get_property(Machine::PROPID)
+                        .and_then(GobProperty::value_i32)
+                        .is_some_and(|id| id >= 0)
+                }) {
+                    return None;
+                }
+            } else if property.name().starts_with(Machine::TASK_LIST_PREFIX) {
+                tasks.extend(&array.0);
+            }
+        }
+    }
+    match tasks.as_slice() {
+        [start, movement] => Some((*start, *movement, None)),
+        [start, movement, rollback] => Some((*start, *movement, Some(*rollback))),
+        _ => None,
+    }
+}
+
+fn movement_task_properties(
+    movement_type: i32,
+) -> ([&'static str; 3], &'static str, &'static str, &'static str) {
+    if movement_type == 10 {
+        (
+            [
+                Task::MOVMENT_POS_X,
+                Task::MOVMENT_POS_Y,
+                Task::MOVMENT_POS_Z,
+            ],
+            Task::MOVMENT_EFFECT_NAME,
+            Task::MOVMENT_SOUND_NAME,
+            Task::MOVMENT_SOUND_TIME,
+        )
+    } else if movement_type == 1 {
+        (
+            [
+                Task::ROTATE_TARGET_X,
+                Task::ROTATE_TARGET_Y,
+                Task::ROTATE_TARGET_Z,
+            ],
+            Task::ROTATE_EFFECT_NAME,
+            Task::ROTATE_SOUND_NAME,
+            Task::ROTATE_SOUND_TIME,
+        )
+    } else {
+        (
+            [
+                Task::MOVE_TARGET_X,
+                Task::MOVE_TARGET_Y,
+                Task::MOVE_TARGET_Z,
+            ],
+            Task::MOVE_EFFECT_NAME,
+            Task::MOVE_SOUND_NAME,
+            Task::MOVE_SOUND_TIME,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_rollback_program(
+    entry: &GobEntry,
+    start: &fileformats::pal4::gob::GobObject,
+    movement: &fileformats::pal4::gob::GobObject,
+    task: &fileformats::pal4::gob::GobObject,
+    sound: &str,
+    floating: bool,
+    combined: bool,
+    repeat: i32,
+    automatic: i32,
+) -> Option<RollbackProgram> {
+    if task
+        .get_property(Task::TYPE)
+        .and_then(GobProperty::value_i32)
+        != Some(6)
+        || task_scalar(task, Task::EXPT_TIME) != Some(0.)
+        || !sound.is_empty()
+        || (entry_integer(entry, Fixed::STORE, 0) != 0 && !(floating && combined))
+        || (floating && !combined && (entry.rotation[0] != 0. || entry.rotation[2] != 0.))
+        || (combined && entry.rotation.iter().any(|angle| !angle.is_finite()))
+    {
+        return None;
+    }
+    let yaw = if combined {
+        task_scalar(movement, Task::MOVMENT_ROT_X)?;
+        task_scalar(movement, Task::MOVMENT_ROT_Z)?;
+        Some(RollbackYaw {
+            target: task_scalar(movement, Task::MOVMENT_ROT_Y)
+                .filter(|yaw| (0. ..=360.).contains(yaw))?
+                .to_radians(),
+            reference: Vec3::new(0., 0., 0.),
+            outbound_start: None,
+            return_start: None,
+        })
+    } else {
+        None
+    };
+    Some(RollbackProgram {
+        waits: [
+            task_scalar(start, Task::WAIT_TIME)?,
+            task_scalar(movement, Task::WAIT_TIME)?,
+            task_scalar(task, Task::WAIT_TIME)?,
+        ],
+        phase: RollbackPhase::Idle,
+        repeat: repeat != 0,
+        automatic_pending: automatic != 0 && entry.active != 0,
+        outbound_start: None,
+        return_start: None,
+        yaw,
+    })
+}
+
+fn build_linear_program(
+    entry: &GobEntry,
+    start: &fileformats::pal4::gob::GobObject,
+    movement: &fileformats::pal4::gob::GobObject,
+    rotating: bool,
+    automatic: i32,
+) -> Option<LinearProgram> {
+    let yaw = if rotating {
+        task_scalar(movement, Task::ROTATE_TARGET_X)?;
+        task_scalar(movement, Task::ROTATE_TARGET_Z)?;
+        Some(LinearYaw {
+            target: task_scalar(movement, Task::ROTATE_TARGET_Y)
+                .filter(|yaw| (0. ..=360.).contains(yaw))?
+                .to_radians(),
+            reference: Vec3::new(0., 0., 0.),
+            start: None,
+        })
+    } else {
+        None
+    };
+    Some(LinearProgram {
+        waits: [
+            task_scalar(start, Task::WAIT_TIME)?,
+            task_scalar(movement, Task::WAIT_TIME)?,
+        ],
+        group: None,
+        start: None,
+        automatic_pending: automatic != 0 && entry.active != 0,
+        yaw,
+    })
+}
+
+fn initial_motion_pose(
+    entry: &GobEntry,
+    start: &fileformats::pal4::gob::GobObject,
+    floating: bool,
+) -> Option<(Mat44, Vec3, Vec3)> {
+    let start_scalar = |name| match start.get_property(name) {
+        None if floating => Some(0.),
+        _ => task_scalar(start, name),
+    };
+    let position = Vec3::new(
+        start_scalar(Task::START_POS_X)?,
+        start_scalar(Task::START_POS_Y)?,
+        start_scalar(Task::START_POS_Z)?,
+    );
+    let rotation = Vec3::new(
+        start_scalar(Task::START_ROT_X)?,
+        start_scalar(Task::START_ROT_Y)?,
+        start_scalar(Task::START_ROT_Z)?,
+    );
+    let scale = entry
+        .get_property(Fixed::SCALE)
+        .and_then(GobProperty::value_f32)
+        .unwrap_or(1.);
+    if !scale.is_finite() || scale <= 0. {
+        return None;
+    }
+    let mut transform = Transform::new();
+    transform
+        .scale_local(&Vec3::new(scale, scale, scale))
+        .rotate_axis_angle_local(&Vec3::BACK, rotation.z.to_radians())
+        .rotate_axis_angle_local(&Vec3::UP, rotation.y.to_radians())
+        .rotate_axis_angle_local(&Vec3::EAST, rotation.x.to_radians())
+        .set_position(&position);
+    Some((*transform.matrix(), position, rotation))
 }
 
 #[cfg(test)]

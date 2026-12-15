@@ -577,25 +577,10 @@ impl NativeDialogPresenter {
         if delta_sec.is_finite() && delta_sec > 0. {
             self.animation_elapsed += delta_sec as f64;
         }
-        let confirms = [Key::Space, Key::GamePadEast, Key::GamePadSouth];
-        let down = ui.is_mouse_down(MouseButton::Left);
-        let confirm_down = confirms
-            .iter()
-            .any(|&key| input.get_key_state(key).is_down());
-        let confirm = self.armed
-            && confirms
-                .iter()
-                .any(|&key| input.get_key_state(key).pressed());
-        let press = self.armed && down && !self.mouse_down;
-        let release = self.armed && !down && self.mouse_down;
-        let armed = self.armed;
-        if !confirm_down && !down {
-            self.armed = true;
-        }
-        self.mouse_down = down;
+        let inp = self.poll_input(ui, input);
         let Some(art) = &self.art else {
             DialogBoxPresenter::new().update(dialog, 0.);
-            if armed && (!down && release || confirm) {
+            if inp.armed && (!inp.down && inp.release || inp.confirm) {
                 return Some(self.selected as i32 + 1);
             }
             return None;
@@ -623,11 +608,6 @@ impl NativeDialogPresenter {
         } else {
             0.
         };
-        let measure = |ch: char| {
-            let mut buf = [0; 4];
-            ui.calc_text_size(ch.encode_utf8(&mut buf))[0] * size
-                / unsafe { imgui::sys::igGetFontSize() }
-        };
         let portrait = dialog.avatar().filter(|_| talk).map(|avatar| {
             let mut rect = art.rect("ScenarioDialog/ImgPortrait");
             rect[2] = rect[3] * avatar.width as f32 / avatar.height.max(1) as f32;
@@ -645,6 +625,13 @@ impl NativeDialogPresenter {
         if text_rect[2] < size {
             text_rect[2] = size;
         }
+        let measure = |ch: char| {
+            let mut buf = [0; 4];
+            ui.calc_text_size(ch.encode_utf8(&mut buf))[0] * size
+                / unsafe { imgui::sys::igGetFontSize() }
+        };
+        let rows = self.choices.len().clamp(1, 18);
+        let offset = self.panel_offset(rows);
         let pages = self.pages.get_or_insert_with(|| {
             paginate(
                 dialog.segments(),
@@ -660,70 +647,17 @@ impl NativeDialogPresenter {
             self.reveal.update(delta_sec, pages[self.page].len());
         }
         let last = self.page + 1 == pages.len();
-        let rows = self.choices.len().clamp(1, 18);
-        let (width, height) = if selection {
-            (278., 65. + rows as f32 * 24. + 24.)
-        } else {
-            (273., 107.)
-        };
-        let offset = if talk || tutorial {
-            [0., 0.]
-        } else {
-            [
-                (800. * self.position[0] - width / 2.).clamp(0., 800. - width),
-                (600. * self.position[1] - height / 2.).clamp(0., 600. - height),
-            ]
-        };
-        let translated = |mut rect: Rect| {
-            rect[0] += offset[0];
-            rect[1] += offset[1];
-            rect
-        };
-        if talk {
-            art.draw(
-                ui,
-                "ScenarioDialog/ScenarioDialog",
-                art.rect("ScenarioDialog/ScenarioDialog"),
-                0,
-                canvas,
-            );
-            if let Some((avatar, rect, right)) = portrait {
-                blit(ui, avatar, rect, canvas, right);
-            }
-            art.draw_click(
-                ui,
-                art.rect("ScenarioDialog/ImgClick"),
-                canvas,
-                self.animation_elapsed,
-            );
-        } else if selection {
-            art.draw(
-                ui,
-                "SelectDialog/Panelhead",
-                translated(art.rect("SelectDialog/Panelhead")),
-                0,
-                canvas,
-            );
-            for row in 0..rows {
-                let mut rect = art.rect("SelectDialog/Panelbody");
-                rect[1] += row as f32 * 24.;
-                art.draw(ui, "SelectDialog/Panelbody", translated(rect), 0, canvas);
-            }
-            let mut foot = art.rect("SelectDialog/Panelfoot");
-            foot[1] += (rows - 1) as f32 * 24.;
-            art.draw(ui, "SelectDialog/Panelfoot", translated(foot), 0, canvas);
-        } else if tutorial {
-            for name in ["di", "kuangshang", "kuangzhong", "kuangxia"] {
-                let name = format!("TutorialWindow/{name}");
-                art.draw(ui, &name, art.rect(&name), 0, canvas);
-            }
-        } else {
-            for name in ["FrameMessage", "FrameButton"] {
-                let name = format!("CommonDialog/{name}");
-                art.draw(ui, &name, translated(art.rect(&name)), 0, canvas);
-            }
-        }
-        text_rect = translated(text_rect);
+        draw_panel_chrome(
+            self.kind,
+            art,
+            ui,
+            canvas,
+            offset,
+            rows,
+            portrait,
+            self.animation_elapsed,
+        );
+        text_rect = translate_rect(text_rect, offset);
         let visible = if talk {
             self.reveal.visible
         } else {
@@ -742,7 +676,7 @@ impl NativeDialogPresenter {
             );
         }
         if !last || talk {
-            if confirm || release {
+            if inp.confirm || inp.release {
                 if !talk || self.reveal.advance(pages[self.page].len()) {
                     if last {
                         return Some(1);
@@ -765,8 +699,67 @@ impl NativeDialogPresenter {
             }
             return None;
         }
+        self.update_choice_buttons(ui, input, canvas, offset, rows, mouse, pointer_moved, inp)
+    }
+
+    fn poll_input(&mut self, ui: &Ui, input: &dyn InputEngine) -> DialogInput {
+        let confirms = [Key::Space, Key::GamePadEast, Key::GamePadSouth];
+        let down = ui.is_mouse_down(MouseButton::Left);
+        let confirm_down = confirms
+            .iter()
+            .any(|&key| input.get_key_state(key).is_down());
+        let confirm = self.armed
+            && confirms
+                .iter()
+                .any(|&key| input.get_key_state(key).pressed());
+        let press = self.armed && down && !self.mouse_down;
+        let release = self.armed && !down && self.mouse_down;
+        let armed = self.armed;
+        if !confirm_down && !down {
+            self.armed = true;
+        }
+        self.mouse_down = down;
+        DialogInput {
+            armed,
+            down,
+            confirm,
+            press,
+            release,
+        }
+    }
+
+    fn panel_offset(&self, rows: usize) -> [f32; 2] {
+        if matches!(self.kind, DialogKind::Talk | DialogKind::Tutorial) {
+            return [0., 0.];
+        }
+        let (width, height) = if self.kind == DialogKind::Selection {
+            (278., 65. + rows as f32 * 24. + 24.)
+        } else {
+            (273., 107.)
+        };
+        [
+            (800. * self.position[0] - width / 2.).clamp(0., 800. - width),
+            (600. * self.position[1] - height / 2.).clamp(0., 600. - height),
+        ]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_choice_buttons(
+        &mut self,
+        ui: &Ui,
+        input: &dyn InputEngine,
+        canvas: Canvas,
+        offset: [f32; 2],
+        rows: usize,
+        mouse: [f32; 2],
+        pointer_moved: bool,
+        inp: DialogInput,
+    ) -> Option<i32> {
+        let art = self.art.as_ref()?;
+        let selection = self.kind == DialogKind::Selection;
+        let tutorial = self.kind == DialogKind::Tutorial;
         let count = self.choices.len().max(1);
-        if armed {
+        if inp.armed {
             if [Key::Up, Key::Left, Key::GamePadDPadUp, Key::GamePadDPadLeft]
                 .iter()
                 .any(|&key| input.get_key_state(key).pressed())
@@ -808,7 +801,7 @@ impl NativeDialogPresenter {
                 if selection {
                     rect[1] += (index - first) as f32 * 24.;
                 }
-                (index, name, translated(rect))
+                (index, name, translate_rect(rect, offset))
             })
             .collect();
         let hovered_choice = buttons
@@ -820,7 +813,7 @@ impl NativeDialogPresenter {
                     && mouse[1] < rect[1] + rect[3]
             })
             .map(|(index, _, _)| *index);
-        if armed && (pointer_moved || press) {
+        if inp.armed && (pointer_moved || inp.press) {
             if let Some(index) = hovered_choice {
                 self.selected = index;
             }
@@ -828,14 +821,14 @@ impl NativeDialogPresenter {
         let mut answer = None;
         for (index, name, rect) in buttons {
             let hovered = hovered_choice == Some(index);
-            if press && hovered {
+            if inp.press && hovered {
                 self.held_choice = Some(index);
                 self.selected = index;
             }
-            if release && hovered && self.held_choice == Some(index) {
+            if inp.release && hovered && self.held_choice == Some(index) {
                 answer = Some(index as i32 + 1);
             }
-            let state = if down && self.held_choice == Some(index) {
+            let state = if inp.down && self.held_choice == Some(index) {
                 2
             } else if self.selected == index {
                 1
@@ -862,13 +855,108 @@ impl NativeDialogPresenter {
                 );
             }
         }
-        if release {
+        if inp.release {
             self.held_choice = None;
         }
-        if confirm {
+        if inp.confirm {
             answer = Some(self.selected as i32 + 1);
         }
         answer
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DialogInput {
+    armed: bool,
+    down: bool,
+    confirm: bool,
+    press: bool,
+    release: bool,
+}
+
+fn translate_rect(mut rect: Rect, offset: [f32; 2]) -> Rect {
+    rect[0] += offset[0];
+    rect[1] += offset[1];
+    rect
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_panel_chrome(
+    kind: DialogKind,
+    art: &DialogArtwork,
+    ui: &Ui,
+    canvas: Canvas,
+    offset: [f32; 2],
+    rows: usize,
+    portrait: Option<(&ImageSetImage, Rect, bool)>,
+    animation_elapsed: f64,
+) {
+    match kind {
+        DialogKind::Talk => {
+            art.draw(
+                ui,
+                "ScenarioDialog/ScenarioDialog",
+                art.rect("ScenarioDialog/ScenarioDialog"),
+                0,
+                canvas,
+            );
+            if let Some((avatar, rect, right)) = portrait {
+                blit(ui, avatar, rect, canvas, right);
+            }
+            art.draw_click(
+                ui,
+                art.rect("ScenarioDialog/ImgClick"),
+                canvas,
+                animation_elapsed,
+            );
+        }
+        DialogKind::Selection => {
+            art.draw(
+                ui,
+                "SelectDialog/Panelhead",
+                translate_rect(art.rect("SelectDialog/Panelhead"), offset),
+                0,
+                canvas,
+            );
+            for row in 0..rows {
+                let mut rect = art.rect("SelectDialog/Panelbody");
+                rect[1] += row as f32 * 24.;
+                art.draw(
+                    ui,
+                    "SelectDialog/Panelbody",
+                    translate_rect(rect, offset),
+                    0,
+                    canvas,
+                );
+            }
+            let mut foot = art.rect("SelectDialog/Panelfoot");
+            foot[1] += (rows - 1) as f32 * 24.;
+            art.draw(
+                ui,
+                "SelectDialog/Panelfoot",
+                translate_rect(foot, offset),
+                0,
+                canvas,
+            );
+        }
+        DialogKind::Tutorial => {
+            for name in ["di", "kuangshang", "kuangzhong", "kuangxia"] {
+                let name = format!("TutorialWindow/{name}");
+                art.draw(ui, &name, art.rect(&name), 0, canvas);
+            }
+        }
+        _ => {
+            for name in ["FrameMessage", "FrameButton"] {
+                let name = format!("CommonDialog/{name}");
+                art.draw(
+                    ui,
+                    &name,
+                    translate_rect(art.rect(&name), offset),
+                    0,
+                    canvas,
+                );
+            }
+        }
     }
 }
 
