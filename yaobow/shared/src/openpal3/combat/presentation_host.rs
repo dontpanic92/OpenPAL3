@@ -14,12 +14,17 @@ use super::{
     casting::{CastingAnimation, SpellTiming, enemy_cast_animation},
     casting_presentation::{CastingPresentation, CastingStep},
     commands::{
-        ActionId, AttackMarkers, BattleCommands, CommandError, CommandEvent, TurnGates, TurnReport,
+        ActionId, AttackMarkers, BattleCommands, CommandError, CommandEvent, RootScanItem,
+        TurnGates, TurnReport,
     },
+    effect_instances::EffectGroupIds,
+    effect_playback::{PlaybackError, SpellVisualAnchors},
+    effect_world::{EffectPlan, EffectWorld, EffectWorldError},
     ending_exp::ExpRowsStep,
     ending_music::EndingMusicState,
     ending_presentation::{BattleEndingHost, EndingHostStep},
     ending_ui::EndingUiInput,
+    group_scheduler::{GroupCallback, GroupId, GroupRoot, GroupScheduler},
     guard_presentation::{GuardPresentation, GuardStep},
     lifecycle::{BattleTerminal, TerminalPhase, TerminalSignals},
     melee_presentation::{MeleePresentation, MeleeStep, Phase},
@@ -27,6 +32,8 @@ use super::{
     reaction_presentation::{
         HitReaction, ReactionStep, restore_death_opacity, restore_status_opacity,
     },
+    resource_feedback::{FeedbackKind, FloatingFeedback, ResourceFeedback, decay_offsets},
+    resources::ResourceNotice,
     settlement::SettlementReport,
     status_opacity::ActorOpacityRestore,
     timeline::ACTOR_SLOTS,
@@ -37,6 +44,7 @@ use super::{
 pub struct PresentationHostStep {
     pub entry_finished: bool,
     pub cleanup_audio: Vec<AudioCue>,
+    pub effect_audio: Vec<AudioCue>,
     pub melees: Vec<(usize, MeleeStep)>,
     pub guards: Vec<(usize, GuardStep)>,
     pub casts: Vec<(usize, CastingStep)>,
@@ -45,6 +53,7 @@ pub struct PresentationHostStep {
     pub ending: Option<EndingHostStep>,
     pub turns: Option<TurnReport>,
     pub ui_command: Option<Result<ActionId, CommandError>>,
+    pub escaped: bool,
 }
 
 #[cfg(test)]
@@ -4788,7 +4797,9 @@ mod tests {
                     victory.then_some(settlement.report()),
                     EndingMusicState::default(),
                 );
-                if matches!(stage, "unstarted" | "pose" | "stale_role" | "stale_mesh") {
+                if matches!(stage, "unstarted" | "stale_role" | "stale_mesh")
+                    || (stage == "pose" && !victory)
+                {
                     assert!(admitted.is_err(), "{source}/{victory}/{stage}");
                     assert!(host.ending.is_none());
                     assert_eq!(role.playback_id(), playback);
@@ -4797,6 +4808,27 @@ mod tests {
                 }
                 admitted.unwrap();
                 assert_eq!(role.playback_id(), playback);
+                if stage == "pose" {
+                    let step = host.advance(0.).unwrap();
+                    assert!(
+                        step.guards
+                            .iter()
+                            .any(|(slot, g)| *slot == source && g.finished && g.cancelled)
+                    );
+                    assert!(host.guards[source].is_none());
+                    assert!(
+                        !host
+                            .commands
+                            .battle()
+                            .actor(source)
+                            .unwrap()
+                            .vitals
+                            .defending
+                    );
+                    assert_eq!(role.active_animation_name(), "z20");
+                    host.arena.scene.unload();
+                    continue;
+                }
                 if stage == "stale_after_admission" {
                     role.active_animation().play(true);
                     assert!(host.advance(0.).is_err());
@@ -6449,6 +6481,1699 @@ mod tests {
         assert!(host.blocked().is_some(), "casting pose never started");
         host.arena.scene.unload();
     }
+
+    #[test]
+    #[ignore = "requires local PAL3 assets and PAL3_LIVE_GROUP_OWNER_ORACLE"]
+    fn live_group_scheduler_matches_native_order_ownership_retention_and_auto_release() {
+        use super::super::group_scheduler::GroupState;
+
+        let oracle: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(std::env::var("PAL3_LIVE_GROUP_OWNER_ORACLE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+
+        for case in oracle["order_cases"].as_array().unwrap() {
+            let retire_before_start = case["retire_before_start"].as_bool().unwrap();
+            let expected_actor4_slot = case["actor4_group_slot"].as_u64().unwrap() as usize;
+            let mut host = Box::new(live_admission_host(assets.clone(), 0, 0));
+            while !host.advance(1. / 60.).unwrap().entry_finished {
+                host.arena.scene.update(1. / 60.);
+            }
+            for _ in 0..600 {
+                if [0, 4, 5]
+                    .into_iter()
+                    .all(|slot| host.commands.ready_actors().any(|ready| ready == slot))
+                {
+                    break;
+                }
+                host.advance(1. / 60.).unwrap();
+                host.arena.scene.update(1. / 60.);
+            }
+            assert!(
+                [0, 4, 5]
+                    .into_iter()
+                    .all(|slot| host.commands.ready_actors().any(|ready| ready == slot))
+            );
+
+            // Arrange root-slot order to test both retire_before_start (actor5 in slot 0,
+            // actor0 in slot 1, later actor4 in slot 2) and start_before_retire (free slot 0
+            // precedes actor5 in slot 2 so later actor4 enters slot 0 before actor5 retires).
+            // Start actor5 slightly ahead of actor0 so actor5 finishes while actor0 is still active.
+            let (id5, id0) = if retire_before_start {
+                let id5 = host.queue_attack(5, 0).unwrap();
+                for _ in 0..45 {
+                    host.advance(1. / 60.).unwrap();
+                    host.arena.scene.update(1. / 60.);
+                }
+                let id0 = host.queue_attack(0, 5).unwrap();
+                (id5, id0)
+            } else {
+                let p0 = host.commands.queue_attack(4, 5).unwrap();
+                let p1 = host.commands.queue_attack(0, 5).unwrap();
+                let id5 = host.queue_attack(5, 0).unwrap();
+                host.commands.cancel(p0).unwrap();
+                host.commands.cancel(p1).unwrap();
+                for _ in 0..45 {
+                    host.advance(1. / 60.).unwrap();
+                    host.arena.scene.update(1. / 60.);
+                }
+                let hole = host.commands.queue_attack(4, 5).unwrap();
+                let id0 = host.queue_attack(0, 5).unwrap();
+                host.commands.cancel(hole).unwrap();
+                (id5, id0)
+            };
+
+            let step = host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+            let g5 = *host.command_groups.get(&id5).unwrap();
+            let g0 = *host.command_groups.get(&id0).unwrap();
+            assert_eq!(g5.slot, 0, "actor5 should own group slot 0");
+            assert_eq!(g0.slot, 1, "actor0 should own group slot 1");
+            // Global group-slot scan order: slot 0 (actor 5) dispatches BEFORE slot 1 (actor 0).
+            let dispatch_actors: Vec<usize> = step.melees.iter().map(|(slot, _)| *slot).collect();
+            assert_eq!(dispatch_actors, vec![5, 0], "{case}");
+            // Actor task owner is group.generation, NOT ActionId::task_owner().
+            let m5 = host.melees[5].as_ref().unwrap();
+            let m0 = host.melees[0].as_ref().unwrap();
+            assert_eq!(
+                m5.actor_tasks_owner(),
+                Some((u64::from(g5.generation), true))
+            );
+            assert_eq!(
+                m0.actor_tasks_owner(),
+                Some((u64::from(g0.generation), true))
+            );
+            assert_ne!(m5.task_owner(), id5.task_owner());
+            assert_ne!(m0.task_owner(), id0.task_owner());
+
+            // Advance until actor 5's melee finishes its group while actor 0 is still running.
+            let mut actor5_finished = false;
+            for _ in 0..600 {
+                let step = host.advance(1. / 60.).unwrap();
+                host.arena.scene.update(1. / 60.);
+                if step.melees.iter().any(|(slot, s)| *slot == 5 && s.finished) {
+                    actor5_finished = true;
+                    break;
+                }
+            }
+            assert!(actor5_finished, "actor5 melee did not finish");
+            // Non-auto-release retention: finished melee group stays allocated in slot 0 until root poll!
+            assert!(
+                host.groups.is_allocated(g5),
+                "finished melee must remain allocated before root poll"
+            );
+            assert_eq!(host.groups.state(g5), Some(GroupState::Finished));
+            assert!(
+                host.melees[0].is_some(),
+                "actor0 should still be running in slot 1"
+            );
+
+            // Queue actor 4 now; on the next root scan, retire_before_start determines whether
+            // actor 4 reuses group slot 0 or takes group slot 2.
+            let id4 = host.queue_attack(4, 5).unwrap();
+            let step = host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+            let g4 = *host.command_groups.get(&id4).unwrap();
+            assert_eq!(g4.slot, expected_actor4_slot, "{case}");
+            assert!(
+                !host.groups.is_allocated(g5),
+                "root poll must retire finished actor5 group"
+            );
+            let expected_actors = if retire_before_start {
+                vec![4, 0]
+            } else {
+                vec![0, 4]
+            };
+            let actual_actors: Vec<usize> = step.melees.iter().map(|(slot, _)| *slot).collect();
+            assert_eq!(actual_actors, expected_actors, "{case}");
+            let m4 = host.melees[4].as_ref().unwrap();
+            assert_eq!(
+                m4.actor_tasks_owner(),
+                Some((u64::from(g4.generation), true))
+            );
+            assert_ne!(m4.task_owner(), id4.task_owner());
+            host.arena.scene.unload();
+        }
+
+        for case in oracle["guard_cases"].as_array().unwrap() {
+            let source = case["source"].as_u64().unwrap() as usize;
+            let mut host = Box::new(live_admission_host(assets.clone(), source, 0));
+            while !host.advance(1. / 60.).unwrap().entry_finished {
+                host.arena.scene.update(1. / 60.);
+            }
+            for _ in 0..600 {
+                if host.commands.ready_actors().any(|ready| ready == source) {
+                    break;
+                }
+                host.advance(1. / 60.).unwrap();
+                host.arena.scene.update(1. / 60.);
+            }
+            let id = host.queue_defend_command(source).unwrap();
+            host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+            let guard_group = *host.command_groups.get(&id).unwrap();
+            assert_eq!(guard_group.slot, 0);
+            let guard = host.guards[source].as_ref().unwrap();
+            assert_eq!(
+                guard.actor_tasks_owner(),
+                Some((u64::from(guard_group.generation), true))
+            );
+            assert_ne!(u64::from(guard_group.generation), id.task_owner());
+
+            let mut finished = false;
+            for _ in 0..600 {
+                let step = host.advance(1. / 60.).unwrap();
+                host.arena.scene.update(1. / 60.);
+                if step
+                    .guards
+                    .iter()
+                    .any(|(slot, s)| *slot == source && s.finished)
+                {
+                    finished = true;
+                    break;
+                }
+            }
+            assert!(finished, "guard did not finish for source {source}");
+            // Guard group19 has auto_release=true: immediately retired on completion!
+            assert!(!host.groups.is_allocated(guard_group));
+            assert_eq!(host.groups.active_count(), 0);
+            assert!(!host.command_groups.contains_key(&id));
+            host.arena.scene.unload();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires shipped PAL3 assets in PAL3_ASSET_PATH"]
+    fn live_resource_feedback_binds_global_scan_shared_rng_stacking_and_ui_draw() {
+        use super::super::group_scheduler::GroupState;
+
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let names: [String; ACTOR_SLOTS] = std::array::from_fn(|_| String::new());
+        let mut host = Box::new(live_admission_host(assets.clone(), 0, 1));
+        while !host.advance(1. / 60.).unwrap().entry_finished {
+            host.arena.scene.update(1. / 60.);
+        }
+        for _ in 0..600 {
+            if host.commands.ready_actors().any(|ready| ready == 0) {
+                break;
+            }
+            host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+        }
+
+        // Queue melee attack from actor 0 -> enemy 5 (occupies group slot 0).
+        let attack_id = host.queue_attack(0, 5).unwrap();
+        host.advance(1. / 60.).unwrap();
+        host.arena.scene.update(1. / 60.);
+        let melee_group = *host.command_groups.get(&attack_id).unwrap();
+        assert_eq!(melee_group.slot, 0);
+
+        // Advance until melee hit publishes HP feedback into later slot 1 and executes it in the same scan.
+        let mut hit_step = None;
+        let mut feedback_group = None;
+        for _ in 0..600 {
+            let rng_before = host.commands.rng_mut().draws();
+            let step = host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+            if let Some((slot, _)) = host
+                .feedbacks
+                .iter()
+                .enumerate()
+                .find(|(_, fb)| fb.is_some())
+            {
+                assert!(
+                    slot > melee_group.slot,
+                    "expected later-slot feedback allocation after melee slot 0, got {slot}"
+                );
+                assert!(
+                    !host.feedback_draws.is_empty(),
+                    "same-scan later-slot feedback must draw on the hit scan"
+                );
+                assert!(
+                    host.commands.rng_mut().draws() > rng_before,
+                    "live feedback must consume shared BattleCommands/BattleState CombatRng"
+                );
+                assert!(
+                    host.feedback_offsets[5] > 0.0,
+                    "same-scan feedback must stack target actor feedback offset"
+                );
+                feedback_group = host.groups.running_at(slot).map(|(id, _)| id);
+                hit_step = Some(step);
+                break;
+            }
+        }
+        assert!(
+            hit_step.is_some(),
+            "melee attack never published HP feedback"
+        );
+        let fb_id = feedback_group.expect("published feedback must be a running LiveGroup");
+        assert!(host.feedback_draws[0].text.starts_with('-'));
+
+        // Live ImGui draw_controls must render the floating feedback text onto the background draw list.
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [800.0, 600.0];
+        ctx.fonts().build_rgba32_texture();
+        // Warm up ImGui's first-frame window layout before comparing vertex counts.
+        {
+            let ui = ctx.frame();
+            host.draw_controls(ui, &names, true);
+            let _ = ctx.render();
+        }
+        let draw_vertices_with_feedback: usize = {
+            let ui = ctx.frame();
+            host.draw_controls(ui, &names, true);
+            ctx.render()
+                .draw_lists()
+                .map(|list| list.vtx_buffer().len())
+                .sum()
+        };
+        let saved_draws = std::mem::take(&mut host.feedback_draws);
+        let draw_vertices_without_feedback: usize = {
+            let ui = ctx.frame();
+            host.draw_controls(ui, &names, true);
+            ctx.render()
+                .draw_lists()
+                .map(|list| list.vtx_buffer().len())
+                .sum()
+        };
+        host.feedback_draws = saved_draws;
+        assert!(
+            draw_vertices_with_feedback > draw_vertices_without_feedback,
+            "floating feedback text must emit ImGui draw vertices ({draw_vertices_with_feedback} vs {draw_vertices_without_feedback})"
+        );
+
+        // Subsequent frame decays feedback_offsets via native 503cf0 rate (0.04 * dt).
+        let offset_before_decay = host.feedback_offsets[5];
+        host.advance(1. / 60.).unwrap();
+        host.arena.scene.update(1. / 60.);
+        assert!(
+            host.feedback_offsets[5] < offset_before_decay,
+            "feedback offset must decay each frame"
+        );
+
+        // Advance past native 2.0s HP damage duration so feedback finishes and auto-retires on the next scan.
+        for _ in 0..180 {
+            host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+            if !host.groups.is_allocated(fb_id) {
+                break;
+            }
+        }
+        assert!(
+            !host.groups.is_allocated(fb_id),
+            "finished feedback group must auto-retire on next scan"
+        );
+        assert_eq!(host.groups.state(fb_id), Some(GroupState::Finished));
+        assert!(host.feedbacks[fb_id.slot].is_none());
+        assert!(host.feedback_draws.is_empty());
+
+        // Earlier-hole deferral check: occupy slot 0, put melee in slot 1, free slot 0, and verify
+        // feedback published into slot 0 defers to the next scan.
+        let mut hole_host = Box::new(live_admission_host(assets, 0, 1));
+        while !hole_host.advance(1. / 60.).unwrap().entry_finished {
+            hole_host.arena.scene.update(1. / 60.);
+        }
+        for _ in 0..600 {
+            if hole_host.commands.ready_actors().any(|ready| ready == 0) {
+                break;
+            }
+            hole_host.advance(1. / 60.).unwrap();
+            hole_host.arena.scene.update(1. / 60.);
+        }
+        let dummy_slot0 = hole_host
+            .groups
+            .allocate(19, Some([0; 11]), false, &mut hole_host.commands)
+            .unwrap();
+        assert_eq!(dummy_slot0.slot, 0);
+        let hole_attack = hole_host.queue_attack(0, 5).unwrap();
+        hole_host.advance(1. / 60.).unwrap();
+        hole_host.arena.scene.update(1. / 60.);
+        let hole_melee_group = *hole_host.command_groups.get(&hole_attack).unwrap();
+        assert_eq!(hole_melee_group.slot, 1);
+        assert!(hole_host.groups.retire(dummy_slot0));
+
+        let mut deferred_verified = false;
+        for _ in 0..600 {
+            hole_host.advance(1. / 60.).unwrap();
+            hole_host.arena.scene.update(1. / 60.);
+            if hole_host.feedbacks[0].is_some() {
+                assert!(
+                    hole_host.feedback_draws.is_empty(),
+                    "feedback allocated into earlier hole slot 0 during slot 1 melee must defer to next scan"
+                );
+                hole_host.advance(1. / 60.).unwrap();
+                hole_host.arena.scene.update(1. / 60.);
+                assert!(
+                    !hole_host.feedback_draws.is_empty(),
+                    "deferred slot 0 feedback must execute on the next scan"
+                );
+                deferred_verified = true;
+                break;
+            }
+        }
+        assert!(
+            deferred_verified,
+            "earlier-hole feedback deferral did not trigger"
+        );
+
+        hole_host.arena.scene.unload();
+        host.arena.scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; original actors and CPU host, not native GPU"]
+    fn live_ending_ui_renders_victory_banner_exp_gains_rewards_and_defeat_fade() {
+        use std::cell::RefCell;
+
+        use radiance_scripting::services::{
+            sprite::SpriteUploader, texture_cache::ImguiTextureCache,
+            texture_resolver::TextureResolver,
+        };
+
+        use crate::openpal3::{
+            combat::{
+                camera::Ending,
+                ending_gains::Gain,
+                lifecycle::{BattleOutcome, BattleSettings},
+                settlement::BattleSettlement,
+                timeline::Opening,
+            },
+            states::persistent_state::PersistentState,
+        };
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
+
+        for victory in [true, false] {
+            let mut host = live_admission_host(assets.clone(), 0, 0);
+            host.set_ui_skin(skin.clone(), &models).unwrap();
+            let actors = std::array::from_fn(|slot| {
+                host.commands
+                    .battle()
+                    .actor(slot)
+                    .cloned()
+                    .map(|mut actor| {
+                        if (slot < 5) != victory {
+                            actor.vitals.enabled = false;
+                            actor.vitals.current.hp = 0;
+                        }
+                        actor
+                    })
+            });
+            *host.commands.battle_mut_for_test() =
+                BattleState::new(actors, Opening::PartyReady, 6, 0);
+            let mut saved = PersistentState::new("PAL3".to_owned());
+            for slot in 0..5 {
+                let in_team = host.commands.battle().actor(slot).is_some();
+                saved.party_mut().set_in_team(slot as i32, in_team);
+                if in_team {
+                    saved
+                        .stats_mut()
+                        .apply_battle_progress(slot, data.experience_threshold(20), 20)
+                        .unwrap();
+                }
+            }
+            let mut terminal = BattleTerminal::new(BattleSettings::default());
+            terminal
+                .select(
+                    host.commands.battle(),
+                    TerminalSignals {
+                        rounds: 1,
+                        blocking_hit_group: false,
+                        victory_group_active: false,
+                        active_presentations: 0,
+                    },
+                )
+                .unwrap();
+            let settlement = BattleSettlement::prepare(
+                host.commands.battle(),
+                &saved,
+                &data,
+                if victory {
+                    BattleOutcome::Victory
+                } else {
+                    BattleOutcome::Defeat
+                },
+                true,
+            )
+            .unwrap();
+            let mut report = settlement.report().clone();
+            if victory {
+                report.money_gained = 120;
+                report.items.push((6101, 1));
+                report.gains.push(Gain::Level { role: 0, level: 2 });
+            }
+            host.begin_ending(
+                &assets,
+                &terminal,
+                victory.then_some(&report),
+                EndingMusicState::default(),
+            )
+            .unwrap();
+            assert!(host.ending_ui.is_some());
+
+            let mut context = imgui::Context::create();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = [800.0, 600.0];
+            context.fonts().build_rgba32_texture();
+
+            let mut saw_banner_draw = false;
+            let mut saw_rewards_draw = false;
+            let mut saw_gain_draw = false;
+            let mut saw_reward_notice_draw = false;
+            let mut saw_fade_draw = false;
+            for frame in 0..160 {
+                let press = frame > 5 && frame % 12 == 0;
+                let step = host
+                    .advance_with_ending_input(
+                        0.2,
+                        EndingUiInput {
+                            pressed: press,
+                            ..Default::default()
+                        },
+                        false,
+                    )
+                    .unwrap();
+                let now = host.time;
+                if victory {
+                    let _ = host.advance_ending_rows_to(now).unwrap();
+                    host.advance_ending_gauges(0.2).unwrap();
+                }
+                let ui = context.frame();
+                host.draw_ui(ui, &models);
+                let draw = context.render();
+
+                if let Some(ending) = &step.ending {
+                    match &ending.group {
+                        super::super::ending_presentation::EndingGroupStep::Victory(g) => {
+                            for event in &g.events {
+                                match event {
+                                    super::super::ending_group::VictoryEvent::Ui(ui_step) => {
+                                        if ui_step.banner == Some((Ending::Victory, true)) {
+                                            assert!(draw.total_vtx_count > 0);
+                                            saw_banner_draw = true;
+                                        }
+                                        if ui_step.show_rewards {
+                                            assert!(draw.total_vtx_count > 0);
+                                            saw_rewards_draw = true;
+                                        }
+                                        if ui_step.fade.is_some_and(|rgba| rgba[3] > 0) {
+                                            assert!(draw.total_vtx_count > 0);
+                                            saw_fade_draw = true;
+                                        }
+                                    }
+                                    super::super::ending_group::VictoryEvent::Gain { .. } => {
+                                        assert!(draw.total_vtx_count > 0);
+                                        saw_gain_draw = true;
+                                    }
+                                    super::super::ending_group::VictoryEvent::Reward { .. } => {
+                                        assert!(draw.total_vtx_count > 0);
+                                        saw_reward_notice_draw = true;
+                                    }
+                                    super::super::ending_group::VictoryEvent::Music(_) => {}
+                                }
+                            }
+                            if !g.active {
+                                break;
+                            }
+                        }
+                        super::super::ending_presentation::EndingGroupStep::Defeat(g) => {
+                            for event in &g.events {
+                                if let super::super::ending_group::EndingEvent::Ui(ui_step) = event
+                                {
+                                    if ui_step.banner == Some((Ending::Defeat, true)) {
+                                        assert!(draw.total_vtx_count > 0);
+                                        saw_banner_draw = true;
+                                    }
+                                    if ui_step.fade.is_some_and(|rgba| rgba[3] > 0) {
+                                        assert!(draw.total_vtx_count > 0);
+                                        saw_fade_draw = true;
+                                    }
+                                }
+                            }
+                            if !g.active {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(saw_banner_draw, "victory={victory} never rendered banner");
+            assert!(saw_fade_draw, "victory={victory} never rendered fade");
+            if victory {
+                assert!(saw_rewards_draw, "victory never rendered EXP/rewards panel");
+                assert!(saw_gain_draw, "victory never rendered gain notice");
+                assert!(
+                    saw_reward_notice_draw,
+                    "victory never rendered reward notice"
+                );
+            }
+            assert!(host.blocked().is_none());
+            host.arena.scene.unload();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; no GPU"]
+    fn shipped_live_casting_binds_effect_world_and_gates_unsupported_kinds() {
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let mut host = casting_host(assets.clone(), 5);
+        assert!(host.effect_world().is_some());
+        let anchors = host.arena.visual_anchors();
+        assert!(anchors.party_lineup.iter().all(|v| v.is_finite()));
+        assert!(anchors.enemy_reference.iter().all(|v| v.is_finite()));
+        assert!(anchors.actor_rest[0].is_some());
+        assert!(anchors.actor_rest[5].is_some());
+
+        // Exercise EffectRuntime directly against real shipped catalog entries:
+        // sentinel (-1), supported (Callback/Audio/Quad), gated unsupported kind, and unknown ID.
+        let catalog = assets.combat_effect_catalog();
+        let data = assets.stats_data();
+        let spell = data.magic(301).unwrap();
+        let mut runtime = EffectRuntime::new(catalog.clone(), 0.).unwrap();
+        let mut supported_id = None;
+        let mut unsupported_id = None;
+        for id in 0..1024 {
+            match EffectPlan::prepare(&catalog, id) {
+                Ok(_) if supported_id.is_none() => supported_id = Some(id),
+                Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
+                    if unsupported_id.is_none() =>
+                {
+                    unsupported_id = Some(id)
+                }
+                _ => {}
+            }
+            if supported_id.is_some() && unsupported_id.is_some() {
+                break;
+            }
+        }
+        let supported_id = supported_id.expect("shipped catalog has supported effects");
+        let unsupported_id = unsupported_id.expect("shipped catalog has unsupported effects");
+
+        let make_stage = |effect_id| fileformats::pal3::effect_link::EffectStage {
+            effect_id,
+            start_time: 0.,
+            position: [0.; 3],
+            position_flags: [0, 0, 1, 0],
+        };
+        assert_eq!(
+            runtime
+                .spawn_stage(anchors, make_stage(-1), 5, Some(0), spell)
+                .unwrap(),
+            None
+        );
+        let group = runtime
+            .spawn_stage(anchors, make_stage(supported_id), 5, Some(0), spell)
+            .unwrap()
+            .expect("supported effect must spawn");
+        assert!(runtime.world.group_active(group).unwrap());
+        assert_eq!(
+            runtime
+                .spawn_stage(anchors, make_stage(unsupported_id), 5, Some(0), spell)
+                .unwrap(),
+            None,
+            "unsupported effect kinds must stay gated without faulting"
+        );
+        assert!(
+            runtime
+                .spawn_stage(anchors, make_stage(999_999), 5, Some(0), spell)
+                .is_err(),
+            "unknown effect IDs must fail closed"
+        );
+        for tick in 1..=600 {
+            runtime.world.advance_to(tick as f32 / 60.).unwrap();
+        }
+        assert!(!runtime.world.group_active(group).unwrap());
+
+        // Exercise live BattlePresentationHost casting through emitted visuals.
+        let role_id = host.commands.battle().actor(5).unwrap().role_id.unwrap();
+        let enemy_spell = EnemyAiProfile::from_role(data.combat_role(role_id).unwrap())
+            .spells
+            .into_iter()
+            .find(|&id| id != 0)
+            .expect("enemy role has an authored spell");
+        let mut saw_visuals = false;
+        let mut finished = false;
+        host.queue_enemy_spell_for_test(5, enemy_spell);
+        for _ in 0..1200 {
+            host.arena.scene.update(1. / 60.);
+            let step = host.advance(1. / 60.).unwrap();
+            for (slot, cast) in &step.casts {
+                if *slot == 5 {
+                    if !cast.visuals.is_empty() {
+                        saw_visuals = true;
+                    }
+                    if cast.finished {
+                        finished = true;
+                    }
+                }
+            }
+            if finished {
+                break;
+            }
+        }
+        assert!(saw_visuals, "live enemy cast must emit visual stages");
+        assert!(finished, "live enemy cast must complete cleanly");
+        assert!(host.blocked().is_none());
+        host.arena.scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; no GPU"]
+    fn shipped_victory_cancels_active_party_guard_into_victory_pose_while_defeat_stays_gated() {
+        use super::super::{
+            lifecycle::{BattleOutcome, BattleSettings, BattleTerminal, TerminalSignals},
+            settlement::BattleSettlement,
+        };
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let data = assets.stats_data();
+        for (source, victory) in [(0, true), (4, true), (0, false)] {
+            let mut host = live_admission_host(assets.clone(), source, 0);
+            let actors = std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
+            host.commands =
+                BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+            host.commands.set_running(true);
+            for slot in 0..ACTOR_SLOTS {
+                if slot != source {
+                    host.commands
+                        .battle_mut_for_test()
+                        .timeline_mut()
+                        .set_progress(slot, 0, 0, false);
+                }
+            }
+            host.queue_defend_command(source).unwrap();
+            // Advance until group19 starts z14 (in-flight guard pose).
+            for _ in 0..60 {
+                let step = host.advance(1. / 60.).unwrap();
+                if step
+                    .guards
+                    .iter()
+                    .any(|(slot, g)| *slot == source && g.started)
+                {
+                    break;
+                }
+            }
+            assert!(host.guards[source].is_some());
+            let entity = host.arena.actor(source).unwrap();
+            let controller = RoleController::get_role_controller(entity.clone()).unwrap();
+            let role = controller.inner::<RoleController>();
+            assert_eq!(role.active_animation_name(), "z14");
+
+            // Kill enemies (victory) or party (defeat) while group19 is active.
+            for slot in 0..ACTOR_SLOTS {
+                let kill = if victory { slot >= 5 } else { slot < 5 };
+                if kill && host.commands.battle().actor(slot).is_some() {
+                    let hp = host
+                        .commands
+                        .battle()
+                        .actor(slot)
+                        .unwrap()
+                        .vitals
+                        .current
+                        .hp;
+                    host.commands
+                        .battle_mut_for_test()
+                        .mutate_hp_for_test(slot, -hp);
+                }
+            }
+            host.commands.normalize_resources();
+            let mut terminal = BattleTerminal::new(BattleSettings::default());
+            terminal
+                .select(
+                    host.commands.battle(),
+                    TerminalSignals {
+                        rounds: 0,
+                        blocking_hit_group: false,
+                        victory_group_active: false,
+                        active_presentations: 0,
+                    },
+                )
+                .unwrap();
+            let mut saved =
+                crate::openpal3::states::persistent_state::PersistentState::new("PAL3".into());
+            for slot in 0..5 {
+                let in_team = host.commands.battle().actor(slot).is_some();
+                saved.party_mut().set_in_team(slot as i32, in_team);
+                if in_team {
+                    saved
+                        .stats_mut()
+                        .apply_battle_progress(slot, data.experience_threshold(20), 20)
+                        .unwrap();
+                }
+            }
+            let settlement = BattleSettlement::prepare(
+                host.commands.battle(),
+                &saved,
+                &data,
+                if victory {
+                    BattleOutcome::Victory
+                } else {
+                    BattleOutcome::Defeat
+                },
+                true,
+            )
+            .unwrap();
+            let admitted = host.begin_ending(
+                &assets,
+                &terminal,
+                victory.then_some(settlement.report()),
+                EndingMusicState::default(),
+            );
+            if !victory {
+                assert!(admitted.is_err(), "defeat must keep in-flight guard gated");
+                assert!(host.ending.is_none());
+                host.arena.scene.unload();
+                continue;
+            }
+            admitted.unwrap();
+            let step = host.advance(0.).unwrap();
+            assert!(
+                step.guards
+                    .iter()
+                    .any(|(slot, g)| *slot == source && g.finished && g.cancelled)
+            );
+            assert!(host.guards[source].is_none());
+            assert!(host.guard_idle_playback[source].is_none());
+            assert!(
+                !host
+                    .commands
+                    .battle()
+                    .actor(source)
+                    .unwrap()
+                    .vitals
+                    .defending
+            );
+            assert_eq!(role.active_animation_name(), "z20");
+            assert!(host.blocked().is_none());
+            host.arena.scene.unload();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires shipped PAL3 assets via PAL3_ASSET_PATH"]
+    fn shipped_trial_ui_enables_native_defend_and_hides_fallback_debug_window_with_skin() {
+        use std::cell::RefCell;
+
+        use radiance_scripting::services::{
+            sprite::SpriteUploader, texture_cache::ImguiTextureCache,
+            texture_resolver::TextureResolver,
+        };
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
+
+        // 1) Without native skin, draw_trial_ui still draws the fallback window
+        //    (always_auto_resize ImGui windows emit vertices on frame 2).
+        let mut noskin = live_admission_host(assets.clone(), 0, 0);
+        noskin.enable_trial_casting(&assets).unwrap();
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.fonts().build_rgba32_texture();
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().delta_time = 1. / 60.;
+        let ui = ctx.frame();
+        noskin.draw_trial_ui(ui, &models);
+        let _ = ctx.render();
+        let ui = ctx.frame();
+        noskin.draw_trial_ui(ui, &models);
+        let noskin_draw = ctx.render();
+        assert!(
+            noskin_draw.total_vtx_count > 0,
+            "no-skin trial host must still draw fallback window"
+        );
+        drop(ctx);
+        noskin.arena.scene.unload();
+
+        // 2) With native skin, draw_trial_ui omits the fallback debug window
+        //    and enables the native Defend command-wheel button (button[8]).
+        let mut host = live_admission_host(assets.clone(), 0, 0);
+        host.enable_trial_casting(&assets).unwrap();
+        host.set_ui_skin(skin.clone(), &models).unwrap();
+        assert!(host.guard_supported(0));
+        assert!(host.select_source(0));
+
+        // Frame 0 hovers Defend with draw_ui as baseline; frames 1..=2 hold the mouse
+        // down and frames 3..=4 release it (SpellMouse lags physical input by 1 frame,
+        // matching native 402a90). Every native-skin draw_trial_ui frame must match
+        // draw_ui's draw-list count (no extra "PAL3 spell trial" debug window).
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.fonts().build_rgba32_texture();
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().delta_time = 1. / 60.;
+        ctx.io_mut().config_input_trickle_event_queue = false;
+        ctx.io_mut().mouse_pos = [144., 401.];
+        let ui = ctx.frame();
+        host.draw_ui(ui, &models);
+        let baseline_lists = ctx.render().draw_lists_count();
+
+        for frame in 1..=5 {
+            ctx.io_mut().mouse_pos = [144., 401.];
+            ctx.io_mut().mouse_down[0] = (1..=2).contains(&frame);
+            let ui = ctx.frame();
+            host.draw_trial_ui(ui, &models);
+            let draw = ctx.render();
+            if frame <= 3 {
+                assert_eq!(
+                    draw.draw_lists_count(),
+                    baseline_lists,
+                    "native-skin draw_trial_ui must not emit an extra fallback ImGui debug window"
+                );
+            }
+        }
+
+        let step = host.advance(1. / 60.).unwrap();
+        assert!(matches!(step.ui_command, Some(Ok(_))));
+        let mut entered_guard = false;
+        for _ in 0..120 {
+            host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+            if host.guard_idle_playback[0].is_some()
+                && host.commands.battle().actor(0).unwrap().vitals.defending
+            {
+                entered_guard = true;
+                break;
+            }
+        }
+        assert!(
+            entered_guard,
+            "clicking native Defend in draw_trial_ui must execute group19 into z141 guard"
+        );
+        assert!(host.blocked().is_none());
+        host.arena.scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires shipped PAL3 assets via PAL3_ASSET_PATH"]
+    fn shipped_trial_native_wheel_flee_prepares_rolls_and_displays_banner() {
+        use std::cell::RefCell;
+
+        use radiance_scripting::services::{
+            sprite::SpriteUploader, texture_cache::ImguiTextureCache,
+            texture_resolver::TextureResolver,
+        };
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
+        let mut host = live_admission_host(assets.clone(), 0, 0);
+        host.commands
+            .battle_mut_for_test()
+            .actor_mut_for_test(0)
+            .unwrap()
+            .attributes
+            .speed = 20;
+        for slot in 1..ACTOR_SLOTS {
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .set_progress(slot, 0, 0, false);
+        }
+        host.enable_trial_casting(&assets).unwrap();
+        host.set_ui_skin(skin.clone(), &models).unwrap();
+        host.set_no_flee(true);
+        assert!(host.select_source(0));
+
+        // Native wheel origin [10, 225] + Flee button[6] center [113, 215] = [123, 440].
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.fonts().build_rgba32_texture();
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().delta_time = 1. / 60.;
+        ctx.io_mut().config_input_trickle_event_queue = false;
+        for frame in 0..=5 {
+            ctx.io_mut().mouse_pos = [123., 440.];
+            ctx.io_mut().mouse_down[0] = (1..=2).contains(&frame);
+            let ui = ctx.frame();
+            host.draw_trial_ui(ui, &models);
+            ctx.render();
+        }
+        let step = host.advance(1. / 60.).unwrap();
+        assert!(matches!(step.ui_command, Some(Ok(_))));
+        assert!(!step.escaped);
+
+        let mut saw_fail_banner = false;
+        for _ in 0..450 {
+            let step = host.advance(1. / 60.).unwrap();
+            assert!(!step.escaped);
+            host.arena.scene.update(1. / 60.);
+            if host
+                .ui
+                .visible_banner_captions()
+                .iter()
+                .any(|caption| {
+                    matches!(caption, Some(super::super::spell_name::BannerCaption::Text(text)) if *text == host.flee_labels.1)
+                })
+            {
+                saw_fail_banner = true;
+                break;
+            }
+        }
+        assert!(
+            saw_fail_banner,
+            "failed native Flee must show lang.txt FleeFail banner on [CBUI+0x430]"
+        );
+
+        // Now allow flee with guaranteed positive chance and verify FleeSuccess + escaped.
+        host.set_no_flee(false);
+        {
+            let hero = host
+                .commands
+                .battle_mut_for_test()
+                .actor_mut_for_test(0)
+                .unwrap();
+            hero.level = 50;
+            hero.attributes.luck = 50;
+        }
+        for slot in 1..ACTOR_SLOTS {
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .set_progress(slot, 0, 0, false);
+        }
+        host.commands
+            .battle_mut_for_test()
+            .timeline_mut()
+            .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+        assert!(host.select_source(0));
+        for frame in 0..=5 {
+            ctx.io_mut().mouse_pos = [123., 440.];
+            ctx.io_mut().mouse_down[0] = (1..=2).contains(&frame);
+            let ui = ctx.frame();
+            host.draw_trial_ui(ui, &models);
+            ctx.render();
+        }
+        let step = host.advance(1. / 60.).unwrap();
+        assert!(matches!(step.ui_command, Some(Ok(_))));
+
+        let mut escaped = false;
+        let mut saw_success_banner = false;
+        for _ in 0..450 {
+            let step = host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+            if step.escaped {
+                escaped = true;
+            }
+            if host
+                .ui
+                .visible_banner_captions()
+                .iter()
+                .any(|caption| {
+                    matches!(caption, Some(super::super::spell_name::BannerCaption::Text(text)) if *text == host.flee_labels.0)
+                })
+            {
+                saw_success_banner = true;
+            }
+            if escaped && saw_success_banner {
+                break;
+            }
+        }
+        assert!(escaped, "successful native Flee must report step.escaped");
+        assert!(
+            saw_success_banner,
+            "successful native Flee must show lang.txt FleeSuccess banner on [CBUI+0x430]"
+        );
+        assert!(host.blocked().is_none());
+        host.arena.scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_trial_native_wheel_ai_window_toggles_confirms_and_auto_attacks() {
+        use crate::openpal3::{
+            combat::{timeline::READY_THRESHOLD, ui_skin::BattleUiSkin},
+            scene::mechanism_tests::UnusedFactory,
+        };
+        use radiance::imgui::TextureResolver;
+        use radiance_scripting::services::{
+            sprite::SpriteUploader, texture_cache::ImguiTextureCache,
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
+        let mut host = live_admission_host(assets.clone(), 0, 0);
+        for slot in 1..ACTOR_SLOTS {
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .set_progress(slot, 0, 0, false);
+        }
+        host.enable_trial_casting(&assets).unwrap();
+        host.set_ui_skin(skin, &models).unwrap();
+        let actor0 = host.commands.battle().actor(0).unwrap();
+        assert!(!actor0.ai.enabled);
+        host.commands
+            .battle_mut_for_test()
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+        assert!(host.select_source(0));
+
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.fonts().build_rgba32_texture();
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().delta_time = 1. / 60.;
+        ctx.io_mut().config_input_trickle_event_queue = false;
+        let click_at =
+            |ctx: &mut imgui::Context, host: &mut BattlePresentationHost, pos: [f32; 2]| {
+                for frame in 0..=5 {
+                    ctx.io_mut().mouse_pos = pos;
+                    ctx.io_mut().mouse_down[0] = (1..=2).contains(&frame);
+                    let ui = ctx.frame();
+                    host.draw_ui(ui, &models);
+                    ctx.render();
+                }
+            };
+
+        // 1) Click native wheel button[5] ("ai"): origin [10, 225] + center [42, 144] = [52, 369].
+        click_at(&mut ctx, &mut host, [52., 369.]);
+        assert!(
+            host.ui.selecting_ai(),
+            "clicking native wheel button[5] must open CBAIWindow"
+        );
+        assert_eq!(
+            host.ui.ai_toggles(),
+            [false, false, false, false, true, false]
+        );
+
+        // 2) Click master AI toggle (`0xdb`): AI_WINDOW_PANEL [14, 316] + center [114.5, 110.5] = [128.5, 426.5].
+        click_at(&mut ctx, &mut host, [128.5, 426.5]);
+        assert_eq!(
+            host.ui.ai_toggles(),
+            [true, false, false, false, true, true],
+            "enabling master AI must also force Attack toggle ON"
+        );
+
+        // 3) Click OK button (`0xdc`): AI_WINDOW_PANEL [14, 316] + center [81, 140] = [95, 456].
+        click_at(&mut ctx, &mut host, [95., 456.]);
+        assert!(!host.ui.selecting_ai());
+
+        // Advance host: SetAi is applied and ready AI-controlled actor 0 automatically queues Attack.
+        host.advance(1. / 60.).unwrap();
+        let ai = host.commands.battle().actor(0).unwrap().ai;
+        assert!(ai.enabled && ai.attack && !ai.negative);
+        assert!(
+            host.queued[0].is_some() || !host.actor_idle()[0],
+            "ready party actor with AI enabled + attack ON must auto-queue a basic attack"
+        );
+        assert!(host.blocked().is_none());
+        host.arena.scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; exercises native command-wheel button[4] (Lineup) drag/drop and arena repositioning"]
+    fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() {
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let mut host = live_admission_host(assets.clone(), 0, 0);
+        assert!(
+            host.commands
+                .battle_mut_for_test()
+                .swap_party_formation(0, 1)
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        host.set_ui_skin(skin, &models).unwrap();
+        let names = std::array::from_fn(|slot| format!("r{slot}"));
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().config_input_trickle_event_queue = false;
+        ctx.fonts().build_rgba32_texture();
+
+        let initial_formation = host.commands.battle().actor(0).unwrap().formation;
+        let initial_pos = host.arena.rest_positions[0].unwrap();
+        let target_formation = if initial_formation == 6 { 1 } else { 6 };
+
+        // Select ready actor 0 on the native wheel.
+        host.advance(1. / 60.).unwrap();
+        assert_eq!(host.ui.selected_source(), Some(0));
+
+        let draw_frame = |ctx: &mut imgui::Context,
+                          host: &mut BattlePresentationHost,
+                          pos: [f32; 2],
+                          left_down: bool,
+                          right_down: bool| {
+            ctx.io_mut().mouse_pos = pos;
+            ctx.io_mut().mouse_down[0] = left_down;
+            ctx.io_mut().mouse_down[1] = right_down;
+            ctx.io_mut().delta_time = 1. / 60.;
+            host.draw_ui(ctx.frame(), &names);
+            ctx.render();
+        };
+
+        // 1) Click native wheel button[4] ("lineup"): origin [10, 225] + center [42, 215] = [52, 440].
+        for frame in 0..=5 {
+            draw_frame(
+                &mut ctx,
+                &mut host,
+                [52., 440.],
+                (1..=2).contains(&frame),
+                false,
+            );
+        }
+        assert!(
+            host.ui.selecting_lineup(),
+            "clicking native wheel button[4] must open CBLineupWindow"
+        );
+
+        // 2) Drag actor 0 from its initial formation slot rect to target_formation slot rect and release.
+        let src_rect = super::super::ui_skin::LINEUP_SLOT_RECTS[(initial_formation - 1) as usize];
+        let dst_rect = super::super::ui_skin::LINEUP_SLOT_RECTS[(target_formation - 1) as usize];
+        let panel = super::super::ui_skin::LINEUP_WINDOW_PANEL;
+        let src_pt = [
+            panel[0] + (src_rect[0] + src_rect[2]) * 0.5,
+            panel[1] + (src_rect[1] + src_rect[3]) * 0.5,
+        ];
+        let dst_pt = [
+            panel[0] + (dst_rect[0] + dst_rect[2]) * 0.5,
+            panel[1] + (dst_rect[1] + dst_rect[3]) * 0.5,
+        ];
+        draw_frame(&mut ctx, &mut host, src_pt, false, false);
+        draw_frame(&mut ctx, &mut host, src_pt, true, false);
+        draw_frame(&mut ctx, &mut host, src_pt, true, false);
+        draw_frame(&mut ctx, &mut host, dst_pt, true, false);
+        for _ in 0..3 {
+            draw_frame(&mut ctx, &mut host, dst_pt, false, false);
+        }
+
+        // Advance host: SetLineup updates actor.formation and repositions the arena entity.
+        host.advance(1. / 60.).unwrap();
+        assert_eq!(
+            host.commands.battle().actor(0).unwrap().formation,
+            target_formation
+        );
+        let updated_pos = host.arena.rest_positions[0].unwrap();
+        assert_ne!(
+            (updated_pos.x, updated_pos.z),
+            (initial_pos.x, initial_pos.z),
+            "arena rest position must update after Lineup formation swap"
+        );
+        assert!(
+            host.ui.selecting_lineup(),
+            "CBLineupWindow must stay open after swap until right-click cancel"
+        );
+
+        // 3) Right-click cancels CBLineupWindow back to actor 0's command wheel.
+        for frame in 0..=5 {
+            draw_frame(&mut ctx, &mut host, dst_pt, false, (1..=2).contains(&frame));
+        }
+        assert!(!host.ui.selecting_lineup());
+        assert_eq!(host.ui.selected_source(), Some(0));
+        assert!(host.blocked().is_none());
+        host.arena.scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH; exercises native command-wheel button[7] (Protect) window open/toggle/confirm"]
+    fn shipped_trial_native_wheel_protect_window_requires_center_formation_and_updates_target() {
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let mut host = live_admission_host(assets.clone(), 0, 0);
+        // Add a live heroine in slot 1 (Xuejian) with favorability and place hero in formation 1 initially.
+        {
+            use crate::openpal3::{
+                combat::battle::PhysicalActor,
+                states::stats::{Attributes, Resources},
+            };
+            let battle = host.commands.battle_mut_for_test();
+            battle.actor_mut_for_test(0).unwrap().formation = 1;
+            let mut xuejian = PhysicalActor::new(
+                5,
+                Attributes {
+                    hp: 100,
+                    ..Attributes::default()
+                },
+                Resources {
+                    hp: 10,
+                    qi: 0,
+                    mp: 10,
+                },
+            );
+            xuejian.formation = 2;
+            xuejian.favor = 80;
+            battle.set_actor_for_test(1, Some(xuejian));
+        }
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                1 => "104",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        host.set_ui_skin(skin, &models).unwrap();
+        let names = std::array::from_fn(|slot| format!("r{slot}"));
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().delta_time = 1. / 60.;
+        ctx.io_mut().config_input_trickle_event_queue = false;
+        ctx.fonts().build_rgba32_texture();
+        host.advance(1. / 60.).unwrap();
+        assert_eq!(host.ui.selected_source(), Some(0));
+
+        let draw_frame = |ctx: &mut imgui::Context,
+                          host: &mut BattlePresentationHost,
+                          pos: [f32; 2],
+                          left: bool,
+                          right: bool| {
+            let io = ctx.io_mut();
+            io.add_mouse_pos_event(pos);
+            io.add_mouse_button_event(imgui::MouseButton::Left, left);
+            io.add_mouse_button_event(imgui::MouseButton::Right, right);
+            host.draw_ui(ctx.frame(), &names);
+            ctx.render();
+        };
+        let click_at =
+            |ctx: &mut imgui::Context, host: &mut BattlePresentationHost, pos: [f32; 2]| {
+                for frame in 0..=5 {
+                    draw_frame(ctx, host, pos, (1..=2).contains(&frame), false);
+                }
+            };
+
+        // 1) With hero in formation 1 (not center 6), clicking button[7] (Protect) must NOT open CBProtectWindow.
+        // COMMAND_PANEL [10, 225] + protect rect [90, 121, 136, 167] center [113, 144] = [123, 369].
+        let wheel_protect = [123., 369.];
+        draw_frame(&mut ctx, &mut host, [0., 0.], false, false);
+        click_at(&mut ctx, &mut host, wheel_protect);
+        assert!(
+            !host.ui.selecting_protect(),
+            "Protect button[7] must be disabled when hero is not in center formation 6"
+        );
+
+        // 2) Move hero to center formation 6; clicking button[7] opens CBProtectWindow.
+        assert!(host.commands.swap_party_formation(0, 6));
+        click_at(&mut ctx, &mut host, wheel_protect);
+        assert!(
+            host.ui.selecting_protect(),
+            "clicking native wheel button[7] in formation 6 must open CBProtectWindow"
+        );
+
+        // 3) Click heroine row 0 (slot 1 Xuejian): PROTECT_WINDOW_PANEL [10, 271] + [37, 57, 69, 89] center [53, 73] = [63, 344].
+        click_at(&mut ctx, &mut host, [63., 344.]);
+        assert_eq!(host.ui.protect_choice(), Some(1));
+
+        // 4) Click OK button (`0x11a`): PROTECT_WINDOW_PANEL [10, 271] + [68, 170, 160, 196] center [114, 183] = [124, 454].
+        click_at(&mut ctx, &mut host, [124., 454.]);
+        assert!(!host.ui.selecting_protect());
+        host.advance(1. / 60.).unwrap();
+        assert_eq!(host.commands.protect_target(), Some(1));
+        assert!(host.commands.battle().can_protect_role(1));
+        assert!(host.blocked().is_none());
+        host.arena.scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_trial_native_wheel_skill_window_opens_hovers_and_cancels() {
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let mut host = live_admission_host(assets.clone(), 0, 0);
+        // Teach hero (slot 0) a shipped `kind == 0` skill (4101 飞龙探云手).
+        let data = assets.stats_data();
+        assert!(
+            host.commands
+                .battle_mut_for_test()
+                .party_magic_mut_for_test()
+                .learn(0, 4101, &data)
+        );
+        host.ui.enable_player_spells(data);
+
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        host.set_ui_skin(skin, &models).unwrap();
+        let names = std::array::from_fn(|slot| format!("r{slot}"));
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().delta_time = 1. / 60.;
+        ctx.io_mut().config_input_trickle_event_queue = false;
+        ctx.fonts().build_rgba32_texture();
+        host.advance(1. / 60.).unwrap();
+        assert_eq!(host.ui.selected_source(), Some(0));
+
+        let draw_frame = |ctx: &mut imgui::Context,
+                          host: &mut BattlePresentationHost,
+                          pos: [f32; 2],
+                          left: bool,
+                          right: bool| {
+            let io = ctx.io_mut();
+            io.add_mouse_pos_event(pos);
+            io.add_mouse_button_event(imgui::MouseButton::Left, left);
+            io.add_mouse_button_event(imgui::MouseButton::Right, right);
+            host.draw_ui(ctx.frame(), &names);
+            assert!(ctx.render().total_vtx_count > 0);
+        };
+        let click_at =
+            |ctx: &mut imgui::Context, host: &mut BattlePresentationHost, pos: [f32; 2]| {
+                for frame in 0..=5 {
+                    draw_frame(ctx, host, pos, (1..=2).contains(&frame), false);
+                }
+            };
+
+        // Wheel button[1] ("skill"): COMMAND_PANEL [10, 225] + button [57, 97, 103, 143] -> center [90, 345].
+        click_at(&mut ctx, &mut host, [90., 345.]);
+        assert!(host.ui.selecting_skill());
+        assert_eq!(host.ui.skill_description(), "");
+
+        // Hover row 0 in CBSkillList: SKILL_PANEL [5, 237] + SKILL_LIST [39, 110] + (50, 12) = [94, 359].
+        draw_frame(&mut ctx, &mut host, [94., 359.], false, false);
+        draw_frame(&mut ctx, &mut host, [94., 359.], false, false);
+        assert!(
+            !host.ui.skill_description().is_empty(),
+            "hovering 4101 must populate its `$`-stripped description"
+        );
+
+        // Right-click cancels CBSkillList and returns to the command wheel.
+        draw_frame(&mut ctx, &mut host, [94., 359.], false, true);
+        draw_frame(&mut ctx, &mut host, [94., 359.], false, true);
+        draw_frame(&mut ctx, &mut host, [94., 359.], false, false);
+        assert!(!host.ui.selecting_skill());
+        assert!(host.blocked().is_none());
+        host.arena.scene.unload();
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_trial_native_wheel_item_window_switches_tabs_hovers_and_cancels() {
+        use crate::openpal3::states::inventory::InventoryState;
+        use radiance_scripting::{
+            TextureResolver,
+            services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+        };
+        use std::cell::RefCell;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+        let assets = Rc::new(AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        ));
+        let mut host = live_admission_host(assets.clone(), 0, 0);
+        let data = assets.stats_data();
+        let mut inventory = InventoryState::default();
+        // Add one shipped recovery item (category 1, HP > 0) and one shipped attack item (category 2).
+        let recover_id = data
+            .items()
+            .find(|def| super::super::spell_selection::item_matches_tab(0, def))
+            .expect("shipped PAL3 GDB must have a recovery item")
+            .id;
+        let attack_id = data
+            .items()
+            .find(|def| super::super::spell_selection::item_matches_tab(1, def))
+            .expect("shipped PAL3 GDB must have an attack item")
+            .id;
+        inventory.add_stack(recover_id, 3);
+        inventory.add_stack(attack_id, 2);
+        host.ui.enable_player_spells(data);
+        host.ui.set_inventory(inventory);
+
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let skin = Rc::new(
+            super::super::ui_skin::BattleUiSkin::load(
+                &assets,
+                &SpriteUploader::new(&cache),
+                Rc::new(RefCell::new(Textures)),
+            )
+            .unwrap(),
+        );
+        let models = std::array::from_fn(|slot| {
+            match slot {
+                0 => "101",
+                4 => "102",
+                _ => "B06",
+            }
+            .to_owned()
+        });
+        host.set_ui_skin(skin, &models).unwrap();
+        let names = std::array::from_fn(|slot| format!("r{slot}"));
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().delta_time = 1. / 60.;
+        ctx.io_mut().config_input_trickle_event_queue = false;
+        ctx.fonts().build_rgba32_texture();
+        host.advance(1. / 60.).unwrap();
+        assert_eq!(host.ui.selected_source(), Some(0));
+
+        let draw_frame = |ctx: &mut imgui::Context,
+                          host: &mut BattlePresentationHost,
+                          pos: [f32; 2],
+                          left: bool,
+                          right: bool| {
+            let io = ctx.io_mut();
+            io.add_mouse_pos_event(pos);
+            io.add_mouse_button_event(imgui::MouseButton::Left, left);
+            io.add_mouse_button_event(imgui::MouseButton::Right, right);
+            host.draw_ui(ctx.frame(), &names);
+            assert!(ctx.render().total_vtx_count > 0);
+        };
+        let click_at =
+            |ctx: &mut imgui::Context, host: &mut BattlePresentationHost, pos: [f32; 2]| {
+                for frame in 0..=5 {
+                    draw_frame(ctx, host, pos, (1..=2).contains(&frame), false);
+                }
+            };
+
+        // Wheel button[3] ("item"): COMMAND_PANEL [10, 225] + button [56, 208, 102, 254] -> center [89, 456].
+        click_at(&mut ctx, &mut host, [89., 456.]);
+        assert!(host.ui.selecting_item());
+        assert_eq!(host.ui.item_tab(), 0);
+
+        // Hover row 0 in CBItemList: ITEM_PANEL [6, 278] + ITEM_LIST [39, 78] + (50, 12) = [95, 368].
+        draw_frame(&mut ctx, &mut host, [95., 368.], false, false);
+        draw_frame(&mut ctx, &mut host, [95., 368.], false, false);
+        assert!(
+            !host.ui.item_description().is_empty(),
+            "hovering shipped recovery item must populate its `$`-stripped description"
+        );
+
+        // Click tab 1 ("attack"): ITEM_PANEL [6, 278] + tab1 [72, 27, 104, 59] -> [94, 321].
+        click_at(&mut ctx, &mut host, [94., 321.]);
+        assert_eq!(host.ui.item_tab(), 1);
+        assert_eq!(host.ui.item_description(), "");
+
+        // Right-click cancels CBItemList and returns to the command wheel.
+        draw_frame(&mut ctx, &mut host, [95., 368.], false, true);
+        draw_frame(&mut ctx, &mut host, [95., 368.], false, true);
+        draw_frame(&mut ctx, &mut host, [95., 368.], false, false);
+        assert!(!host.ui.selecting_item());
+        assert!(host.blocked().is_none());
+        host.arena.scene.unload();
+    }
 }
 
 impl PresentationHostStep {
@@ -6457,6 +8182,9 @@ impl PresentationHostStep {
         state: &mut crate::openpal3::states::global_state::GlobalState,
     ) -> std::io::Result<()> {
         for cue in &self.cleanup_audio {
+            cue.play(state)?;
+        }
+        for cue in &self.effect_audio {
             cue.play(state)?;
         }
         for (_, melee) in &self.melees {
@@ -6469,12 +8197,144 @@ impl PresentationHostStep {
     }
 }
 
+struct EffectRuntime {
+    catalog: std::rc::Rc<fileformats::pal3::effect::EffectCatalog>,
+    plans: std::collections::HashMap<i32, Result<std::rc::Rc<EffectPlan>, EffectWorldError>>,
+    ids: EffectGroupIds,
+    world: EffectWorld,
+}
+
+impl EffectRuntime {
+    fn new(
+        catalog: std::rc::Rc<fileformats::pal3::effect::EffectCatalog>,
+        now: f32,
+    ) -> Result<Self> {
+        Ok(Self {
+            catalog,
+            plans: std::collections::HashMap::new(),
+            ids: EffectGroupIds::default(),
+            world: EffectWorld::new(now)
+                .map_err(|error| anyhow::anyhow!("Cannot initialize effect world: {error:?}"))?,
+        })
+    }
+
+    fn spawn_stage(
+        &mut self,
+        anchors: &SpellVisualAnchors,
+        stage: fileformats::pal3::effect_link::EffectStage,
+        source: usize,
+        target: Option<usize>,
+        spell: &fileformats::pal3::gdb::MagicDefinition,
+    ) -> Result<Option<u32>> {
+        let Some(positioned) = anchors
+            .position_stage(stage, source, target, spell)
+            .map_err(|error| anyhow::anyhow!("Invalid spell visual anchor: {error:?}"))?
+        else {
+            return Ok(None);
+        };
+        let plan = self.plans.entry(positioned.effect_id).or_insert_with(|| {
+            EffectPlan::prepare(&self.catalog, positioned.effect_id).map(std::rc::Rc::new)
+        });
+        let plan = match plan {
+            Ok(plan) => plan.clone(),
+            // Unsupported effect kinds (particles, meshes, etc.) stay gated
+            // rather than fabricating output or blocking casting.
+            Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind)) => return Ok(None),
+            Err(error) => bail!("Invalid spell effect {}: {error:?}", positioned.effect_id),
+        };
+        let group = self
+            .world
+            .start(&mut self.ids, plan, positioned.position)
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "Cannot start spell effect {}: {error:?}",
+                    positioned.effect_id
+                )
+            })?;
+        Ok(Some(group))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveGroup {
+    Melee { slot: usize, id: ActionId },
+    Guard { slot: usize, id: ActionId },
+    Cast { slot: usize, id: ActionId },
+    Feedback { slot: usize, kind: FeedbackKind },
+}
+
+fn project_world_to_ndc(camera: &radiance::scene::Camera, point: [f32; 3]) -> [f32; 2] {
+    let anchor = radiance::math::Vec3::new(point[0], point[1], point[2]);
+    let world = camera.transform().matrix();
+    let delta = radiance::math::Vec3::sub(&anchor, &camera.transform().position());
+    let local: [f32; 3] = std::array::from_fn(|axis| {
+        (f64::from(delta.x) * f64::from(world[0][axis])
+            + f64::from(delta.y) * f64::from(world[1][axis])
+            + f64::from(delta.z) * f64::from(world[2][axis])) as f32
+    });
+    if local.iter().any(|v| !v.is_finite()) || local[2].abs() < f32::EPSILON {
+        return [f32::NAN, f32::NAN];
+    }
+    let projection = camera.projection_matrix();
+    std::array::from_fn(|axis| {
+        (-f64::from(local[axis]) / f64::from(local[2]) * f64::from(projection[axis][axis])) as f32
+    })
+}
+
+fn publish_feedback_group(
+    groups: &mut GroupScheduler<LiveGroup>,
+    feedbacks: &mut [Option<ResourceFeedback>; 256],
+    root: &mut dyn GroupRoot,
+    slot: usize,
+    notice: ResourceNotice,
+    now: f32,
+) -> bool {
+    let kind = match notice.kind {
+        FeedbackKind::Number { .. } => 6,
+        FeedbackKind::Money { .. } => 8,
+    };
+    let mut packet = [0u32; 11];
+    packet[0] = 0x103;
+    packet[2] = slot as u32;
+    packet[3] = slot as u32;
+    packet[10] = 1;
+    let Some(group_id) = groups.allocate(kind, Some(packet), true, root) else {
+        return false;
+    };
+    if groups
+        .register(
+            group_id,
+            GroupCallback::Function(LiveGroup::Feedback {
+                slot,
+                kind: notice.kind,
+            }),
+            0.,
+            notice.duration,
+            root,
+        )
+        .is_none()
+    {
+        groups.retire(group_id);
+        return false;
+    }
+    assert!(groups.start(group_id, now));
+    feedbacks[group_id.slot] = Some(ResourceFeedback::new(notice.kind, now, notice.duration));
+    true
+}
+
 /// Actual arena/animation driver for supported ordinary presentations.
 /// It neither owns the adventure scene stack nor publishes a battle outcome.
 /// Casting without cosmetic VFX is available only through explicit trial admission.
 pub struct BattlePresentationHost {
     arena: BattleArena,
     commands: BattleCommands,
+    groups: GroupScheduler<LiveGroup>,
+    command_groups: std::collections::HashMap<ActionId, GroupId>,
+    feedbacks: Box<[Option<ResourceFeedback>; 256]>,
+    feedback_offsets: [f32; ACTOR_SLOTS],
+    feedback_draws: Vec<FloatingFeedback>,
+    feedback_viewport: [u32; 2],
+    money_suffix: String,
     entry: EntryCamera,
     entry_finished: bool,
     time: f32,
@@ -6486,14 +8346,20 @@ pub struct BattlePresentationHost {
         std::rc::Rc<crate::openpal3::loaders::stats::StatsData>,
         std::rc::Rc<fileformats::pal3::effect_link::EffectLinks>,
     )>,
+    effects: Option<EffectRuntime>,
     actor_tasks: [ActorTaskQueue<Phase>; ACTOR_SLOTS],
     reaction_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     idle_reactions: [Option<HitReaction>; ACTOR_SLOTS],
     guard_idle_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     preparation_idle_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     ending: Option<BattleEndingHost>,
+    ending_ui: Option<super::trial_result::EndingUiOverlays>,
     blocked: Option<String>,
     ui: BattleUi,
+    flee_supported: bool,
+    no_flee: bool,
+    flee_labels: (String, String),
+    flee_banner: Option<(usize, String, f32, super::spell_name::SpellName)>,
     turns_allowed: bool,
     round_limit_reached: bool,
     defeat_opacity_restored: bool,
@@ -6530,6 +8396,13 @@ impl BattlePresentationHost {
         Ok(Self {
             arena,
             commands,
+            groups: GroupScheduler::default(),
+            command_groups: std::collections::HashMap::new(),
+            feedbacks: Box::new(std::array::from_fn(|_| None)),
+            feedback_offsets: [0.; ACTOR_SLOTS],
+            feedback_draws: Vec::new(),
+            feedback_viewport: [800, 600],
+            money_suffix: "文".to_string(),
             entry,
             entry_finished: false,
             time,
@@ -6538,14 +8411,20 @@ impl BattlePresentationHost {
             guards: std::array::from_fn(|_| None),
             casts: std::array::from_fn(|_| None),
             trial_casting: None,
+            effects: None,
             actor_tasks: std::array::from_fn(|_| ActorTaskQueue::default()),
             reaction_playback: [None; ACTOR_SLOTS],
             idle_reactions: std::array::from_fn(|_| None),
             guard_idle_playback: [None; ACTOR_SLOTS],
             preparation_idle_playback: [None; ACTOR_SLOTS],
             ending: None,
+            ending_ui: None,
             blocked: None,
             ui: BattleUi::default(),
+            flee_supported: false,
+            no_flee: false,
+            flee_labels: ("逃跑成功".to_string(), "逃跑失败".to_string()),
+            flee_banner: None,
             turns_allowed: true,
             round_limit_reached: false,
             defeat_opacity_restored: false,
@@ -6556,6 +8435,32 @@ impl BattlePresentationHost {
 
     pub fn arena(&self) -> &BattleArena {
         &self.arena
+    }
+
+    pub fn set_flee_supported(&mut self, supported: bool) {
+        self.flee_supported = supported;
+    }
+
+    pub fn set_no_flee(&mut self, no_flee: bool) {
+        self.no_flee = no_flee;
+    }
+
+    pub(crate) fn load_flee_labels(
+        &mut self,
+        assets: &crate::openpal3::asset_manager::AssetManager,
+    ) {
+        use common::store_ext::StoreExt2;
+        if let Ok(text) = assets
+            .vfs()
+            .read_to_end_from_gbk("/basedata/basedata/datascript/lang.txt")
+        {
+            if let (Ok(success), Ok(fail)) = (
+                super::ending_rewards::notice_label(&text, "FleeSuccess"),
+                super::ending_rewards::notice_label(&text, "FleeFail"),
+            ) {
+                self.flee_labels = (success, fail);
+            }
+        }
     }
 
     pub(crate) fn enable_trial_casting(
@@ -6633,8 +8538,25 @@ impl BattlePresentationHost {
         if self.commands.battle().party_magic().is_some() {
             self.ui.enable_player_spells(data.clone());
         }
+        self.flee_supported = true;
+        self.load_flee_labels(assets);
+        self.effects = Some(EffectRuntime::new(
+            assets.combat_effect_catalog(),
+            self.time,
+        )?);
         self.trial_casting = Some((data, links));
         Ok(())
+    }
+
+    pub(crate) fn set_inventory(
+        &mut self,
+        inventory: crate::openpal3::states::inventory::InventoryState,
+    ) {
+        self.ui.set_inventory(inventory);
+    }
+
+    pub fn effect_world(&self) -> Option<&EffectWorld> {
+        self.effects.as_ref().map(|runtime| &runtime.world)
     }
 
     pub fn commands(&self) -> &BattleCommands {
@@ -6764,12 +8686,12 @@ impl BattlePresentationHost {
     }
 
     pub(crate) fn draw_trial_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {
-        if self.trial_casting.is_some() {
+        if self.trial_casting.is_some() && self.ui.skin().is_none() {
             ui.window("PAL3 spell trial")
                 .always_auto_resize(true)
                 .build(|| {
                     ui.text("Experimental spell presentation");
-                    ui.text("VFX, tint and spell audio are not rendered.");
+                    ui.text("Spell audio is active; GPU VFX and tint are not rendered.");
                     for (slot, name) in names.iter().enumerate() {
                         if let Some(actor) = self.commands.battle().actor(slot) {
                             for (index, poison) in ["wind", "thunder", "water", "fire", "earth"]
@@ -6784,17 +8706,25 @@ impl BattlePresentationHost {
                     }
                 });
         }
-        self.draw_controls(ui, names, false);
+        self.draw_controls(ui, names, true);
     }
 
     fn draw_controls(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS], allow_defend: bool) {
-        if !self.entry_finished
-            || self.blocked.is_some()
-            || self.ending.is_some()
-            || !self.turns_allowed
-            || self.round_limit_reached
-            || !self.arena.scene.is_active()
-        {
+        if !self.entry_finished || self.blocked.is_some() || !self.arena.scene.is_active() {
+            self.cancel_selection();
+            return;
+        }
+        if self.ending.is_some() {
+            self.cancel_selection();
+            self.ui.clear_speech_bubble();
+            self.ui.draw_feedbacks(ui, &self.feedback_draws);
+            if let (Some(ending), Some(overlays)) = (&self.ending, &self.ending_ui) {
+                let result = overlays.draw(ui, ending.victory_presentation());
+                let _ = self.guard_result(result);
+            }
+            return;
+        }
+        if !self.turns_allowed || self.round_limit_reached {
             self.cancel_selection();
             return;
         }
@@ -6803,6 +8733,7 @@ impl BattlePresentationHost {
                 .ui
                 .selected_source()
                 .is_some_and(|source| self.guard_supported(source));
+        self.ui.set_flee_supported(self.flee_supported);
         let scene_hits = self.ui.selecting_scene_target().then(|| {
             self.arena
                 .target_hits(ui.io().display_size, ui.io().mouse_pos)
@@ -6815,10 +8746,16 @@ impl BattlePresentationHost {
             guard_supported,
             scene_hits,
         );
+        let [display_w, display_h] = ui.io().display_size;
+        if display_w.is_finite() && display_h.is_finite() && display_w >= 1. && display_h >= 1. {
+            self.feedback_viewport = [display_w as u32, display_h as u32];
+        }
         self.ui.draw_spell_names(
             ui,
             self.trial_casting.as_ref().map(|(data, _)| data.as_ref()),
         );
+        self.ui.draw_speech_bubble(ui);
+        self.ui.draw_feedbacks(ui, &self.feedback_draws);
         self.sync_selection_hold();
         if source_cancelled {
             self.commands.set_paused(self.round_limit_reached);
@@ -6901,6 +8838,10 @@ impl BattlePresentationHost {
         self.entry_finished
     }
 
+    pub fn time(&self) -> f32 {
+        self.time
+    }
+
     pub fn blocked(&self) -> Option<&str> {
         self.blocked.as_deref()
     }
@@ -6936,10 +8877,10 @@ impl BattlePresentationHost {
     }
 
     /// The native terminal selector supplies the phase, not a caller-chosen
-    /// victory. Verified post-attack party returns and enemy reactions
-    /// may overlap victory; other physical/casting ownership must drain first.
-    /// Released guard idles transfer after mode-driven command expiry;
-    /// in-flight group19 ownership remains gated.
+    /// victory. Verified post-attack party returns, enemy reactions, and active
+    /// party guard presentations (cancelled by victory 0x4f8af0 -> 0x4fcd50)
+    /// may overlap victory; other physical/casting ownership and defeat-side
+    /// in-flight group19 ownership must drain first.
     pub fn begin_ending(
         &mut self,
         assets: &crate::openpal3::asset_manager::AssetManager,
@@ -6948,11 +8889,16 @@ impl BattlePresentationHost {
         music: EndingMusicState,
     ) -> Result<()> {
         let pending_returns = self.pending_returns();
+        let active_party_guards: [Option<ActionId>; 5] =
+            std::array::from_fn(|slot| self.guards[slot].as_ref().map(GuardPresentation::id));
+        let pending_guards: [bool; 5] = active_party_guards.map(|id| id.is_some());
+        let pending_handoffs: [bool; 5] =
+            std::array::from_fn(|slot| pending_returns[slot] || pending_guards[slot]);
         let unsupported_pending =
             self.has_pending_presentations()
                 && (terminal.phase() != TerminalPhase::Victory
                     || self.queued.iter().any(Option::is_some)
-                    || self.guards.iter().any(Option::is_some)
+                    || self.guards[5..].iter().any(Option::is_some)
                     || self.casts.iter().any(Option::is_some)
                     || self.melees.iter().enumerate().any(|(slot, melee)| {
                         melee.is_some() && (slot >= 5 || !pending_returns[slot])
@@ -6960,9 +8906,15 @@ impl BattlePresentationHost {
                     || (0..5).any(|slot| {
                         !self.actor_tasks[slot].is_idle() || self.idle_reactions[slot].is_some()
                     }));
+        let unowned_defends = if terminal.phase() == TerminalPhase::Victory {
+            self.commands
+                .has_unowned_defend_presentations(&active_party_guards)
+        } else {
+            self.commands.has_pending_defend_presentations()
+        };
         if !self.entry_finished
             || self.blocked.is_some()
-            || self.commands.has_pending_defend_presentations()
+            || unowned_defends
             || unsupported_pending
             || self.ending.is_some()
             || !self.arena.scene.is_active()
@@ -6973,6 +8925,9 @@ impl BattlePresentationHost {
         for slot in 0..ACTOR_SLOTS {
             self.validate_guard_idle(slot)?;
             self.validate_preparation_idle(slot)?;
+            if let Some(guard) = &self.guards[slot] {
+                guard.validate_for_ending(&self.commands)?;
+            }
         }
         let ending = match (terminal.phase(), report) {
             (TerminalPhase::Victory, Some(report)) => BattleEndingHost::new_victory_with_handoffs(
@@ -6982,9 +8937,10 @@ impl BattlePresentationHost {
                 report,
                 self.time,
                 music,
-                pending_returns,
+                pending_handoffs,
                 std::array::from_fn(|slot| {
-                    self.guard_idle_playback[slot].is_some()
+                    !pending_guards[slot]
+                        && self.guard_idle_playback[slot].is_some()
                         && self
                             .commands
                             .battle()
@@ -6999,10 +8955,14 @@ impl BattlePresentationHost {
         };
         if terminal.phase() == TerminalPhase::Victory {
             self.prepare_victory_cleanup()?;
+            for guard in self.guards[..5].iter_mut().flatten() {
+                guard.cancel();
+            }
         } else {
             self.restore_defeat_opacity()?;
         }
         self.ending = Some(ending);
+        self.ending_ui = self.ui.skin().map(|skin| skin.result_overlays());
         self.preparation_idle_playback = [None; ACTOR_SLOTS];
         if terminal.phase() == TerminalPhase::Victory {
             self.guard_idle_playback = [None; ACTOR_SLOTS];
@@ -7058,6 +9018,11 @@ impl BattlePresentationHost {
             || self.casts[..5].iter().any(Option::is_some)
             || self.actor_tasks.iter().any(|tasks| !tasks.is_idle())
             || self.idle_reactions.iter().any(Option::is_some)
+    }
+
+    fn pending_ending_handoffs(&self) -> [bool; 5] {
+        let returns = self.pending_returns();
+        std::array::from_fn(|slot| returns[slot] || self.guards[slot].is_some())
     }
 
     fn pending_returns(&self) -> [bool; 5] {
@@ -7120,6 +9085,27 @@ impl BattlePresentationHost {
             return Err(CommandError::UnsupportedPresentation);
         }
         let id = self.commands.queue_defend(source)?;
+        self.queued[source] = Some(id);
+        Ok(id)
+    }
+
+    fn queue_flee_command(&mut self, source: usize) -> Result<ActionId, CommandError> {
+        if source >= 5
+            || !self.flee_supported
+            || !self.entry_finished
+            || self.blocked.is_some()
+            || self.ending.is_some()
+            || !self.turns_allowed
+            || self.round_limit_reached
+            || !self.arena.scene.is_active()
+            || self.queued[source].is_some()
+            || self.melees[source].is_some()
+            || self.guards[source].is_some()
+            || self.casts[source].is_some()
+        {
+            return Err(CommandError::NotReady);
+        }
+        let id = self.commands.queue_flee(source)?;
         self.queued[source] = Some(id);
         Ok(id)
     }
@@ -7427,19 +9413,35 @@ impl BattlePresentationHost {
             if self.blocked.is_some() {
                 return Ok(report);
             }
-            let pending_returns = self.pending_returns();
-            report.ending = Some(
-                self.ending
-                    .as_mut()
-                    .unwrap()
-                    .advance_to_with_pending_returns(
-                        now,
-                        self.commands.battle(),
-                        input,
-                        manage_music,
-                        pending_returns,
-                    )?,
-            );
+            let pending_handoffs = self.pending_ending_handoffs();
+            let ending_step = self
+                .ending
+                .as_mut()
+                .unwrap()
+                .advance_to_with_pending_returns(
+                    now,
+                    self.commands.battle(),
+                    input,
+                    manage_music,
+                    pending_handoffs,
+                )?;
+            if let Some(overlays) = &mut self.ending_ui {
+                match &ending_step.group {
+                    super::ending_presentation::EndingGroupStep::Victory(group_step) => {
+                        if let Some(group) = self
+                            .ending
+                            .as_ref()
+                            .and_then(BattleEndingHost::victory_presentation)
+                        {
+                            overlays.apply_victory(group, &group_step.events)?;
+                        }
+                    }
+                    super::ending_presentation::EndingGroupStep::Defeat(group_step) => {
+                        overlays.apply_defeat(&group_step.events);
+                    }
+                }
+            }
+            report.ending = Some(ending_step);
             return Ok(report);
         }
         if !self.entry_finished {
@@ -7457,9 +9459,9 @@ impl BattlePresentationHost {
             report.entry_finished = self.entry_finished;
             return Ok(report);
         }
-        let mut events = self
+        let mut items = self
             .commands
-            .advance_before_player_manager(now)
+            .advance_before_player_manager_items(now)
             .map_err(|error| anyhow::anyhow!("Cannot advance early battle commands: {error:?}"))?;
         self.ui.begin_command_frame();
         if !self.turns_allowed || self.round_limit_reached {
@@ -7474,35 +9476,94 @@ impl BattlePresentationHost {
             self.sync_selection_hold();
         }
         if let Some(command) = self.ui.take_pending() {
-            let result = match command {
-                BattleUiCommand::Attack { source, target } => {
-                    BattleUi::validate_attack_selection(&self.commands, source, target)
-                        .and_then(|_| self.queue_attack_command(source, target))
+            match command {
+                BattleUiCommand::SetAi { source, strategy } => {
+                    self.commands.set_actor_ai(source, strategy);
                 }
-                BattleUiCommand::Defend { source } => self.queue_defend_command(source),
-                BattleUiCommand::Spell {
-                    source,
-                    spell,
-                    targets,
-                } => self.queue_player_spell_command(source, spell, targets),
-            };
-            if result.is_err() && self.turns_allowed && !self.round_limit_reached {
-                self.ui
-                    .restore_rejected_command(&self.commands, command, self.actor_idle());
+                BattleUiCommand::SetLineup { role, formation } => {
+                    if self.commands.swap_party_formation(role, formation) {
+                        self.arena.sync_party_formations(self.commands.battle());
+                    }
+                }
+                BattleUiCommand::SetProtect { target, .. } => {
+                    self.commands.set_protect_target(target);
+                }
+                _ => {
+                    let result = match command {
+                        BattleUiCommand::Attack { source, target } => {
+                            BattleUi::validate_attack_selection(&self.commands, source, target)
+                                .and_then(|_| self.queue_attack_command(source, target))
+                        }
+                        BattleUiCommand::Defend { source } => self.queue_defend_command(source),
+                        BattleUiCommand::Flee { source } => self.queue_flee_command(source),
+                        BattleUiCommand::Spell {
+                            source,
+                            spell,
+                            targets,
+                        } => self.queue_player_spell_command(source, spell, targets),
+                        BattleUiCommand::SetAi { .. }
+                        | BattleUiCommand::SetLineup { .. }
+                        | BattleUiCommand::SetProtect { .. } => {
+                            unreachable!()
+                        }
+                    };
+                    if result.is_err() && self.turns_allowed && !self.round_limit_reached {
+                        self.ui.restore_rejected_command(
+                            &self.commands,
+                            command,
+                            self.actor_idle(),
+                        );
+                    }
+                    report.ui_command = Some(result);
+                }
             }
-            report.ui_command = Some(result);
+        }
+        if self.turns_allowed && !self.round_limit_reached && !self.ui.is_open() {
+            let idle = self.actor_idle();
+            let ai_ready: Vec<usize> = self
+                .commands
+                .ready_actors()
+                .filter(|&slot| {
+                    slot < 5
+                        && idle[slot]
+                        && self.commands.battle().actor(slot).is_some_and(|actor| {
+                            actor.ai.enabled && actor.ai.attack && !actor.unsupported_turn_effects
+                        })
+                })
+                .collect();
+            for source in ai_ready {
+                let targets = BattleUi::attack_targets(&self.commands, source);
+                if let Some(target) = super::target_selection::attack_default(
+                    self.commands.battle(),
+                    std::array::from_fn(|slot| targets.contains(&slot)),
+                ) {
+                    let _ = self.queue_attack_command(source, target);
+                }
+            }
         }
         self.sync_selection_hold();
         self.commands
             .set_paused(self.ui.is_open() || self.round_limit_reached);
-        events.extend(self.commands.expire_defends_for_mode(self.turns_allowed));
-        events.extend(
+        items.extend(
             self.commands
-                .advance_after_player_manager(now)
+                .expire_defends_for_mode(self.turns_allowed)
+                .into_iter()
+                .map(RootScanItem::Event),
+        );
+        items.extend(
+            self.commands
+                .advance_after_player_manager_items(now)
                 .map_err(|error| anyhow::anyhow!("Cannot advance battle clock: {error:?}"))?,
         );
         let mut expired_guards = vec![];
-        for event in events {
+        for item in items {
+            let event = match item {
+                RootScanItem::Completed(id) => {
+                    self.retire_command_group(id);
+                    continue;
+                }
+                RootScanItem::Event(event) => event,
+            };
             match event {
                 CommandEvent::Started { id, source, .. } if Some(id) == self.queued[source] => {
                     self.queued[source] = None;
@@ -7514,12 +9575,28 @@ impl BattlePresentationHost {
                     if let Some(reaction) = &self.idle_reactions[source] {
                         reaction.validate(self.commands.battle())?;
                     }
+                    let group_id = self.allocate_live_group(
+                        11,
+                        source,
+                        false,
+                        5,
+                        id,
+                        LiveGroup::Melee { slot: source, id },
+                    )?;
                     let tasks = std::mem::take(&mut self.actor_tasks[source]);
-                    self.melees[source] = Some(self.arena.start_melee_with_tasks(
+                    let melee = match self.arena.start_melee_with_tasks_and_owner(
                         &mut self.commands,
                         id,
+                        u64::from(group_id.generation),
                         tasks,
-                    )?);
+                    ) {
+                        Ok(melee) => melee,
+                        Err(error) => {
+                            self.retire_command_group(id);
+                            return Err(error);
+                        }
+                    };
+                    self.melees[source] = Some(melee);
                     self.idle_reactions[source] = None;
                     self.reaction_playback[source] = None;
                     self.guard_idle_playback[source] = None;
@@ -7543,13 +9620,29 @@ impl BattlePresentationHost {
                     if let Some(reaction) = &self.idle_reactions[source] {
                         reaction.validate(self.commands.battle())?;
                     }
+                    let group_id = self.allocate_live_group(
+                        19,
+                        source,
+                        true,
+                        3,
+                        id,
+                        LiveGroup::Guard { slot: source, id },
+                    )?;
                     let tasks = std::mem::take(&mut self.actor_tasks[source]);
-                    self.guards[source] = Some(GuardPresentation::new(
+                    let guard = match GuardPresentation::new_with_owner(
                         &self.commands,
                         id,
+                        u64::from(group_id.generation),
                         self.arena.actor(source).context("Missing guard entity")?,
                         tasks,
-                    )?);
+                    ) {
+                        Ok(guard) => guard,
+                        Err(error) => {
+                            self.retire_command_group(id);
+                            return Err(error);
+                        }
+                    };
+                    self.guards[source] = Some(guard);
                     self.idle_reactions[source] = None;
                     self.reaction_playback[source] = None;
                     self.guard_idle_playback[source] = None;
@@ -7572,16 +9665,32 @@ impl BattlePresentationHost {
                     if let Some(reaction) = &self.idle_reactions[source] {
                         reaction.validate(self.commands.battle())?;
                     }
+                    let group_id = self.allocate_live_group(
+                        14,
+                        source,
+                        false,
+                        7,
+                        id,
+                        LiveGroup::Cast { slot: source, id },
+                    )?;
                     let (data, links) = self.trial_casting.as_ref().unwrap();
-                    self.casts[source] = Some(CastingPresentation::new(
+                    let cast = match CastingPresentation::new_with_owner(
                         &mut self.commands,
                         id,
+                        u64::from(group_id.generation),
                         self.arena.actor(source).context("Missing casting entity")?,
                         std::mem::take(&mut self.actor_tasks[source]),
                         now,
                         links,
                         data,
-                    )?);
+                    ) {
+                        Ok(cast) => cast,
+                        Err(error) => {
+                            self.retire_command_group(id);
+                            return Err(error);
+                        }
+                    };
+                    self.casts[source] = Some(cast);
                     self.queued[source] = None;
                     self.idle_reactions[source] = None;
                     self.reaction_playback[source] = None;
@@ -7596,7 +9705,47 @@ impl BattlePresentationHost {
                         .unwrap();
                     self.queued[source] = None;
                 }
+                CommandEvent::FleePreparing { id, source } if self.queued[source] == Some(id) => {}
+                CommandEvent::FleeReady { id, source } if self.queued[source] == Some(id) => {
+                    self.queued[source] = None;
+                    let escaped = self
+                        .commands
+                        .resolve_flee(id, false, self.no_flee)
+                        .map_err(|error| anyhow::anyhow!("Flee resolution failed: {error:?}"))?;
+                    // Native 0x500ef9 -> 0x5024d0: 3.0s (0x40400000) banner on [CBUI+0x430].
+                    if let Some((prev_source, prev_text, prev_start, mut prev_banner)) =
+                        self.flee_banner.take()
+                    {
+                        let step = prev_banner.advance(now, prev_start, 3.0, true, false);
+                        self.ui.apply_banner_text(prev_source, &prev_text, step);
+                    }
+                    let caption = if escaped {
+                        self.flee_labels.0.clone()
+                    } else {
+                        self.flee_labels.1.clone()
+                    };
+                    let mut banner = super::spell_name::SpellName::default();
+                    let step = banner.advance(now, now, 3.0, false, false);
+                    self.ui.apply_banner_text(source, &caption, step);
+                    if !step.finished {
+                        self.flee_banner = Some((source, caption, now, banner));
+                    }
+                    if escaped {
+                        report.escaped = true;
+                        self.commands.set_running(false);
+                    }
+                }
+                CommandEvent::FleeCancelled { id, source } if self.queued[source] == Some(id) => {
+                    self.queued[source] = None;
+                }
                 _ => bail!("Unexpected command in physical presentation host"),
+            }
+        }
+        if let Some((source, text, start, mut banner)) = self.flee_banner.take() {
+            let step = banner.advance(now, start, 3.0, false, false);
+            self.ui.apply_banner_text(source, &text, step);
+            if !step.finished {
+                self.flee_banner = Some((source, text, start, banner));
             }
         }
         for source in expired_guards {
@@ -7682,12 +9831,19 @@ impl BattlePresentationHost {
 
     fn accept_rendered_turns(&mut self, report: &mut PresentationHostStep) -> Result<()> {
         if self.blocked.is_none() {
+            let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
+            let gates = TurnGates {
+                actor_idle: self.actor_idle(),
+                ui_open: self.ui.is_open(),
+                external_mode_allows_turns: self.turns_allowed,
+            };
+            let now = self.time;
+            let groups = &mut self.groups;
+            let feedbacks = &mut self.feedbacks;
             let turns = self
                 .commands
-                .accept_turns(TurnGates {
-                    actor_idle: self.actor_idle(),
-                    ui_open: self.ui.is_open(),
-                    external_mode_allows_turns: self.turns_allowed,
+                .accept_turns_with_notices(gates, visible, |root, target, notice| {
+                    publish_feedback_group(groups, feedbacks, root, target, notice, now)
                 })
                 .map_err(|error| anyhow::anyhow!("Cannot accept rendered actor turn: {error:?}"))?;
             self.round_limit_reached |= turns.round_limit_reached;
@@ -7730,108 +9886,225 @@ impl BattlePresentationHost {
                 self.advance_unowned(slot, report)?;
             }
         }
-        for slot in 0..ACTOR_SLOTS {
-            if self.casts[slot].is_some() {
-                // Earlier physical markers in this scan may have killed this
-                // caster. Publish that state before admitting a timed packet.
-                for (slot, disabled) in self.commands.normalize_resources().into_iter().enumerate()
-                {
-                    report.disabled[slot] |= disabled;
-                }
-                let at_rest = self.at_rest()?;
-                let current = self.casts[slot].as_mut().unwrap();
-                let (data, _) = self
-                    .trial_casting
-                    .as_ref()
-                    .context("Missing casting data")?;
-                let mut step = current.advance(
-                    &mut self.commands,
-                    self.time,
-                    at_rest,
-                    data,
-                    names_suppressed,
-                )?;
-                self.ui.advance_spell_name(slot, step.spell_id, step.name);
-                if let Some(reaction) = step.reaction.take() {
-                    report.reactions.push((slot, reaction));
-                }
-                if step.finished {
-                    self.actor_tasks[slot] = current.take_tasks();
-                    self.casts[slot] = None;
-                }
-                self.apply_death_presentations()?;
-                let recipients: Vec<_> = step
-                    .callback
-                    .as_ref()
-                    .and_then(|callback| callback.effect.as_ref())
-                    .map(|effect| {
-                        effect
-                            .targets
-                            .iter()
-                            // 0x4f2eef adds the actor callback only for negative damage.
-                            // Poison application alone does not play a hit animation.
-                            .filter(|target| !target.missed && target.hp_change < 0)
-                            .map(|target| target.target)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for (slot, disabled) in self.commands.normalize_resources().into_iter().enumerate()
-                {
-                    report.disabled[slot] |= disabled;
-                }
-                for target in recipients {
-                    self.receive_damage(target)?;
-                }
-                report.casts.push((slot, step));
+        // Native 4fca80 scans groups in ascending group-slot order (0..256),
+        // not actor-slot order. Clearing the text queue precedes 4fca80, and
+        // scanning live slots preserves same-scan later-slot execution vs
+        // deferred earlier-hole callbacks.
+        self.feedback_draws.clear();
+        let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
+        for group_slot in 0..256 {
+            if self.groups.retire_if_finished_at(group_slot).is_some() {
+                self.feedbacks[group_slot] = None;
                 continue;
             }
-            if let Some(current) = &mut self.guards[slot] {
-                let mut step = current.advance(&mut self.commands)?;
-                if let Some(reaction) = step.reaction.take() {
-                    report.reactions.push((slot, reaction));
-                }
-                if step.finished {
-                    self.actor_tasks[slot] = current.take_tasks();
-                    self.guards[slot] = None;
-                    self.guard_idle_playback[slot] = Some(self.actor_playback(slot)?);
-                }
-                report.guards.push((slot, step));
-                continue;
-            }
-            let Some(current) = &mut self.melees[slot] else {
+            let Some((group_id, live)) = self.groups.running_at(group_slot) else {
                 continue;
             };
-            if let Some((source, target)) = current.pending_approach() {
-                current.refresh_approach(self.arena.melee_contact(
-                    self.commands.battle(),
-                    source,
-                    target,
-                )?)?;
+            match live {
+                LiveGroup::Cast { slot, .. } => {
+                    if self.casts[slot].is_none() {
+                        continue;
+                    }
+                    // Earlier physical markers in this scan may have killed this
+                    // caster. Publish that state before admitting a timed packet.
+                    for (slot, disabled) in
+                        self.commands.normalize_resources().into_iter().enumerate()
+                    {
+                        report.disabled[slot] |= disabled;
+                    }
+                    let at_rest = self.at_rest()?;
+                    let current = self.casts[slot].as_mut().unwrap();
+                    let target = current.target();
+                    let (data, _) = self
+                        .trial_casting
+                        .as_ref()
+                        .context("Missing casting data")?;
+                    let now = self.time;
+                    let groups = &mut self.groups;
+                    let feedbacks = &mut self.feedbacks;
+                    let mut step = current.advance_with_notices(
+                        &mut self.commands,
+                        now,
+                        at_rest,
+                        data,
+                        names_suppressed,
+                        visible,
+                        |root, target, notice| {
+                            publish_feedback_group(groups, feedbacks, root, target, notice, now)
+                        },
+                    )?;
+                    if !step.visuals.is_empty()
+                        && let Some(effects) = &mut self.effects
+                    {
+                        let spell = data.magic(step.spell_id).context("Unknown spell visual")?;
+                        for &stage in &step.visuals {
+                            effects.spawn_stage(
+                                self.arena.visual_anchors(),
+                                stage,
+                                slot,
+                                target,
+                                spell,
+                            )?;
+                        }
+                    }
+                    self.ui.advance_spell_name(slot, step.spell_id, step.name);
+                    if let Some(reaction) = step.reaction.take() {
+                        report.reactions.push((slot, reaction));
+                    }
+                    if step.finished {
+                        self.actor_tasks[slot] = current.take_tasks();
+                        self.casts[slot] = None;
+                        self.groups.complete_group(group_id, 0);
+                    }
+                    self.apply_death_presentations()?;
+                    let recipients: Vec<_> = step
+                        .callback
+                        .as_ref()
+                        .and_then(|callback| callback.effect.as_ref())
+                        .map(|effect| {
+                            effect
+                                .targets
+                                .iter()
+                                // 0x4f2eef adds the actor callback only for negative damage.
+                                // Poison application alone does not play a hit animation.
+                                .filter(|target| !target.missed && target.hp_change < 0)
+                                .map(|target| target.target)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (slot, disabled) in
+                        self.commands.normalize_resources().into_iter().enumerate()
+                    {
+                        report.disabled[slot] |= disabled;
+                    }
+                    for target in recipients {
+                        self.receive_damage(target)?;
+                    }
+                    report.casts.push((slot, step));
+                }
+                LiveGroup::Guard { slot, id } => {
+                    let Some(current) = &mut self.guards[slot] else {
+                        continue;
+                    };
+                    let mut step = current.advance(&mut self.commands)?;
+                    if let Some(reaction) = step.reaction.take() {
+                        report.reactions.push((slot, reaction));
+                    }
+                    if step.finished {
+                        self.actor_tasks[slot] = current.take_tasks();
+                        self.guards[slot] = None;
+                        self.groups.complete_group(group_id, 0);
+                        self.command_groups.remove(&id);
+                        if !step.cancelled {
+                            self.guard_idle_playback[slot] = Some(self.actor_playback(slot)?);
+                        }
+                    }
+                    report.guards.push((slot, step));
+                }
+                LiveGroup::Melee { slot, id } => {
+                    let Some(current) = &mut self.melees[slot] else {
+                        continue;
+                    };
+                    if let Some((source, target)) = current.pending_approach() {
+                        current.refresh_approach(self.arena.melee_contact(
+                            self.commands.battle(),
+                            source,
+                            target,
+                        )?)?;
+                    }
+                    let now = self.time;
+                    let groups = &mut self.groups;
+                    let feedbacks = &mut self.feedbacks;
+                    let step = current.advance_with_notices(
+                        &mut self.commands,
+                        delta_sec,
+                        true,
+                        || false,
+                        visible,
+                        |root, target, notice| {
+                            publish_feedback_group(groups, feedbacks, root, target, notice, now)
+                        },
+                    )?;
+                    if step.cancelled {
+                        self.blocked = Some(
+                            step.failure
+                                .clone()
+                                .unwrap_or_else(|| "Invalidated melee presentation".into()),
+                        );
+                        self.commands.set_active(false);
+                        self.commands.set_running(false);
+                    }
+                    if step.released_reaction.is_some()
+                        || (step.finished && !current.death_released())
+                    {
+                        self.actor_tasks[slot] = current.take_tasks();
+                    }
+                    if step.cancelled {
+                        self.melees[slot] = None;
+                        self.retire_command_group(id);
+                    } else if step.finished {
+                        self.melees[slot] = None;
+                        self.groups.complete_group(group_id, 0);
+                    }
+                    if step.cancelled {
+                        self.cancel_selection();
+                    }
+                    self.apply_death_presentations()?;
+                    report.melees.push((slot, step));
+                    if self.blocked.is_some() {
+                        break;
+                    }
+                }
+                LiveGroup::Feedback { slot, kind } => {
+                    let Some(feedback) = self.feedbacks[group_slot].as_mut() else {
+                        continue;
+                    };
+                    let anchor = match kind {
+                        FeedbackKind::Number { .. } => self
+                            .arena
+                            .actor(slot)
+                            .map(|entity| entity.transform().borrow().position())
+                            .or(self.arena.rest_positions[slot]),
+                        FeedbackKind::Money { .. } => {
+                            self.arena.rest_positions[slot].or_else(|| {
+                                self.arena
+                                    .actor(slot)
+                                    .map(|entity| entity.transform().borrow().position())
+                            })
+                        }
+                    };
+                    if let Some(pos) = anchor {
+                        let camera = self.arena.scene.camera();
+                        if let Some(draw) = feedback.advance(
+                            self.time,
+                            [pos.x, pos.y, pos.z],
+                            &mut self.feedback_offsets[slot],
+                            self.commands.rng_mut(),
+                            |world| project_world_to_ndc(&camera, world),
+                            self.feedback_viewport,
+                        ) {
+                            self.feedback_draws.push(FloatingFeedback {
+                                slot,
+                                text: kind.text(&self.money_suffix),
+                                position: draw.position,
+                                color: draw.color,
+                            });
+                        }
+                    }
+                    if feedback.finished() {
+                        self.groups.finish_first_callback(group_id, 0);
+                    }
+                }
             }
-            let step = current.advance(&mut self.commands, delta_sec, true, || false)?;
-            if step.cancelled {
-                self.blocked = Some(
-                    step.failure
-                        .clone()
-                        .unwrap_or_else(|| "Invalidated melee presentation".into()),
-                );
-                self.commands.set_active(false);
-                self.commands.set_running(false);
-            }
-            if step.released_reaction.is_some() || (step.finished && !current.death_released()) {
-                self.actor_tasks[slot] = current.take_tasks();
-            }
-            if step.finished {
-                self.melees[slot] = None;
-            }
-            if step.cancelled {
-                self.cancel_selection();
-            }
-            self.apply_death_presentations()?;
-            report.melees.push((slot, step));
-            if self.blocked.is_some() {
-                break;
-            }
+        }
+        // Native 503cf0 decays stacking offsets after the group scan.
+        decay_offsets(&mut self.feedback_offsets, delta_sec);
+        if let Some(effects) = &mut self.effects {
+            let cues = effects
+                .world
+                .advance_to(self.time)
+                .map_err(|error| anyhow::anyhow!("Effect world failed: {error:?}"))?;
+            report.effect_audio.extend(cues);
         }
         for (slot, disabled) in self.commands.normalize_resources().into_iter().enumerate() {
             report.disabled[slot] |= disabled;
@@ -7905,14 +10178,52 @@ impl BattlePresentationHost {
         }
     }
 
+    fn allocate_live_group(
+        &mut self,
+        kind: i32,
+        source: usize,
+        auto_release: bool,
+        callbacks: usize,
+        action_id: ActionId,
+        payload: LiveGroup,
+    ) -> Result<GroupId> {
+        let mut packet = [0u32; 11];
+        packet[2] = source as u32;
+        let group_id = self
+            .groups
+            .allocate(kind, Some(packet), auto_release, &mut self.commands)
+            .context("Presentation group pool exhausted")?;
+        for index in 0..callbacks {
+            let callback = if index + 1 == callbacks {
+                GroupCallback::ActorReturn(payload)
+            } else {
+                GroupCallback::Function(payload)
+            };
+            self.groups
+                .register(group_id, callback, -1., 0., &mut self.commands)
+                .context("Cannot register live presentation callback")?;
+        }
+        assert!(self.groups.start(group_id, self.time));
+        self.command_groups.insert(action_id, group_id);
+        Ok(group_id)
+    }
+
+    fn retire_command_group(&mut self, id: ActionId) {
+        if let Some(group_id) = self.command_groups.remove(&id) {
+            self.groups.retire(group_id);
+        }
+    }
+
     fn apply_death_presentations(&mut self) -> Result<()> {
         for (slot, died) in self.commands.take_deaths().into_iter().enumerate() {
             if died {
                 self.ui.notify_death(slot);
                 if let Some(guard) = &mut self.guards[slot] {
+                    let guard_id = guard.id();
                     guard.cancel_for_death(&mut self.commands)?;
                     self.actor_tasks[slot] = guard.take_tasks();
                     self.guards[slot] = None;
+                    self.retire_command_group(guard_id);
                 }
                 restore_death_opacity(&self.arena.actor(slot).context("Missing death actor")?)?;
             }

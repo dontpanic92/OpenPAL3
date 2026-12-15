@@ -39,10 +39,17 @@ impl SpellName {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BannerCaption {
+    Spell(u32),
+    Text(String),
+}
+
 #[derive(Default)]
 pub(super) struct SpellNameBanners {
     owners: [usize; 2],
     spells: [Option<u32>; 2],
+    captions: [Option<BannerCaption>; 2],
 }
 
 impl SpellNameBanners {
@@ -53,6 +60,7 @@ impl SpellNameBanners {
             self.owners[side] += 1;
             if spell != 0 {
                 self.spells[side] = Some(spell);
+                self.captions[side] = Some(BannerCaption::Spell(spell));
             }
         }
         if step.hide {
@@ -60,10 +68,34 @@ impl SpellNameBanners {
         }
     }
 
+    pub fn apply_text(&mut self, source: usize, text: &str, step: SpellNameStep) {
+        let side = usize::from(source >= 5);
+        if step.show {
+            self.owners[side] += 1;
+            if !text.is_empty() {
+                self.captions[side] = Some(BannerCaption::Text(text.to_string()));
+            }
+        }
+        if step.hide {
+            self.owners[side] = self.owners[side].saturating_sub(1);
+        }
+    }
+
+    #[cfg(test)]
     pub fn visible(&self) -> [Option<u32>; 2] {
         std::array::from_fn(|side| {
             // ID0 skips caption assignment, not the native widget's visibility claim.
             (self.owners[side] > 0).then_some(self.spells[side].unwrap_or(0))
+        })
+    }
+
+    pub fn visible_captions(&self) -> [Option<BannerCaption>; 2] {
+        std::array::from_fn(|side| {
+            (self.owners[side] > 0).then(|| {
+                self.captions[side]
+                    .clone()
+                    .unwrap_or(BannerCaption::Spell(self.spells[side].unwrap_or(0)))
+            })
         })
     }
 }

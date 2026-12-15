@@ -194,8 +194,11 @@ pub struct EndingOverlay {
 
 impl EndingOverlay {
     pub fn load(assets: &AssetManager, uploader: &SpriteUploader) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Ending overlay is only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Ending overlay is only verified for PAL3 and PAL3A");
         }
         let load = |name| -> Result<_> {
             let bytes = assets

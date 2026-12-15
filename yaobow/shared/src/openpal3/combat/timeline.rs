@@ -78,6 +78,15 @@ impl InitiativeTimeline {
         }
     }
 
+    /// Native 0x4db660: recomputes ready/action step rates after Speed Up/Down changes.
+    pub fn update_speed(&mut self, slot: usize, speed: i32) {
+        if let Some(meter) = self.meters.get_mut(slot).and_then(Option::as_mut) {
+            let rate = speed.wrapping_add(4).wrapping_mul(5) as u8;
+            meter.ready_rate = rate;
+            meter.action_rate = rate;
+        }
+    }
+
     pub fn meter(&self, slot: usize) -> Option<&InitiativeMeter> {
         self.meters.get(slot)?.as_ref()
     }

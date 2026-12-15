@@ -23,8 +23,11 @@ pub struct RewardLabels {
 
 impl RewardLabels {
     pub fn load(assets: &AssetManager) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Reward labels are only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Reward labels are only verified for PAL3 and PAL3A");
         }
         Self::parse(
             &assets
@@ -125,8 +128,11 @@ pub struct RewardNoticeOverlay {
 
 impl RewardNoticeOverlay {
     pub fn load(assets: &AssetManager, uploader: &SpriteUploader) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Reward notices are only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Reward notices are only verified for PAL3 and PAL3A");
         }
         let bytes = assets
             .vfs()

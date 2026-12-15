@@ -15,6 +15,8 @@ use super::{
     CombatRng,
     arena::{ArenaConfig, BattleArena, party_battle_model},
     commands::BattleCommands,
+    ending_music::EndingMusicState,
+    ending_ui::EndingUiInput,
     lifecycle::{
         BattleId, BattleOutcome, BattleReturn, BattleTerminal, StoryBattleRequest, TerminalPhase,
     },
@@ -266,6 +268,7 @@ impl ActiveTrial {
             entry,
         )?);
         host.enable_trial_casting(&assets)?;
+        host.set_inventory(state.persistent_state().inventory().clone());
         host.set_max_rounds(request.settings.max_rounds);
         Ok(Self {
             id: request.id,
@@ -317,21 +320,53 @@ impl ActiveTrial {
                     true,
                 )
                 .map_err(|error| anyhow::anyhow!("Cannot settle combat trial: {error:?}"))?;
-                if let Some(result_ui) = &mut self.result_ui {
-                    result_ui.start(outcome, plan.report(), &state.asset_mgr().stats_data())?;
-                }
+                let live_ending = if self.result_ui.is_some() {
+                    let report = (outcome == BattleOutcome::Victory).then_some(plan.report());
+                    match self.host.begin_ending(
+                        &state.asset_mgr(),
+                        &self.terminal,
+                        report,
+                        EndingMusicState::default(),
+                    ) {
+                        Ok(()) => {
+                            self.result_ui = None;
+                            self.host.draw_trial_ui(ui, &self.names);
+                            true
+                        }
+                        Err(reason) => {
+                            log::info!(
+                                "PAL3 combat trial live ending deferred ({reason:#}); using standalone result UI"
+                            );
+                            if let Some(result_ui) = &mut self.result_ui {
+                                result_ui.start(
+                                    outcome,
+                                    plan.report(),
+                                    &state.asset_mgr().stats_data(),
+                                )?;
+                            }
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
                 self.result = Some((outcome, plan));
                 super::weapons::synchronize(&scene);
                 scene.set_active(false);
                 log::info!(
                     "PAL3 combat trial result staged: {:?}, {outcome:?}; {}",
                     self.id,
-                    if self.result_ui.is_some() {
+                    if live_ending {
+                        "live 3D + native UI ending"
+                    } else if self.result_ui.is_some() {
                         "native UI presentation"
                     } else {
                         "awaiting confirmation"
                     }
                 );
+                if live_ending {
+                    return Ok(None);
+                }
             } else {
                 self.host
                     .queue_ready_trial_enemies(&state.asset_mgr().stats_data())?;
@@ -346,7 +381,39 @@ impl ActiveTrial {
             }
         }
         let (outcome, plan) = self.result.as_ref().unwrap();
-        let confirmed = if let Some(result_ui) = &mut self.result_ui {
+        let confirmed = if self.host.ending().is_some() {
+            scene.set_active(true);
+            let input = EndingUiInput {
+                pressed: ui.is_mouse_clicked(imgui::MouseButton::Left)
+                    || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
+                    || ui.is_key_pressed_no_repeat(imgui::Key::Space),
+                ..Default::default()
+            };
+            let step = self
+                .host
+                .advance_with_ending_input(f64::from(delta), input, true)?;
+            step.play_motion_audio(state)?;
+            if let Some(ending) = &step.ending {
+                ending.play_audio(state)?;
+            }
+            let now = self.host.time();
+            let _ = self.host.advance_ending_rows_to(now)?;
+            self.host.advance_ending_gauges(delta)?;
+            if let Some(reason) = self.host.blocked() {
+                bail!("Battle ending stopped: {reason}");
+            }
+            self.host.draw_trial_ui(ui, &self.names);
+            if delta > 0. {
+                scene.update(delta);
+            }
+            let signals = self
+                .host
+                .ending_terminal_signals()
+                .context("Missing ending terminal signals")?;
+            super::weapons::synchronize(&scene);
+            scene.set_active(false);
+            self.terminal.finish(signals).is_some()
+        } else if let Some(result_ui) = &mut self.result_ui {
             result_ui.advance_and_draw(state, ui, delta)?
         } else {
             let mut confirmed = false;
@@ -939,6 +1006,45 @@ mod tests {
                                 .unwrap();
                         assert!(active.host.select_attack_target(target));
                         attacks += 1;
+                    } else if native_ui && active.result.is_none() {
+                        if outcome == BattleOutcome::Defeat && !xue_trial {
+                            // Keep slot 0 unguarded so Defeat fixtures take full enemy damage
+                            // instead of pausing the timeline on an auto-opened wheel or defending.
+                            active
+                                .host
+                                .commands_mut_for_test()
+                                .battle_mut_for_test()
+                                .timeline_mut()
+                                .set_progress(0, 0, 0, false);
+                            active.host.cancel_selection();
+                        } else if let Some(open) = active.host.command_ui().selected_source() {
+                            // With BattleUiSkin installed, native PAL3 auto-opens the command wheel
+                            // for ready party slots and pauses the timeline until the player acts;
+                            // hold non-source slots (or yield while waiting for enemy turns / round limits).
+                            if open != source {
+                                let timeline = active
+                                    .host
+                                    .commands_mut_for_test()
+                                    .battle_mut_for_test()
+                                    .timeline_mut();
+                                timeline.set_progress(open, 0, 0, false);
+                                timeline.hold_actor(open, true);
+                                active.host.cancel_selection();
+                            } else if !active.host.select_defend() {
+                                active
+                                    .host
+                                    .commands_mut_for_test()
+                                    .battle_mut_for_test()
+                                    .timeline_mut()
+                                    .set_progress(
+                                        open,
+                                        crate::openpal3::combat::timeline::READY_THRESHOLD - 1,
+                                        0,
+                                        false,
+                                    );
+                                active.host.cancel_selection();
+                            }
+                        }
                     }
                 }
                 driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
@@ -1105,21 +1211,35 @@ mod tests {
                 .report()
                 .clone();
             if native_ui {
-                let result = driver.active.as_mut().unwrap().result_ui.as_mut().unwrap();
-                let clock = result.time_for_test();
+                let active = driver.active.as_ref().unwrap();
+                let live_ending = active.host.ending().is_some();
+                if cast_stage.is_some() {
+                    assert!(
+                        !live_ending && active.result_ui.is_some(),
+                        "mid-cast max_rounds must stay on standalone result UI"
+                    );
+                } else if outcome == BattleOutcome::Victory && !xue_trial {
+                    assert!(
+                        live_ending && active.result_ui.is_none(),
+                        "ordinary victory must use live 3D + native UI ending"
+                    );
+                }
+                let clock = if live_ending {
+                    Some(active.host.time())
+                } else {
+                    active.result_ui.as_ref().unwrap().time_for_test()
+                };
                 for _ in 0..3 {
                     driver.update(&mut state, &scenes, context.frame(), 0.);
                     context.render();
                 }
+                let after_pause = driver.active.as_ref().unwrap();
                 assert_eq!(
-                    driver
-                        .active
-                        .as_ref()
-                        .unwrap()
-                        .result_ui
-                        .as_ref()
-                        .unwrap()
-                        .time_for_test(),
+                    if live_ending {
+                        Some(after_pause.host.time())
+                    } else {
+                        after_pause.result_ui.as_ref().unwrap().time_for_test()
+                    },
                     clock,
                 );
                 assert_eq!(persistent.borrow().battle_fields(), before);

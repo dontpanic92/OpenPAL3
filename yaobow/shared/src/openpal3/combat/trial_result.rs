@@ -45,16 +45,88 @@ impl ResultArtwork {
         })
     }
 
-    pub(super) fn presentation(self: &Rc<Self>) -> TrialResultUi {
-        TrialResultUi {
+    pub(super) fn overlays(self: &Rc<Self>) -> EndingUiOverlays {
+        EndingUiOverlays {
+            artwork: self.clone(),
             ending: self.ending.clone(),
             gains: self.gains.clone(),
             rewards: self.rewards.clone(),
-            artwork: self.clone(),
+        }
+    }
+
+    pub(super) fn presentation(self: &Rc<Self>) -> TrialResultUi {
+        TrialResultUi {
+            overlays: self.overlays(),
             group: None,
             music: EndingMusicState::default(),
             time: None,
         }
+    }
+}
+
+pub(super) struct EndingUiOverlays {
+    artwork: Rc<ResultArtwork>,
+    ending: EndingOverlay,
+    gains: GainNoticeOverlay,
+    rewards: RewardNoticeOverlay,
+}
+
+impl EndingUiOverlays {
+    pub(super) fn apply_victory(
+        &mut self,
+        group: &VictoryPresentation,
+        events: &[VictoryEvent],
+    ) -> Result<()> {
+        for event in events {
+            match event {
+                VictoryEvent::Ui(step) => self.ending.apply(step),
+                VictoryEvent::Gain { index, step } => {
+                    self.gains.apply(
+                        group.gain_notice(*index).context("Missing gain notice")?,
+                        step,
+                    );
+                }
+                VictoryEvent::Reward { index, step } => {
+                    self.rewards.apply(
+                        group
+                            .reward_notice(*index)
+                            .context("Missing reward notice")?,
+                        step,
+                    );
+                }
+                VictoryEvent::Music(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_defeat(&mut self, events: &[EndingEvent]) {
+        for event in events {
+            if let EndingEvent::Ui(step) = event {
+                self.ending.apply(step);
+            }
+        }
+    }
+
+    pub(super) fn draw(&self, ui: &imgui::Ui, victory: Option<&VictoryPresentation>) -> Result<()> {
+        let [width, height] = ui.io().display_size;
+        if !width.is_finite() || !height.is_finite() {
+            bail!("Invalid result UI viewport");
+        }
+        let scale = (width / 800.).min(height / 600.);
+        if scale > 0. {
+            let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
+            let mut textures = self.artwork.textures.borrow_mut();
+            self.ending.draw(ui, &mut *textures, origin, scale)?;
+            if let Some(group) = victory {
+                self.artwork
+                    .experience
+                    .draw(group.panel(), ui, &mut *textures, origin, scale)?;
+                self.gains.draw(ui, &mut *textures, origin, scale)?;
+                self.rewards.draw(ui, &mut *textures, origin, scale)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -66,10 +138,7 @@ enum ResultGroup {
 /// Read-only UI groups on the trial's frozen arena, not the native actor,
 /// camera or in-flight casting handoff. Settlement remains owned by the trial.
 pub(super) struct TrialResultUi {
-    artwork: Rc<ResultArtwork>,
-    ending: EndingOverlay,
-    gains: GainNoticeOverlay,
-    rewards: RewardNoticeOverlay,
+    overlays: EndingUiOverlays,
     group: Option<ResultGroup>,
     music: EndingMusicState,
     time: Option<f32>,
@@ -94,8 +163,8 @@ impl TrialResultUi {
             BattleOutcome::Victory => ResultGroup::Victory(VictoryPresentation::new(
                 0.,
                 report,
-                &self.artwork.gain_labels,
-                &self.artwork.reward_labels,
+                &self.overlays.artwork.gain_labels,
+                &self.overlays.artwork.reward_labels,
                 data,
             )?),
             BattleOutcome::Defeat => ResultGroup::Defeat(DefeatPresentation::new(0.)?),
@@ -128,31 +197,15 @@ impl TrialResultUi {
         let finished = match group {
             ResultGroup::Victory(group) => {
                 let step = group.advance_to(now, input, true, true, &mut self.music)?;
+                self.overlays.apply_victory(group, &step.events)?;
                 for event in &step.events {
                     match event {
-                        VictoryEvent::Ui(step) => {
-                            self.ending.apply(step);
-                            step.play_audio(state)?;
-                        }
+                        VictoryEvent::Ui(step) => step.play_audio(state)?,
                         VictoryEvent::Music(step) => {
                             step.apply(&mut [Some(state.bgm_source()), None, None]);
                         }
-                        VictoryEvent::Gain { index, step } => {
-                            self.gains.apply(
-                                group.gain_notice(*index).context("Missing gain notice")?,
-                                step,
-                            );
-                            step.play_audio(state)?;
-                        }
-                        VictoryEvent::Reward { index, step } => {
-                            self.rewards.apply(
-                                group
-                                    .reward_notice(*index)
-                                    .context("Missing reward notice")?,
-                                step,
-                            );
-                            step.play_audio(state)?;
-                        }
+                        VictoryEvent::Gain { step, .. } => step.play_audio(state)?,
+                        VictoryEvent::Reward { step, .. } => step.play_audio(state)?,
                     }
                 }
                 group.advance_rows_to(now, true)?;
@@ -162,12 +215,10 @@ impl TrialResultUi {
             }
             ResultGroup::Defeat(group) => {
                 let step = group.advance_to(now, input, true, true, &mut self.music)?;
+                self.overlays.apply_defeat(&step.events);
                 for event in &step.events {
                     match event {
-                        EndingEvent::Ui(step) => {
-                            self.ending.apply(step);
-                            step.play_audio(state)?;
-                        }
+                        EndingEvent::Ui(step) => step.play_audio(state)?,
                         EndingEvent::Music(step) => {
                             step.apply(&mut [Some(state.bgm_source()), None, None]);
                         }
@@ -176,23 +227,11 @@ impl TrialResultUi {
                 !step.active
             }
         };
-        let [width, height] = ui.io().display_size;
-        if !width.is_finite() || !height.is_finite() {
-            bail!("Invalid result UI viewport");
-        }
-        let scale = (width / 800.).min(height / 600.);
-        if scale > 0. {
-            let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
-            let mut textures = self.artwork.textures.borrow_mut();
-            self.ending.draw(ui, &mut *textures, origin, scale)?;
-            if let ResultGroup::Victory(group) = group {
-                self.artwork
-                    .experience
-                    .draw(group.panel(), ui, &mut *textures, origin, scale)?;
-                self.gains.draw(ui, &mut *textures, origin, scale)?;
-                self.rewards.draw(ui, &mut *textures, origin, scale)?;
-            }
-        }
+        let victory = match group {
+            ResultGroup::Victory(group) => Some(&*group),
+            ResultGroup::Defeat(_) => None,
+        };
+        self.overlays.draw(ui, victory)?;
         Ok(finished)
     }
 }

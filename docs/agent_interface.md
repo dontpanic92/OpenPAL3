@@ -1848,6 +1848,173 @@ Verification passes156 portable combat/scene/follow/encounter regressions and
 17 original-art/core/host tests, default/PAL3A all-target checks and formatting/
 diff checks. No commit was made.
 
+**Native Lineup Window (`button[4]`, `0x108`, `CBLineupWindow`).** Clean-room
+disassembly of local `PAL3unpacked.exe` (`0x51b710` `CBLineupWindow::Create`,
+`0x517cb3` call site, `0x570250`/`0x57026c` slot tables, `0x51b9f0`–`0x51bb60`
+slot placement/drop/render, `0x4de330`–`0x4de660` drag/swap handler, `0x4df3d0`
+`CanLineup`, `0x4f0700` dead-slot lock) established the 230×250 panel at
+`[9, 232, 239, 482]` on the 800×600 canvas, 1-based formation slots `1..=6`
+(`6` = center `[FiveLineup]` slot), 1.4× dragged-icon scaling (`0x3fb33333`),
+maximum-overlap slot selection, dead-member icon disablement + slot locking,
+and stay-open-until-right-click-cancel semantics. Implemented end-to-end across
+`battle.rs`, `commands.rs`, `arena.rs`, `ui_skin.rs`, `ui.rs`, and
+`presentation_host.rs` for both PAL3 (`jingtian..changqing` + `_d`) and PAL3A
+(`zngh01/02..zlyg01/02`) artwork, syncing arena rest positions and installed
+actor transforms on swap while preserving ordinary initial-entry `1..=5`
+validation. Verified with portable unit test
+`lineup_window_swaps_formations_respects_dead_slot_lock_and_cancels`, shipped
+PAL3 wheel/drag/arena test
+`shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena`,
+shipped PAL3A skin load test, and full PAL3/PAL3A portable combat suites
+(280 passed each).
+
+**Native Protect Window (`button[7]`, `0x10c`, `CBProtectWindow`).** Clean-room
+disassembly of local `PAL3unpacked.exe` (`0x517d23` `CBUI::Create`, `0x51bc70`
+`CBProtectWindow::Create`, `0x51c1b0` right-click cancel, `0x4de8c0`–`0x4dee43`
+`ProcProtectWindow`, `0x4dc379` wheel enablement, `0x4eed60` `CanProtectRole`,
+`0x5136d0` death cleanup) and CPK asset inspection established the 230×200
+panel at `[10, 271, 240, 471]`, favorability bars (`[27, 57/94/132, 211, 95/132/170]`
+with insets `l=48, r=23, t=11, b=5`, `Progressbar`/`Progress`/`ball`), 32×32
+radio-toggle heroine push-buttons (`[37, 57/94/132, 69, 89/126/164]`, states
+`0`/`1`/`3`; PAL3 `xuejian`/`longkui`/`zixuan`, PAL3A `yhwh`/`yhpx`), OK button
+(`[68, 170, 160, 196]`, `ok0`–`ok2`), center-formation gating (`source == 0 &&
+formation == 6`), `CanProtectRole` thresholds (hero HP ≥ 50%, target HP ≤ 10%),
+and clearing `protect_target` on target death. Implemented end-to-end across
+`battle.rs`, `commands.rs`, `ui_skin.rs`, `ui.rs`, and `presentation_host.rs`
+and verified with portable unit test
+`protect_window_requires_center_formation_toggles_confirms_and_clears_on_death`,
+shipped PAL3 test
+`shipped_trial_native_wheel_protect_window_requires_center_formation_and_updates_target`,
+shipped PAL3A skin load test, and full PAL3/PAL3A portable combat suites
+(281 passed each).
+
+**Native Skill List (`button[1]`, `0x104`, `CBSkillList`).** Clean-room
+disassembly of local `PAL3unpacked.exe` (`0x517bd3` `CBUI::Create`, `0x51ad90`–
+`0x51b108` `CBSkillList::Create`, `0x4dcd40`–`0x4dcf70` `ProcSkillList`,
+`0x4f91b0`–`0x4f9340` `FillSkillList`, `0x4f7480`–`0x4f76c0` command/resource
+validator, `0x4dc250`–`0x4dc390` wheel enablement) and CPK asset inspection
+established the 256×256 panel at `[5, 237, 261, 493]`
+(`control/SkillList/SkillPanel.tga`, shared by PAL3 and PAL3A), list box at
+`[39, 110, 241, 226]` (19px rows, 150px name + 43px Qi cost, reusing
+`itemlist/selpic.tga`, up to 6 owned `kind == 0` skills), `$`-stripped
+description static at `(39, 219)` (`0x90000000`), Qi-cost affordability check
+(`actor.qi >= def.qi_cost`), and Seal/Forbid exemption on wheel `button[1]`.
+Implemented across `spell_selection.rs`, `ui_skin.rs`, `ui.rs`, `battle.rs`,
+and `presentation_host.rs` (keeping skill combat execution gated until native
+skill formulas are verified) and verified with portable unit test
+`skill_window_lists_owned_skills_updates_description_and_closes_on_cancel`,
+shipped PAL3 test
+`shipped_trial_native_wheel_skill_window_opens_hovers_and_cancels`, shipped
+PAL3A skin load test, and full PAL3/PAL3A portable combat suites (282 passed
+each).
+
+**Native Item List (`button[3]`, `0x106`, `CBItemList`).** Clean-room
+disassembly of local `PAL3unpacked.exe` (`0x51789d` `CBUI::Create`, `0x513f80`–
+`0x514650` `CBItemList::Create`, `0x4dccb0`–`0x4dcd3f` `ProcItemList`,
+`0x4f95f0`–`0x4f9782` `FillItemList`, `0x40d010` / jump table `0x40d5d8`
+`PlayerMgr::ItemFilter` cases `14`/`2`/`15`, `0x4f7050` / `0x4f70a0`
+spirit-bead charge validators) and CPK asset inspection established the
+256×256 panel at `[6, 278, 262, 534]` (`control/ItemList/ItemPanel.tga`,
+shared by PAL3 and PAL3A), three 32×32 tab buttons at `[35, 27, 67, 59]`,
+`[72, 27, 104, 59]`, `[110, 27, 142, 59]` (`control/itemlist/{recover,attack,
+treasure}{0,1}.tga`), 5-row list box at `[39, 78, 241, 180]` (19px rows,
+150px name + 43px stack count, reusing `itemlist/selpic.tga` and the native
+spell scrollbar), `$`-stripped description static at `(39, 178)` (`0x90000000`),
+tab predicates (`recover`: `category == 1` with revive `conditions[24] == 2` or
+positive/percent HP/Qi/MP recovery; `attack`: `category == 2`; `treasure`:
+`category == 1` with any status `conditions[0..26]` excluding `23`/`24` set to
+`1` or `2`), spirit-bead charge gating for IDs `6119..=6125`, and wheel
+`button[3]` Forbid (`condition 16`) gating. Implemented across
+`spell_selection.rs`, `ui_skin.rs`, `ui.rs`, `presentation_host.rs`, and
+`trial.rs` (wiring live `GlobalState` inventory into `BattlePresentationHost`
+while keeping item combat execution gated until native item combat formulas are
+verified) and verified with portable unit test
+`item_window_filters_tabs_hovers_and_cancels`, shipped PAL3 test
+`shipped_trial_native_wheel_item_window_switches_tabs_hovers_and_cancels`,
+shipped PAL3A skin load test, and full PAL3/PAL3A portable combat suites.
+
+**Native Magic Sword Wheel Button (`0x10d`, `control/mj{0,1,2}`).** Clean-room
+disassembly of local `PAL3unpacked.exe` (`0x5196c0`–`0x519718`
+`CBControlPanel::Create`, `0x4dc25f`–`0x4dc2bb` wheel visibility, `0x4dc998`–
+`0x4dc9c0` click dispatch) and PAL3/PAL3A `basedata.cpk` inspection established
+the PAL3-only 84×84 Magic Sword release button (`control/mj0..2.tga`, omitted
+on PAL3A alongside `swordbar`) at `[-13, 185, 71, 269]` relative to
+`COMMAND_PANEL [10, 225, 266, 481]`, shown only for slot 0 (Jingtian) with
+`magic_sword` equipped and strict `magic_sword_charge.charge > 199.9f`
+(`0x56fc58`). Implemented across `ui_skin.rs` and `ui.rs` (keeping Magic Sword
+combat execution gated until native Magic Sword execution is verified) and
+verified with portable unit test
+`magic_sword_wheel_button_visibility_matches_native_threshold`, shipped PAL3
+wheel test, shipped PAL3A skin test (`magic_sword.is_none()`), and full
+PAL3/PAL3A portable combat suites.
+
+**Native Combat Speech Bubble (`ui/combat/dialog.tga`, `CBUI +0x438`, ID `0x400`).**
+Verified from `CBUI::Create` (`0x517970..0x5179fe`), `CBDisplayChain`
+(`0x4fe290..0x4fe52f`), and its banter enqueue caller (`0x4f82c0..0x4f844a`):
+shared by PAL3 and PAL3A (`256×128`), anchored above the speaker at world
+`y + 80.0` (`0x56a77c`) with screen offset `(-184 + jitter[0..31], -112)`, text
+inset `(63, 5)` (`0x442c60(5, 63)`), wrap width `190` (`0x442c80(190)`),
+cyan-aqua tint `#32ffff` (`0x4fe450..0x4fe462`), and 2.0 s linear alpha fade
+(`0x4f83fc`). Implemented across `ui_skin.rs`, `ui.rs`, and
+`presentation_host.rs`, completing 100% of live `ui/combat/*` widgets (`pointer.CVD`
+was verified dead/never enabled in shipping PAL3). Verified with portable unit
+test `speech_bubble_fades_and_expires_after_native_duration`, shipped PAL3/PAL3A
+skin tests, and both full portable combat suites.
+
+**Native `CBSkillList` (`0x104`) & `CBItemList` (`0x106`) Row Enablement Parity.**
+Verified from `CBSkillList::FillList` (`0x4f91b0..0x4f92ee`), `IsCommandValid`
+(`0x4f7500..0x4f76b5`), `0x4f7480` (Qi/MP cost check), `0x4f7200` (skill
+`prerequisite` / `prerequisite_value` check, including `0x1006` party-leader
+level × alive enemies × 2 money gate, `0x10d1` ≥ 1000 money gate, and
+`prerequisite == 16` item `0x17e1` gate), and `0x4f6fb0`/`0x4f7050`/`0x4f70a0`
+(item availability + Five Spirit Beads / Poison Pearl `6119..=6125` charge
+gate). Wired `SkillRow::enabled` (`skill_row_enabled`) and `ItemRow::enabled`
+into `spell_selection.rs` and `ui.rs` (keeping unverified skill/item combat
+execution gates closed), removed the duplicate disabled `"物品"` fallback stub
+and matched native condition-16 item sealing on the fallback `"物品"` button.
+Verified with portable unit test `skill_and_item_row_enablement_matches_native_checks`
+and both full PAL3/PAL3A portable combat suites.
+
+**Native Ally-Targeting Healing & Poison-Cure Spells (`kind == 1`, `target_mode == 1 | 2`) Parity.**
+Clean-room disassembly of `0x4df370` (`SelectTarget` scope bitmask: `1 -> 0x10`
+single ally, `2 -> 0x02` all allies), `0x4f0924` (`FillTargetMask`), `0x4f1420`
+(`ApplyMagic`), `0x4ee990` (magic hit check — `0x105` always hits), `0x4eefcb..0x4ef00b`
+(`player_spell_delta`), `0x4ef368..0x4ef40b` (HP resource modes `0` flat / `1`
+percent-of-max / `2` full-restore), and `0x5038b1..0x503ab2` (`ally_default`:
+first party slot carrying a curable poison, otherwise alive party slot with
+lowest HP ratio under `<=` tie-breaking). Wired live `kind == 1`,
+`target_mode == 1 | 2` HP healing and poison-cure spells end-to-end across
+`target_selection.rs`, `spell_selection.rs`, `battle.rs`, and `ui.rs` (keeping
+revival and non-HP/non-poison condition spells gated). Verified with portable
+unit test `ally_healing_and_poison_cure_spells_select_and_resolve_natively` and
+both full PAL3/PAL3A portable combat suites.
+
+**Native Stat Buff/Debuff Conditions (`conditions[5..13]`, Native IDs `6..=13`) Parity.**
+Clean-room disassembly of `0x4ef4a0` (`ApplyConditions`), `0x4f3e20` / `0x4f4078..0x4f4165`
+(`SetCondition`: Attack/Defense/Luck/Speed Up/Down, 5-turn duration, paired
+mutual cancellation, and `0x4db660` timeline speed rate refresh on Speed Up/Down),
+and `0x4f37a0`/`0x4f3820`/`0x4f38a0`/`0x4f3920` (`base + fistp(base * ±0.25)`).
+Added `StatModifiers` in `poison.rs`, `InitiativeTimeline::update_speed` in
+`timeline.rs`, effective stat getters on `PhysicalActor` wired across `battle.rs`,
+`commands.rs`, and `spell_selection.rs`, spell validation/resolution for
+`conditions[5..13]` on both `kind == 1` and `kind == 2` spells, and end-of-turn
+5-turn expiration. Verified with portable unit test
+`stat_buff_and_debuff_conditions_match_native_formulas_and_timers` and both
+full PAL3/PAL3A portable combat suites.
+
+**Native Barrier Conditions (`conditions[19..22]`, Native IDs `20..=22`: `镜`/`壁`/`界`) Parity.**
+Clean-room disassembly of `0x4f4300..0x4f4376` (`SetCondition` cases 20/21/22)
+and `0x4f4734` (clear handler): `reflect` (condition 20) lasts 3 turns on party
+slots (`slot < 5`) and 5 turns on enemies (`slot >= 5`); `physical_barrier`
+(condition 21) and `magic_barrier` (condition 22) last 4 turns; clear only plays
+its audio cue and zeroes timers. Added `barrier_remaining: [i16; 3]` and
+`set_barrier_condition` on `PhysicalActor`, admitted `conditions[19..22]` in
+`validate_player_spell`/`validate_spell_effect`/`resolve_spell_effects`, and
+wired end-of-turn expiration and death cleanup in `battle.rs`. Verified with
+portable unit test `barrier_conditions_apply_enforce_and_expire_with_native_turn_counts`
+and both full PAL3/PAL3A portable combat suites.
+
+
 **UI-held actors before command admission.** An original-actor/art regression
 reproduced host time advancing from0 to0.016 after the selected source unloaded
 while its wheel was open, before any command existed. UI ownership now includes
@@ -3047,6 +3214,214 @@ counts across different supplied clocks are not treated as identical.
 Global modality, selector exhaustion, natural windowed paint ordering,
 full render/GPU behavior and PAL3A artwork remain unverified. No ordinary
 encounter, unsupported action or graphics gates are opened.
+
+Live `GroupScheduler` ownership milestone: `BattlePresentationHost` now binds
+the 256-slot `GroupScheduler<LiveGroup>` onto `BattleCommands`'s shared
+`GroupRoot` generation counter (`MANAGER+0x88`). Melee (kind11, 5 callbacks,
+`auto_release=false`), casting (kind14, 7 callbacks, `auto_release=false`) and
+guard (kind19, 3 callbacks, `auto_release=true`) allocate their groups and
+callbacks through `BattleCommands` (`GroupRoot`), acquire/own/release actor
+tasks using `u64::from(group.generation)` (distinct from root `ActionId`), and
+dispatch in ascending global group-slot order (`0..256`) rather than actor-slot
+order (`0..11`). `BattleCommands` emits ordered `RootScanItem` entries so
+physical root retirement and new group allocation execute in exact ascending
+root-slot order: finished non-auto-release melee/casting groups stay allocated
+in `GroupState::Finished` until their physical root poll retires them, whereas
+auto-release guard groups retire immediately on completion.
+
+Four composed local-original controls (`pal3_live_group_owner_probe.py` ->
+`pal3-live-group-owner-native.json`) execute actual `5137f0`, `513fd0`,
+`515760`, `4fc700`/`4fc7d0`/`4fc940`/`4fc8d0`/`4fca80`, and `4fe550`/`4fefb0`/
+`4fe600` (with middle melee idle/attack and guard `5014e0` pose leaves
+controlled). They verify actor5 in group slot0 dispatching before actor0 in
+group slot1, `actor.owner == group.generation != root.generation`, non-auto-
+release retention before root poll, `retire_before_start` reusing group slot0
+vs `start_before_retire` allocating group slot2, and guard group19 auto-release.
+A portable `GroupScheduler` test and an actual-model/shipped-asset host test
+(`live_group_scheduler_matches_native_order_ownership_retention_and_auto_release`)
+verify all four controls alongside existing fatal-melee and casting host tests
+(274 PAL3 portable, 275 PAL3A-only portable, 3 shipped-asset host tests, and
+PAL3/PAL3A all-targets checks pass).
+
+Live `ResourceFeedback`, shared `CombatRng`, and live `0..256` slot-scan
+milestone: `BattlePresentationHost` now scans `for group_slot in 0..256` live
+via `GroupScheduler::retire_if_finished_at` + `running_at` +
+`finish_first_callback`, matching native `4fca80` same-scan later-slot
+execution, earlier-hole deferral to the next scan, and next-scan auto-retirement
+for finished single-callback groups. `BattleState`, `BattleCommands` (via
+`CommandQueue: GroupRoot` split-borrowing), `MeleePresentation`, and
+`CastingPresentation` publish live `ResourceNotice` groups (kind6 `4fdb10`
+number / kind8 `4fdfc0` money) gated on actor visibility (`actor + 0x110`) for
+melee hits, spell packets, and poison turns (while melee Qi gain and spell
+Qi/MP costs pass `notify = 0` per local `PAL3unpacked.exe` `4f0e33`/`4ef2d0`/
+`4ef32a`/`4ef35c`). `LiveGroup::Feedback` advances `ResourceFeedback` against
+the shared `BattleCommands`/`BattleState` `CombatRng` (`rand` / `BattleState.rng`),
+projects current (`0x19b8`) vs rest (`0x19c4`) world anchors to NDC, stacks and
+decays `feedback_offsets` via native `503cf0` (`0.04 * dt`), and renders
+floating numbers onto ImGui's background draw list in `BattleUi::draw_feedbacks`
+at native `24.0 * scale` font size with `0xAARRGGBB` -> ImGui `ImU32` color
+conversion. Verified by portable `group_scheduler` (`live_slot_scan_matches_same_scan_later_slot_earlier_hole_and_next_scan_auto_retire`),
+shipped-asset host (`live_resource_feedback_binds_global_scan_shared_rng_stacking_and_ui_draw`
+and `live_group_scheduler_matches_native_order_ownership_retention_and_auto_release`),
+and full PAL3/PAL3A portable combat suites. Separate `4fca80` vs `5099a0`
+actor-task dispatch, live effect-group (`CCBEffect`) scan ownership, natural
+modal resume, and GPU acceptance remain open. No new encounter,
+full-pose, or unsupported action/graphics gates are opened; no commit.
+
+PAL3A combat UI artwork milestone: clean-room comparison of shipped
+`/Users/dontpanic/data/Pal3A/basedata/basedata.cpk` against PAL3 verified
+identical paths and TGA dimensions for shared combat HUD, command wheel,
+spell panel, scrollbar, timeline, status icons, result overlays, and
+`lang.txt` label keys (`Jingtian`=`南宫煌` .. `Changqing`=`雷元戈`,
+`Level`/`Levelup`/`GetItem`/`Money`/`Mastered`). PAL3A replaces party
+portraits with `ui/combat/state/tx1..tx5.tga` (`64x128`) and vertical
+nameplates with `ui/combat/state/wz_{ngh,wh,px,xx,lyg}.tga` (`32x64`,
+non-transparent pixels `y=16..64` matching `bitmap_uv([32, 64], [20., 48.])`),
+and omits PAL3's Magic Sword (`StatePanel0`/`Sword`/`SwordBar`), using
+uniform `StatePanel.tga` alignment (`PANEL_X[slot] + 33`, `y=506`) across all
+four party HUD slots. `BattleUiSkin`, `party_hud`, and shared result overlays
+(`ending_ui`, `ending_exp`, `ending_gains`, `ending_rewards`) now bind
+`GameType::PAL3 | GameType::PAL3A` with `HudArtwork::sword: Option<...>`
+(absent in PAL3A). Verified by portable `pal3a_party_hud_omits_slot0_magic_sword_shift`,
+shipped-asset `shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_results`,
+and full PAL3/PAL3A combat test suites (275 passed each). PAL3A-specific
+Wuling/Transform (`bs0..2`/`wt*`/`ImbibeNimbus*`), Protect/AI/Lineup artwork,
+camera/arena, and encounter gates remain closed until verified; no commit.
+
+Live ending UI overlay milestone (`BattlePresentationHost::draw_ui`):
+extracted shared `EndingUiOverlays` in `trial_result.rs` (`EndingOverlay`,
+`ExpPanelOverlay`, `GainNoticeOverlay`, `RewardNoticeOverlay` backed by
+`ResultArtwork`) so both `TrialResultUi` and `BattlePresentationHost` share
+one rendering path without duplicating overlay state. `BattlePresentationHost`
+now initializes `ending_ui` from `BattleUiSkin::result_overlays()` in
+`begin_ending`, feeds every live `EndingGroupStep::{Victory, Defeat}` event
+into `ending_ui` inside `advance_frame`, and draws in-flight `feedback_draws`
+plus `ending_ui` (banner, EXP rows/gauges, gain notices, reward notices,
+foreground fade) in `draw_controls` while keeping party/command widgets
+hidden and failing closed via `guard_result` on invalid viewports or missing
+textures. Verified by shipped-asset host test
+`live_ending_ui_renders_victory_banner_exp_gains_rewards_and_defeat_fade`,
+PAL3/PAL3A `--all-targets` checks, and full PAL3/PAL3A portable combat suites
+(275 passed each). Full live story-VM settlement handoff, GPU/windowed
+acceptance, and encounter gates remain closed; no commit.
+
+Live trial ending integration milestone (`ActiveTrial::advance` in `trial.rs`):
+when `BattleUiSkin` is installed and `BattlePresentationHost::begin_ending`
+accepts the terminal handoff (ordinary Victory with at most pending party
+returns/enemy reactions, or idle Defeat), `ActiveTrial` now runs the live 3D
+arena ending (`EndingCamera`, surviving party celebration poses, in-flight
+returns/`ResourceFeedback`, `EndingMusicState`, `EndingHostStep::play_audio`,
+EXP rows/gauges, `EndingUiOverlays` via `draw_trial_ui`, and native
+`BattleTerminal::finish(host.ending_terminal_signals())`) instead of freezing
+the 3D scene behind standalone `TrialResultUi`. Unsupported pending states
+(such as `max_rounds` firing mid-enemy-cast) remain fail-closed and defer to
+standalone `TrialResultUi`. Verified by both shipped-asset PAL3 trial suites
+(`shipped_native_result_groups_preserve_paused_battle_and_settle_once_on_completion`
+and `shipped_trial_fights_settles_once_and_restores_the_original_scene`),
+PAL3/PAL3A `--all-targets` checks, and full PAL3/PAL3A portable combat suites
+(275 passed each). GPU/windowed acceptance and encounter gates remain closed;
+no commit.
+
+Live `EffectWorld` (`CCBEffect`) + `SpellVisualAnchors` milestone
+(`arena.rs`, `commands.rs`, `casting_presentation.rs`, `presentation_host.rs`):
+clean-room disassembly of local `PAL3unpacked.exe` (`0x511970`–`0x511a33`)
+verified `[FiveLineup]` reads `"x"`, `"y"`, `"z"` directly into native
+`controller+0x14` (`+0x384/+0x388/+0x38c`) without POL/MV3 X/Z reflection.
+`ArenaConfig::parse` now parses `[FiveLineup]` (fail-closed on missing or
+nonfinite entries), and `BattleArena::visual_anchors` exposes native-space
+`SpellVisualAnchors` (`party_lineup`, `Role10` `enemy_reference`, and
+un-reflected `actor_rest`). `BattlePresentationHost::enable_trial_casting`
+now owns a live `EffectWorld` + cached `EffectPlan` runtime backed by
+`AssetManager::combat_effect_catalog()`: emitted `CastingStep::visuals`
+stages are positioned via `SpellVisualAnchors::position_stage` (preserving
+`SpellTargets::Single(slot)` vs `SpellTargets::Group(_)`), supported
+`Callback`/`Audio`/`Quad` graphs spawn and advance on the host clock,
+`PresentationHostStep::effect_audio` delivers live effect `AudioCue`s through
+`play_motion_audio`, and unsupported effect kinds (`Particle`, etc.) stay
+gated without faulting or blocking casting while unknown effect IDs fail
+closed. Verified by portable `[FiveLineup]`/`visual_anchors` unit tests,
+shipped-asset `shipped_live_casting_binds_effect_world_and_gates_unsupported_kinds`,
+both shipped PAL3 trial suites (2 passed), PAL3/PAL3A `--all-targets` checks,
+and full PAL3/PAL3A portable combat suites (276 passed each). Quad GPU draw
+submission, unsupported effect kinds, and encounter gates remain closed; no
+commit.
+
+Active party `group19` guard-to-Victory cancellation handoff milestone
+(`commands.rs`, `guard_presentation.rs`, `presentation_host.rs`): clean-room
+disassembly of local `PAL3unpacked.exe` (`0x4f8af0` Victory cleanup and
+`0x4fcd50` per-owner group cancellation) confirmed that for each enabled party
+slot `0..5`, Victory cleanup cancels every active task in every active group
+owned by that slot (including `group19`), while Defeat does not cancel
+`group19`. `BattleCommands::has_unowned_defend_presentations` and
+`GuardPresentation::validate_for_ending` validate active party guards before
+`BattlePresentationHost::begin_ending` mutates state. On Victory, active party
+`group19` guards are cancelled via `guard.cancel()` and handed off through
+`pending_ending_handoffs` to `SurvivorGroup` (`awaiting_return = true`),
+skipping `guard_idle_playback` when `step.cancelled` is set so the cancelled
+guard cleanly restores default idle and transitions into `z20` (`VictoryPose`).
+Defeat-side in-flight guards and unstarted queued defend presentations remain
+gated. Verified by `shipped_victory_cancels_active_party_guard_into_victory_pose_while_defeat_stays_gated`
+(1 passed), `shipped_live_casting_binds_effect_world_and_gates_unsupported_kinds`
+(1 passed), both shipped PAL3 trial suites (2 passed), PAL3/PAL3A `--all-targets`
+checks, and full PAL3/PAL3A portable combat suites (276 passed each); no commit.
+
+Native trial UI parity milestone (`presentation_host.rs`):
+`BattlePresentationHost::draw_trial_ui` now enables the native Defend command
+wheel button (`button[8]`) via `allow_defend = true` whenever
+`guard_supported(source)` passes, and suppresses the fallback `"PAL3 spell
+trial"` ImGui debug window when native `BattleUiSkin` is loaded (since native
+`PartyHud`, `enemy_statuses`, and `spell_names` already render poison icons and
+spell captions). When no skin is loaded, the fallback window remains available
+with updated status text. Clean-room disassembly of `0x514ae0` (`group14`
+callback index 2) in local `PAL3unpacked.exe` also recorded the exact
+asymmetric casting-tint alpha curve (`fade_out = duration * 0.25 = 0.5s`,
+`fade_in = fade_out * 3.0 = 1.5s`, `0..=255`) for party FiveLineup floor
+circles (`0x4fce70` -> `0x4dfed0`) and enemy casting overlay (`0x4fcfb0` ->
+`0x4dff90`). Verified by
+`shipped_trial_ui_enables_native_defend_and_hides_fallback_debug_window_with_skin`
+(1 passed), both shipped PAL3 trial suites (2 passed), PAL3/PAL3A
+`--all-targets` checks, and full PAL3/PAL3A portable combat suites (276 passed
+each); no commit.
+
+Native command-wheel Flee milestone (`battle.rs`, `commands.rs`,
+`spell_name.rs`, `ui_skin.rs`, `ui.rs`, `presentation_host.rs`): clean-room
+disassembly of local `PAL3unpacked.exe` (`0x4dc250`, `0x4dcaff`, `0x4f1fa0`,
+`0x515200`, `0x5155d0`, `0x500d50`, `0x5024d0`, `0x4f98b0(3)`, `0x4f38a0`,
+`0x4f3920`) recovered native Flee (`button[6]`, `0x10b`, action kind 8):
+ATB preparation uses speed (`+0x26c`) with rate `((speed as u8) << 3) + 0x14`,
+success percentage uses luck (`+0x270`) and integer-divided average enemy
+level `((actor_luck - min_enemy_luck) * (actor_level - avg_enemy_level) + 3) * 10`,
+roll skips RNG when `chance <= 0` else tests `(next_u15() & 0x3ff) < native_integer(chance * 10.24)`
+with `forced_flee` and `no_flee` overrides, and resolution spawns a 3.0s
+`[CBUI+0x430]` text banner loaded from `/basedata/basedata/datascript/lang.txt`
+(`FleeSuccess` / `FleeFail`), resetting ATB on failure or pausing the timeline
+and reporting `PresentationHostStep::escaped = true` on success (while keeping
+authored `settlement.rs` escape settlement gates closed). Verified by
+`flee_chance_and_roll_match_native_formula`,
+`flee_command_prepares_and_resolves_like_native_action_8`,
+`shipped_trial_native_wheel_flee_prepares_rolls_and_displays_banner` (shipped
+PAL3 assets), PAL3/PAL3A `--all-targets` checks, and full PAL3/PAL3A portable
+combat suites (280 passed each); no commit.
+
+Native command-wheel AI Strategy Window milestone (`battle.rs`, `commands.rs`,
+`ui_skin.rs`, `ui.rs`, `presentation_host.rs`): clean-room disassembly of local
+`PAL3unpacked.exe` (`0x4dcb2a`, `0x4dd650..0x4ddc65`, `0x4f9790`, `0x517c43`,
+`0x518af0`, `0x51b210..0x51b4ab`) and PAL3/PAL3A `basedata.cpk` inspection
+recovered `CBAIWindow` (`button[5]`, `0x10a`, `[CBUI+0x46c]`): 158x158 screen
+panel `[14, 316, 172, 474]` (`ui/combat/control/AI/back.tga`), per-role
+nameplates at `[57, 31, 95, 47]` (`jingtian..changqing` for PAL3, `w2..w6` for
+PAL3A), six 2-state toggle buttons (`0xd6..=0xdb`: `attack`, `item`, `skill`,
+`magic`, `affirmative` = `!negative`, `ai` = master toggle) with native toggle
+coupling (`ai` ON forces `attack` ON; `ai` OFF or `attack` OFF clears sub-flags
+and master `ai`; sub-toggles when `ai` OFF play `wa004`), 3-state `ok` button
+(`0xdc`, `[35, 127, 127, 153]`, `wa001`), right-click cancel without saving,
+unchanged-snapshot no-op return, and `PlayerAiStrategy` (`role+0x340..0x345`)
+persistence + ready-turn basic auto-attack in `BattlePresentationHost`. Verified
+by `ai_window_toggle_coupling_sounds_and_confirm_match_native`,
+`shipped_trial_native_wheel_ai_window_toggles_confirms_and_auto_attacks`
+(shipped PAL3 assets), PAL3/PAL3A `--all-targets` checks, and full PAL3/PAL3A
+portable combat suites (279 passed each); no commit.
+
 
 Eight further controls execute the original main-loop admission branch and
 the full mode3 `4055d0` update / `405c00` draw functions in that same VM,

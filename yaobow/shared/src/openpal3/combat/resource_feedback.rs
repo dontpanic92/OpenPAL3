@@ -1,6 +1,6 @@
 use super::{CombatRng, native_integer};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedbackKind {
     Number { amount: i32, color: u32 },
     Money { amount: i32 },
@@ -32,6 +32,14 @@ struct Origin {
 
 #[derive(Debug, PartialEq)]
 pub struct FeedbackDraw {
+    pub position: [f32; 2],
+    pub color: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FloatingFeedback {
+    pub slot: usize,
+    pub text: String,
     pub position: [f32; 2],
     pub color: u32,
 }

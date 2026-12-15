@@ -15,12 +15,30 @@ use super::{
         player_spell_delta,
     },
     native_integer, physical_base_delta,
-    poison::{PoisonState, PoisonTick},
-    resources::CombatVitals,
+    poison::{PoisonState, PoisonTick, StatModifiers},
+    resources::{CombatVitals, ResourceNotice},
     settlement::DeathCredit,
     sword::MagicSwordCharge,
     timeline::{ACTOR_SLOTS, InitiativeTimeline, Opening, READY_THRESHOLD},
 };
+
+/// Native per-party-actor AI strategy flags (`role+0x340..0x345`), configured
+/// by `CBAIWindow` (`button[5]`, `0x10a`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerAiStrategy {
+    /// `role+0x340` (`attack`, `0xd6`).
+    pub attack: bool,
+    /// `role+0x341` (`magic`, `0xd9`).
+    pub magic: bool,
+    /// `role+0x342` (`skill`, `0xd8`).
+    pub skill: bool,
+    /// `role+0x343` (`item`, `0xd7`).
+    pub item: bool,
+    /// `role+0x344` (`!affirmative`, `0xda` — passive/conserve when true).
+    pub negative: bool,
+    /// `role+0x345` (`ai`, `0xdb` — master AI toggle).
+    pub enabled: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct PhysicalActor {
@@ -39,6 +57,7 @@ pub struct PhysicalActor {
     pub magic_sword: bool,
     pub magic_sword_charge: Option<MagicSwordCharge>,
     pub poison: PoisonState,
+    pub stat_modifiers: StatModifiers,
     pub poison_immune: bool,
     pub unsupported_turn_effects: bool,
     pub reduced_pattern: bool,
@@ -46,6 +65,9 @@ pub struct PhysicalActor {
     pub reflect: bool,
     pub physical_barrier: bool,
     pub magic_barrier: bool,
+    /// Native turn timers (`+0x4c6`) for conditions 20 (`reflect`: 3 party / 5 enemy),
+    /// 21 (`physical_barrier`: 4), and 22 (`magic_barrier`: 4).
+    pub barrier_remaining: [i16; 3],
     pub cannot_evade: bool,
     pub counter: bool,
     pub critical_bonus_percent: f32,
@@ -56,6 +78,8 @@ pub struct PhysicalActor {
     /// Native packed formation/element flags, not the GDB stat affinities.
     pub element_table: [u32; 5],
     pub formation: i32,
+    pub favor: i32,
+    pub ai: PlayerAiStrategy,
 }
 
 impl PhysicalActor {
@@ -63,6 +87,7 @@ impl PhysicalActor {
     pub(super) fn native_condition(&self, condition: i32) -> Option<bool> {
         Some(match condition {
             1..=5 => self.poison.active[(condition - 1) as usize],
+            6..=13 => self.stat_modifiers.active[(condition - 6) as usize],
             14 => self.cannot_evade,
             19 => self.double_damage,
             20 => self.reflect,
@@ -72,6 +97,66 @@ impl PhysicalActor {
             26 => self.poison_immune,
             _ => return None,
         })
+    }
+
+    pub fn effective_attack(&self) -> i32 {
+        StatModifiers::adjust(
+            self.attributes.attack,
+            self.stat_modifiers.active[0],
+            self.stat_modifiers.active[1],
+        )
+    }
+
+    pub fn effective_defense(&self) -> i32 {
+        StatModifiers::adjust(
+            self.attributes.defense,
+            self.stat_modifiers.active[2],
+            self.stat_modifiers.active[3],
+        )
+    }
+
+    pub fn effective_luck(&self) -> i32 {
+        StatModifiers::adjust(
+            self.attributes.luck,
+            self.stat_modifiers.active[4],
+            self.stat_modifiers.active[5],
+        )
+    }
+
+    pub fn effective_speed(&self) -> i32 {
+        StatModifiers::adjust(
+            self.attributes.speed,
+            self.stat_modifiers.active[6],
+            self.stat_modifiers.active[7],
+        )
+    }
+
+    /// Native `0x4f4300..0x4f4376` (`SetCondition` for conditions 20/21/22):
+    /// `reflect` (20) lasts 3 turns on party (`slot < 5`) and 5 turns on enemies;
+    /// `physical_barrier` (21) and `magic_barrier` (22) last 4 turns.
+    pub fn set_barrier_condition(&mut self, slot: usize, index: usize, enabled: bool) -> bool {
+        if index >= 3 || self.vitals.invulnerable {
+            return false;
+        }
+        let flag = match index {
+            0 => &mut self.reflect,
+            1 => &mut self.physical_barrier,
+            _ => &mut self.magic_barrier,
+        };
+        let duration = match index {
+            0 => {
+                if slot < 5 {
+                    3
+                } else {
+                    5
+                }
+            }
+            _ => 4,
+        };
+        let before = (*flag, self.barrier_remaining[index]);
+        *flag = enabled;
+        self.barrier_remaining[index] = if enabled { duration } else { 0 };
+        before != (*flag, self.barrier_remaining[index])
     }
 
     pub fn new(level: i32, attributes: Attributes, current: Resources) -> Self {
@@ -98,6 +183,7 @@ impl PhysicalActor {
             magic_sword: false,
             magic_sword_charge: None,
             poison: PoisonState::default(),
+            stat_modifiers: StatModifiers::default(),
             poison_immune: false,
             unsupported_turn_effects: false,
             reduced_pattern: false,
@@ -105,6 +191,7 @@ impl PhysicalActor {
             reflect: false,
             physical_barrier: false,
             magic_barrier: false,
+            barrier_remaining: [0; 3],
             cannot_evade: false,
             counter: false,
             critical_bonus_percent: 0.0,
@@ -114,6 +201,8 @@ impl PhysicalActor {
             steal_pool: StealPool::default(),
             element_table: [0; 5],
             formation: 0,
+            favor: 0,
+            ai: PlayerAiStrategy::default(),
         }
     }
 }
@@ -156,6 +245,7 @@ pub struct BattleState {
     must_fail: bool,
     pending_deaths: [bool; ACTOR_SLOTS],
     party_magic: Option<MagicState>,
+    protect_target: Option<usize>,
     combined_actions: Option<(
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
@@ -178,7 +268,7 @@ impl BattleState {
         mut rng: CombatRng,
         money: i32,
     ) -> Self {
-        let speeds = std::array::from_fn(|slot| actors[slot].as_ref().map(|a| a.attributes.speed));
+        let speeds = std::array::from_fn(|slot| actors[slot].as_ref().map(|a| a.effective_speed()));
         let timeline = InitiativeTimeline::new(speeds, opening, &mut rng);
         Self {
             actors,
@@ -188,6 +278,7 @@ impl BattleState {
             must_fail: false,
             pending_deaths: [false; ACTOR_SLOTS],
             party_magic: None,
+            protect_target: None,
             combined_actions: None,
         }
     }
@@ -199,6 +290,11 @@ impl BattleState {
 
     pub fn party_magic(&self) -> Option<&MagicState> {
         self.party_magic.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn party_magic_mut_for_test(&mut self) -> &mut MagicState {
+        self.party_magic.get_or_insert_with(MagicState::default)
     }
 
     pub(crate) fn with_combined_actions(
@@ -312,6 +408,13 @@ impl BattleState {
         self.actors.get_mut(slot)?.as_mut()
     }
 
+    #[cfg(test)]
+    pub(super) fn set_actor_for_test(&mut self, slot: usize, actor: Option<PhysicalActor>) {
+        if let Some(entry) = self.actors.get_mut(slot) {
+            *entry = actor;
+        }
+    }
+
     pub fn timeline(&self) -> &InitiativeTimeline {
         &self.timeline
     }
@@ -320,6 +423,10 @@ impl BattleState {
     }
     pub fn rng(&self) -> &CombatRng {
         &self.rng
+    }
+
+    pub(super) fn rng_mut(&mut self) -> &mut CombatRng {
+        &mut self.rng
     }
     pub fn money(&self) -> i32 {
         self.money
@@ -347,7 +454,7 @@ impl BattleState {
     /// Native 0x4f7880, before terminal selection and presentation updates.
     /// Returns newly disabled slots, not animation completion or actor removal.
     pub fn normalize_resources(&mut self) -> [bool; ACTOR_SLOTS] {
-        std::array::from_fn(|slot| {
+        let disabled: [bool; ACTOR_SLOTS] = std::array::from_fn(|slot| {
             let Some(actor) = self.actors[slot].as_mut() else {
                 return false;
             };
@@ -360,13 +467,117 @@ impl BattleState {
                 actor.vitals.enabled = false;
             }
             disabled
-        })
+        });
+        // Native 0x5136d0..0x5136fc: clear actor[0]'s protect target when that role dies.
+        if self
+            .protect_target
+            .is_some_and(|slot| disabled.get(slot).copied().unwrap_or(false))
+        {
+            self.protect_target = None;
+        }
+        disabled
     }
 
     pub(super) fn set_defending(&mut self, slot: usize, defending: bool) {
         if let Some(actor) = self.actors.get_mut(slot).and_then(Option::as_mut) {
             actor.vitals.defending = defending;
         }
+    }
+
+    pub fn set_actor_ai(&mut self, slot: usize, ai: PlayerAiStrategy) -> bool {
+        if slot >= 5 {
+            return false;
+        }
+        let Some(actor) = self.actors.get_mut(slot).and_then(Option::as_mut) else {
+            return false;
+        };
+        actor.ai = ai;
+        true
+    }
+
+    /// Native 0x4de505..0x4de5f4 (`CBControl` Lineup drop): moves a living party member
+    /// (`slot < 5`) to `target_formation` (`1..=6`), swapping with any living occupant.
+    /// Returns `false` if `slot` is dead/missing, `target_formation` is out of range or
+    /// unchanged, or a dead party member occupies `target_formation` (native `0x4f0700`).
+    pub fn swap_party_formation(&mut self, slot: usize, target_formation: i32) -> bool {
+        if slot >= 5 || !(1..=6).contains(&target_formation) {
+            return false;
+        }
+        let Some(actor) = self.actors[slot].as_ref() else {
+            return false;
+        };
+        if actor.vitals.current.hp <= 0 || actor.formation == target_formation {
+            return false;
+        }
+        let old_formation = actor.formation;
+        if self.actors[..5]
+            .iter()
+            .flatten()
+            .any(|other| other.formation == target_formation && other.vitals.current.hp <= 0)
+        {
+            return false;
+        }
+        for (index, entry) in self.actors[..5].iter_mut().enumerate() {
+            if index != slot
+                && let Some(other) = entry.as_mut()
+                && other.formation == target_formation
+            {
+                other.formation = old_formation;
+            }
+        }
+        if let Some(actor) = self.actors[slot].as_mut() {
+            actor.formation = target_formation;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn protect_target(&self) -> Option<usize> {
+        self.protect_target
+    }
+
+    /// Native 0x4dc379..0x4dc391: wheel `Protect` (`0x10c`) is enabled only when slot `0`
+    /// is active and standing in center `[FiveLineup]` formation slot `6`.
+    pub fn can_open_protect(&self, source: usize) -> bool {
+        source == 0
+            && self.actors[0]
+                .as_ref()
+                .is_some_and(|actor| actor.vitals.current.hp > 0 && actor.formation == 6)
+    }
+
+    /// Native 0x4dec6c..0x4decd8 (`ProcProtectWindow` OK): sets or clears slot `0`'s protected
+    /// heroine (`1..=3` in PAL3, `1..=2` in PAL3A).
+    pub fn set_protect_target(&mut self, target: Option<usize>) -> bool {
+        if let Some(slot) = target
+            && (!(1..=3).contains(&slot)
+                || !self.actors[slot]
+                    .as_ref()
+                    .is_some_and(|actor| actor.vitals.current.hp > 0))
+        {
+            return false;
+        }
+        self.protect_target = target;
+        true
+    }
+
+    /// Native 0x4eed60 (`CanProtectRole`): slot `0` is alive in formation `6` with HP >= 50%
+    /// and `target` is the designated alive heroine with HP <= 10%.
+    pub fn can_protect_role(&self, target: usize) -> bool {
+        if self.protect_target != Some(target) {
+            return false;
+        }
+        let Some(hero) = self.actors[0].as_ref() else {
+            return false;
+        };
+        let Some(ally) = self.actors.get(target).and_then(Option::as_ref) else {
+            return false;
+        };
+        hero.vitals.current.hp > 0
+            && hero.formation == 6
+            && hero.vitals.current.hp >= hero.vitals.maximum.hp / 2
+            && ally.vitals.current.hp > 0
+            && ally.vitals.current.hp <= ally.vitals.maximum.hp / 10
     }
 
     pub(super) fn advance_magic_sword_charge(&mut self, source: usize) {
@@ -432,17 +643,25 @@ impl BattleState {
 
     /// An already-started native marker can dispatch multiple effects without
     /// yielding to death presentation. HP zero is not completed actor removal.
-    pub(super) fn resolve_physical_batch(
+    pub(super) fn resolve_physical_batch_with_notices(
         &mut self,
         source: usize,
         target: usize,
         count: usize,
         mut allocate_notice: impl FnMut() -> bool,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(usize, ResourceNotice) -> bool,
     ) -> Result<Vec<AttackReport>, AttackError> {
         self.validate_effect_pair(source, target)?;
         let mut reports = Vec::with_capacity(count);
         for _ in 0..count {
-            reports.push(self.resolve_physical_effect(source, target, &mut allocate_notice)?);
+            reports.push(self.resolve_physical_effect_with_notices(
+                source,
+                target,
+                &mut allocate_notice,
+                visible,
+                &mut publish,
+            )?);
         }
         Ok(reports)
     }
@@ -453,13 +672,31 @@ impl BattleState {
         target: usize,
         allocate_notice: &mut impl FnMut() -> bool,
     ) -> Result<AttackReport, AttackError> {
+        self.resolve_physical_effect_with_notices(
+            source,
+            target,
+            allocate_notice,
+            [false; ACTOR_SLOTS],
+            &mut |_, _| false,
+        )
+    }
+
+    fn resolve_physical_effect_with_notices(
+        &mut self,
+        source: usize,
+        target: usize,
+        allocate_notice: &mut impl FnMut() -> bool,
+        visible: [bool; ACTOR_SLOTS],
+        publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> Result<AttackReport, AttackError> {
         let attacker = self.actor(source).ok_or(AttackError::InvalidActor)?.clone();
         let defender = self
             .actor(target)
             .ok_or(AttackError::InvalidTarget)?
             .clone();
-        let critical_chance = if attacker.attributes.luck > 0 {
-            (f64::from(attacker.attributes.luck / 2).sqrt() * 10.0) as i32
+        let attacker_luck = attacker.effective_luck();
+        let critical_chance = if attacker_luck > 0 {
+            (f64::from(attacker_luck / 2).sqrt() * 10.0) as i32
         } else {
             0
         };
@@ -481,9 +718,8 @@ impl BattleState {
         let mut evaded = target < 5
             && self.roll_percent(
                 defender
-                    .attributes
-                    .speed
-                    .wrapping_sub(attacker.attributes.speed)
+                    .effective_speed()
+                    .wrapping_sub(attacker.effective_speed())
                     .wrapping_mul(5)
                     .max(0),
             );
@@ -496,8 +732,8 @@ impl BattleState {
         } else {
             let mut delta = physical_base_delta(
                 attacker.level,
-                attacker.attributes.attack,
-                defender.attributes.defense,
+                attacker.effective_attack(),
+                defender.effective_defense(),
                 Some(&mut self.rng),
             );
             if attacker.reduced_pattern {
@@ -550,10 +786,12 @@ impl BattleState {
         {
             self.timeline.cancel_action(target);
         }
-        report.hp_change = self.apply_hp(
+        report.hp_change = self.apply_hp_with_notices(
             recipient,
             delta,
             if reflected { target } else { source } as i32,
+            visible[recipient],
+            publish,
         );
         if !reflected {
             if target < 5 {
@@ -567,9 +805,8 @@ impl BattleState {
                 // additional effect. It uses target luck, not the case-3
                 // party-level/minimum-luck formula.
                 let chance = attacker
-                    .attributes
-                    .luck
-                    .wrapping_sub(defender.attributes.luck)
+                    .effective_luck()
+                    .wrapping_sub(defender.effective_luck())
                     .wrapping_add(5);
                 self.roll_percent(chance);
             }
@@ -684,7 +921,30 @@ impl BattleState {
         if !spell.usable_by[source] || !spell.elements.contains(&true) {
             return Err(SpellError::NotOwned);
         }
-        if spell.conditions.iter().any(|&value| value != 0) {
+        let unsupported_player_conditions = if spell.kind == 1 {
+            spell.conditions[13..19].iter().any(|&value| value != 0)
+                || spell.conditions[22..].iter().any(|&value| value != 0)
+                || spell.conditions[..5]
+                    .iter()
+                    .any(|&value| !matches!(value, 0 | 2))
+                || spell.conditions[5..13]
+                    .iter()
+                    .any(|&value| !matches!(value, 0..=2))
+                || spell.conditions[19..22]
+                    .iter()
+                    .any(|&value| !matches!(value, 0..=2))
+        } else {
+            spell.conditions[..5].iter().any(|&value| value != 0)
+                || spell.conditions[5..13]
+                    .iter()
+                    .any(|&value| !matches!(value, 0..=2))
+                || spell.conditions[13..19].iter().any(|&value| value != 0)
+                || spell.conditions[19..22]
+                    .iter()
+                    .any(|&value| !matches!(value, 0..=2))
+                || spell.conditions[22..].iter().any(|&value| value != 0)
+        };
+        if unsupported_player_conditions {
             return Err(SpellError::UnsupportedConditions);
         }
         self.validate_spell_effect(source, spell_id, targets, data, admission)
@@ -720,22 +980,36 @@ impl BattleState {
             return Err(SpellError::InvalidActor);
         }
         let spell = data.magic(spell_id).ok_or(SpellError::UnknownSpell)?;
-        if spell.kind != 2 || !matches!(spell.target_mode, 3 | 4) {
+        if !matches!((spell.kind, spell.target_mode), (1, 1 | 2) | (2, 3 | 4)) {
             return Err(SpellError::UnsupportedKind);
         }
-        if spell.conditions[5..].iter().any(|&value| value != 0)
-            || spell.conditions[..5]
+        if spell.conditions[13..19].iter().any(|&value| value != 0)
+            || spell.conditions[22..].iter().any(|&value| value != 0)
+            || spell.conditions[..13]
+                .iter()
+                .any(|&value| !matches!(value, 0..=2))
+            || spell.conditions[19..22]
                 .iter()
                 .any(|&value| !matches!(value, 0..=2))
         {
             return Err(SpellError::UnsupportedConditions);
         }
-        if spell.resource_amounts[0] > 0
-            || (spell.resource_amounts[0] == 0
-                && !spell.conditions[..5].iter().any(|&value| value != 0))
-            || spell.resource_modes[0] != 0
-            || spell.resource_amounts[1..].iter().any(|&value| value != 0)
-        {
+        let has_condition_effect = spell.conditions[..13].iter().any(|&value| value != 0)
+            || spell.conditions[19..22].iter().any(|&value| value != 0);
+        let invalid_resources = if spell.kind == 1 {
+            spell.resource_amounts[0] < 0
+                || !matches!(spell.resource_modes[0], 0..=2)
+                || (spell.resource_amounts[0] == 0
+                    && spell.resource_modes[0] != 2
+                    && !has_condition_effect)
+                || spell.resource_amounts[1..].iter().any(|&value| value != 0)
+        } else {
+            spell.resource_amounts[0] > 0
+                || (spell.resource_amounts[0] == 0 && !has_condition_effect)
+                || spell.resource_modes[0] != 0
+                || spell.resource_amounts[1..].iter().any(|&value| value != 0)
+        };
+        if invalid_resources {
             return Err(SpellError::UnsupportedResources);
         }
         if spell.prerequisite != -1 {
@@ -748,8 +1022,8 @@ impl BattleState {
             return Err(SpellError::UnsupportedEquipment);
         }
         let selected: Vec<_> = match (spell.target_mode, targets) {
-            (3, SpellTargets::Single(target)) => vec![target],
-            (4, SpellTargets::Group(mask)) => mask
+            (1 | 3, SpellTargets::Single(target)) => vec![target],
+            (2 | 4, SpellTargets::Group(mask)) => mask
                 .into_iter()
                 .enumerate()
                 .filter_map(|(slot, selected)| selected.then_some(slot))
@@ -758,7 +1032,11 @@ impl BattleState {
         };
         for &target in &selected {
             let actor = self.actor(target).ok_or(SpellError::InvalidTarget)?;
-            if (source < 5) == (target < 5) {
+            let same_side = (source < 5) == (target < 5);
+            if (spell.kind == 1 && !same_side) || (spell.kind == 2 && same_side) {
+                return Err(SpellError::InvalidTarget);
+            }
+            if spell.kind == 1 && actor.vitals.current.hp <= 0 {
                 return Err(SpellError::InvalidTarget);
             }
             if source < 5 && matches!(actor.role_id, Some(738 | 739)) {
@@ -782,9 +1060,41 @@ impl BattleState {
         at_rest: [bool; ACTOR_SLOTS],
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<SpellReport, SpellError> {
+        self.resolve_enemy_spell_packet_with_notices(
+            source,
+            profile,
+            spell_id,
+            targets,
+            at_rest,
+            data,
+            [false; ACTOR_SLOTS],
+            |_, _| false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_enemy_spell_packet_with_notices(
+        &mut self,
+        source: usize,
+        profile: &EnemyAiProfile,
+        spell_id: u32,
+        targets: SpellTargets,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> Result<SpellReport, SpellError> {
         let selected =
             self.validate_enemy_spell(source, profile, spell_id, targets, data, false)?;
-        Ok(self.resolve_spell_effects(source, spell_id, selected, at_rest, data))
+        Ok(self.resolve_spell_effects(
+            source,
+            spell_id,
+            selected,
+            at_rest,
+            data,
+            visible,
+            &mut publish,
+        ))
     }
 
     pub(super) fn resolve_player_spell_packet(
@@ -795,8 +1105,38 @@ impl BattleState {
         at_rest: [bool; ACTOR_SLOTS],
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<SpellReport, SpellError> {
+        self.resolve_player_spell_packet_with_notices(
+            source,
+            spell_id,
+            targets,
+            at_rest,
+            data,
+            [false; ACTOR_SLOTS],
+            |_, _| false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_player_spell_packet_with_notices(
+        &mut self,
+        source: usize,
+        spell_id: u32,
+        targets: SpellTargets,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> Result<SpellReport, SpellError> {
         let selected = self.validate_player_spell(source, spell_id, targets, data, false)?;
-        let report = self.resolve_spell_effects(source, spell_id, selected, at_rest, data);
+        let report = self.resolve_spell_effects(
+            source,
+            spell_id,
+            selected,
+            at_rest,
+            data,
+            visible,
+            &mut publish,
+        );
         self.party_magic
             .as_mut()
             .unwrap()
@@ -804,6 +1144,7 @@ impl BattleState {
         Ok(report)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_spell_effects(
         &mut self,
         source: usize,
@@ -811,6 +1152,8 @@ impl BattleState {
         selected: Vec<usize>,
         at_rest: [bool; ACTOR_SLOTS],
         data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
     ) -> SpellReport {
         let spell = data.magic(spell_id).unwrap();
         let level = self.actor(source).unwrap().level;
@@ -843,8 +1186,36 @@ impl BattleState {
                     );
                 }
             }
-            let hp_change = if spell.resource_amounts[0] != 0 {
-                let delta = if source < 5 {
+            let mut speed_modifier_changed = false;
+            for (index, &request) in spell.conditions[5..13].iter().enumerate() {
+                if request != 0
+                    && actor
+                        .stat_modifiers
+                        .set(index, request == 1, actor.vitals.invulnerable)
+                    && index >= 6
+                {
+                    speed_modifier_changed = true;
+                }
+            }
+            for (index, &request) in spell.conditions[19..22].iter().enumerate() {
+                if request != 0 {
+                    actor.set_barrier_condition(target, index, request == 1);
+                }
+            }
+            if speed_modifier_changed {
+                let speed = actor.effective_speed();
+                self.timeline.update_speed(target, speed);
+            }
+            let hp_change = if spell.resource_modes[0] == 2 {
+                let actor = self.actors[target].as_ref().unwrap();
+                let delta = actor
+                    .vitals
+                    .maximum
+                    .hp
+                    .saturating_sub(actor.vitals.current.hp);
+                self.apply_hp_with_notices(target, delta, source as i32, visible[target], publish)
+            } else if spell.resource_amounts[0] != 0 {
+                let raw_delta = if source < 5 {
                     player_spell_delta(
                         level,
                         spell.resource_amounts[0],
@@ -855,7 +1226,14 @@ impl BattleState {
                 } else {
                     enemy_spell_delta(level, spell.resource_amounts[0], &mut self.rng)
                 };
-                self.apply_hp(target, delta, source as i32)
+                let delta = match spell.resource_modes[0] {
+                    1 => {
+                        let max_hp = self.actors[target].as_ref().unwrap().vitals.maximum.hp;
+                        ((i64::from(max_hp) * i64::from(raw_delta)) / 100) as i32
+                    }
+                    _ => raw_delta,
+                };
+                self.apply_hp_with_notices(target, delta, source as i32, visible[target], publish)
             } else {
                 0
             };
@@ -911,6 +1289,15 @@ impl BattleState {
     /// The host must honor native idle/UI/round-limit gates; elapsed time and
     /// readiness alone must not synthesize extra poison ticks.
     pub fn process_poison_turn(&mut self, slot: usize) -> Result<Vec<PoisonTick>, SpellError> {
+        self.process_poison_turn_with_notices(slot, false, |_, _| false)
+    }
+
+    pub(super) fn process_poison_turn_with_notices(
+        &mut self,
+        slot: usize,
+        visible: bool,
+        mut publish: impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> Result<Vec<PoisonTick>, SpellError> {
         self.actor(slot).ok_or(SpellError::InvalidActor)?;
         let mut ticks = vec![];
         for index in 0..5 {
@@ -936,7 +1323,7 @@ impl BattleState {
                 0
             };
             let hp_change = if effect_requested {
-                self.apply_hp(slot, delta, -1)
+                self.apply_hp_with_notices(slot, delta, -1, visible, &mut publish)
             } else {
                 0
             };
@@ -950,6 +1337,24 @@ impl BattleState {
                 requested_hp_change: delta,
                 hp_change,
             });
+        }
+        let actor = self.actors[slot].as_mut().unwrap();
+        for index in 0..3 {
+            let active = match index {
+                0 => actor.reflect,
+                1 => actor.physical_barrier,
+                _ => actor.magic_barrier,
+            };
+            if active && actor.barrier_remaining[index] > 0 {
+                actor.barrier_remaining[index] = actor.barrier_remaining[index].saturating_sub(1);
+                if actor.barrier_remaining[index] <= 0 && !actor.vitals.invulnerable {
+                    actor.set_barrier_condition(slot, index, false);
+                }
+            }
+        }
+        if actor.stat_modifiers.finish_turn(actor.vitals.invulnerable) {
+            let speed = actor.effective_speed();
+            self.timeline.update_speed(slot, speed);
         }
         Ok(ticks)
     }
@@ -981,12 +1386,28 @@ impl BattleState {
                 < native_integer((f64::from(chance) * f64::from(10.24f32)) as f32)
     }
 
+    #[cfg(test)]
     fn apply_hp(&mut self, slot: usize, delta: i32, source: i32) -> i32 {
+        self.apply_hp_with_notices(slot, delta, source, false, &mut |_, _| false)
+    }
+
+    fn apply_hp_with_notices(
+        &mut self,
+        slot: usize,
+        delta: i32,
+        source: i32,
+        visible: bool,
+        publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> i32 {
         let actor = self.actors[slot].as_mut().unwrap();
         let before = actor.vitals.current.hp;
-        let mutation = actor
-            .vitals
-            .mutate_hp(delta, &mut self.money, self.must_fail && slot == 10);
+        let mutation = actor.vitals.mutate_hp_with_notices(
+            delta,
+            &mut self.money,
+            self.must_fail && slot == 10,
+            visible,
+            |notice| publish(slot, notice),
+        );
         let after = actor.vitals.current.hp;
         if mutation.applied && after == 0 {
             self.pending_deaths[slot] = true;
@@ -995,13 +1416,75 @@ impl BattleState {
                 time: self.timeline.time(),
             });
             actor.poison.clear_on_death();
+            actor.stat_modifiers = StatModifiers::default();
             actor.double_damage = false;
             actor.reflect = false;
             actor.physical_barrier = false;
+            actor.magic_barrier = false;
+            actor.barrier_remaining = [0; 3];
             actor.cannot_evade = false;
             self.timeline.reset_progress(slot);
         }
         after.wrapping_sub(before)
+    }
+
+    /// Native 0x4f98b0(3) (`0x4f9e09..0x4f9f1c`) flee success percentage.
+    /// Uses actor luck (`+0x270`, 0x4f38a0) and level against all valid enemy slots.
+    pub fn flee_chance_percent(&self, source: usize) -> Option<i32> {
+        if source >= 5 {
+            return None;
+        }
+        let actor = self.actor(source)?;
+        let mut level_sum: i32 = 0;
+        let mut enemy_count: i32 = 0;
+        let mut min_luck: i32 = 0x00ff_ffff;
+        for slot in 5..ACTOR_SLOTS {
+            let Some(enemy) = self.actor(slot) else {
+                continue;
+            };
+            enemy_count += 1;
+            level_sum = level_sum.wrapping_add(enemy.level);
+            min_luck = min_luck.min(enemy.effective_luck());
+        }
+        if enemy_count == 0 {
+            return None;
+        }
+        let avg_level = level_sum / enemy_count;
+        let luck_diff = actor.effective_luck().wrapping_sub(min_luck);
+        let level_diff = actor.level.wrapping_sub(avg_level);
+        Some(
+            luck_diff
+                .wrapping_mul(level_diff)
+                .wrapping_add(3)
+                .wrapping_mul(10),
+        )
+    }
+
+    /// Native 0x500e26..0x500eaf flee roll.
+    /// Non-positive chance skips the RNG draw; `forced_flee` sets true, then `no_flee` overrides to false.
+    pub fn roll_flee(
+        &mut self,
+        source: usize,
+        forced_flee: bool,
+        no_flee: bool,
+    ) -> Result<bool, AttackError> {
+        let chance = self
+            .flee_chance_percent(source)
+            .ok_or(AttackError::InvalidActor)?;
+        let mut fled = if chance <= 0 {
+            false
+        } else {
+            let threshold = native_integer(chance as f32 * 10.24_f32);
+            let roll = (self.rng.next_u15() & 0x3ff) as i32;
+            roll < threshold
+        };
+        if forced_flee {
+            fled = true;
+        }
+        if no_flee {
+            fled = false;
+        }
+        Ok(fled)
     }
 }
 
@@ -1061,7 +1544,7 @@ mod tests {
                 for unknown in [false, true] {
                     let mut rule = rule.clone();
                     if unknown {
-                        rule.conditions[1] = 11;
+                        rule.conditions[1] = 15;
                     }
                     let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
                         crate::openpal3::loaders::stats::test_data(),
@@ -1658,5 +2141,42 @@ mod tests {
             }
         }
         eprintln!("Compared {} full native physical actions", cases.len());
+    }
+
+    #[test]
+    fn flee_chance_and_roll_match_native_formula() {
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        let mut hero = actor();
+        hero.level = 10;
+        hero.attributes.luck = 15;
+        actors[0] = Some(hero);
+
+        let mut enemy_a = actor();
+        enemy_a.level = 5;
+        enemy_a.attributes.luck = 12;
+        actors[5] = Some(enemy_a);
+
+        let mut enemy_b = actor();
+        enemy_b.level = 8;
+        enemy_b.attributes.luck = 10;
+        actors[6] = Some(enemy_b);
+
+        let mut battle = BattleState::new(actors, Opening::Normal, 0x1234, 0);
+
+        // avg_enemy_level = (5 + 8) / 2 = 6; min_enemy_luck = min(12, 10) = 10
+        // chance = ((15 - 10) * (10 - 6) + 3) * 10 = 230
+        assert_eq!(battle.flee_chance_percent(0), Some(230));
+        // Positive chance >= 100 always succeeds unless no_flee is set.
+        assert_eq!(battle.roll_flee(0, false, false).unwrap(), true);
+        assert_eq!(battle.roll_flee(0, true, true).unwrap(), false);
+
+        // When chance <= 0, native 0x500e3d skips RNG draw and fails unless forced_flee.
+        battle.actor_mut_for_test(0).unwrap().attributes.luck = 5;
+        assert_eq!(battle.flee_chance_percent(0), Some(-170));
+        let rng_before = *battle.rng();
+        assert_eq!(battle.roll_flee(0, false, false).unwrap(), false);
+        assert_eq!(*battle.rng(), rng_before);
+        assert_eq!(battle.roll_flee(0, true, false).unwrap(), true);
+        assert_eq!(*battle.rng(), rng_before);
     }
 }

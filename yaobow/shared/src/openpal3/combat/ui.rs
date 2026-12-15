@@ -4,7 +4,7 @@ use crate::openpal3::loaders::stats::StatsData;
 use imgui::{Condition, ProgressBar, Ui};
 
 use super::{
-    battle::AttackError,
+    battle::{AttackError, PlayerAiStrategy},
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
     magic::{SpellError, SpellTargets},
     party_hud::PartyHud,
@@ -25,6 +25,21 @@ pub enum BattleUiCommand {
     Defend {
         source: usize,
     },
+    Flee {
+        source: usize,
+    },
+    SetAi {
+        source: usize,
+        strategy: PlayerAiStrategy,
+    },
+    SetLineup {
+        role: usize,
+        formation: i32,
+    },
+    SetProtect {
+        source: usize,
+        target: Option<usize>,
+    },
     Spell {
         source: usize,
         spell: u32,
@@ -41,6 +56,31 @@ enum NativeTargetFrame {
     Active,
     Completed(Option<BattleUiCommand>),
     Returning,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct BattleSpeechBubble {
+    pub(super) text: String,
+    pub(super) anchor_ndc: [f32; 2],
+    pub(super) jitter_x: i32,
+    pub(super) start_time: f32,
+    pub(super) duration: f32,
+}
+
+impl BattleSpeechBubble {
+    /// Native 0x4fe3a5..0x4fe3da and 0x4fe4fd..0x4fe50d: linear alpha fade over `duration`,
+    /// hidden once `now - start_time > duration`.
+    pub(super) fn alpha(&self, now: f32) -> Option<u8> {
+        if !self.duration.is_finite() || self.duration <= 0. || !now.is_finite() {
+            return None;
+        }
+        let elapsed = now - self.start_time;
+        if elapsed > self.duration {
+            return None;
+        }
+        let t = (elapsed / self.duration).clamp(0., 1.);
+        Some((((1. - t) * 255.) as i32).clamp(0, 255) as u8)
+    }
 }
 
 #[derive(Default)]
@@ -70,6 +110,28 @@ pub struct BattleUi {
     right_mouse: spell_selection::SpellMouse,
     command_buttons: super::ui_skin::CommandButtons,
     command_enabled: [bool; 9],
+    flee_supported: bool,
+    selecting_ai: bool,
+    ai_toggles: [bool; 6],
+    ai_snapshot: [bool; 6],
+    ai_ok_pressed: bool,
+    selecting_lineup: bool,
+    lineup_drag_role: Option<usize>,
+    lineup_drag_offset: [f32; 2],
+    lineup_selected_role: Option<usize>,
+    selecting_protect: bool,
+    protect_choice: Option<usize>,
+    protect_snapshot: Option<usize>,
+    protect_ok_pressed: bool,
+    selecting_skill: bool,
+    skill_hover: Option<usize>,
+    skill_description: String,
+    inventory: Option<crate::openpal3::states::inventory::InventoryState>,
+    selecting_item: bool,
+    item_tab: usize,
+    item_scroll: [usize; 3],
+    item_hover: [Option<usize>; 3],
+    item_description: String,
     command_source: Option<usize>,
     target_frame: NativeTargetFrame,
     target_invalidated: bool,
@@ -77,6 +139,7 @@ pub struct BattleUi {
     source_cancel_return_sound: bool,
     command_consumed: bool,
     spell_names: super::spell_name::SpellNameBanners,
+    speech_bubble: Option<BattleSpeechBubble>,
 }
 
 impl BattleUi {
@@ -89,15 +152,136 @@ impl BattleUi {
         self.spell_names.apply(source, spell, step);
     }
 
-    pub(super) fn draw_spell_names(&self, ui: &imgui::Ui, data: Option<&StatsData>) {
-        let spells = self.spell_names.visible();
-        if let Some(skin) = &self.skin {
-            skin.spell_names(ui, spells);
-            return;
-        }
-        let Some(data) = data.filter(|_| spells.iter().any(Option::is_some)) else {
+    #[allow(dead_code)]
+    pub(super) fn show_speech_bubble(
+        &mut self,
+        text: impl Into<String>,
+        anchor_ndc: [f32; 2],
+        jitter_x: i32,
+        duration: f32,
+    ) {
+        self.speech_bubble = Some(BattleSpeechBubble {
+            text: text.into(),
+            anchor_ndc,
+            jitter_x: jitter_x.clamp(0, 31),
+            start_time: self.now,
+            duration,
+        });
+    }
+
+    pub(super) fn clear_speech_bubble(&mut self) {
+        self.speech_bubble = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn speech_bubble(&self) -> Option<&BattleSpeechBubble> {
+        self.speech_bubble.as_ref()
+    }
+
+    pub(super) fn draw_speech_bubble(&mut self, ui: &imgui::Ui) {
+        let Some(bubble) = self.speech_bubble.as_ref() else {
             return;
         };
+        let Some(alpha) = bubble.alpha(self.now) else {
+            self.speech_bubble = None;
+            return;
+        };
+        if !bubble.anchor_ndc[0].is_finite() || !bubble.anchor_ndc[1].is_finite() {
+            return;
+        }
+        let [width, height] = ui.io().display_size;
+        if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+            return;
+        }
+        let anchor_screen = [
+            ((f64::from(bubble.anchor_ndc[0]) + 1.) * f64::from(width) * 0.5) as f32,
+            ((1. - f64::from(bubble.anchor_ndc[1])) * f64::from(height) * 0.5) as f32,
+        ];
+        if let Some(skin) = &self.skin {
+            skin.dialog_bubble(ui, anchor_screen, bubble.jitter_x, &bubble.text, alpha);
+        }
+    }
+
+    pub(super) fn draw_feedbacks(
+        &self,
+        ui: &imgui::Ui,
+        draws: &[super::resource_feedback::FloatingFeedback],
+    ) {
+        if draws.is_empty() {
+            return;
+        }
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        if !scale.is_finite() || scale <= 0. || !width.is_finite() || !height.is_finite() {
+            return;
+        }
+        let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
+            .map(|font| ui.push_font(font));
+        let font_size = (24. * scale).max(1.);
+        for draw in draws {
+            if !draw.position[0].is_finite() || !draw.position[1].is_finite() {
+                continue;
+            }
+            let alpha = (draw.color >> 24) & 0xff;
+            if alpha == 0 {
+                continue;
+            }
+            // Native gbColorQuad is 0xAARRGGBB; ImGui ImU32 is 0xAABBGGRR.
+            let r = (draw.color >> 16) & 0xff;
+            let g = (draw.color >> 8) & 0xff;
+            let b = draw.color & 0xff;
+            let color = (alpha << 24) | (b << 16) | (g << 8) | r;
+            let x = (f64::from(draw.position[0]) + 1.) * f64::from(width) * 0.5;
+            let y = (1. - f64::from(draw.position[1])) * f64::from(height) * 0.5;
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            unsafe {
+                imgui::sys::ImDrawList_AddText_FontPtr(
+                    imgui::sys::igGetBackgroundDrawList_Nil(),
+                    imgui::sys::igGetFont(),
+                    font_size,
+                    imgui::sys::ImVec2 {
+                        x: x as f32,
+                        y: y as f32,
+                    },
+                    color,
+                    draw.text.as_ptr().cast(),
+                    draw.text.as_ptr().add(draw.text.len()).cast(),
+                    0.,
+                    std::ptr::null(),
+                );
+            }
+        }
+    }
+
+    pub(super) fn set_flee_supported(&mut self, supported: bool) {
+        self.flee_supported = supported;
+    }
+
+    pub(super) fn apply_banner_text(
+        &mut self,
+        source: usize,
+        text: &str,
+        step: super::spell_name::SpellNameStep,
+    ) {
+        self.spell_names.apply_text(source, text, step);
+    }
+
+    #[cfg(test)]
+    pub(super) fn visible_banner_captions(&self) -> [Option<super::spell_name::BannerCaption>; 2] {
+        self.spell_names.visible_captions()
+    }
+
+    pub(super) fn draw_spell_names(&self, ui: &imgui::Ui, data: Option<&StatsData>) {
+        let captions = self.spell_names.visible_captions();
+        if let Some(skin) = &self.skin {
+            skin.spell_name_captions(ui, &captions);
+            return;
+        }
+        if captions.iter().all(Option::is_none) {
+            return;
+        }
         let [width, height] = ui.io().display_size;
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. {
@@ -120,9 +304,17 @@ impl BattleUi {
             )
             .size([200. * scale, 60. * scale], Condition::Always)
             .build(|| {
-                for spell in spells.into_iter().flatten() {
-                    if let Some(definition) = data.magic(spell) {
-                        ui.text(&definition.name);
+                for caption in captions.iter().flatten() {
+                    match caption {
+                        super::spell_name::BannerCaption::Spell(spell) => {
+                            if let Some(definition) = data.and_then(|d| d.magic(*spell)) {
+                                ui.text(&definition.name);
+                            }
+                        }
+                        super::spell_name::BannerCaption::Text(text) if !text.is_empty() => {
+                            ui.text(text);
+                        }
+                        _ => {}
                     }
                 }
             });
@@ -134,6 +326,10 @@ impl BattleUi {
 
     pub(super) fn enable_player_spells(&mut self, data: Rc<StatsData>) {
         self.spell_data = Some(data);
+    }
+
+    pub(super) fn skin(&self) -> Option<&Rc<super::ui_skin::BattleUiSkin>> {
+        self.skin.as_ref()
     }
 
     pub(super) fn set_skin(
@@ -224,6 +420,7 @@ impl BattleUi {
         if let Some(source) = commands.ready_actors().find(|&slot| {
             slot < 5
                 && actor_idle[slot]
+                && !commands.battle().actor(slot).unwrap().ai.enabled
                 && !commands
                     .battle()
                     .actor(slot)
@@ -253,7 +450,11 @@ impl BattleUi {
             BattleUiCommand::Attack { source, .. } | BattleUiCommand::Spell { source, .. } => {
                 source
             }
-            BattleUiCommand::Defend { .. } => return,
+            BattleUiCommand::Defend { .. }
+            | BattleUiCommand::Flee { .. }
+            | BattleUiCommand::SetAi { .. }
+            | BattleUiCommand::SetLineup { .. }
+            | BattleUiCommand::SetProtect { .. } => return,
         };
         if source >= 5 || !actor_idle[source] || !self.select_source(commands, source) {
             return;
@@ -337,7 +538,9 @@ impl BattleUi {
             if matches!(self.target_frame, NativeTargetFrame::Completed(_)) {
                 return [false; ACTOR_SLOTS];
             }
-            if let Some(BattleUiCommand::Defend { source }) = self.pending {
+            if let Some(BattleUiCommand::Defend { source } | BattleUiCommand::Flee { source }) =
+                self.pending
+            {
                 return std::array::from_fn(|slot| {
                     slot == source && commands.battle().actor(slot).is_some()
                 });
@@ -360,7 +563,13 @@ impl BattleUi {
                     Some(BattleUiCommand::Attack { source, target }) => {
                         slot == source || slot == target
                     }
-                    Some(BattleUiCommand::Defend { source }) => slot == source,
+                    Some(
+                        BattleUiCommand::Defend { source }
+                        | BattleUiCommand::Flee { source }
+                        | BattleUiCommand::SetAi { source, .. }
+                        | BattleUiCommand::SetProtect { source, .. },
+                    ) => slot == source,
+                    Some(BattleUiCommand::SetLineup { role, .. }) => slot == role,
                     Some(BattleUiCommand::Spell {
                         source, targets, ..
                     }) => {
@@ -439,6 +648,19 @@ impl BattleUi {
         self.pending = None;
         self.target = None;
         self.selecting_spell = false;
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
         self.spell = None;
         self.spell_description.clear();
         self.spell_scroll = Default::default();
@@ -464,6 +686,24 @@ impl BattleUi {
             }
         } else if self.selecting_spell {
             self.selecting_spell = false;
+        } else if self.selecting_ai {
+            self.selecting_ai = false;
+            self.ai_ok_pressed = false;
+        } else if self.selecting_lineup {
+            self.selecting_lineup = false;
+            self.lineup_drag_role = None;
+            self.lineup_selected_role = None;
+        } else if self.selecting_protect {
+            self.selecting_protect = false;
+            self.protect_ok_pressed = false;
+        } else if self.selecting_skill {
+            self.selecting_skill = false;
+            self.skill_hover = None;
+            self.skill_description.clear();
+        } else if self.selecting_item {
+            self.selecting_item = false;
+            self.item_hover = [None; 3];
+            self.item_description.clear();
         } else {
             self.cancel();
         }
@@ -477,7 +717,15 @@ impl BattleUi {
         {
             return false;
         }
-        if self.source != Some(source) || self.selecting_target || self.selecting_spell {
+        if self.source != Some(source)
+            || self.selecting_target
+            || self.selecting_spell
+            || self.selecting_ai
+            || self.selecting_lineup
+            || self.selecting_protect
+            || self.selecting_skill
+            || self.selecting_item
+        {
             self.command_source = None;
         }
         self.source = Some(source);
@@ -485,6 +733,19 @@ impl BattleUi {
         self.selecting_target = false;
         self.target = None;
         self.selecting_spell = false;
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
         self.spell = None;
         self.spell_description.clear();
         true
@@ -517,8 +778,16 @@ impl BattleUi {
     }
 
     fn selection_targets(&self, commands: &BattleCommands) -> Vec<usize> {
-        if self.spell.is_some() {
-            spell_selection::eligible(commands.battle())
+        if let Some(spell) = self.spell {
+            let Some(mode) = self
+                .spell_data
+                .as_ref()
+                .and_then(|data| data.magic(spell))
+                .map(|def| def.target_mode)
+            else {
+                return Vec::new();
+            };
+            spell_selection::eligible_for_mode(commands.battle(), mode)
                 .into_iter()
                 .enumerate()
                 .filter_map(|(slot, eligible)| eligible.then_some(slot))
@@ -530,16 +799,31 @@ impl BattleUi {
 
     fn selection_default(&self, commands: &BattleCommands) -> Option<usize> {
         if let Some(spell) = self.spell {
-            let single = self.spell_data.as_ref()?.magic(spell)?.target_mode == 3;
-            super::target_selection::opponent_default(
-                commands.battle(),
-                if single {
-                    spell_selection::eligible(commands.battle())
-                } else {
-                    [true; ACTOR_SLOTS]
-                },
-                single,
-            )
+            let def = self.spell_data.as_ref()?.magic(spell)?;
+            if matches!(def.target_mode, 1 | 2) {
+                let single = def.target_mode == 1;
+                let cures_poison = std::array::from_fn(|index| def.conditions[index] == 2);
+                super::target_selection::ally_default(
+                    commands.battle(),
+                    if single {
+                        spell_selection::eligible_for_mode(commands.battle(), def.target_mode)
+                    } else {
+                        [true; ACTOR_SLOTS]
+                    },
+                    cures_poison,
+                )
+            } else {
+                let single = def.target_mode == 3;
+                super::target_selection::opponent_default(
+                    commands.battle(),
+                    if single {
+                        spell_selection::eligible(commands.battle())
+                    } else {
+                        [true; ACTOR_SLOTS]
+                    },
+                    single,
+                )
+            }
         } else {
             Self::default_target(commands, self.source?)
         }
@@ -578,6 +862,12 @@ impl BattleUi {
         }
         self.target_frame = NativeTargetFrame::Detached;
         self.selecting_spell = true;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
         self.selecting_target = false;
         self.spell = None;
         self.target = None;
@@ -618,7 +908,7 @@ impl BattleUi {
         let definition = data
             .magic(spell)
             .ok_or(CommandError::Spell(SpellError::UnknownSpell))?;
-        let anchor = spell_selection::eligible(commands.battle())
+        let anchor = spell_selection::eligible_for_mode(commands.battle(), definition.target_mode)
             .into_iter()
             .position(|eligible| eligible)
             .ok_or(CommandError::Spell(SpellError::InvalidTarget))?;
@@ -680,7 +970,11 @@ impl BattleUi {
         targets: SpellTargets,
         data: &StatsData,
     ) -> Result<(), CommandError> {
-        let mask = spell_selection::eligible(commands.battle());
+        let mode = data
+            .magic(spell)
+            .ok_or(CommandError::Spell(SpellError::UnknownSpell))?
+            .target_mode;
+        let mask = spell_selection::eligible_for_mode(commands.battle(), mode);
         let valid = match targets {
             SpellTargets::Single(target) => mask.get(target).copied().unwrap_or(false),
             SpellTargets::Group(selected) => selected.contains(&true) && selected == mask,
@@ -698,7 +992,11 @@ impl BattleUi {
         targets: SpellTargets,
         data: &StatsData,
     ) -> Result<(), CommandError> {
-        let mask = spell_selection::eligible(commands.battle());
+        let mode = data
+            .magic(spell)
+            .ok_or(CommandError::Spell(SpellError::UnknownSpell))?
+            .target_mode;
+        let mask = spell_selection::eligible_for_mode(commands.battle(), mode);
         let valid = match targets {
             SpellTargets::Single(target) => mask.get(target).copied().unwrap_or(false),
             SpellTargets::Group(selected) => selected
@@ -723,6 +1021,19 @@ impl BattleUi {
         self.target_invalidated = false;
         self.selecting_target = true;
         self.selecting_spell = false;
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
         self.spell = None;
         self.target = Self::default_target(commands, source);
         true
@@ -774,7 +1085,488 @@ impl BattleUi {
         true
     }
 
+    pub fn choose_flee(&mut self) -> bool {
+        let Some(source) = self.source else {
+            return false;
+        };
+        if self.source_cancel_frames.is_some() || self.pending.is_some() {
+            return false;
+        }
+        self.target_frame = NativeTargetFrame::Detached;
+        self.pending = Some(BattleUiCommand::Flee { source });
+        true
+    }
+
+    pub fn selecting_ai(&self) -> bool {
+        self.selecting_ai
+    }
+
+    pub fn ai_toggles(&self) -> [bool; 6] {
+        self.ai_toggles
+    }
+
+    /// Native 0x4dcb2a -> 0x4f9790 + 0x518af0: open `CBAIWindow` with actor's AI flags.
+    pub fn open_ai(&mut self, commands: &BattleCommands) -> bool {
+        let Some(source) = self.source.filter(|&slot| slot < 5) else {
+            return false;
+        };
+        if self.source_cancel_frames.is_some() || self.pending.is_some() {
+            return false;
+        }
+        let Some(actor) = commands.battle().actor(source) else {
+            return false;
+        };
+        let ai = actor.ai;
+        let toggles = [
+            ai.attack,
+            ai.item,
+            ai.skill,
+            ai.magic,
+            !ai.negative,
+            ai.enabled,
+        ];
+        self.ai_toggles = toggles;
+        self.ai_snapshot = toggles;
+        self.ai_ok_pressed = false;
+        self.target_frame = NativeTargetFrame::Detached;
+        self.selecting_target = false;
+        self.selecting_spell = false;
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
+        self.selecting_ai = true;
+        if self.skin.is_some() {
+            self.audio.push(super::audio_playback::AudioCue {
+                name: "wa003".into(),
+            });
+        }
+        true
+    }
+
+    /// Native 0x4dd7d3..0x4dda27 toggle coupling and `wa001`/`wa004` audio cues.
+    pub fn toggle_ai_option(&mut self, index: usize) {
+        if !self.selecting_ai || index >= 6 {
+            return;
+        }
+        match index {
+            5 => {
+                // `0xdb` master AI toggle: ON forces attack ON; OFF clears attack/item/skill/magic.
+                self.ai_toggles[5] = !self.ai_toggles[5];
+                if self.ai_toggles[5] {
+                    self.ai_toggles[0] = true;
+                } else {
+                    self.ai_toggles[0] = false;
+                    self.ai_toggles[1] = false;
+                    self.ai_toggles[2] = false;
+                    self.ai_toggles[3] = false;
+                }
+                self.audio.push(super::audio_playback::AudioCue {
+                    name: "wa001".into(),
+                });
+            }
+            0 => {
+                // `0xd6` attack: requires master AI ON; turning attack OFF clears item/skill/magic/ai.
+                if !self.ai_toggles[5] {
+                    self.ai_toggles[0] = false;
+                    self.audio.push(super::audio_playback::AudioCue {
+                        name: "wa004".into(),
+                    });
+                } else {
+                    self.ai_toggles[0] = !self.ai_toggles[0];
+                    if !self.ai_toggles[0] {
+                        self.ai_toggles[1] = false;
+                        self.ai_toggles[2] = false;
+                        self.ai_toggles[3] = false;
+                        self.ai_toggles[5] = false;
+                    }
+                    self.audio.push(super::audio_playback::AudioCue {
+                        name: "wa001".into(),
+                    });
+                }
+            }
+            1..=3 => {
+                // `0xd7..=0xd9` item/skill/magic: requires master AI ON.
+                if !self.ai_toggles[5] {
+                    self.ai_toggles[index] = false;
+                    self.audio.push(super::audio_playback::AudioCue {
+                        name: "wa004".into(),
+                    });
+                } else {
+                    self.ai_toggles[index] = !self.ai_toggles[index];
+                    self.audio.push(super::audio_playback::AudioCue {
+                        name: "wa001".into(),
+                    });
+                }
+            }
+            4 => {
+                // `0xda` affirmative (`!negative`): requires master AI ON; otherwise reverts.
+                if !self.ai_toggles[5] {
+                    self.audio.push(super::audio_playback::AudioCue {
+                        name: "wa004".into(),
+                    });
+                } else {
+                    self.ai_toggles[4] = !self.ai_toggles[4];
+                    self.audio.push(super::audio_playback::AudioCue {
+                        name: "wa001".into(),
+                    });
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// Native 0x4dda28..0x4ddc39 (`0xdc` ok): closes AI window; submits `SetAi` only if changed.
+    pub fn confirm_ai(&mut self) -> bool {
+        let Some(source) = self.source.filter(|&slot| slot < 5) else {
+            return false;
+        };
+        if !self.selecting_ai || self.pending.is_some() {
+            return false;
+        }
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.audio.push(super::audio_playback::AudioCue {
+            name: "wa001".into(),
+        });
+        let changed = self.ai_toggles[5] != self.ai_snapshot[5]
+            || (self.ai_toggles[5] && self.ai_toggles != self.ai_snapshot);
+        if changed {
+            self.pending = Some(BattleUiCommand::SetAi {
+                source,
+                strategy: PlayerAiStrategy {
+                    attack: self.ai_toggles[0],
+                    magic: self.ai_toggles[3],
+                    skill: self.ai_toggles[2],
+                    item: self.ai_toggles[1],
+                    negative: !self.ai_toggles[4],
+                    enabled: self.ai_toggles[5],
+                },
+            });
+            true
+        } else {
+            false
+        }
+    }
+
     /// UI paints before director updates. Revalidate the deferred click on the
+    pub fn selecting_lineup(&self) -> bool {
+        self.selecting_lineup
+    }
+
+    /// Native 0x4dcb6a -> 0x4ddc90: open `CBLineupWindow` if `CanLineup` (`0x4df3d0`).
+    pub fn open_lineup(&mut self, commands: &BattleCommands) -> bool {
+        if self.source.filter(|&slot| slot < 5).is_none()
+            || self.source_cancel_frames.is_some()
+            || self.pending.is_some()
+            || !commands.can_lineup()
+        {
+            return false;
+        }
+        self.target_frame = NativeTargetFrame::Detached;
+        self.selecting_target = false;
+        self.selecting_spell = false;
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
+        self.selecting_lineup = true;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        if self.skin.is_some() {
+            self.audio.push(super::audio_playback::AudioCue {
+                name: "wa003".into(),
+            });
+        }
+        true
+    }
+
+    pub fn request_lineup_swap(
+        &mut self,
+        commands: &BattleCommands,
+        role: usize,
+        formation: i32,
+    ) -> bool {
+        if !self.selecting_lineup
+            || self.pending.is_some()
+            || role >= 5
+            || !(1..=6).contains(&formation)
+        {
+            return false;
+        }
+        let Some(actor) = commands.battle().actor(role) else {
+            return false;
+        };
+        if actor.vitals.current.hp <= 0 || actor.formation == formation {
+            return false;
+        }
+        if (0..5).any(|slot| {
+            commands
+                .battle()
+                .actor(slot)
+                .is_some_and(|other| other.formation == formation && other.vitals.current.hp <= 0)
+        }) {
+            return false;
+        }
+        self.pending = Some(BattleUiCommand::SetLineup { role, formation });
+        if self.skin.is_some() {
+            self.audio.push(super::audio_playback::AudioCue {
+                name: "wa001".into(),
+            });
+        }
+        true
+    }
+
+    pub fn close_lineup(&mut self) {
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+    }
+
+    pub fn selecting_protect(&self) -> bool {
+        self.selecting_protect
+    }
+
+    pub fn protect_choice(&self) -> Option<usize> {
+        self.protect_choice
+    }
+
+    /// Native 0x4dcbb0 -> 0x4de8c0: open `CBProtectWindow` when slot `0` stands in formation `6`.
+    pub fn open_protect(&mut self, commands: &BattleCommands) -> bool {
+        let Some(source) = self.source else {
+            return false;
+        };
+        if self.source_cancel_frames.is_some()
+            || self.pending.is_some()
+            || !commands.can_open_protect(source)
+        {
+            return false;
+        }
+        let current = commands.protect_target();
+        self.protect_choice = current;
+        self.protect_snapshot = current;
+        self.protect_ok_pressed = false;
+        self.target_frame = NativeTargetFrame::Detached;
+        self.selecting_target = false;
+        self.selecting_spell = false;
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
+        self.selecting_protect = true;
+        if self.skin.is_some() {
+            self.audio.push(super::audio_playback::AudioCue {
+                name: "wa003".into(),
+            });
+        }
+        true
+    }
+
+    /// Native 0x4deda8..0x4dee42: radio-toggle heroine push-button (`None` if already selected).
+    pub fn toggle_protect_role(&mut self, commands: &BattleCommands, role: usize) -> bool {
+        if !self.selecting_protect
+            || !(1..=3).contains(&role)
+            || !commands
+                .battle()
+                .actor(role)
+                .is_some_and(|actor| actor.vitals.current.hp > 0)
+        {
+            return false;
+        }
+        self.protect_choice = if self.protect_choice == Some(role) {
+            None
+        } else {
+            Some(role)
+        };
+        if self.skin.is_some() {
+            self.audio.push(super::audio_playback::AudioCue {
+                name: "wa001".into(),
+            });
+        }
+        true
+    }
+
+    /// Native 0x4dec60..0x4deda5 (`0x11a` OK): closes Protect window; submits `SetProtect` only if changed.
+    pub fn confirm_protect(&mut self) -> bool {
+        let Some(source) = self.source.filter(|&slot| slot == 0) else {
+            return false;
+        };
+        if !self.selecting_protect || self.pending.is_some() {
+            return false;
+        }
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        if self.skin.is_some() {
+            self.audio.push(super::audio_playback::AudioCue {
+                name: "wa001".into(),
+            });
+        }
+        if self.protect_choice != self.protect_snapshot {
+            self.pending = Some(BattleUiCommand::SetProtect {
+                source,
+                target: self.protect_choice,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn close_protect(&mut self) {
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+    }
+
+    /// Native 0x4dc25f..0x4dc2bb: `0x10d` (`control/mj`) is visible only for slot 0 (Jingtian)
+    /// when `magic_sword` is equipped and `magic_sword_charge.charge > 199.9f` (`0x56fc58`).
+    pub(super) fn magic_sword_button_visible(commands: &BattleCommands, source: usize) -> bool {
+        source == 0
+            && commands.battle().actor(0).is_some_and(|actor| {
+                actor.magic_sword
+                    && actor.magic_sword_charge.is_some_and(|sword| {
+                        sword.charge > super::ui_skin::MAGIC_SWORD_RELEASE_THRESHOLD
+                    })
+            })
+    }
+
+    pub fn selecting_skill(&self) -> bool {
+        self.selecting_skill
+    }
+
+    pub fn skill_description(&self) -> &str {
+        &self.skill_description
+    }
+
+    /// Native 0x4dcd40 (`ProcSkillList`): open `CBSkillList` for the active party slot.
+    pub fn open_skill(&mut self, commands: &BattleCommands) -> bool {
+        if self.source.is_none()
+            || self.source_cancel_frames.is_some()
+            || self.pending.is_some()
+            || self.spell_data.is_none()
+            || commands.battle().party_magic().is_none()
+        {
+            return false;
+        }
+        self.target_frame = NativeTargetFrame::Detached;
+        self.selecting_target = false;
+        self.selecting_spell = false;
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
+        self.spell = None;
+        self.target = None;
+        self.selecting_skill = true;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        if self.skin.is_some() {
+            self.audio.push(super::audio_playback::AudioCue {
+                name: "wa003".into(),
+            });
+        }
+        true
+    }
+
+    pub fn close_skill(&mut self) {
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+    }
+
+    pub(crate) fn set_inventory(
+        &mut self,
+        inventory: crate::openpal3::states::inventory::InventoryState,
+    ) {
+        self.inventory = Some(inventory);
+    }
+
+    pub fn selecting_item(&self) -> bool {
+        self.selecting_item
+    }
+
+    pub fn item_tab(&self) -> usize {
+        self.item_tab
+    }
+
+    pub fn item_description(&self) -> &str {
+        &self.item_description
+    }
+
+    /// Native 0x4dd340 (`ProcItemList`): open `CBItemList` for the active party slot.
+    pub fn open_item(&mut self, commands: &BattleCommands) -> bool {
+        let Some(source) = self.source else {
+            return false;
+        };
+        if self.source_cancel_frames.is_some()
+            || self.pending.is_some()
+            || self.spell_data.is_none()
+            || self.inventory.is_none()
+            || commands
+                .battle()
+                .actor(source)
+                .and_then(|actor| actor.native_condition(16))
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        self.target_frame = NativeTargetFrame::Detached;
+        self.selecting_target = false;
+        self.selecting_spell = false;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        self.spell = None;
+        self.target = None;
+        self.selecting_item = true;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
+        if self.skin.is_some() {
+            self.audio.push(super::audio_playback::AudioCue {
+                name: "wa003".into(),
+            });
+        }
+        true
+    }
+
+    pub fn close_item(&mut self) {
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
+    }
+
     /// game thread; neither drawing nor selecting a target applies an effect.
     pub fn apply_pending(
         &mut self,
@@ -783,10 +1575,18 @@ impl BattleUi {
         let Some(command) = self.take_pending() else {
             return Ok(None);
         };
+        if let BattleUiCommand::SetLineup { role, formation } = command {
+            commands.swap_party_formation(role, formation);
+            return Ok(None);
+        }
         let source = match command {
             BattleUiCommand::Attack { source, .. }
             | BattleUiCommand::Defend { source }
+            | BattleUiCommand::Flee { source }
+            | BattleUiCommand::SetAi { source, .. }
+            | BattleUiCommand::SetProtect { source, .. }
             | BattleUiCommand::Spell { source, .. } => source,
+            BattleUiCommand::SetLineup { .. } => unreachable!(),
         };
         if source >= 5 || !commands.ready_actors().any(|actor| actor == source) {
             return Err(CommandError::NotReady);
@@ -797,6 +1597,16 @@ impl BattleUi {
                 commands.queue_attack_with_markers(source, target, AttackMarkers::NATIVE)
             }
             BattleUiCommand::Defend { source } => commands.queue_defend(source),
+            BattleUiCommand::Flee { source } => commands.queue_flee(source),
+            BattleUiCommand::SetAi { source, strategy } => {
+                commands.set_actor_ai(source, strategy);
+                return Ok(None);
+            }
+            BattleUiCommand::SetProtect { target, .. } => {
+                commands.set_protect_target(target);
+                return Ok(None);
+            }
+            BattleUiCommand::SetLineup { .. } => unreachable!(),
             BattleUiCommand::Spell {
                 source,
                 spell,
@@ -815,6 +1625,10 @@ impl BattleUi {
 
     pub(super) fn take_pending(&mut self) -> Option<BattleUiCommand> {
         let command = self.pending.take()?;
+        if matches!(command, BattleUiCommand::SetLineup { .. }) {
+            // Native 0x4de64c keeps CBLineupWindow open after a formation swap until right-click.
+            return Some(command);
+        }
         // The native consumer does not rescan ready sources in its consumption pass.
         self.command_consumed = true;
         self.target_frame = NativeTargetFrame::Detached;
@@ -822,6 +1636,19 @@ impl BattleUi {
         self.selecting_target = false;
         self.target = None;
         self.selecting_spell = false;
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
         self.spell = None;
         Some(command)
     }
@@ -929,9 +1756,15 @@ impl BattleUi {
             NativeTargetFrame::Completed(Some(command))
                 if !matches!(
                     command,
-                    BattleUiCommand::Spell { targets: SpellTargets::Group(selected), .. }
+                    BattleUiCommand::Spell { spell, targets: SpellTargets::Group(selected), .. }
                         if !selected.into_iter()
-                            .zip(spell_selection::eligible(commands.battle()))
+                            .zip(spell_selection::eligible_for_mode(
+                                commands.battle(),
+                                self.spell_data
+                                    .as_ref()
+                                    .and_then(|data| data.magic(spell))
+                                    .map_or(0, |def| def.target_mode),
+                            ))
                             .any(|(selected, eligible)| selected && eligible)
                 ) =>
             {
@@ -1080,11 +1913,75 @@ impl BattleUi {
             );
             return;
         }
+        if self.selecting_ai {
+            if let Some(skin) = self.skin.clone() {
+                if cancel_key || right_mouse.first_clicked {
+                    self.selecting_ai = false;
+                    self.ai_ok_pressed = false;
+                    return;
+                }
+                if let Some(source) = self.source.filter(|&slot| slot < 5) {
+                    self.draw_native_ai_window(ui, &skin, source, scale, spell_mouse);
+                }
+                return;
+            }
+        }
+        if self.selecting_lineup {
+            if let Some(skin) = self.skin.clone() {
+                if cancel_key || right_mouse.first_clicked {
+                    self.close_lineup();
+                    return;
+                }
+                self.draw_native_lineup_window(ui, &skin, commands, scale, spell_mouse);
+                return;
+            }
+        }
+        if self.selecting_protect {
+            if let Some(skin) = self.skin.clone() {
+                if cancel_key || right_mouse.first_clicked {
+                    self.close_protect();
+                    return;
+                }
+                self.draw_native_protect_window(ui, &skin, commands, scale, spell_mouse);
+                return;
+            }
+        }
+        if self.selecting_skill {
+            if self.skin.is_some() {
+                self.draw_skill_menu(
+                    ui,
+                    commands,
+                    spell_keys,
+                    Some(spell_mouse),
+                    cancel_key || right_mouse.first_clicked,
+                );
+                return;
+            }
+        }
+        if self.selecting_item {
+            if self.skin.is_some() {
+                self.draw_item_menu(
+                    ui,
+                    spell_keys,
+                    Some(spell_mouse),
+                    cancel_key || right_mouse.first_clicked,
+                );
+                return;
+            }
+        }
         if let Some(skin) = self.skin.clone() {
             if self.source.is_none() {
                 return;
             }
-            if matches!(self.pending, Some(BattleUiCommand::Defend { .. })) {
+            if matches!(
+                self.pending,
+                Some(
+                    BattleUiCommand::Defend { .. }
+                        | BattleUiCommand::Flee { .. }
+                        | BattleUiCommand::SetAi { .. }
+                        | BattleUiCommand::SetProtect { .. }
+                )
+            ) {
                 return;
             }
             if !self.selecting_target {
@@ -1098,6 +1995,21 @@ impl BattleUi {
                 let mut enabled = [false; 9];
                 enabled[0] =
                     self.pending.is_none() && !Self::attack_targets(commands, source).is_empty();
+                enabled[1] = self.pending.is_none()
+                    && self.spell_data.is_some()
+                    && commands.battle().party_magic().is_some();
+                enabled[3] = self.pending.is_none()
+                    && self.spell_data.is_some()
+                    && self.inventory.is_some()
+                    && !commands
+                        .battle()
+                        .actor(source)
+                        .and_then(|actor| actor.native_condition(16))
+                        .unwrap_or(false);
+                enabled[4] = self.pending.is_none() && commands.can_lineup();
+                enabled[5] = self.pending.is_none();
+                enabled[6] = self.pending.is_none() && self.flee_supported;
+                enabled[7] = self.pending.is_none() && commands.can_open_protect(source);
                 enabled[8] = self.pending.is_none() && defend_supported;
                 enabled[2] = self.pending.is_none()
                     && self.spell_data.is_some()
@@ -1146,6 +2058,24 @@ impl BattleUi {
                                         self.target_frame = NativeTargetFrame::Opening;
                                     }
                                 }
+                                1 => {
+                                    self.open_skill(commands);
+                                }
+                                3 => {
+                                    self.open_item(commands);
+                                }
+                                4 => {
+                                    self.open_lineup(commands);
+                                }
+                                5 => {
+                                    self.open_ai(commands);
+                                }
+                                6 => {
+                                    self.choose_flee();
+                                }
+                                7 => {
+                                    self.open_protect(commands);
+                                }
                                 8 => {
                                     self.choose_defend();
                                 }
@@ -1161,14 +2091,58 @@ impl BattleUi {
                         }
                         if !self.selecting_target
                             && !self.selecting_spell
-                            && !matches!(self.pending, Some(BattleUiCommand::Defend { .. }))
+                            && !self.selecting_skill
+                            && !self.selecting_item
+                            && !self.selecting_ai
+                            && !self.selecting_lineup
+                            && !self.selecting_protect
+                            && !matches!(
+                                self.pending,
+                                Some(
+                                    BattleUiCommand::Defend { .. }
+                                        | BattleUiCommand::Flee { .. }
+                                        | BattleUiCommand::SetAi { .. }
+                                        | BattleUiCommand::SetProtect { .. }
+                                )
+                            )
                         {
                             skin.commands(ui, enabled, scale, &self.command_buttons);
+                            if Self::magic_sword_button_visible(commands, source) {
+                                skin.magic_sword_button(ui, scale, spell_mouse.held);
+                            }
                         }
                     });
                 if self.selecting_spell {
                     // This root was shown by the selector after global input dispatch.
                     self.draw_spell_menu(ui, commands, [false; 3], None, false);
+                } else if self.selecting_skill {
+                    self.draw_skill_menu(ui, commands, [false; 3], None, false);
+                } else if self.selecting_item {
+                    self.draw_item_menu(ui, [false; 3], None, false);
+                } else if self.selecting_ai {
+                    self.draw_native_ai_window(
+                        ui,
+                        &skin,
+                        source,
+                        scale,
+                        spell_selection::SpellMouseInput::default(),
+                    );
+                } else if self.selecting_lineup {
+                    self.draw_native_lineup_window(
+                        ui,
+                        &skin,
+                        commands,
+                        scale,
+                        spell_selection::SpellMouseInput::default(),
+                    );
+                } else if self.selecting_protect {
+                    self.draw_native_protect_window(
+                        ui,
+                        &skin,
+                        commands,
+                        scale,
+                        spell_selection::SpellMouseInput::default(),
+                    );
                 }
                 return;
             }
@@ -1216,6 +2190,141 @@ impl BattleUi {
                             self.target = Some(target);
                         }
                     }
+                } else if self.selecting_ai {
+                    ui.text("AI策略");
+                    for (index, label) in ["攻击", "物品", "特技", "仙术", "积极", "AI"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let mark = if self.ai_toggles[index] { "[x]" } else { "[ ]" };
+                        if ui.button(format!("{mark} {label}##battle-ai-{index}")) {
+                            self.toggle_ai_option(index);
+                        }
+                    }
+                    if ui.button("确定##battle-ai-ok") {
+                        self.confirm_ai();
+                    }
+                } else if self.selecting_lineup {
+                    ui.text("阵形调整");
+                    for role in 0..5 {
+                        let Some(actor) = commands.battle().actor(role) else {
+                            continue;
+                        };
+                        let _disabled = ui.begin_disabled(actor.vitals.current.hp <= 0);
+                        let mark = if self.lineup_selected_role == Some(role) {
+                            ">"
+                        } else {
+                            " "
+                        };
+                        if ui.button(format!(
+                            "{mark} {} (阵位{})##battle-lineup-role-{role}",
+                            names[role], actor.formation
+                        )) {
+                            self.lineup_selected_role = Some(role);
+                        }
+                    }
+                    if let Some(role) = self.lineup_selected_role {
+                        for (index, label) in
+                            ["水", "火", "雷", "风", "土", "中"].into_iter().enumerate()
+                        {
+                            let formation = index as i32 + 1;
+                            if ui.button(format!(
+                                "移至{label}({formation})##battle-lineup-slot-{formation}"
+                            )) {
+                                self.request_lineup_swap(commands, role, formation);
+                            }
+                        }
+                    }
+                } else if self.selecting_protect {
+                    ui.text("援护对象");
+                    for role in 1..=3 {
+                        let Some(actor) = commands.battle().actor(role) else {
+                            continue;
+                        };
+                        let _disabled = ui.begin_disabled(actor.vitals.current.hp <= 0);
+                        let mark = if self.protect_choice == Some(role) {
+                            "[x]"
+                        } else {
+                            "[ ]"
+                        };
+                        if ui.button(format!(
+                            "{mark} {} (好感{})##battle-protect-role-{role}",
+                            names[role], actor.favor
+                        )) {
+                            self.toggle_protect_role(commands, role);
+                        }
+                    }
+                    if ui.button("确定##battle-protect-ok") {
+                        self.confirm_protect();
+                    }
+                } else if self.selecting_skill {
+                    ui.text("特技");
+                    if let (Some(data), Some(magic)) =
+                        (self.spell_data.as_ref(), commands.battle().party_magic())
+                    {
+                        for row in spell_selection::skill_rows(
+                            data,
+                            magic,
+                            commands.battle(),
+                            source,
+                            self.inventory.as_ref(),
+                        ) {
+                            let _disabled = ui.begin_disabled(true);
+                            ui.button(format!(
+                                "{} (气{})##battle-skill-{}",
+                                row.definition.name, row.definition.qi_cost, row.definition.id
+                            ));
+                            if ui.is_item_hovered_with_flags(
+                                imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
+                            ) {
+                                ui.tooltip(|| {
+                                    if !row.description().is_empty() {
+                                        ui.text(row.description());
+                                    }
+                                    if !row.enabled {
+                                        ui.text("条件不足，不能使用");
+                                    } else {
+                                        ui.text("特技执行尚未实现，不能使用");
+                                    }
+                                });
+                            }
+                        }
+                    }
+                } else if self.selecting_item {
+                    ui.text("物品");
+                    for (index, label) in ["恢复", "攻击", "辅助"].into_iter().enumerate() {
+                        if index > 0 {
+                            ui.same_line();
+                        }
+                        if ui.button(format!("{label}##battle-item-tab-{index}")) {
+                            self.item_tab = index;
+                            self.item_description.clear();
+                        }
+                    }
+                    if let (Some(data), Some(inventory)) =
+                        (self.spell_data.as_ref(), self.inventory.as_ref())
+                    {
+                        for row in spell_selection::item_rows(data, inventory, self.item_tab) {
+                            let _disabled = ui.begin_disabled(true);
+                            ui.button(format!(
+                                "{} x{}##battle-item-{}",
+                                row.definition.name, row.count, row.definition.id
+                            ));
+                            if ui.is_item_hovered_with_flags(
+                                imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
+                            ) {
+                                ui.tooltip(|| {
+                                    if !row.description().is_empty() {
+                                        ui.text(row.description());
+                                    }
+                                    ui.text("物品执行尚未实现，不能使用");
+                                });
+                            }
+                        }
+                    }
+                    if ui.button("返回##battle-item-back") {
+                        self.close_item();
+                    }
                 } else {
                     {
                         let _disabled = ui.begin_disabled(
@@ -1230,8 +2339,29 @@ impl BattleUi {
                         let _disabled = ui.begin_disabled(
                             self.spell_data.is_none() || commands.battle().party_magic().is_none(),
                         );
+                        if ui.button("特技") {
+                            self.open_skill(commands);
+                        }
+                    }
+                    {
+                        let _disabled = ui.begin_disabled(
+                            self.spell_data.is_none() || commands.battle().party_magic().is_none(),
+                        );
                         if ui.button("仙术") {
                             self.open_spells(commands);
+                        }
+                    }
+                    {
+                        let item_sealed = commands
+                            .battle()
+                            .actor(source)
+                            .and_then(|actor| actor.native_condition(16))
+                            .unwrap_or(false);
+                        let _disabled = ui.begin_disabled(
+                            self.spell_data.is_none() || self.inventory.is_none() || item_sealed,
+                        );
+                        if ui.button("物品") {
+                            self.open_item(commands);
                         }
                     }
                     {
@@ -1249,14 +2379,38 @@ impl BattleUi {
                         }
                     }
                     {
-                        let _disabled = ui.begin_disabled(true);
-                        for label in ["特技", "物品", "逃跑"] {
-                            ui.button(label);
-                            if ui.is_item_hovered_with_flags(
+                        let _disabled =
+                            ui.begin_disabled(self.pending.is_some() || !commands.can_lineup());
+                        if ui.button("阵形") {
+                            self.open_lineup(commands);
+                        }
+                    }
+                    {
+                        let _disabled = ui.begin_disabled(self.pending.is_some());
+                        if ui.button("AI") {
+                            self.open_ai(commands);
+                        }
+                    }
+                    {
+                        let _disabled = ui.begin_disabled(
+                            self.pending.is_some() || !commands.can_open_protect(source),
+                        );
+                        if ui.button("援护") {
+                            self.open_protect(commands);
+                        }
+                    }
+                    {
+                        let _disabled =
+                            ui.begin_disabled(self.pending.is_some() || !self.flee_supported);
+                        if ui.button("逃跑") {
+                            self.choose_flee();
+                        }
+                        if !self.flee_supported
+                            && ui.is_item_hovered_with_flags(
                                 imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
-                            ) {
-                                ui.tooltip_text("尚未实现，不能使用");
-                            }
+                            )
+                        {
+                            ui.tooltip_text("尚未实现，不能使用");
                         }
                     }
                 }
@@ -1264,6 +2418,601 @@ impl BattleUi {
                     self.back();
                 }
             });
+    }
+
+    /// Native `CBSkillList` (`0x517bd3..0x517beb`, `0x51ad90..0x51b108`, `0x4dcd40..0x4dcf70`).
+    /// Displays up to 6 owned `kind == 0` skills with Qi costs, hover highlight, and `$`-stripped
+    /// descriptions; keeps skill command execution gated until native skill formulas are verified.
+    fn draw_skill_menu(
+        &mut self,
+        ui: &Ui,
+        commands: &BattleCommands,
+        keys: [bool; 3],
+        input: Option<spell_selection::SpellMouseInput>,
+        canceled: bool,
+    ) {
+        let Some(source) = self.source else {
+            self.close_skill();
+            return;
+        };
+        let Some(data) = self.spell_data.as_ref().cloned() else {
+            self.close_skill();
+            return;
+        };
+        let Some(magic) = commands.battle().party_magic() else {
+            self.close_skill();
+            return;
+        };
+        let rows = spell_selection::skill_rows(
+            &data,
+            magic,
+            commands.battle(),
+            source,
+            self.inventory.as_ref(),
+        );
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        let canvas = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
+        let panel = spell_selection::SKILL_PANEL;
+        let origin = [canvas[0] + panel[0] * scale, canvas[1] + panel[1] * scale];
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        ui.window("PAL3 battle skills")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .scroll_bar(false)
+            .scrollable(false)
+            .bg_alpha(if self.skin.is_some() { 0. } else { 1. })
+            .position(origin, Condition::Always)
+            .size(
+                [(panel[2] - panel[0]) * scale, (panel[3] - panel[1]) * scale],
+                Condition::Always,
+            )
+            .build(|| {
+                if self.skin.is_some() && canceled {
+                    self.close_skill();
+                    return;
+                }
+                let list = spell_selection::SKILL_LIST;
+                let root = ui.window_pos();
+                let pointer_enabled = ui.is_window_hovered_with_flags(
+                    imgui::WindowHoveredFlags::ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM,
+                ) || (self.skin.is_some()
+                    && ui.is_window_focused()
+                    && ui.io().mouse_down.iter().any(|&down| down)
+                    && ui.is_mouse_hovering_rect(
+                        root,
+                        [
+                            root[0] + (panel[2] - panel[0]) * scale,
+                            root[1] + (panel[3] - panel[1]) * scale,
+                        ],
+                    ));
+                let mouse = if input.is_some() && pointer_enabled {
+                    [
+                        ((ui.io().mouse_pos[0] - root[0]) / scale - list[0]).floor() as i32,
+                        ((ui.io().mouse_pos[1] - root[1]) / scale - list[1]).floor() as i32,
+                    ]
+                } else {
+                    [-1, -1]
+                };
+                if let Some(input) = input {
+                    let hovered = ((0..186).contains(&mouse[0]) && (4..116).contains(&mouse[1]))
+                        .then(|| ((mouse[1] - 4) / 19) as usize)
+                        .filter(|&row| row < rows.len());
+                    if let Some(selected) = hovered {
+                        if self.skill_hover != Some(selected) {
+                            self.skill_hover = Some(selected);
+                            self.skill_description = rows[selected].description().to_owned();
+                        }
+                        if input.first_clicked && self.skin.is_some() {
+                            self.audio.push(super::audio_playback::AudioCue {
+                                name: "wa004".into(),
+                            });
+                        }
+                    } else {
+                        self.skill_hover = None;
+                    }
+                    if ui.is_window_focused() && !rows.is_empty() {
+                        let direction = if keys[0] {
+                            Some(false)
+                        } else if keys[1] {
+                            Some(true)
+                        } else {
+                            None
+                        };
+                        if let Some(down) = direction {
+                            let current = self.skill_hover.unwrap_or(0);
+                            let next = if down {
+                                (current + 1).min(rows.len() - 1)
+                            } else {
+                                current.saturating_sub(1)
+                            };
+                            self.skill_hover = Some(next);
+                            self.skill_description = rows[next].description().to_owned();
+                        }
+                        if keys[2] && self.skill_hover.is_some() && self.skin.is_some() {
+                            self.audio.push(super::audio_playback::AudioCue {
+                                name: "wa004".into(),
+                            });
+                        }
+                    }
+                }
+                if let Some(skin) = &self.skin {
+                    skin.skill_panel(ui, scale);
+                }
+                let actor_qi = commands
+                    .battle()
+                    .actor(source)
+                    .map_or(0, |actor| actor.vitals.current.qi);
+                ui.get_window_draw_list().with_clip_rect(
+                    [root[0] + list[0] * scale, root[1] + list[1] * scale],
+                    [root[0] + list[2] * scale, root[1] + list[3] * scale],
+                    || {
+                        for (index, row) in rows.iter().enumerate() {
+                            ui.set_cursor_pos([
+                                list[0] * scale,
+                                (list[1] + 4. + index as f32 * 19.) * scale,
+                            ]);
+                            let has_qi = actor_qi >= i32::from(row.definition.qi_cost);
+                            let _disabled = ui.begin_disabled(true);
+                            ui.invisible_button(
+                                format!("##skill-{}", row.definition.id),
+                                [186. * scale, 19. * scale],
+                            );
+                            let hovered = ui.is_item_hovered_with_flags(
+                                imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
+                            ) && (0..186).contains(&mouse[0])
+                                && (4..116).contains(&mouse[1]);
+                            let color = [64. / 255., 64. / 255., 60. / 255., 200. / 255.];
+                            for (text, position) in row
+                                .columns()
+                                .iter()
+                                .zip(spell_selection::skill_row_text_positions(index))
+                            {
+                                draw_spell_text(
+                                    text,
+                                    [root[0] + position[0] * scale, root[1] + position[1] * scale],
+                                    scale,
+                                    color,
+                                );
+                            }
+                            if hovered {
+                                ui.tooltip(|| {
+                                    if !row.description().is_empty() {
+                                        ui.text(row.description());
+                                    }
+                                    if !has_qi {
+                                        ui.text(format!(
+                                            "气不足 (需要 {})",
+                                            row.definition.qi_cost
+                                        ));
+                                    } else if !row.enabled {
+                                        ui.text("条件不足，不能使用");
+                                    } else {
+                                        ui.text("特技执行尚未实现，不能使用");
+                                    }
+                                });
+                            }
+                        }
+                    },
+                );
+                if let Some(skin) = &self.skin {
+                    if let Some(row) = self.skill_hover.filter(|&row| row < rows.len()) {
+                        skin.skill_selection(ui, scale, row);
+                    }
+                }
+                for glyph in spell_selection::skill_description_glyphs(&self.skill_description) {
+                    draw_spell_text(
+                        glyph.ch.encode_utf8(&mut [0; 4]),
+                        [
+                            root[0] + glyph.position[0] * scale,
+                            root[1] + (glyph.position[1] - 16.) * scale,
+                        ],
+                        scale,
+                        [0., 0., 0., 144. / 255.],
+                    );
+                }
+            });
+    }
+
+    /// Native `CBItemList` (`0x517af3`, `0x519c50..0x51a250`, `0x4dd340..0x4dd640`, `0x4f95f0..0x4f9782`).
+    /// Displays the 3 native tabs (`recover`, `attack`, `treasure`), 5-row scrollable item list
+    /// with counts, hover highlight, and `$`-stripped descriptions; keeps item combat execution
+    /// gated until native item combat formulas are verified.
+    fn draw_item_menu(
+        &mut self,
+        ui: &Ui,
+        keys: [bool; 3],
+        input: Option<spell_selection::SpellMouseInput>,
+        canceled: bool,
+    ) {
+        if self.source.is_none() {
+            self.close_item();
+            return;
+        }
+        let Some(data) = self.spell_data.as_ref().cloned() else {
+            self.close_item();
+            return;
+        };
+        let Some(inventory) = self.inventory.as_ref().cloned() else {
+            self.close_item();
+            return;
+        };
+        let rows = spell_selection::item_rows(&data, &inventory, self.item_tab);
+        let max_first = rows.len().saturating_sub(5);
+        self.item_scroll[self.item_tab] = self.item_scroll[self.item_tab].min(max_first);
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        let canvas = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
+        let panel = spell_selection::ITEM_PANEL;
+        let origin = [canvas[0] + panel[0] * scale, canvas[1] + panel[1] * scale];
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        ui.window("PAL3 battle items")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .scroll_bar(false)
+            .scrollable(false)
+            .bg_alpha(if self.skin.is_some() { 0. } else { 1. })
+            .position(origin, Condition::Always)
+            .size(
+                [(panel[2] - panel[0]) * scale, (panel[3] - panel[1]) * scale],
+                Condition::Always,
+            )
+            .build(|| {
+                if self.skin.is_some() && canceled {
+                    self.close_item();
+                    return;
+                }
+                let list = spell_selection::ITEM_LIST;
+                let root = ui.window_pos();
+                let pointer_enabled = ui.is_window_hovered_with_flags(
+                    imgui::WindowHoveredFlags::ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM,
+                ) || (self.skin.is_some()
+                    && ui.is_window_focused()
+                    && ui.io().mouse_down.iter().any(|&down| down)
+                    && ui.is_mouse_hovering_rect(
+                        root,
+                        [
+                            root[0] + (panel[2] - panel[0]) * scale,
+                            root[1] + (panel[3] - panel[1]) * scale,
+                        ],
+                    ));
+                let local_mouse = if input.is_some() && pointer_enabled {
+                    [
+                        (ui.io().mouse_pos[0] - root[0]) / scale,
+                        (ui.io().mouse_pos[1] - root[1]) / scale,
+                    ]
+                } else {
+                    [-1., -1.]
+                };
+                if let Some(input) = input {
+                    if input.clicked {
+                        for (index, rect) in spell_selection::ITEM_TAB_RECTS.iter().enumerate() {
+                            if local_mouse[0] >= rect[0]
+                                && local_mouse[0] < rect[2]
+                                && local_mouse[1] >= rect[1]
+                                && local_mouse[1] < rect[3]
+                            {
+                                if self.item_tab != index {
+                                    self.item_tab = index;
+                                    self.item_description.clear();
+                                    if self.skin.is_some() {
+                                        self.audio.push(super::audio_playback::AudioCue {
+                                            name: "wa001".into(),
+                                        });
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                let rows = spell_selection::item_rows(&data, &inventory, self.item_tab);
+                let max_first = rows.len().saturating_sub(5);
+                let first = &mut self.item_scroll[self.item_tab];
+                *first = (*first).min(max_first);
+                let mouse = if input.is_some() && pointer_enabled {
+                    [
+                        (local_mouse[0] - list[0]).floor() as i32,
+                        (local_mouse[1] - list[1]).floor() as i32,
+                    ]
+                } else {
+                    [-1, -1]
+                };
+                if let Some(input) = input {
+                    let wheel = ui.io().mouse_wheel;
+                    if pointer_enabled && wheel != 0. && max_first > 0 {
+                        if wheel > 0. {
+                            *first = first.saturating_sub(1);
+                        } else {
+                            *first = (*first + 1).min(max_first);
+                        }
+                    }
+                    let hovered = ((0..186).contains(&mouse[0]) && (4..97).contains(&mouse[1]))
+                        .then(|| *first + ((mouse[1] - 4) / 19) as usize)
+                        .filter(|&row| row < rows.len());
+                    if let Some(selected) = hovered {
+                        if self.item_hover[self.item_tab] != Some(selected) {
+                            self.item_hover[self.item_tab] = Some(selected);
+                            self.item_description = rows[selected].description().to_owned();
+                        }
+                        if input.first_clicked && self.skin.is_some() {
+                            self.audio.push(super::audio_playback::AudioCue {
+                                name: "wa004".into(),
+                            });
+                        }
+                    } else {
+                        self.item_hover[self.item_tab] = None;
+                    }
+                    if ui.is_window_focused() && !rows.is_empty() {
+                        let direction = if keys[0] {
+                            Some(false)
+                        } else if keys[1] {
+                            Some(true)
+                        } else {
+                            None
+                        };
+                        if let Some(down) = direction {
+                            let current = self.item_hover[self.item_tab].unwrap_or(*first);
+                            let next = if down {
+                                (current + 1).min(rows.len() - 1)
+                            } else {
+                                current.saturating_sub(1)
+                            };
+                            if next < *first {
+                                *first = next;
+                            } else if next >= *first + 5 {
+                                *first = next - 4;
+                            }
+                            self.item_hover[self.item_tab] = Some(next);
+                            self.item_description = rows[next].description().to_owned();
+                        }
+                        if keys[2]
+                            && self.item_hover[self.item_tab].is_some()
+                            && self.skin.is_some()
+                        {
+                            self.audio.push(super::audio_playback::AudioCue {
+                                name: "wa004".into(),
+                            });
+                        }
+                    }
+                }
+                let first = self.item_scroll[self.item_tab];
+                if let Some(skin) = &self.skin {
+                    skin.item_panel(ui, scale, self.item_tab);
+                }
+                ui.get_window_draw_list().with_clip_rect(
+                    [root[0] + list[0] * scale, root[1] + list[1] * scale],
+                    [root[0] + list[2] * scale, root[1] + list[3] * scale],
+                    || {
+                        for (visible, row) in rows.iter().skip(first).take(5).enumerate() {
+                            ui.set_cursor_pos([
+                                list[0] * scale,
+                                (list[1] + 4. + visible as f32 * 19.) * scale,
+                            ]);
+                            let _disabled = ui.begin_disabled(true);
+                            ui.invisible_button(
+                                format!("##item-{}", row.definition.id),
+                                [186. * scale, 19. * scale],
+                            );
+                            let hovered = ui.is_item_hovered_with_flags(
+                                imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
+                            ) && (0..186).contains(&mouse[0])
+                                && (4..97).contains(&mouse[1]);
+                            let color = [64. / 255., 64. / 255., 60. / 255., 200. / 255.];
+                            for (text, position) in row
+                                .columns()
+                                .iter()
+                                .zip(spell_selection::item_row_text_positions(visible))
+                            {
+                                draw_spell_text(
+                                    text,
+                                    [root[0] + position[0] * scale, root[1] + position[1] * scale],
+                                    scale,
+                                    color,
+                                );
+                            }
+                            if hovered {
+                                ui.tooltip(|| {
+                                    if !row.description().is_empty() {
+                                        ui.text(row.description());
+                                    }
+                                    if !row.enabled {
+                                        ui.text("尚未蓄力，不能使用");
+                                    } else {
+                                        ui.text("物品执行尚未实现，不能使用");
+                                    }
+                                });
+                            }
+                        }
+                    },
+                );
+                if let Some(skin) = &self.skin {
+                    if let Some(row) = self.item_hover[self.item_tab]
+                        .filter(|&row| row >= first && row < (first + 5).min(rows.len()))
+                    {
+                        skin.spell_selection(ui, scale, row - first);
+                    }
+                    let mut scroll = SpellScroll::default();
+                    scroll.update(rows.len(), [-1, -1], 0, false, false, 0.);
+                    scroll.first = first;
+                    skin.spell_scroll(ui, scale, &scroll.pieces());
+                }
+                for glyph in spell_selection::item_description_glyphs(&self.item_description) {
+                    draw_spell_text(
+                        glyph.ch.encode_utf8(&mut [0; 4]),
+                        [
+                            root[0] + glyph.position[0] * scale,
+                            root[1] + (glyph.position[1] - 16.) * scale,
+                        ],
+                        scale,
+                        [0., 0., 0., 144. / 255.],
+                    );
+                }
+            });
+    }
+
+    fn draw_native_ai_window(
+        &mut self,
+        ui: &Ui,
+        skin: &BattleUiSkin,
+        source: usize,
+        scale: f32,
+        input: spell_selection::SpellMouseInput,
+    ) {
+        let [width, height] = ui.io().display_size;
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        let [left, top, right, bottom] = super::ui_skin::AI_WINDOW_PANEL;
+        let mut action = None;
+        ui.window("PAL3 native battle AI")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .scroll_bar(false)
+            .scrollable(false)
+            .bg_alpha(0.)
+            .size(
+                [(right - left) * scale, (bottom - top) * scale],
+                Condition::Always,
+            )
+            .position(
+                [
+                    (width - 800. * scale) / 2. + left * scale,
+                    (height - 600. * scale) / 2. + top * scale,
+                ],
+                Condition::Always,
+            )
+            .build(|| {
+                action = skin.ai_window(
+                    ui,
+                    source,
+                    self.ai_toggles,
+                    scale,
+                    input,
+                    &mut self.ai_ok_pressed,
+                );
+            });
+        match action {
+            Some(super::ui_skin::AiWindowAction::Toggle(index)) => self.toggle_ai_option(index),
+            Some(super::ui_skin::AiWindowAction::Confirm) => {
+                self.confirm_ai();
+            }
+            None => {}
+        }
+    }
+
+    fn draw_native_lineup_window(
+        &mut self,
+        ui: &Ui,
+        skin: &BattleUiSkin,
+        commands: &BattleCommands,
+        scale: f32,
+        input: spell_selection::SpellMouseInput,
+    ) {
+        let [width, height] = ui.io().display_size;
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        let [left, top, right, bottom] = super::ui_skin::LINEUP_WINDOW_PANEL;
+        let formations = std::array::from_fn(|role| {
+            commands
+                .battle()
+                .actor(role)
+                .map(|actor| (actor.formation, actor.vitals.current.hp > 0))
+        });
+        let mut swap = None;
+        ui.window("PAL3 native battle lineup")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .scroll_bar(false)
+            .scrollable(false)
+            .bg_alpha(0.)
+            .size(
+                [(right - left) * scale, (bottom - top) * scale],
+                Condition::Always,
+            )
+            .position(
+                [
+                    (width - 800. * scale) / 2. + left * scale,
+                    (height - 600. * scale) / 2. + top * scale,
+                ],
+                Condition::Always,
+            )
+            .build(|| {
+                swap = skin.lineup_window(
+                    ui,
+                    formations,
+                    scale,
+                    input,
+                    &mut self.lineup_drag_role,
+                    &mut self.lineup_drag_offset,
+                    &mut self.lineup_selected_role,
+                );
+            });
+        if let Some((role, formation)) = swap {
+            self.request_lineup_swap(commands, role, formation);
+        }
+    }
+
+    fn draw_native_protect_window(
+        &mut self,
+        ui: &Ui,
+        skin: &BattleUiSkin,
+        commands: &BattleCommands,
+        scale: f32,
+        input: spell_selection::SpellMouseInput,
+    ) {
+        let [width, height] = ui.io().display_size;
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        let [left, top, right, bottom] = super::ui_skin::PROTECT_WINDOW_PANEL;
+        let mut action = None;
+        ui.window("PAL3 native battle protect")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .scroll_bar(false)
+            .scrollable(false)
+            .bg_alpha(0.)
+            .size(
+                [(right - left) * scale, (bottom - top) * scale],
+                Condition::Always,
+            )
+            .position(
+                [
+                    (width - 800. * scale) / 2. + left * scale,
+                    (height - 600. * scale) / 2. + top * scale,
+                ],
+                Condition::Always,
+            )
+            .build(|| {
+                action = skin.protect_window(
+                    ui,
+                    commands.battle(),
+                    self.protect_choice,
+                    scale,
+                    input,
+                    &mut self.protect_ok_pressed,
+                );
+            });
+        match action {
+            Some(super::ui_skin::ProtectWindowAction::Toggle(role)) => {
+                self.toggle_protect_role(commands, role);
+            }
+            Some(super::ui_skin::ProtectWindowAction::Confirm) => {
+                self.confirm_protect();
+            }
+            None => {}
+        }
     }
 
     fn notify_spell_scroll(
@@ -1660,6 +3409,791 @@ mod tests {
     fn fallback_spell_names_use_casting_data_without_enabling_player_spells() {
         let (data, _) = spell_commands();
         check_fallback_spell_names(&data);
+    }
+
+    #[test]
+    fn ai_window_toggle_coupling_sounds_and_confirm_match_native() {
+        let (_, mut commands) = spell_commands();
+        commands
+            .battle_mut_for_test()
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+
+        let mut ui = BattleUi::default();
+        assert!(ui.select_source(&commands, 0));
+        assert!(ui.open_ai(&commands));
+        assert!(ui.selecting_ai());
+        // Initial toggles: all off except affirmative = !negative = true.
+        assert_eq!(ui.ai_toggles(), [false, false, false, false, true, false]);
+
+        // Clicking attack/item/skill/magic/affirmative while master AI is OFF plays wa004 and does not enable.
+        for index in 0..5 {
+            ui.toggle_ai_option(index);
+            assert_eq!(ui.audio.pop().unwrap().name, "wa004");
+        }
+        assert_eq!(ui.ai_toggles(), [false, false, false, false, true, false]);
+
+        // Confirming with no changes closes window without queuing SetAi.
+        assert!(!ui.confirm_ai());
+        assert!(!ui.selecting_ai());
+        assert_eq!(ui.audio.pop().unwrap().name, "wa001");
+        assert!(ui.apply_pending(&mut commands).unwrap().is_none());
+
+        // Reopen, toggle master AI ON -> forces attack ON and plays wa001.
+        assert!(ui.open_ai(&commands));
+        ui.toggle_ai_option(5);
+        assert_eq!(ui.audio.pop().unwrap().name, "wa001");
+        assert_eq!(ui.ai_toggles(), [true, false, false, false, true, true]);
+
+        // Toggle magic ON and affirmative OFF -> both succeed with wa001.
+        ui.toggle_ai_option(3);
+        assert_eq!(ui.audio.pop().unwrap().name, "wa001");
+        ui.toggle_ai_option(4);
+        assert_eq!(ui.audio.pop().unwrap().name, "wa001");
+        assert_eq!(ui.ai_toggles(), [true, false, false, true, false, true]);
+
+        // Toggling attack OFF clears item/skill/magic AND master AI (native 0x4dd8d2).
+        ui.toggle_ai_option(0);
+        assert_eq!(ui.audio.pop().unwrap().name, "wa001");
+        assert_eq!(ui.ai_toggles(), [false, false, false, false, false, false]);
+
+        // Re-enable master AI + magic, confirm, and apply.
+        ui.toggle_ai_option(5);
+        ui.toggle_ai_option(3);
+        ui.audio.clear();
+        assert!(ui.confirm_ai());
+        assert_eq!(ui.audio.pop().unwrap().name, "wa001");
+        assert!(ui.apply_pending(&mut commands).unwrap().is_none());
+        let saved = commands.battle().actor(0).unwrap().ai;
+        assert_eq!(
+            saved,
+            PlayerAiStrategy {
+                attack: true,
+                magic: true,
+                skill: false,
+                item: false,
+                negative: true,
+                enabled: true,
+            }
+        );
+    }
+
+    #[test]
+    fn lineup_window_swaps_formations_respects_dead_slot_lock_and_cancels() {
+        let mut actors = std::array::from_fn(|_| None);
+        let alive_res = Resources {
+            hp: 100,
+            qi: 0,
+            mp: 10,
+        };
+        let dead_res = Resources {
+            hp: 0,
+            qi: 0,
+            mp: 10,
+        };
+        let mut hero = PhysicalActor::new(5, Attributes::default(), alive_res);
+        hero.formation = 1;
+        let mut ally = PhysicalActor::new(5, Attributes::default(), alive_res);
+        ally.formation = 3;
+        let mut fallen = PhysicalActor::new(5, Attributes::default(), dead_res);
+        fallen.formation = 4;
+        let mut enemy = PhysicalActor::new(5, Attributes::default(), alive_res);
+        enemy.formation = 1;
+        actors[0] = Some(hero);
+        actors[1] = Some(ally);
+        actors[2] = Some(fallen);
+        actors[5] = Some(enemy);
+        let mut battle = BattleState::new(actors, Opening::Normal, 0, 0);
+        battle
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+        let mut commands = BattleCommands::new(battle);
+        commands.set_active(true);
+
+        let mut ui = BattleUi::default();
+        assert!(ui.select_source(&commands, 0));
+        assert!(ui.open_lineup(&commands));
+        assert!(ui.selecting_lineup());
+
+        // Swapping onto a dead party member's formation slot (4) is rejected (native 0x4f0700).
+        assert!(!ui.request_lineup_swap(&commands, 0, 4));
+        // Dragging a dead party member (slot 2) is rejected.
+        assert!(!ui.request_lineup_swap(&commands, 2, 5));
+
+        // Swapping hero (formation 1) onto ally's slot (formation 3) swaps both and keeps window open.
+        assert!(ui.request_lineup_swap(&commands, 0, 3));
+        assert!(ui.apply_pending(&mut commands).unwrap().is_none());
+        assert_eq!(commands.battle().actor(0).unwrap().formation, 3);
+        assert_eq!(commands.battle().actor(1).unwrap().formation, 1);
+        assert!(ui.selecting_lineup());
+        assert_eq!(ui.selected_source(), Some(0));
+
+        // Moving hero to center formation (6) updates hero without touching ally.
+        assert!(ui.request_lineup_swap(&commands, 0, 6));
+        assert!(ui.apply_pending(&mut commands).unwrap().is_none());
+        assert_eq!(commands.battle().actor(0).unwrap().formation, 6);
+        assert_eq!(commands.battle().actor(1).unwrap().formation, 1);
+
+        // Closing Lineup returns to the command wheel for actor 0.
+        ui.close_lineup();
+        assert!(!ui.selecting_lineup());
+        assert_eq!(ui.selected_source(), Some(0));
+    }
+
+    #[test]
+    fn protect_window_requires_center_formation_toggles_confirms_and_clears_on_death() {
+        let mut actors = std::array::from_fn(|_| None);
+        let attrs = Attributes {
+            hp: 100,
+            ..Attributes::default()
+        };
+        let alive_res = Resources {
+            hp: 100,
+            qi: 0,
+            mp: 10,
+        };
+        let low_res = Resources {
+            hp: 10,
+            qi: 0,
+            mp: 10,
+        };
+        let dead_res = Resources {
+            hp: 0,
+            qi: 0,
+            mp: 10,
+        };
+        let mut hero = PhysicalActor::new(5, attrs, alive_res);
+        hero.formation = 1;
+        let mut xuejian = PhysicalActor::new(5, attrs, low_res);
+        xuejian.formation = 2;
+        xuejian.favor = 75;
+        let mut longkui = PhysicalActor::new(5, attrs, dead_res);
+        longkui.formation = 3;
+        let mut zixuan = PhysicalActor::new(5, attrs, alive_res);
+        zixuan.formation = 4;
+        zixuan.favor = 40;
+        let mut enemy = PhysicalActor::new(5, attrs, alive_res);
+        enemy.formation = 1;
+        actors[0] = Some(hero);
+        actors[1] = Some(xuejian);
+        actors[2] = Some(longkui);
+        actors[3] = Some(zixuan);
+        actors[5] = Some(enemy);
+        let mut battle = BattleState::new(actors, Opening::Normal, 0, 0);
+        battle
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+        battle
+            .timeline_mut()
+            .set_progress(1, READY_THRESHOLD, 0, false);
+        let mut commands = BattleCommands::new(battle);
+        commands.set_active(true);
+
+        let mut ui = BattleUi::default();
+        // Hero not in formation 6: Protect is disabled (native 0x4dc379..0x4dc391).
+        assert!(ui.select_source(&commands, 0));
+        assert!(!commands.can_open_protect(0));
+        assert!(!ui.open_protect(&commands));
+
+        // Move hero into center formation 6 via Lineup; Protect is now enabled for slot 0 only.
+        assert!(commands.swap_party_formation(0, 6));
+        assert!(commands.can_open_protect(0));
+        assert!(!commands.can_open_protect(1));
+
+        // Open Protect window, confirm unchanged -> closes without queuing SetProtect.
+        assert!(ui.open_protect(&commands));
+        assert!(ui.selecting_protect());
+        assert!(!ui.confirm_protect());
+        assert!(!ui.selecting_protect());
+        assert!(ui.apply_pending(&mut commands).unwrap().is_none());
+        assert_eq!(commands.protect_target(), None);
+
+        // Open Protect window, dead heroine (slot 2) cannot be toggled; radio-toggle 1 -> 3 -> 1.
+        assert!(ui.open_protect(&commands));
+        assert!(!ui.toggle_protect_role(&commands, 2));
+        assert!(ui.toggle_protect_role(&commands, 1));
+        assert_eq!(ui.protect_choice(), Some(1));
+        assert!(ui.toggle_protect_role(&commands, 3));
+        assert_eq!(ui.protect_choice(), Some(3));
+        assert!(ui.toggle_protect_role(&commands, 3));
+        assert_eq!(ui.protect_choice(), None);
+        assert!(ui.toggle_protect_role(&commands, 1));
+        assert!(ui.confirm_protect());
+        assert!(ui.apply_pending(&mut commands).unwrap().is_none());
+        assert_eq!(commands.protect_target(), Some(1));
+
+        // Native 0x4eed60 CanProtectRole: hero in formation 6 with HP>=50% and target HP<=10%.
+        assert!(commands.battle().can_protect_role(1));
+        assert!(!commands.battle().can_protect_role(3));
+
+        // Native 0x5136d0: death of protected role clears actor[0].protect_role.
+        commands.battle_mut_for_test().mutate_hp_for_test(1, -10);
+        let disabled = commands.battle_mut_for_test().normalize_resources();
+        assert!(disabled[1]);
+        assert_eq!(commands.protect_target(), None);
+        assert!(!commands.battle().can_protect_role(1));
+    }
+
+    #[test]
+    fn skill_window_lists_owned_skills_updates_description_and_closes_on_cancel() {
+        use crate::openpal3::{
+            combat::timeline::READY_THRESHOLD, loaders::stats::test_data_with_magic,
+            states::magic::MagicState,
+        };
+        use fileformats::pal3::gdb::MagicDefinition;
+
+        let mut definitions = Vec::new();
+        for idx in 0..7u32 {
+            definitions.push(MagicDefinition {
+                id: 4101 + idx,
+                name: format!("特技{idx}"),
+                description: format!("前缀$描述{idx}"),
+                kind: 0,
+                qi_cost: 20 + idx as i32 * 5,
+                usable_by: [true, false, false, false, false],
+                ..Default::default()
+            });
+        }
+        // Non-skill magic (`kind == 2`) must not appear in `CBSkillList`.
+        definitions.push(MagicDefinition {
+            id: 301,
+            name: "风咒".into(),
+            description: "仙术$风属性".into(),
+            kind: 2,
+            mp_cost: 10,
+            usable_by: [true; 5],
+            ..Default::default()
+        });
+        let data = Rc::new(test_data_with_magic(&definitions));
+        let mut magic = MagicState::default();
+        for def in &definitions {
+            assert!(magic.learn(0, def.id, &data));
+        }
+
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = Default::default();
+        actors[0] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 100,
+                qi: 100,
+                mp: 50,
+                speed: 5,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 25,
+                mp: 50,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 100,
+                qi: 100,
+                mp: 50,
+                speed: 3,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        let mut battle = BattleState::new(actors, Opening::Normal, 0, 0).with_party_magic(magic);
+        battle
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+        let mut commands = BattleCommands::new(battle);
+        commands.set_active(true);
+
+        // Native 0x4f91b0 (`FillSkillList`): up to 6 owned `kind == 0` skills, excluding `kind == 2`.
+        let rows = spell_selection::skill_rows(
+            &data,
+            commands.battle().party_magic().unwrap(),
+            commands.battle(),
+            0,
+            None,
+        );
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0].columns(), ["特技0".to_string(), "20".to_string()]);
+        assert_eq!(rows[0].description(), "描述0");
+        assert_eq!(rows[5].definition.id, 4106);
+        assert!(rows[0].enabled);
+
+        let mut ui = BattleUi::default();
+        ui.spell_data = Some(data);
+        assert!(ui.select_source(&commands, 0));
+        assert!(ui.open_skill(&commands));
+        assert!(ui.selecting_skill());
+        assert_eq!(ui.skill_description(), "");
+
+        // Hover row 1 inside SKILL_LIST ([5+39, 237+110] = [44, 347], row 1 at y = 347+4+19+5 = 375).
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().config_input_trickle_event_queue = false;
+        ctx.fonts().build_rgba32_texture();
+        ctx.io_mut().add_mouse_pos_event([120., 375.]);
+        for _ in 0..2 {
+            ui.draw_skill_menu(
+                ctx.frame(),
+                &commands,
+                [false; 3],
+                Some(spell_selection::SpellMouseInput {
+                    clicked: false,
+                    first_clicked: false,
+                    held: false,
+                }),
+                false,
+            );
+            assert!(ctx.render().total_vtx_count > 0);
+        }
+        assert_eq!(ui.skill_description(), "描述1");
+
+        // Clicking a skill row keeps unverified skill execution gated (no pending command).
+        ui.draw_skill_menu(
+            ctx.frame(),
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: true,
+                first_clicked: true,
+                held: true,
+            }),
+            false,
+        );
+        let _ = ctx.render();
+        assert!(ui.selecting_skill());
+        assert!(ui.apply_pending(&mut commands).unwrap().is_none());
+
+        // Cancel closes CBSkillList and clears hover/description.
+        ui.close_skill();
+        assert!(!ui.selecting_skill());
+        assert_eq!(ui.skill_description(), "");
+    }
+
+    #[test]
+    fn item_window_filters_tabs_hovers_and_cancels() {
+        use crate::openpal3::{
+            combat::timeline::READY_THRESHOLD, loaders::stats::test_data_with_items,
+            states::inventory::InventoryState,
+        };
+        use fileformats::pal3::gdb::ItemDefinition;
+
+        let mut recover_hp = ItemDefinition {
+            id: 6001,
+            name: "止血草".into(),
+            description: "头$恢复精100".into(),
+            category: 1,
+            ..Default::default()
+        };
+        recover_hp.amounts[0] = 100;
+
+        let mut revive = ItemDefinition {
+            id: 6002,
+            name: "还魂香".into(),
+            description: "头$复活".into(),
+            category: 1,
+            ..Default::default()
+        };
+        revive.conditions[24] = 2;
+
+        let attack_item = ItemDefinition {
+            id: 6201,
+            name: "雷火珠".into(),
+            description: "头$全体伤害".into(),
+            category: 2,
+            ..Default::default()
+        };
+
+        let mut treasure_item = ItemDefinition {
+            id: 6050,
+            name: "解毒草".into(),
+            description: "头$解风毒".into(),
+            category: 1,
+            ..Default::default()
+        };
+        treasure_item.conditions[0] = 2;
+
+        let spirit_bead = ItemDefinition {
+            id: 6119,
+            name: "土灵珠".into(),
+            description: "头$灵珠".into(),
+            category: 2,
+            ..Default::default()
+        };
+
+        let data = Rc::new(test_data_with_items(&[
+            recover_hp,
+            revive,
+            attack_item,
+            treasure_item,
+            spirit_bead,
+        ]));
+        let mut inventory = InventoryState::default();
+        inventory.add_stack(6001, 5);
+        inventory.add_stack(6002, 2);
+        inventory.add_stack(6201, 3);
+        inventory.add_stack(6050, 4);
+        inventory.add_stack(6119, 1);
+
+        // Native 0x40d010 cases 14 (recover), 2 (attack), 15 (treasure).
+        let tab0 = spell_selection::item_rows(&data, &inventory, 0);
+        assert_eq!(tab0.len(), 2);
+        assert_eq!(tab0[0].columns(), ["止血草".to_string(), "5".to_string()]);
+        assert_eq!(tab0[0].description(), "恢复精100");
+        assert_eq!(tab0[1].definition.id, 6002);
+
+        let tab1 = spell_selection::item_rows(&data, &inventory, 1);
+        assert_eq!(tab1.len(), 2);
+        assert_eq!(tab1[0].definition.id, 6119);
+        assert!(
+            !tab1[0].enabled,
+            "uncharged spirit bead 6119 must be disabled"
+        );
+        assert_eq!(tab1[1].definition.id, 6201);
+        assert!(tab1[1].enabled);
+
+        let tab2 = spell_selection::item_rows(&data, &inventory, 2);
+        assert_eq!(tab2.len(), 1);
+        assert_eq!(tab2[0].definition.id, 6050);
+
+        let mut actors: [Option<PhysicalActor>; 11] = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 100,
+                qi: 100,
+                mp: 50,
+                speed: 5,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 50,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 100,
+                qi: 100,
+                mp: 50,
+                speed: 3,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        let mut battle = BattleState::new(actors, Opening::Normal, 0, 0);
+        battle
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+        let mut commands = BattleCommands::new(battle);
+        commands.set_active(true);
+
+        let mut ui = BattleUi::default();
+        ui.spell_data = Some(data);
+        ui.set_inventory(inventory);
+        assert!(ui.select_source(&commands, 0));
+        assert!(ui.open_item(&commands));
+        assert!(ui.selecting_item());
+        assert_eq!(ui.item_tab(), 0);
+        assert_eq!(ui.item_description(), "");
+
+        // Hover row 1 inside ITEM_LIST ([6+39, 278+78] = [45, 356], row 1 at y = 356+4+19+5 = 384).
+        let mut ctx = imgui::Context::create();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [800., 600.];
+        ctx.io_mut().config_input_trickle_event_queue = false;
+        ctx.fonts().build_rgba32_texture();
+        ctx.io_mut().add_mouse_pos_event([120., 384.]);
+        for _ in 0..2 {
+            ui.draw_item_menu(
+                ctx.frame(),
+                [false; 3],
+                Some(spell_selection::SpellMouseInput::default()),
+                false,
+            );
+            ctx.render();
+        }
+        assert_eq!(ui.item_description(), "复活");
+
+        // Click tab 1 ("attack"): ITEM_PANEL [6, 278] + tab1 [72, 27, 104, 59] -> [94, 321].
+        ctx.io_mut().add_mouse_pos_event([94., 321.]);
+        ui.draw_item_menu(
+            ctx.frame(),
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: true,
+                first_clicked: true,
+                held: true,
+            }),
+            false,
+        );
+        ctx.render();
+        assert_eq!(ui.item_tab(), 1);
+        assert_eq!(ui.item_description(), "");
+        ui.close_item();
+        assert!(!ui.selecting_item());
+    }
+
+    #[test]
+    fn magic_sword_wheel_button_visibility_matches_native_threshold() {
+        use crate::openpal3::combat::sword::MagicSwordCharge;
+        let mut actors: [Option<PhysicalActor>; 11] = std::array::from_fn(|_| None);
+        let mut hero = PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 100,
+                qi: 100,
+                mp: 50,
+                speed: 5,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 50,
+            },
+        );
+        hero.magic_sword = true;
+        hero.magic_sword_charge = Some(MagicSwordCharge {
+            spell_id: 2224,
+            gain_per_marker: 10,
+            charge: 199.9,
+        });
+        actors[0] = Some(hero);
+        actors[1] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        let battle = BattleState::new(actors, Opening::Normal, 0, 0);
+        let mut commands = BattleCommands::new(battle);
+        // Native 0x4dc284 uses strict `charge > 199.9f` (`test ah, 0x41; jnz hide`).
+        assert!(!BattleUi::magic_sword_button_visible(&commands, 0));
+        assert!(!BattleUi::magic_sword_button_visible(&commands, 1));
+
+        commands
+            .battle_mut_for_test()
+            .actor_mut_for_test(0)
+            .unwrap()
+            .magic_sword_charge
+            .as_mut()
+            .unwrap()
+            .charge = 200.0;
+        assert!(BattleUi::magic_sword_button_visible(&commands, 0));
+        assert!(!BattleUi::magic_sword_button_visible(&commands, 1));
+    }
+
+    #[test]
+    fn speech_bubble_fades_and_expires_after_native_duration() {
+        let mut ui = BattleUi::default();
+        ui.now = 10.0;
+        ui.show_speech_bubble(
+            "快点结束吧！",
+            [0.0, 0.2],
+            40,
+            super::super::ui_skin::DIALOG_BUBBLE_DURATION,
+        );
+        let bubble = ui.speech_bubble().expect("speech bubble should be active");
+        assert_eq!(bubble.jitter_x, 31);
+        assert_eq!(bubble.alpha(10.0), Some(255));
+        assert_eq!(bubble.alpha(11.0), Some(127));
+        assert_eq!(bubble.alpha(12.0), Some(0));
+        assert_eq!(bubble.alpha(12.01), None);
+
+        ui.now = 12.5;
+        let mut imgui = imgui::Context::create();
+        imgui.io_mut().display_size = [800., 600.];
+        let _ = imgui.fonts().build_rgba32_texture();
+        let frame = imgui.new_frame();
+        ui.draw_speech_bubble(frame);
+        let _ = imgui.render();
+        assert!(ui.speech_bubble().is_none());
+    }
+
+    #[test]
+    fn skill_and_item_row_enablement_matches_native_checks() {
+        use crate::openpal3::states::inventory::InventoryState;
+        use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = Default::default();
+        actors[0] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 120,
+                qi: 100,
+                mp: 40,
+                ..Default::default()
+            },
+            Resources {
+                hp: 120,
+                qi: 30,
+                mp: 25,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        actors[6] = actors[5].clone();
+
+        // 0x1006 requires (leader_level + 20) * alive_enemies * 2 = (10 + 20) * 2 * 2 = 120.
+        let battle_low_money = BattleState::new(actors.clone(), Opening::Normal, 0, 100);
+        let battle_ok_money = BattleState::new(actors, Opening::Normal, 0, 1000);
+
+        let base = MagicDefinition {
+            id: 4101,
+            kind: 0,
+            qi_cost: 20,
+            prerequisite: -1,
+            usable_by: [true; 5],
+            ..Default::default()
+        };
+        assert!(spell_selection::skill_row_enabled(
+            &battle_low_money,
+            0,
+            &base,
+            None
+        ));
+
+        let too_much_qi = MagicDefinition {
+            qi_cost: 35,
+            ..base.clone()
+        };
+        assert!(!spell_selection::skill_row_enabled(
+            &battle_low_money,
+            0,
+            &too_much_qi,
+            None
+        ));
+
+        let hp_gate = MagicDefinition {
+            prerequisite: 0,
+            prerequisite_value: 150,
+            ..base.clone()
+        };
+        assert!(!spell_selection::skill_row_enabled(
+            &battle_low_money,
+            0,
+            &hp_gate,
+            None
+        ));
+
+        let throw_money = MagicDefinition {
+            id: 0x1006,
+            prerequisite: 10,
+            prerequisite_value: 50,
+            ..base.clone()
+        };
+        assert!(!spell_selection::skill_row_enabled(
+            &battle_low_money,
+            0,
+            &throw_money,
+            None
+        ));
+        assert!(spell_selection::skill_row_enabled(
+            &battle_ok_money,
+            0,
+            &throw_money,
+            None
+        ));
+
+        let thousand_money = MagicDefinition {
+            id: 0x10d1,
+            prerequisite: 10,
+            prerequisite_value: 50,
+            ..base.clone()
+        };
+        assert!(!spell_selection::skill_row_enabled(
+            &battle_low_money,
+            0,
+            &thousand_money,
+            None
+        ));
+        assert!(spell_selection::skill_row_enabled(
+            &battle_ok_money,
+            0,
+            &thousand_money,
+            None
+        ));
+
+        let item_gate = MagicDefinition {
+            prerequisite: 16,
+            ..base
+        };
+        let mut inv = InventoryState::default();
+        assert!(!spell_selection::skill_row_enabled(
+            &battle_ok_money,
+            0,
+            &item_gate,
+            Some(&inv)
+        ));
+        inv.add_stack(0x17e1, 1);
+        assert!(spell_selection::skill_row_enabled(
+            &battle_ok_money,
+            0,
+            &item_gate,
+            Some(&inv)
+        ));
+
+        let mut normal_item = ItemDefinition {
+            id: 6001,
+            category: 1,
+            name: "止血草".into(),
+            ..Default::default()
+        };
+        normal_item.amounts[0] = 100;
+        let mut spirit_bead = ItemDefinition {
+            id: 6119,
+            category: 1,
+            name: "水灵珠".into(),
+            ..Default::default()
+        };
+        spirit_bead.amounts[0] = 100;
+        let data =
+            crate::openpal3::loaders::stats::test_data_with_items(&[normal_item, spirit_bead]);
+        inv.add_stack(6001, 2);
+        inv.add_stack(6119, 1);
+        let item_rows = spell_selection::item_rows(&data, &inv, 0);
+        assert_eq!(item_rows.len(), 2);
+        assert!(item_rows[0].enabled);
+        assert!(!item_rows[1].enabled);
     }
 
     #[test]
@@ -7074,5 +9608,435 @@ mod tests {
             assert!(!panel.is_open());
             assert!(commands.ready_actors().any(|slot| slot == 0));
         }
+    }
+
+    #[test]
+    fn ally_healing_and_poison_cure_spells_select_and_resolve_natively() {
+        use crate::openpal3::{loaders::stats::test_data_with_magic, states::magic::MagicState};
+        use fileformats::pal3::gdb::MagicDefinition;
+
+        let make_heal = |id, target_mode, mode, amount, cure_wind| {
+            let mut def = MagicDefinition {
+                id,
+                name: format!("Heal{id}"),
+                kind: 1,
+                elements: [false, false, true, false, false],
+                mp_cost: 5,
+                target_mode,
+                usable_by: [true; 5],
+                prerequisite: -1,
+                allow_moving_target: true,
+                ..Default::default()
+            };
+            def.resource_modes[0] = mode;
+            def.resource_amounts[0] = amount;
+            if cure_wind {
+                def.conditions[0] = 2;
+            }
+            def
+        };
+        let data = Rc::new(test_data_with_magic(&[
+            make_heal(401, 1, 0, 40, false),
+            make_heal(402, 1, 1, 25, false),
+            make_heal(403, 1, 2, 0, false),
+            make_heal(404, 2, 0, 30, true),
+        ]));
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                mp: 100,
+                speed: 5,
+                ..Default::default()
+            },
+            Resources {
+                hp: 150,
+                qi: 0,
+                mp: 100,
+            },
+        ));
+        actors[1] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                mp: 50,
+                speed: 5,
+                ..Default::default()
+            },
+            Resources {
+                hp: 60,
+                qi: 0,
+                mp: 50,
+            },
+        ));
+        actors[2] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                mp: 50,
+                speed: 5,
+                ..Default::default()
+            },
+            Resources {
+                hp: 0,
+                qi: 0,
+                mp: 50,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 300,
+                speed: 3,
+                ..Default::default()
+            },
+            Resources {
+                hp: 300,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        let mut magic_state = MagicState::default();
+        for id in [401, 402, 403, 404] {
+            magic_state.learn(0, id, &data);
+        }
+        let mut battle = BattleState::new(actors.clone(), Opening::PartyReady, 1, 0)
+            .with_party_magic(magic_state.clone());
+
+        // Default ally selection picks lowest HP ratio (slot 1: 60/200 < 150/200), skipping dead slot 2.
+        let ally_mask = spell_selection::eligible_for_mode(&battle, 1);
+        assert!(ally_mask[0] && ally_mask[1] && !ally_mask[2] && !ally_mask[5]);
+        assert_eq!(
+            super::super::target_selection::ally_default(&battle, ally_mask, [false; 5]),
+            Some(1)
+        );
+        // Poison-cure priority (0x5038cc): poisoned slot 0 overrides lower-HP slot 1.
+        battle.set_poison(0, 0, true).unwrap();
+        assert_eq!(
+            super::super::target_selection::ally_default(
+                &battle,
+                ally_mask,
+                [true, false, false, false, false],
+            ),
+            Some(0)
+        );
+
+        // UI target selection & highlighting for single (401) and group (404) ally spells.
+        let commands = BattleCommands::new(
+            BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic_state),
+        );
+        let mut ui = BattleUi::default();
+        ui.spell_data = Some(data.clone());
+        assert!(ui.select_source(&commands, 0));
+        assert!(ui.open_spells(&commands));
+        assert!(ui.spell_row_enabled(401));
+        assert!(ui.spell_row_enabled(402));
+        assert!(ui.spell_row_enabled(403));
+        assert!(ui.spell_row_enabled(404));
+        assert!(ui.begin_spell(&commands, 401));
+        assert_eq!(ui.target, Some(1));
+        assert_eq!(
+            spell_selection::targets(commands.battle(), 1, ui.target.unwrap()),
+            Some(SpellTargets::Single(1))
+        );
+        assert!(ui.open_spells(&commands));
+        assert!(ui.begin_spell(&commands, 404));
+        let Some(SpellTargets::Group(group_highlight)) =
+            spell_selection::targets(commands.battle(), 2, ui.target.unwrap())
+        else {
+            panic!("expected group ally target mask for spell 404");
+        };
+        assert!(
+            group_highlight[0] && group_highlight[1] && !group_highlight[2] && !group_highlight[5]
+        );
+
+        // Validation rejects enemy target and dead ally for kind == 1.
+        assert_eq!(
+            battle
+                .resolve_player_spell(0, 401, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data,)
+                .unwrap_err(),
+            SpellError::InvalidTarget
+        );
+        assert_eq!(
+            battle
+                .resolve_player_spell(0, 401, SpellTargets::Single(2), [true; ACTOR_SLOTS], &data,)
+                .unwrap_err(),
+            SpellError::InvalidTarget
+        );
+
+        // Mode 0 (flat heal) on slot 1: positive hp_change and MP deduction.
+        let before_hp1 = battle.actor(1).unwrap().vitals.current.hp;
+        let report0 = battle
+            .resolve_player_spell(0, 401, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert!(report0.targets[0].hp_change > 0);
+        assert_eq!(report0.mp_change, -5);
+        assert_eq!(
+            battle.actor(1).unwrap().vitals.current.hp,
+            before_hp1 + report0.targets[0].hp_change
+        );
+
+        // Mode 1 (percent-of-max HP) on slot 1.
+        let report1 = battle
+            .resolve_player_spell(0, 402, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert!(report1.targets[0].hp_change > 0);
+
+        // Mode 2 (full restore) on slot 1 restores exact max_hp.
+        let report2 = battle
+            .resolve_player_spell(0, 403, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(battle.actor(1).unwrap().vitals.current.hp, 200);
+        assert!(report2.targets[0].hp_change >= 0);
+
+        // Group heal + wind poison cure (404) heals alive allies and clears slot 0's wind poison.
+        let group_mask = spell_selection::eligible_for_mode(&battle, 2);
+        let report_group = battle
+            .resolve_player_spell(
+                0,
+                404,
+                SpellTargets::Group(group_mask),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(report_group.targets.len(), 2);
+        assert!(report_group.targets[0].poison_changed);
+        assert!(!battle.actor(0).unwrap().poison.active[0]);
+        assert!(battle.actor(0).unwrap().vitals.current.hp > 150);
+    }
+
+    #[test]
+    fn stat_buff_and_debuff_conditions_match_native_formulas_and_timers() {
+        use crate::openpal3::{loaders::stats::test_data_with_magic, states::magic::MagicState};
+        use fileformats::pal3::gdb::MagicDefinition;
+
+        let make_cond = |id, kind, target_mode, cond_idx, req| {
+            let mut def = MagicDefinition {
+                id,
+                name: format!("Cond{id}"),
+                kind,
+                elements: [false, false, false, false, true],
+                mp_cost: 5,
+                target_mode,
+                usable_by: [true; 5],
+                prerequisite: -1,
+                allow_moving_target: true,
+                ..Default::default()
+            };
+            def.conditions[cond_idx] = req;
+            def
+        };
+        let data = Rc::new(test_data_with_magic(&[
+            make_cond(501, 1, 1, 5, 1),  // Attack Up (condition 6)
+            make_cond(502, 1, 1, 11, 1), // Speed Up (condition 12)
+            make_cond(503, 2, 3, 6, 1),  // Attack Down (condition 7)
+            make_cond(504, 2, 3, 8, 1),  // Defense Down (condition 9)
+        ]));
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                mp: 100,
+                attack: 100,
+                defense: 80,
+                speed: 8,
+                luck: 20,
+                ..Default::default()
+            },
+            Resources {
+                hp: 200,
+                qi: 0,
+                mp: 100,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 300,
+                attack: 100,
+                defense: 80,
+                speed: 8,
+                luck: 20,
+                ..Default::default()
+            },
+            Resources {
+                hp: 300,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        let mut magic_state = MagicState::default();
+        for id in [501, 502, 503, 504] {
+            magic_state.learn(0, id, &data);
+        }
+        let mut battle =
+            BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic_state);
+
+        // Apply Attack Up (+25%) on slot 0: 100 -> 125; skill prerequisite uses effective attack.
+        battle
+            .resolve_player_spell(0, 501, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(battle.actor(0).unwrap().effective_attack(), 125);
+        assert_eq!(battle.actor(0).unwrap().native_condition(6), Some(true));
+        let atk_skill = MagicDefinition {
+            id: 6001,
+            kind: 0,
+            prerequisite: 3,
+            prerequisite_value: 120,
+            usable_by: [true; 5],
+            ..Default::default()
+        };
+        assert!(spell_selection::skill_row_enabled(
+            &battle, 0, &atk_skill, None
+        ));
+
+        // Apply Speed Up (+25%) on slot 0: 8 -> 10, timeline rate updates from (8+4)*5=60 to (10+4)*5=70.
+        assert_eq!(battle.timeline().meter(0).unwrap().ready_rate, 60);
+        battle
+            .resolve_player_spell(0, 502, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(battle.actor(0).unwrap().effective_speed(), 10);
+        assert_eq!(battle.timeline().meter(0).unwrap().ready_rate, 70);
+
+        // Apply Attack Down & Defense Down (-25%) on enemy slot 5: 100 -> 75, 80 -> 60.
+        battle
+            .resolve_player_spell(0, 503, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        battle
+            .resolve_player_spell(0, 504, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(battle.actor(5).unwrap().effective_attack(), 75);
+        assert_eq!(battle.actor(5).unwrap().effective_defense(), 60);
+
+        // Paired mutual cancellation: setting Attack Down clears Attack Up.
+        battle
+            .actor_mut_for_test(0)
+            .unwrap()
+            .stat_modifiers
+            .set(1, true, false);
+        assert_eq!(battle.actor(0).unwrap().effective_attack(), 75);
+        assert_eq!(battle.actor(0).unwrap().native_condition(6), Some(false));
+        assert_eq!(battle.actor(0).unwrap().native_condition(7), Some(true));
+
+        // 5-turn expiration restores base speed and timeline rate (70 -> 60).
+        for _ in 0..4 {
+            battle.process_poison_turn(0).unwrap();
+            assert_eq!(battle.actor(0).unwrap().effective_speed(), 10);
+        }
+        battle.process_poison_turn(0).unwrap();
+        assert_eq!(battle.actor(0).unwrap().effective_speed(), 8);
+        assert_eq!(battle.timeline().meter(0).unwrap().ready_rate, 60);
+        assert_eq!(battle.actor(0).unwrap().effective_attack(), 100);
+    }
+
+    #[test]
+    fn barrier_conditions_apply_enforce_and_expire_with_native_turn_counts() {
+        use crate::openpal3::{loaders::stats::test_data_with_magic, states::magic::MagicState};
+        use fileformats::pal3::gdb::MagicDefinition;
+
+        let make_barrier = |id, cond_idx| {
+            let mut def = MagicDefinition {
+                id,
+                name: format!("Barrier{id}"),
+                kind: 1,
+                elements: [false, false, false, false, true],
+                mp_cost: 5,
+                target_mode: 1,
+                usable_by: [true; 5],
+                prerequisite: -1,
+                allow_moving_target: true,
+                ..Default::default()
+            };
+            def.conditions[cond_idx] = 1;
+            def
+        };
+        let data = Rc::new(test_data_with_magic(&[
+            make_barrier(601, 19), // reflect (condition 20): 3 turns party, 5 turns enemy
+            make_barrier(602, 20), // physical_barrier (condition 21): 4 turns
+            make_barrier(603, 21), // magic_barrier (condition 22): 4 turns
+        ]));
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                mp: 100,
+                attack: 100,
+                defense: 50,
+                speed: 8,
+                ..Default::default()
+            },
+            Resources {
+                hp: 200,
+                qi: 0,
+                mp: 100,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 300,
+                attack: 100,
+                defense: 50,
+                speed: 8,
+                ..Default::default()
+            },
+            Resources {
+                hp: 300,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        let mut magic_state = MagicState::default();
+        for id in [601, 602, 603] {
+            magic_state.learn(0, id, &data);
+        }
+        let mut battle =
+            BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic_state);
+
+        // Apply reflect (3 turns on party), physical_barrier (4 turns), magic_barrier (4 turns).
+        for id in [601, 602, 603] {
+            battle
+                .resolve_player_spell(0, id, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
+                .unwrap();
+        }
+        assert_eq!(battle.actor(0).unwrap().barrier_remaining, [3, 4, 4]);
+        assert!(battle.actor(0).unwrap().reflect);
+        assert!(battle.actor(0).unwrap().physical_barrier);
+        assert!(battle.actor(0).unwrap().magic_barrier);
+
+        // Enemy reflect lasts 5 turns (0x4f4315).
+        battle
+            .actor_mut_for_test(5)
+            .unwrap()
+            .set_barrier_condition(5, 0, true);
+        assert_eq!(battle.actor(5).unwrap().barrier_remaining[0], 5);
+
+        // After 3 party turns: reflect expires, physical_barrier and magic_barrier remain (1 turn left).
+        for _ in 0..3 {
+            battle.process_poison_turn(0).unwrap();
+        }
+        assert!(!battle.actor(0).unwrap().reflect);
+        assert!(battle.actor(0).unwrap().physical_barrier);
+        assert!(battle.actor(0).unwrap().magic_barrier);
+
+        // 4th turn expires both physical_barrier and magic_barrier.
+        battle.process_poison_turn(0).unwrap();
+        assert!(!battle.actor(0).unwrap().physical_barrier);
+        assert!(!battle.actor(0).unwrap().magic_barrier);
+
+        // Enemy reflect survives 4 turns and expires on the 5th.
+        for _ in 0..4 {
+            battle.process_poison_turn(5).unwrap();
+            assert!(battle.actor(5).unwrap().reflect);
+        }
+        battle.process_poison_turn(5).unwrap();
+        assert!(!battle.actor(5).unwrap().reflect);
     }
 }

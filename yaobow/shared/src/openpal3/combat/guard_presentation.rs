@@ -36,6 +36,7 @@ pub struct GuardStep {
 /// Command expiry does not cancel this group or its eventual guard activation.
 pub struct GuardPresentation {
     id: ActionId,
+    owner: u64,
     source: usize,
     role_id: Option<u32>,
     entity: ComRc<IEntity>,
@@ -69,9 +70,10 @@ impl GuardPresentation {
         Ok(())
     }
 
-    pub(super) fn new(
+    pub(super) fn new_with_owner(
         commands: &BattleCommands,
         id: ActionId,
+        owner: u64,
         entity: ComRc<IEntity>,
         mut tasks: ActorTaskQueue<Phase>,
     ) -> Result<Self> {
@@ -79,12 +81,13 @@ impl GuardPresentation {
             .defend_presentation_source(id)
             .map_err(|error| anyhow::anyhow!("Cannot acquire guard command: {error:?}"))?;
         Self::preflight(commands.battle(), source, &entity)?;
-        if !tasks.acquire_group(id.task_owner()) {
+        if !tasks.acquire_group(owner) {
             bail!("Guard actor is already protected");
         }
         let playback = Self::playback(&entity)?;
         Ok(Self {
             id,
+            owner,
             source,
             role_id: commands.battle().actor(source).unwrap().role_id,
             entity,
@@ -96,8 +99,21 @@ impl GuardPresentation {
         })
     }
 
+    pub(super) fn id(&self) -> ActionId {
+        self.id
+    }
+
+    #[cfg(test)]
+    pub(super) fn actor_tasks_owner(&self) -> Option<(u64, bool)> {
+        self.tasks.owner()
+    }
+
     pub fn cancel(&mut self) {
         self.cancelled = true;
+    }
+
+    pub(super) fn validate_for_ending(&self, commands: &BattleCommands) -> Result<()> {
+        self.validate(commands)
     }
 
     pub(super) fn cancel_for_death(&mut self, commands: &mut BattleCommands) -> Result<()> {
@@ -115,7 +131,7 @@ impl GuardPresentation {
             }
         }
         self.tasks
-            .release(self.id.task_owner())
+            .release(self.owner)
             .map_err(|error| anyhow::anyhow!("Cannot release fatal guard actor: {error:?}"))?;
         self.cancelled = true;
         self.finished = true;
@@ -144,7 +160,7 @@ impl GuardPresentation {
             .context("Missing guard actor")?;
         if actor.role_id != self.role_id
             || actor.vitals.removed
-            || self.tasks.owner() != Some((self.id.task_owner(), true))
+            || self.tasks.owner() != Some((self.owner, true))
             || Self::playback(&self.entity)? != self.playback
         {
             bail!("Invalidated guard ownership or playback");
@@ -175,7 +191,7 @@ impl GuardPresentation {
                 .complete_defend_presentation(self.id, self.source)
                 .map_err(|error| anyhow::anyhow!("Cannot retire guard presentation: {error:?}"))?;
             self.tasks
-                .release(self.id.task_owner())
+                .release(self.owner)
                 .map_err(|error| anyhow::anyhow!("Cannot release guard actor: {error:?}"))?;
             self.finished = true;
             return Ok(GuardStep {
@@ -187,11 +203,7 @@ impl GuardPresentation {
         }
         if !self.started && self.tasks.is_idle() {
             self.tasks
-                .push(
-                    self.id.task_owner(),
-                    ActorTaskMode::Append,
-                    Phase::Guard(None),
-                )
+                .push(self.owner, ActorTaskMode::Append, Phase::Guard(None))
                 .map_err(|error| anyhow::anyhow!("Cannot queue guard pose: {error:?}"))?;
             self.started = true;
         }

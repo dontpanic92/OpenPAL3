@@ -9,6 +9,69 @@ pub struct PoisonState {
     pub earth_damage: f32,
 }
 
+/// Native conditions 6..=13 (`conditions[5..13]`): Attack/Defense/Luck/Speed
+/// Up (+25%) and Down (-25%), 5-turn duration, paired mutual cancellation
+/// (`0x4f4078..0x4f4165`), and `0x4f37a0`/`0x4f3820`/`0x4f38a0`/`0x4f3920`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StatModifiers {
+    /// Order: atk_up, atk_down, def_up, def_down, luck_up, luck_down, spd_up, spd_down.
+    pub active: [bool; 8],
+    pub remaining: [i16; 8],
+}
+
+impl StatModifiers {
+    pub fn set(&mut self, index: usize, enabled: bool, invulnerable: bool) -> bool {
+        if index >= 8 || invulnerable {
+            return false;
+        }
+        let before = (self.active, self.remaining);
+        if enabled {
+            let pair = index & !1;
+            self.active[pair] = false;
+            self.active[pair + 1] = false;
+            self.remaining[pair] = 0;
+            self.remaining[pair + 1] = 0;
+            self.active[index] = true;
+            self.remaining[index] = 5;
+        } else {
+            self.active[index] = false;
+            self.remaining[index] = 0;
+        }
+        before != (self.active, self.remaining)
+    }
+
+    /// Decrements active turn counters at end of turn; returns true if either
+    /// speed modifier (indices 6..=7) expired so the timeline rate refreshes.
+    pub fn finish_turn(&mut self, invulnerable: bool) -> bool {
+        let mut speed_changed = false;
+        for index in 0..8 {
+            if !self.active[index] {
+                continue;
+            }
+            self.remaining[index] = self.remaining[index].saturating_sub(1);
+            if self.remaining[index] <= 0 && !invulnerable {
+                self.active[index] = false;
+                self.remaining[index] = 0;
+                if index >= 6 {
+                    speed_changed = true;
+                }
+            }
+        }
+        speed_changed
+    }
+
+    /// Native `0x4f37a0`/`0x4f3820`/`0x4f38a0`/`0x4f3920`: `base + fistp(base * ±0.25)`.
+    pub fn adjust(base: i32, up: bool, down: bool) -> i32 {
+        if up {
+            base.wrapping_add(((base as f32) * 0.25_f32).round_ties_even() as i32)
+        } else if down {
+            base.wrapping_add(((base as f32) * -0.25_f32).round_ties_even() as i32)
+        } else {
+            base
+        }
+    }
+}
+
 impl PoisonState {
     /// Native 0x4f3e20: invulnerability blocks set AND clear. An existing
     /// poison blocks new poison, without replacing or refreshing its timers.

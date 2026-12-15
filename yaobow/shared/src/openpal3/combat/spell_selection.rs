@@ -1,11 +1,26 @@
-use crate::openpal3::{loaders::stats::StatsData, states::magic::MagicState};
-use fileformats::pal3::gdb::MagicDefinition;
+use crate::openpal3::{
+    loaders::stats::StatsData,
+    states::{inventory::InventoryState, magic::MagicState},
+};
+use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
 
 use super::{battle::BattleState, magic::SpellTargets, timeline::ACTOR_SLOTS};
 
 pub(super) const PANEL: [f32; 4] = [2., 278., 251., 484.];
 pub(super) const LIST: [f32; 4] = [39., 78., 241., 175.];
 pub(super) const TABS: [&str; 6] = ["water", "fire", "thunder", "wind", "earth", "double"];
+// Native CBSkillList (0x517bd3..0x517beb, 0x51aeea..0x51af66): 256x256 panel, single 6-row list.
+pub(super) const SKILL_PANEL: [f32; 4] = [5., 237., 261., 493.];
+pub(super) const SKILL_LIST: [f32; 4] = [39., 110., 241., 226.];
+// Native CBItemList (0x517af3, 0x519c50..0x51a250): 249x206 panel, 3 tabs, 5-row scrollable list.
+pub(super) const ITEM_PANEL: [f32; 4] = [6., 278., 255., 484.];
+pub(super) const ITEM_LIST: [f32; 4] = [39., 78., 241., 175.];
+pub(super) const ITEM_TABS: [&str; 3] = ["recover", "attack", "treasure"];
+pub(super) const ITEM_TAB_RECTS: [[f32; 4]; 3] = [
+    [40., 27., 72., 59.],
+    [72., 27., 104., 59.],
+    [104., 27., 136., 59.],
+];
 
 #[derive(Default)]
 pub(super) struct SpellKeys {
@@ -29,7 +44,7 @@ pub(super) struct SpellMouse {
     record: [u32; 4],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct SpellMouseInput {
     pub clicked: bool,
     pub first_clicked: bool,
@@ -81,6 +96,166 @@ pub(super) fn row_text_positions(row: usize) -> [[f32; 2]; 3] {
 pub(super) fn selection_rect(row: usize) -> [f32; 4] {
     let top = 4. + row as f32 * 19.;
     [6.5, top, 184.5, (top + 17.).min(97.)]
+}
+
+/// Native 0x51aeea..0x51af66: col 0 width 150 (name), col 1 width 43 (Qi cost), row height 19.
+pub(super) fn skill_row_text_positions(row: usize) -> [[f32; 2]; 2] {
+    [0., 150.].map(|column| {
+        [
+            SKILL_LIST[0] + 10. + column,
+            SKILL_LIST[1] + 4. + row as f32 * 19.,
+        ]
+    })
+}
+
+pub(super) fn skill_selection_rect(row: usize) -> [f32; 4] {
+    let top = 4. + row as f32 * 19.;
+    [6.5, top, 184.5, (top + 17.).min(116.)]
+}
+
+/// Native 0x51ae69..0x51ae9d: description static at (39, 219) with padding 8.
+pub(super) fn skill_description_glyphs(text: &str) -> Vec<super::ending_rewards::Glyph> {
+    let mut glyphs = Vec::new();
+    let mut chars = text.chars();
+    let (mut x, mut y) = (47, 243);
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => {
+                    x = 47;
+                    y += 16;
+                }
+                Some('t') => x = 47 + ((x - 47) / 8 + 8) / 8 * 64,
+                _ => {}
+            }
+            continue;
+        }
+        let advance = if ch.is_ascii() { 8 } else { 16 };
+        if x + advance > 241 {
+            x = 47;
+            y += 16;
+        }
+        if y > 252 {
+            break;
+        }
+        glyphs.push(super::ending_rewards::Glyph {
+            ch,
+            position: [x as f32, y as f32],
+        });
+        x += advance;
+    }
+    glyphs
+}
+
+/// Native 0x519ea0..0x519f60: col 0 width 150 (name), col 1 width 43 (count), row height 19.
+pub(super) fn item_row_text_positions(row: usize) -> [[f32; 2]; 2] {
+    [0., 150.].map(|column| {
+        [
+            ITEM_LIST[0] + 10. + column,
+            ITEM_LIST[1] + 4. + row as f32 * 19.,
+        ]
+    })
+}
+
+/// Native 0x519d30..0x519d70: description static at [37, 170, 237, 210] with padding 8.
+pub(super) fn item_description_glyphs(text: &str) -> Vec<super::ending_rewards::Glyph> {
+    let mut glyphs = Vec::new();
+    let mut chars = text.chars();
+    let (mut x, mut y) = (45, 194);
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => {
+                    x = 45;
+                    y += 16;
+                }
+                Some('t') => x = 45 + ((x - 45) / 8 + 8) / 8 * 64,
+                _ => {}
+            }
+            continue;
+        }
+        let advance = if ch.is_ascii() { 8 } else { 16 };
+        if x + advance > 237 {
+            x = 45;
+            y += 16;
+        }
+        if y > 202 {
+            break;
+        }
+        glyphs.push(super::ending_rewards::Glyph {
+            ch,
+            position: [x as f32, y as f32],
+        });
+        x += advance;
+    }
+    glyphs
+}
+
+#[derive(Clone)]
+pub(super) struct ItemRow {
+    pub definition: ItemDefinition,
+    pub count: i32,
+    pub enabled: bool,
+}
+
+impl ItemRow {
+    pub fn columns(&self) -> [String; 2] {
+        [self.definition.name.clone(), self.count.to_string()]
+    }
+
+    pub fn description(&self) -> &str {
+        self.definition
+            .description
+            .split_once('$')
+            .map_or(self.definition.description.as_str(), |(_, text)| text)
+    }
+}
+
+/// Native `PlayerMgr::ItemFilter` (`0x40d010`) cases 14 (`recover`), 2 (`attack`), 15 (`treasure`).
+pub(super) fn item_matches_tab(tab: usize, def: &ItemDefinition) -> bool {
+    match tab {
+        // Case 14 (0x40d2be): category == 1 and revive or positive/full HP/Qi/MP recovery.
+        0 => {
+            def.category == 1
+                && (def.conditions[24] == 2
+                    || def.modes[0] == 2
+                    || def.amounts[0] > 0
+                    || def.modes[1] == 2
+                    || def.amounts[1] > 0
+                    || def.modes[2] == 2
+                    || def.amounts[2] > 0)
+        }
+        // Case 2 (0x40d075): category == 2 (offensive/throwable items).
+        1 => def.category == 2,
+        // Case 15 (0x40d332): category == 1 and any condition in 0..26 except 23/24 is 1 or 2.
+        2 => {
+            def.category == 1
+                && (0..26).any(|index| {
+                    index != 23 && index != 24 && matches!(def.conditions[index], 1 | 2)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Native `FillItemList` (`0x4f95f0..0x4f9782`) + `0x4f7050` spirit-bead charge gate.
+pub(super) fn item_rows(data: &StatsData, inventory: &InventoryState, tab: usize) -> Vec<ItemRow> {
+    let mut rows: Vec<ItemRow> = inventory
+        .stacks()
+        .iter()
+        .filter(|stack| stack.count > 0)
+        .filter_map(|stack| {
+            let def = data.item(stack.id)?;
+            item_matches_tab(tab, def).then(|| ItemRow {
+                // Native 0x4f7050/0x4f70a0 disables uncharged Five Spirit Beads / Poison Pearl (6119..=6125).
+                enabled: !(6119..=6125).contains(&def.id),
+                definition: def.clone(),
+                count: stack.count,
+            })
+        })
+        .collect();
+    rows.sort_by_key(|row| row.definition.id);
+    rows
 }
 
 /// Native 442890/541210: font1, padding8 after [40,170], baseline coordinates.
@@ -187,6 +362,106 @@ pub(super) fn rows<'a>(
     })
 }
 
+pub(super) struct SkillRow<'a> {
+    pub definition: &'a MagicDefinition,
+    pub enabled: bool,
+}
+
+impl SkillRow<'_> {
+    pub fn columns(&self) -> [String; 2] {
+        [
+            self.definition.name.clone(),
+            format!("{}", self.definition.qi_cost),
+        ]
+    }
+
+    pub fn description(&self) -> &str {
+        self.definition
+            .description
+            .split_once('$')
+            .map_or("", |(_, text)| text)
+    }
+}
+
+/// Native `0x4f7480` (Qi cost) + `0x4f7200` (`CheckSkillExtraCost` prerequisite gate)
+/// used by `CBSkillList::FillList` (`0x4f91b0..0x4f92ee`) and `IsCommandValid` (`0x4f7670`).
+pub(super) fn skill_row_enabled(
+    battle: &BattleState,
+    source: usize,
+    def: &MagicDefinition,
+    inventory: Option<&InventoryState>,
+) -> bool {
+    let Some(actor) = battle.actor(source) else {
+        return false;
+    };
+    if !actor.vitals.enabled || actor.vitals.current.qi < def.qi_cost {
+        return false;
+    }
+    match def.prerequisite {
+        -1 | 11..=15 => true,
+        0 => actor.vitals.current.hp >= def.prerequisite_value,
+        1 => actor.vitals.current.qi >= def.prerequisite_value,
+        2 => actor.vitals.current.mp >= def.prerequisite_value,
+        3 => actor.effective_attack() >= def.prerequisite_value,
+        4 => actor.effective_defense() >= def.prerequisite_value,
+        7 => actor.effective_speed() >= def.prerequisite_value,
+        8 => actor.effective_luck() >= def.prerequisite_value,
+        9 => actor.level >= def.prerequisite_value,
+        10 => {
+            let money = battle.money();
+            if money < def.prerequisite_value {
+                return false;
+            }
+            match def.id {
+                0x10d1 => money >= 1000,
+                0x1006 => {
+                    let alive_enemies = (5..ACTOR_SLOTS)
+                        .filter(|&slot| {
+                            battle
+                                .actor(slot)
+                                .is_some_and(|enemy| enemy.vitals.enabled && !enemy.vitals.removed)
+                        })
+                        .count() as i32;
+                    let party_leader_level = battle.actor(0).map_or(actor.level, |a| a.level);
+                    money >= (party_leader_level + 20) * alive_enemies * 2
+                }
+                _ => true,
+            }
+        }
+        16 => inventory.is_some_and(|inv| {
+            inv.stacks()
+                .iter()
+                .any(|stack| stack.id == 0x17e1 && stack.count > 0)
+        }),
+        _ => false,
+    }
+}
+
+/// Native 0x4f91b0..0x4f9340 (`FillSkillList`): up to 6 owned `kind == 0` skills per party role.
+pub(super) fn skill_rows<'a>(
+    data: &'a StatsData,
+    magic: &'a MagicState,
+    battle: &BattleState,
+    source: usize,
+    inventory: Option<&InventoryState>,
+) -> Vec<SkillRow<'a>> {
+    if source >= 5 {
+        return Vec::new();
+    }
+    data.magics()
+        .filter(|definition| {
+            definition.kind == 0
+                && definition.usable_by[source]
+                && magic.progress(source as i32, definition.id).is_some()
+        })
+        .take(6)
+        .map(|definition| SkillRow {
+            enabled: skill_row_enabled(battle, source, definition, inventory),
+            definition,
+        })
+        .collect()
+}
+
 pub(super) fn eligible(battle: &BattleState) -> [bool; ACTOR_SLOTS] {
     std::array::from_fn(|slot| {
         slot >= 5
@@ -196,13 +471,33 @@ pub(super) fn eligible(battle: &BattleState) -> [bool; ACTOR_SLOTS] {
     })
 }
 
+pub(super) fn eligible_for_mode(battle: &BattleState, target_mode: u8) -> [bool; ACTOR_SLOTS] {
+    match target_mode {
+        1 | 2 => std::array::from_fn(|slot| {
+            slot < 5
+                && battle.actor(slot).is_some_and(|actor| {
+                    actor.vitals.enabled
+                        && !actor.vitals.removed
+                        && !actor.vitals.invulnerable
+                        && actor.vitals.current.hp > 0
+                })
+        }),
+        3 | 4 => eligible(battle),
+        _ => [false; ACTOR_SLOTS],
+    }
+}
+
 pub(super) fn targets(
     battle: &BattleState,
     target_mode: u8,
     anchor: usize,
 ) -> Option<SpellTargets> {
-    let mask = eligible(battle);
+    let mask = eligible_for_mode(battle, target_mode);
     match target_mode {
+        1 if mask.get(anchor).copied().unwrap_or(false) => Some(SpellTargets::Single(anchor)),
+        2 if anchor < 5 && battle.actor(anchor).is_some() && mask.contains(&true) => {
+            Some(SpellTargets::Group(mask))
+        }
         3 if mask.get(anchor).copied().unwrap_or(false) => Some(SpellTargets::Single(anchor)),
         // Native 503ae0 builds the group independently of its default anchor.
         4 if anchor >= 5 && battle.actor(anchor).is_some() && mask.contains(&true) => {

@@ -17,9 +17,11 @@ use super::{
     casting::{CastingAnimation, SpellAnimationSignals, SpellPresentationPlan},
     commands::{ActionId, BattleCommands, CastingReport},
     ending_group::EndingGroup,
+    group_scheduler::GroupRoot,
     melee_presentation::Phase,
     movement::apply_heading,
     reaction_presentation::{HitReaction, ReactionStep, idle_clip},
+    resources::ResourceNotice,
     spell_name::{SpellName, SpellNameStep},
     timeline::ACTOR_SLOTS,
 };
@@ -39,8 +41,10 @@ pub struct CastingStep {
 /// clocks are retained; tint/VFX/audio are not rendered.
 pub(super) struct CastingPresentation {
     id: ActionId,
+    owner: u64,
     source: usize,
     spell_id: u32,
+    target: Option<usize>,
     role_id: Option<u32>,
     entity: ComRc<IEntity>,
     playback: (u64, u64),
@@ -55,6 +59,7 @@ pub(super) struct CastingPresentation {
 }
 
 impl CastingPresentation {
+    #[cfg(test)]
     pub(super) fn new(
         commands: &mut BattleCommands,
         id: ActionId,
@@ -64,9 +69,34 @@ impl CastingPresentation {
         links: &EffectLinks,
         data: &StatsData,
     ) -> Result<Self> {
+        Self::new_with_owner(
+            commands,
+            id,
+            id.task_owner(),
+            entity,
+            tasks,
+            now,
+            links,
+            data,
+        )
+    }
+
+    pub(super) fn new_with_owner(
+        commands: &mut BattleCommands,
+        id: ActionId,
+        owner: u64,
+        entity: ComRc<IEntity>,
+        tasks: ActorTaskQueue<Phase>,
+        now: f32,
+        links: &EffectLinks,
+        data: &StatsData,
+    ) -> Result<Self> {
         let (source, spell_id) = commands
             .spell_action(id)
             .map_err(|error| anyhow::anyhow!("Missing casting command: {error:?}"))?;
+        let target = commands
+            .spell_single_target(id)
+            .map_err(|error| anyhow::anyhow!("Missing casting target: {error:?}"))?;
         let playback = Self::playback(&entity)?;
         // Original 0x514ae0: acquire, name, tint, idle, timed spell, idle, release.
         // Zero delays overlap, but activate strictly after predecessor activation.
@@ -76,8 +106,10 @@ impl CastingPresentation {
             .map_err(|error| anyhow::anyhow!("Cannot start authored casting: {error:?}"))?;
         Ok(Self {
             id,
+            owner,
             source,
             spell_id,
+            target,
             role_id: commands.battle().actor(source).unwrap().role_id,
             entity,
             playback,
@@ -117,13 +149,14 @@ impl CastingPresentation {
             || commands.spell_action(self.id) != Ok((self.source, self.spell_id))
             || Self::playback(&self.entity)? != self.playback
             || (self.acquired
-                && self.tasks.owner() != (!self.released).then_some((self.id.task_owner(), true)))
+                && self.tasks.owner() != (!self.released).then_some((self.owner, true)))
         {
             bail!("Invalidated casting ownership or playback");
         }
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn advance(
         &mut self,
         commands: &mut BattleCommands,
@@ -132,6 +165,28 @@ impl CastingPresentation {
         data: &StatsData,
         names_suppressed: bool,
     ) -> Result<CastingStep> {
+        self.advance_with_notices(
+            commands,
+            now,
+            at_rest,
+            data,
+            names_suppressed,
+            [false; ACTOR_SLOTS],
+            |_, _, _| false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn advance_with_notices(
+        &mut self,
+        commands: &mut BattleCommands,
+        now: f32,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &StatsData,
+        names_suppressed: bool,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+    ) -> Result<CastingStep> {
         self.validate(commands)?;
         let mut report = CastingStep {
             spell_id: self.spell_id,
@@ -139,6 +194,7 @@ impl CastingPresentation {
         };
         let source = self.source;
         let id = self.id;
+        let owner = self.owner;
         let entity = &self.entity;
         let tasks = &mut self.tasks;
         let acquired = &mut self.acquired;
@@ -154,7 +210,7 @@ impl CastingPresentation {
             true,
             |index, start, cancelled| match index {
                 0 => {
-                    *acquired = tasks.acquire_group(id.task_owner());
+                    *acquired = tasks.acquire_group(owner);
                     Ok(*acquired)
                 }
                 1 => {
@@ -183,16 +239,18 @@ impl CastingPresentation {
                 }
                 4 => {
                     let callback = commands
-                        .advance_spell_presentation(
+                        .advance_spell_presentation_with_notices(
                             id,
                             now - start,
                             SpellAnimationSignals {
-                                group_valid: tasks.owner() == Some((id.task_owner(), true)),
+                                group_valid: tasks.owner() == Some((owner, true)),
                                 actor_idle: tasks.is_idle(),
                                 aborted: cancelled,
                             },
                             at_rest,
                             data,
+                            visible,
+                            &mut publish,
                         )
                         .map_err(|error| {
                             anyhow::anyhow!("Cannot advance casting callback: {error:?}")
@@ -205,11 +263,7 @@ impl CastingPresentation {
                                 anyhow::anyhow!("Cannot queue casting pose: {error:?}")
                             })?;
                         tasks
-                            .push(
-                                id.task_owner(),
-                                ActorTaskMode::Append,
-                                Phase::Casting(animation),
-                            )
+                            .push(owner, ActorTaskMode::Append, Phase::Casting(animation))
                             .map_err(|error| {
                                 anyhow::anyhow!("Cannot queue casting actor task: {error:?}")
                             })?;
@@ -227,7 +281,7 @@ impl CastingPresentation {
                     Ok(done)
                 }
                 6 => {
-                    tasks.release(id.task_owner()).map_err(|error| {
+                    tasks.release(owner).map_err(|error| {
                         anyhow::anyhow!("Cannot release casting actor: {error:?}")
                     })?;
                     *released = true;
@@ -314,6 +368,10 @@ impl CastingPresentation {
 
     pub(super) fn actor_idle(&self) -> bool {
         self.tasks.is_idle()
+    }
+
+    pub(super) fn target(&self) -> Option<usize> {
+        self.target
     }
 
     pub(super) fn take_tasks(&mut self) -> ActorTaskQueue<Phase> {

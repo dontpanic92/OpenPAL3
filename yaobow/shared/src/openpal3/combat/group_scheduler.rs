@@ -112,7 +112,7 @@ impl<C: Copy> GroupScheduler<C> {
         kind: i32,
         packet: Option<[u32; 11]>,
         auto_release: bool,
-        root: &mut impl GroupRoot,
+        root: &mut (impl GroupRoot + ?Sized),
     ) -> Option<GroupId> {
         if self.count >= 246 {
             root.overload();
@@ -148,7 +148,7 @@ impl<C: Copy> GroupScheduler<C> {
         kind: GroupCallback<C>,
         delay: f32,
         duration: f32,
-        root: &mut impl GroupRoot,
+        root: &mut (impl GroupRoot + ?Sized),
     ) -> Option<usize> {
         let group = self.group_mut(id)?;
         let index = group.callbacks.len();
@@ -206,6 +206,104 @@ impl<C: Copy> GroupScheduler<C> {
         self.slots[id.slot].retired = Some(retired);
         self.slots[id.slot].group = None;
         self.count -= 1;
+        true
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_allocated(&self, id: GroupId) -> bool {
+        self.group(id).is_some()
+    }
+
+    pub fn state(&self, id: GroupId) -> Option<GroupState> {
+        self.group(id)
+            .map(|group| group.state)
+            .or_else(|| self.retired(id).map(|retired| retired.state))
+    }
+
+    pub fn running_groups(&self) -> Vec<(GroupId, C)> {
+        self.slots
+            .iter()
+            .filter_map(|slot| {
+                let group = slot.group.as_ref()?;
+                if group.state != GroupState::Running {
+                    return None;
+                }
+                let payload = group.callbacks.first()?.kind.payload();
+                Some((group.id, payload))
+            })
+            .collect()
+    }
+
+    pub fn running_at(&self, slot: usize) -> Option<(GroupId, C)> {
+        let group = self.slots.get(slot)?.group.as_ref()?;
+        if group.state != GroupState::Running {
+            return None;
+        }
+        let payload = group.callbacks.first()?.kind.payload();
+        Some((group.id, payload))
+    }
+
+    pub fn finish_first_callback(&mut self, id: GroupId, result: i32) -> bool {
+        let Some(callback) = self
+            .group_mut(id)
+            .and_then(|group| group.callbacks.first_mut())
+            .filter(|callback| callback.state == GroupState::Running)
+        else {
+            return false;
+        };
+        callback.result = result;
+        callback.state = GroupState::Finished;
+        true
+    }
+
+    /// Native 4fca80 retires a completed auto-release group on the scan after
+    /// its final callback finishes, returning the retired GroupId if retired.
+    pub fn retire_if_finished_at(&mut self, slot: usize) -> Option<GroupId> {
+        let (id, auto_release, result) = {
+            let group = self.slots.get(slot)?.group.as_ref()?;
+            if group.state != GroupState::Running
+                || group.callbacks.is_empty()
+                || !group
+                    .callbacks
+                    .iter()
+                    .all(|callback| callback.state == GroupState::Finished)
+            {
+                return None;
+            }
+            let last = group.callbacks.len() - 1;
+            let result = if matches!(group.callbacks[last].kind, GroupCallback::ActorReturn(_)) {
+                group.callbacks[last.saturating_sub(1)].result
+            } else {
+                group.callbacks[last].result
+            };
+            (group.id, group.auto_release, result)
+        };
+        let group = self.slots[slot].group.as_mut().unwrap();
+        group.result = result;
+        group.state = GroupState::Finished;
+        if auto_release {
+            self.retire(id);
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub fn complete_group(&mut self, id: GroupId, result: i32) -> bool {
+        let Some(group) = self.group_mut(id) else {
+            return false;
+        };
+        for callback in &mut group.callbacks {
+            callback.state = GroupState::Finished;
+        }
+        group.state = GroupState::Finished;
+        group.result = result;
+        if group.auto_release {
+            self.retire(id);
+        }
         true
     }
 
@@ -824,5 +922,163 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn running_groups_preserves_slot_order_and_complete_group_honors_auto_release() {
+        let mut pool = GroupScheduler::<usize>::default();
+        let mut root = Root::default();
+        let first = pool.allocate(11, Some([0; 11]), false, &mut root).unwrap();
+        let second = pool.allocate(11, Some([0; 11]), false, &mut root).unwrap();
+        let guard = pool.allocate(19, Some([0; 11]), true, &mut root).unwrap();
+        for (id, actor) in [(first, 5), (second, 0), (guard, 4)] {
+            pool.register(id, GroupCallback::Function(actor), -1., 0., &mut root)
+                .unwrap();
+            assert!(pool.start(id, 0.));
+        }
+        assert_eq!(
+            pool.running_groups(),
+            vec![(first, 5), (second, 0), (guard, 4)]
+        );
+
+        // Auto-release guard retires immediately on completion; melee stays retained.
+        assert!(pool.complete_group(guard, 0));
+        assert!(!pool.is_allocated(guard));
+        assert_eq!(pool.state(guard), Some(GroupState::Finished));
+        assert!(pool.complete_group(first, 0));
+        assert!(pool.is_allocated(first));
+        assert_eq!(pool.state(first), Some(GroupState::Finished));
+        assert_eq!(pool.running_groups(), vec![(second, 0)]);
+
+        // While slot 0 is retained, a new allocation must take slot 2 (not 0).
+        let before_retire = pool.allocate(11, Some([0; 11]), false, &mut root).unwrap();
+        assert_eq!(before_retire.slot, 2);
+        assert!(pool.retire(first));
+        assert!(!pool.is_allocated(first));
+        let after_retire = pool.allocate(11, Some([0; 11]), false, &mut root).unwrap();
+        assert_eq!(after_retire.slot, 0);
+    }
+
+    #[test]
+    fn live_slot_scan_matches_same_scan_later_slot_earlier_hole_and_next_scan_auto_retire() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Kind {
+            Producer,
+            Feedback,
+        }
+        let mut pool = GroupScheduler::<Kind>::default();
+        let mut root = Root::default();
+
+        // Slot 0: Producer; allocates Feedback into later slot 1 during scan 1 -> executes in scan 1!
+        let p0 = pool.allocate(11, Some([0; 11]), false, &mut root).unwrap();
+        assert_eq!(p0.slot, 0);
+        pool.register(
+            p0,
+            GroupCallback::Function(Kind::Producer),
+            -1.,
+            0.,
+            &mut root,
+        )
+        .unwrap();
+        assert!(pool.start(p0, 0.));
+
+        let mut executed = Vec::new();
+        let mut feedback_id = None;
+        for slot in 0..256 {
+            pool.retire_if_finished_at(slot);
+            let Some((id, kind)) = pool.running_at(slot) else {
+                continue;
+            };
+            executed.push((slot, kind));
+            match kind {
+                Kind::Producer => {
+                    let fb = pool.allocate(4, Some([0; 11]), true, &mut root).unwrap();
+                    assert_eq!(fb.slot, 1);
+                    pool.register(
+                        fb,
+                        GroupCallback::Function(Kind::Feedback),
+                        -1.,
+                        1.,
+                        &mut root,
+                    )
+                    .unwrap();
+                    assert!(pool.start(fb, 0.));
+                    feedback_id = Some(fb);
+                }
+                Kind::Feedback => {
+                    // Finish callback 0; group stays allocated until next scan's retire_if_finished_at.
+                    assert!(pool.finish_first_callback(id, 0));
+                    assert!(pool.is_allocated(id));
+                }
+            }
+        }
+        assert_eq!(executed, vec![(0, Kind::Producer), (1, Kind::Feedback)]);
+        let fb1 = feedback_id.unwrap();
+
+        // Free slot 0 to create an earlier hole, and put a Producer in slot 2.
+        assert!(pool.complete_group(p0, 0));
+        assert!(pool.retire(p0));
+        let p2 = pool.allocate(11, Some([0; 11]), false, &mut root).unwrap();
+        // Takes slot 0 first? Allocate dummy into slot 0, then p2 into slot 2, then retire dummy!
+        let dummy = p2;
+        assert_eq!(dummy.slot, 0);
+        let p2 = pool.allocate(11, Some([0; 11]), false, &mut root).unwrap();
+        assert_eq!(p2.slot, 2);
+        pool.register(
+            p2,
+            GroupCallback::Function(Kind::Producer),
+            -1.,
+            0.,
+            &mut root,
+        )
+        .unwrap();
+        assert!(pool.start(p2, 0.));
+        assert!(pool.retire(dummy));
+
+        // Scan 2: slot 1 (fb1) auto-retires on retire_if_finished_at; slot 2 (p2) allocates fb2 into earlier hole slot 0 -> deferred to scan 3!
+        let mut scan2 = Vec::new();
+        let mut fb2_id = None;
+        for slot in 0..256 {
+            let retired = pool.retire_if_finished_at(slot);
+            if slot == 1 {
+                assert_eq!(retired, Some(fb1));
+            }
+            let Some((_, kind)) = pool.running_at(slot) else {
+                continue;
+            };
+            scan2.push((slot, kind));
+            if kind == Kind::Producer {
+                let fb = pool.allocate(4, Some([0; 11]), true, &mut root).unwrap();
+                assert_eq!(fb.slot, 0);
+                pool.register(
+                    fb,
+                    GroupCallback::Function(Kind::Feedback),
+                    -1.,
+                    1.,
+                    &mut root,
+                )
+                .unwrap();
+                assert!(pool.start(fb, 0.));
+                fb2_id = Some(fb);
+            }
+        }
+        assert!(!pool.is_allocated(fb1));
+        assert_eq!(pool.state(fb1), Some(GroupState::Finished));
+        assert_eq!(scan2, vec![(2, Kind::Producer)]);
+
+        // Scan 3: deferred slot 0 (fb2) runs before slot 2 (p2).
+        let fb2 = fb2_id.unwrap();
+        let mut scan3 = Vec::new();
+        for slot in 0..256 {
+            pool.retire_if_finished_at(slot);
+            let Some((id, kind)) = pool.running_at(slot) else {
+                continue;
+            };
+            scan3.push((slot, kind));
+            if id == fb2 {
+                assert!(pool.finish_first_callback(id, 0));
+            }
+        }
+        assert_eq!(scan3, vec![(0, Kind::Feedback), (2, Kind::Producer)]);
     }
 }

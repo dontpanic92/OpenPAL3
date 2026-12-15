@@ -238,8 +238,11 @@ pub struct ExpPanelOverlay {
 
 impl ExpPanelOverlay {
     pub fn load(assets: &AssetManager, uploader: &SpriteUploader) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Experience cards are only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Experience cards are only verified for PAL3 and PAL3A");
         }
         let mut sprites = Vec::new();
         for path in [

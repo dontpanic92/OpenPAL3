@@ -36,8 +36,11 @@ impl GainLabels {
     }
 
     pub fn load(assets: &AssetManager) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Gain labels are only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Gain labels are only verified for PAL3 and PAL3A");
         }
         Self::parse(
             &assets
@@ -258,8 +261,11 @@ pub struct GainNoticeOverlay {
 
 impl GainNoticeOverlay {
     pub fn load(assets: &AssetManager, uploader: &SpriteUploader) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Gain notices are only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Gain notices are only verified for PAL3 and PAL3A");
         }
         let mut sprites = Vec::new();
         for panel in GainPanel::ALL {

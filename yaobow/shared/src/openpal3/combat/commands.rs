@@ -11,6 +11,7 @@ use super::{
     group_scheduler::{GroupRoot, next_generation},
     magic::{SpellError, SpellReport, SpellTargets},
     poison::PoisonTick,
+    resources::ResourceNotice,
     timeline::{ACTOR_SLOTS, READY_THRESHOLD},
 };
 
@@ -103,6 +104,24 @@ pub enum CommandEvent {
         id: ActionId,
         reason: SpellCancelReason,
     },
+    FleePreparing {
+        id: ActionId,
+        source: usize,
+    },
+    FleeReady {
+        id: ActionId,
+        source: usize,
+    },
+    FleeCancelled {
+        id: ActionId,
+        source: usize,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RootScanItem {
+    Event(CommandEvent),
+    Completed(ActionId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +167,14 @@ enum CommandKind {
     Attack,
     Defend,
     Spell,
+    Flee,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FleePhase {
+    Preparing,
+    ExecQueued,
+    Ready,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,6 +208,7 @@ struct PendingCommand {
     markers: Option<AttackMarkers>,
     consumed_markers: u8,
     spell: Option<PendingSpell>,
+    flee: Option<FleePhase>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -282,13 +310,23 @@ pub struct BattleCommands {
     selection_source: Option<usize>,
 }
 
-impl GroupRoot for BattleCommands {
+impl GroupRoot for CommandQueue {
     fn generation(&mut self) -> &mut u32 {
-        &mut self.queue.generation
+        &mut self.generation
     }
 
     fn overload(&mut self) {
-        self.queue.register_overload();
+        self.register_overload();
+    }
+}
+
+impl GroupRoot for BattleCommands {
+    fn generation(&mut self) -> &mut u32 {
+        self.queue.generation()
+    }
+
+    fn overload(&mut self) {
+        self.queue.overload();
     }
 }
 
@@ -497,6 +535,54 @@ impl BattleCommands {
             return Err(CommandError::NotReady);
         }
         self.insert_command(source, source, CommandKind::Defend)
+    }
+
+    pub fn set_actor_ai(&mut self, slot: usize, ai: super::battle::PlayerAiStrategy) -> bool {
+        self.battle.set_actor_ai(slot, ai)
+    }
+
+    /// Native 0x4df3d0 (`CanLineup`): allowed when no living party member has a queued/active command.
+    pub fn can_lineup(&self) -> bool {
+        (0..5).all(|slot| {
+            !self
+                .battle
+                .actor(slot)
+                .is_some_and(|actor| actor.vitals.current.hp > 0 && self.source_busy(slot))
+        })
+    }
+
+    pub fn swap_party_formation(&mut self, slot: usize, target_formation: i32) -> bool {
+        self.can_lineup() && self.battle.swap_party_formation(slot, target_formation)
+    }
+
+    pub fn can_open_protect(&self, source: usize) -> bool {
+        self.battle.can_open_protect(source)
+    }
+
+    pub fn protect_target(&self) -> Option<usize> {
+        self.battle.protect_target()
+    }
+
+    pub fn set_protect_target(&mut self, target: Option<usize>) -> bool {
+        self.battle.set_protect_target(target)
+    }
+
+    /// Native 0x4dcaff -> 0x515200 command-wheel Flee.
+    pub fn queue_flee(&mut self, source: usize) -> Result<ActionId, CommandError> {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
+        self.validate_defend(source).map_err(CommandError::Attack)?;
+        if self.source_busy(source) {
+            return Err(CommandError::Busy);
+        }
+        if !self.ready_actors().any(|slot| slot == source) {
+            return Err(CommandError::NotReady);
+        }
+        let id = self.insert_command(source, source, CommandKind::Flee)?;
+        let slot = self.find(id)?;
+        self.queue.command_mut(slot).flee = Some(FleePhase::Preparing);
+        Ok(id)
     }
 
     pub fn queue_enemy_spell(
@@ -779,44 +865,80 @@ impl BattleCommands {
             return Err(CommandError::InvalidClock);
         }
         self.processed_turns = processed_turns;
-        let events = self.advance_slots(now, 0..self.queue.len(), silenced)?;
+        let items = self.advance_slots_items(now, 0..self.queue.len(), silenced)?;
         self.advance_timeline(now);
-        Ok(events)
+        Ok(items
+            .into_iter()
+            .filter_map(|item| match item {
+                RootScanItem::Event(event) => Some(event),
+                RootScanItem::Completed(_) => None,
+            })
+            .collect())
     }
 
+    #[cfg(test)]
     pub(super) fn advance_before_player_manager(
         &mut self,
         now: f32,
     ) -> Result<Vec<CommandEvent>, CommandError> {
-        self.advance_slots(now, 0..self.queue.player_manager_slot, [false; ACTOR_SLOTS])
+        Ok(self
+            .advance_before_player_manager_items(now)?
+            .into_iter()
+            .filter_map(|item| match item {
+                RootScanItem::Event(event) => Some(event),
+                RootScanItem::Completed(_) => None,
+            })
+            .collect())
     }
 
+    #[cfg(test)]
     pub(super) fn advance_after_player_manager(
         &mut self,
         now: f32,
     ) -> Result<Vec<CommandEvent>, CommandError> {
-        let events = self.advance_slots(
+        Ok(self
+            .advance_after_player_manager_items(now)?
+            .into_iter()
+            .filter_map(|item| match item {
+                RootScanItem::Event(event) => Some(event),
+                RootScanItem::Completed(_) => None,
+            })
+            .collect())
+    }
+
+    pub(super) fn advance_before_player_manager_items(
+        &mut self,
+        now: f32,
+    ) -> Result<Vec<RootScanItem>, CommandError> {
+        self.advance_slots_items(now, 0..self.queue.player_manager_slot, [false; ACTOR_SLOTS])
+    }
+
+    pub(super) fn advance_after_player_manager_items(
+        &mut self,
+        now: f32,
+    ) -> Result<Vec<RootScanItem>, CommandError> {
+        let items = self.advance_slots_items(
             now,
             self.queue.player_manager_slot + 1..self.queue.len(),
             [false; ACTOR_SLOTS],
         )?;
         self.advance_timeline(now);
-        Ok(events)
+        Ok(items)
     }
 
-    fn advance_slots(
+    fn advance_slots_items(
         &mut self,
         now: f32,
         slots: std::ops::Range<usize>,
         silenced: [bool; ACTOR_SLOTS],
-    ) -> Result<Vec<CommandEvent>, CommandError> {
+    ) -> Result<Vec<RootScanItem>, CommandError> {
         if !now.is_finite() || now < self.battle.timeline().time() {
             return Err(CommandError::InvalidClock);
         }
         if self.queue.unsupported_modal {
             return Err(CommandError::UnsupportedPresentation);
         }
-        let mut events = vec![];
+        let mut items = vec![];
         for slot in slots {
             let Some(mut command) = self.queue[slot] else {
                 continue;
@@ -826,15 +948,22 @@ impl BattleCommands {
                     slot,
                     command,
                     silenced[command.source],
-                    &mut events,
+                    &mut items,
                 )?;
+                continue;
+            }
+            if command.kind == CommandKind::Flee {
+                self.advance_flee_preparation(slot, command, &mut items)?;
                 continue;
             }
             if command.started {
                 if command.kind == CommandKind::Defend {
-                    self.expire_defend(slot, command, &mut events);
+                    let mut expired = vec![];
+                    self.expire_defend(slot, command, &mut expired);
+                    items.extend(expired.into_iter().map(RootScanItem::Event));
                 } else if command.kind == CommandKind::Attack && command.presentation_done {
                     self.complete(command.id)?;
+                    items.push(RootScanItem::Completed(command.id));
                 }
                 continue;
             }
@@ -843,15 +972,15 @@ impl BattleCommands {
                     .battle
                     .validate_physical(command.source, command.target),
                 CommandKind::Defend => self.validate_defend(command.source),
-                CommandKind::Spell => unreachable!(),
+                CommandKind::Spell | CommandKind::Flee => unreachable!(),
             };
             if let Err(reason) = validation {
                 self.release_pending_hold(command.source);
                 self.queue.set(slot, None);
-                events.push(CommandEvent::Cancelled {
+                items.push(RootScanItem::Event(CommandEvent::Cancelled {
                     id: command.id,
                     reason,
-                });
+                }));
                 continue;
             }
             if command.kind == CommandKind::Attack {
@@ -867,22 +996,24 @@ impl BattleCommands {
             command.captured_turn = self.processed_turns[command.source];
             self.queue.set(slot, Some(command));
             match command.kind {
-                CommandKind::Attack => events.push(CommandEvent::Started {
+                CommandKind::Attack => items.push(RootScanItem::Event(CommandEvent::Started {
                     id: command.id,
                     source: command.source,
                     target: command.target,
-                }),
+                })),
                 CommandKind::Defend => {
-                    events.push(CommandEvent::DefendStarted {
+                    items.push(RootScanItem::Event(CommandEvent::DefendStarted {
                         id: command.id,
                         source: command.source,
-                    });
-                    self.expire_defend(slot, command, &mut events);
+                    }));
+                    let mut expired = vec![];
+                    self.expire_defend(slot, command, &mut expired);
+                    items.extend(expired.into_iter().map(RootScanItem::Event));
                 }
-                CommandKind::Spell => unreachable!(),
+                CommandKind::Spell | CommandKind::Flee => unreachable!(),
             }
         }
-        Ok(events)
+        Ok(items)
     }
 
     fn advance_timeline(&mut self, now: f32) {
@@ -899,21 +1030,25 @@ impl BattleCommands {
         slot: usize,
         mut command: PendingCommand,
         silenced: bool,
-        events: &mut Vec<CommandEvent>,
+        items: &mut Vec<RootScanItem>,
     ) -> Result<(), CommandError> {
         let mut spell = command.spell.unwrap();
         match spell.phase {
-            SpellPhase::GroupFinished => return self.complete(command.id),
+            SpellPhase::GroupFinished => {
+                self.complete(command.id)?;
+                items.push(RootScanItem::Completed(command.id));
+                return Ok(());
+            }
             SpellPhase::Ready => return Ok(()),
             SpellPhase::CastQueued => {
                 spell.phase = SpellPhase::Ready;
                 command.spell = Some(spell);
                 self.queue.set(slot, Some(command));
-                events.push(CommandEvent::SpellReady {
+                items.push(RootScanItem::Event(CommandEvent::SpellReady {
                     id: command.id,
                     source: command.source,
                     spell_id: spell.spell_id,
-                });
+                }));
                 return Ok(());
             }
             SpellPhase::Preparing => {}
@@ -929,13 +1064,13 @@ impl BattleCommands {
             if meter.ready < READY_THRESHOLD {
                 self.release_pending_hold(command.source);
                 self.queue.set(slot, None);
-                events.push(CommandEvent::SpellCancelled {
+                items.push(RootScanItem::Event(CommandEvent::SpellCancelled {
                     id: command.id,
                     reason: SpellCancelReason::Interrupted,
-                });
+                }));
                 return Ok(());
             }
-            let speed = self.battle.actor(command.source).unwrap().attributes.speed;
+            let speed = self.battle.actor(command.source).unwrap().effective_speed();
             begin_preparation(
                 self.battle.timeline_mut(),
                 command.source,
@@ -943,11 +1078,11 @@ impl BattleCommands {
                 spell.rank,
             );
             command.started = true;
-            events.push(CommandEvent::SpellPreparing {
+            items.push(RootScanItem::Event(CommandEvent::SpellPreparing {
                 id: command.id,
                 source: command.source,
                 spell_id: spell.spell_id,
-            });
+            }));
         }
         let reason = if self.enemies_disabled() {
             Some(SpellCancelReason::EnemiesDefeated)
@@ -978,15 +1113,119 @@ impl BattleCommands {
         };
         if let Some(reason) = reason {
             self.queue.set(slot, None);
-            events.push(CommandEvent::SpellCancelled {
+            items.push(RootScanItem::Event(CommandEvent::SpellCancelled {
                 id: command.id,
                 reason,
-            });
+            }));
         } else {
             command.spell = Some(spell);
             self.queue.set(slot, Some(command));
         }
         Ok(())
+    }
+
+    fn advance_flee_preparation(
+        &mut self,
+        slot: usize,
+        mut command: PendingCommand,
+        items: &mut Vec<RootScanItem>,
+    ) -> Result<(), CommandError> {
+        let phase = command.flee.unwrap_or(FleePhase::Preparing);
+        match phase {
+            FleePhase::Ready => return Ok(()),
+            FleePhase::ExecQueued => {
+                command.flee = Some(FleePhase::Ready);
+                self.queue.set(slot, Some(command));
+                items.push(RootScanItem::Event(CommandEvent::FleeReady {
+                    id: command.id,
+                    source: command.source,
+                }));
+                return Ok(());
+            }
+            FleePhase::Preparing => {}
+        }
+        if !command.started {
+            let meter = self.battle.timeline().meter(command.source).unwrap();
+            if meter.ready < READY_THRESHOLD {
+                self.release_pending_hold(command.source);
+                self.queue.set(slot, None);
+                items.push(RootScanItem::Event(CommandEvent::FleeCancelled {
+                    id: command.id,
+                    source: command.source,
+                }));
+                return Ok(());
+            }
+            // Native 0x515286..0x5152a3: rate = ((speed as u8) << 3) + 0x14.
+            let speed = self.battle.actor(command.source).unwrap().effective_speed();
+            let rate = (speed as u8).wrapping_shl(3).wrapping_add(0x14);
+            self.battle.timeline_mut().hold_actor(command.source, false);
+            self.battle
+                .timeline_mut()
+                .begin_action(command.source, rate);
+            command.started = true;
+            items.push(RootScanItem::Event(CommandEvent::FleePreparing {
+                id: command.id,
+                source: command.source,
+            }));
+        }
+        if self.enemies_disabled() {
+            self.queue.set(slot, None);
+            items.push(RootScanItem::Event(CommandEvent::FleeCancelled {
+                id: command.id,
+                source: command.source,
+            }));
+            return Ok(());
+        }
+        let meter = self.battle.timeline().meter(command.source).unwrap();
+        if meter.action >= READY_THRESHOLD {
+            let Some(exec_slot) = self.queue.free_slot() else {
+                self.queue.set(slot, Some(command));
+                return Err(CommandError::QueueFull);
+            };
+            command.flee = Some(FleePhase::ExecQueued);
+            self.queue.set(exec_slot, Some(command));
+            self.queue.set(slot, None);
+            return Ok(());
+        }
+        if !meter.preparing {
+            self.queue.set(slot, None);
+            items.push(RootScanItem::Event(CommandEvent::FleeCancelled {
+                id: command.id,
+                source: command.source,
+            }));
+            return Ok(());
+        }
+        self.queue.set(slot, Some(command));
+        Ok(())
+    }
+
+    /// Native 0x5155d0 + 0x500d50 flee resolution after FleeReady.
+    pub fn resolve_flee(
+        &mut self,
+        id: ActionId,
+        forced_flee: bool,
+        no_flee: bool,
+    ) -> Result<bool, CommandError> {
+        let slot = self.find(id)?;
+        let command = self.queue[slot].unwrap();
+        if command.kind != CommandKind::Flee {
+            return Err(CommandError::WrongCommand);
+        }
+        if command.flee != Some(FleePhase::Ready) {
+            return Err(CommandError::NotStarted);
+        }
+        let escaped = self
+            .battle
+            .roll_flee(command.source, forced_flee, no_flee)
+            .map_err(CommandError::Attack)?;
+        self.battle.timeline_mut().reset_progress(command.source);
+        if escaped {
+            self.battle.timeline_mut().set_paused(true);
+        } else {
+            self.battle.timeline_mut().hold_actor(command.source, false);
+        }
+        self.queue.set(slot, None);
+        Ok(escaped)
     }
 
     pub(super) fn command_targets(
@@ -996,7 +1235,7 @@ impl BattleCommands {
         let command = self.queue[self.find(id)?].unwrap();
         Ok(match command.kind {
             CommandKind::Attack => std::array::from_fn(|slot| slot == command.target),
-            CommandKind::Defend => [false; ACTOR_SLOTS],
+            CommandKind::Defend | CommandKind::Flee => [false; ACTOR_SLOTS],
             CommandKind::Spell => match command.spell.unwrap().targets {
                 SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
                 SpellTargets::Group(mask) => mask,
@@ -1008,6 +1247,15 @@ impl BattleCommands {
         let command = self.queue[self.find(id)?].unwrap();
         let spell = command.spell.ok_or(CommandError::WrongCommand)?;
         Ok((command.source, spell.spell_id))
+    }
+
+    pub(super) fn spell_single_target(&self, id: ActionId) -> Result<Option<usize>, CommandError> {
+        let command = self.queue[self.find(id)?].unwrap();
+        let spell = command.spell.ok_or(CommandError::WrongCommand)?;
+        Ok(match spell.targets {
+            SpellTargets::Single(target) => Some(target),
+            SpellTargets::Group(_) => None,
+        })
     }
 
     pub(super) fn is_spell_preparing(&self, id: ActionId) -> bool {
@@ -1091,6 +1339,28 @@ impl BattleCommands {
         at_rest: [bool; ACTOR_SLOTS],
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<CastingReport, CommandError> {
+        self.advance_spell_presentation_with_notices(
+            id,
+            elapsed,
+            signals,
+            at_rest,
+            data,
+            [false; ACTOR_SLOTS],
+            |_, _, _| false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn advance_spell_presentation_with_notices(
+        &mut self,
+        id: ActionId,
+        elapsed: f32,
+        signals: SpellAnimationSignals,
+        at_rest: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+    ) -> Result<CastingReport, CommandError> {
         let slot = self.find(id)?;
         let command = self.queue[slot].unwrap();
         let mut spell = command.spell.ok_or(CommandError::WrongCommand)?;
@@ -1115,25 +1385,31 @@ impl BattleCommands {
             )
             .ok_or(CommandError::InvalidClock)?;
         let effect = if step.apply_effect {
+            let queue = &mut self.queue;
+            let battle = &mut self.battle;
             Some(if let Some(profile) = spell.profile {
-                self.battle
-                    .resolve_enemy_spell_packet(
+                battle
+                    .resolve_enemy_spell_packet_with_notices(
                         command.source,
                         &profile,
                         spell.spell_id,
                         spell.targets,
                         at_rest,
                         data,
+                        visible,
+                        |target, notice| publish(queue, target, notice),
                     )
                     .map_err(CommandError::Spell)?
             } else {
-                self.battle
-                    .resolve_player_spell_packet(
+                battle
+                    .resolve_player_spell_packet_with_notices(
                         command.source,
                         spell.spell_id,
                         spell.targets,
                         at_rest,
                         data,
+                        visible,
+                        |target, notice| publish(queue, target, notice),
                     )
                     .map_err(CommandError::Spell)?
             })
@@ -1145,6 +1421,10 @@ impl BattleCommands {
             presentation: step,
             effect,
         })
+    }
+
+    pub(super) fn rng_mut(&mut self) -> &mut super::CombatRng {
+        self.battle.rng_mut()
     }
 
     pub fn rounds(&self) -> i32 {
@@ -1163,6 +1443,15 @@ impl BattleCommands {
     /// 0x513840/0x4ecb20 accept at most one crossing per idle present actor.
     /// The native round counter advances only on accepted slot-10 turns.
     pub fn accept_turns(&mut self, gates: TurnGates) -> Result<TurnReport, TurnError> {
+        self.accept_turns_with_notices(gates, [false; ACTOR_SLOTS], |_, _, _| false)
+    }
+
+    pub(super) fn accept_turns_with_notices(
+        &mut self,
+        gates: TurnGates,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+    ) -> Result<TurnReport, TurnError> {
         let mut report = TurnReport {
             turns: vec![],
             round_limit_reached: false,
@@ -1205,7 +1494,13 @@ impl BattleCommands {
                 if slot == 10 {
                     self.rounds = self.rounds.wrapping_add(1);
                 }
-                let poison = self.battle.process_poison_turn(slot).unwrap();
+                let queue = &mut self.queue;
+                let poison = self
+                    .battle
+                    .process_poison_turn_with_notices(slot, visible[slot], |target, notice| {
+                        publish(queue, target, notice)
+                    })
+                    .unwrap();
                 report.turns.push(AcceptedTurn {
                     source: slot,
                     processed: self.processed_turns[slot],
@@ -1272,6 +1567,23 @@ impl BattleCommands {
         frame: i32,
         allocate_notice: impl FnMut() -> bool,
     ) -> Result<Vec<AttackReport>, CommandError> {
+        self.hit_frame_with_notices(
+            id,
+            frame,
+            allocate_notice,
+            [false; ACTOR_SLOTS],
+            |_, _, _| false,
+        )
+    }
+
+    pub(super) fn hit_frame_with_notices(
+        &mut self,
+        id: ActionId,
+        frame: i32,
+        allocate_notice: impl FnMut() -> bool,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+    ) -> Result<Vec<AttackReport>, CommandError> {
         let slot = self.find(id)?;
         let mut command = self.queue[slot].unwrap();
         if command.kind != CommandKind::Attack {
@@ -1310,8 +1622,16 @@ impl BattleCommands {
         if count == 0 {
             return Ok(vec![]);
         }
+        let queue = &mut self.queue;
         self.battle
-            .resolve_physical_batch(command.source, command.target, count, allocate_notice)
+            .resolve_physical_batch_with_notices(
+                command.source,
+                command.target,
+                count,
+                allocate_notice,
+                visible,
+                |target, notice| publish(queue, target, notice),
+            )
             .map_err(CommandError::Attack)
     }
 
@@ -1513,6 +1833,17 @@ impl BattleCommands {
             .any(|command| command.kind == CommandKind::Defend && !command.presentation_done)
     }
 
+    pub(super) fn has_unowned_defend_presentations(
+        &self,
+        active_guards: &[Option<ActionId>; 5],
+    ) -> bool {
+        self.queue.iter().flatten().any(|command| {
+            command.kind == CommandKind::Defend
+                && !command.presentation_done
+                && !active_guards.contains(&Some(command.id))
+        })
+    }
+
     fn release_pending_hold(&mut self, source: usize) {
         if self.selection_source != Some(source) {
             self.battle.timeline_mut().hold_actor(source, false);
@@ -1553,6 +1884,7 @@ impl BattleCommands {
                 markers: None,
                 consumed_markers: 0,
                 spell: None,
+                flee: None,
             }),
         );
         Ok(id)
@@ -4522,6 +4854,7 @@ mod tests {
                     markers: None,
                     consumed_markers: 0,
                     spell: None,
+                    flee: None,
                 }),
             );
             commands.advance_to(0.0).unwrap();
@@ -4556,5 +4889,77 @@ mod tests {
             "Compared {} native ordinary-command lifecycle cases",
             oracle.cases.len()
         );
+    }
+
+    #[test]
+    fn flee_command_prepares_and_resolves_like_native_action_8() {
+        let mut battle = battle();
+        {
+            let hero = battle.actor_mut_for_test(0).unwrap();
+            hero.level = 10;
+            hero.attributes.speed = 10;
+            hero.attributes.luck = 20;
+        }
+        battle
+            .timeline_mut()
+            .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+
+        let mut commands = BattleCommands::new(battle);
+        commands.set_running(true);
+        let id = commands.queue_flee(0).unwrap();
+        let start = commands.advance_to(0.0).unwrap();
+        assert!(start
+            .iter()
+            .any(|event| matches!(event, CommandEvent::FleePreparing { id: eid, source: 0 } if *eid == id)));
+        // Native 0x5152c8: speed 10 -> ((10 << 3) + 0x14) = 100 prep rate.
+        assert_eq!(
+            commands.battle().timeline().meter(0).unwrap().action_rate,
+            100
+        );
+        assert!(commands.battle().timeline().meter(0).unwrap().preparing);
+
+        let mut ready = false;
+        for step in 1..=200 {
+            let events = commands.advance_to(step as f32 * 0.05).unwrap();
+            if events
+                .iter()
+                .any(|event| matches!(event, CommandEvent::FleeReady { id: eid, source: 0 } if *eid == id))
+            {
+                ready = true;
+                break;
+            }
+        }
+        assert!(ready, "Flee preparation must reach FleeReady");
+
+        // Failure resets ATB and frees the command slot.
+        assert!(!commands.resolve_flee(id, false, true).unwrap());
+        assert!(commands.find(id).is_err());
+        assert!(!commands.battle().timeline().meter(0).unwrap().preparing);
+        assert_eq!(commands.battle().timeline().meter(0).unwrap().ready, 0);
+
+        // Success pauses the battle timeline.
+        commands.battle_mut_for_test().timeline_mut().set_progress(
+            0,
+            super::super::timeline::READY_THRESHOLD,
+            0,
+            false,
+        );
+        let id2 = commands.queue_flee(0).unwrap();
+        let mut ready2 = false;
+        let base = 11.0_f32;
+        for step in 0..=200 {
+            let events = commands.advance_to(base + step as f32 * 0.05).unwrap();
+            if events
+                .iter()
+                .any(|event| matches!(event, CommandEvent::FleeReady { id: eid, source: 0 } if *eid == id2))
+            {
+                ready2 = true;
+                break;
+            }
+        }
+        assert!(ready2);
+        assert!(commands.resolve_flee(id2, true, false).unwrap());
+        assert!(commands.find(id2).is_err());
+        assert!(commands.battle().timeline().paused());
     }
 }

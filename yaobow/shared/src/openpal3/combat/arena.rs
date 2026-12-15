@@ -18,6 +18,7 @@ use crate::openpal3::{
 use super::{
     camera::EntryCamera,
     commands::{ActionId, BattleCommands},
+    effect_playback::SpellVisualAnchors,
     melee_presentation::MeleePresentation,
     movement::{apply_heading, attack_contact_point},
     target_picking::PickRay,
@@ -57,6 +58,7 @@ pub(super) fn party_battle_model(slot: usize) -> Option<&'static str> {
 pub struct ArenaConfig {
     mappings: SceneNames,
     positions: [Vec3; ACTOR_SLOTS],
+    party_lineup: [f32; 3],
 }
 
 pub struct ArenaSelection {
@@ -108,10 +110,43 @@ impl ArenaConfig {
         }
         // Native 0x5118e8 swaps formation entries 3 and 4, not actor identities.
         positions.swap(2, 3);
+        let lineup = ini
+            .section(Some("FiveLineup"))
+            .context("Missing [FiveLineup]")?;
+        let mut party_lineup = [0.; 3];
+        for (axis, key) in ["x", "y", "z"].into_iter().enumerate() {
+            let value: f32 = lineup
+                .get(key)
+                .with_context(|| format!("Missing [FiveLineup] {key}"))?
+                .split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .parse()
+                .with_context(|| format!("Invalid [FiveLineup] {key}"))?;
+            if !value.is_finite() {
+                bail!("Nonfinite [FiveLineup] {key}");
+            }
+            // Native 0x5119b0 stores original XYZ without POL/MV3 reflection.
+            party_lineup[axis] = value;
+        }
         Ok(Self {
             mappings: SceneNames::parse(mapping),
             positions,
+            party_lineup,
         })
+    }
+
+    pub fn visual_anchors(
+        &self,
+        rest_positions: &[Option<Vec3>; ACTOR_SLOTS],
+    ) -> SpellVisualAnchors {
+        let enemy = self.positions[10];
+        SpellVisualAnchors {
+            party_lineup: self.party_lineup,
+            enemy_reference: [-enemy.x, enemy.y, -enemy.z],
+            actor_rest: rest_positions.map(|pos| pos.map(|p| [-p.x, p.y, -p.z])),
+        }
     }
 
     pub fn select(&self, cpk: &str, block: &str, terrain: u8) -> Result<ArenaSelection> {
@@ -161,6 +196,8 @@ pub struct BattleArena {
     pub scene: ComRc<IScene>,
     pub selection: ArenaSelection,
     pub rest_positions: [Option<Vec3>; ACTOR_SLOTS],
+    party_positions: [Vec3; 6],
+    visual_anchors: SpellVisualAnchors,
     actors: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
 }
 
@@ -202,6 +239,7 @@ impl BattleArena {
             bail!("Invalid battle arena selection");
         }
         let rest_positions = config.rest_positions(formation)?;
+        let visual_anchors = config.visual_anchors(&rest_positions);
         let path = format!("/basedata/basedata/cbScene/{0}/{0}.pol", selection.name,);
         let ground = try_create_entity_from_pol_model(
             &assets.component_factory(),
@@ -215,12 +253,45 @@ impl BattleArena {
         *scene.camera_mut() = camera;
         scene.set_active(false);
         scene.add_entity(ground);
+        let party_positions = [
+            config.positions[0],
+            config.positions[1],
+            config.positions[2],
+            config.positions[3],
+            config.positions[4],
+            Vec3::new(-config.party_lineup[0], 0., -config.party_lineup[2]),
+        ];
         Ok(Self {
             scene,
             selection,
             rest_positions,
+            party_positions,
+            visual_anchors,
             actors: std::array::from_fn(|_| None),
         })
+    }
+
+    pub fn visual_anchors(&self) -> &SpellVisualAnchors {
+        &self.visual_anchors
+    }
+
+    /// Updates party rest positions, visual anchors, and installed actor transforms after a
+    /// `CBLineupWindow` formation swap (`1..=6`, where `6` is `[FiveLineup]` center).
+    pub fn sync_party_formations(&mut self, battle: &super::battle::BattleState) {
+        for slot in 0..5 {
+            let Some(actor) = battle.actor(slot) else {
+                continue;
+            };
+            if !(1..=6).contains(&actor.formation) {
+                continue;
+            }
+            let pos = self.party_positions[(actor.formation - 1) as usize];
+            self.rest_positions[slot] = Some(pos);
+            self.visual_anchors.actor_rest[slot] = Some([-pos.x, pos.y, -pos.z]);
+            if let Some(entity) = &self.actors[slot] {
+                entity.transform().borrow_mut().set_position(&pos);
+            }
+        }
     }
 
     /// Install an ordinary-entry role in its real resting loop and native pose.
@@ -342,6 +413,16 @@ impl BattleArena {
         id: ActionId,
         tasks: super::actor_tasks::ActorTaskQueue<super::melee_presentation::Phase>,
     ) -> Result<MeleePresentation> {
+        self.start_melee_with_tasks_and_owner(commands, id, id.task_owner(), tasks)
+    }
+
+    pub(super) fn start_melee_with_tasks_and_owner(
+        &self,
+        commands: &mut BattleCommands,
+        id: ActionId,
+        owner: u64,
+        tasks: super::actor_tasks::ActorTaskQueue<super::melee_presentation::Phase>,
+    ) -> Result<MeleePresentation> {
         let (source, target) = commands
             .melee_presentation_slots(id)
             .map_err(|error| anyhow::anyhow!("Invalid melee command: {error:?}"))?;
@@ -352,9 +433,10 @@ impl BattleArena {
             } else {
                 entity.transform().borrow().position()
             };
-            MeleePresentation::start_with_tasks(
+            MeleePresentation::start_with_tasks_and_owner(
                 commands,
                 id,
+                owner,
                 entity,
                 contact,
                 self.rest_positions[source].context("Missing source rest position")?,
@@ -417,6 +499,7 @@ mod tests {
                 index + 1
             );
         }
+        text += "[FiveLineup]\nx=10 ; comment\ny=20\nz=-30\n";
         text
     }
 
@@ -461,6 +544,23 @@ mod tests {
         }
         assert!(ArenaConfig::parse("", &combat().replace("Role0-x=1", "Role0-x=NaN")).is_err());
         assert!(ArenaConfig::parse("", "[RolePos]").is_err());
+    }
+
+    #[test]
+    fn five_lineup_and_visual_anchors_preserve_native_coordinates_and_reject_invalid_values() {
+        let config = ArenaConfig::parse("", &combat()).unwrap();
+        let mut formation = [None; ACTOR_SLOTS];
+        formation[0] = Some(1);
+        formation[5] = Some(1);
+        let rest = config.rest_positions(&formation).unwrap();
+        let anchors = config.visual_anchors(&rest);
+        assert_eq!(anchors.party_lineup, [10., 20., -30.]);
+        assert_eq!(anchors.enemy_reference, [11., 0., -11.]);
+        assert_eq!(anchors.actor_rest[0], Some([1., 0., -1.]));
+        assert_eq!(anchors.actor_rest[5], Some([6., 0., -6.]));
+        assert_eq!(anchors.actor_rest[1], None);
+        assert!(ArenaConfig::parse("", &combat().replace("x=10", "x=NaN")).is_err());
+        assert!(ArenaConfig::parse("", &combat().replace("[FiveLineup]", "[Other]")).is_err());
     }
 
     #[test]

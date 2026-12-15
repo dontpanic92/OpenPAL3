@@ -15,8 +15,11 @@ use super::{
     blink_travel::ActorBlinkTravel,
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
     ending_group::EndingGroup,
+    group_scheduler::GroupRoot,
     movement::{ActorTravel, TravelStep, apply_heading},
     reaction_presentation::{HitReaction, ReactionStep, idle_clip},
+    resources::ResourceNotice,
+    timeline::ACTOR_SLOTS,
 };
 
 pub(super) enum Phase {
@@ -119,6 +122,7 @@ impl MeleeStep {
 
 pub struct MeleePresentation {
     id: ActionId,
+    owner: u64,
     source: usize,
     target: usize,
     entity: ComRc<IEntity>,
@@ -158,7 +162,7 @@ impl MeleePresentation {
             return None;
         }
         let actor = commands.battle().actor(self.source)?;
-        let owner_matches = self.tasks.owner() == Some((self.id.task_owner(), true))
+        let owner_matches = self.tasks.owner() == Some((self.owner, true))
             && commands.melee_presentation_slots(self.id) == Ok((self.source, self.target))
             && self.playback_valid();
         (actor.vitals.enabled
@@ -261,11 +265,33 @@ impl MeleePresentation {
         rest_yaw: f32,
         tasks: ActorTaskQueue<Phase>,
     ) -> Result<Self> {
+        Self::start_with_tasks_and_owner(
+            commands,
+            id,
+            id.task_owner(),
+            entity,
+            contact,
+            rest,
+            rest_yaw,
+            tasks,
+        )
+    }
+
+    pub(super) fn start_with_tasks_and_owner(
+        commands: &mut BattleCommands,
+        id: ActionId,
+        owner: u64,
+        entity: ComRc<IEntity>,
+        contact: Vec3,
+        rest: Vec3,
+        rest_yaw: f32,
+        tasks: ActorTaskQueue<Phase>,
+    ) -> Result<Self> {
         let (source, target) = commands
             .melee_presentation_slots(id)
             .map_err(|error| anyhow::anyhow!("Invalid melee command: {error:?}"))?;
         let result = Self::prepare(
-            commands, id, entity, source, target, contact, rest, rest_yaw, tasks,
+            commands, id, owner, entity, source, target, contact, rest, rest_yaw, tasks,
         );
         if result.is_err() {
             let _ = commands.cancel(id);
@@ -276,6 +302,7 @@ impl MeleePresentation {
     fn prepare(
         commands: &BattleCommands,
         id: ActionId,
+        owner: u64,
         entity: ComRc<IEntity>,
         source: usize,
         target: usize,
@@ -286,13 +313,14 @@ impl MeleePresentation {
     ) -> Result<Self> {
         Self::preflight_actor(commands.battle(), source, &entity)?;
         Self::prepare_motion(
-            commands, id, entity, source, target, contact, rest, rest_yaw, tasks,
+            commands, id, owner, entity, source, target, contact, rest, rest_yaw, tasks,
         )
     }
 
     fn prepare_motion(
         commands: &BattleCommands,
         id: ActionId,
+        owner: u64,
         entity: ComRc<IEntity>,
         source: usize,
         target: usize,
@@ -324,11 +352,12 @@ impl MeleePresentation {
         } else {
             ActorTravel::new(entity.clone(), source, actor.role_id, rest)?;
         }
-        if !tasks.acquire_group(id.task_owner()) {
+        if !tasks.acquire_group(owner) {
             bail!("Melee actor queue is already protected");
         }
         let mut presentation = Self {
             id,
+            owner,
             source,
             target,
             entity,
@@ -392,7 +421,7 @@ impl MeleePresentation {
         };
         for phase in phases {
             self.tasks
-                .push(self.id.task_owner(), ActorTaskMode::Append, phase)
+                .push(self.owner, ActorTaskMode::Append, phase)
                 .map_err(|error| anyhow::anyhow!("Cannot queue melee phase: {error:?}"))?;
         }
         Ok(())
@@ -404,6 +433,25 @@ impl MeleePresentation {
         delta_sec: f64,
         group_valid: bool,
         allocate_theft_notice: impl FnMut() -> bool,
+    ) -> Result<MeleeStep> {
+        self.advance_with_notices(
+            commands,
+            delta_sec,
+            group_valid,
+            allocate_theft_notice,
+            [false; ACTOR_SLOTS],
+            |_, _, _| false,
+        )
+    }
+
+    pub(super) fn advance_with_notices(
+        &mut self,
+        commands: &mut BattleCommands,
+        delta_sec: f64,
+        group_valid: bool,
+        allocate_theft_notice: impl FnMut() -> bool,
+        visible: [bool; ACTOR_SLOTS],
+        publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
     ) -> Result<MeleeStep> {
         if !delta_sec.is_finite() || delta_sec < 0. {
             bail!("Invalid melee presentation delta");
@@ -417,7 +465,7 @@ impl MeleePresentation {
         }
         let slots = commands.melee_presentation_slots(self.id);
         if !group_valid
-            || self.tasks.owner() != (!self.released).then_some((self.id.task_owner(), true))
+            || self.tasks.owner() != (!self.released).then_some((self.owner, true))
             || (!self.death_released() && !self.playback_valid())
             || slots != Ok((self.source, self.target))
         {
@@ -439,7 +487,7 @@ impl MeleePresentation {
                     .iter()
                     .find_map(|task| self.phase_travel_sound(&task.payload));
                 if !self.released {
-                    self.tasks.release(self.id.task_owner()).map_err(|error| {
+                    self.tasks.release(self.owner).map_err(|error| {
                         anyhow::anyhow!("Cannot release dying melee actor: {error:?}")
                     })?;
                     self.released = true;
@@ -489,7 +537,7 @@ impl MeleePresentation {
         let returned = matches!(self.phase, Phase::Done);
         let tasks = &mut self.tasks;
         let released = &mut self.released;
-        let owner = self.id.task_owner();
+        let owner = self.owner;
         // Native group11's return callback polls the actor before the actor scan.
         // Its release finishes this scan; group completion is recognized later.
         self.tail.advance_to(
@@ -511,7 +559,14 @@ impl MeleePresentation {
         let result = if returned && self.tasks.is_idle() {
             Ok(())
         } else {
-            self.advance_phase(commands, delta_sec, allocate_theft_notice, &mut report)
+            self.advance_phase(
+                commands,
+                delta_sec,
+                allocate_theft_notice,
+                visible,
+                publish,
+                &mut report,
+            )
         };
         let source_died = commands
             .battle()
@@ -538,7 +593,7 @@ impl MeleePresentation {
             // Preserve already-applied hit reports so the host can still
             // schedule their resource/death presentation after cancellation.
             let _ = commands.cancel(self.id);
-            let _ = self.tasks.release(self.id.task_owner());
+            let _ = self.tasks.release(self.owner);
             self.phase = Phase::Cancelled;
             report.finished = true;
             report.cancelled = true;
@@ -561,6 +616,8 @@ impl MeleePresentation {
         commands: &mut BattleCommands,
         delta_sec: f64,
         mut allocate_theft_notice: impl FnMut() -> bool,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
         result: &mut MeleeStep,
     ) -> Result<()> {
         self.queue_pending_phase()?;
@@ -589,7 +646,14 @@ impl MeleePresentation {
                     }
                     *initialized = true;
                 }
-                self.advance_task(commands, delta_sec, &mut allocate_theft_notice, result)?;
+                self.advance_task(
+                    commands,
+                    delta_sec,
+                    &mut allocate_theft_notice,
+                    visible,
+                    &mut publish,
+                    result,
+                )?;
                 Ok(ActorTaskCallback {
                     finished: matches!(
                         self.phase,
@@ -635,6 +699,8 @@ impl MeleePresentation {
         commands: &mut BattleCommands,
         delta_sec: f64,
         mut allocate_theft_notice: impl FnMut() -> bool,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
         result: &mut MeleeStep,
     ) -> Result<()> {
         let phase = std::mem::replace(&mut self.phase, Phase::Cancelled);
@@ -699,10 +765,12 @@ impl MeleePresentation {
                         }
                         result.hits.extend(
                             commands
-                                .hit_frame_with_theft_notice(
+                                .hit_frame_with_notices(
                                     self.id,
                                     marker,
                                     &mut allocate_theft_notice,
+                                    visible,
+                                    &mut publish,
                                 )
                                 .map_err(|error| {
                                     anyhow::anyhow!("Melee hit callback failed: {error:?}")
@@ -812,7 +880,7 @@ impl MeleePresentation {
     }
 
     pub(super) fn receive_damage(&mut self, commands: &BattleCommands) -> Result<()> {
-        if self.tasks.owner() != (!self.released).then_some((self.id.task_owner(), true))
+        if self.tasks.owner() != (!self.released).then_some((self.owner, true))
             || commands.melee_presentation_slots(self.id) != Ok((self.source, self.target))
             || !self.playback_valid()
         {
@@ -919,6 +987,16 @@ impl MeleePresentation {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn task_owner(&self) -> u64 {
+        self.owner
+    }
+
+    #[cfg(test)]
+    pub(super) fn actor_tasks_owner(&self) -> Option<(u64, bool)> {
+        self.tasks.owner()
+    }
+
     pub fn cancel(&mut self, commands: &mut BattleCommands) -> MeleeStep {
         if matches!(self.phase, Phase::Done) {
             return MeleeStep {
@@ -933,7 +1011,7 @@ impl MeleePresentation {
                 Err(error) => log::warn!("Cannot cancel melee presentation: {error:?}"),
             }
             self.phase = Phase::Cancelled;
-            let _ = self.tasks.release(self.id.task_owner());
+            let _ = self.tasks.release(self.owner);
         }
         MeleeStep {
             finished: true,
@@ -1016,6 +1094,7 @@ mod tests {
         let melee = MeleePresentation::prepare_motion(
             &commands,
             id,
+            id.task_owner(),
             entity.clone(),
             source,
             5,

@@ -42,6 +42,45 @@ pub(super) fn opponent_default(
     selected.filter(|&slot| eligible[slot])
 }
 
+/// Original 5038b1..503ab2: ally default selection for `target_mode == 1 | 2`.
+/// Prefers the first party slot carrying a curable poison condition, otherwise
+/// falls back to the alive party slot with the lowest HP ratio (`<=` tie-break).
+pub(super) fn ally_default(
+    battle: &BattleState,
+    eligible: [bool; ACTOR_SLOTS],
+    cures_poison: [bool; 5],
+) -> Option<usize> {
+    if cures_poison.iter().any(|&cures| cures) {
+        for slot in 0..5 {
+            let Some(actor) = battle.actor(slot) else {
+                continue;
+            };
+            if !actor.vitals.enabled || actor.vitals.removed {
+                continue;
+            }
+            if (0..5).any(|index| cures_poison[index] && actor.poison.active[index]) {
+                return Some(slot).filter(|&s| eligible[s]);
+            }
+        }
+    }
+    let mut selected = None;
+    let mut best = 1_f32;
+    for slot in 0..5 {
+        let Some(actor) = battle.actor(slot) else {
+            continue;
+        };
+        if !actor.vitals.enabled || actor.vitals.removed || actor.vitals.current.hp <= 0 {
+            continue;
+        }
+        let ratio = f64::from(actor.vitals.current.hp as f32) / f64::from(actor.vitals.maximum.hp);
+        if ratio.is_nan() || best.is_nan() || ratio <= f64::from(best) {
+            best = ratio as f32;
+            selected = Some(slot);
+        }
+    }
+    selected.filter(|&slot| eligible[slot])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

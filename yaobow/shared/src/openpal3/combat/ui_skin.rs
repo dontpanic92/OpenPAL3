@@ -27,10 +27,20 @@ struct HudArtwork {
     panels: [ComRc<ISprite>; 2],
     names: [ComRc<ISprite>; 5],
     bars: [ComRc<ISprite>; 4],
-    sword: [ComRc<ISprite>; 2],
+    sword: Option<[ComRc<ISprite>; 2]>,
     number: ComRc<ISprite>,
     statuses: [ComRc<ISprite>; 7],
 }
+
+/// Native `CBUI::Create` (0x517970..0x5179fe) `ui/combat/dialog.tga` (ID `0x400`, `CBUI +0x438`)
+/// and `CBDisplayChain` speech bubble display procedure (0x4fe290..0x4fe52f).
+pub(super) const DIALOG_BUBBLE_SIZE: [f32; 2] = [256., 128.];
+pub(super) const DIALOG_BUBBLE_OFFSET: [f32; 2] = [-184., -112.];
+pub(super) const DIALOG_BUBBLE_TEXT_INSET: [f32; 2] = [63., 5.];
+pub(super) const DIALOG_BUBBLE_WRAP_WIDTH: f32 = 190.;
+pub(super) const DIALOG_BUBBLE_COLOR_RGB: [u8; 3] = [0x32, 0xff, 0xff];
+#[allow(dead_code)]
+pub(super) const DIALOG_BUBBLE_DURATION: f32 = 2.0;
 
 struct TimelineArtwork {
     background: ComRc<ISprite>,
@@ -39,12 +49,97 @@ struct TimelineArtwork {
 
 struct SpellArtwork {
     panel: ComRc<ISprite>,
+    skill_panel: ComRc<ISprite>,
+    item_panel: ComRc<ISprite>,
     tabs: [[ComRc<ISprite>; 2]; 6],
+    item_tabs: [[ComRc<ISprite>; 2]; 3],
     scroll: [ComRc<ISprite>; 10],
     selection: ComRc<ISprite>,
 }
 
+struct AiWindowArtwork {
+    background: ComRc<ISprite>,
+    names: [ComRc<ISprite>; 5],
+    toggles: [[ComRc<ISprite>; 2]; 6],
+    ok: [ComRc<ISprite>; 3],
+}
+
+struct LineupWindowArtwork {
+    background: ComRc<ISprite>,
+    roles: [[ComRc<ISprite>; 2]; 5],
+}
+
+struct ProtectWindowArtwork {
+    background: ComRc<ISprite>,
+    bar_back: ComRc<ISprite>,
+    bar_fill: ComRc<ISprite>,
+    bar_ball: ComRc<ISprite>,
+    roles: Vec<(usize, [ComRc<ISprite>; 3])>,
+    ok: [ComRc<ISprite>; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AiWindowAction {
+    Toggle(usize),
+    Confirm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProtectWindowAction {
+    Toggle(usize),
+    Confirm,
+}
+
+/// Native 0x517c43 (`CBAIWindow`) screen rect on the 800x600 canvas.
+pub(super) const AI_WINDOW_PANEL: [f32; 4] = [14., 316., 172., 474.];
+const AI_NAMEPLATE_RECT: [f32; 4] = [57., 31., 95., 47.];
+/// Native 0x51b32b..0x51b450 toggle rects relative to `AI_WINDOW_PANEL`
+/// (`0xd6` attack, `0xd7` item, `0xd8` skill, `0xd9` magic, `0xda` affirmative, `0xdb` ai).
+pub(super) const AI_TOGGLE_RECTS: [[f32; 4]; 6] = [
+    [7., 48., 80., 73.],
+    [78., 48., 151., 73.],
+    [7., 73., 80., 98.],
+    [78., 73., 151., 98.],
+    [7., 98., 80., 123.],
+    [78., 98., 151., 123.],
+];
+/// Native 0x51b49d (`0xdc` ok) rect relative to `AI_WINDOW_PANEL`.
+pub(super) const AI_OK_RECT: [f32; 4] = [35., 127., 127., 153.];
+
+/// Native 0x517cb3 (`CBLineupWindow`) screen rect on the 800x600 canvas (`230x250`).
+pub(super) const LINEUP_WINDOW_PANEL: [f32; 4] = [9., 232., 239., 482.];
+/// Native 0x570250/0x57026c formation slot rects (`1..=6`, each `40x38`) relative to `LINEUP_WINDOW_PANEL`.
+pub(super) const LINEUP_SLOT_RECTS: [[f32; 4]; 6] = [
+    [104., 188., 144., 226.],
+    [46., 148., 86., 186.],
+    [136., 87., 176., 125.],
+    [65., 87., 105., 125.],
+    [156., 148., 196., 186.],
+    [104., 131., 144., 169.],
+];
+
+/// Native 0x517d23 (`CBProtectWindow`) screen rect on the 800x600 canvas (`230x200`).
+pub(super) const PROTECT_WINDOW_PANEL: [f32; 4] = [10., 271., 240., 471.];
+/// Native 0x5702c8/0x5702dc favorability progress bar rects (`184x38`) relative to `PROTECT_WINDOW_PANEL`.
+pub(super) const PROTECT_BAR_RECTS: [[f32; 4]; 3] = [
+    [27., 57., 211., 95.],
+    [27., 94., 211., 132.],
+    [27., 132., 211., 170.],
+];
+/// Native 0x5702b0/0x5702c4 heroine push-button rects (`32x32`) relative to `PROTECT_WINDOW_PANEL`.
+pub(super) const PROTECT_BUTTON_RECTS: [[f32; 4]; 3] = [
+    [37., 57., 69., 89.],
+    [37., 94., 69., 126.],
+    [37., 132., 69., 164.],
+];
+/// Native 0x51c0c6 (`0x11a` ok) rect (`92x26`) relative to `PROTECT_WINDOW_PANEL`.
+pub(super) const PROTECT_OK_RECT: [f32; 4] = [68., 170., 160., 196.];
+
 pub(super) const COMMAND_PANEL: [f32; 4] = [10., 225., 266., 481.];
+/// Native 0x5196ec..0x51970b (`0x10d`, `control/mj`) rect (`84x84`) relative to `COMMAND_PANEL`.
+pub(super) const MAGIC_SWORD_RECT: [f32; 4] = [-13., 185., 71., 269.];
+/// Native 0x4dc284 / `0x56fc58` float threshold: Magic Sword button shows only when `charge > 199.9f`.
+pub(super) const MAGIC_SWORD_RELEASE_THRESHOLD: f32 = 199.9;
 pub(super) const COMMANDS: [(&str, [f32; 4]); 9] = [
     ("attack", [53., 156., 99., 202.]),
     ("skill", [57., 97., 103., 143.]),
@@ -110,13 +205,19 @@ impl CommandButtons {
 }
 
 pub(crate) struct BattleUiSkin {
+    game: GameType,
     background: ComRc<ISprite>,
     buttons: [[ComRc<ISprite>; 4]; 9],
+    magic_sword: Option<[ComRc<ISprite>; 3]>,
     portraits: [ComRc<ISprite>; 5],
     hud: HudArtwork,
     timeline: TimelineArtwork,
     spells: SpellArtwork,
+    ai_window: AiWindowArtwork,
+    lineup_window: LineupWindowArtwork,
+    protect_window: ProtectWindowArtwork,
     spell_names: [ComRc<ISprite>; 2],
+    dialog_bubble: ComRc<ISprite>,
     textures: Rc<RefCell<dyn TextureResolver>>,
     result: Rc<ResultArtwork>,
     stats: Rc<StatsData>,
@@ -128,8 +229,9 @@ impl BattleUiSkin {
         uploader: &SpriteUploader,
         textures: Rc<RefCell<dyn TextureResolver>>,
     ) -> Result<Self> {
-        if assets.game() != GameType::PAL3 {
-            bail!("Native combat artwork is only verified for PAL3");
+        let game = assets.game();
+        if !matches!(game, GameType::PAL3 | GameType::PAL3A) {
+            bail!("Native combat artwork is only verified for PAL3 and PAL3A");
         }
         let load_base = |path: &str| {
             let bytes = assets
@@ -151,11 +253,51 @@ impl BattleUiSkin {
                 .collect::<Result<Vec<_>>>()?;
             buttons.push(states.try_into().ok().unwrap());
         }
-        let roles = ["Jingtian", "Xuejian", "Longkui", "Zixuan", "Changqing"];
-        let portraits = roles
+        let (portrait_names, nameplate_names) = match game {
+            GameType::PAL3 => (
+                ["Jingtian", "Xuejian", "Longkui", "Zixuan", "Changqing"],
+                [
+                    "JingtianName",
+                    "XuejianName",
+                    "LongkuiName",
+                    "ZixuanName",
+                    "ChangqingName",
+                ],
+            ),
+            GameType::PAL3A => (
+                ["tx1", "tx2", "tx3", "tx4", "tx5"],
+                ["wz_ngh", "wz_wh", "wz_px", "wz_xx", "wz_lyg"],
+            ),
+            _ => unreachable!(),
+        };
+        let portraits = portrait_names
             .into_iter()
             .map(|name| load(&format!("state/{name}")))
             .collect::<Result<Vec<_>>>()?;
+        let hud_names = nameplate_names
+            .into_iter()
+            .map(|name| load(&format!("state/{name}")))
+            .collect::<Result<Vec<_>>>()?;
+        let state_panel = load("state/StatePanel")?;
+        let panels = match game {
+            GameType::PAL3 => [load("state/StatePanel0")?, state_panel],
+            GameType::PAL3A => [state_panel.clone(), state_panel],
+            _ => unreachable!(),
+        };
+        let sword = match game {
+            GameType::PAL3 => Some([load("state/swordbar")?, load("state/sword")?]),
+            GameType::PAL3A => None,
+            _ => unreachable!(),
+        };
+        let magic_sword = match game {
+            GameType::PAL3 => Some([
+                load("control/mj0")?,
+                load("control/mj1")?,
+                load("control/mj2")?,
+            ]),
+            GameType::PAL3A => None,
+            _ => unreachable!(),
+        };
         let mut markers = HashMap::new();
         for entry in assets
             .vfs()
@@ -184,10 +326,110 @@ impl BattleUiSkin {
                 .context("Missing native timeline background")?,
             markers,
         };
+        let ai_name_files = match game {
+            GameType::PAL3 => ["jingtian", "xuejian", "longkui", "zixuan", "changqing"],
+            GameType::PAL3A => ["w2", "w3", "w4", "w5", "w6"],
+            _ => unreachable!(),
+        };
+        let ai_window = AiWindowArtwork {
+            background: load("control/AI/back")?,
+            names: ai_name_files
+                .into_iter()
+                .map(|name| load(&format!("control/AI/{name}")))
+                .collect::<Result<Vec<_>>>()?
+                .try_into()
+                .ok()
+                .unwrap(),
+            toggles: ["attack", "item", "skill", "magic", "affirmative", "ai"]
+                .into_iter()
+                .map(|name| {
+                    Ok([
+                        load(&format!("control/AI/{name}0"))?,
+                        load(&format!("control/AI/{name}1"))?,
+                    ])
+                })
+                .collect::<Result<Vec<_>>>()?
+                .try_into()
+                .ok()
+                .unwrap(),
+            ok: [
+                load("control/AI/ok0")?,
+                load("control/AI/ok1")?,
+                load("control/AI/ok2")?,
+            ],
+        };
+        let lineup_role_files = match game {
+            GameType::PAL3 => [
+                ("jingtian", "jingtian_d"),
+                ("xuejian", "xuejian_d"),
+                ("longkui", "longkui_d"),
+                ("zixuan", "zixuan_d"),
+                ("changqing", "changqing_d"),
+            ],
+            GameType::PAL3A => [
+                ("zngh01", "zngh02"),
+                ("zwh01", "zwh02"),
+                ("zpx01", "zpx02"),
+                ("zxx01", "zxx02"),
+                ("zlyg01", "zlyg02"),
+            ],
+            _ => unreachable!(),
+        };
+        let lineup_window = LineupWindowArtwork {
+            background: load("control/Lineup/back")?,
+            roles: lineup_role_files
+                .into_iter()
+                .map(|(normal, disabled)| {
+                    Ok([
+                        load(&format!("control/Lineup/{normal}"))?,
+                        load(&format!("control/Lineup/{disabled}"))?,
+                    ])
+                })
+                .collect::<Result<Vec<_>>>()?
+                .try_into()
+                .ok()
+                .unwrap(),
+        };
+        let protect_role_files: &[(usize, &str)] = match game {
+            GameType::PAL3 => &[(1, "xuejian"), (2, "longkui"), (3, "zixuan")],
+            GameType::PAL3A => &[(1, "yhwh"), (2, "yhpx")],
+            _ => unreachable!(),
+        };
+        let protect_window = ProtectWindowArtwork {
+            background: load("control/Protect/back")?,
+            bar_back: load("control/Protect/Progressbar")?,
+            bar_fill: load("control/Protect/Progress")?,
+            bar_ball: load("control/Protect/ball")?,
+            roles: protect_role_files
+                .iter()
+                .map(|&(slot, prefix)| {
+                    Ok((
+                        slot,
+                        [
+                            load(&format!("control/Protect/{prefix}0"))?,
+                            load(&format!("control/Protect/{prefix}1"))?,
+                            load(&format!("control/Protect/{prefix}3"))?,
+                        ],
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?,
+            ok: [
+                load("control/Protect/ok0")?,
+                load("control/Protect/ok1")?,
+                load("control/Protect/ok2")?,
+            ],
+        };
         Ok(Self {
+            game,
             spell_names: [load("TricknameBack")?, load("TricknameBack2")?],
+            dialog_bubble: load("dialog")?,
+            ai_window,
+            lineup_window,
+            protect_window,
             spells: SpellArtwork {
                 panel: load("control/MagicList/MagicPanel")?,
+                skill_panel: load("control/SkillList/SkillPanel")?,
+                item_panel: load("control/ItemList/ItemPanel")?,
                 selection: load("control/itemlist/selpic")?,
                 scroll: (0..10)
                     .map(|index| load(&format!("control/ScrollBar/scrollbar{index}")))
@@ -207,25 +449,31 @@ impl BattleUiSkin {
                     .try_into()
                     .ok()
                     .unwrap(),
-            },
-            stats: assets.stats_data(),
-            timeline,
-            hud: HudArtwork {
-                panels: [load("state/StatePanel0")?, load("state/StatePanel")?],
-                names: roles
-                    .into_iter()
-                    .map(|name| load(&format!("state/{name}Name")))
+                item_tabs: super::spell_selection::ITEM_TABS
+                    .iter()
+                    .map(|name| {
+                        Ok([
+                            load(&format!("control/itemlist/{name}0"))?,
+                            load(&format!("control/itemlist/{name}1"))?,
+                        ])
+                    })
                     .collect::<Result<Vec<_>>>()?
                     .try_into()
                     .ok()
                     .unwrap(),
+            },
+            stats: assets.stats_data(),
+            timeline,
+            hud: HudArtwork {
+                panels,
+                names: hud_names.try_into().ok().unwrap(),
                 bars: [
                     load("state/ProgBar")?,
                     load("state/ProgBar_HP")?,
                     load("state/ProgBar_GP")?,
                     load("state/ProgBar_MP")?,
                 ],
-                sword: [load("state/swordbar")?, load("state/sword")?],
+                sword,
                 number: load_base("gbdata/number")?,
                 statuses: party_hud::STATUS_ART
                     .iter()
@@ -238,9 +486,14 @@ impl BattleUiSkin {
             result: Rc::new(ResultArtwork::load(assets, uploader, textures.clone())?),
             background: load("control/back")?,
             buttons: buttons.try_into().ok().unwrap(),
+            magic_sword,
             portraits: portraits.try_into().ok().unwrap(),
             textures,
         })
+    }
+
+    pub(super) fn result_overlays(&self) -> super::trial_result::EndingUiOverlays {
+        self.result.overlays()
     }
 
     pub(super) fn result_presentation(&self) -> TrialResultUi {
@@ -251,8 +504,18 @@ impl BattleUiSkin {
         self.stats.combat_role(role).map(|role| role.name.as_str())
     }
 
+    #[cfg(test)]
     pub(super) fn spell_names(&self, ui: &imgui::Ui, spells: [Option<u32>; 2]) {
-        if spells == [None; 2] {
+        let captions = spells.map(|spell| spell.map(super::spell_name::BannerCaption::Spell));
+        self.spell_name_captions(ui, &captions);
+    }
+
+    pub(super) fn spell_name_captions(
+        &self,
+        ui: &imgui::Ui,
+        captions: &[Option<super::spell_name::BannerCaption>; 2],
+    ) {
+        if captions.iter().all(Option::is_none) {
             return;
         }
         let [width, height] = ui.io().display_size;
@@ -275,8 +538,8 @@ impl BattleUiSkin {
             .position(origin, imgui::Condition::Always)
             .size([800. * scale, 100. * scale], imgui::Condition::Always)
             .build(|| {
-                for (side, spell) in spells.into_iter().enumerate() {
-                    let Some(spell) = spell else {
+                for (side, caption) in captions.iter().enumerate() {
+                    let Some(caption) = caption else {
                         continue;
                     };
                     self.image(
@@ -291,10 +554,22 @@ impl BattleUiSkin {
                         [161., 57.],
                         u32::MAX,
                     );
-                    let Some(definition) = self.stats.magic(spell).filter(|_| spell != 0) else {
-                        continue;
+                    let text: &str = match caption {
+                        super::spell_name::BannerCaption::Spell(spell) => {
+                            let Some(definition) = self.stats.magic(*spell).filter(|_| *spell != 0)
+                            else {
+                                continue;
+                            };
+                            &definition.name
+                        }
+                        super::spell_name::BannerCaption::Text(text) => {
+                            if text.is_empty() {
+                                continue;
+                            }
+                            text
+                        }
                     };
-                    for (glyph, position) in super::spell_name::glyphs(&definition.name) {
+                    for (glyph, position) in super::spell_name::glyphs(text) {
                         super::ui::draw_spell_text(
                             &glyph.to_string(),
                             [
@@ -409,6 +684,76 @@ impl BattleUiSkin {
         );
     }
 
+    pub(super) fn skill_panel(&self, ui: &imgui::Ui, scale: f32) {
+        let origin = ui.window_pos();
+        self.image(
+            ui,
+            &self.spells.skill_panel,
+            [
+                origin[0],
+                origin[1],
+                origin[0] + 256. * scale,
+                origin[1] + 256. * scale,
+            ],
+            [256., 256.],
+            u32::MAX,
+        );
+    }
+
+    pub(super) fn item_panel(&self, ui: &imgui::Ui, scale: f32, active_tab: usize) {
+        let origin = ui.window_pos();
+        self.image(
+            ui,
+            &self.spells.item_panel,
+            [
+                origin[0],
+                origin[1],
+                origin[0] + 249. * scale,
+                origin[1] + 206. * scale,
+            ],
+            [249., 206.],
+            u32::MAX,
+        );
+        for (index, rect) in super::spell_selection::ITEM_TAB_RECTS.iter().enumerate() {
+            let sprite = &self.spells.item_tabs[index][usize::from(index == active_tab)];
+            self.image(
+                ui,
+                sprite,
+                [
+                    origin[0] + rect[0] * scale,
+                    origin[1] + rect[1] * scale,
+                    origin[0] + rect[2] * scale,
+                    origin[1] + rect[3] * scale,
+                ],
+                [32., 32.],
+                u32::MAX,
+            );
+        }
+    }
+
+    pub(super) fn skill_selection(&self, ui: &imgui::Ui, scale: f32, row: usize) {
+        let origin = ui.window_pos();
+        let list = super::spell_selection::SKILL_LIST;
+        let rect = super::spell_selection::skill_selection_rect(row);
+        self.image_uv(
+            ui,
+            &self.spells.selection,
+            [
+                origin[0] + (list[0] + rect[0]) * scale,
+                origin[1] + (list[1] + rect[1]) * scale,
+                origin[0] + (list[0] + rect[2]) * scale,
+                origin[1] + (list[1] + rect[3]) * scale,
+            ],
+            [
+                0.,
+                1. - (rect[3] - rect[1] - 0.5) / self.spells.selection.height() as f32,
+                1.,
+                1.,
+            ],
+            u32::from_le_bytes([168, 168, 168, 200]),
+        );
+    }
+
     pub(super) fn validate_timeline_models(
         &self,
         battle: &BattleState,
@@ -482,6 +827,80 @@ impl BattleUiSkin {
                     }
                 }
             });
+    }
+
+    pub(super) fn dialog_bubble(
+        &self,
+        ui: &imgui::Ui,
+        anchor_screen: [f32; 2],
+        jitter_x: i32,
+        text: &str,
+        alpha: u8,
+    ) {
+        if alpha == 0 || text.is_empty() {
+            return;
+        }
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        if !scale.is_finite() || scale <= 0. || !width.is_finite() || !height.is_finite() {
+            return;
+        }
+        let Some(texture) = self
+            .textures
+            .borrow_mut()
+            .resolve(i64::from(self.dialog_bubble.com_id()))
+        else {
+            return;
+        };
+        let x = anchor_screen[0] + (DIALOG_BUBBLE_OFFSET[0] + jitter_x as f32) * scale;
+        let y = anchor_screen[1] + DIALOG_BUBBLE_OFFSET[1] * scale;
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let tint_argb = (u32::from(alpha) << 24)
+            | (u32::from(DIALOG_BUBBLE_COLOR_RGB[0]) << 16)
+            | (u32::from(DIALOG_BUBBLE_COLOR_RGB[1]) << 8)
+            | u32::from(DIALOG_BUBBLE_COLOR_RGB[2]);
+        let uv = bitmap_uv(
+            [self.dialog_bubble.width(), self.dialog_bubble.height()],
+            DIALOG_BUBBLE_SIZE,
+        );
+        ui.get_background_draw_list()
+            .add_image(
+                texture,
+                [x, y],
+                [
+                    x + DIALOG_BUBBLE_SIZE[0] * scale,
+                    y + DIALOG_BUBBLE_SIZE[1] * scale,
+                ],
+            )
+            .uv_min([uv[0], uv[1]])
+            .uv_max([uv[2], uv[3]])
+            .col(rgba_color(tint_argb))
+            .build();
+        let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::SMALL)
+            .map(|font| ui.push_font(font));
+        let font_size = (16. * scale).max(1.);
+        let color = (u32::from(alpha) << 24)
+            | (u32::from(DIALOG_BUBBLE_COLOR_RGB[2]) << 16)
+            | (u32::from(DIALOG_BUBBLE_COLOR_RGB[1]) << 8)
+            | u32::from(DIALOG_BUBBLE_COLOR_RGB[0]);
+        unsafe {
+            imgui::sys::ImDrawList_AddText_FontPtr(
+                imgui::sys::igGetBackgroundDrawList_Nil(),
+                imgui::sys::igGetFont(),
+                font_size,
+                imgui::sys::ImVec2 {
+                    x: x + DIALOG_BUBBLE_TEXT_INSET[0] * scale,
+                    y: y + DIALOG_BUBBLE_TEXT_INSET[1] * scale,
+                },
+                color,
+                text.as_ptr().cast(),
+                text.as_ptr().add(text.len()).cast(),
+                DIALOG_BUBBLE_WRAP_WIDTH * scale,
+                std::ptr::null(),
+            );
+        }
     }
 
     pub(super) fn enemy_statuses(
@@ -639,7 +1058,7 @@ impl BattleUiSkin {
                         .find_map(|(index, color)| actor.poison.active[index].then_some(color))
                         .unwrap_or(u32::MAX)
                     };
-                    let rect = party_hud::portrait_rect(slot);
+                    let rect = party_hud::portrait_rect_for_game(self.game, slot);
                     image(
                         &self.portraits[row.role],
                         rect.map(|v| v as f32),
@@ -647,7 +1066,7 @@ impl BattleUiSkin {
                     );
                     image(
                         &self.hud.names[row.role],
-                        party_hud::name_rect(slot).map(|v| v as f32),
+                        party_hud::name_rect_for_game(self.game, slot).map(|v| v as f32),
                         u32::MAX,
                     );
                     for (resource, gauge) in row.gauges.iter().enumerate() {
@@ -672,9 +1091,11 @@ impl BattleUiSkin {
                         }
                     }
                     if row.role == 0 {
-                        let rect = [12, 508, 42, 594];
-                        gauge_image(&self.hud.sword[0], rect);
-                        gauge_image(&self.hud.sword[1], hud.sword.fill_rect(rect, true));
+                        if let Some(sword) = &self.hud.sword {
+                            let rect = [12, 508, 42, 594];
+                            gauge_image(&sword[0], rect);
+                            gauge_image(&sword[1], hud.sword.fill_rect(rect, true));
+                        }
                     }
                     ui.set_cursor_screen_pos([
                         origin[0] + rect[0] as f32 * scale,
@@ -722,6 +1143,335 @@ impl BattleUiSkin {
                 }
             });
         selected
+    }
+
+    /// Native `CBAIWindow` (`0x51b210`) panel, nameplate, 6 toggles, and confirm button.
+    pub(super) fn ai_window(
+        &self,
+        ui: &imgui::Ui,
+        role_slot: usize,
+        toggles: [bool; 6],
+        scale: f32,
+        input: super::spell_selection::SpellMouseInput,
+        ok_pressed: &mut bool,
+    ) -> Option<AiWindowAction> {
+        let origin = ui.cursor_screen_pos();
+        let screen = |rect: [f32; 4]| {
+            [
+                origin[0] + rect[0] * scale,
+                origin[1] + rect[1] * scale,
+                origin[0] + rect[2] * scale,
+                origin[1] + rect[3] * scale,
+            ]
+        };
+        let hovered = |rect: [f32; 4]| {
+            let s = screen(rect);
+            ui.is_mouse_hovering_rect([s[0], s[1]], [s[2], s[3]])
+        };
+        self.image(
+            ui,
+            &self.ai_window.background,
+            screen([0., 0., 158., 158.]),
+            [158., 158.],
+            u32::MAX,
+        );
+        if let Some(nameplate) = self.ai_window.names.get(role_slot) {
+            self.image(
+                ui,
+                nameplate,
+                screen(AI_NAMEPLATE_RECT),
+                [
+                    AI_NAMEPLATE_RECT[2] - AI_NAMEPLATE_RECT[0],
+                    AI_NAMEPLATE_RECT[3] - AI_NAMEPLATE_RECT[1],
+                ],
+                u32::MAX,
+            );
+        }
+        let mut action = None;
+        for (index, rect) in AI_TOGGLE_RECTS.into_iter().enumerate() {
+            let is_hovered = hovered(rect);
+            if is_hovered && input.clicked && action.is_none() {
+                action = Some(AiWindowAction::Toggle(index));
+            }
+            let sprite = &self.ai_window.toggles[index][usize::from(toggles[index])];
+            self.image(
+                ui,
+                sprite,
+                screen(rect),
+                [rect[2] - rect[0], rect[3] - rect[1]],
+                u32::MAX,
+            );
+        }
+        let ok_hovered = hovered(AI_OK_RECT);
+        if ok_hovered && input.clicked {
+            *ok_pressed = true;
+        }
+        if *ok_pressed && !input.held {
+            *ok_pressed = false;
+            if ok_hovered && action.is_none() {
+                action = Some(AiWindowAction::Confirm);
+            }
+        }
+        let ok_state = if *ok_pressed && ok_hovered {
+            1
+        } else if ok_hovered {
+            2
+        } else {
+            0
+        };
+        self.image(
+            ui,
+            &self.ai_window.ok[ok_state],
+            screen(AI_OK_RECT),
+            [AI_OK_RECT[2] - AI_OK_RECT[0], AI_OK_RECT[3] - AI_OK_RECT[1]],
+            u32::MAX,
+        );
+        action
+    }
+
+    /// Native `CBLineupWindow` (`0x51b710`) background and 5 party role icons across 6 formation slots.
+    /// Supports both native drag-and-drop (`0x4de330..0x4de64c`, 1.4x drag scale, max-overlap slot
+    /// drop `0x51bab0`) and two-click role-then-slot selection.
+    pub(super) fn lineup_window(
+        &self,
+        ui: &imgui::Ui,
+        formations: [Option<(i32, bool)>; 5],
+        scale: f32,
+        input: super::spell_selection::SpellMouseInput,
+        drag_role: &mut Option<usize>,
+        drag_offset: &mut [f32; 2],
+        selected_role: &mut Option<usize>,
+    ) -> Option<(usize, i32)> {
+        let origin = ui.cursor_screen_pos();
+        let screen = |rect: [f32; 4]| {
+            [
+                origin[0] + rect[0] * scale,
+                origin[1] + rect[1] * scale,
+                origin[0] + rect[2] * scale,
+                origin[1] + rect[3] * scale,
+            ]
+        };
+        let mouse = ui.io().mouse_pos;
+        let local_mouse = [
+            (mouse[0] - origin[0]) / scale,
+            (mouse[1] - origin[1]) / scale,
+        ];
+        let hovered = |rect: [f32; 4]| {
+            local_mouse[0] >= rect[0]
+                && local_mouse[0] < rect[2]
+                && local_mouse[1] >= rect[1]
+                && local_mouse[1] < rect[3]
+        };
+        let mut swap = None;
+        let left_down = ui.is_mouse_down(imgui::MouseButton::Left);
+        let left_pressed = ui.is_mouse_clicked(imgui::MouseButton::Left);
+        let _ = input;
+        if left_pressed && drag_role.is_none() {
+            if let Some(sel) = *selected_role {
+                if let Some((index, _)) = LINEUP_SLOT_RECTS
+                    .iter()
+                    .enumerate()
+                    .find(|(_, rect)| hovered(**rect))
+                {
+                    let target = index as i32 + 1;
+                    if formations[sel].is_some_and(|(cur, alive)| alive && cur != target) {
+                        *selected_role = None;
+                        swap = Some((sel, target));
+                    }
+                }
+            }
+            if swap.is_none() {
+                for (role, entry) in formations.iter().enumerate() {
+                    let Some((formation, true)) = *entry else {
+                        continue;
+                    };
+                    if !(1..=6).contains(&formation) {
+                        continue;
+                    }
+                    let rect = LINEUP_SLOT_RECTS[(formation - 1) as usize];
+                    if hovered(rect) {
+                        *drag_role = Some(role);
+                        *drag_offset = [local_mouse[0] - rect[0], local_mouse[1] - rect[1]];
+                        *selected_role = Some(role);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(role) = *drag_role {
+            if !left_pressed && !left_down {
+                let left = local_mouse[0] - drag_offset[0];
+                let top = local_mouse[1] - drag_offset[1];
+                let drag_rect = [left, top, left + 40., top + 38.];
+                let best_slot = LINEUP_SLOT_RECTS
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, slot)| {
+                        let w = drag_rect[2].min(slot[2]) - drag_rect[0].max(slot[0]);
+                        let h = drag_rect[3].min(slot[3]) - drag_rect[1].max(slot[1]);
+                        (w > 0. && h > 0.).then_some((index as i32 + 1, w * h))
+                    })
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(slot, _)| slot);
+                *drag_role = None;
+                if let Some(target) = best_slot
+                    && formations[role].is_some_and(|(cur, alive)| alive && cur != target)
+                {
+                    *selected_role = None;
+                    swap = Some((role, target));
+                }
+            }
+        }
+        self.image(
+            ui,
+            &self.lineup_window.background,
+            screen([0., 0., 230., 250.]),
+            [230., 250.],
+            u32::MAX,
+        );
+        for (role, entry) in formations.iter().enumerate() {
+            if *drag_role == Some(role) {
+                continue;
+            }
+            let Some((formation, alive)) = *entry else {
+                continue;
+            };
+            if !(1..=6).contains(&formation) {
+                continue;
+            }
+            let rect = LINEUP_SLOT_RECTS[(formation - 1) as usize];
+            let sprite = &self.lineup_window.roles[role][usize::from(!alive)];
+            self.image(ui, sprite, screen(rect), [40., 38.], u32::MAX);
+        }
+        if let Some(role) = *drag_role {
+            let cx = local_mouse[0] - drag_offset[0] + 20.;
+            let cy = local_mouse[1] - drag_offset[1] + 19.;
+            let half_w = 20. * 1.4;
+            let half_h = 19. * 1.4;
+            self.image(
+                ui,
+                &self.lineup_window.roles[role][0],
+                screen([cx - half_w, cy - half_h, cx + half_w, cy + half_h]),
+                [40., 38.],
+                u32::MAX,
+            );
+        }
+        swap
+    }
+
+    /// Native `CBProtectWindow` (`0x51bc70`) background, favorability progress bars
+    /// (insets `l=48, r=23, t=11, b=5`), radio-toggle heroine buttons (`0`/`1`/`3`), and OK button.
+    pub(super) fn protect_window(
+        &self,
+        ui: &imgui::Ui,
+        battle: &BattleState,
+        selected: Option<usize>,
+        scale: f32,
+        input: super::spell_selection::SpellMouseInput,
+        ok_pressed: &mut bool,
+    ) -> Option<ProtectWindowAction> {
+        let origin = ui.cursor_screen_pos();
+        let screen = |rect: [f32; 4]| {
+            [
+                origin[0] + rect[0] * scale,
+                origin[1] + rect[1] * scale,
+                origin[0] + rect[2] * scale,
+                origin[1] + rect[3] * scale,
+            ]
+        };
+        let hovered = |rect: [f32; 4]| {
+            let rect = screen(rect);
+            ui.is_mouse_hovering_rect([rect[0], rect[1]], [rect[2], rect[3]])
+        };
+        self.image(
+            ui,
+            &self.protect_window.background,
+            screen([0., 0., 230., 200.]),
+            [230., 200.],
+            u32::MAX,
+        );
+        let mut action = None;
+        for (row, (slot, sprites)) in self.protect_window.roles.iter().enumerate() {
+            let bar = PROTECT_BAR_RECTS[row];
+            let actor = battle.actor(*slot);
+            let alive = actor.is_some_and(|a| a.vitals.current.hp > 0);
+            let favor_ratio = actor
+                .map(|a| (a.favor as f32 / 100.0).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            self.image(
+                ui,
+                &self.protect_window.bar_back,
+                screen(bar),
+                [bar[2] - bar[0], bar[3] - bar[1]],
+                u32::MAX,
+            );
+            // Native 0x51bd58..0x51bd75 insets: left=48, right=23, top=11, bottom=5.
+            let fill_left = bar[0] + 48.;
+            let fill_top = bar[1] + 11.;
+            let fill_right = bar[2] - 23.;
+            let fill_bottom = bar[3] - 5.;
+            let fill_width = (fill_right - fill_left) * favor_ratio;
+            if fill_width > 0.5 {
+                self.image(
+                    ui,
+                    &self.protect_window.bar_fill,
+                    screen([fill_left, fill_top, fill_left + fill_width, fill_bottom]),
+                    [fill_width, fill_bottom - fill_top],
+                    u32::MAX,
+                );
+                let ball_w = self.protect_window.bar_ball.width() as f32;
+                let ball_h = self.protect_window.bar_ball.height() as f32;
+                let ball_x = (fill_left + fill_width - ball_w * 0.5).clamp(fill_left, fill_right);
+                let ball_y = (fill_top + fill_bottom - ball_h) * 0.5;
+                self.image(
+                    ui,
+                    &self.protect_window.bar_ball,
+                    screen([ball_x, ball_y, ball_x + ball_w, ball_y + ball_h]),
+                    [ball_w, ball_h],
+                    u32::MAX,
+                );
+            }
+            let rect = PROTECT_BUTTON_RECTS[row];
+            if alive && hovered(rect) && input.clicked && action.is_none() {
+                action = Some(ProtectWindowAction::Toggle(*slot));
+            }
+            let state = if !alive {
+                2
+            } else if selected == Some(*slot) {
+                1
+            } else {
+                0
+            };
+            self.image(ui, &sprites[state], screen(rect), [32., 32.], u32::MAX);
+        }
+        let ok_hovered = hovered(PROTECT_OK_RECT);
+        if ok_hovered && input.clicked {
+            *ok_pressed = true;
+        }
+        if *ok_pressed && !input.held {
+            *ok_pressed = false;
+            if ok_hovered && action.is_none() {
+                action = Some(ProtectWindowAction::Confirm);
+            }
+        }
+        let ok_state = if *ok_pressed && ok_hovered {
+            1
+        } else if ok_hovered {
+            2
+        } else {
+            0
+        };
+        self.image(
+            ui,
+            &self.protect_window.ok[ok_state],
+            screen(PROTECT_OK_RECT),
+            [
+                PROTECT_OK_RECT[2] - PROTECT_OK_RECT[0],
+                PROTECT_OK_RECT[3] - PROTECT_OK_RECT[1],
+            ],
+            u32::MAX,
+        );
+        action
     }
 
     fn command_hovered(ui: &imgui::Ui, scale: f32) -> [bool; 9] {
@@ -818,6 +1568,46 @@ impl BattleUiSkin {
             if hovered[index] && !enabled {
                 ui.tooltip_text("Unavailable: unsupported command or actor is not ready.");
             }
+        }
+    }
+
+    /// Native 0x5196c0 (`0x10d`, `control/mj{0,1,2}`): PAL3-only 84x84 Magic Sword release button
+    /// shown when Jingtian (slot 0) has Magic Sword equipped and `charge > 199.9f` (`0x4dc284`).
+    pub(super) fn magic_sword_button(&self, ui: &imgui::Ui, scale: f32, held: bool) {
+        let Some(sprites) = self.magic_sword.as_ref() else {
+            return;
+        };
+        let origin = ui.window_pos();
+        let rect = [
+            origin[0] + MAGIC_SWORD_RECT[0] * scale,
+            origin[1] + MAGIC_SWORD_RECT[1] * scale,
+            origin[0] + MAGIC_SWORD_RECT[2] * scale,
+            origin[1] + MAGIC_SWORD_RECT[3] * scale,
+        ];
+        let [mx, my] = ui.io().mouse_pos;
+        let hovered = mx >= rect[0] && mx < rect[2] && my >= rect[1] && my < rect[3];
+        let state = if hovered && held {
+            2
+        } else if hovered {
+            1
+        } else {
+            0
+        };
+        ui.get_window_draw_list()
+            .with_clip_rect([0., 0.], ui.io().display_size, || {
+                self.image(
+                    ui,
+                    &sprites[state],
+                    rect,
+                    [
+                        MAGIC_SWORD_RECT[2] - MAGIC_SWORD_RECT[0],
+                        MAGIC_SWORD_RECT[3] - MAGIC_SWORD_RECT[1],
+                    ],
+                    u32::MAX,
+                );
+            });
+        if hovered {
+            ui.tooltip_text("魔剑技执行尚未实现，不能释放");
         }
     }
 }
@@ -2085,5 +2875,138 @@ mod tests {
                 format!("{path}3.tga"),
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_results() {
+        use crate::openpal3::{
+            combat::{
+                battle::{BattleState, PhysicalActor},
+                party_hud::PartyHud,
+                timeline::Opening,
+            },
+            scene::mechanism_tests::UnusedFactory,
+            states::stats::{Attributes, Resources},
+        };
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+
+        let assets = AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            GameType::PAL3A,
+        );
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let uploader = SpriteUploader::new(&cache);
+        let skin = BattleUiSkin::load(&assets, &uploader, Rc::new(RefCell::new(Textures)))
+            .expect("PAL3A BattleUiSkin must load shipped combat UI artwork");
+
+        // Verify PAL3A-specific artwork invariants without borrowing PAL3 assets or fabricating SwordBar.
+        assert!(skin.game == GameType::PAL3A);
+        assert!(skin.hud.sword.is_none());
+        assert!(skin.magic_sword.is_none());
+        assert_eq!(
+            (skin.dialog_bubble.width(), skin.dialog_bubble.height()),
+            (256, 128)
+        );
+        assert_eq!(skin.hud.panels[0].com_id(), skin.hud.panels[1].com_id());
+        for sprite in &skin.portraits {
+            assert_eq!((sprite.width(), sprite.height()), (64, 128));
+        }
+        for sprite in &skin.hud.names {
+            assert_eq!((sprite.width(), sprite.height()), (32, 64));
+        }
+        assert_eq!(
+            (
+                skin.timeline.background.width(),
+                skin.timeline.background.height()
+            ),
+            (512, 32)
+        );
+        for pal3a_marker in ["103", "105", "601", "b13"] {
+            assert!(
+                skin.timeline.markers.contains_key(pal3a_marker),
+                "missing PAL3A timeline marker {pal3a_marker}"
+            );
+        }
+
+        // Verify ImGui rendering of PAL3A party HUD, command wheel, spell panel, and spell banners.
+        let mut actors = std::array::from_fn(|_| None);
+        for slot in [0usize, 1, 2, 3, 5] {
+            actors[slot] = Some(PhysicalActor::new(
+                20,
+                Attributes {
+                    hp: 500,
+                    qi: 100,
+                    mp: 200,
+                    speed: 5,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: 420,
+                    qi: 60,
+                    mp: 150,
+                },
+            ));
+        }
+        let battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        let mut hud = PartyHud::new(&battle).unwrap();
+        hud.advance(&battle, 0.5, 0.0).unwrap();
+
+        let gain_labels = crate::openpal3::combat::ending_gains::GainLabels::load(&assets)
+            .expect("PAL3A GainLabels must load from lang.txt");
+        assert_eq!(gain_labels.level_title(0, 12), "南宫煌 12 级");
+        assert_eq!(gain_labels.level_title(4, 9), "雷元戈 9 级");
+        assert!(
+            crate::openpal3::combat::ending_rewards::RewardLabels::load(&assets).is_ok(),
+            "PAL3A RewardLabels must load from lang.txt"
+        );
+
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800.0, 600.0];
+        context.fonts().build_rgba32_texture();
+        let ui = context.frame();
+        let _ = skin.party(ui, &hud, &battle, [true; 5]);
+        let controls = CommandButtons::default();
+        ui.window("PAL3A wheel check")
+            .position([10.0, 225.0], imgui::Condition::Always)
+            .size([256.0, 256.0], imgui::Condition::Always)
+            .build(|| {
+                skin.commands(ui, [true; 9], 1.0, &controls);
+            });
+        ui.window("PAL3A spells check")
+            .position([280.0, 225.0], imgui::Condition::Always)
+            .size([249.0, 206.0], imgui::Condition::Always)
+            .build(|| {
+                skin.spell_panel(ui, 1.0, 0);
+            });
+        ui.window("PAL3A skills check")
+            .position([535.0, 237.0], imgui::Condition::Always)
+            .size([256.0, 256.0], imgui::Condition::Always)
+            .build(|| {
+                skin.skill_panel(ui, 1.0);
+                skin.skill_selection(ui, 1.0, 0);
+            });
+        ui.window("PAL3A items check")
+            .position([6.0, 278.0], imgui::Condition::Always)
+            .size([249.0, 206.0], imgui::Condition::Always)
+            .build(|| {
+                skin.item_panel(ui, 1.0, 0);
+                skin.spell_selection(ui, 1.0, 0);
+            });
+        skin.spell_names(ui, [Some(301), None]);
+        let draw = context.render();
+        assert!(draw.total_vtx_count > 0);
     }
 }
