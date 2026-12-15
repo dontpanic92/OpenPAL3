@@ -349,15 +349,147 @@ impl XueJianTravel {
     }
 }
 
+/// Native 0x50d440: Zi Xuan's z03 spin-glide movement waits for authored flyup/flydown
+/// events, spins actor yaw at 720 deg/sec while travelling (`0x56ffe0`), plays/stops `we013`,
+/// and restores her approach heading on completion (`0x4fe865` -> `0x50e0d0`).
+struct ZiXuanTravel {
+    position: Vec3,
+    destination: Vec3,
+    velocity: Option<Vec3>,
+    initial_heading: Option<f32>,
+    spin_yaw: Option<f32>,
+    moving: bool,
+    finished: bool,
+}
+
+impl ZiXuanTravel {
+    fn new(position: Vec3, destination: Vec3) -> Result<Self> {
+        if !finite(position) || !finite(destination) {
+            bail!("Invalid Zi Xuan travel coordinates");
+        }
+        Ok(Self {
+            position: reflected(position),
+            destination: reflected(destination),
+            velocity: None,
+            initial_heading: None,
+            spin_yaw: None,
+            moving: false,
+            finished: false,
+        })
+    }
+
+    fn needs_animation(&self) -> bool {
+        self.velocity.is_none() && length(Vec3::sub(&self.destination, &self.position)) >= 2.
+    }
+
+    fn advance(
+        &mut self,
+        delta_sec: f64,
+        enabled: bool,
+        event: Option<&str>,
+        animation_finished: bool,
+    ) -> Result<TravelStep> {
+        if !delta_sec.is_finite() || delta_sec < 0. {
+            bail!("Invalid Zi Xuan travel delta");
+        }
+        let mut step = TravelStep {
+            position: reflected(self.position),
+            yaw_degrees: self.spin_yaw,
+            finished: self.finished,
+            start_animation: false,
+            start_sound: None,
+            stop_sound: None,
+            footstep_volume: None,
+        };
+        if self.finished {
+            return Ok(step);
+        }
+        if self.velocity.is_none() {
+            let remaining = Vec3::sub(&self.destination, &self.position);
+            let distance = length(remaining) as f32;
+            if distance < 2. {
+                self.position = self.destination;
+                self.finished = true;
+                step.position = reflected(self.position);
+                step.finished = true;
+                return Ok(step);
+            }
+            let direction = normalize(remaining);
+            let initial = heading(direction);
+            self.initial_heading = Some(initial);
+            self.spin_yaw = Some(initial);
+            self.velocity = Some(Vec3::new(
+                (f64::from(direction.x) * (f64::from(distance) * 2.)) as f32,
+                (f64::from(direction.y) * (f64::from(distance) * 2.)) as f32,
+                (f64::from(direction.z) * (f64::from(distance) * 2.)) as f32,
+            ));
+            step.start_animation = true;
+            step.start_sound = Some(TravelSound {
+                name: "we013",
+                looping: false,
+            });
+            step.footstep_volume = Some(0.4);
+        }
+        let remaining = Vec3::sub(&self.destination, &self.position);
+        if event == Some("flyup") {
+            self.moving = true;
+        }
+        if self.moving && length(remaining) > 2. {
+            let velocity = self.velocity.unwrap();
+            let dx = (f64::from(velocity.x) * delta_sec) as f32;
+            let dy = (f64::from(velocity.y) * delta_sec) as f32;
+            self.position = Vec3::new(
+                self.position.x + dx,
+                self.position.y + dy,
+                (f64::from(self.position.z) + f64::from(velocity.z) * delta_sec) as f32,
+            );
+            if !finite(self.position) {
+                bail!("Invalid Zi Xuan travel step");
+            }
+            if let Some(yaw) = self.spin_yaw {
+                self.spin_yaw = Some((f64::from(yaw) + 720.0 * delta_sec) as f32);
+            }
+        }
+        if event == Some("flydown") && length(remaining) <= 2. {
+            self.moving = false;
+        }
+        let direction = normalize(remaining);
+        if (f64::from(heading(direction)) - f64::from(self.initial_heading.unwrap())).abs()
+            >= f64::from(std::f32::consts::FRAC_PI_2)
+        {
+            self.position = self.destination;
+            self.moving = false;
+        }
+        if animation_finished || event == Some("over") {
+            self.position = self.destination;
+            self.finished = true;
+        } else if !enabled {
+            self.finished = true;
+        }
+        if self.finished {
+            step.stop_sound = Some("we013");
+            step.yaw_degrees = self.initial_heading;
+        } else {
+            step.yaw_degrees = self.spin_yaw;
+        }
+        step.position = reflected(self.position);
+        step.finished = self.finished;
+        Ok(step)
+    }
+}
+
 enum TravelMotion {
     Standard(StandardTravel),
     XueJian(XueJianTravel),
+    ZiXuan(ZiXuanTravel),
 }
 
 impl TravelMotion {
     fn new(slot: usize, position: Vec3, destination: Vec3) -> Result<Self> {
         Ok(if slot == 1 {
             Self::XueJian(XueJianTravel::new(position, destination)?)
+        } else if slot == 3 {
+            Self::ZiXuan(ZiXuanTravel::new(position, destination)?)
         } else {
             Self::Standard(StandardTravel::new(slot, position, destination)?)
         })
@@ -367,6 +499,7 @@ impl TravelMotion {
         match self {
             Self::Standard(motion) => motion.needs_animation(),
             Self::XueJian(motion) => motion.needs_animation(),
+            Self::ZiXuan(motion) => motion.needs_animation(),
         }
     }
 
@@ -374,6 +507,7 @@ impl TravelMotion {
         let (finished, position, destination) = match self {
             Self::Standard(motion) => (motion.finished, motion.position, motion.destination),
             Self::XueJian(motion) => (motion.finished, motion.position, motion.destination),
+            Self::ZiXuan(motion) => (motion.finished, motion.position, motion.destination),
         };
         finished && length(Vec3::sub(&position, &destination)) == 0.
     }
@@ -398,7 +532,7 @@ impl ActorTravel {
         destination: Vec3,
     ) -> Result<Self> {
         let clip = match slot {
-            0 | 1 | 2 | 4 => "z03",
+            0 | 1 | 2 | 3 | 4 => "z03",
             5..=10 if enemy_role.is_some() && !matches!(enemy_role, Some(720 | 738 | 739)) => "z3",
             _ => bail!("Unsupported actor travel callback"),
         };
@@ -441,7 +575,7 @@ impl ActorTravel {
         };
         if self.motion.needs_animation() {
             self.animation = Some(
-                if self.slot == 1 {
+                if matches!(self.slot, 1 | 3) {
                     ActorAnimation::start(self.controller.clone(), self.clip)
                 } else {
                     ActorAnimation::start_loop(self.controller.clone(), self.clip)
@@ -452,6 +586,26 @@ impl ActorTravel {
         let step = match &mut self.motion {
             TravelMotion::Standard(motion) => motion.advance(delta_sec, enabled)?,
             TravelMotion::XueJian(motion) => {
+                let mut step = motion.advance(0., enabled, None, false)?;
+                if let Some(animation) = &animation_step {
+                    for event in &animation.events {
+                        let event_step = motion.advance(0., enabled, Some(&event.name), false)?;
+                        step.stop_sound = step.stop_sound.or(event_step.stop_sound);
+                    }
+                }
+                let next = motion.advance(
+                    delta_sec,
+                    enabled,
+                    None,
+                    animation_step.is_some_and(|animation| animation.finished),
+                )?;
+                step.position = next.position;
+                step.yaw_degrees = next.yaw_degrees;
+                step.finished = next.finished;
+                step.stop_sound = step.stop_sound.or(next.stop_sound);
+                step
+            }
+            TravelMotion::ZiXuan(motion) => {
                 let mut step = motion.advance(0., enabled, None, false)?;
                 if let Some(animation) = &animation_step {
                     for event in &animation.events {
@@ -591,6 +745,47 @@ mod tests {
         assert!(stopped.finished);
         assert_eq!(stopped.position.x, 20.);
         assert_eq!(stopped.stop_sound, Some("we012"));
+    }
+
+    #[test]
+    fn zi_xuan_travel_spins_at_720_deg_per_sec_plays_we013_and_restores_heading_on_end() {
+        let mut travel = ZiXuanTravel::new(Vec3::new(0., 0., 0.), Vec3::new(100., 0., 0.)).unwrap();
+        let waiting = travel.advance(1., true, None, false).unwrap();
+        assert_eq!(waiting.position.x, 0.);
+        assert!(!waiting.finished);
+        let sound = waiting.start_sound.unwrap();
+        assert_eq!(sound.name, "we013");
+        assert!(!sound.looping);
+        assert_eq!(waiting.footstep_volume, Some(0.4));
+        let initial_yaw = waiting.yaw_degrees.unwrap();
+
+        let spinning = travel.advance(0.25, true, Some("flyup"), false).unwrap();
+        assert_eq!(spinning.position.x, 50.);
+        assert!(!spinning.finished);
+        assert!((spinning.yaw_degrees.unwrap() - (initial_yaw + 180.)).abs() < 1e-3);
+
+        // Stepping past destination moves to 150.0 on the overshoot frame, then the
+        // next frame's heading check snaps back to 100.0 and stops motion until authored end.
+        let overshot = travel.advance(0.5, true, None, false).unwrap();
+        assert_eq!(overshot.position.x, 150.);
+        assert!(!overshot.finished);
+        let snapped_back = travel.advance(0., true, None, false).unwrap();
+        assert_eq!(snapped_back.position.x, 100.);
+        assert!(!snapped_back.finished);
+        assert!(!travel.moving);
+
+        let finished = travel.advance(0., true, Some("over"), false).unwrap();
+        assert!(finished.finished);
+        assert_eq!(finished.stop_sound, Some("we013"));
+        assert_eq!(finished.yaw_degrees, Some(initial_yaw));
+
+        // Short distance (< 2.0) snaps immediately without starting animation/sound.
+        let mut near = ZiXuanTravel::new(Vec3::new(0., 0., 0.), Vec3::new(1., 0., 0.)).unwrap();
+        assert!(!near.needs_animation());
+        let snapped = near.advance(0.1, true, None, false).unwrap();
+        assert!(snapped.finished);
+        assert_eq!(snapped.position.x, 1.);
+        assert!(snapped.start_sound.is_none());
     }
 
     #[test]

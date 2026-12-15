@@ -187,7 +187,7 @@ impl MeleePresentation {
         actor: &PhysicalActor,
     ) -> Result<(&'static str, &'static str, &'static str)> {
         Ok(match source {
-            0 | 1 | 4 => (
+            0 | 1 | 3 | 4 => (
                 party_attack_clip(source, actor.weapon_subtype),
                 "z03",
                 "z04",
@@ -919,6 +919,7 @@ impl MeleePresentation {
             Phase::Approach(_) | Phase::Return(_) | Phase::RestoreRest(_) => match self.source {
                 0 => Some("we011"),
                 1 => Some("we012"),
+                3 => Some("we013"),
                 4 => Some("we011b"),
                 _ => None,
             },
@@ -1447,6 +1448,45 @@ mod tests {
     }
 
     #[test]
+    fn zi_xuan_melee_clips_and_cancellation_stop_we013() {
+        let mut actor = PhysicalActor::new(
+            20,
+            Attributes {
+                hp: 10000,
+                attack: 350,
+                defense: 30,
+                speed: 3,
+                ..Default::default()
+            },
+            Resources {
+                hp: 10000,
+                ..Default::default()
+            },
+        );
+        actor.weapon_subtype = 3;
+        assert_eq!(
+            MeleePresentation::motion_clips(3, &actor).unwrap(),
+            ("z01", "z03", "z04")
+        );
+        actor.weapon_subtype = 4;
+        assert_eq!(
+            MeleePresentation::motion_clips(3, &actor).unwrap(),
+            ("z02", "z03", "z04")
+        );
+
+        let (mut commands, mut melee, entity, _controller) = blink_melee(3, false);
+        let started = melee.advance(&mut commands, 0.1, true, || true).unwrap();
+        let travel = started.travel.unwrap();
+        assert!(travel.start_animation);
+        assert_eq!(travel.start_sound.unwrap().name, "we013");
+        assert_eq!(travel.footstep_volume, Some(0.4));
+        let cancelled = melee.cancel(&mut commands);
+        assert!(cancelled.finished && cancelled.cancelled);
+        assert_eq!(cancelled.stop_sound, Some("we013"));
+        entity.unload();
+    }
+
+    #[test]
     fn blink_melee_waits_for_unowned_reaction_and_refreshes_both_approach_tasks() {
         let (mut commands, mut melee, entity, _) = blink_melee(2, false);
         melee.tasks.release(melee.id.task_owner()).unwrap();
@@ -1577,7 +1617,10 @@ mod tests {
         assert_eq!(party_attack_sound(1, 0, false, 0, markers), None);
         let actor = PhysicalActor::new(1, Default::default(), Default::default());
         assert!(MeleePresentation::clips(2, &actor).is_err());
-        assert!(MeleePresentation::clips(3, &actor).is_err());
+        assert_eq!(
+            MeleePresentation::clips(3, &actor).unwrap(),
+            ("z01", "z03", "z04")
+        );
     }
 
     #[test]

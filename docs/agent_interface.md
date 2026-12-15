@@ -1899,6 +1899,18 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x5196c0..0x519717`,
   display the trick name banner (`0x4fd880`), apply `0x4f27b0` per target and
   `0x4f2910` source cost, reset `charge = 0.0` (`0x4f1c2d`) and ATB timeline
   (`0x514805`), and emit `MagicSwordCancelled` if charge drops before execution.
+
+**Zi Xuan (slot 3) melee presentation (`movement.rs`, `melee_presentation.rs`).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x4fe660..0x4fe8a7`,
+`0x4fefb0..0x4ff169`, `0x50d440..0x50da50`) verified and wired:
+- `ZiXuanTravel` (`0x50d440`) plays one-shot `"z03"` with `"we013"` (AIL loop
+  count `1` = play once, stopped on finish/cancel) and footstep volume `0.4`
+  (`0x3ecccccd`), waits for `"flyup"`/`"flydown"`/`"over"`, moves at
+  `2.0 * distance` while spinning yaw at `720.0 deg/sec` (`0x56ffe0`) separate
+  from `initial_heading` for the `FRAC_PI_2` overshoot snap, and restores her
+  approach heading on arrival (`0x4fe865` → `0x50e0d0`).
+- `MeleePresentation::motion_clips` and `phase_travel_sound` admit slot 3 with
+  `"z02"`/`"wd027"` (`weapon_subtype == 4`) or `"z01"`/`"wd026"` otherwise.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 
