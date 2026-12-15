@@ -524,8 +524,14 @@ impl BattleUi {
                 else {
                     return empty;
                 };
+                let can_revive = definition.kind == 1 && definition.conditions[24] == 2;
                 return match self.target.and_then(|anchor| {
-                    spell_selection::targets(commands.battle(), definition.target_mode, anchor)
+                    spell_selection::targets_with_revive(
+                        commands.battle(),
+                        definition.target_mode,
+                        anchor,
+                        can_revive,
+                    )
                 }) {
                     Some(SpellTargets::Single(target)) => {
                         std::array::from_fn(|slot| slot == target)
@@ -539,8 +545,14 @@ impl BattleUi {
                 else {
                     return empty;
                 };
+                let can_revive = definition.category == 1 && definition.conditions[24] == 2;
                 return match self.target.and_then(|anchor| {
-                    spell_selection::targets(commands.battle(), definition.use_scope, anchor)
+                    spell_selection::targets_with_revive(
+                        commands.battle(),
+                        definition.use_scope,
+                        anchor,
+                        can_revive,
+                    )
                 }) {
                     Some(SpellTargets::Single(target)) => {
                         std::array::from_fn(|slot| slot == target)
@@ -554,8 +566,15 @@ impl BattleUi {
                 else {
                     return empty;
                 };
+                let can_revive =
+                    matches!(definition.target_mode, 1 | 2) && definition.conditions[24] == 2;
                 return match self.target.and_then(|anchor| {
-                    spell_selection::targets(commands.battle(), definition.target_mode, anchor)
+                    spell_selection::targets_with_revive(
+                        commands.battle(),
+                        definition.target_mode,
+                        anchor,
+                        can_revive,
+                    )
                 }) {
                     Some(SpellTargets::Single(target)) => {
                         std::array::from_fn(|slot| slot == target)
@@ -853,47 +872,47 @@ impl BattleUi {
 
     fn selection_targets(&self, commands: &BattleCommands) -> Vec<usize> {
         if let Some(spell) = self.spell {
-            let Some(mode) = self
-                .spell_data
-                .as_ref()
-                .and_then(|data| data.magic(spell))
-                .map(|def| def.target_mode)
-            else {
+            let Some(def) = self.spell_data.as_ref().and_then(|data| data.magic(spell)) else {
                 return Vec::new();
             };
-            spell_selection::eligible_for_mode(commands.battle(), mode)
-                .into_iter()
-                .enumerate()
-                .filter_map(|(slot, eligible)| eligible.then_some(slot))
-                .collect()
+            let can_revive = def.kind == 1 && def.conditions[24] == 2;
+            spell_selection::eligible_for_mode_with_revive(
+                commands.battle(),
+                def.target_mode,
+                can_revive,
+            )
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, eligible)| eligible.then_some(slot))
+            .collect()
         } else if let Some(item) = self.item {
-            let Some(mode) = self
-                .spell_data
-                .as_ref()
-                .and_then(|data| data.item(item))
-                .map(|def| def.use_scope)
-            else {
+            let Some(def) = self.spell_data.as_ref().and_then(|data| data.item(item)) else {
                 return Vec::new();
             };
-            spell_selection::eligible_for_mode(commands.battle(), mode)
-                .into_iter()
-                .enumerate()
-                .filter_map(|(slot, eligible)| eligible.then_some(slot))
-                .collect()
+            let can_revive = def.category == 1 && def.conditions[24] == 2;
+            spell_selection::eligible_for_mode_with_revive(
+                commands.battle(),
+                def.use_scope,
+                can_revive,
+            )
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, eligible)| eligible.then_some(slot))
+            .collect()
         } else if let Some(skill) = self.skill {
-            let Some(mode) = self
-                .spell_data
-                .as_ref()
-                .and_then(|data| data.magic(skill))
-                .map(|def| def.target_mode)
-            else {
+            let Some(def) = self.spell_data.as_ref().and_then(|data| data.magic(skill)) else {
                 return Vec::new();
             };
-            spell_selection::eligible_for_mode(commands.battle(), mode)
-                .into_iter()
-                .enumerate()
-                .filter_map(|(slot, eligible)| eligible.then_some(slot))
-                .collect()
+            let can_revive = matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2;
+            spell_selection::eligible_for_mode_with_revive(
+                commands.battle(),
+                def.target_mode,
+                can_revive,
+            )
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, eligible)| eligible.then_some(slot))
+            .collect()
         } else {
             Self::attack_targets(commands, self.source.unwrap())
         }
@@ -904,15 +923,21 @@ impl BattleUi {
             let def = self.spell_data.as_ref()?.magic(spell)?;
             if matches!(def.target_mode, 1 | 2) {
                 let single = def.target_mode == 1;
+                let can_revive = def.kind == 1 && def.conditions[24] == 2;
                 let cures_poison = std::array::from_fn(|index| def.conditions[index] == 2);
-                super::target_selection::ally_default(
+                super::target_selection::ally_default_with_revive(
                     commands.battle(),
                     if single {
-                        spell_selection::eligible_for_mode(commands.battle(), def.target_mode)
+                        spell_selection::eligible_for_mode_with_revive(
+                            commands.battle(),
+                            def.target_mode,
+                            can_revive,
+                        )
                     } else {
                         [true; ACTOR_SLOTS]
                     },
                     cures_poison,
+                    can_revive,
                 )
             } else {
                 let single = def.target_mode == 3;
@@ -930,17 +955,23 @@ impl BattleUi {
             let def = self.spell_data.as_ref()?.item(item)?;
             if matches!(def.use_scope, 1 | 2) {
                 let single = def.use_scope == 1;
+                let can_revive = def.category == 1 && def.conditions[24] == 2;
                 let cures_poison = std::array::from_fn(|index| def.conditions[index] == 2);
                 let prefer_mp = def.amounts[2] > 0 && def.amounts[0] <= 0 && def.amounts[1] <= 0;
-                super::target_selection::item_ally_default(
+                super::target_selection::item_ally_default_with_revive(
                     commands.battle(),
                     if single {
-                        spell_selection::eligible_for_mode(commands.battle(), def.use_scope)
+                        spell_selection::eligible_for_mode_with_revive(
+                            commands.battle(),
+                            def.use_scope,
+                            can_revive,
+                        )
                     } else {
                         [true; ACTOR_SLOTS]
                     },
                     cures_poison,
                     prefer_mp,
+                    can_revive,
                 )
             } else {
                 let single = def.use_scope == 3;
@@ -958,15 +989,21 @@ impl BattleUi {
             let def = self.spell_data.as_ref()?.magic(skill)?;
             if matches!(def.target_mode, 1 | 2) {
                 let single = def.target_mode == 1;
+                let can_revive = def.conditions[24] == 2;
                 let cures_poison = std::array::from_fn(|index| def.conditions[index] == 2);
-                super::target_selection::ally_default(
+                super::target_selection::ally_default_with_revive(
                     commands.battle(),
                     if single {
-                        spell_selection::eligible_for_mode(commands.battle(), def.target_mode)
+                        spell_selection::eligible_for_mode_with_revive(
+                            commands.battle(),
+                            def.target_mode,
+                            can_revive,
+                        )
                     } else {
                         [true; ACTOR_SLOTS]
                     },
                     cures_poison,
+                    can_revive,
                 )
             } else {
                 let single = def.target_mode == 3;
@@ -990,39 +1027,30 @@ impl BattleUi {
             return false;
         };
         if let Some(spell) = self.spell {
-            spell_selection::targets(
+            let def = self.spell_data.as_ref().unwrap().magic(spell).unwrap();
+            spell_selection::targets_with_revive(
                 commands.battle(),
-                self.spell_data
-                    .as_ref()
-                    .unwrap()
-                    .magic(spell)
-                    .unwrap()
-                    .target_mode,
+                def.target_mode,
                 target,
+                def.kind == 1 && def.conditions[24] == 2,
             )
             .is_some()
         } else if let Some(item) = self.item {
-            spell_selection::targets(
+            let def = self.spell_data.as_ref().unwrap().item(item).unwrap();
+            spell_selection::targets_with_revive(
                 commands.battle(),
-                self.spell_data
-                    .as_ref()
-                    .unwrap()
-                    .item(item)
-                    .unwrap()
-                    .use_scope,
+                def.use_scope,
                 target,
+                def.category == 1 && def.conditions[24] == 2,
             )
             .is_some()
         } else if let Some(skill) = self.skill {
-            spell_selection::targets(
+            let def = self.spell_data.as_ref().unwrap().magic(skill).unwrap();
+            spell_selection::targets_with_revive(
                 commands.battle(),
-                self.spell_data
-                    .as_ref()
-                    .unwrap()
-                    .magic(skill)
-                    .unwrap()
-                    .target_mode,
+                def.target_mode,
                 target,
+                matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2,
             )
             .is_some()
         } else {
@@ -1033,10 +1061,17 @@ impl BattleUi {
     }
 
     pub fn open_spells(&mut self, commands: &BattleCommands) -> bool {
-        if self.source.is_none()
-            || self.pending.is_some()
+        let Some(source) = self.source else {
+            return false;
+        };
+        if self.pending.is_some()
             || self.spell_data.is_none()
             || commands.battle().party_magic().is_none()
+            || commands
+                .battle()
+                .actor(source)
+                .and_then(|actor| actor.native_condition(15))
+                .unwrap_or(false)
         {
             return false;
         }
@@ -1090,12 +1125,22 @@ impl BattleUi {
         let definition = data
             .magic(spell)
             .ok_or(CommandError::Spell(SpellError::UnknownSpell))?;
-        let anchor = spell_selection::eligible_for_mode(commands.battle(), definition.target_mode)
-            .into_iter()
-            .position(|eligible| eligible)
-            .ok_or(CommandError::Spell(SpellError::InvalidTarget))?;
-        let targets = spell_selection::targets(commands.battle(), definition.target_mode, anchor)
-            .ok_or(CommandError::Spell(SpellError::UnsupportedKind))?;
+        let can_revive = definition.kind == 1 && definition.conditions[24] == 2;
+        let anchor = spell_selection::eligible_for_mode_with_revive(
+            commands.battle(),
+            definition.target_mode,
+            can_revive,
+        )
+        .into_iter()
+        .position(|eligible| eligible)
+        .ok_or(CommandError::Spell(SpellError::InvalidTarget))?;
+        let targets = spell_selection::targets_with_revive(
+            commands.battle(),
+            definition.target_mode,
+            anchor,
+            can_revive,
+        )
+        .ok_or(CommandError::Spell(SpellError::UnsupportedKind))?;
         commands.validate_player_spell_command(source, spell, targets, data)
     }
 
@@ -1163,12 +1208,22 @@ impl BattleUi {
         let definition = data
             .item(item)
             .ok_or(CommandError::Spell(SpellError::UnknownSpell))?;
-        let anchor = spell_selection::eligible_for_mode(commands.battle(), definition.use_scope)
-            .into_iter()
-            .position(|eligible| eligible)
-            .ok_or(CommandError::Spell(SpellError::InvalidTarget))?;
-        let targets = spell_selection::targets(commands.battle(), definition.use_scope, anchor)
-            .ok_or(CommandError::Spell(SpellError::UnsupportedKind))?;
+        let can_revive = definition.category == 1 && definition.conditions[24] == 2;
+        let anchor = spell_selection::eligible_for_mode_with_revive(
+            commands.battle(),
+            definition.use_scope,
+            can_revive,
+        )
+        .into_iter()
+        .position(|eligible| eligible)
+        .ok_or(CommandError::Spell(SpellError::InvalidTarget))?;
+        let targets = spell_selection::targets_with_revive(
+            commands.battle(),
+            definition.use_scope,
+            anchor,
+            can_revive,
+        )
+        .ok_or(CommandError::Spell(SpellError::UnsupportedKind))?;
         commands
             .battle()
             .validate_player_item(source, item, targets, inventory, data)
@@ -1207,12 +1262,22 @@ impl BattleUi {
         let definition = data
             .magic(skill)
             .ok_or(CommandError::Spell(SpellError::UnknownSpell))?;
-        let anchor = spell_selection::eligible_for_mode(commands.battle(), definition.target_mode)
-            .into_iter()
-            .position(|eligible| eligible)
-            .ok_or(CommandError::Spell(SpellError::InvalidTarget))?;
-        let targets = spell_selection::targets(commands.battle(), definition.target_mode, anchor)
-            .ok_or(CommandError::Spell(SpellError::UnsupportedKind))?;
+        let can_revive = matches!(definition.target_mode, 1 | 2) && definition.conditions[24] == 2;
+        let anchor = spell_selection::eligible_for_mode_with_revive(
+            commands.battle(),
+            definition.target_mode,
+            can_revive,
+        )
+        .into_iter()
+        .position(|eligible| eligible)
+        .ok_or(CommandError::Spell(SpellError::InvalidTarget))?;
+        let targets = spell_selection::targets_with_revive(
+            commands.battle(),
+            definition.target_mode,
+            anchor,
+            can_revive,
+        )
+        .ok_or(CommandError::Spell(SpellError::UnsupportedKind))?;
         commands
             .battle()
             .validate_player_skill(source, skill, targets, self.inventory.as_ref(), data)
@@ -1257,11 +1322,14 @@ impl BattleUi {
         targets: SpellTargets,
         data: &StatsData,
     ) -> Result<(), CommandError> {
-        let mode = data
+        let def = data
             .magic(spell)
-            .ok_or(CommandError::Spell(SpellError::UnknownSpell))?
-            .target_mode;
-        let mask = spell_selection::eligible_for_mode(commands.battle(), mode);
+            .ok_or(CommandError::Spell(SpellError::UnknownSpell))?;
+        let mask = spell_selection::eligible_for_mode_with_revive(
+            commands.battle(),
+            def.target_mode,
+            def.kind == 1 && def.conditions[24] == 2,
+        );
         let valid = match targets {
             SpellTargets::Single(target) => mask.get(target).copied().unwrap_or(false),
             SpellTargets::Group(selected) => selected.contains(&true) && selected == mask,
@@ -1279,11 +1347,14 @@ impl BattleUi {
         targets: SpellTargets,
         data: &StatsData,
     ) -> Result<(), CommandError> {
-        let mode = data
+        let def = data
             .magic(spell)
-            .ok_or(CommandError::Spell(SpellError::UnknownSpell))?
-            .target_mode;
-        let mask = spell_selection::eligible_for_mode(commands.battle(), mode);
+            .ok_or(CommandError::Spell(SpellError::UnknownSpell))?;
+        let mask = spell_selection::eligible_for_mode_with_revive(
+            commands.battle(),
+            def.target_mode,
+            def.kind == 1 && def.conditions[24] == 2,
+        );
         let valid = match targets {
             SpellTargets::Single(target) => mask.get(target).copied().unwrap_or(false),
             SpellTargets::Group(selected) => selected
@@ -1336,10 +1407,12 @@ impl BattleUi {
         }
         if let Some(spell) = self.spell {
             let data = self.spell_data.as_ref().unwrap();
-            let Some(targets) = spell_selection::targets(
+            let def = data.magic(spell).unwrap();
+            let Some(targets) = spell_selection::targets_with_revive(
                 commands.battle(),
-                data.magic(spell).unwrap().target_mode,
+                def.target_mode,
                 target,
+                def.kind == 1 && def.conditions[24] == 2,
             ) else {
                 return false;
             };
@@ -1361,8 +1434,12 @@ impl BattleUi {
             let Some(def) = data.item(item) else {
                 return false;
             };
-            let Some(targets) = spell_selection::targets(commands.battle(), def.use_scope, target)
-            else {
+            let Some(targets) = spell_selection::targets_with_revive(
+                commands.battle(),
+                def.use_scope,
+                target,
+                def.category == 1 && def.conditions[24] == 2,
+            ) else {
                 return false;
             };
             if commands
@@ -1384,9 +1461,12 @@ impl BattleUi {
             let Some(def) = data.magic(skill) else {
                 return false;
             };
-            let Some(targets) =
-                spell_selection::targets(commands.battle(), def.target_mode, target)
-            else {
+            let Some(targets) = spell_selection::targets_with_revive(
+                commands.battle(),
+                def.target_mode,
+                target,
+                matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2,
+            ) else {
                 return false;
             };
             if commands
@@ -2130,12 +2210,16 @@ impl BattleUi {
                     command,
                     BattleUiCommand::Spell { spell, targets: SpellTargets::Group(selected), .. }
                         if !selected.into_iter()
-                            .zip(spell_selection::eligible_for_mode(
+                            .zip(spell_selection::eligible_for_mode_with_revive(
                                 commands.battle(),
                                 self.spell_data
                                     .as_ref()
                                     .and_then(|data| data.magic(spell))
                                     .map_or(0, |def| def.target_mode),
+                                self.spell_data
+                                    .as_ref()
+                                    .and_then(|data| data.magic(spell))
+                                    .is_some_and(|def| def.kind == 1 && def.conditions[24] == 2),
                             ))
                             .any(|(selected, eligible)| selected && eligible)
                 ) =>
@@ -2370,7 +2454,12 @@ impl BattleUi {
                     self.pending.is_none() && !Self::attack_targets(commands, source).is_empty();
                 enabled[1] = self.pending.is_none()
                     && self.spell_data.is_some()
-                    && commands.battle().party_magic().is_some();
+                    && commands.battle().party_magic().is_some()
+                    && !commands
+                        .battle()
+                        .actor(source)
+                        .and_then(|actor| actor.native_condition(15))
+                        .unwrap_or(false);
                 enabled[3] = self.pending.is_none()
                     && self.spell_data.is_some()
                     && self.inventory.is_some()
@@ -2745,8 +2834,15 @@ impl BattleUi {
                         }
                     }
                     {
+                        let magic_sealed = commands
+                            .battle()
+                            .actor(source)
+                            .and_then(|actor| actor.native_condition(15))
+                            .unwrap_or(false);
                         let _disabled = ui.begin_disabled(
-                            self.spell_data.is_none() || commands.battle().party_magic().is_none(),
+                            self.spell_data.is_none()
+                                || commands.battle().party_magic().is_none()
+                                || magic_sealed,
                         );
                         if ui.button("仙术") {
                             self.open_spells(commands);
@@ -10472,15 +10568,34 @@ mod tests {
         let mut battle =
             BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic_state);
 
-        // Apply reflect (3 turns on party), physical_barrier (4 turns), magic_barrier (4 turns).
-        for id in [601, 602, 603] {
-            battle
-                .resolve_player_spell(0, id, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
-                .unwrap();
-        }
-        assert_eq!(battle.actor(0).unwrap().barrier_remaining, [3, 4, 4]);
+        // Native 0x4f3eaf..0x4f3ecf: states 14..=23 (including barriers 20..=22) are
+        // mutually exclusive on a single actor, so each barrier clears the previous one.
+        // Reflect lasts 3 turns on party (`0x4f4315`), physical/magic barriers last 4 turns.
+        battle
+            .resolve_player_spell(0, 601, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(battle.actor(0).unwrap().barrier_remaining, [3, 0, 0]);
         assert!(battle.actor(0).unwrap().reflect);
+        assert!(!battle.actor(0).unwrap().physical_barrier);
+        assert!(!battle.actor(0).unwrap().magic_barrier);
+
+        for _ in 0..3 {
+            battle.process_poison_turn(0).unwrap();
+        }
+        assert!(!battle.actor(0).unwrap().reflect);
+
+        battle
+            .resolve_player_spell(0, 602, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(battle.actor(0).unwrap().barrier_remaining, [0, 4, 0]);
         assert!(battle.actor(0).unwrap().physical_barrier);
+
+        // Applying magic_barrier clears physical_barrier (`0x4f3eaf`) and sets 4 turns.
+        battle
+            .resolve_player_spell(0, 603, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(battle.actor(0).unwrap().barrier_remaining, [0, 0, 4]);
+        assert!(!battle.actor(0).unwrap().physical_barrier);
         assert!(battle.actor(0).unwrap().magic_barrier);
 
         // Enemy reflect lasts 5 turns (0x4f4315).
@@ -10490,17 +10605,14 @@ mod tests {
             .set_barrier_condition(5, 0, true);
         assert_eq!(battle.actor(5).unwrap().barrier_remaining[0], 5);
 
-        // After 3 party turns: reflect expires, physical_barrier and magic_barrier remain (1 turn left).
+        // After 3 party turns: magic_barrier still has 1 turn left.
         for _ in 0..3 {
             battle.process_poison_turn(0).unwrap();
         }
-        assert!(!battle.actor(0).unwrap().reflect);
-        assert!(battle.actor(0).unwrap().physical_barrier);
         assert!(battle.actor(0).unwrap().magic_barrier);
 
-        // 4th turn expires both physical_barrier and magic_barrier.
+        // 4th turn expires magic_barrier.
         battle.process_poison_turn(0).unwrap();
-        assert!(!battle.actor(0).unwrap().physical_barrier);
         assert!(!battle.actor(0).unwrap().magic_barrier);
 
         // Enemy reflect survives 4 turns and expires on the 5th.

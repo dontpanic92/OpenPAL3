@@ -472,14 +472,23 @@ pub(super) fn eligible(battle: &BattleState) -> [bool; ACTOR_SLOTS] {
 }
 
 pub(super) fn eligible_for_mode(battle: &BattleState, target_mode: u8) -> [bool; ACTOR_SLOTS] {
+    eligible_for_mode_with_revive(battle, target_mode, false)
+}
+
+/// Native `0x4fd61a..0x4fd653`: when `CanRevive` (`0x4f6cd0`, `conditions[24] == 2`)
+/// holds, dead enabled party slots (`0..5`) remain selectable alongside living allies.
+pub(super) fn eligible_for_mode_with_revive(
+    battle: &BattleState,
+    target_mode: u8,
+    can_revive: bool,
+) -> [bool; ACTOR_SLOTS] {
     match target_mode {
         1 | 2 => std::array::from_fn(|slot| {
             slot < 5
                 && battle.actor(slot).is_some_and(|actor| {
-                    actor.vitals.enabled
-                        && !actor.vitals.removed
+                    !actor.vitals.removed
                         && !actor.vitals.invulnerable
-                        && actor.vitals.current.hp > 0
+                        && (can_revive || (actor.vitals.enabled && actor.vitals.current.hp > 0))
                 })
         }),
         3 | 4 => eligible(battle),
@@ -492,7 +501,16 @@ pub(super) fn targets(
     target_mode: u8,
     anchor: usize,
 ) -> Option<SpellTargets> {
-    let mask = eligible_for_mode(battle, target_mode);
+    targets_with_revive(battle, target_mode, anchor, false)
+}
+
+pub(super) fn targets_with_revive(
+    battle: &BattleState,
+    target_mode: u8,
+    anchor: usize,
+    can_revive: bool,
+) -> Option<SpellTargets> {
+    let mask = eligible_for_mode_with_revive(battle, target_mode, can_revive);
     match target_mode {
         1 if mask.get(anchor).copied().unwrap_or(false) => Some(SpellTargets::Single(anchor)),
         2 if anchor < 5 && battle.actor(anchor).is_some() && mask.contains(&true) => {

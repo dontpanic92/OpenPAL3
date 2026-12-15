@@ -1138,12 +1138,13 @@ impl BattleCommands {
                 continue;
             };
             if command.kind == CommandKind::Spell {
-                self.advance_spell_preparation(
-                    slot,
-                    command,
-                    silenced[command.source],
-                    &mut items,
-                )?;
+                let spell_silenced = silenced[command.source]
+                    || self
+                        .battle
+                        .actor(command.source)
+                        .and_then(|actor| actor.native_condition(15))
+                        .unwrap_or(false);
+                self.advance_spell_preparation(slot, command, spell_silenced, &mut items)?;
                 continue;
             }
             if command.kind == CommandKind::Flee {

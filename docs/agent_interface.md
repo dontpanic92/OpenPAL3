@@ -1788,6 +1788,55 @@ reselecting or returning; invalid Attack feedback clears immediately rather
 than keeping a stale highlight. Functional fallback remains immediate, and
 safe command admission/effect validation is not relaxed.
 
+**Native revive (`conditions[24] == 2`) for spells, items, and skills.**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x4f6cd0` `CanRevive`,
+`0x4fd61a..0x4fd653` target eligibility, `0x4ef4a0` `ApplyConditions`,
+`0x4f3e20 -> 0x4f44b2` `SetRoleState(role, 25, false)`, and
+`0x4f2660`/`0x4f2690`/`0x4f2750` friendly spell/skill/item execution order)
+verified that revive is signalled by `conditions[24] == 2` on friendly
+spells/skills/items. When `CanRevive` holds, dead non-removed party slots
+(`0..5`, `!vitals.enabled || hp <= 0`) stay selectable alongside living allies
+and are preferred as the default target. Execution runs `ApplyConditions`
+before `ApplyResources`: on a dead target it re-enables the actor
+(`vitals.enabled = true`), clears pending death/poison/stat modifiers/barriers,
+and resets ATB timeline progress to `0` before healing HP; on an already-alive
+ally it is a no-op so living ATB progress is preserved. Under player AI
+`strategy.negative`, dead-ally revival (`skill -> magic -> item`, native
+`+100000` bonus at `0x4f5adc`/`0x4f5def`/`0x4f60da`) takes priority over
+living-ally healing. PAL3 and PAL3A share this revive logic.
+
+**Native Hermit (`conditions[22]`, state 23) and Dying (`conditions[23]`, state 24).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x4f3e20` `SetRoleState`, enable
+jump table `0x4f4780`, disable handler `0x4f46c0`) verified:
+- `conditions[22] == 1` (`0x4f437b`, Hermit / `vitals.invulnerable`): clears
+  mutually exclusive states `14..=23` (`0x4f3eaf..0x4f3ecf`), sets
+  `vitals.invulnerable = true`, and assigns a 5-turn timer (`+0x4c6`). While
+  active, `0x4f3e2b..0x4f3e40` ignores all other state mutations except
+  `state == 23` (so `conditions[22] == 2` dispels it and `finish_turn` expires
+  it after 5 turns).
+- `conditions[23] == 1` (`0x4f4411`, Dying): clamps `current.hp` down to
+  `maximum.hp / 10` (no-op if invulnerable or already at or below `max_hp / 10`).
+Both conditions are wired across spell, item, and skill validation/resolution
+with shared PAL3/PAL3A parity.
+
+**Native Seal Magic (`conditions[14]`, state 15), Seal Item (`conditions[15]`, state 16), and Poison Immunity (`conditions[25]`, state 26).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x4f41f0`/`0x4f4212`/`0x4f446a`,
+wheel checks `0x4dc2c4`/`0x4dc2f9`, dispatch checks `0x4fd7fc`/`0x4fd813`, and
+AI checks `0x4f758b`/`0x4f7608`) verified:
+- `conditions[14]` (state 15, `magic_sealed`) disables the Magic wheel button
+  (`open_spells` / `enabled[1]`), cancels queued spell dispatch in `commands.rs`,
+  and suppresses player AI magic choices.
+- `conditions[15]` (state 16, `item_sealed`) disables the Item wheel button
+  (`open_item` / `enabled[3]`), cancels queued item/skill dispatch in
+  `commands.rs`, and suppresses player AI item choices.
+- Enabling any condition in `14..=23` (`magic_sealed`, `item_sealed`,
+  `reflect`, `physical_barrier`, `magic_barrier`, `invulnerable`) clears all
+  other mutually exclusive conditions in `14..=23` (`0x4f3eaf..0x4f3ecf`).
+- `conditions[25]` (state 26, `poison_immune`) coexists with `14..=23`, blocks
+  poisons `1..=5` (`0x4f3ea1`), and is blocked only while invulnerable.
+Shared PAL3/PAL3A parity across `battle.rs`, `commands.rs`, `ui.rs`, and `ai.rs`.
+
+
 `PAL3_TARGET_INVALIDATION_ORACLE` is required by
 `shipped_target_invalidation_matches_original_frames`. It binds12 life/death/
 revival histories to1144 actual-art frames across four viewports, including

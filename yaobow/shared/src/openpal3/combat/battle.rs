@@ -68,6 +68,12 @@ pub struct PhysicalActor {
     /// Native turn timers (`+0x4c6`) for conditions 20 (`reflect`: 3 party / 5 enemy),
     /// 21 (`physical_barrier`: 4), and 22 (`magic_barrier`: 4).
     pub barrier_remaining: [i16; 3],
+    /// Native turn timer (`+0x4c6`) for condition 23 (`hermit` / `invulnerable`: 5 turns).
+    pub invulnerable_remaining: i16,
+    /// Native condition 15 (`conditions[14]`, `0x4f41f0`): seals magic (wheel + dispatch + AI).
+    pub magic_sealed: bool,
+    /// Native condition 16 (`conditions[15]`, `0x4f4212`): seals items (wheel + dispatch + AI).
+    pub item_sealed: bool,
     pub cannot_evade: bool,
     pub counter: bool,
     pub critical_bonus_percent: f32,
@@ -89,6 +95,8 @@ impl PhysicalActor {
             1..=5 => self.poison.active[(condition - 1) as usize],
             6..=13 => self.stat_modifiers.active[(condition - 6) as usize],
             14 => self.cannot_evade,
+            15 => self.magic_sealed,
+            16 => self.item_sealed,
             19 => self.double_damage,
             20 => self.reflect,
             21 => self.physical_barrier,
@@ -131,6 +139,21 @@ impl PhysicalActor {
         )
     }
 
+    /// Native `0x4f3eaf..0x4f3ecf`: enabling any condition in `14..=23` first clears all
+    /// mutually exclusive conditions in `14..=23`.
+    fn clear_exclusive_conditions_14_to_23(&mut self) {
+        self.cannot_evade = false;
+        self.magic_sealed = false;
+        self.item_sealed = false;
+        self.double_damage = false;
+        self.reflect = false;
+        self.physical_barrier = false;
+        self.magic_barrier = false;
+        self.barrier_remaining = [0; 3];
+        self.vitals.invulnerable = false;
+        self.invulnerable_remaining = 0;
+    }
+
     /// Native `0x4f4300..0x4f4376` (`SetCondition` for conditions 20/21/22):
     /// `reflect` (20) lasts 3 turns on party (`slot < 5`) and 5 turns on enemies;
     /// `physical_barrier` (21) and `magic_barrier` (22) last 4 turns.
@@ -138,11 +161,6 @@ impl PhysicalActor {
         if index >= 3 || self.vitals.invulnerable {
             return false;
         }
-        let flag = match index {
-            0 => &mut self.reflect,
-            1 => &mut self.physical_barrier,
-            _ => &mut self.magic_barrier,
-        };
         let duration = match index {
             0 => {
                 if slot < 5 {
@@ -153,10 +171,92 @@ impl PhysicalActor {
             }
             _ => 4,
         };
-        let before = (*flag, self.barrier_remaining[index]);
+        let before = match index {
+            0 => (self.reflect, self.barrier_remaining[0]),
+            1 => (self.physical_barrier, self.barrier_remaining[1]),
+            _ => (self.magic_barrier, self.barrier_remaining[2]),
+        };
+        if enabled {
+            self.clear_exclusive_conditions_14_to_23();
+        }
+        let flag = match index {
+            0 => &mut self.reflect,
+            1 => &mut self.physical_barrier,
+            _ => &mut self.magic_barrier,
+        };
         *flag = enabled;
         self.barrier_remaining[index] = if enabled { duration } else { 0 };
         before != (*flag, self.barrier_remaining[index])
+    }
+
+    /// Native `0x4f41f0` (`conditions[14]`, state 15 = Seal Magic):
+    /// enabling clears mutually exclusive states `14..=23` and sets `magic_sealed = true`.
+    pub fn set_magic_sealed_condition(&mut self, enabled: bool) -> bool {
+        if self.vitals.invulnerable {
+            return false;
+        }
+        let before = self.magic_sealed;
+        if enabled {
+            self.clear_exclusive_conditions_14_to_23();
+        }
+        self.magic_sealed = enabled;
+        before != self.magic_sealed
+    }
+
+    /// Native `0x4f4212` (`conditions[15]`, state 16 = Seal Item):
+    /// enabling clears mutually exclusive states `14..=23` and sets `item_sealed = true`.
+    pub fn set_item_sealed_condition(&mut self, enabled: bool) -> bool {
+        if self.vitals.invulnerable {
+            return false;
+        }
+        let before = self.item_sealed;
+        if enabled {
+            self.clear_exclusive_conditions_14_to_23();
+        }
+        self.item_sealed = enabled;
+        before != self.item_sealed
+    }
+
+    /// Native `0x4f446a` (`conditions[25]`, state 26 = Poison Immunity):
+    /// blocked while invulnerable (`0x4f3e2b`), not mutually exclusive with `14..=23`.
+    pub fn set_poison_immune_condition(&mut self, enabled: bool) -> bool {
+        if self.vitals.invulnerable {
+            return false;
+        }
+        let before = self.poison_immune;
+        self.poison_immune = enabled;
+        before != self.poison_immune
+    }
+
+    /// Native `0x4f3e2b` + `0x4f3eaf` + `0x4f437b` (`conditions[22]`, state 23 = Hermit / Invulnerable):
+    /// enabling clears mutually exclusive states `14..=23` and sets a 5-turn timer;
+    /// disabling clears invulnerability (state 23 bypasses the invulnerability lock at `0x4f3e3d`).
+    pub fn set_invulnerable_condition(&mut self, enabled: bool) -> bool {
+        let before = (self.vitals.invulnerable, self.invulnerable_remaining);
+        if enabled {
+            self.clear_exclusive_conditions_14_to_23();
+            self.vitals.invulnerable = true;
+            self.invulnerable_remaining = 5;
+        } else {
+            self.vitals.invulnerable = false;
+            self.invulnerable_remaining = 0;
+        }
+        before != (self.vitals.invulnerable, self.invulnerable_remaining)
+    }
+
+    /// Native `0x4f4411` (`conditions[23] == 1`, state 24 = Dying):
+    /// clamps `current.hp` down to `maximum.hp / 10` unless invulnerable.
+    pub fn apply_dying_condition(&mut self) -> bool {
+        if self.vitals.invulnerable {
+            return false;
+        }
+        let cap = self.vitals.maximum.hp / 10;
+        if self.vitals.current.hp > cap {
+            self.vitals.current.hp = cap;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn new(level: i32, attributes: Attributes, current: Resources) -> Self {
@@ -192,6 +292,9 @@ impl PhysicalActor {
             physical_barrier: false,
             magic_barrier: false,
             barrier_remaining: [0; 3],
+            invulnerable_remaining: 0,
+            magic_sealed: false,
+            item_sealed: false,
             cannot_evade: false,
             counter: false,
             critical_bonus_percent: 0.0,
@@ -990,15 +1093,19 @@ impl BattleState {
             return Err(SpellError::NotOwned);
         }
         let unsupported_player_conditions = if spell.kind == 1 {
-            spell.conditions[13..19].iter().any(|&value| value != 0)
-                || spell.conditions[22..].iter().any(|&value| value != 0)
+            spell.conditions[13] != 0
+                || spell.conditions[16..19].iter().any(|&value| value != 0)
+                || !matches!(spell.conditions[24], 0 | 2)
                 || spell.conditions[..5]
                     .iter()
                     .any(|&value| !matches!(value, 0 | 2))
                 || spell.conditions[5..13]
                     .iter()
                     .any(|&value| !matches!(value, 0..=2))
-                || spell.conditions[19..22]
+                || spell.conditions[14..16]
+                    .iter()
+                    .any(|&value| !matches!(value, 0..=2))
+                || spell.conditions[19..24]
                     .iter()
                     .any(|&value| !matches!(value, 0..=2))
         } else {
@@ -1006,11 +1113,15 @@ impl BattleState {
                 || spell.conditions[5..13]
                     .iter()
                     .any(|&value| !matches!(value, 0..=2))
-                || spell.conditions[13..19].iter().any(|&value| value != 0)
-                || spell.conditions[19..22]
+                || spell.conditions[13] != 0
+                || spell.conditions[14..16]
                     .iter()
                     .any(|&value| !matches!(value, 0..=2))
-                || spell.conditions[22..].iter().any(|&value| value != 0)
+                || spell.conditions[16..19].iter().any(|&value| value != 0)
+                || spell.conditions[19..24]
+                    .iter()
+                    .any(|&value| !matches!(value, 0..=2))
+                || spell.conditions[24] != 0
         };
         if unsupported_player_conditions {
             return Err(SpellError::UnsupportedConditions);
@@ -1051,19 +1162,26 @@ impl BattleState {
         if !matches!((spell.kind, spell.target_mode), (1, 1 | 2) | (2, 3 | 4)) {
             return Err(SpellError::UnsupportedKind);
         }
-        if spell.conditions[13..19].iter().any(|&value| value != 0)
-            || spell.conditions[22..].iter().any(|&value| value != 0)
+        let can_revive = spell.kind == 1 && spell.conditions[24] == 2;
+        if spell.conditions[13] != 0
+            || spell.conditions[16..19].iter().any(|&value| value != 0)
+            || (spell.conditions[24] != 0 && !can_revive)
             || spell.conditions[..13]
                 .iter()
                 .any(|&value| !matches!(value, 0..=2))
-            || spell.conditions[19..22]
+            || spell.conditions[14..16]
+                .iter()
+                .any(|&value| !matches!(value, 0..=2))
+            || spell.conditions[19..24]
                 .iter()
                 .any(|&value| !matches!(value, 0..=2))
         {
             return Err(SpellError::UnsupportedConditions);
         }
         let has_condition_effect = spell.conditions[..13].iter().any(|&value| value != 0)
-            || spell.conditions[19..22].iter().any(|&value| value != 0);
+            || spell.conditions[14..16].iter().any(|&value| value != 0)
+            || spell.conditions[19..24].iter().any(|&value| value != 0)
+            || can_revive;
         let invalid_resources = if spell.kind == 1 {
             spell.resource_amounts[0] < 0
                 || !matches!(spell.resource_modes[0], 0..=2)
@@ -1104,7 +1222,10 @@ impl BattleState {
             if (spell.kind == 1 && !same_side) || (spell.kind == 2 && same_side) {
                 return Err(SpellError::InvalidTarget);
             }
-            if spell.kind == 1 && actor.vitals.current.hp <= 0 {
+            if spell.kind == 1
+                && (actor.vitals.removed
+                    || (!can_revive && (!actor.vitals.enabled || actor.vitals.current.hp <= 0)))
+            {
                 return Err(SpellError::InvalidTarget);
             }
             if source < 5 && matches!(actor.role_id, Some(738 | 739)) {
@@ -1149,10 +1270,15 @@ impl BattleState {
         {
             return Err(SpellError::UnsupportedKind);
         }
-        let unsupported_conditions = item.conditions[13..19].iter().any(|&v| v != 0)
-            || item.conditions[22..].iter().any(|&v| v != 0)
+        let can_revive = item.category == 1 && item.conditions[24] == 2;
+        let unsupported_conditions = item.conditions[13] != 0
+            || item.conditions[16..19].iter().any(|&v| v != 0)
+            || (item.conditions[24] != 0 && !can_revive)
+            || !matches!(item.conditions[25], 0..=2)
+            || item.conditions[26..].iter().any(|&v| v != 0)
             || item.conditions[5..13].iter().any(|&v| !matches!(v, 0..=2))
-            || item.conditions[19..22].iter().any(|&v| !matches!(v, 0..=2))
+            || item.conditions[14..16].iter().any(|&v| !matches!(v, 0..=2))
+            || item.conditions[19..24].iter().any(|&v| !matches!(v, 0..=2))
             || if item.category == 1 {
                 item.conditions[..5].iter().any(|&v| !matches!(v, 0 | 2))
             } else {
@@ -1162,7 +1288,10 @@ impl BattleState {
             return Err(SpellError::UnsupportedConditions);
         }
         let has_condition = item.conditions[..13].iter().any(|&v| v != 0)
-            || item.conditions[19..22].iter().any(|&v| v != 0);
+            || item.conditions[14..16].iter().any(|&v| v != 0)
+            || item.conditions[19..24].iter().any(|&v| v != 0)
+            || item.conditions[25] != 0
+            || can_revive;
         let has_resource = (0..3).any(|i| item.amounts[i] != 0 || item.modes[i] == 2);
         if item.amounts[3..].iter().any(|&v| v != 0)
             || item.modes[..3].iter().any(|&m| !matches!(m, 0..=2))
@@ -1188,7 +1317,9 @@ impl BattleState {
             if (item.category == 1 && !same_side) || (item.category == 2 && same_side) {
                 return Err(SpellError::InvalidTarget);
             }
-            if !actor.vitals.enabled || actor.vitals.removed || actor.vitals.current.hp <= 0 {
+            if actor.vitals.removed
+                || (!can_revive && (!actor.vitals.enabled || actor.vitals.current.hp <= 0))
+            {
                 return Err(SpellError::InvalidTarget);
             }
             if matches!(actor.role_id, Some(738 | 739)) {
@@ -1238,6 +1369,9 @@ impl BattleState {
             targets: vec![],
         };
         for target in selected {
+            if item.category == 1 && item.conditions[24] == 2 {
+                self.revive_dead_actor(target);
+            }
             let actor = self.actors[target].as_mut().unwrap();
             let mut poison_changed = false;
             for (index, &request) in item.conditions[..5].iter().enumerate() {
@@ -1261,10 +1395,25 @@ impl BattleState {
                     speed_changed = true;
                 }
             }
+            if item.conditions[14] != 0 {
+                actor.set_magic_sealed_condition(item.conditions[14] == 1);
+            }
+            if item.conditions[15] != 0 {
+                actor.set_item_sealed_condition(item.conditions[15] == 1);
+            }
             for (index, &request) in item.conditions[19..22].iter().enumerate() {
                 if request != 0 {
                     actor.set_barrier_condition(target, index, request == 1);
                 }
+            }
+            if item.conditions[22] != 0 {
+                actor.set_invulnerable_condition(item.conditions[22] == 1);
+            }
+            if item.conditions[23] == 1 {
+                actor.apply_dying_condition();
+            }
+            if item.conditions[25] != 0 {
+                actor.set_poison_immune_condition(item.conditions[25] == 1);
             }
             if speed_changed {
                 let speed = actor.effective_speed();
@@ -1420,15 +1569,21 @@ impl BattleState {
             }
             _ => return Err(SpellError::UnsupportedPrerequisite),
         }
-        let unsupported_conditions = def.conditions[13..19].iter().any(|&v| v != 0)
-            || def.conditions[22..].iter().any(|&v| v != 0)
+        let ally_target = matches!(def.target_mode, 1 | 2);
+        let can_revive = ally_target && def.conditions[24] == 2;
+        let unsupported_conditions = def.conditions[13] != 0
+            || def.conditions[16..19].iter().any(|&v| v != 0)
+            || (def.conditions[24] != 0 && !can_revive)
             || def.conditions[..13].iter().any(|&v| !matches!(v, 0..=2))
-            || def.conditions[19..22].iter().any(|&v| !matches!(v, 0..=2));
+            || def.conditions[14..16].iter().any(|&v| !matches!(v, 0..=2))
+            || def.conditions[19..24].iter().any(|&v| !matches!(v, 0..=2));
         if unsupported_conditions {
             return Err(SpellError::UnsupportedConditions);
         }
         let has_condition = def.conditions[..13].iter().any(|&v| v != 0)
-            || def.conditions[19..22].iter().any(|&v| v != 0);
+            || def.conditions[14..16].iter().any(|&v| v != 0)
+            || def.conditions[19..24].iter().any(|&v| v != 0)
+            || can_revive;
         let has_resource = def.resource_amounts[..3].iter().any(|&v| v != 0);
         let has_special_effect = matches!(def.id, 0x1005 | 0x1006);
         if def.resource_amounts[3..].iter().any(|&v| v != 0)
@@ -1448,14 +1603,15 @@ impl BattleState {
         if selected.is_empty() {
             return Err(SpellError::InvalidTarget);
         }
-        let ally_target = matches!(def.target_mode, 1 | 2);
         for &target in &selected {
             let actor = self.actor(target).ok_or(SpellError::InvalidTarget)?;
             let same_side = target < 5;
             if ally_target != same_side {
                 return Err(SpellError::InvalidTarget);
             }
-            if !actor.vitals.enabled || actor.vitals.removed || actor.vitals.current.hp <= 0 {
+            if actor.vitals.removed
+                || (!can_revive && (!actor.vitals.enabled || actor.vitals.current.hp <= 0))
+            {
                 return Err(SpellError::InvalidTarget);
             }
             if matches!(actor.role_id, Some(738 | 739)) {
@@ -1511,6 +1667,9 @@ impl BattleState {
         };
         let mut last_hp_delta = 0;
         for target in selected {
+            if matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2 {
+                self.revive_dead_actor(target);
+            }
             let target_hp_before = self.actors[target].as_ref().unwrap().vitals.current.hp;
             let actor = self.actors[target].as_mut().unwrap();
             let mut poison_changed = false;
@@ -1535,10 +1694,22 @@ impl BattleState {
                     speed_changed = true;
                 }
             }
+            if def.conditions[14] != 0 {
+                actor.set_magic_sealed_condition(def.conditions[14] == 1);
+            }
+            if def.conditions[15] != 0 {
+                actor.set_item_sealed_condition(def.conditions[15] == 1);
+            }
             for (index, &request) in def.conditions[19..22].iter().enumerate() {
                 if request != 0 {
                     actor.set_barrier_condition(target, index, request == 1);
                 }
+            }
+            if def.conditions[22] != 0 {
+                actor.set_invulnerable_condition(def.conditions[22] == 1);
+            }
+            if def.conditions[23] == 1 {
+                actor.apply_dying_condition();
             }
             if speed_changed {
                 let speed = actor.effective_speed();
@@ -1808,6 +1979,9 @@ impl BattleState {
                 });
                 continue;
             }
+            if spell.kind == 1 && spell.conditions[24] == 2 {
+                self.revive_dead_actor(target);
+            }
             let actor = self.actors[target].as_mut().unwrap();
             let mut poison_changed = false;
             for (index, &request) in spell.conditions[..5].iter().enumerate() {
@@ -1831,10 +2005,22 @@ impl BattleState {
                     speed_modifier_changed = true;
                 }
             }
+            if spell.conditions[14] != 0 {
+                actor.set_magic_sealed_condition(spell.conditions[14] == 1);
+            }
+            if spell.conditions[15] != 0 {
+                actor.set_item_sealed_condition(spell.conditions[15] == 1);
+            }
             for (index, &request) in spell.conditions[19..22].iter().enumerate() {
                 if request != 0 {
                     actor.set_barrier_condition(target, index, request == 1);
                 }
+            }
+            if spell.conditions[22] != 0 {
+                actor.set_invulnerable_condition(spell.conditions[22] == 1);
+            }
+            if spell.conditions[23] == 1 {
+                actor.apply_dying_condition();
             }
             if speed_modifier_changed {
                 let speed = actor.effective_speed();
@@ -1986,6 +2172,12 @@ impl BattleState {
                 }
             }
         }
+        if actor.vitals.invulnerable && actor.invulnerable_remaining > 0 {
+            actor.invulnerable_remaining = actor.invulnerable_remaining.saturating_sub(1);
+            if actor.invulnerable_remaining <= 0 {
+                actor.set_invulnerable_condition(false);
+            }
+        }
         if actor.stat_modifiers.finish_turn(actor.vitals.invulnerable) {
             let speed = actor.effective_speed();
             self.timeline.update_speed(slot, speed);
@@ -2025,6 +2217,41 @@ impl BattleState {
         self.apply_hp_with_notices(slot, delta, source, false, &mut |_, _| false)
     }
 
+    /// Native `0x4f3e20` -> `0x4f44b2` (`SetRoleState(role, 25, false)`):
+    /// if `target` is dead (`hp <= 0`), clears all conditions/statuses/modifiers,
+    /// sets `hp = 0` ready for subsequent `ApplyResources` healing, releases timeline hold,
+    /// and resets ATB progress to 0. No-op if the actor is already alive.
+    fn revive_dead_actor(&mut self, target: usize) -> bool {
+        let Some(actor) = self.actors.get_mut(target).and_then(Option::as_mut) else {
+            return false;
+        };
+        if actor.vitals.removed || (actor.vitals.enabled && actor.vitals.current.hp > 0) {
+            return false;
+        }
+        self.pending_deaths[target] = false;
+        actor.death_credit = None;
+        actor.vitals.enabled = true;
+        actor.vitals.current.hp = 0;
+        actor.vitals.defending = false;
+        actor.poison.clear_on_death();
+        actor.stat_modifiers = StatModifiers::default();
+        actor.double_damage = false;
+        actor.reflect = false;
+        actor.physical_barrier = false;
+        actor.magic_barrier = false;
+        actor.barrier_remaining = [0; 3];
+        actor.vitals.invulnerable = false;
+        actor.invulnerable_remaining = 0;
+        actor.magic_sealed = false;
+        actor.item_sealed = false;
+        actor.cannot_evade = false;
+        let speed = actor.effective_speed();
+        self.timeline.hold_actor(target, false);
+        self.timeline.reset_progress(target);
+        self.timeline.update_speed(target, speed);
+        true
+    }
+
     fn apply_hp_with_notices(
         &mut self,
         slot: usize,
@@ -2056,6 +2283,10 @@ impl BattleState {
             actor.physical_barrier = false;
             actor.magic_barrier = false;
             actor.barrier_remaining = [0; 3];
+            actor.vitals.invulnerable = false;
+            actor.invulnerable_remaining = 0;
+            actor.magic_sealed = false;
+            actor.item_sealed = false;
             actor.cannot_evade = false;
             self.timeline.reset_progress(slot);
         }
@@ -2178,7 +2409,7 @@ mod tests {
                 for unknown in [false, true] {
                     let mut rule = rule.clone();
                     if unknown {
-                        rule.conditions[1] = 15;
+                        rule.conditions[1] = 16;
                     }
                     let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
                         crate::openpal3::loaders::stats::test_data(),
@@ -2793,6 +3024,201 @@ mod tests {
     }
 
     #[test]
+    fn revive_spells_items_and_skills_restore_dead_allies_and_noop_living() {
+        use crate::openpal3::states::inventory::InventoryState;
+        use crate::openpal3::states::magic::MagicState;
+        use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+        let make_actor = |hp: i32, max_hp: i32, speed: i32| {
+            PhysicalActor::new(
+                10,
+                Attributes {
+                    hp: max_hp,
+                    qi: 100,
+                    mp: 200,
+                    attack: 40,
+                    defense: 10,
+                    speed,
+                    luck: 5,
+                    elements: [0; 5],
+                },
+                Resources {
+                    hp,
+                    qi: 100,
+                    mp: 200,
+                },
+            )
+        };
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(make_actor(150, 200, 20));
+        actors[1] = Some(make_actor(0, 200, 15));
+        actors[5] = Some(make_actor(100, 100, 10));
+
+        let mut revive_item = ItemDefinition::default();
+        revive_item.id = 6301;
+        revive_item.name = "revive_item".to_owned();
+        revive_item.category = 1;
+        revive_item.use_scope = 1;
+        revive_item.use_context = 1;
+        revive_item.amounts[0] = 100;
+        revive_item.conditions[24] = 2;
+
+        let mut normal_heal_item = ItemDefinition::default();
+        normal_heal_item.id = 6302;
+        normal_heal_item.name = "heal_item".to_owned();
+        normal_heal_item.category = 1;
+        normal_heal_item.use_scope = 1;
+        normal_heal_item.use_context = 1;
+        normal_heal_item.amounts[0] = 100;
+
+        let mut revive_spell = MagicDefinition::default();
+        revive_spell.id = 5301;
+        revive_spell.name = "revive_spell".to_owned();
+        revive_spell.kind = 1;
+        revive_spell.target_mode = 1;
+        revive_spell.usable_by = [true; 5];
+        revive_spell.mp_cost = 10;
+        revive_spell.prerequisite = -1;
+        revive_spell.resource_amounts[0] = 50;
+        revive_spell.resource_modes[0] = 1; // +50% max HP
+        revive_spell.conditions[24] = 2;
+        revive_spell.elements[0] = true;
+
+        let mut group_revive_spell = MagicDefinition::default();
+        group_revive_spell.id = 5302;
+        group_revive_spell.name = "group_revive".to_owned();
+        group_revive_spell.kind = 1;
+        group_revive_spell.target_mode = 2;
+        group_revive_spell.usable_by = [true; 5];
+        group_revive_spell.mp_cost = 20;
+        group_revive_spell.prerequisite = -1;
+        group_revive_spell.resource_amounts[0] = 40;
+        group_revive_spell.conditions[24] = 2;
+        group_revive_spell.elements[0] = true;
+
+        let mut revive_skill = MagicDefinition::default();
+        revive_skill.id = 0x1030;
+        revive_skill.name = "revive_skill".to_owned();
+        revive_skill.kind = 0;
+        revive_skill.target_mode = 1;
+        revive_skill.usable_by = [true; 5];
+        revive_skill.mp_cost = 10;
+        revive_skill.prerequisite = -1;
+        revive_skill.resource_amounts[0] = 80;
+        revive_skill.conditions[24] = 2;
+        revive_skill.elements[0] = true;
+
+        let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+            &[],
+            &[revive_spell, group_revive_spell, revive_skill],
+            &[revive_item, normal_heal_item],
+        );
+
+        let mut magic = MagicState::default();
+        magic.learn(0, 5301, &data);
+        magic.learn(0, 5302, &data);
+        magic.learn(0, 0x1030, &data);
+
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 100).with_party_magic(magic);
+        // Simulate real death transition (`normalize_resources` sets `vitals.enabled = false`).
+        battle.normalize_resources();
+        assert!(!battle.actor(1).unwrap().vitals.enabled);
+        battle.actors[1].as_mut().unwrap().poison.active[0] = true;
+        battle.actors[1]
+            .as_mut()
+            .unwrap()
+            .stat_modifiers
+            .set(0, true, false);
+        battle.timeline_mut().set_progress(1, 500, 0, false);
+        battle.timeline_mut().set_progress(0, 750, 0, false);
+
+        let mut inv = InventoryState::default();
+        inv.add_stack(6301, 2);
+        inv.add_stack(6302, 2);
+
+        // Non-revive heal item cannot target a dead ally.
+        assert_eq!(
+            battle.validate_player_item(0, 6302, SpellTargets::Single(1), &inv, &data),
+            Err(SpellError::InvalidTarget)
+        );
+
+        // 1. Revive item restores dead ally, clears poison/modifiers, resets ATB to 0.
+        let report = battle
+            .resolve_player_item(0, 6301, SpellTargets::Single(1), &mut inv, &data)
+            .unwrap();
+        assert_eq!(report.targets[0].hp_change, 100);
+        let ally = battle.actor(1).unwrap();
+        assert!(ally.vitals.enabled);
+        assert_eq!(ally.vitals.current.hp, 100);
+        assert!(!ally.poison.active[0]);
+        assert_eq!(ally.stat_modifiers, StatModifiers::default());
+        assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+
+        // Kill ally again and test single-target percentage revive spell (+50% of 200 = 100).
+        battle.actors[1].as_mut().unwrap().vitals.current.hp = 0;
+        battle.normalize_resources();
+        battle.timeline_mut().set_progress(1, 400, 0, false);
+        let spell_report = battle
+            .resolve_player_spell(0, 5301, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert!(spell_report.targets[0].hp_change >= 100);
+        assert!(battle.actor(1).unwrap().vitals.enabled);
+        assert_eq!(
+            battle.actor(1).unwrap().vitals.current.hp,
+            spell_report.targets[0].hp_change
+        );
+        assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+
+        // Kill ally again and test group revive spell: revives slot 1, heals slot 0,
+        // and preserves living slot 0's ATB progress (native 0x4f44b2 no-op on living roles).
+        battle.actors[1].as_mut().unwrap().vitals.current.hp = 0;
+        battle.normalize_resources();
+        battle.timeline_mut().set_progress(1, 600, 0, false);
+        battle.timeline_mut().set_progress(0, 750, 0, false);
+        let mut group = [false; ACTOR_SLOTS];
+        group[0] = true;
+        group[1] = true;
+        let group_report = battle
+            .resolve_player_spell(
+                0,
+                5302,
+                SpellTargets::Group(group),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(group_report.targets.len(), 2);
+        assert!(battle.actor(1).unwrap().vitals.enabled);
+        assert!(group_report.targets[1].hp_change >= 40);
+        assert_eq!(
+            battle.actor(1).unwrap().vitals.current.hp,
+            group_report.targets[1].hp_change
+        );
+        assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+        assert_eq!(
+            battle.actor(0).unwrap().vitals.current.hp,
+            150 + group_report.targets[0].hp_change
+        );
+        assert_eq!(battle.timeline().meter(0).unwrap().ready, 750);
+
+        // Kill ally again and test revive skill (+80 HP).
+        battle.actors[1].as_mut().unwrap().vitals.current.hp = 0;
+        battle.normalize_resources();
+        battle.timeline_mut().set_progress(1, 300, 0, false);
+        let skill_report = battle
+            .resolve_player_skill(0, 0x1030, SpellTargets::Single(1), Some(&inv), &data)
+            .unwrap();
+        assert!(skill_report.targets[0].hp_change >= 80);
+        assert!(battle.actor(1).unwrap().vitals.enabled);
+        assert_eq!(
+            battle.actor(1).unwrap().vitals.current.hp,
+            skill_report.targets[0].hp_change
+        );
+        assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ATTACK_ORACLE"]
     fn full_original_physical_actions_match_resources_meter_effects_and_rng() {
         compare_native_attacks("PAL3_ATTACK_ORACLE", "cases");
@@ -3048,5 +3474,279 @@ mod tests {
         assert_eq!(*battle.rng(), rng_before);
         assert_eq!(battle.roll_flee(0, true, false).unwrap(), true);
         assert_eq!(*battle.rng(), rng_before);
+    }
+
+    #[test]
+    fn hermit_and_dying_conditions_match_native_semantics() {
+        use crate::openpal3::states::magic::MagicState;
+        use fileformats::pal3::gdb::{MagicDefinition, RoleDefinition};
+
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        actors[1] = Some(actor());
+        actors[5] = Some(actor());
+
+        let make_spell = |id: u32, kind: u8, target_mode: u8, cond_idx: usize, cond_val: i16| {
+            let mut s = MagicDefinition {
+                id,
+                kind,
+                target_mode,
+                usable_by: [true; 5],
+                prerequisite: -1,
+                ..Default::default()
+            };
+            s.elements[0] = true;
+            s.conditions[cond_idx] = cond_val;
+            s
+        };
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&[
+            make_spell(9100, 1, 1, 22, 1), // Hermit on
+            make_spell(9101, 1, 1, 20, 1), // Physical barrier on
+            make_spell(9102, 2, 3, 23, 1), // Dying on (enemy cast)
+            make_spell(9103, 1, 1, 22, 2), // Hermit off
+        ]);
+
+        let mut magic = MagicState::default();
+        for id in [9100, 9101, 9103] {
+            assert!(magic.learn(0, id, &data));
+        }
+
+        let enemy_role = RoleDefinition {
+            spells: [9102, 0, 0, 0],
+            ..Default::default()
+        };
+        let enemy_profile = EnemyAiProfile::from_role(&enemy_role);
+
+        let mut battle =
+            BattleState::new(actors, Opening::Normal, 0x1234, 0).with_party_magic(magic);
+
+        // Pre-apply mutually exclusive states in 14..=22 on slot 1.
+        {
+            let ally = battle.actor_mut_for_test(1).unwrap();
+            ally.cannot_evade = true;
+            ally.double_damage = true;
+            assert!(ally.set_barrier_condition(1, 0, true));
+            assert!(ally.reflect);
+        }
+
+        // Spell with conditions[22] = 1 enables Hermit (5 turns) and clears 14..=22.
+        battle
+            .resolve_player_spell(0, 9100, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+
+        let ally = battle.actor(1).unwrap();
+        assert!(ally.vitals.invulnerable);
+        assert_eq!(ally.invulnerable_remaining, 5);
+        assert!(!ally.cannot_evade);
+        assert!(!ally.double_damage);
+        assert!(!ally.reflect);
+
+        // While Hermit is active, other conditions (barriers & Dying) are blocked (0x4f3e2b).
+        battle
+            .resolve_player_spell(0, 9101, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert!(!battle.actor(1).unwrap().physical_barrier);
+
+        let hp_before = battle.actor(1).unwrap().vitals.current.hp;
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9102,
+                SpellTargets::Single(1),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(battle.actor(1).unwrap().vitals.current.hp, hp_before);
+
+        // Expires after 5 turn completions.
+        for remaining in (1..=4).rev() {
+            battle.process_poison_turn(1).unwrap();
+            let ally = battle.actor(1).unwrap();
+            assert!(ally.vitals.invulnerable);
+            assert_eq!(ally.invulnerable_remaining, remaining);
+        }
+        battle.process_poison_turn(1).unwrap();
+        let ally = battle.actor(1).unwrap();
+        assert!(!ally.vitals.invulnerable);
+        assert_eq!(ally.invulnerable_remaining, 0);
+
+        // conditions[22] == 2 explicitly dispels active Hermit (state 23 bypasses lock).
+        battle
+            .resolve_player_spell(0, 9100, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert!(battle.actor(1).unwrap().vitals.invulnerable);
+        battle
+            .resolve_player_spell(0, 9103, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert!(!battle.actor(1).unwrap().vitals.invulnerable);
+        assert_eq!(battle.actor(1).unwrap().invulnerable_remaining, 0);
+
+        // Once Hermit is gone, Dying (conditions[23] == 1) clamps HP to max_hp / 10
+        // and does not raise HP if already below max_hp / 10.
+        let max_hp = battle.actor(1).unwrap().vitals.maximum.hp;
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9102,
+                SpellTargets::Single(1),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(battle.actor(1).unwrap().vitals.current.hp, max_hp / 10);
+
+        battle.actor_mut_for_test(1).unwrap().vitals.current.hp = 1;
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9102,
+                SpellTargets::Single(1),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(battle.actor(1).unwrap().vitals.current.hp, 1);
+    }
+
+    #[test]
+    fn seal_magic_seal_item_and_poison_immunity_match_native_semantics() {
+        use crate::openpal3::states::inventory::InventoryState;
+        use crate::openpal3::states::magic::MagicState;
+        use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition, RoleDefinition};
+
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        actors[1] = Some(actor());
+        actors[5] = Some(actor());
+
+        let make_spell = |id: u32, kind: u8, target_mode: u8, cond_idx: usize, cond_val: i16| {
+            let mut s = MagicDefinition {
+                id,
+                kind,
+                target_mode,
+                usable_by: [true; 5],
+                prerequisite: -1,
+                ..Default::default()
+            };
+            s.elements[0] = true;
+            s.conditions[cond_idx] = cond_val;
+            s
+        };
+        let make_item = |id: u32, cond_idx: usize, cond_val: i16| {
+            let mut item = ItemDefinition {
+                id,
+                category: 1,
+                use_context: 1,
+                use_scope: 1,
+                use_kind: 0,
+                ..Default::default()
+            };
+            item.conditions[cond_idx] = cond_val;
+            item
+        };
+        let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+            &[],
+            &[
+                make_spell(9200, 2, 3, 14, 1), // Seal Magic (state 15)
+                make_spell(9201, 2, 3, 15, 1), // Seal Item (state 16)
+                make_spell(9203, 2, 3, 0, 1),  // Water poison (state 1)
+                make_spell(9205, 1, 1, 15, 2), // Dispel Seal Item
+            ],
+            &[
+                make_item(9301, 25, 1), // Poison Immunity (state 26)
+                make_item(9302, 25, 2), // Dispel Poison Immunity
+            ],
+        );
+
+        let mut magic = MagicState::default();
+        assert!(magic.learn(0, 9205, &data));
+
+        let mut inv = InventoryState::default();
+        inv.add_stack(9301, 2);
+        inv.add_stack(9302, 2);
+
+        let enemy_role = RoleDefinition {
+            spells: [9200, 9201, 9203, 0],
+            ..Default::default()
+        };
+        let enemy_profile = EnemyAiProfile::from_role(&enemy_role);
+
+        let mut battle =
+            BattleState::new(actors, Opening::Normal, 0x1234, 0).with_party_magic(magic);
+
+        // State 15 (Seal Magic) enables `magic_sealed` and clears mutually exclusive `14..=23`.
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9200,
+                SpellTargets::Single(1),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(battle.actor(1).unwrap().native_condition(15), Some(true));
+        assert_eq!(battle.actor(1).unwrap().native_condition(16), Some(false));
+
+        // State 16 (Seal Item) enables `item_sealed` and clears state 15 (`0x4f3eaf`).
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9201,
+                SpellTargets::Single(1),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(battle.actor(1).unwrap().native_condition(15), Some(false));
+        assert_eq!(battle.actor(1).unwrap().native_condition(16), Some(true));
+
+        // State 26 (Poison Immunity via item) coexists with `14..=23` and blocks poison.
+        battle
+            .resolve_player_item(0, 9301, SpellTargets::Single(1), &mut inv, &data)
+            .unwrap();
+        assert_eq!(battle.actor(1).unwrap().native_condition(16), Some(true));
+        assert_eq!(battle.actor(1).unwrap().native_condition(26), Some(true));
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9203,
+                SpellTargets::Single(1),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert!(!battle.actor(1).unwrap().poison.active[0]);
+
+        // Dispel state 16 (spell) and state 26 (item) via `conditions[...] == 2`.
+        battle
+            .resolve_player_spell(0, 9205, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        battle
+            .resolve_player_item(0, 9302, SpellTargets::Single(1), &mut inv, &data)
+            .unwrap();
+        assert_eq!(battle.actor(1).unwrap().native_condition(16), Some(false));
+        assert_eq!(battle.actor(1).unwrap().native_condition(26), Some(false));
+
+        // AI respects `magic_sealed` (0x4f7608) and `item_sealed` (0x4f758b).
+        battle.actor_mut_for_test(0).unwrap().ai = PlayerAiStrategy {
+            enabled: true,
+            attack: false,
+            magic: true,
+            skill: false,
+            item: false,
+            negative: true,
+        };
+        battle.actor_mut_for_test(0).unwrap().magic_sealed = true;
+        assert_eq!(
+            super::super::ai::choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(super::super::ai::PlayerAiAction::Defend)
+        );
     }
 }

@@ -50,6 +50,28 @@ pub(super) fn ally_default(
     eligible: [bool; ACTOR_SLOTS],
     cures_poison: [bool; 5],
 ) -> Option<usize> {
+    ally_default_with_revive(battle, eligible, cures_poison, false)
+}
+
+pub(super) fn ally_default_with_revive(
+    battle: &BattleState,
+    eligible: [bool; ACTOR_SLOTS],
+    cures_poison: [bool; 5],
+    can_revive: bool,
+) -> Option<usize> {
+    if can_revive {
+        for slot in 0..5 {
+            if !eligible[slot] {
+                continue;
+            }
+            if let Some(actor) = battle.actor(slot)
+                && !actor.vitals.removed
+                && (!actor.vitals.enabled || actor.vitals.current.hp <= 0)
+            {
+                return Some(slot);
+            }
+        }
+    }
     if cures_poison.iter().any(|&cures| cures) {
         for slot in 0..5 {
             let Some(actor) = battle.actor(slot) else {
@@ -91,6 +113,29 @@ pub(super) fn item_ally_default(
     cures_poison: [bool; 5],
     restores_mp_only: bool,
 ) -> Option<usize> {
+    item_ally_default_with_revive(battle, eligible, cures_poison, restores_mp_only, false)
+}
+
+pub(super) fn item_ally_default_with_revive(
+    battle: &BattleState,
+    eligible: [bool; ACTOR_SLOTS],
+    cures_poison: [bool; 5],
+    restores_mp_only: bool,
+    can_revive: bool,
+) -> Option<usize> {
+    if can_revive {
+        for slot in 0..5 {
+            if !eligible[slot] {
+                continue;
+            }
+            if let Some(actor) = battle.actor(slot)
+                && !actor.vitals.removed
+                && (!actor.vitals.enabled || actor.vitals.current.hp <= 0)
+            {
+                return Some(slot);
+            }
+        }
+    }
     if cures_poison.iter().any(|&cures| cures) {
         for slot in 0..5 {
             let Some(actor) = battle.actor(slot) else {

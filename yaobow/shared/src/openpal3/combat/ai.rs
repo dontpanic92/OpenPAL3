@@ -330,7 +330,14 @@ pub fn choose_player_ai_action(
     if !actor.ai.enabled || actor.unsupported_turn_effects {
         return None;
     }
-    let strategy = actor.ai;
+    let mut strategy = actor.ai;
+    // Native `0x4f7608` (state 15 = seal magic) and `0x4f758b` (state 16 = seal item).
+    if actor.magic_sealed {
+        strategy.magic = false;
+    }
+    if actor.item_sealed {
+        strategy.item = false;
+    }
 
     let living_enemies: Vec<usize> = (5..ACTOR_SLOTS)
         .filter(|&slot| {
@@ -362,6 +369,59 @@ pub fn choose_player_ai_action(
     if strategy.negative
         && let Some(data) = data
     {
+        // Native `0x4f5adc`/`0x4f5def`/`0x4f60da` give `CanRevive` (`conditions[24] == 2`)
+        // a +100000 priority bonus whenever a party ally is dead (`!enabled || hp <= 0`).
+        let dead_ally = (0..5).find(|&slot| {
+            battle.actor(slot).is_some_and(|a| {
+                !a.vitals.removed && (!a.vitals.enabled || a.vitals.current.hp <= 0)
+            })
+        });
+        if let Some(ally) = dead_ally {
+            let revive_party_targets = SpellTargets::Group(std::array::from_fn(|slot| {
+                slot < 5 && battle.actor(slot).is_some_and(|a| !a.vitals.removed)
+            }));
+            if strategy.skill
+                && let Some(magic) = battle.party_magic()
+                && let Some(choice) = pick_player_revive_skill(
+                    battle,
+                    source,
+                    ally,
+                    revive_party_targets,
+                    magic,
+                    inventory,
+                    data,
+                )
+            {
+                return Some(choice);
+            }
+            if strategy.magic
+                && let Some(magic) = battle.party_magic()
+                && let Some(choice) = pick_player_revive_spell(
+                    battle,
+                    source,
+                    ally,
+                    revive_party_targets,
+                    magic,
+                    data,
+                )
+            {
+                return Some(choice);
+            }
+            if strategy.item
+                && let Some(inventory) = inventory
+                && let Some(choice) = pick_player_revive_item(
+                    battle,
+                    source,
+                    ally,
+                    revive_party_targets,
+                    inventory,
+                    data,
+                )
+            {
+                return Some(choice);
+            }
+        }
+
         let injured_ally = (0..5)
             .filter_map(|slot| {
                 let a = battle.actor(slot)?;
@@ -496,6 +556,100 @@ pub fn choose_player_ai_action(
     }
 
     Some(PlayerAiAction::Defend)
+}
+
+fn pick_player_revive_skill(
+    battle: &BattleState,
+    source: usize,
+    ally: usize,
+    party_targets: SpellTargets,
+    magic: &crate::openpal3::states::magic::MagicState,
+    inventory: Option<&InventoryState>,
+    data: &StatsData,
+) -> Option<PlayerAiAction> {
+    for row in spell_selection::skill_rows(data, magic, battle, source, inventory) {
+        if !row.enabled || row.definition.conditions[24] != 2 {
+            continue;
+        }
+        let targets = match row.definition.target_mode {
+            1 => SpellTargets::Single(ally),
+            2 => party_targets,
+            _ => continue,
+        };
+        if battle
+            .validate_player_skill(source, row.definition.id, targets, inventory, data)
+            .is_ok()
+        {
+            return Some(PlayerAiAction::Skill {
+                skill_id: row.definition.id,
+                targets,
+            });
+        }
+    }
+    None
+}
+
+fn pick_player_revive_spell(
+    battle: &BattleState,
+    source: usize,
+    ally: usize,
+    party_targets: SpellTargets,
+    magic: &crate::openpal3::states::magic::MagicState,
+    data: &StatsData,
+) -> Option<PlayerAiAction> {
+    for group in spell_selection::rows(data, magic, source) {
+        for row in group {
+            let def = row.definition;
+            if def.kind != 1 || def.conditions[24] != 2 {
+                continue;
+            }
+            let targets = match def.target_mode {
+                1 => SpellTargets::Single(ally),
+                2 => party_targets,
+                _ => continue,
+            };
+            if battle
+                .validate_player_spell(source, def.id, targets, data, true)
+                .is_ok()
+            {
+                return Some(PlayerAiAction::Spell {
+                    spell_id: def.id,
+                    targets,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn pick_player_revive_item(
+    battle: &BattleState,
+    source: usize,
+    ally: usize,
+    party_targets: SpellTargets,
+    inventory: &InventoryState,
+    data: &StatsData,
+) -> Option<PlayerAiAction> {
+    for row in spell_selection::item_rows(data, inventory, 0) {
+        if !row.enabled || row.definition.conditions[24] != 2 {
+            continue;
+        }
+        let targets = match row.definition.use_scope {
+            1 => SpellTargets::Single(ally),
+            2 => party_targets,
+            _ => continue,
+        };
+        if battle
+            .validate_player_item(source, row.definition.id, targets, inventory, data)
+            .is_ok()
+        {
+            return Some(PlayerAiAction::Item {
+                item_id: row.definition.id,
+                targets,
+            });
+        }
+    }
+    None
 }
 
 fn pick_player_heal_skill(
@@ -1068,6 +1222,162 @@ mod tests {
         assert_eq!(
             choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
             Some(PlayerAiAction::Defend)
+        );
+    }
+
+    #[test]
+    fn player_ai_prioritizes_reviving_dead_allies_under_negative_strategy() {
+        use crate::openpal3::{
+            combat::{battle::PlayerAiStrategy, timeline::Opening},
+            states::magic::MagicState,
+        };
+        use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+        let mut actors = std::array::from_fn(|_| None);
+        let mut hero = actor();
+        hero.vitals.current.mp = 50;
+        hero.vitals.current.qi = 50;
+        hero.vitals.maximum.mp = 50;
+        hero.vitals.maximum.qi = 50;
+        let mut dead_ally = actor();
+        dead_ally.vitals.current.hp = 0;
+        let mut injured_ally = actor();
+        injured_ally.vitals.current.hp = 40; // < 50% of 100
+        let enemy5 = actor();
+        actors[0] = Some(hero);
+        actors[1] = Some(dead_ally);
+        actors[2] = Some(injured_ally);
+        actors[5] = Some(enemy5);
+
+        let mut heal_skill = MagicDefinition::default();
+        heal_skill.id = 0x1010;
+        heal_skill.name = "heal_skill".to_owned();
+        heal_skill.kind = 0;
+        heal_skill.target_mode = 1;
+        heal_skill.usable_by = [true; 5];
+        heal_skill.mp_cost = 10;
+        heal_skill.prerequisite = -1;
+        heal_skill.resource_amounts[0] = 80;
+        heal_skill.elements[0] = true;
+
+        let mut revive_skill = MagicDefinition::default();
+        revive_skill.id = 0x1030;
+        revive_skill.name = "revive_skill".to_owned();
+        revive_skill.kind = 0;
+        revive_skill.target_mode = 1;
+        revive_skill.usable_by = [true; 5];
+        revive_skill.mp_cost = 10;
+        revive_skill.prerequisite = -1;
+        revive_skill.resource_amounts[0] = 80;
+        revive_skill.conditions[24] = 2;
+        revive_skill.elements[0] = true;
+
+        let mut revive_spell = MagicDefinition::default();
+        revive_spell.id = 5301;
+        revive_spell.name = "revive_spell".to_owned();
+        revive_spell.kind = 1;
+        revive_spell.target_mode = 1;
+        revive_spell.usable_by = [true; 5];
+        revive_spell.mp_cost = 10;
+        revive_spell.prerequisite = -1;
+        revive_spell.resource_amounts[0] = 80;
+        revive_spell.conditions[24] = 2;
+        revive_spell.elements[0] = true;
+
+        let mut revive_item = ItemDefinition::default();
+        revive_item.id = 6301;
+        revive_item.name = "revive_item".to_owned();
+        revive_item.category = 1;
+        revive_item.use_scope = 1;
+        revive_item.use_context = 1;
+        revive_item.amounts[0] = 80;
+        revive_item.conditions[24] = 2;
+
+        let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+            &[],
+            &[heal_skill, revive_skill, revive_spell],
+            &[revive_item],
+        );
+
+        let mut magic = MagicState::default();
+        magic.learn(0, 0x1010, &data);
+        magic.learn(0, 0x1030, &data);
+        magic.learn(0, 5301, &data);
+
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 100).with_party_magic(magic);
+        battle.normalize_resources();
+        assert!(!battle.actor(1).unwrap().vitals.enabled);
+
+        let mut inv = InventoryState::default();
+        inv.add_stack(6301, 2);
+
+        // Target selection & default highlighting prefer the dead ally when `can_revive == true`.
+        let eligible = spell_selection::eligible_for_mode_with_revive(&battle, 1, true);
+        assert!(eligible[1]);
+        assert_eq!(
+            target_selection::ally_default_with_revive(&battle, eligible, [false; 5], true),
+            Some(1)
+        );
+        assert!(!spell_selection::eligible_for_mode_with_revive(&battle, 1, false)[1]);
+
+        // Revive skill beats living-ally heal skill.
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: true,
+                magic: true,
+                skill: true,
+                item: true,
+                negative: true,
+                enabled: true,
+            },
+        );
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Skill {
+                skill_id: 0x1030,
+                targets: SpellTargets::Single(1),
+            })
+        );
+
+        // Without skill, picks revive spell.
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: true,
+                magic: true,
+                skill: false,
+                item: true,
+                negative: true,
+                enabled: true,
+            },
+        );
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Spell {
+                spell_id: 5301,
+                targets: SpellTargets::Single(1),
+            })
+        );
+
+        // Without skill/magic, picks revive item.
+        battle.set_actor_ai(
+            0,
+            PlayerAiStrategy {
+                attack: true,
+                magic: false,
+                skill: false,
+                item: true,
+                negative: true,
+                enabled: true,
+            },
+        );
+        assert_eq!(
+            choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
+            Some(PlayerAiAction::Item {
+                item_id: 6301,
+                targets: SpellTargets::Single(1),
+            })
         );
     }
 
