@@ -197,23 +197,11 @@ impl SwapChain {
         objects: &[Rc<VulkanRenderObject>],
         dub_manager: &DrawFrame,
     ) {
-        let mut material_index: std::collections::HashMap<MaterialKey, usize> =
-            std::collections::HashMap::new();
-        let mut materials: Vec<*const super::material::VulkanMaterial> = vec![];
-        let mut groups: Vec<Vec<Rc<VulkanRenderObject>>> = vec![];
-        for obj in objects {
-            let key = *obj.material().key();
-            if let Some(&idx) = material_index.get(&key) {
-                groups[idx].push(obj.clone());
-            } else {
-                material_index.insert(key, materials.len());
-                self.pipeline_manager
-                    .create_pipeline_if_not_exist(obj.material());
-                materials.push(obj.material() as *const _);
-                groups.push(vec![obj.clone()]);
-            }
-        }
-        self.draw_groups(command_buffer, &materials, &groups, dub_manager);
+        // Opaque and cutout buckets are pre-sorted by `(MaterialKey,
+        // material_ptr)` in `FrameScratch::bucketize_visible`, so a single
+        // zero-allocation linear pass minimizes both pipeline and Set-3
+        // material-params rebinds without allocating temporary HashMaps/Vecs.
+        self.draw_bucket_slice(command_buffer, objects, dub_manager);
     }
 
     pub(super) fn draw_bucket_ordered(
@@ -222,137 +210,98 @@ impl SwapChain {
         objects: &[Rc<VulkanRenderObject>],
         dub_manager: &DrawFrame,
     ) {
-        // Preserve caller-supplied order; only consolidate consecutive
-        // objects that share a MaterialKey. Required for back-to-front
-        // correctness on translucent geometry.
-        let mut materials: Vec<*const super::material::VulkanMaterial> = vec![];
-        let mut groups: Vec<Vec<Rc<VulkanRenderObject>>> = vec![];
-        let mut last_key: Option<MaterialKey> = None;
-        for obj in objects {
-            let key = *obj.material().key();
-            if Some(key) != last_key {
-                self.pipeline_manager
-                    .create_pipeline_if_not_exist(obj.material());
-                materials.push(obj.material() as *const _);
-                groups.push(vec![obj.clone()]);
-                last_key = Some(key);
-            } else {
-                groups.last_mut().unwrap().push(obj.clone());
-            }
-        }
-        self.draw_groups(command_buffer, &materials, &groups, dub_manager);
+        // Preserve caller-supplied back-to-front order for translucent
+        // geometry, consolidating consecutive identical pipelines/materials.
+        self.draw_bucket_slice(command_buffer, objects, dub_manager);
     }
 
-    /// Inner-loop draw helper. Assumes set 0 (per-frame) has already
-    /// been bound by `bind_per_frame_set_if_any` and remains valid for
+    /// Zero-allocation inner-loop draw helper. Assumes set 0 (per-frame) has
+    /// already been bound by `bind_per_frame_set_if_any` and remains valid for
     /// the whole render pass.
     ///
     /// Rebind cadence:
-    ///   - **Pipeline**: once per group (each group shares one
-    ///     `MaterialKey` ⇒ one pipeline).
-    ///   - **Set 3** (per-material UBO): only when the
-    ///     `VulkanMaterial` pointer changes inside a group. Multiple
-    ///     distinct materials can share the same `MaterialKey`
-    ///     (PAL4 water UV animation forces unique materials per
-    ///     animated object via `make_unique`), so we re-bind set 3
-    ///     against this object's own material.
-    ///   - **Sets 1 + 2** (dub + per-object): bound together every
-    ///     draw with `firstSet = 1`, `descriptorSetCount = 2` and the
-    ///     dub's dynamic offset. Set 1's descriptor type is
-    ///     `UNIFORM_BUFFER_DYNAMIC` so the offset must be supplied
-    ///     per draw.
-    ///   - **Vertex / index buffers**: skipped when the previous
-    ///     object used the same `vk::Buffer` handle.
-    fn draw_groups(
+    ///   - **Pipeline**: only when `MaterialKey` changes.
+    ///   - **Set 3** (per-material UBO): only when the `VulkanMaterial`
+    ///     pointer changes (or right after a pipeline change).
+    ///   - **Sets 1 + 2** (dub + per-object): bound together every draw with
+    ///     `firstSet = 1`, `descriptorSetCount = 2` and the dub's dynamic
+    ///     offset.
+    ///   - **Vertex / index buffers**: skipped when the previous object used
+    ///     the same `vk::Buffer` handle.
+    fn draw_bucket_slice(
         &mut self,
         command_buffer: vk::CommandBuffer,
-        materials: &[*const super::material::VulkanMaterial],
-        groups: &[Vec<Rc<VulkanRenderObject>>],
+        objects: &[Rc<VulkanRenderObject>],
         dub_manager: &DrawFrame,
     ) {
+        let mut last_key: Option<MaterialKey> = None;
+        let mut pipeline_layout = vk::PipelineLayout::null();
         let mut last_material_ptr: *const super::material::VulkanMaterial = std::ptr::null();
         let mut last_vertex_buffer: vk::Buffer = vk::Buffer::null();
         let mut last_index_buffer: vk::Buffer = vk::Buffer::null();
 
-        for (index, object_group) in groups.iter().enumerate() {
-            // SAFETY: each pointer originates from `obj.material()` whose
-            // lifetime is bound to `objects` (still on the stack of the
-            // caller's `record_command_buffers` invocation).
-            let group_material = unsafe { &*materials[index] };
-            let pipeline = self.pipeline_manager.get_pipeline(group_material.key());
-            let pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
+        for object in objects {
+            let object_material = object.material();
+            let key = *object_material.key();
+            if Some(key) != last_key {
+                self.pipeline_manager
+                    .create_pipeline_if_not_exist(object_material);
+                let pipeline = self.pipeline_manager.get_pipeline(&key);
+                pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
+                self.device.cmd_bind_pipeline(
+                    command_buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.vk_pipeline(),
+                );
+                last_key = Some(key);
+                last_material_ptr = std::ptr::null();
+            }
 
-            self.device.cmd_bind_pipeline(
-                command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline.vk_pipeline(),
-            );
+            let index_buffer = object.index_buffer();
+            let vb = dub_manager.vertex_buffer(object);
+            let ib = index_buffer.vk_buffer();
+            if vb != last_vertex_buffer {
+                self.device
+                    .cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
+                last_vertex_buffer = vb;
+            }
+            if ib != last_index_buffer {
+                self.device
+                    .cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
+                last_index_buffer = ib;
+            }
 
-            // A new pipeline can disturb sets 2/3 bound under a previous
-            // pipeline layout if its set-2 layout differs. We always
-            // rebind set 2 + set 3 below for the first object of the
-            // group, so just clear the trackers.
-            last_material_ptr = std::ptr::null();
-
-            for object in object_group {
-                let index_buffer = object.index_buffer();
-                let vb = dub_manager.vertex_buffer(object);
-                let ib = index_buffer.vk_buffer();
-                if vb != last_vertex_buffer {
-                    self.device
-                        .cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
-                    last_vertex_buffer = vb;
-                }
-                if ib != last_index_buffer {
-                    self.device
-                        .cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
-                    last_index_buffer = ib;
-                }
-
-                // `MaterialKey`-grouping above only consolidates pipeline
-                // state (program/blend/depth/cull). Multiple distinct
-                // materials with the same key share a group — they share
-                // the pipeline but each still owns its own per-material
-                // UBO (tint / alpha_ref / uv_xform). Read the per-material
-                // descriptor from THIS object's material, not the group's
-                // representative, otherwise runtime per-material mutations
-                // (e.g. PAL4 water UV animation) silently leak onto every
-                // other render object sharing the key — typically every
-                // textured opaque mesh in the scene.
-                let object_material = object.material();
-                let object_material_ptr = object_material as *const super::material::VulkanMaterial;
-                if object_material_ptr != last_material_ptr {
-                    self.device.cmd_bind_descriptor_sets(
-                        command_buffer,
-                        vk::PipelineBindPoint::GRAPHICS,
-                        pipeline_layout,
-                        3,
-                        &[dub_manager.material_descriptor_set(object_material)],
-                        &[],
-                    );
-                    last_material_ptr = object_material_ptr;
-                }
-
+            let object_material_ptr = object_material as *const super::material::VulkanMaterial;
+            if object_material_ptr != last_material_ptr {
                 self.device.cmd_bind_descriptor_sets(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline_layout,
-                    1,
-                    &[dub_manager.descriptor_set(), object.vk_descriptor_set()],
-                    &[dub_manager.get_offset(object.dub_index()) as u32],
+                    3,
+                    &[dub_manager.material_descriptor_set(object_material)],
+                    &[],
                 );
-                self.device.cmd_draw_indexed(
-                    command_buffer,
-                    index_buffer.element_count(),
-                    1,
-                    0,
-                    0,
-                    0,
-                );
+                last_material_ptr = object_material_ptr;
             }
+
+            self.device.cmd_bind_descriptor_sets(
+                command_buffer,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline_layout,
+                1,
+                &[dub_manager.descriptor_set(), object.vk_descriptor_set()],
+                &[dub_manager.get_offset(object.dub_index()) as u32],
+            );
+            self.device.cmd_draw_indexed(
+                command_buffer,
+                index_buffer.element_count(),
+                1,
+                0,
+                0,
+                0,
+            );
         }
 
-        // Suppress unused warning when no draws happened.
         let _ = last_material_ptr;
     }
 }

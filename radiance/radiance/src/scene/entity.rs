@@ -29,6 +29,7 @@ pub struct CoreEntityProps {
     name: String,
     tags: HashSet<String>,
     world_transform: Transform,
+    last_local_version: u64,
     children: Vec<ComRc<IEntity>>,
     visible: bool,
     enabled: bool,
@@ -57,6 +58,7 @@ impl CoreEntity {
                 name,
                 tags: HashSet::new(),
                 world_transform: Transform::new(),
+                last_local_version: 0,
                 children: vec![],
                 visible,
                 enabled: true,
@@ -64,6 +66,10 @@ impl CoreEntity {
                 rendering_component: None,
             }),
         }
+    }
+
+    pub(crate) fn invalidate_world_transform(&self) {
+        self.props_mut().last_local_version = 0;
     }
 
     pub fn props(&self) -> Ref<'_, CoreEntityProps> {
@@ -87,6 +93,7 @@ impl CoreEntity {
     }
 
     fn attach_child_immediate(&self, child: ComRc<IEntity>) {
+        child.inner::<CoreEntity>().invalidate_world_transform();
         self.props_mut().children.push(child);
     }
 
@@ -202,16 +209,59 @@ impl CoreEntity {
         self.props().world_transform.clone()
     }
 
-    pub fn update_world_transform(&self, parent_transform: &Transform) {
-        let mut props = self.props_mut();
+    pub(crate) fn update_fast(&self, delta_sec: f32) {
+        let has_updatable = self.components.has_updatable();
+        let children_len = {
+            let props = self.props();
+            if !props.enabled {
+                return;
+            }
+            props.children.len()
+        };
+        if !has_updatable && children_len == 0 {
+            return;
+        }
 
-        props.world_transform.set_matrix(Mat44::multiplied(
-            parent_transform.matrix(),
-            self.transform.borrow().matrix(),
-        ));
+        let guard = self.mutations.iter_guard();
+        for i in 0..children_len {
+            let child = { self.props().children[i].clone() };
+            child.inner::<CoreEntity>().update_fast(delta_sec);
+        }
+        if has_updatable {
+            self.components
+                .dispatch_each(|component| component.on_updating(delta_sec));
+        }
+        drop(guard);
+        if !self.mutations.is_iterating() {
+            self.drain_pending();
+        }
+    }
+
+    pub fn update_world_transform(&self, parent_transform: &Transform) {
+        self.update_world_transform_inner(parent_transform, true);
+    }
+
+    pub(crate) fn update_world_transform_root(&self, identity: &Transform) {
+        self.update_world_transform_inner(identity, false);
+    }
+
+    fn update_world_transform_inner(&self, parent_transform: &Transform, parent_dirty: bool) {
+        let local = self.transform.borrow();
+        let local_version = local.version();
+        let mut props = self.props_mut();
+        let dirty = parent_dirty || props.last_local_version != local_version;
+        if dirty {
+            props.world_transform.set_matrix(Mat44::multiplied(
+                parent_transform.matrix(),
+                local.matrix(),
+            ));
+            props.last_local_version = local_version;
+        }
+        drop(local);
 
         for e in &props.children {
-            e.update_world_transform(&props.world_transform);
+            e.inner::<CoreEntity>()
+                .update_world_transform_inner(&props.world_transform, dirty);
         }
     }
 
@@ -345,48 +395,7 @@ impl IEntityImpl for CoreEntity {
     }
 
     fn update(&self, delta_sec: f32) -> crosscom::Void {
-        if !self.enabled() {
-            return;
-        }
-
-        // Fast path for leaf entities with no work to do. Skinned
-        // mesh bones are the canonical example: each bone is an
-        // entity with no components and no children, just a
-        // transform — they exist solely as scene-graph anchors for
-        // `update_world_transform`. PAL4's Q04C hub block has
-        // ~14K such entities (4 party + 40+ NPCs × ~50 bones
-        // each, plus GOB anchors). Without this short-circuit the
-        // per-frame walk pays an `iter_guard`, a `dispatch_each`
-        // call (which does its own `len() == 0` check after
-        // borrowing the components map), and a drain check for
-        // every one of them.
-        //
-        // `components.is_empty()` and `props().children.is_empty()`
-        // are both single `RefCell::borrow()` + Vec/IndexMap
-        // emptiness check — cheaper than the full guard +
-        // dispatch path they're replacing.
-        let has_components = !self.components.is_empty();
-        let has_children = !self.props().children.is_empty();
-        if !has_components && !has_children {
-            return;
-        }
-
-        let guard = self.mutations.iter_guard();
-        if has_children {
-            let children_len = self.props().children.len();
-            for i in 0..children_len {
-                let child = { self.props().children[i].clone() };
-                child.update(delta_sec);
-            }
-        }
-        if has_components {
-            self.components
-                .dispatch_each(|component| component.on_updating(delta_sec));
-        }
-        drop(guard);
-        if !self.mutations.is_iterating() {
-            self.drain_pending();
-        }
+        self.update_fast(delta_sec);
     }
 
     fn visible(&self) -> bool {

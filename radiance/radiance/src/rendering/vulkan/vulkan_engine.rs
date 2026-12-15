@@ -273,8 +273,6 @@ impl RenderingEngine for VulkanRenderingEngine {
             return;
         }
         let entities = scene.visible_entities();
-        super::culling::update_camera_clips(&entities, &scene.camera());
-        target.draw_frame_mut().prepare(&entities);
 
         // Build opaque / cutout / transparent buckets (mirrors `render_objects`).
         let (camera_view, camera_proj) = {
@@ -286,7 +284,13 @@ impl RenderingEngine for VulkanRenderingEngine {
         };
 
         // Editor render-target preview doesn't run a shadow pass.
-        self.scratch.bucketize_visible(&entities, &scene.camera());
+        self.scratch
+            .bucketize_visible(&entities, &scene.camera(), false);
+        target.draw_frame_mut().prepare_visible_with_quads(
+            &self.scratch.visible_for_prepare,
+            &[],
+            &[],
+        );
 
         // Update target's per-frame UBO with the scene's camera + lights.
         let mut ubo = PerFrameUniformBuffer::new(&camera_view, &camera_proj);
@@ -755,9 +759,41 @@ impl VulkanRenderingEngine {
         let frame = self.current_frame;
         self.device
             .wait_for_fences(&[self.in_flight_fences[frame]], true, u64::MAX)?;
-        if let Some(camera) = camera {
-            super::culling::update_camera_clips(&entities, camera);
+
+        // Shadows run only when the scene has a directional sun (and a camera
+        // to derive the light frustum focus from).
+        let shadows_enabled = camera.is_some() && lighting.2.is_some() && lighting.4;
+
+        // Cull and bucketize visible render objects BEFORE preparing per-frame
+        // UBOs so off-screen geometry skips matrix uploads and material/object
+        // bookkeeping entirely.
+        if let Some(cam) = camera {
+            self.scratch
+                .bucketize_visible(&entities, cam, shadows_enabled);
+        } else {
+            self.scratch.clear_scene();
         }
+
+        // Directional CSM: fit one light frustum per camera-view cascade and
+        // cull the shadow casters against each cascade's light-space volume
+        // BEFORE preparing `DrawFrame` so surviving casters get their shadow
+        // matrices uploaded too.
+        let cascade_data = if shadows_enabled {
+            let (Some(cam), Some((sun_dir, _))) = (camera, lighting.2) else {
+                unreachable!()
+            };
+            let (matrices, splits, volumes) = super::culling::compute_cascades(
+                cam,
+                Vec3::new(sun_dir[0], sun_dir[1], sun_dir[2]),
+                self.scratch.caster_band,
+            );
+            self.scratch.cull_shadow_casters(&volumes);
+            Some((matrices, splits))
+        } else {
+            self.scratch.clear_shadow_casters();
+            None
+        };
+
         let quads = std::mem::take(&mut self.pending_quads)
             .into_iter()
             .map(|draw| {
@@ -768,7 +804,11 @@ impl VulkanRenderingEngine {
             })
             .collect::<Vec<_>>();
         let updated_vros = crate::perf::time("vulkan.render.ubo_update_total_ns", || {
-            self.draw_frames[frame].prepare_with_quads(&entities, &quads)
+            self.draw_frames[frame].prepare_visible_with_quads(
+                &self.scratch.visible_for_prepare,
+                &self.scratch.shadow_for_prepare,
+                &quads,
+            )
         });
         crate::perf::gauge("vulkan.render.updated_vros", updated_vros);
 
@@ -796,44 +836,6 @@ impl VulkanRenderingEngine {
             self.device.wait_for_fences(&[prev_fence], true, u64::MAX)?;
         }
         self.images_in_flight[image_index as usize] = self.in_flight_fences[frame];
-
-        // Build the visible render-object list, pairing each render
-        // object with its owning entity's world matrix and a stable
-        // ordinal so transparent sorting can compute per-object centroid
-        // distance against the camera (instead of per-entity, which
-        // would tie every sub-mesh of a single dff together).
-        //
-        // When there's no scene (camera is None) entities is empty, so
-        // skip bucketization entirely and clear the scratch buckets so
-        // the empty 3D pass just clears the framebuffer.
-        if let Some(cam) = camera {
-            self.scratch.bucketize_visible(&entities, cam);
-        } else {
-            self.scratch.clear_scene();
-        }
-
-        // Shadows run only when the scene has a directional sun (and a camera
-        // to derive the light frustum focus from).
-        let shadows_enabled = camera.is_some() && lighting.2.is_some() && lighting.4;
-
-        // Directional CSM: fit one light frustum per camera-view cascade and
-        // cull the shadow casters against each cascade's light-space volume
-        // BEFORE recording the depth pass.
-        let cascade_data = if shadows_enabled {
-            let (Some(cam), Some((sun_dir, _))) = (camera, lighting.2) else {
-                unreachable!()
-            };
-            let (matrices, splits, volumes) = super::culling::compute_cascades(
-                cam,
-                Vec3::new(sun_dir[0], sun_dir[1], sun_dir[2]),
-                self.scratch.caster_band,
-            );
-            self.scratch.cull_shadow_casters(&volumes);
-            Some((matrices, splits))
-        } else {
-            self.scratch.clear_shadow_casters();
-            None
-        };
 
         let command_buffer = swapchain!()
             .record_command_buffers(

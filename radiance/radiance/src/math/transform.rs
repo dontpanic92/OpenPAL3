@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transform {
     mat: Mat44,
+    #[serde(skip, default = "default_transform_version")]
+    version: u64,
+}
+
+fn default_transform_version() -> u64 {
+    1
 }
 
 impl Transform {
@@ -13,11 +19,25 @@ impl Transform {
     pub fn new() -> Self {
         Self {
             mat: Mat44::new_identity(),
+            version: 1,
         }
     }
 
     pub fn from_matrix(mat: Mat44) -> Self {
-        Self { mat }
+        Self { mat, version: 1 }
+    }
+
+    #[inline]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    #[inline]
+    fn bump_version(&mut self) {
+        self.version = self.version.wrapping_add(1);
+        if self.version == 0 {
+            self.version = 1;
+        }
     }
 
     pub fn matrix(&self) -> &Mat44 {
@@ -47,6 +67,7 @@ impl Transform {
 
     pub fn set_matrix(&mut self, mat: Mat44) -> &mut Self {
         self.mat = mat;
+        self.bump_version();
         self
     }
 
@@ -54,6 +75,7 @@ impl Transform {
         self.mat[0][3] = pos.x;
         self.mat[1][3] = pos.y;
         self.mat[2][3] = pos.z;
+        self.bump_version();
         self
     }
 
@@ -67,6 +89,7 @@ impl Transform {
         self.mat[2][0] = 0.;
         self.mat[2][1] = 0.;
         self.mat[2][2] = 1.;
+        self.bump_version();
         self
     }
 
@@ -143,6 +166,7 @@ impl Transform {
         self.mat[2][1] = up.z;
         self.mat[2][2] = forward.z;
 
+        self.bump_version();
         self
     }
 
@@ -211,6 +235,7 @@ impl Transform {
             self.mat = Mat44::multiplied(&mat, &self.mat);
         }
 
+        self.bump_version();
         self
     }
 }

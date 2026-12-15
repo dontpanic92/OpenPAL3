@@ -12,50 +12,66 @@ use super::{
 use crate::{
     comdef::{IEntity, IEntityExt},
     math::{Mat44, Vec3},
-    rendering::{BlendMode, RenderObject, RenderingComponent},
+    rendering::{BlendMode, RenderObject},
     scene::Camera,
 };
 
-type CasterCandidate = (Rc<VulkanRenderObject>, Option<([f32; 3], [f32; 3])>);
+type CasterCandidate = (Rc<VulkanRenderObject>, Option<([f32; 3], [f32; 3])>, Mat44);
+
+#[inline]
+fn material_sort_key(obj: &VulkanRenderObject) -> (u8, u8, u8, u8, usize) {
+    let mat = obj.material();
+    let key = mat.key();
+    (
+        key.program as u8,
+        key.blend as u8,
+        key.depth as u8,
+        key.cull as u8,
+        mat as *const _ as usize,
+    )
+}
 
 /// Per-frame scratch storage hoisted onto `VulkanRenderingEngine` so each pass
 /// reuses the prior frame's capacity instead of allocating fresh `Vec`s every
 /// frame.
 pub(super) struct FrameScratch {
-    components: Vec<(Rc<RenderingComponent>, Mat44)>,
     pub(super) opaque: Vec<Rc<VulkanRenderObject>>,
     pub(super) cutout: Vec<Rc<VulkanRenderObject>>,
     transparent: Vec<(f32, usize, usize, Rc<VulkanRenderObject>)>,
     pub(super) transparent_ordered: Vec<Rc<VulkanRenderObject>>,
+    pub(super) visible_for_prepare: Vec<(Rc<VulkanRenderObject>, Mat44)>,
     caster_candidates_opaque: Vec<CasterCandidate>,
     caster_candidates_cutout: Vec<CasterCandidate>,
     pub(super) shadow_casters: Vec<Vec<Rc<VulkanRenderObject>>>,
+    pub(super) shadow_for_prepare: Vec<(Rc<VulkanRenderObject>, Mat44)>,
     pub(super) caster_band: Option<(f32, f32)>,
 }
 
 impl FrameScratch {
     pub(super) fn new() -> Self {
         Self {
-            components: Vec::new(),
             opaque: Vec::new(),
             cutout: Vec::new(),
             transparent: Vec::new(),
             transparent_ordered: Vec::new(),
+            visible_for_prepare: Vec::new(),
             caster_candidates_opaque: Vec::new(),
             caster_candidates_cutout: Vec::new(),
             shadow_casters: (0..CASCADE_COUNT).map(|_| Vec::new()).collect(),
+            shadow_for_prepare: Vec::new(),
             caster_band: None,
         }
     }
 
     pub(super) fn clear_scene(&mut self) {
-        self.components.clear();
         self.opaque.clear();
         self.cutout.clear();
         self.transparent.clear();
         self.transparent_ordered.clear();
+        self.visible_for_prepare.clear();
         self.caster_candidates_opaque.clear();
         self.caster_candidates_cutout.clear();
+        self.shadow_for_prepare.clear();
         self.caster_band = None;
     }
 
@@ -63,18 +79,18 @@ impl FrameScratch {
         for list in &mut self.shadow_casters {
             list.clear();
         }
+        self.shadow_for_prepare.clear();
     }
 
-    pub(super) fn bucketize_visible(&mut self, entities: &[ComRc<IEntity>], camera: &Camera) {
+    pub(super) fn bucketize_visible(
+        &mut self,
+        entities: &[ComRc<IEntity>],
+        camera: &Camera,
+        shadows_enabled: bool,
+    ) {
         self.clear_scene();
 
-        for entity in entities {
-            if let Some(rc) = entity.get_rendering_component() {
-                self.components
-                    .push((rc, entity.world_transform().matrix().clone()));
-            }
-        }
-
+        let eye = camera.transform().position();
         let camera_world = {
             let m = camera.transform().matrix();
             [m[0][3], m[1][3], m[2][3]]
@@ -91,16 +107,36 @@ impl FrameScratch {
 
         let mut culled_count: u64 = 0;
         let mut total_count: u64 = 0;
-        for (entity_idx, (rendering, world)) in self.components.iter().enumerate() {
+        for (entity_idx, entity) in entities.iter().enumerate() {
+            let Some(rendering) = entity.get_rendering_component() else {
+                continue;
+            };
+            let world = *entity.world_transform().matrix();
             let m = world.floats();
+            let shadow_mat = if shadows_enabled {
+                if entity
+                    .get_component(crate::comdef::IBillboardComponent::uuid())
+                    .is_some()
+                {
+                    crate::components::billboard::billboard_shadow_matrix(
+                        &world,
+                        entity.transform().borrow().matrix(),
+                    )
+                } else {
+                    world
+                }
+            } else {
+                world
+            };
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
+                vro.update_camera_clip(&world, &eye);
                 if vro.camera_clipped() {
                     continue;
                 }
                 total_count += 1;
                 let world_aabb = vro
                     .local_aabb()
-                    .map(|(lmin, lmax)| crate::math::transform_aabb(lmin, lmax, world));
+                    .map(|(lmin, lmax)| crate::math::transform_aabb(lmin, lmax, &world));
                 let visible = match world_aabb {
                     Some((wmin, wmax)) => crate::math::aabb_visible(wmin, wmax, &frustum),
                     None => true,
@@ -110,32 +146,42 @@ impl FrameScratch {
                 }
                 match vro.material().key().blend {
                     BlendMode::Opaque => {
-                        self.caster_candidates_opaque
-                            .push((vro.clone(), world_aabb));
+                        if shadows_enabled {
+                            self.caster_candidates_opaque
+                                .push((vro.clone(), world_aabb, shadow_mat));
+                        }
                         if visible {
-                            accumulate_caster_band(
-                                world_aabb,
-                                &camera_world,
-                                &cam_fwd,
-                                band_min_depth,
-                                &mut band_near,
-                                &mut band_far,
-                            );
+                            if shadows_enabled {
+                                accumulate_caster_band(
+                                    world_aabb,
+                                    &camera_world,
+                                    &cam_fwd,
+                                    band_min_depth,
+                                    &mut band_near,
+                                    &mut band_far,
+                                );
+                            }
+                            self.visible_for_prepare.push((vro.clone(), world));
                             self.opaque.push(vro.clone());
                         }
                     }
                     BlendMode::AlphaTest => {
-                        self.caster_candidates_cutout
-                            .push((vro.clone(), world_aabb));
+                        if shadows_enabled {
+                            self.caster_candidates_cutout
+                                .push((vro.clone(), world_aabb, shadow_mat));
+                        }
                         if visible {
-                            accumulate_caster_band(
-                                world_aabb,
-                                &camera_world,
-                                &cam_fwd,
-                                band_min_depth,
-                                &mut band_near,
-                                &mut band_far,
-                            );
+                            if shadows_enabled {
+                                accumulate_caster_band(
+                                    world_aabb,
+                                    &camera_world,
+                                    &cam_fwd,
+                                    band_min_depth,
+                                    &mut band_near,
+                                    &mut band_far,
+                                );
+                            }
+                            self.visible_for_prepare.push((vro.clone(), world));
                             self.cutout.push(vro.clone());
                         }
                     }
@@ -143,9 +189,9 @@ impl FrameScratch {
                         if !visible {
                             continue;
                         }
-                        if vro.material().params().casts_shadow {
+                        if shadows_enabled && vro.material().params().casts_shadow {
                             self.caster_candidates_cutout
-                                .push((vro.clone(), world_aabb));
+                                .push((vro.clone(), world_aabb, shadow_mat));
                             accumulate_caster_band(
                                 world_aabb,
                                 &camera_world,
@@ -162,6 +208,7 @@ impl FrameScratch {
                         let dx = wx - camera_world[0];
                         let dy = wy - camera_world[1];
                         let dz = wz - camera_world[2];
+                        self.visible_for_prepare.push((vro.clone(), world));
                         self.transparent.push((
                             dx * dx + dy * dy + dz * dz,
                             entity_idx,
@@ -188,6 +235,12 @@ impl FrameScratch {
             culled_count,
         );
 
+        // Sort opaque and cutout buckets by (MaterialKey, material_ptr) in
+        // place so command recording runs in a single zero-allocation pass with
+        // minimal pipeline and Set-3 material-params rebinds.
+        self.opaque.sort_unstable_by_key(|o| material_sort_key(o));
+        self.cutout.sort_unstable_by_key(|o| material_sort_key(o));
+
         self.transparent.sort_by(|a, b| {
             a.3.material()
                 .params()
@@ -200,41 +253,38 @@ impl FrameScratch {
         self.transparent_ordered
             .extend(self.transparent.iter().map(|(_, _, _, ro)| ro.clone()));
 
-        if band_far > band_near {
+        if shadows_enabled && band_far > band_near {
             self.caster_band = Some((band_near.max(0.0), band_far));
         }
     }
 
     /// Build the per-cascade shadow-caster draw lists by culling the candidate
     /// casters (collected without camera-frustum rejection) against each
-    /// cascade's light-space volume.
+    /// cascade's light-space volume, and record each surviving caster once for
+    /// `DrawFrame` preparation.
     pub(super) fn cull_shadow_casters(&mut self, volumes: &[CascadeVolume]) {
-        for (cascade, list) in self.shadow_casters.iter_mut().enumerate() {
+        for list in &mut self.shadow_casters {
             list.clear();
-            let volume = &volumes[cascade];
-            for (vro, world_aabb) in self
-                .caster_candidates_opaque
-                .iter()
-                .chain(self.caster_candidates_cutout.iter())
-            {
+        }
+        self.shadow_for_prepare.clear();
+        for (vro, world_aabb, shadow_mat) in self
+            .caster_candidates_opaque
+            .iter()
+            .chain(self.caster_candidates_cutout.iter())
+        {
+            let mut any = false;
+            for (cascade, list) in self.shadow_casters.iter_mut().enumerate() {
                 let include = match world_aabb {
-                    Some((wmin, wmax)) => volume.intersects_world_aabb(*wmin, *wmax),
+                    Some((wmin, wmax)) => volumes[cascade].intersects_world_aabb(*wmin, *wmax),
                     None => true,
                 };
                 if include {
                     list.push(vro.clone());
+                    any = true;
                 }
             }
-        }
-    }
-}
-
-pub(super) fn update_camera_clips(entities: &[ComRc<IEntity>], camera: &Camera) {
-    let eye = camera.transform().position();
-    for entity in entities {
-        if let Some(rendering) = entity.get_rendering_component() {
-            for object in rendering.vulkan_render_objects() {
-                object.update_camera_clip(entity.world_transform().matrix(), &eye);
+            if any {
+                self.shadow_for_prepare.push((vro.clone(), *shadow_mat));
             }
         }
     }

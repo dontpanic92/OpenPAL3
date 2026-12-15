@@ -7,10 +7,12 @@ use super::render_object::VulkanRenderObject;
 use super::uniform_buffers::{
     DynamicUniformBufferManager, MaterialParamsGpu, PerInstanceUniformBuffer,
 };
+#[cfg(test)]
 use crate::comdef::{IEntity, IEntityExt};
 use crate::math::Mat44;
 use crate::rendering::{Pal3QuadDraw, ShaderProgram};
 use ash::vk;
+#[cfg(test)]
 use crosscom::ComRc;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -118,10 +120,41 @@ impl DrawFrame {
         }
     }
 
+    #[cfg(test)]
     pub fn prepare(&mut self, entities: &[ComRc<IEntity>]) -> u64 {
         self.prepare_with_quads(entities, &[])
     }
 
+    /// Prepare only the render objects that survived frustum culling (and
+    /// light-frustum shadow culling when shadows are active), avoiding per-frame
+    /// UBO writes and material/object bookkeeping for off-screen geometry.
+    pub fn prepare_visible_with_quads(
+        &mut self,
+        visible: &[(Rc<VulkanRenderObject>, Mat44)],
+        shadow_casters: &[(Rc<VulkanRenderObject>, Mat44)],
+        quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
+    ) -> u64 {
+        self.used_objects.clear();
+        self.used_materials.clear();
+        self.matrices.clear();
+        let mut count = 0u64;
+        for (object, world) in visible {
+            self.prepare_object(object);
+            self.matrices.push((object.dub_index(), *world));
+            count += 1;
+        }
+        for (object, shadow) in shadow_casters {
+            let key = Rc::as_ptr(object) as usize;
+            if !self.used_objects.contains(&key) {
+                self.prepare_object(object);
+                count += 1;
+            }
+            self.matrices.push((object.shadow_dub_index(), *shadow));
+        }
+        self.finalize_prepare(count, quads)
+    }
+
+    #[cfg(test)]
     pub fn prepare_with_quads(
         &mut self,
         entities: &[ComRc<IEntity>],
@@ -153,6 +186,14 @@ impl DrawFrame {
                 }
             }
         }
+        self.finalize_prepare(count, quads)
+    }
+
+    fn finalize_prepare(
+        &mut self,
+        count: u64,
+        quads: &[(Pal3QuadDraw, Rc<VulkanMaterial>)],
+    ) -> u64 {
         self.objects
             .retain(|key, _| self.used_objects.contains(key));
         let required = self

@@ -76,11 +76,11 @@ impl CoreScene {
         }
     }
 
-    fn collect_visible_entities(entity: ComRc<IEntity>, entities: &mut Vec<ComRc<IEntity>>) {
+    fn collect_visible_entities(entity: &ComRc<IEntity>, entities: &mut Vec<ComRc<IEntity>>) {
         entities.push(entity.clone());
         for e in entity.children() {
             if e.visible() {
-                Self::collect_visible_entities(e, entities);
+                Self::collect_visible_entities(&e, entities);
             }
         }
     }
@@ -112,6 +112,7 @@ impl CoreScene {
             self.mutations
                 .enqueue(ScenePendingChange::AddEntity(entity));
         } else {
+            entity.inner::<super::CoreEntity>().invalidate_world_transform();
             if self.loaded.get() {
                 entity.load();
             }
@@ -209,8 +210,9 @@ impl CoreScene {
     }
 
     pub fn visible_entities(&self) -> Vec<ComRc<IEntity>> {
-        let mut entities = vec![];
-        for e in self.entities.borrow().clone() {
+        let roots = self.entities.borrow();
+        let mut entities = Vec::with_capacity(roots.len());
+        for e in roots.iter() {
             if e.visible() {
                 Self::collect_visible_entities(e, &mut entities);
             }
@@ -389,13 +391,16 @@ impl ISceneImpl for CoreScene {
         crate::perf::time("scene.entity_update_total_ns", || {
             for i in 0..entities_len {
                 let entity = self.entities.borrow()[i].clone();
-                entity.update(delta_sec);
+                entity.inner::<super::CoreEntity>().update_fast(delta_sec);
             }
         });
         crate::perf::time("scene.entity_world_transform_total_ns", || {
+            let identity = Transform::new();
+            let entities = self.entities.borrow();
             for i in 0..entities_len {
-                let entity = self.entities.borrow()[i].clone();
-                entity.update_world_transform(&Transform::new());
+                entities[i]
+                    .inner::<super::CoreEntity>()
+                    .update_world_transform_root(&identity);
             }
         });
         self.components
@@ -484,5 +489,44 @@ mod tests {
                 .is_none(),
             "tag must also match, not just name"
         );
+    }
+
+    #[test]
+    fn world_transform_tracks_local_and_parent_mutations_and_reparenting() {
+        let scene = CoreScene::create();
+        let parent_a = CoreEntity::create("parent_a".to_string(), true);
+        let parent_b = CoreEntity::create("parent_b".to_string(), true);
+        let child = CoreEntity::create("child".to_string(), true);
+
+        parent_a.set_position(10.0, 0.0, 0.0);
+        parent_b.set_position(100.0, 0.0, 0.0);
+        child.set_position(1.0, 2.0, 3.0);
+        parent_a.attach(child.clone());
+
+        scene.add_entity(parent_a.clone());
+        scene.add_entity(parent_b.clone());
+
+        scene.update(0.016);
+        let p = child.world_transform().position();
+        assert_eq!((p.x, p.y, p.z), (11.0, 2.0, 3.0));
+
+        // Second frame with no mutations preserves the cached world transform.
+        scene.update(0.016);
+        let p = child.world_transform().position();
+        assert_eq!((p.x, p.y, p.z), (11.0, 2.0, 3.0));
+
+        // Mutating parent propagates to child even when child's local transform
+        // did not change.
+        parent_a.set_position(20.0, 0.0, 0.0);
+        scene.update(0.016);
+        let p = child.world_transform().position();
+        assert_eq!((p.x, p.y, p.z), (21.0, 2.0, 3.0));
+
+        // Reparenting invalidates child's cached transform under the new parent.
+        parent_a.inner::<CoreEntity>().detach_first("child");
+        parent_b.attach(child.clone());
+        scene.update(0.016);
+        let p = child.world_transform().position();
+        assert_eq!((p.x, p.y, p.z), (101.0, 2.0, 3.0));
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefMut},
+    cell::{Cell, RefCell, RefMut},
     rc::Rc,
 };
 
@@ -25,6 +25,9 @@ pub struct SkinnedMeshComponent {
     v_bone_id: Vec<[usize; 4]>,
     v_weights: Vec<[f32; 4]>,
     bond_poses: Vec<Mat44>,
+    skin_mats_cache: RefCell<Vec<Mat44>>,
+    last_skin_mats: RefCell<Vec<Mat44>>,
+    skinned_once: Cell<bool>,
     model_sphere_center: Cell<Option<[f32; 3]>>,
     camera_clip_distance: Cell<Option<f32>>,
 }
@@ -55,6 +58,7 @@ impl SkinnedMeshComponent {
         bond_poses: Vec<Mat44>,
     ) -> Self {
         let bones = armature.bones();
+        let bone_count = bond_poses.len().min(bones.len());
         Self {
             entity,
             component_factory,
@@ -64,6 +68,9 @@ impl SkinnedMeshComponent {
             bond_poses,
             v_bone_id,
             v_weights,
+            skin_mats_cache: RefCell::new(Vec::with_capacity(bone_count)),
+            last_skin_mats: RefCell::new(Vec::with_capacity(bone_count)),
+            skinned_once: Cell::new(false),
             model_sphere_center: Cell::new(None),
             camera_clip_distance: Cell::new(None),
         }
@@ -128,7 +135,15 @@ impl SkinnedMeshComponent {
             .set_rendering_component(Some(Rc::new(component)));
     }
 
-    fn update_vertex_buffer(&self, mut vertex_buffer: RefMut<VertexBuffer>) {
+    fn compute_skin_mats(&self, out: &mut Vec<Mat44>) {
+        out.clear();
+        for (bond_pose, bone) in self.bond_poses.iter().zip(self.bones.iter()) {
+            let world = bone.world_transform();
+            out.push(Mat44::multiplied(world.matrix(), bond_pose));
+        }
+    }
+
+    fn update_vertex_buffer(&self, mut vertex_buffer: RefMut<VertexBuffer>, skin_mats: &[Mat44]) {
         // When there are no bones (e.g. a degenerate/test armature), fall back
         // to copying the raw mesh-space vertices through unchanged.
         if self.bones.is_empty() {
@@ -148,21 +163,6 @@ impl SkinnedMeshComponent {
             }
             return;
         }
-
-        // Precompute `skin = world_transform * bond_pose` for each bone
-        // once per frame. This is the linear-blend-skinning matrix applied
-        // to mesh-space vertices. Even in `NoAnimation` bind pose, `root_bone`
-        // holds its authored rest transforms, so `world * bond_pose` maps
-        // frame-local vertices cleanly into clump/hierarchy-root space.
-        let skin_mats: Vec<Mat44> = self
-            .bond_poses
-            .iter()
-            .zip(self.bones.iter())
-            .map(|(bond_pose, bone)| {
-                let world = bone.world_transform().matrix().clone();
-                Mat44::multiplied(&world, &bond_pose)
-            })
-            .collect();
 
         for i in 0..vertex_buffer.count() {
             let v = self.geometry.vertices.position(i).unwrap();
@@ -298,7 +298,7 @@ impl IComponentImpl for SkinnedMeshComponent {
 
     fn on_unloading(&self) {}
 
-    fn on_updating(&self, delta_sec: f32) {
+    fn on_updating(&self, _delta_sec: f32) {
         if self.camera_clip_distance.get().is_some()
             && self.armature.animation_state() != AnimationState::NoAnimation
         {
@@ -307,12 +307,45 @@ impl IComponentImpl for SkinnedMeshComponent {
         let rc = self.entity.get_rendering_component().unwrap();
         let objects = rc.render_objects();
 
-        if objects.len() > 0 {
+        if objects.is_empty() {
+            return;
+        }
+
+        if self.bones.is_empty() {
+            if self.skinned_once.get() {
+                return;
+            }
             let ro = objects[0].as_dyn();
             ro.update_vertices(&|vb: RefMut<VertexBuffer>| {
-                self.update_vertex_buffer(vb);
+                self.update_vertex_buffer(vb, &[]);
             });
+            self.skinned_once.set(true);
+            return;
         }
+
+        let mut skin_mats = self.skin_mats_cache.borrow_mut();
+        self.compute_skin_mats(&mut skin_mats);
+        {
+            let last = self.last_skin_mats.borrow();
+            if self.skinned_once.get()
+                && skin_mats.len() == last.len()
+                && skin_mats
+                    .iter()
+                    .zip(last.iter())
+                    .all(|(a, b)| a.floats() == b.floats())
+            {
+                return;
+            }
+        }
+
+        let ro = objects[0].as_dyn();
+        ro.update_vertices(&|vb: RefMut<VertexBuffer>| {
+            self.update_vertex_buffer(vb, &skin_mats);
+        });
+        let mut last = self.last_skin_mats.borrow_mut();
+        last.clear();
+        last.extend_from_slice(&skin_mats);
+        self.skinned_once.set(true);
     }
 }
 

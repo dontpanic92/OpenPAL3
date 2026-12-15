@@ -23,17 +23,25 @@ pub(crate) struct ComponentEntry {
 
 pub(crate) struct ComponentBag {
     components: RefCell<IndexMap<Uuid, ComponentEntry>>,
+    updatable_count: Cell<usize>,
+}
+
+#[inline]
+fn is_updatable_component(uuid: Uuid) -> bool {
+    uuid != crate::comdef::IStaticMeshComponent::uuid()
 }
 
 impl ComponentBag {
     pub(crate) fn new() -> Self {
         Self {
             components: RefCell::new(IndexMap::new()),
+            updatable_count: Cell::new(0),
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.components.borrow().is_empty()
+    #[inline]
+    pub(crate) fn has_updatable(&self) -> bool {
+        self.updatable_count.get() > 0
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -51,7 +59,7 @@ impl ComponentBag {
     }
 
     pub(crate) fn insert(&self, uuid: Uuid, component: ComRc<IComponent>, loaded: bool) {
-        self.components.borrow_mut().insert(
+        let displaced = self.components.borrow_mut().insert(
             uuid,
             ComponentEntry {
                 component,
@@ -59,10 +67,24 @@ impl ComponentBag {
                 pending_removal: false,
             },
         );
+        if is_updatable_component(uuid) {
+            let was_active = displaced.as_ref().is_some_and(|e| !e.pending_removal);
+            if !was_active {
+                self.updatable_count.set(self.updatable_count.get() + 1);
+            }
+        }
     }
 
     pub(crate) fn shift_remove(&self, uuid: Uuid) -> Option<ComponentEntry> {
-        self.components.borrow_mut().shift_remove(&uuid)
+        let removed = self.components.borrow_mut().shift_remove(&uuid);
+        if let Some(ref entry) = removed
+            && !entry.pending_removal
+            && is_updatable_component(uuid)
+        {
+            self.updatable_count
+                .set(self.updatable_count.get().saturating_sub(1));
+        }
+        removed
     }
 
     pub(crate) fn mark_pending_removal(&self, uuid: Uuid) -> Option<(ComRc<IComponent>, bool)> {
@@ -75,6 +97,10 @@ impl ComponentBag {
         let was_loaded = entry.loaded;
         entry.loaded = false;
         entry.pending_removal = true;
+        if is_updatable_component(uuid) {
+            self.updatable_count
+                .set(self.updatable_count.get().saturating_sub(1));
+        }
         Some((entry.component.clone(), was_loaded))
     }
 
@@ -98,6 +124,7 @@ impl ComponentBag {
     }
 
     pub(crate) fn drain_loaded_for_unload(&self) -> Vec<ComRc<IComponent>> {
+        self.updatable_count.set(0);
         self.components
             .borrow_mut()
             .drain(..)
@@ -112,15 +139,18 @@ impl ComponentBag {
     }
 
     pub(crate) fn dispatch_each<F: FnMut(ComRc<IComponent>)>(&self, mut f: F) {
+        if !self.has_updatable() {
+            return;
+        }
         let len = self.len();
         for i in 0..len {
             let component = {
                 let components = self.components.borrow();
-                let (_uuid, entry) = match components.get_index(i) {
+                let (uuid, entry) = match components.get_index(i) {
                     Some(entry) => entry,
                     None => continue,
                 };
-                if entry.pending_removal {
+                if entry.pending_removal || !is_updatable_component(*uuid) {
                     continue;
                 }
                 entry.component.clone()
