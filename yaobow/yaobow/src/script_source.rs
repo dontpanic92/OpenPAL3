@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crosscom::ComRc;
 use radiance::comdef::{IApplication, IApplicationExt};
-use radiance_scripting::{HOST_CONTEXT_TYPE_TAG, ScriptHost};
+use radiance_scripting::{ScriptHost, HOST_CONTEXT_TYPE_TAG};
 
 use crate::application::yaobow_host_context::YaobowHostContext;
 use crate::comdef::yaobow_services::IYaobowScriptApp;

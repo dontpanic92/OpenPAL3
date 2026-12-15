@@ -17,6 +17,13 @@ pub fn save_dir() -> PathBuf {
         .join("yaobow")
     }
 
+    #[cfg(target_os = "ios")]
+    {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+            .join("Documents")
+            .join("yaobow")
+    }
+
     #[cfg(vita)]
     {
         PathBuf::from("ux0:yaobow")
@@ -32,6 +39,14 @@ pub fn config_dir() -> PathBuf {
     ))]
     {
         dirs::config_dir().unwrap().join("yaobow")
+    }
+
+    #[cfg(target_os = "ios")]
+    {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+            .join("Library")
+            .join("Application Support")
+            .join("yaobow")
     }
 
     #[cfg(vita)]

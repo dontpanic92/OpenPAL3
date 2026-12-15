@@ -6,11 +6,12 @@ pub fn enable_features() {
         // windows: { target_os = "windows" },
         linux: { target_os = "linux" },
         macos: { target_os = "macos" },
+        ios: { target_os = "ios" },
         android: { target_os = "android" },
         vita: { target_os= "vita" },
 
         // Graphic Backends
-        vulkan: { any(windows, linux, macos, android) },
+        vulkan: { any(windows, linux, macos, ios, android) },
         vitagl: { vita }
     }
 }

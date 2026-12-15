@@ -22,11 +22,11 @@ use radiance::{
 use radiance_scripting::install_imgui_ui_renderer;
 #[cfg(feature = "agent")]
 use shared::agent_common::{
-    AgentBootOptions, AgentBridge, install_global_log_sink, start_agent_server,
+    install_global_log_sink, start_agent_server, AgentBootOptions, AgentBridge,
 };
 #[cfg(all(feature = "agent", feature = "pal4"))]
 use shared::openpal4::agent::Pal4AgentBridge;
-use shared::{GameType, config::YaobowConfig};
+use shared::{config::YaobowConfig, GameType};
 
 use crate::comdef::yaobow_services::IYaobowScriptApp;
 use crate::script_source::install_script_factory;
@@ -635,6 +635,13 @@ pub fn resolve_asset_path(game: GameType) -> Option<String> {
             _ => None,
         };
     }
+    #[cfg(target_os = "ios")]
+    {
+        let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+            .join("Documents")
+            .join("yaobow");
+        return Some(root.join(game.app_name()).to_string_lossy().into_owned());
+    }
     #[cfg(vita)]
     {
         return match game {
@@ -647,6 +654,7 @@ pub fn resolve_asset_path(game: GameType) -> Option<String> {
         target_os = "windows",
         target_os = "linux",
         target_os = "macos",
+        target_os = "ios",
         target_os = "android",
         vita
     )))]

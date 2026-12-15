@@ -538,7 +538,7 @@ impl VulkanRenderingEngine {
         // DEBUG INFO
         let debug_entry = DebugUtils::new(entry.as_ref(), &instance.vk_instance());
         let debug_callback = {
-            if !cfg!(target_os = "android") {
+            if !cfg!(any(target_os = "android", target_os = "ios")) {
                 let create_info = vk::DebugUtilsMessengerCreateInfoEXT {
                     s_type: vk::StructureType::DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
                     message_severity: vk::DebugUtilsMessageSeverityFlagsEXT::VERBOSE

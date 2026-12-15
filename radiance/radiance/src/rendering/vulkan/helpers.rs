@@ -13,6 +13,15 @@ pub fn instance_extension_names() -> Vec<*const c_char> {
         ash::khr::get_physical_device_properties2::NAME.as_ptr(),
     ]
 }
+#[cfg(target_os = "ios")]
+pub fn instance_extension_names() -> Vec<*const c_char> {
+    vec![
+        ash::khr::surface::NAME.as_ptr(),
+        ash::ext::metal_surface::NAME.as_ptr(),
+        ash::khr::portability_enumeration::NAME.as_ptr(),
+        ash::khr::get_physical_device_properties2::NAME.as_ptr(),
+    ]
+}
 #[cfg(target_os = "linux")]
 pub fn instance_extension_names() -> Vec<*const c_char> {
     vec![

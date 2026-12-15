@@ -13,7 +13,7 @@ path = "src/main.rs"
 [lib]
 name = "yaobow_lib"
 path = "src/lib.rs"
-crate-type = ["lib", "cdylib"]
+crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
 default = ["all-games", "launcher", "agent", "video-bink"]

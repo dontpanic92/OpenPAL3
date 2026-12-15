@@ -19,7 +19,7 @@ impl KeyboardInput {
     /// delivers keyboard input through `WindowEvent` on macOS and
     /// Android — on other desktop targets the equivalent comes via
     /// `DeviceEvent::Key`.
-    #[cfg(any(target_os = "macos", target_os = "android"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     pub fn process_window_event(&mut self, states: &mut [KeyState], event: &WindowEvent) {
         let WindowEvent::KeyboardInput { event, .. } = event else {
             return;
@@ -35,7 +35,7 @@ impl KeyboardInput {
         apply_key(states, *state, *code);
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "android")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
     pub fn process_window_event(&mut self, _states: &mut [KeyState], _event: &WindowEvent) {}
 }
 

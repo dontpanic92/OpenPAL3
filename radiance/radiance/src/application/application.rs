@@ -58,7 +58,7 @@ pub struct Application {
     /// `radiance::create_radiance_engine` at first-resumed bootstrap.
     /// Captured at `Application::with_options` time; defaults to a
     /// Native-mode all-zero struct for the `Application::new()` path.
-    #[cfg_attr(any(linux, macos, android), allow(dead_code))]
+    #[cfg_attr(any(linux, macos, ios, android), allow(dead_code))]
     engine_options: crate::rendering::RenderingEngineOptions,
 }
 
@@ -148,7 +148,7 @@ impl IApplicationImpl for Application {
             }
         };
 
-        #[cfg(any(linux, macos, android))]
+        #[cfg(any(linux, macos, ios, android))]
         {
             // Take the event loop + build the adapter in a tight scope so
             // the `Rc<RefCell<Platform>>` borrows are released BEFORE
@@ -370,7 +370,7 @@ impl Application {
         // hook; the window already exists by the time `Platform::new`
         // returns, so `Application::run` bootstraps the engine inline
         // via `bootstrap_engine` and skips this registration entirely.
-        #[cfg(any(linux, macos, android))]
+        #[cfg(any(linux, macos, ios, android))]
         {
             let platform_for_hook = platform.clone();
             let radiance_engine_for_hook = radiance_engine.clone();

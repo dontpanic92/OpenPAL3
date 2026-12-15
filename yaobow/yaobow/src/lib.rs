@@ -59,3 +59,12 @@ pub fn android_entry() {
     #[cfg(not(feature = "pal3"))]
     run_app(BootOptions::default());
 }
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn yaobow_ios_main() {
+    #[cfg(feature = "pal3")]
+    run_app(boot_for(shared::GameType::PAL3));
+    #[cfg(not(feature = "pal3"))]
+    run_app(BootOptions::default());
+}

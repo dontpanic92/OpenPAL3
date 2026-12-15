@@ -22,11 +22,11 @@ use packfs::init_virtual_fs;
 use radiance::comdef::{IApplication, IApplicationExt, IDirector};
 use radiance::scene::CoreScene;
 
-use shared::GameType;
 #[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
 use shared::openpal5::asset_loader::AssetLoader;
 use shared::openpal5::script::ScriptIndex;
+use shared::GameType;
 
 use context::Pal5ScriptContext;
 

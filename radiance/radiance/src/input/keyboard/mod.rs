@@ -2,10 +2,10 @@
 mod nop;
 #[cfg(windows)]
 mod windows;
-#[cfg(any(linux, macos, android))]
+#[cfg(any(linux, macos, ios, android))]
 mod winit;
 
-#[cfg(any(linux, macos, android))]
+#[cfg(any(linux, macos, ios, android))]
 pub use self::winit::KeyboardInput;
 #[cfg(vita)]
 pub use nop::KeyboardInput;

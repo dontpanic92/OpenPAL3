@@ -5,10 +5,10 @@ pub mod utils;
 mod vita;
 #[cfg(windows)]
 mod windows;
-#[cfg(any(linux, macos, android))]
+#[cfg(any(linux, macos, ios, android))]
 mod winit;
 
-#[cfg(any(linux, macos, android))]
+#[cfg(any(linux, macos, ios, android))]
 pub use self::winit::Platform;
 #[cfg(vita)]
 pub use vita::Platform;

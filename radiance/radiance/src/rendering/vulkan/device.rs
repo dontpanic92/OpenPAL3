@@ -573,7 +573,7 @@ fn pipeline_cache_disk_path() -> Option<PathBuf> {
 
     let base: PathBuf = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
         let home = std::env::var_os("HOME").map(PathBuf::from)?;
         home.join("Library").join("Caches")
     } else {

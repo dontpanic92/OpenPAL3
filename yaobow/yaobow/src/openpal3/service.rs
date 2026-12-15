@@ -32,12 +32,11 @@ use radiance_scripting::comdef::services::IVideoHandle;
 use radiance_scripting::services::AudioSource;
 use radiance_scripting::services::ImguiTextureCache;
 use radiance_scripting::services::SpriteService;
-use shared::GameType;
 #[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
 use shared::loaders::video_handle::VideoHandle;
 #[cfg(feature = "agent")]
-use shared::openpal3::agent::{Pal3DispatchCtx, dispatch_pal3_command};
+use shared::openpal3::agent::{dispatch_pal3_command, Pal3DispatchCtx};
 use shared::openpal3::asset_manager::AssetManager;
 use shared::openpal3::audio_mix::Pal3AudioMix;
 use shared::openpal3::comdef::{
@@ -45,12 +44,13 @@ use shared::openpal3::comdef::{
     IPal3StatusRenderer, IPal3UiAtlas,
 };
 use shared::openpal3::directors::AdventureDirector;
-use shared::openpal3::movie_gallery::{MOVIES, MovieUnlocks, Pal3MovieGallery, record_movie};
+use shared::openpal3::movie_gallery::{record_movie, MovieUnlocks, Pal3MovieGallery, MOVIES};
 use shared::openpal3::save_slots::{Pal3SaveSlots, SAVE_SLOT_COUNT};
 use shared::openpal3::states::persistent_state::PersistentState;
 use shared::openpal3::ui_atlas::{AtlasManifest, Pal3UiAtlas};
 use shared::scripting::sce::fade::FadeController;
 use shared::scripting::sce::vm::SceExecutionOptions;
+use shared::GameType;
 
 use crate::openpal3::debug_layer::OpenPal3DebugLayer;
 use crate::openpal3::sce_proc_hooks::SceRestHooks;

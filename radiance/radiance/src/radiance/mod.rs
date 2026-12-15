@@ -26,7 +26,7 @@ pub fn create_radiance_engine(
         hwnd: platform.hwnd(),
     };
 
-    #[cfg(any(linux, macos, android))]
+    #[cfg(any(linux, macos, ios, android))]
     let window = platform.get_window();
 
     // If the caller asked for Logical mode but did not supply an
@@ -73,7 +73,7 @@ pub fn create_radiance_engine(
             }
         }));
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
     {
         use crate::rendering::RenderingEngine;
         use winit::event::WindowEvent;

@@ -77,7 +77,7 @@ impl CoreInputEngine {
             _self.borrow_mut().message_callback(msg)
         }));
 
-        #[cfg(any(linux, macos, android))]
+        #[cfg(any(linux, macos, ios, android))]
         {
             let window_self = _self.clone();
             platform.add_window_event_callback(Box::new(move |_window_id, event| {
