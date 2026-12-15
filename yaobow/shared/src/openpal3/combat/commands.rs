@@ -168,6 +168,13 @@ enum CommandKind {
     Defend,
     Spell,
     Flee,
+    Item,
+}
+
+#[derive(Clone, Copy)]
+struct PendingItem {
+    item_id: u32,
+    targets: SpellTargets,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -209,6 +216,7 @@ struct PendingCommand {
     consumed_markers: u8,
     spell: Option<PendingSpell>,
     flee: Option<FleePhase>,
+    item: Option<PendingItem>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -585,6 +593,67 @@ impl BattleCommands {
         Ok(id)
     }
 
+    /// Native 0x4dd340 (`ProcItemList`) -> 0x4f2750 (`ApplyItem`) command submission.
+    pub fn queue_player_item(
+        &mut self,
+        source: usize,
+        item_id: u32,
+        targets: SpellTargets,
+        inventory: &crate::openpal3::states::inventory::InventoryState,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<ActionId, CommandError> {
+        if !self.active {
+            return Err(CommandError::NotActive);
+        }
+        self.battle
+            .validate_player_item(source, item_id, targets, inventory, data)
+            .map_err(CommandError::Spell)?;
+        if self.source_busy(source) {
+            return Err(CommandError::Busy);
+        }
+        if !self.ready_actors().any(|slot| slot == source) {
+            return Err(CommandError::NotReady);
+        }
+        let target = match targets {
+            SpellTargets::Single(target) => target,
+            SpellTargets::Group(mask) => {
+                mask.iter().position(|&selected| selected).unwrap_or(source)
+            }
+        };
+        let id = self.insert_command(source, target, CommandKind::Item)?;
+        let slot = self.find(id)?;
+        self.queue.command_mut(slot).item = Some(PendingItem { item_id, targets });
+        Ok(id)
+    }
+
+    pub fn resolve_player_item_command(
+        &mut self,
+        id: ActionId,
+        inventory: &mut crate::openpal3::states::inventory::InventoryState,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<super::battle::ItemReport, CommandError> {
+        let slot = self.find(id)?;
+        let command = self.queue[slot].unwrap();
+        if command.kind != CommandKind::Item {
+            return Err(CommandError::WrongCommand);
+        }
+        let pending = command.item.ok_or(CommandError::WrongCommand)?;
+        let report = self
+            .battle
+            .resolve_player_item(
+                command.source,
+                pending.item_id,
+                pending.targets,
+                inventory,
+                data,
+            )
+            .map_err(CommandError::Spell)?;
+        self.battle.timeline_mut().reset_progress(command.source);
+        self.battle.timeline_mut().hold_actor(command.source, false);
+        self.queue.set(slot, None);
+        Ok(report)
+    }
+
     pub fn queue_enemy_spell(
         &mut self,
         source: usize,
@@ -956,6 +1025,9 @@ impl BattleCommands {
                 self.advance_flee_preparation(slot, command, &mut items)?;
                 continue;
             }
+            if command.kind == CommandKind::Item {
+                continue;
+            }
             if command.started {
                 if command.kind == CommandKind::Defend {
                     let mut expired = vec![];
@@ -972,7 +1044,7 @@ impl BattleCommands {
                     .battle
                     .validate_physical(command.source, command.target),
                 CommandKind::Defend => self.validate_defend(command.source),
-                CommandKind::Spell | CommandKind::Flee => unreachable!(),
+                CommandKind::Spell | CommandKind::Flee | CommandKind::Item => unreachable!(),
             };
             if let Err(reason) = validation {
                 self.release_pending_hold(command.source);
@@ -1010,7 +1082,7 @@ impl BattleCommands {
                     self.expire_defend(slot, command, &mut expired);
                     items.extend(expired.into_iter().map(RootScanItem::Event));
                 }
-                CommandKind::Spell | CommandKind::Flee => unreachable!(),
+                CommandKind::Spell | CommandKind::Flee | CommandKind::Item => unreachable!(),
             }
         }
         Ok(items)
@@ -1237,6 +1309,10 @@ impl BattleCommands {
             CommandKind::Attack => std::array::from_fn(|slot| slot == command.target),
             CommandKind::Defend | CommandKind::Flee => [false; ACTOR_SLOTS],
             CommandKind::Spell => match command.spell.unwrap().targets {
+                SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
+                SpellTargets::Group(mask) => mask,
+            },
+            CommandKind::Item => match command.item.unwrap().targets {
                 SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
                 SpellTargets::Group(mask) => mask,
             },
@@ -1885,6 +1961,7 @@ impl BattleCommands {
                 consumed_markers: 0,
                 spell: None,
                 flee: None,
+                item: None,
             }),
         );
         Ok(id)
@@ -4855,6 +4932,7 @@ mod tests {
                     consumed_markers: 0,
                     spell: None,
                     flee: None,
+                    item: None,
                 }),
             );
             commands.advance_to(0.0).unwrap();

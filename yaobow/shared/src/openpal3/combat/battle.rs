@@ -207,6 +207,20 @@ impl PhysicalActor {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemTargetReport {
+    pub target: usize,
+    pub hp_change: i32,
+    pub qi_change: i32,
+    pub mp_change: i32,
+    pub poison_changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemReport {
+    pub targets: Vec<ItemTargetReport>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttackOutcome {
     Hit,
@@ -1047,6 +1061,218 @@ impl BattleState {
             }
         }
         Ok(selected)
+    }
+
+    /// Native 0x4f2750 (`ApplyItem`) + 0x4eef20 (`ApplyResources`) + 0x4ef4a0
+    /// (`ApplyConditions`) for battle-usable recovery (`category == 1`) and
+    /// attack (`category == 2`) items with `use_kind == 0`.
+    pub fn validate_player_item(
+        &self,
+        source: usize,
+        item_id: u32,
+        targets: SpellTargets,
+        inventory: &crate::openpal3::states::inventory::InventoryState,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<Vec<usize>, SpellError> {
+        if source >= 5 {
+            return Err(SpellError::InvalidActor);
+        }
+        let caster = self.actor(source).ok_or(SpellError::InvalidActor)?;
+        if !caster.vitals.enabled || caster.vitals.removed || caster.vitals.current.hp <= 0 {
+            return Err(SpellError::InvalidActor);
+        }
+        if caster.unsupported_equipment {
+            return Err(SpellError::UnsupportedEquipment);
+        }
+        if inventory.quantity(item_id) <= 0 {
+            return Err(SpellError::NotOwned);
+        }
+        let item = data.item(item_id).ok_or(SpellError::UnknownSpell)?;
+        if item.use_context & 1 == 0
+            || item.use_kind != 0
+            || item.id == 0x1856
+            || !matches!((item.category, item.use_scope), (1, 1 | 2) | (2, 3 | 4))
+        {
+            return Err(SpellError::UnsupportedKind);
+        }
+        let unsupported_conditions = item.conditions[13..19].iter().any(|&v| v != 0)
+            || item.conditions[22..].iter().any(|&v| v != 0)
+            || item.conditions[5..13].iter().any(|&v| !matches!(v, 0..=2))
+            || item.conditions[19..22].iter().any(|&v| !matches!(v, 0..=2))
+            || if item.category == 1 {
+                item.conditions[..5].iter().any(|&v| !matches!(v, 0 | 2))
+            } else {
+                item.conditions[..5].iter().any(|&v| !matches!(v, 0..=2))
+            };
+        if unsupported_conditions {
+            return Err(SpellError::UnsupportedConditions);
+        }
+        let has_condition = item.conditions[..13].iter().any(|&v| v != 0)
+            || item.conditions[19..22].iter().any(|&v| v != 0);
+        let has_resource = (0..3).any(|i| item.amounts[i] != 0 || item.modes[i] == 2);
+        if item.amounts[3..].iter().any(|&v| v != 0)
+            || item.modes[..3].iter().any(|&m| !matches!(m, 0..=2))
+            || (!has_resource && !has_condition)
+        {
+            return Err(SpellError::UnsupportedResources);
+        }
+        let selected: Vec<_> = match (item.use_scope, targets) {
+            (1 | 3, SpellTargets::Single(target)) => vec![target],
+            (2 | 4, SpellTargets::Group(mask)) => mask
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, selected)| selected.then_some(slot))
+                .collect(),
+            _ => return Err(SpellError::InvalidTarget),
+        };
+        if selected.is_empty() {
+            return Err(SpellError::InvalidTarget);
+        }
+        for &target in &selected {
+            let actor = self.actor(target).ok_or(SpellError::InvalidTarget)?;
+            let same_side = target < 5;
+            if (item.category == 1 && !same_side) || (item.category == 2 && same_side) {
+                return Err(SpellError::InvalidTarget);
+            }
+            if !actor.vitals.enabled || actor.vitals.removed || actor.vitals.current.hp <= 0 {
+                return Err(SpellError::InvalidTarget);
+            }
+            if matches!(actor.role_id, Some(738 | 739)) {
+                return Err(SpellError::UnsupportedBoss);
+            }
+            if actor.unsupported_equipment {
+                return Err(SpellError::UnsupportedEquipment);
+            }
+        }
+        Ok(selected)
+    }
+
+    pub fn resolve_player_item(
+        &mut self,
+        source: usize,
+        item_id: u32,
+        targets: SpellTargets,
+        inventory: &mut crate::openpal3::states::inventory::InventoryState,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<ItemReport, SpellError> {
+        self.resolve_player_item_with_notices(
+            source,
+            item_id,
+            targets,
+            inventory,
+            data,
+            [false; ACTOR_SLOTS],
+            |_, _| false,
+        )
+    }
+
+    pub(super) fn resolve_player_item_with_notices(
+        &mut self,
+        source: usize,
+        item_id: u32,
+        targets: SpellTargets,
+        inventory: &mut crate::openpal3::states::inventory::InventoryState,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> Result<ItemReport, SpellError> {
+        let selected = self.validate_player_item(source, item_id, targets, inventory, data)?;
+        let item = data.item(item_id).unwrap();
+        inventory.remove_one(item_id);
+        let mut report = ItemReport { targets: vec![] };
+        for target in selected {
+            let actor = self.actors[target].as_mut().unwrap();
+            let mut poison_changed = false;
+            for (index, &request) in item.conditions[..5].iter().enumerate() {
+                if request != 0 {
+                    poison_changed |= actor.poison.set(
+                        index,
+                        request == 1,
+                        actor.vitals.invulnerable,
+                        actor.poison_immune,
+                    );
+                }
+            }
+            let mut speed_changed = false;
+            for (index, &request) in item.conditions[5..13].iter().enumerate() {
+                if request != 0
+                    && actor
+                        .stat_modifiers
+                        .set(index, request == 1, actor.vitals.invulnerable)
+                    && index >= 6
+                {
+                    speed_changed = true;
+                }
+            }
+            for (index, &request) in item.conditions[19..22].iter().enumerate() {
+                if request != 0 {
+                    actor.set_barrier_condition(target, index, request == 1);
+                }
+            }
+            if speed_changed {
+                let speed = actor.effective_speed();
+                self.timeline.update_speed(target, speed);
+            }
+
+            let compute_delta = |mode: u8, amount: i16, current: i32, maximum: i32| -> i32 {
+                match mode {
+                    2 => maximum.saturating_sub(current),
+                    1 => ((i64::from(maximum) * i64::from(amount)) / 100) as i32,
+                    _ => i32::from(amount),
+                }
+            };
+
+            let hp_change = if item.amounts[0] != 0 || item.modes[0] == 2 {
+                let v = &self.actors[target].as_ref().unwrap().vitals;
+                let delta =
+                    compute_delta(item.modes[0], item.amounts[0], v.current.hp, v.maximum.hp);
+                self.apply_hp_with_notices(
+                    target,
+                    delta,
+                    source as i32,
+                    visible[target],
+                    &mut publish,
+                )
+            } else {
+                0
+            };
+            let qi_change = if item.amounts[1] != 0 || item.modes[1] == 2 {
+                let actor = self.actors[target].as_mut().unwrap();
+                let delta = compute_delta(
+                    item.modes[1],
+                    item.amounts[1],
+                    actor.vitals.current.qi,
+                    actor.vitals.maximum.qi,
+                );
+                actor
+                    .vitals
+                    .change_qi_with_notices(delta, visible[target], |n| publish(target, n))
+            } else {
+                0
+            };
+            let mp_change = if item.amounts[2] != 0 || item.modes[2] == 2 {
+                let actor = self.actors[target].as_mut().unwrap();
+                let delta = compute_delta(
+                    item.modes[2],
+                    item.amounts[2],
+                    actor.vitals.current.mp,
+                    actor.vitals.maximum.mp,
+                );
+                actor
+                    .vitals
+                    .change_mp_with_notices(delta, visible[target], |n| publish(target, n))
+            } else {
+                0
+            };
+            report.targets.push(ItemTargetReport {
+                target,
+                hp_change,
+                qi_change,
+                mp_change,
+                poison_changed,
+            });
+        }
+        Ok(report)
     }
 
     /// Once the presentation callback has admitted a packet, costs are not

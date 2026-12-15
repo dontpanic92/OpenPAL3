@@ -2019,6 +2019,23 @@ wired end-of-turn expiration and death cleanup in `battle.rs`. Verified with
 portable unit test `barrier_conditions_apply_enforce_and_expire_with_native_turn_counts`
 and both full PAL3/PAL3A portable combat suites.
 
+**Native Combat Item Resolution (`0x4f2750` `ApplyItem`, `0x4eef20` `ApplyResources`, `0x503939` `item_ally_default`) Parity.**
+Clean-room disassembly of `0x4f2750` (`ApplyItem`), `0x4f05d6..0x4f05f4`
+(`IsGroupTarget` reading `item.use_scope` with the same `1/2/3/4` target-mode
+encoding as magic), `0x4ef1ac..0x4ef2d9` (item HP/Qi/MP flat/percent/full
+resource modes), and `0x503939..0x503a14` (MP-only item lowest-MP-ratio default
+ally selection). Added `target_selection::item_ally_default` and
+`BattleState::{validate_player_item,resolve_player_item,resolve_player_item_with_notices}`
+with atomic inventory consumption, condition/barrier/stat-modifier application,
+and strict gates for `use_kind != 0`, `category == 3` (spirit beads), and
+permanent stat items. `CBItemList` rows for executable items now activate
+`BattleUi::begin_item` -> target picking (with cancel-back-to-`CBItemList`) ->
+`BattleUiCommand::Item` -> `BattleCommands::{queue_player_item,resolve_player_item_command}`.
+Verified with portable unit tests
+`combat_item_selection_and_resolution_match_native_formulas` and
+`item_list_to_command_execution_and_cancel_roundtrip` across both full
+PAL3/PAL3A portable combat suites.
+
 
 **UI-held actors before command admission.** An original-actor/art regression
 reproduced host time advancing from0 to0.016 after the selected source unloaded

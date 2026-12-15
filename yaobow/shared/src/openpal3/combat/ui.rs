@@ -45,6 +45,11 @@ pub enum BattleUiCommand {
         spell: u32,
         targets: SpellTargets,
     },
+    Item {
+        source: usize,
+        item: u32,
+        targets: SpellTargets,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -98,6 +103,7 @@ pub struct BattleUi {
     spell_data: Option<Rc<StatsData>>,
     selecting_spell: bool,
     spell: Option<u32>,
+    item: Option<u32>,
     spell_tabs: [usize; 5],
     spell_description: String,
     spell_scroll: [SpellScroll; 6],
@@ -401,7 +407,9 @@ impl BattleUi {
                     | NativeTargetFrame::Active
                     | NativeTargetFrame::Completed(_)
             )
-            && (self.selecting_spell || (self.selecting_target && self.spell.is_none()));
+            && (self.selecting_spell
+                || self.selecting_item
+                || (self.selecting_target && self.spell.is_none() && self.item.is_none()));
         self.source_cancel_return_sound = matches!(self.target_frame, NativeTargetFrame::Returning);
         self.source_cancel_frames = Some(if delayed { 2 } else { 1 });
         self.pending = None;
@@ -447,9 +455,9 @@ impl BattleUi {
             return;
         }
         let source = match command {
-            BattleUiCommand::Attack { source, .. } | BattleUiCommand::Spell { source, .. } => {
-                source
-            }
+            BattleUiCommand::Attack { source, .. }
+            | BattleUiCommand::Spell { source, .. }
+            | BattleUiCommand::Item { source, .. } => source,
             BattleUiCommand::Defend { .. }
             | BattleUiCommand::Flee { .. }
             | BattleUiCommand::SetAi { .. }
@@ -467,6 +475,10 @@ impl BattleUi {
             self.audio.push(super::audio_playback::AudioCue {
                 name: "wa003".into(),
             });
+        } else if matches!(command, BattleUiCommand::Item { .. }) {
+            if !self.open_item(commands) {
+                self.cancel();
+            }
         }
     }
 
@@ -500,6 +512,21 @@ impl BattleUi {
                 };
                 return match self.target.and_then(|anchor| {
                     spell_selection::targets(commands.battle(), definition.target_mode, anchor)
+                }) {
+                    Some(SpellTargets::Single(target)) => {
+                        std::array::from_fn(|slot| slot == target)
+                    }
+                    Some(SpellTargets::Group(mask)) => mask,
+                    None => empty,
+                };
+            }
+            if let Some(item) = self.item {
+                let Some(definition) = self.spell_data.as_ref().and_then(|data| data.item(item))
+                else {
+                    return empty;
+                };
+                return match self.target.and_then(|anchor| {
+                    spell_selection::targets(commands.battle(), definition.use_scope, anchor)
                 }) {
                     Some(SpellTargets::Single(target)) => {
                         std::array::from_fn(|slot| slot == target)
@@ -570,9 +597,14 @@ impl BattleUi {
                         | BattleUiCommand::SetProtect { source, .. },
                     ) => slot == source,
                     Some(BattleUiCommand::SetLineup { role, .. }) => slot == role,
-                    Some(BattleUiCommand::Spell {
-                        source, targets, ..
-                    }) => {
+                    Some(
+                        BattleUiCommand::Spell {
+                            source, targets, ..
+                        }
+                        | BattleUiCommand::Item {
+                            source, targets, ..
+                        },
+                    ) => {
                         slot == source
                             || match targets {
                                 SpellTargets::Single(target) => slot == target,
@@ -662,6 +694,7 @@ impl BattleUi {
         self.item_hover = [None; 3];
         self.item_description.clear();
         self.spell = None;
+        self.item = None;
         self.spell_description.clear();
         self.spell_scroll = Default::default();
         self.spell_first = Default::default();
@@ -675,11 +708,14 @@ impl BattleUi {
             self.target = None;
             self.pending = None;
             self.selecting_spell = self.spell.take().is_some();
+            self.selecting_item = self.item.take().is_some();
             self.spell_description.clear();
             self.spell_scroll = Default::default();
             self.spell_first = Default::default();
             self.spell_hover = Default::default();
-            if self.selecting_spell && self.skin.is_some() {
+            self.item_hover = [None; 3];
+            self.item_description.clear();
+            if (self.selecting_spell || self.selecting_item) && self.skin.is_some() {
                 self.audio.push(super::audio_playback::AudioCue {
                     name: "wa003".into(),
                 });
@@ -792,6 +828,20 @@ impl BattleUi {
                 .enumerate()
                 .filter_map(|(slot, eligible)| eligible.then_some(slot))
                 .collect()
+        } else if let Some(item) = self.item {
+            let Some(mode) = self
+                .spell_data
+                .as_ref()
+                .and_then(|data| data.item(item))
+                .map(|def| def.use_scope)
+            else {
+                return Vec::new();
+            };
+            spell_selection::eligible_for_mode(commands.battle(), mode)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(slot, eligible)| eligible.then_some(slot))
+                .collect()
         } else {
             Self::attack_targets(commands, self.source.unwrap())
         }
@@ -824,6 +874,34 @@ impl BattleUi {
                     single,
                 )
             }
+        } else if let Some(item) = self.item {
+            let def = self.spell_data.as_ref()?.item(item)?;
+            if matches!(def.use_scope, 1 | 2) {
+                let single = def.use_scope == 1;
+                let cures_poison = std::array::from_fn(|index| def.conditions[index] == 2);
+                let prefer_mp = def.amounts[2] > 0 && def.amounts[0] <= 0 && def.amounts[1] <= 0;
+                super::target_selection::item_ally_default(
+                    commands.battle(),
+                    if single {
+                        spell_selection::eligible_for_mode(commands.battle(), def.use_scope)
+                    } else {
+                        [true; ACTOR_SLOTS]
+                    },
+                    cures_poison,
+                    prefer_mp,
+                )
+            } else {
+                let single = def.use_scope == 3;
+                super::target_selection::opponent_default(
+                    commands.battle(),
+                    if single {
+                        spell_selection::eligible(commands.battle())
+                    } else {
+                        [true; ACTOR_SLOTS]
+                    },
+                    single,
+                )
+            }
         } else {
             Self::default_target(commands, self.source?)
         }
@@ -842,6 +920,18 @@ impl BattleUi {
                     .magic(spell)
                     .unwrap()
                     .target_mode,
+                target,
+            )
+            .is_some()
+        } else if let Some(item) = self.item {
+            spell_selection::targets(
+                commands.battle(),
+                self.spell_data
+                    .as_ref()
+                    .unwrap()
+                    .item(item)
+                    .unwrap()
+                    .use_scope,
                 target,
             )
             .is_some()
@@ -870,6 +960,7 @@ impl BattleUi {
         self.item_description.clear();
         self.selecting_target = false;
         self.spell = None;
+        self.item = None;
         self.target = None;
         self.spell_description.clear();
         let groups = spell_selection::rows(
@@ -945,7 +1036,61 @@ impl BattleUi {
         self.target_frame = NativeTargetFrame::Detached;
         self.target_invalidated = false;
         self.spell = Some(spell);
+        self.item = None;
         self.selecting_spell = false;
+        self.selecting_target = true;
+        self.target = self.selection_default(commands);
+        true
+    }
+
+    pub(super) fn inventory_ref(
+        &self,
+    ) -> Option<&crate::openpal3::states::inventory::InventoryState> {
+        self.inventory.as_ref()
+    }
+
+    pub(super) fn spell_data_ref(&self) -> Option<&Rc<StatsData>> {
+        self.spell_data.as_ref()
+    }
+
+    fn item_availability(&self, commands: &BattleCommands, item: u32) -> Result<(), CommandError> {
+        let source = self.source.ok_or(CommandError::NotReady)?;
+        let data = self
+            .spell_data
+            .as_ref()
+            .ok_or(CommandError::UnsupportedPresentation)?;
+        let inventory = self
+            .inventory
+            .as_ref()
+            .ok_or(CommandError::UnsupportedPresentation)?;
+        let definition = data
+            .item(item)
+            .ok_or(CommandError::Spell(SpellError::UnknownSpell))?;
+        let anchor = spell_selection::eligible_for_mode(commands.battle(), definition.use_scope)
+            .into_iter()
+            .position(|eligible| eligible)
+            .ok_or(CommandError::Spell(SpellError::InvalidTarget))?;
+        let targets = spell_selection::targets(commands.battle(), definition.use_scope, anchor)
+            .ok_or(CommandError::Spell(SpellError::UnsupportedKind))?;
+        commands
+            .battle()
+            .validate_player_item(source, item, targets, inventory, data)
+            .map(|_| ())
+            .map_err(CommandError::Spell)
+    }
+
+    pub fn begin_item(&mut self, commands: &BattleCommands, item: u32) -> bool {
+        if !self.selecting_item
+            || self.pending.is_some()
+            || self.item_availability(commands, item).is_err()
+        {
+            return false;
+        }
+        self.target_frame = NativeTargetFrame::Detached;
+        self.target_invalidated = false;
+        self.spell = None;
+        self.item = Some(item);
+        self.selecting_item = false;
         self.selecting_target = true;
         self.target = self.selection_default(commands);
         true
@@ -1035,6 +1180,7 @@ impl BattleUi {
         self.item_hover = [None; 3];
         self.item_description.clear();
         self.spell = None;
+        self.item = None;
         self.target = Self::default_target(commands, source);
         true
     }
@@ -1061,6 +1207,32 @@ impl BattleUi {
             self.pending = Some(BattleUiCommand::Spell {
                 source,
                 spell,
+                targets,
+            });
+        } else if let Some(item) = self.item {
+            let Some(data) = self.spell_data.as_ref() else {
+                return false;
+            };
+            let Some(inventory) = self.inventory.as_ref() else {
+                return false;
+            };
+            let Some(def) = data.item(item) else {
+                return false;
+            };
+            let Some(targets) = spell_selection::targets(commands.battle(), def.use_scope, target)
+            else {
+                return false;
+            };
+            if commands
+                .battle()
+                .validate_player_item(source, item, targets, inventory, data)
+                .is_err()
+            {
+                return false;
+            }
+            self.pending = Some(BattleUiCommand::Item {
+                source,
+                item,
                 targets,
             });
         } else {
@@ -1549,6 +1721,7 @@ impl BattleUi {
         self.selecting_protect = false;
         self.protect_ok_pressed = false;
         self.spell = None;
+        self.item = None;
         self.target = None;
         self.selecting_item = true;
         self.item_hover = [None; 3];
@@ -1585,7 +1758,8 @@ impl BattleUi {
             | BattleUiCommand::Flee { source }
             | BattleUiCommand::SetAi { source, .. }
             | BattleUiCommand::SetProtect { source, .. }
-            | BattleUiCommand::Spell { source, .. } => source,
+            | BattleUiCommand::Spell { source, .. }
+            | BattleUiCommand::Item { source, .. } => source,
             BattleUiCommand::SetLineup { .. } => unreachable!(),
         };
         if source >= 5 || !commands.ready_actors().any(|actor| actor == source) {
@@ -1619,6 +1793,21 @@ impl BattleUi {
                 Self::validate_spell_packet(commands, source, spell, targets, data)?;
                 commands.queue_player_spell_packet(source, spell, targets, data)
             }
+            BattleUiCommand::Item {
+                source,
+                item,
+                targets,
+            } => {
+                let data = self
+                    .spell_data
+                    .as_ref()
+                    .ok_or(CommandError::UnsupportedPresentation)?;
+                let inventory = self
+                    .inventory
+                    .as_ref()
+                    .ok_or(CommandError::UnsupportedPresentation)?;
+                commands.queue_player_item(source, item, targets, inventory, data)
+            }
         }
         .map(Some)
     }
@@ -1650,6 +1839,7 @@ impl BattleUi {
         self.item_hover = [None; 3];
         self.item_description.clear();
         self.spell = None;
+        self.item = None;
         Some(command)
     }
 
@@ -1962,6 +2152,7 @@ impl BattleUi {
             if self.skin.is_some() {
                 self.draw_item_menu(
                     ui,
+                    commands,
                     spell_keys,
                     Some(spell_mouse),
                     cancel_key || right_mouse.first_clicked,
@@ -2118,7 +2309,7 @@ impl BattleUi {
                 } else if self.selecting_skill {
                     self.draw_skill_menu(ui, commands, [false; 3], None, false);
                 } else if self.selecting_item {
-                    self.draw_item_menu(ui, [false; 3], None, false);
+                    self.draw_item_menu(ui, commands, [false; 3], None, false);
                 } else if self.selecting_ai {
                     self.draw_native_ai_window(
                         ui,
@@ -2178,6 +2369,8 @@ impl BattleUi {
                 if self.selecting_target {
                     ui.text(if self.spell.is_some() {
                         "选择仙术目标"
+                    } else if self.item.is_some() {
+                        "选择物品目标"
                     } else {
                         "选择攻击目标"
                     });
@@ -2301,15 +2494,22 @@ impl BattleUi {
                             self.item_description.clear();
                         }
                     }
-                    if let (Some(data), Some(inventory)) =
-                        (self.spell_data.as_ref(), self.inventory.as_ref())
-                    {
-                        for row in spell_selection::item_rows(data, inventory, self.item_tab) {
-                            let _disabled = ui.begin_disabled(true);
-                            ui.button(format!(
+                    if let (Some(data), Some(inventory)) = (
+                        self.spell_data.as_ref().cloned(),
+                        self.inventory.as_ref().cloned(),
+                    ) {
+                        let mut activated = None;
+                        for row in spell_selection::item_rows(&data, &inventory, self.item_tab) {
+                            let executable = row.enabled
+                                && self.item_availability(commands, row.definition.id).is_ok();
+                            let _disabled = ui.begin_disabled(!executable);
+                            if ui.button(format!(
                                 "{} x{}##battle-item-{}",
                                 row.definition.name, row.count, row.definition.id
-                            ));
+                            )) && executable
+                            {
+                                activated = Some(row.definition.id);
+                            }
                             if ui.is_item_hovered_with_flags(
                                 imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
                             ) {
@@ -2317,9 +2517,16 @@ impl BattleUi {
                                     if !row.description().is_empty() {
                                         ui.text(row.description());
                                     }
-                                    ui.text("物品执行尚未实现，不能使用");
+                                    if !row.enabled {
+                                        ui.text("尚未蓄力，不能使用");
+                                    } else if !executable {
+                                        ui.text("该物品暂不支持在战斗中使用");
+                                    }
                                 });
                             }
+                        }
+                        if let Some(item_id) = activated {
+                            self.begin_item(commands, item_id);
                         }
                     }
                     if ui.button("返回##battle-item-back") {
@@ -2624,6 +2831,7 @@ impl BattleUi {
     fn draw_item_menu(
         &mut self,
         ui: &Ui,
+        commands: &BattleCommands,
         keys: [bool; 3],
         input: Option<spell_selection::SpellMouseInput>,
         canceled: bool,
@@ -2714,8 +2922,7 @@ impl BattleUi {
                 }
                 let rows = spell_selection::item_rows(&data, &inventory, self.item_tab);
                 let max_first = rows.len().saturating_sub(5);
-                let first = &mut self.item_scroll[self.item_tab];
-                *first = (*first).min(max_first);
+                let mut first = self.item_scroll[self.item_tab].min(max_first);
                 let mouse = if input.is_some() && pointer_enabled {
                     [
                         (local_mouse[0] - list[0]).floor() as i32,
@@ -2728,23 +2935,31 @@ impl BattleUi {
                     let wheel = ui.io().mouse_wheel;
                     if pointer_enabled && wheel != 0. && max_first > 0 {
                         if wheel > 0. {
-                            *first = first.saturating_sub(1);
+                            first = first.saturating_sub(1);
                         } else {
-                            *first = (*first + 1).min(max_first);
+                            first = (first + 1).min(max_first);
                         }
                     }
                     let hovered = ((0..186).contains(&mouse[0]) && (4..97).contains(&mouse[1]))
-                        .then(|| *first + ((mouse[1] - 4) / 19) as usize)
+                        .then(|| first + ((mouse[1] - 4) / 19) as usize)
                         .filter(|&row| row < rows.len());
+                    let mut activated_item = None;
                     if let Some(selected) = hovered {
                         if self.item_hover[self.item_tab] != Some(selected) {
                             self.item_hover[self.item_tab] = Some(selected);
                             self.item_description = rows[selected].description().to_owned();
                         }
-                        if input.first_clicked && self.skin.is_some() {
-                            self.audio.push(super::audio_playback::AudioCue {
-                                name: "wa004".into(),
-                            });
+                        if input.first_clicked {
+                            let row = &rows[selected];
+                            if row.enabled
+                                && self.item_availability(commands, row.definition.id).is_ok()
+                            {
+                                activated_item = Some(row.definition.id);
+                            } else if self.skin.is_some() {
+                                self.audio.push(super::audio_playback::AudioCue {
+                                    name: "wa004".into(),
+                                });
+                            }
                         }
                     } else {
                         self.item_hover[self.item_tab] = None;
@@ -2758,29 +2973,46 @@ impl BattleUi {
                             None
                         };
                         if let Some(down) = direction {
-                            let current = self.item_hover[self.item_tab].unwrap_or(*first);
+                            let current = self.item_hover[self.item_tab].unwrap_or(first);
                             let next = if down {
                                 (current + 1).min(rows.len() - 1)
                             } else {
                                 current.saturating_sub(1)
                             };
-                            if next < *first {
-                                *first = next;
-                            } else if next >= *first + 5 {
-                                *first = next - 4;
+                            if next < first {
+                                first = next;
+                            } else if next >= first + 5 {
+                                first = next - 4;
                             }
                             self.item_hover[self.item_tab] = Some(next);
                             self.item_description = rows[next].description().to_owned();
                         }
-                        if keys[2]
-                            && self.item_hover[self.item_tab].is_some()
-                            && self.skin.is_some()
-                        {
-                            self.audio.push(super::audio_playback::AudioCue {
-                                name: "wa004".into(),
-                            });
+                        if keys[2] {
+                            if let Some(selected) = self.item_hover[self.item_tab] {
+                                let row = &rows[selected];
+                                if row.enabled
+                                    && self.item_availability(commands, row.definition.id).is_ok()
+                                {
+                                    activated_item = Some(row.definition.id);
+                                } else if self.skin.is_some() {
+                                    self.audio.push(super::audio_playback::AudioCue {
+                                        name: "wa004".into(),
+                                    });
+                                }
+                            }
                         }
                     }
+                    self.item_scroll[self.item_tab] = first;
+                    if let Some(item_id) = activated_item {
+                        if self.begin_item(commands, item_id) && self.skin.is_some() {
+                            self.audio.push(super::audio_playback::AudioCue {
+                                name: "wa002".into(),
+                            });
+                        }
+                        return;
+                    }
+                } else {
+                    self.item_scroll[self.item_tab] = first;
                 }
                 let first = self.item_scroll[self.item_tab];
                 if let Some(skin) = &self.skin {
@@ -2791,11 +3023,13 @@ impl BattleUi {
                     [root[0] + list[2] * scale, root[1] + list[3] * scale],
                     || {
                         for (visible, row) in rows.iter().skip(first).take(5).enumerate() {
+                            let executable = row.enabled
+                                && self.item_availability(commands, row.definition.id).is_ok();
                             ui.set_cursor_pos([
                                 list[0] * scale,
                                 (list[1] + 4. + visible as f32 * 19.) * scale,
                             ]);
-                            let _disabled = ui.begin_disabled(true);
+                            let _disabled = ui.begin_disabled(!executable);
                             ui.invisible_button(
                                 format!("##item-{}", row.definition.id),
                                 [186. * scale, 19. * scale],
@@ -2804,7 +3038,15 @@ impl BattleUi {
                                 imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED,
                             ) && (0..186).contains(&mouse[0])
                                 && (4..97).contains(&mouse[1]);
-                            let color = [64. / 255., 64. / 255., 60. / 255., 200. / 255.];
+                            let color = if executable {
+                                if hovered {
+                                    [1., 1., 128. / 255., 1.]
+                                } else {
+                                    [1., 1., 1., 1.]
+                                }
+                            } else {
+                                [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
+                            };
                             for (text, position) in row
                                 .columns()
                                 .iter()
@@ -2824,8 +3066,8 @@ impl BattleUi {
                                     }
                                     if !row.enabled {
                                         ui.text("尚未蓄力，不能使用");
-                                    } else {
-                                        ui.text("物品执行尚未实现，不能使用");
+                                    } else if !executable {
+                                        ui.text("该物品暂不支持在战斗中使用");
                                     }
                                 });
                             }
@@ -3917,6 +4159,7 @@ mod tests {
         for _ in 0..2 {
             ui.draw_item_menu(
                 ctx.frame(),
+                &commands,
                 [false; 3],
                 Some(spell_selection::SpellMouseInput::default()),
                 false,
@@ -3929,6 +4172,7 @@ mod tests {
         ctx.io_mut().add_mouse_pos_event([94., 321.]);
         ui.draw_item_menu(
             ctx.frame(),
+            &commands,
             [false; 3],
             Some(spell_selection::SpellMouseInput {
                 clicked: true,
@@ -10038,5 +10282,275 @@ mod tests {
         }
         battle.process_poison_turn(5).unwrap();
         assert!(!battle.actor(5).unwrap().reflect);
+    }
+
+    #[test]
+    fn combat_item_selection_and_resolution_match_native_formulas() {
+        use crate::openpal3::{
+            loaders::stats::test_data_with_items, states::inventory::InventoryState,
+        };
+        use fileformats::pal3::gdb::ItemDefinition;
+
+        let mut heal_hp = ItemDefinition {
+            id: 6101,
+            name: "止血草".into(),
+            category: 1,
+            use_scope: 1,
+            use_context: 1,
+            ..Default::default()
+        };
+        heal_hp.amounts[0] = 50; // +50 flat HP
+        heal_hp.conditions[0] = 2; // cure wind poison
+
+        let mut mp_herb = ItemDefinition {
+            id: 6102,
+            name: "鼠儿果".into(),
+            category: 1,
+            use_scope: 1,
+            use_context: 1,
+            ..Default::default()
+        };
+        mp_herb.modes[2] = 1; // percent MP
+        mp_herb.amounts[2] = 50; // +50% MP
+
+        let mut bomb = ItemDefinition {
+            id: 6201,
+            name: "霹雳堂暗器".into(),
+            category: 2,
+            use_scope: 4, // group enemy
+            use_context: 1,
+            ..Default::default()
+        };
+        bomb.amounts[0] = -80;
+
+        let data = test_data_with_items(&[heal_hp, mp_herb, bomb]);
+        let mut inventory = InventoryState::default();
+        inventory.add_stack(6101, 2);
+        inventory.add_stack(6102, 1);
+        inventory.add_stack(6201, 1);
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 20,
+                mp: 90,
+            },
+        ));
+        actors[1] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 180,
+                qi: 10,
+                mp: 30,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 150,
+                ..Default::default()
+            },
+            Resources {
+                hp: 150,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        actors[6] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 150,
+                ..Default::default()
+            },
+            Resources {
+                hp: 150,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        battle
+            .actor_mut_for_test(1)
+            .unwrap()
+            .poison
+            .set(0, true, false, false);
+
+        // Item ally default: MP-only item picks slot 1 (30% MP < 90% MP); poison cure picks poisoned slot 1.
+        let eligible = [
+            true, true, false, false, false, false, false, false, false, false, false,
+        ];
+        assert_eq!(
+            crate::openpal3::combat::target_selection::item_ally_default(
+                &battle, eligible, [false; 5], true
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            crate::openpal3::combat::target_selection::item_ally_default(
+                &battle,
+                eligible,
+                [true, false, false, false, false],
+                false
+            ),
+            Some(1)
+        );
+
+        // Recovery item heals +50 HP, cures wind poison, consumes 1 from inventory.
+        let rep = battle
+            .resolve_player_item(0, 6101, SpellTargets::Single(1), &mut inventory, &data)
+            .unwrap();
+        assert_eq!(rep.targets[0].hp_change, 20); // 180 -> 200 capped
+        assert!(rep.targets[0].poison_changed);
+        assert!(!battle.actor(1).unwrap().poison.active[0]);
+        assert_eq!(inventory.quantity(6101), 1);
+
+        // Percent MP item restores 50% of 100 = +50 MP (30 -> 80) and consumes last stack.
+        let rep = battle
+            .resolve_player_item(0, 6102, SpellTargets::Single(1), &mut inventory, &data)
+            .unwrap();
+        assert_eq!(rep.targets[0].mp_change, 50);
+        assert_eq!(battle.actor(1).unwrap().vitals.current.mp, 80);
+        assert_eq!(inventory.quantity(6102), 0);
+        assert_eq!(
+            battle.resolve_player_item(0, 6102, SpellTargets::Single(1), &mut inventory, &data),
+            Err(SpellError::NotOwned)
+        );
+
+        // Attack group item damages both enemies (-80 HP each).
+        let mut mask = [false; ACTOR_SLOTS];
+        mask[5] = true;
+        mask[6] = true;
+        let rep = battle
+            .resolve_player_item(0, 6201, SpellTargets::Group(mask), &mut inventory, &data)
+            .unwrap();
+        assert_eq!(rep.targets.len(), 2);
+        assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 70);
+        assert_eq!(battle.actor(6).unwrap().vitals.current.hp, 70);
+        assert_eq!(inventory.quantity(6201), 0);
+    }
+
+    #[test]
+    fn item_list_to_command_execution_and_cancel_roundtrip() {
+        use crate::openpal3::{
+            loaders::stats::test_data_with_items, states::inventory::InventoryState,
+        };
+        use fileformats::pal3::gdb::ItemDefinition;
+
+        let mut heal = ItemDefinition {
+            id: 6301,
+            name: "止血草".into(),
+            category: 1,
+            use_kind: 0,
+            use_scope: 1,
+            use_context: 1,
+            ..Default::default()
+        };
+        heal.amounts[0] = 60;
+
+        let gated = ItemDefinition {
+            id: 6302,
+            name: "特殊物品".into(),
+            category: 1,
+            use_kind: 24,
+            use_scope: 1,
+            use_context: 1,
+            ..Default::default()
+        };
+
+        let data = Rc::new(test_data_with_items(&[heal, gated]));
+        let mut inventory = InventoryState::default();
+        inventory.add_stack(6301, 2);
+        inventory.add_stack(6302, 1);
+
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 200,
+                qi: 0,
+                mp: 100,
+            },
+        ));
+        actors[1] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 100,
+                mp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 100,
+            },
+        ));
+        actors[5] = Some(PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 150,
+                qi: 0,
+                mp: 0,
+                ..Default::default()
+            },
+            Resources {
+                hp: 150,
+                qi: 0,
+                mp: 0,
+            },
+        ));
+        let battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        let mut commands = BattleCommands::new(battle);
+
+        let mut ui = BattleUi::default();
+        ui.spell_data = Some(Rc::clone(&data));
+        ui.set_inventory(inventory.clone());
+        assert!(ui.select_source(&commands, 0));
+        assert!(ui.open_item(&commands));
+
+        // Gated special item cannot enter target selection.
+        assert!(!ui.begin_item(&commands, 6302));
+        assert!(ui.selecting_item);
+
+        // Executable recovery item enters target selection with lowest-HP ally (slot 1) defaulted.
+        assert!(ui.begin_item(&commands, 6301));
+        assert!(ui.selecting_target);
+        assert_eq!(ui.target, Some(1));
+
+        // Back/cancel returns from target selection directly to CBItemList.
+        ui.back();
+        assert!(!ui.selecting_target);
+        assert!(ui.selecting_item);
+
+        // Re-select, confirm target, queue via apply_pending, and resolve via BattleCommands.
+        assert!(ui.begin_item(&commands, 6301));
+        assert!(ui.choose_target(&commands, 1));
+        let action_id = ui.apply_pending(&mut commands).unwrap().unwrap();
+        let report = commands
+            .resolve_player_item_command(action_id, &mut inventory, &data)
+            .unwrap();
+        assert_eq!(report.targets[0].hp_change, 60);
+        assert_eq!(commands.battle().actor(1).unwrap().vitals.current.hp, 160);
+        assert_eq!(inventory.quantity(6301), 1);
     }
 }

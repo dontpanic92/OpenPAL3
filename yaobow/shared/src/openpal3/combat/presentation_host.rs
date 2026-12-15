@@ -9501,6 +9501,16 @@ impl BattlePresentationHost {
                             spell,
                             targets,
                         } => self.queue_player_spell_command(source, spell, targets),
+                        BattleUiCommand::Item {
+                            source,
+                            item,
+                            targets,
+                        } => match (self.ui.inventory_ref(), self.ui.spell_data_ref()) {
+                            (Some(inventory), Some(data)) => self
+                                .commands
+                                .queue_player_item(source, item, targets, inventory, data),
+                            _ => Err(CommandError::UnsupportedPresentation),
+                        },
                         BattleUiCommand::SetAi { .. }
                         | BattleUiCommand::SetLineup { .. }
                         | BattleUiCommand::SetProtect { .. } => {
