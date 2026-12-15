@@ -1940,6 +1940,23 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x4f0e3f -> 0x4f1cc0`,
   `poison_immune`), and `922..=925`/`929` (no-op). Only `914` (steal item from
   external player inventory `0xc05f30`) remains gated as
   `UnsupportedOnHitEffect`.
+
+**Equipment passives (`battle.rs`, `setup.rs`).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x4edf10..0x4ee528`,
+`0x4ecc3f..0x4ecd10`, `0x4ef1c0..0x4ef203`, `0x4f2d2d..0x4f2d78`,
+`0x4f0cc3..0x4f0ee0`, `0x4fb41c..0x4fb451`, `0x4f98d9..0x4f992c`) verified and
+wired across all non-weapon slots in `setup.rs` (removing the shipped
+`unsupported_equipment` gate):
+- `amounts[0..3]` (`+0x2a0/+0x2a4/+0x2a8`): per-turn HP/Qi/MP % regeneration
+  in `process_turn_start_with_notices`.
+- `combat_percentages[3]` (`+0x29c`): `throw_hit_bonus_percent` (`0x4f98b0(1)`).
+- `conditions[25]` (`+0x2ee`): permanent `poison_immune` (`+0x48f`).
+- `use_kind` `20..=24` (`0x4ee430`): `20` (`+5%` EXP), `21` (`+15%` EXP,
+  `+5%` money), `22` (`+10%` positive item amount in `resolve_player_item`),
+  `23` (`+5%` steal chance), `24` (`+20%` EXP).
+- Special items (`0x4ee390..0x4ee405`): 5-piece set (`80015`/`84018`/`83012` +
+  `{8153, 8154}`) sets `money_shield_set` (absorbs HP damage from party money
+  in `apply_hp_with_notices`); ornament `8110` sets `counter = true` (`+0x2bd`).
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

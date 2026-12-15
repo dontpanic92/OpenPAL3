@@ -86,6 +86,16 @@ pub struct PhysicalActor {
     pub chaos: bool,
     pub counter: bool,
     pub critical_bonus_percent: f32,
+    /// Native `0x4edf10` (`+0x29c`, `combat_percentages[3]`): throw-item hit bonus % (`0x4f98b0(1)`).
+    pub throw_hit_bonus_percent: f32,
+    /// Native `0x4edf10` (`+0x2a0/+0x2a4/+0x2a8`, `amounts[0..3]`): per-turn HP/Qi/MP % regen (`0x4ecc3f`).
+    pub hp_regen_percent: f32,
+    pub qi_regen_percent: f32,
+    pub mp_regen_percent: f32,
+    /// Native `0x4ee430` (`+0x2b4`, `use_kind == 22`): positive item amount bonus % (`0x4ef1c0`).
+    pub item_heal_bonus_percent: f32,
+    /// Native `0x4ee390` (`+0x2bc`, 5-piece set 80015/84018/83012/8153/8154): money absorbs HP damage (`0x4f2d2d`).
+    pub money_shield_set: bool,
     pub unsupported_equipment: bool,
     /// Native `0x4f2560`: per-condition weapon on-hit proc chances for native
     /// state IDs `1..=23` (`weapon_condition_flags[i] && conditions[i] > 0`).
@@ -396,6 +406,12 @@ impl PhysicalActor {
             chaos: false,
             counter: false,
             critical_bonus_percent: 0.0,
+            throw_hit_bonus_percent: 0.0,
+            hp_regen_percent: 0.0,
+            qi_regen_percent: 0.0,
+            mp_regen_percent: 0.0,
+            item_heal_bonus_percent: 0.0,
+            money_shield_set: false,
             unsupported_equipment: false,
             weapon_on_hit_chances: [0; 23],
             unsupported_weapon_on_hit: false,
@@ -1518,11 +1534,27 @@ impl BattleState {
                 self.timeline.update_speed(target, speed);
             }
 
+            let caster_heal_bonus = if source < 5 {
+                self.actors[source]
+                    .as_ref()
+                    .map_or(0.0, |a| a.item_heal_bonus_percent)
+            } else {
+                0.0
+            };
             let compute_delta = |mode: u8, amount: i16, current: i32, maximum: i32| -> i32 {
+                let mut adjusted = i32::from(amount);
+                // Native 0x4ef1c0..0x4ef203: party item_heal_bonus_percent (+0x2b4)
+                // scales positive item amounts before mode conversion.
+                if adjusted > 0 && caster_heal_bonus != 0.0 {
+                    adjusted = adjusted.wrapping_add(native_integer(
+                        (f64::from(adjusted) * f64::from(caster_heal_bonus) * f64::from(0.01f32))
+                            as f32,
+                    ));
+                }
                 match mode {
                     2 => maximum.saturating_sub(current),
-                    1 => ((i64::from(maximum) * i64::from(amount)) / 100) as i32,
-                    _ => i32::from(amount),
+                    1 => ((i64::from(maximum) * i64::from(adjusted)) / 100) as i32,
+                    _ => adjusted,
                 }
             };
 
@@ -2458,6 +2490,39 @@ impl BattleState {
             let speed = actor.effective_speed();
             self.timeline.update_speed(slot, speed);
         }
+        // Native 0x4ecc3f..0x4ecd10: per-turn equipment HP/Qi/MP % regeneration
+        // (`+0x2a0/+0x2a4/+0x2a8`) when alive and below max.
+        let regen = self.actors[slot].as_ref().and_then(|a| {
+            (a.vitals.current.hp > 0).then_some((
+                a.hp_regen_percent,
+                a.qi_regen_percent,
+                a.mp_regen_percent,
+                a.vitals.current,
+                a.vitals.maximum,
+            ))
+        });
+        if let Some((hp_pct, qi_pct, mp_pct, cur, max)) = regen {
+            if hp_pct > 0.0 && cur.hp < max.hp {
+                let delta = (f64::from(max.hp) * f64::from(hp_pct) * f64::from(0.01f32)) as i32;
+                if delta > 0 {
+                    self.apply_hp_with_notices(slot, delta, -1, visible, &mut publish);
+                }
+            }
+            if let Some(actor) = self.actors[slot].as_mut() {
+                if qi_pct > 0.0 && actor.vitals.current.qi < max.qi {
+                    let delta = (f64::from(max.qi) * f64::from(qi_pct) * f64::from(0.01f32)) as i32;
+                    if delta > 0 {
+                        actor.vitals.change_qi(delta);
+                    }
+                }
+                if mp_pct > 0.0 && actor.vitals.current.mp < max.mp {
+                    let delta = (f64::from(max.mp) * f64::from(mp_pct) * f64::from(0.01f32)) as i32;
+                    if delta > 0 {
+                        actor.vitals.change_mp(delta);
+                    }
+                }
+            }
+        }
         Ok(ticks)
     }
 
@@ -2661,12 +2726,26 @@ impl BattleState {
     fn apply_hp_with_notices(
         &mut self,
         slot: usize,
-        delta: i32,
+        mut delta: i32,
         source: i32,
         visible: bool,
         publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
     ) -> i32 {
         let actor = self.actors[slot].as_mut().unwrap();
+        // Native 0x4f2d2d..0x4f2d78: 5-piece money-shield set (`+0x2bc`)
+        // absorbs incoming HP damage from party money before touching HP.
+        if delta < 0 && actor.money_shield_set {
+            let needed = delta.saturating_neg();
+            if self.money >= needed {
+                self.money = self.money.wrapping_sub(needed);
+                return 0;
+            }
+            if self.money > 0 {
+                let absorbed = self.money;
+                self.money = 0;
+                delta = delta.wrapping_add(absorbed);
+            }
+        }
         let before = actor.vitals.current.hp;
         let mutation = actor.vitals.mutate_hp_with_notices(
             delta,
@@ -3705,6 +3784,73 @@ mod tests {
             AttackOutcome::Hit
         );
         assert!(battle.actor(0).unwrap().poison.active.iter().any(|&p| p));
+    }
+
+    #[test]
+    fn equipment_passives_apply_turn_regen_item_heal_bonus_and_money_shield() {
+        // 1. Per-turn HP/Qi/MP % regen (0x4ecc3f..0x4ecd10).
+        let mut actors = std::array::from_fn(|_| None);
+        let mut hero = actor();
+        hero.vitals.maximum = Resources {
+            hp: 1000,
+            qi: 100,
+            mp: 200,
+        };
+        hero.vitals.current = Resources {
+            hp: 500,
+            qi: 40,
+            mp: 100,
+        };
+        hero.hp_regen_percent = 10.0;
+        hero.qi_regen_percent = 5.0;
+        hero.mp_regen_percent = 15.0;
+        hero.item_heal_bonus_percent = 10.0;
+        hero.money_shield_set = true;
+        actors[0] = Some(hero);
+        actors[5] = Some(actor());
+        let mut battle = BattleState::new(actors, Opening::Normal, 9, 5000);
+        battle.process_poison_turn(0).unwrap();
+        let after_regen = battle.actor(0).unwrap().vitals.current;
+        // Native 0x4ecc72 multiplies by 0.01_f32 (0x56aa9c) before __ftol truncation.
+        assert_eq!(after_regen.hp, 599);
+        assert_eq!(after_regen.qi, 44);
+        assert_eq!(after_regen.mp, 129);
+
+        // 2. Item healing bonus % (0x4ef1c0): 100 HP + 10% = 110 HP.
+        let mut potion = fileformats::pal3::gdb::ItemDefinition::default();
+        potion.id = 6001;
+        potion.name = "potion".to_owned();
+        potion.category = 1;
+        potion.use_scope = 1;
+        potion.use_context = 1;
+        potion.amounts[0] = 100;
+        let data =
+            crate::openpal3::loaders::stats::test_data_with_combat_items(&[], &[], &[potion]);
+        let mut inv = crate::openpal3::states::inventory::InventoryState::default();
+        inv.add_stack(6001, 1);
+        let item_rep = battle
+            .resolve_player_item(0, 6001, SpellTargets::Single(0), &mut inv, &data)
+            .unwrap();
+        assert_eq!(item_rep.targets[0].hp_change, 110);
+        assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 709);
+
+        // 3. 5-piece money-shield set (0x4f2d2d): absorbs full damage from money first,
+        //    then absorbs remaining money and applies leftover damage to HP.
+        let before_money = battle.money();
+        let hit1 = battle.resolve_physical(5, 0).unwrap();
+        assert_eq!(hit1.outcome, AttackOutcome::Hit);
+        assert_eq!(hit1.hp_change, 0, "money should absorb full hit");
+        assert!(battle.money() < before_money);
+        assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 709);
+
+        battle.money = 1;
+        let hit2 = battle.resolve_physical(5, 0).unwrap();
+        assert_eq!(hit2.outcome, AttackOutcome::Hit);
+        assert_eq!(battle.money(), 0);
+        assert!(
+            hit2.hp_change < 0,
+            "leftover damage after money runs out hits HP"
+        );
     }
 
     #[test]

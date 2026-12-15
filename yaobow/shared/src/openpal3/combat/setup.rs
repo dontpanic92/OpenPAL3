@@ -213,19 +213,32 @@ impl BattleSetup {
                         actor.element_table[element] += u32::from(flag);
                     }
                 }
-                // 0x4edf10 applies passive percentages to non-weapon slots only.
+                // 0x4edf10 + 0x4ee430 apply passive percentages, regen, poison
+                // immunity (`conditions[25]`), and `use_kind` 20..=24 to
+                // non-weapon slots only.
                 if slot != 5 {
                     actor.vitals.qi_discount_percent += f32::from(item.combat_percentages[0]);
                     actor.vitals.mp_discount_percent += f32::from(item.combat_percentages[1]);
                     actor.critical_bonus_percent += f32::from(item.combat_percentages[2]);
-                    if item.use_kind == 23 {
-                        actor.steal_chance_percent += 5;
+                    actor.throw_hit_bonus_percent += f32::from(item.combat_percentages[3]);
+                    actor.hp_regen_percent += f32::from(item.amounts[0]);
+                    actor.qi_regen_percent += f32::from(item.amounts[1]);
+                    actor.mp_regen_percent += f32::from(item.amounts[2]);
+                    if item.conditions[25] != 0 {
+                        actor.poison_immune = true;
                     }
-                }
-                // These data must not be silently stripped to obtain a playable
-                // physical-only roster: procs, regeneration and special sets
-                // still require their native consumers and status lifecycle.
-                if slot == 5 {
+                    match item.use_kind {
+                        20 => actor.experience_bonus_percent += 5.0,
+                        21 => {
+                            actor.experience_bonus_percent += 15.0;
+                            actor.money_bonus_percent += 5.0;
+                        }
+                        22 => actor.item_heal_bonus_percent += 10.0,
+                        23 => actor.steal_chance_percent += 5,
+                        24 => actor.experience_bonus_percent += 20.0,
+                        _ => {}
+                    }
+                } else {
                     for (index, (&flag, &amount)) in item
                         .weapon_condition_flags
                         .iter()
@@ -237,13 +250,21 @@ impl BattleSetup {
                             actor.weapon_on_hit_chances[index] = amount;
                         }
                     }
-                } else {
-                    actor.unsupported_equipment |= item.conditions.iter().any(|&value| value != 0)
-                        || matches!(item.use_kind, 20..=22 | 24)
-                        || item.amounts[..3].iter().any(|&value| value != 0)
-                        || item.combat_percentages[3] != 0
-                        || matches!(item.id, 80015 | 84018 | 83012 | 8153 | 8154 | 8110)
                 }
+            }
+            // Native 0x4ee390..0x4ee405: 5-piece money-shield set (`+0x2bc`)
+            // and counter ornament `8110` (`+0x2bd`).
+            let equip = character.equipment();
+            if equip[0] == Some(80015)
+                && equip[1] == Some(84018)
+                && equip[2] == Some(83012)
+                && ((equip[3] == Some(8153) && equip[4] == Some(8154))
+                    || (equip[3] == Some(8154) && equip[4] == Some(8153)))
+            {
+                actor.money_shield_set = true;
+            }
+            if equip[3] == Some(8110) || equip[4] == Some(8110) {
+                actor.counter = true;
             }
             formation_slots[role] = party.formation_slot(role as i32);
             actor.formation = i32::from(formation_slots[role].unwrap());
