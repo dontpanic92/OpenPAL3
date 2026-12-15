@@ -2062,6 +2062,17 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   party slots (`0..5`), and dispatched `720`'s melee approach (single
   `BlinkApproach` -> `StartAttack`) and return (`BlinkReturn` -> `RestoreBlinkRest`)
   through `ActorBlinkTravel`.
+- Native battle-arena terrain lookup (`0x407350..0x4073d1`) and ornament `8114`
+  (`0x1fb2`) battle-start stealth (`0x512fa2..0x513042`): `ScnScene::combat_terrain_at_role`
+  reads raw nav byte 5 (`distance_to_border >> 8`, defaulting to `2` out of bounds)
+  for `state.role_controlled()` in `ActiveTrial::prepare` instead of hardcoded `0`;
+  `BattleSetup::build` rolls `rng.next_u15() % 1024 < 102` per active party member
+  wearing ornament `8114` in slot 3 or 4 and applies Hidden (`state 23`).
+- PAL3A battle arena and combat camera parity: enabled `GameType::PAL3A` in
+  `ArenaConfig::load`, `BattleArena::load_ordinary_entry`, `EntryCamera::load`,
+  and `EndingCamera::load`, verified against shipped PAL3A assets
+  (`shipped_pal3a_arena_config_and_entry_load`, `shipped_pal3a_ending_cameras_load`,
+  `shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_results`).
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

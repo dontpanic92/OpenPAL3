@@ -121,8 +121,11 @@ impl EndingCamera {
     }
 
     pub fn load(assets: &AssetManager, ending: Ending) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Ending camera is only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Ending camera is only verified for PAL3 and PAL3A");
         }
         let bytes = assets
             .vfs()
@@ -169,8 +172,11 @@ impl EntryCamera {
     }
 
     pub fn load(assets: &AssetManager) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Entry camera is only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Entry camera is only verified for PAL3 and PAL3A");
         }
         let bytes = assets
             .vfs()
@@ -485,6 +491,25 @@ mod tests {
                 let expected = native["diagonal"][i].as_f64().unwrap() as f32;
                 assert!((camera.projection_matrix()[i][i] - expected).abs() < 0.000005);
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_ending_cameras_load() {
+        use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let assets =
+            AssetManager::new_for_game(Rc::new(UnusedFactory), vfs, crate::GameType::PAL3A);
+        let mut entry = EntryCamera::load(&assets).expect("PAL3A EntryCamera must load");
+        assert!(entry.advance_to(0.).is_ok());
+        for ending in [Ending::Victory, Ending::Defeat] {
+            let mut cam =
+                EndingCamera::load(&assets, ending).expect("PAL3A EndingCamera must load");
+            assert!(cam.advance_to(0.).is_ok());
         }
     }
 

@@ -2270,6 +2270,32 @@ impl ScnScene {
         }
     }
 
+    /// Native 0x407350..0x4073d1 battle-arena terrain lookup: read raw byte 5
+    /// (`distance_to_border >> 8`) of the nav tile under `role_id` on its
+    /// current nav layer, defaulting to `2` when out of bounds or missing.
+    pub fn combat_terrain_at_role(&self, role_id: i32) -> u8 {
+        let Some(entity) = self.get_role_entity(role_id) else {
+            return 2;
+        };
+        let layer = RoleController::get_role_controller(entity.clone()).map_or(0, |controller| {
+            controller.inner::<RoleController>().nav_layer()
+        });
+        let Some(map) = self.nav.nav_file.maps.get(layer) else {
+            return 2;
+        };
+        let pos = entity.transform().borrow().position();
+        let (nav_x, nav_z) = self.scene_coord_to_nav_coord(layer, &pos);
+        if !nav_x.is_finite() || !nav_z.is_finite() {
+            return 2;
+        }
+        let tx = nav_x as i32;
+        let tz = nav_z as i32;
+        if tx < 0 || tz < 0 || tx as u32 >= map.width || tz as u32 >= map.height {
+            return 2;
+        }
+        (map.map[tz as usize][tx as usize].distance_to_border >> 8) as u8
+    }
+
     /// Resolve a loaded PAL3 encounter source slot now, not a role ID on return.
     /// This does not admit encounters or establish their wait/AI prerequisites.
     pub fn capture_encounter_owner(&self, source_ordinal: usize) -> Option<EncounterRoleOwner> {

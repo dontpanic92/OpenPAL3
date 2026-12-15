@@ -205,9 +205,8 @@ impl ActiveTrial {
         };
         setup.battle.set_must_fail(request.settings.must_fail);
         let config = ArenaConfig::load(&assets)?;
-        // Trial-only visual limitation: use the authored default terrain map.
-        // Native terrain selection and encounter activation remain separate.
-        let selection = config.select(scn.name(), scn.sub_name(), 0)?;
+        let terrain = scn.combat_terrain_at_role(state.role_controlled());
+        let selection = config.select(scn.name(), scn.sub_name(), terrain)?;
         let [width, height] = ui.io().display_size;
         let (mut arena, entry) = BattleArena::load_ordinary_entry(
             &assets,

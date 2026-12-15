@@ -100,6 +100,7 @@ impl BattleSetup {
         let mut formation_slots = [None; ACTOR_SLOTS];
         let mut enemy_profiles = std::array::from_fn(|_| None);
         let mut enemy_initial_conditions = [[false; 23]; 6];
+        let mut party_stealth_ornament = [false; 5];
         for (index, id) in enemies.into_iter().enumerate() {
             let Some(id) = id else { continue };
             let definition = data.combat_role(id).ok_or(SetupError::UnknownRole(id))?;
@@ -218,6 +219,9 @@ impl BattleSetup {
             if equip[3] == Some(8110) || equip[4] == Some(8110) {
                 actor.counter = true;
             }
+            if equip[3] == Some(8114) || equip[4] == Some(8114) {
+                party_stealth_ornament[role] = true;
+            }
             formation_slots[role] = party.formation_slot(role as i32);
             actor.formation = i32::from(formation_slots[role].unwrap());
             actors[role] = Some(actor);
@@ -235,6 +239,13 @@ impl BattleSetup {
                 if enabled {
                     battle.apply_native_state(5 + index, (cond_idx + 1) as u8);
                 }
+            }
+        }
+        // Native 0x512fa2..0x513042 (`CBSystem::Begin`): ornament `8114` (`0x1fb2`)
+        // rolls a 10% (`102 / 1024`) chance at battle start to apply Hidden (`state 23`).
+        for (role, has_ornament) in party_stealth_ornament.into_iter().enumerate() {
+            if has_ornament && battle.rng_mut().next_u15() % 1024 < 102 {
+                battle.apply_native_state(role, 23);
             }
         }
         Ok(Self {
@@ -886,5 +897,89 @@ mod tests {
             oracle.cases.len(),
             oracle.shuffle.len()
         );
+    }
+
+    #[test]
+    fn ornament_8114_rolls_battle_start_stealth() {
+        use fileformats::pal3::gdb::{ItemDefinition, RoleDefinition};
+        let mut enemy = RoleDefinition::default();
+        enemy.id = 7301;
+        enemy.name = "TestEnemy".into();
+        enemy.attributes = [100, 0, 0, 10, 10, 10, 10, 0, 0, 0, 0, 0];
+        let mut ornament = ItemDefinition::default();
+        ornament.id = 8114;
+        ornament.name = "StealthOrnament".into();
+        let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+            &[enemy],
+            &[],
+            &[ornament],
+        );
+
+        let mut party = PartyState::default();
+        party.set_in_team(0, true);
+        let mut stats = StatsState::default();
+        for role in 0..5 {
+            for slot in 0..6 {
+                stats.set_equipment(role, slot, None, &data);
+            }
+        }
+        // Find one seed whose post-setup u15 draw is < 102 and one >= 102.
+        let mut hit_seed = None;
+        let mut miss_seed = None;
+        for seed in 1u32..5000 {
+            let without = BattleSetup::new(
+                &party,
+                &stats,
+                &MagicState::default(),
+                &data,
+                [Some(7301), None, None, None, None, None],
+                Opening::PartyReady,
+                CombatRng::new(seed),
+                0,
+            )
+            .unwrap();
+            let mut probe = without.battle.rng().clone();
+            let roll = probe.next_u15() % 1024;
+            if roll < 102 && hit_seed.is_none() {
+                hit_seed = Some((seed, without.battle.rng().draws()));
+            } else if roll >= 102 && miss_seed.is_none() {
+                miss_seed = Some((seed, without.battle.rng().draws()));
+            }
+            if hit_seed.is_some() && miss_seed.is_some() {
+                break;
+            }
+        }
+
+        stats.set_equipment(0, 3, Some(8114), &data);
+
+        let (hit_seed, hit_base_draws) = hit_seed.unwrap();
+        let hit = BattleSetup::new(
+            &party,
+            &stats,
+            &MagicState::default(),
+            &data,
+            [Some(7301), None, None, None, None, None],
+            Opening::PartyReady,
+            CombatRng::new(hit_seed),
+            0,
+        )
+        .unwrap();
+        assert!(hit.battle.actor(0).unwrap().vitals.invulnerable);
+        assert_eq!(hit.battle.rng().draws(), hit_base_draws + 1);
+
+        let (miss_seed, miss_base_draws) = miss_seed.unwrap();
+        let miss = BattleSetup::new(
+            &party,
+            &stats,
+            &MagicState::default(),
+            &data,
+            [Some(7301), None, None, None, None, None],
+            Opening::PartyReady,
+            CombatRng::new(miss_seed),
+            0,
+        )
+        .unwrap();
+        assert!(!miss.battle.actor(0).unwrap().vitals.invulnerable);
+        assert_eq!(miss.battle.rng().draws(), miss_base_draws + 1);
     }
 }

@@ -69,8 +69,11 @@ pub struct ArenaSelection {
 
 impl ArenaConfig {
     pub fn load(assets: &AssetManager) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Battle arena configuration is only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Battle arena configuration is only verified for PAL3 and PAL3A");
         }
         Self::parse(
             &assets
@@ -227,8 +230,11 @@ impl BattleArena {
         formation: &[Option<u8>; ACTOR_SLOTS],
         camera: Camera,
     ) -> Result<Self> {
-        if assets.game() != crate::GameType::PAL3 {
-            bail!("Battle arenas are only verified for PAL3");
+        if !matches!(
+            assets.game(),
+            crate::GameType::PAL3 | crate::GameType::PAL3A
+        ) {
+            bail!("Battle arenas are only verified for PAL3 and PAL3A");
         }
         if selection.name.is_empty()
             || !selection
@@ -636,5 +642,32 @@ mod tests {
             );
             assert_eq!(case["position"], case["rest"]);
         }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_arena_config_and_entry_load() {
+        use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+        use std::rc::Rc;
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let assets =
+            AssetManager::new_for_game(Rc::new(UnusedFactory), vfs, crate::GameType::PAL3A);
+        let config = ArenaConfig::load(&assets).expect("PAL3A ArenaConfig must load");
+        // Verify PAL3A combatScn.txt resolves a shipped arena and its POL loads with EntryCamera.
+        let selection = config
+            .select("q01", "q01", 0)
+            .expect("PAL3A q01_q01 arena selection");
+        let mut formation = [None; ACTOR_SLOTS];
+        formation[0] = Some(1);
+        formation[5] = Some(1);
+        let (arena, mut entry) =
+            BattleArena::load_ordinary_entry(&assets, &config, selection, &formation, 4. / 3.)
+                .expect("PAL3A BattleArena ordinary entry must load");
+        assert!(arena.rest_positions[0].is_some());
+        assert!(arena.rest_positions[5].is_some());
+        assert!(entry.advance_to(0.).is_ok());
     }
 }
