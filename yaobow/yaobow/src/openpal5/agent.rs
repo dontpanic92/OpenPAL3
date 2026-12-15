@@ -23,8 +23,8 @@ use agent_server::protocol::{
     ScriptGlobalsResponse, StateSnapshot, TriggerEntry,
 };
 use radiance::input::Key;
-use shared::agent_common::handlers;
 use shared::agent_common::AgentBridge;
+use shared::agent_common::handlers;
 
 use super::context::Pal5ScriptContext;
 
@@ -182,17 +182,45 @@ pub fn dispatch_pal5_command(ctx: &Pal5DispatchCtx, command: AgentCommand) -> Ag
             }),
         },
 
+        C::SaveSlot(p) => match ctx.context.as_ref() {
+            Some(context) => match context.borrow().save_to_slot(p.slot) {
+                Ok(_) => AgentResponse::Ok,
+                Err(e) => AgentResponse::err(AgentError::internal(format!(
+                    "PAL5 save slot {} failed: {}",
+                    p.slot, e
+                ))),
+            },
+            None => AgentResponse::err(AgentError::bad_request("PAL5 scene not ready")),
+        },
+        C::LoadSlot(p) | C::EnterLoadGame(p) => match ctx.context.as_ref() {
+            Some(context) => match context.borrow_mut().load_from_slot(p.slot) {
+                Ok(_) => AgentResponse::Ok,
+                Err(e) => AgentResponse::err(AgentError::bad_request(format!(
+                    "PAL5 load slot {} failed: {}",
+                    p.slot, e
+                ))),
+            },
+            None => AgentResponse::err(AgentError::bad_request("PAL5 scene not ready")),
+        },
+        C::ChooseDialog(p) => match ctx.context.as_ref() {
+            Some(context) => {
+                let mut c = context.borrow_mut();
+                if c.is_choice_active() {
+                    c.finish_choice(p.index.max(1) as usize);
+                    AgentResponse::Ok
+                } else {
+                    AgentResponse::err(AgentError::bad_request("no PAL5 choice dialog open"))
+                }
+            }
+            None => AgentResponse::err(AgentError::bad_request("PAL5 scene not ready")),
+        },
+
         // --- not yet implemented for PAL5 ---------------------------------
-        C::SaveSlot(_) | C::EnterNewGame | C::EnterLoadGame(_) | C::LoadSlot(_) => {
-            AgentResponse::err(AgentError::not_implemented(
-                "PAL5 save/load + mode control are not implemented (single bootstrap script)",
-            ))
-        }
+        C::EnterNewGame => AgentResponse::err(AgentError::not_implemented(
+            "PAL5 restart-new-game is not implemented (single bootstrap script)",
+        )),
         C::ExitGame => AgentResponse::err(AgentError::not_implemented(
             "PAL5 exit-to-menu is not implemented (no menu mode)",
-        )),
-        C::ChooseDialog(_) => AgentResponse::err(AgentError::not_implemented(
-            "PAL5 dialog choice buffering not yet implemented",
         )),
         C::ChooseWorldMap(_) => {
             AgentResponse::err(AgentError::not_implemented("PAL5 has no world-map prompt"))
@@ -233,6 +261,20 @@ pub fn build_snapshot(ctx: &Pal5DispatchCtx) -> StateSnapshot {
         if let Some(pos) = context.leader_position() {
             snap.leader_pos = pos;
         }
+        snap.money = context.money();
+        snap.party = context
+            .party()
+            .iter()
+            .map(|&id| agent_server::protocol::PartyMember {
+                slot: id.max(0) as usize,
+                level: 1,
+                hp: 100,
+                max_hp: 100,
+                mp: 50,
+                max_mp: 50,
+                in_team: true,
+            })
+            .collect();
         snap.script_running = !context.is_finished()
             && (context.is_script_active()
                 || context.is_movie_playing()

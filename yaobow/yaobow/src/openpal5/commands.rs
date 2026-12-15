@@ -293,6 +293,18 @@ extern "C" fn pal5_player_get_weapon_model_id(state: *mut lua_State) -> i32 {
     2
 }
 
+extern "C" fn pal5_npc_get_at(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let handle = lua50_32_sys::lua_tonumber(state, 1);
+        let (dx, dz) = context.borrow().npc_get_at(handle);
+        lua50_32_sys::lua_settop(state, 0);
+        lua50_32_sys::lua_pushnumber(state, dx);
+        lua50_32_sys::lua_pushnumber(state, dz);
+    }
+    2
+}
+
 extern "C" fn pal5_ui_popo_choose(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
@@ -432,6 +444,7 @@ pub fn create_lua_vm(
     cmd!(vm, "player", "Stop", player_stop);
     cmd!(vm, "player", "MoveTo", player_move_to, a: number, b: number);
     cmd!(vm, "player", "GetMainPlayer", player_get_main_player => num);
+    cmd!(vm, "player", "SetMainPlayer", player_set_main_player, a: number);
     cmd!(vm, "player", "SetVisible", player_set_visible, a: number, b: number);
     cmd!(vm, "player", "Remove", player_remove, a: number);
     cmd!(vm, "player", "IsPlayerInTeam", player_is_in_team, a: number => num);
@@ -463,6 +476,9 @@ pub fn create_lua_vm(
     cmd!(vm, "npc", "IsCreated", npc_is_created, a: number => num);
     cmd!(vm, "npc", "SetAt", npc_set_at, a: number, b: number, c: number);
     cmd!(vm, "npc", "SetAtPos", npc_set_at_pos, a: number, b: number, c: number);
+    cmd!(vm, "npc", "TurnToPlayer", npc_turn_to_player, a: number);
+    cmd!(vm, "npc", "GetCurrentID", npc_get_current_id => num);
+    vm.register_namespaced("npc", "GetAt", Some(pal5_npc_get_at));
     cmd!(vm, "npc", "SetAnim", npc_set_anim, a: number, b: number);
     cmd!(vm, "npc", "AddAnimChain", npc_add_anim_chain, a: number, b: number, c: number);
     cmd!(vm, "npc", "TurnTo", npc_turn_to, a: number, b: number, c: number);
@@ -531,6 +547,7 @@ const STUBS: &[(&str, &str)] = &[
     // global extras.
     ("global", "SetMotionSpeed"),
     ("global", "AddTimer"),
+    ("global", "ClearSE"),
     ("global", "CreateSE"),
     ("global", "CreateSERot"),
     ("global", "EndSceu67ne"),
@@ -548,6 +565,7 @@ const STUBS: &[(&str, &str)] = &[
     ("player", "SetMoveMode"),
     ("player", "SetPointLightFlash"),
     ("player", "SetSpeed"),
+    ("player", "SetWeapon"),
     // npc AI / collision / attachments / props.
     ("npc", "AddPatrolPoint"),
     ("npc", "SetPatrolType"),
@@ -581,10 +599,13 @@ const STUBS: &[(&str, &str)] = &[
     ("effect", "Heat"),
     ("effect", "MotionBlur"),
     ("effect", "SetFilterTexture"),
+    ("ui", "CloseFan"),
     ("ui", "CloseSmallRender"),
     ("ui", "MirrorPic"),
     ("ui", "AddQuest"),
     ("ui", "FinishQuest"),
+    ("ui", "Popo"),
+    ("ui", "Popo_Auto"),
     ("ui", "SetSmallRenderPos"),
     ("ui", "ShowHelpDlg"),
     ("ui", "ShowSmallRender"),

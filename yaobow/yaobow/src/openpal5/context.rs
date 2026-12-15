@@ -64,10 +64,23 @@ struct Npc {
     entity: ComRc<IEntity>,
     model_id: i32,
     source_id: i32,
+    facing: Vec3,
     move_target: Option<Vec3>,
     move_speed: f32,
     animation: Option<i32>,
     next_animation: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Pal5SaveData {
+    pub map_id: i32,
+    pub player_pos: [f32; 3],
+    pub player_facing: [f32; 3],
+    pub party: Vec<i32>,
+    pub flags: HashMap<i32, i32>,
+    pub inventory: HashMap<i32, i32>,
+    pub money: i32,
+    pub magics: Vec<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -313,6 +326,97 @@ impl Pal5ScriptContext {
         &self.flags
     }
 
+    pub fn money(&self) -> i32 {
+        self.money
+    }
+
+    pub fn party(&self) -> &[i32] {
+        &self.party
+    }
+
+    pub fn snapshot_save_data(&self) -> Pal5SaveData {
+        Pal5SaveData {
+            map_id: self.current_map_id.unwrap_or(14),
+            player_pos: [self.player_pos.x, self.player_pos.y, self.player_pos.z],
+            player_facing: [
+                self.player_facing.x,
+                self.player_facing.y,
+                self.player_facing.z,
+            ],
+            party: self.party.clone(),
+            flags: self.flags.clone(),
+            inventory: self.inventory.clone(),
+            money: self.money,
+            magics: self.magics.clone(),
+        }
+    }
+
+    pub fn save_slot_path(slot: i32) -> std::path::PathBuf {
+        shared::ydirs::save_dir()
+            .join(shared::GameType::PAL5.app_name())
+            .join("Save")
+            .join(format!("{slot}.json"))
+    }
+
+    pub fn save_to_slot(&self, slot: i32) -> anyhow::Result<std::path::PathBuf> {
+        let path = Self::save_slot_path(slot);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(&self.snapshot_save_data())?;
+        std::fs::write(&path, json)?;
+        log::info!("PAL5: saved slot {} to {}", slot, path.display());
+        Ok(path)
+    }
+
+    pub fn load_from_slot(&mut self, slot: i32) -> anyhow::Result<()> {
+        let path = Self::save_slot_path(slot);
+        let raw = std::fs::read_to_string(&path)?;
+        let data: Pal5SaveData = serde_json::from_str(&raw)?;
+        self.apply_save_data(data);
+        log::info!("PAL5: loaded slot {} from {}", slot, path.display());
+        Ok(())
+    }
+
+    pub fn apply_save_data(&mut self, data: Pal5SaveData) {
+        self.dialog = None;
+        self.active_battle = None;
+        self.active_choice = None;
+        self.wide_screen = false;
+        self.pending_script = None;
+        self.sleep_sec = 0.0;
+        self.player_move_target = None;
+        self.lerp = None;
+
+        self.flags = data.flags;
+        self.inventory = data.inventory;
+        self.money = data.money;
+        self.magics = data.magics;
+        self.party = data.party;
+        self.player_facing = Vec3::new(
+            data.player_facing[0],
+            data.player_facing[1],
+            data.player_facing[2],
+        );
+
+        // Reload map triggers and NPCs via the map's init script.
+        self.map_events.clear();
+        self.interactables.clear();
+        self.ensure_scene(data.map_id);
+        if let Some(sid) = self.asset_loader.map_script_id(data.map_id) {
+            if sid != 0 {
+                self.queue_script(sid);
+            }
+        }
+
+        self.player_set_pos(data.player_pos[0] as f64, data.player_pos[2] as f64);
+        let leader = self.leader_role_id();
+        self.player_set_visible(leader as f64, 1.0);
+        self.player_control = true;
+        self.cam_mode = CameraMode::FollowPlayer;
+        self.update_follow_camera(0.0);
+    }
+
     pub fn mark_finished(&mut self) {
         self.finished = true;
     }
@@ -418,8 +522,11 @@ impl Pal5ScriptContext {
                 continue;
             }
             if let Some(raw) = self.asset_loader.string(id) {
-                let text = clean_dialog_markup(raw);
-                if !text.trim().is_empty() {
+                let text = clean_dialog_markup(raw)
+                    .trim_start_matches('◇')
+                    .trim()
+                    .to_string();
+                if !text.is_empty() {
                     options.push(text);
                 }
             }
@@ -462,8 +569,13 @@ impl Pal5ScriptContext {
             let text = self
                 .asset_loader
                 .string(id)
-                .map(clean_dialog_markup)
-                .filter(|s| !s.trim().is_empty())
+                .map(|raw| {
+                    clean_dialog_markup(raw)
+                        .trim_start_matches('◇')
+                        .trim()
+                        .to_string()
+                })
+                .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("选项 {} (#{})", i + 1, id));
             options.push(text);
         }
@@ -1421,6 +1533,27 @@ impl Pal5ScriptContext {
         self.leader_role_id() as f64
     }
 
+    pub fn player_set_main_player(&mut self, role_id: f64) {
+        let role_id = role_id as i32;
+        if let Some(pos) = self.party.iter().position(|&id| id == role_id) {
+            self.party.remove(pos);
+        }
+        self.party.insert(0, role_id);
+        let leader = self.leader_role_id();
+        for (&id, entity) in &self.players {
+            let vis = self.player_visible.get(&id).copied().unwrap_or(true);
+            entity.set_visible(vis && id == leader);
+        }
+        if !self.players.contains_key(&leader)
+            && self.player_visible.get(&leader).copied().unwrap_or(true)
+        {
+            let pos = self.player_pos;
+            if let Some(e) = self.spawn_model(leader, pos.x, pos.z) {
+                self.players.insert(leader, e);
+            }
+        }
+    }
+
     pub fn player_set_visible(&mut self, role_id: f64, visible: f64) {
         let role_id = role_id as i32;
         let vis = visible != 0.0;
@@ -1486,6 +1619,7 @@ impl Pal5ScriptContext {
                     entity: e,
                     model_id,
                     source_id: npc_id,
+                    facing: Vec3::new(0.0, 0.0, 1.0),
                     move_target: None,
                     move_speed: 90.0,
                     animation: None,
@@ -1704,16 +1838,31 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_set_at(&mut self, handle: f64, x: f64, z: f64) {
-        if let Some(npc) = self.npcs.get(&(handle as i32)) {
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            let dir = Vec3::new(x as f32, 0.0, z as f32);
+            npc.facing = dir;
             let current = npc.entity.transform().borrow().position();
             npc.entity
                 .transform()
                 .borrow_mut()
-                .look_at(&actor_look_target(
-                    &current,
-                    &Vec3::new(x as f32, 0.0, z as f32),
-                ));
+                .look_at(&actor_look_target(&current, &dir));
         }
+    }
+
+    pub fn npc_get_at(&self, handle: f64) -> (f64, f64) {
+        self.npcs
+            .get(&(handle as i32))
+            .map(|n| (n.facing.x as f64, n.facing.z as f64))
+            .unwrap_or((0.0, 1.0))
+    }
+
+    pub fn npc_get_current_id(&self) -> f64 {
+        0.0
+    }
+
+    pub fn npc_turn_to_player(&mut self, handle: f64) {
+        let p = self.player_pos;
+        self.turn_npc_toward(handle as i32, p.x, Some(p.y), p.z);
     }
 
     pub fn npc_turn_to(&mut self, handle: f64, x: f64, z: f64) {
@@ -1752,15 +1901,14 @@ impl Pal5ScriptContext {
     }
 
     fn turn_npc_toward(&mut self, handle: i32, x: f32, _target_y: Option<f32>, z: f32) {
-        if let Some(npc) = self.npcs.get(&handle) {
+        if let Some(npc) = self.npcs.get_mut(&handle) {
             let current = npc.entity.transform().borrow().position();
+            let dir = Vec3::new(x - current.x, 0.0, z - current.z);
+            npc.facing = dir;
             npc.entity
                 .transform()
                 .borrow_mut()
-                .look_at(&actor_look_target(
-                    &current,
-                    &Vec3::new(x - current.x, 0.0, z - current.z),
-                ));
+                .look_at(&actor_look_target(&current, &dir));
         }
     }
 
@@ -2421,5 +2569,27 @@ mod tests {
             poll_map_event_trigger(&mut events, Vec3::new(100.0, 0.0, 220.0)),
             Some(7002)
         );
+    }
+
+    #[test]
+    fn pal5_save_data_json_round_trip_preserves_story_state() {
+        let mut flags = HashMap::new();
+        flags.insert(5001, 17);
+        flags.insert(5002, 1);
+        let mut inventory = HashMap::new();
+        inventory.insert(2001, 3);
+        let original = Pal5SaveData {
+            map_id: 70,
+            player_pos: [3218.0, 12.5, 1829.0],
+            player_facing: [0.0, 0.0, -1.0],
+            party: vec![1, 2],
+            flags,
+            inventory,
+            money: 1500,
+            magics: vec![101, 102],
+        };
+        let json = serde_json::to_string(&original).expect("serialize");
+        let restored: Pal5SaveData = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(restored, original);
     }
 }
