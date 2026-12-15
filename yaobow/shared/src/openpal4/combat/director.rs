@@ -20,10 +20,8 @@ use std::{
 use crosscom::ComRc;
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, Codec},
-    comdef::{IDirector, IDirectorImpl, ISceneExt, ISceneManager, IUiHost, IUiLayerImpl},
+    comdef::{IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::{InputEngine, Key},
-    math::Vec3,
-    scene::CoreScene,
 };
 
 use crate::openpal4::{
@@ -33,8 +31,10 @@ use crate::openpal4::{
 };
 
 use super::{
+    presentation::CombatPresentation,
+    ui::{render_combat_hud, CombatHudState, CombatUiAction},
     BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
-    CombatSide, CombatTarget, CombatantId,
+    CombatSide, CombatantId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +63,8 @@ pub struct Pal4BattleDirector {
     bgm_source: RefCell<Option<Box<dyn AudioMemorySource>>>,
     selected_target: Cell<Option<CombatantId>>,
     event_log: RefCell<Vec<CombatEvent>>,
+    presentation: RefCell<Option<CombatPresentation>>,
+    hud: RefCell<CombatHudState>,
 }
 
 ComObject_Pal4BattleDirector!(super::Pal4BattleDirector);
@@ -129,6 +131,8 @@ impl Pal4BattleDirector {
             bgm_source: RefCell::new(None),
             selected_target: Cell::new(None),
             event_log: RefCell::new(Vec::new()),
+            presentation: RefCell::new(None),
+            hud: RefCell::new(CombatHudState::default()),
         }
     }
 
@@ -168,6 +172,10 @@ impl Pal4BattleDirector {
         if events.is_empty() {
             return;
         }
+        if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+            let sim = self.sim.borrow();
+            pres.on_events(&events, &sim, &sim.catalog);
+        }
         let mut log = self.event_log.borrow_mut();
         log.extend(events);
         if log.len() > 64 {
@@ -176,9 +184,19 @@ impl Pal4BattleDirector {
         }
     }
 
-    fn first_alive_enemy(&self) -> Option<CombatantId> {
-        let sim = self.sim.borrow();
-        sim.alive_ids(CombatSide::Enemy).into_iter().next()
+    pub fn run_quick_combat(&self) {
+        let events = self.sim.borrow_mut().run_quick_combat(500);
+        self.push_events(events);
+    }
+
+    pub fn toggle_auto_fight(&self) {
+        let mut sim = self.sim.borrow_mut();
+        sim.config.auto_fight = !sim.config.auto_fight;
+        if sim.config.auto_fight {
+            if let BattlePhase::AwaitingPlayerCommand(_) = sim.phase {
+                sim.phase = BattlePhase::AtbRunning;
+            }
+        }
     }
 
     fn active_target(&self) -> Option<CombatantId> {
@@ -318,15 +336,14 @@ impl IDirectorImpl for Pal4BattleDirector {
             self.sim.borrow().config.combat_scene,
             enemy_count
         );
-        // Push a fresh combat scene on top of the preserved world scene.
-        let scene = CoreScene::create();
-        {
-            let mut cam = scene.camera_mut();
-            cam.set_fov43(45_f32.to_radians());
-            cam.transform_mut()
-                .set_position(&Vec3::new(0.0, 140.0, 260.0))
-                .look_at(&Vec3::new(0.0, 35.0, 0.0));
-        }
+        // Build 3D CombatWorld arena + party/monster actors and push on top
+        // of the preserved world scene.
+        let pres = {
+            let sim = self.sim.borrow();
+            CombatPresentation::build(&sim, self.loader.clone(), self.audio.clone())
+        };
+        let scene = pres.scene();
+        *self.presentation.borrow_mut() = Some(pres);
         self.scene_manager.push_scene(scene);
         self.pushed_scene.set(true);
         self.start_bgm();
@@ -334,6 +351,11 @@ impl IDirectorImpl for Pal4BattleDirector {
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
         self.handle_keyboard();
+
+        let ending = self.phase.get() == BattleDirectorPhase::Ending;
+        if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+            pres.update(delta_sec, ending);
+        }
 
         match self.phase.get() {
             BattleDirectorPhase::Fighting => {
@@ -374,6 +396,7 @@ impl IDirectorImpl for Pal4BattleDirector {
 
     fn deactivate(&self) {
         self.stop_bgm();
+        *self.presentation.borrow_mut() = None;
         if self.pushed_scene.replace(false) {
             let _ = self.scene_manager.pop_scene();
         }
@@ -381,8 +404,36 @@ impl IDirectorImpl for Pal4BattleDirector {
 }
 
 impl IUiLayerImpl for Pal4BattleDirector {
-    fn render(&self, _ui: ComRc<IUiHost>, _dt: f32) {
-        // Native CEGUI / ImGui combat UI is wired in the `combat-ui` milestone.
-        let _ = (self.first_alive_enemy(), CombatTarget::SelfOnly);
+    fn render(&self, ui: ComRc<IUiHost>, _dt: f32) {
+        let ui_action = {
+            let pres_guard = self.presentation.borrow();
+            let Some(ref pres) = *pres_guard else {
+                return;
+            };
+            let sim = self.sim.borrow();
+            let sess = self.session.borrow();
+            let sett = self.settlement.borrow();
+            let mut hud = self.hud.borrow_mut();
+            render_combat_hud(
+                &ui,
+                &sim,
+                pres,
+                sess.state(),
+                sett.as_ref(),
+                self.phase.get() == BattleDirectorPhase::Ending,
+                &mut hud,
+            )
+        };
+
+        if let Some(action) = ui_action {
+            match action {
+                CombatUiAction::SubmitCommand(actor_id, cmd) => {
+                    self.submit_command(actor_id, cmd);
+                }
+                CombatUiAction::ToggleAuto => self.toggle_auto_fight(),
+                CombatUiAction::RunQuickCombat => self.run_quick_combat(),
+                CombatUiAction::DismissEnding => self.dismiss_ending(),
+            }
+        }
     }
 }

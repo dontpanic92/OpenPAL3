@@ -1,0 +1,1099 @@
+//! PAL4 interactive combat HUD, command menu, target selector, and settlement overlay.
+
+use crosscom::ComRc;
+use radiance::comdef::IUiHost;
+
+use super::{
+    battle::BattleSimulation,
+    presentation::{CombatPresentation, PopupKind},
+    settlement::BattleSettlement,
+    state::{
+        BattleOutcome, BattlePhase, CombatCommand, CombatSide, CombatTarget, CombatantId,
+        StatusKind,
+    },
+};
+use crate::openpal4::states::persistent_state::Pal4PersistentState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandSubmenu {
+    Root,
+    Magic,
+    Stunt,
+    Item,
+    SelectTarget(PendingTargetAction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingTargetAction {
+    Attack,
+    Magic(i32),
+    Stunt(i32),
+    Item(i32),
+}
+
+/// Actions emitted by clicking HUD buttons during `render`.
+#[derive(Debug, Clone)]
+pub enum CombatUiAction {
+    SubmitCommand(CombatantId, CombatCommand),
+    ToggleAuto,
+    RunQuickCombat,
+    DismissEnding,
+}
+
+#[derive(Debug, Default)]
+pub struct CombatHudState {
+    pub submenu: CommandSubmenu,
+    pub last_turn_actor: Option<CombatantId>,
+}
+
+impl Default for CommandSubmenu {
+    fn default() -> Self {
+        Self::Root
+    }
+}
+
+impl CombatHudState {
+    pub fn reset_for_actor(&mut self, actor: Option<CombatantId>) {
+        if self.last_turn_actor != actor {
+            self.last_turn_actor = actor;
+            self.submenu = CommandSubmenu::Root;
+        }
+    }
+}
+
+/// Renders the full PAL4 combat HUD onto `ui` and returns any player-triggered action.
+pub fn render_combat_hud(
+    ui: &ComRc<IUiHost>,
+    sim: &BattleSimulation,
+    pres: &CombatPresentation,
+    state: &Pal4PersistentState,
+    settlement: Option<&BattleSettlement>,
+    ending: bool,
+    hud: &mut CombatHudState,
+) -> Option<CombatUiAction> {
+    let w = (ui.display_size_x().max(640)) as f32;
+    let h = (ui.display_size_y().max(480)) as f32;
+    let mx = ui.mouse_pos_x();
+    let my = ui.mouse_pos_y();
+    let clicked = ui.mouse_clicked(0);
+
+    let waiting_actor = match sim.phase {
+        BattlePhase::AwaitingPlayerCommand(id) => Some(id),
+        _ => None,
+    };
+    hud.reset_for_actor(waiting_actor);
+
+    let mut action: Option<CombatUiAction> = None;
+
+    // Screen flash VFX (crit / magic / stunt).
+    if let Some((rgba, rem)) = pres.screen_flash {
+        let a = (rgba[3] * (rem / 0.25).clamp(0.0, 1.0)).clamp(0.0, 0.5);
+        ui.fill_rect(0.0, 0.0, w, h, rgba[0], rgba[1], rgba[2], a);
+    }
+
+    // 1. Top ATB Timeline Bar
+    render_atb_bar(ui, sim, w);
+
+    // 2. Top-Right Enemy Status Strip (clickable during target selection)
+    let selecting_enemy = matches!(
+        hud.submenu,
+        CommandSubmenu::SelectTarget(
+            PendingTargetAction::Attack
+                | PendingTargetAction::Magic(_)
+                | PendingTargetAction::Stunt(_)
+                | PendingTargetAction::Item(_)
+        )
+    );
+    if let Some(target_id) = render_enemy_strip(ui, sim, w, mx, my, clicked, selecting_enemy) {
+        if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
+            (waiting_actor, hud.submenu)
+        {
+            action = Some(CombatUiAction::SubmitCommand(
+                actor_id,
+                build_targeted_command(pending, target_id),
+            ));
+            hud.submenu = CommandSubmenu::Root;
+        }
+    }
+
+    // 3. Action Banner (skill / stunt / battle end announcement)
+    if let Some((ref banner, _)) = pres.action_banner {
+        let bw = 280.0_f32.min(w * 0.45);
+        let bx = (w - bw) * 0.5;
+        let by = 68.0;
+        ui.fill_rect(bx, by, bx + bw, by + 34.0, 0.06, 0.08, 0.14, 0.85);
+        ui.fill_rect(bx, by, bx + bw, by + 2.0, 0.85, 0.72, 0.32, 0.95);
+        ui.text_at_size(bx + 16.0, by + 7.0, 18.0, 1.0, 0.94, 0.72, 1.0, banner);
+    }
+
+    // 4. Floating Damage / Heal / Status Popups
+    for p in &pres.popups {
+        let alpha = (1.0 - (p.age / p.lifetime).powi(2)).clamp(0.0, 1.0);
+        let (r, g, b, size) = match p.kind {
+            PopupKind::Damage => (1.0, 0.35, 0.25, 20.0),
+            PopupKind::Crit => (1.0, 0.85, 0.15, 24.0),
+            PopupKind::Heal => (0.35, 1.0, 0.45, 20.0),
+            PopupKind::Miss => (0.8, 0.82, 0.88, 18.0),
+            PopupKind::Status => (0.55, 0.82, 1.0, 17.0),
+            PopupKind::Banner => (1.0, 0.95, 0.75, 22.0),
+        };
+        let px = (p.norm_x * w).clamp(20.0, w - 120.0);
+        let py = (p.norm_y * h).clamp(60.0, h - 160.0);
+        ui.text_at_size(
+            px + 1.0,
+            py + 1.0,
+            size,
+            0.0,
+            0.0,
+            0.0,
+            alpha * 0.85,
+            &p.text,
+        );
+        ui.text_at_size(px, py, size, r, g, b, alpha, &p.text);
+    }
+
+    // 5. Bottom Party Status Cards (clickable when targeting an ally)
+    if let Some(ally_id) = render_party_cards(
+        ui,
+        sim,
+        w,
+        h,
+        mx,
+        my,
+        clicked,
+        waiting_actor,
+        selecting_enemy,
+    ) {
+        if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
+            (waiting_actor, hud.submenu)
+        {
+            if !matches!(pending, PendingTargetAction::Attack) {
+                action = Some(CombatUiAction::SubmitCommand(
+                    actor_id,
+                    build_targeted_command(pending, ally_id),
+                ));
+                hud.submenu = CommandSubmenu::Root;
+            }
+        }
+    }
+
+    // 6. Command Panel (bottom-left) when awaiting player input
+    if !ending {
+        if let Some(actor_id) = waiting_actor {
+            if action.is_none() {
+                action = render_command_panel(ui, sim, state, actor_id, h, mx, my, clicked, hud);
+            }
+        } else {
+            // Compact status pill showing Auto/Quick controls even while ATB ticks.
+            let px = 16.0;
+            let py = h - 156.0;
+            let auto_label = if sim.config.auto_fight {
+                "自动: 开 [A]"
+            } else {
+                "自动: 关 [A]"
+            };
+            if draw_button(
+                ui,
+                px,
+                py,
+                108.0,
+                26.0,
+                auto_label,
+                mx,
+                my,
+                clicked,
+                true,
+                sim.config.auto_fight,
+            ) {
+                action = Some(CombatUiAction::ToggleAuto);
+            }
+            if draw_button(
+                ui,
+                px + 114.0,
+                py,
+                96.0,
+                26.0,
+                "速战 [Q]",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                action = Some(CombatUiAction::RunQuickCombat);
+            }
+        }
+    }
+
+    // 7. Settlement Overlay when battle ended
+    if ending {
+        if let Some(sett) = settlement {
+            if render_settlement_overlay(ui, sim, sett, w, h, mx, my, clicked) {
+                action = Some(CombatUiAction::DismissEnding);
+            }
+        }
+    }
+
+    action
+}
+
+fn build_targeted_command(pending: PendingTargetAction, target_id: CombatantId) -> CombatCommand {
+    match pending {
+        PendingTargetAction::Attack => CombatCommand::Attack { target: target_id },
+        PendingTargetAction::Magic(magic_id) => CombatCommand::Magic {
+            magic_id,
+            target: CombatTarget::Single(target_id),
+        },
+        PendingTargetAction::Stunt(stunt_id) => CombatCommand::Stunt {
+            stunt_id,
+            target: CombatTarget::Single(target_id),
+        },
+        PendingTargetAction::Item(item_id) => CombatCommand::Item {
+            item_id,
+            target: CombatTarget::Single(target_id),
+        },
+    }
+}
+
+fn render_atb_bar(ui: &ComRc<IUiHost>, sim: &BattleSimulation, w: f32) {
+    let bar_w = (w * 0.46).clamp(280.0, 560.0);
+    let bar_x = (w - bar_w) * 0.5;
+    let bar_y = 14.0;
+    let bar_h = 26.0;
+
+    ui.fill_rect(
+        bar_x - 8.0,
+        bar_y - 4.0,
+        bar_x + bar_w + 8.0,
+        bar_y + bar_h + 18.0,
+        0.05,
+        0.07,
+        0.11,
+        0.80,
+    );
+    ui.fill_rect(
+        bar_x,
+        bar_y + 10.0,
+        bar_x + bar_w,
+        bar_y + 16.0,
+        0.22,
+        0.26,
+        0.34,
+        0.9,
+    );
+    // Ready marker on the right end
+    ui.fill_rect(
+        bar_x + bar_w - 3.0,
+        bar_y + 4.0,
+        bar_x + bar_w + 1.0,
+        bar_y + 22.0,
+        1.0,
+        0.82,
+        0.25,
+        1.0,
+    );
+
+    for c in sim.combatants.iter().filter(|c| c.alive()) {
+        let p = c.atb_progress.clamp(0.0, 1.0);
+        let cx = bar_x + p * (bar_w - 14.0);
+        let (r, g, b) = match c.side {
+            CombatSide::Player => (0.28, 0.78, 0.96),
+            CombatSide::Enemy => (0.92, 0.32, 0.28),
+        };
+        let cy = match c.side {
+            CombatSide::Player => bar_y + 1.0,
+            CombatSide::Enemy => bar_y + 13.0,
+        };
+        ui.fill_rect(cx, cy, cx + 14.0, cy + 12.0, r, g, b, 0.95);
+        let short_name: String = c.name.chars().take(1).collect();
+        ui.text_at_small(cx + 2.0, cy - 1.0, 0.05, 0.06, 0.08, 1.0, &short_name);
+    }
+
+    let header = format!(
+        "回合 {}  |  场景: {}  {}",
+        sim.bout_count.max(1),
+        sim.config.combat_scene,
+        if sim.config.auto_fight {
+            "[自动]"
+        } else {
+            ""
+        }
+    );
+    ui.text_at_small(bar_x, bar_y + 26.0, 0.82, 0.86, 0.92, 0.95, &header);
+}
+
+fn render_enemy_strip(
+    ui: &ComRc<IUiHost>,
+    sim: &BattleSimulation,
+    w: f32,
+    mx: f32,
+    my: f32,
+    clicked: bool,
+    target_mode: bool,
+) -> Option<CombatantId> {
+    let card_w = 190.0;
+    let card_h = 38.0;
+    let x0 = w - card_w - 14.0;
+    let mut y = 14.0;
+    let mut picked = None;
+
+    for c in sim
+        .combatants
+        .iter()
+        .filter(|c| c.side == CombatSide::Enemy && c.alive())
+    {
+        let hovered = mx >= x0 && mx <= x0 + card_w && my >= y && my <= y + card_h;
+        let bg = if target_mode && hovered {
+            (0.32, 0.14, 0.12, 0.92)
+        } else {
+            (0.08, 0.07, 0.11, 0.82)
+        };
+        ui.fill_rect(x0, y, x0 + card_w, y + card_h, bg.0, bg.1, bg.2, bg.3);
+        if target_mode {
+            let border_a = if hovered { 1.0 } else { 0.55 };
+            ui.fill_rect(x0, y, x0 + card_w, y + 2.0, 1.0, 0.78, 0.25, border_a);
+        }
+
+        let title = if c.is_boss {
+            format!("[BOSS] {} Lv.{}", c.name, c.stats.level)
+        } else {
+            format!("{} Lv.{}", c.name, c.stats.level)
+        };
+        ui.text_at_small(x0 + 6.0, y + 3.0, 0.98, 0.88, 0.85, 1.0, &title);
+
+        let hp_frac = if c.stats.max_hp > 0 {
+            (c.hp as f32 / c.stats.max_hp as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let bx = x0 + 6.0;
+        let by = y + 21.0;
+        let bw = card_w - 12.0;
+        ui.fill_rect(bx, by, bx + bw, by + 10.0, 0.18, 0.12, 0.12, 0.9);
+        ui.fill_rect(bx, by, bx + bw * hp_frac, by + 10.0, 0.86, 0.22, 0.20, 0.95);
+        let hp_txt = format!("{}/{}", c.hp, c.stats.max_hp);
+        ui.text_at_small(bx + 4.0, by - 2.0, 1.0, 1.0, 1.0, 0.95, &hp_txt);
+
+        if target_mode && hovered && clicked {
+            picked = Some(c.id);
+        }
+        y += card_h + 6.0;
+    }
+    picked
+}
+
+fn render_party_cards(
+    ui: &ComRc<IUiHost>,
+    sim: &BattleSimulation,
+    w: f32,
+    h: f32,
+    mx: f32,
+    my: f32,
+    clicked: bool,
+    active_actor: Option<CombatantId>,
+    target_mode: bool,
+) -> Option<CombatantId> {
+    let players: Vec<_> = sim
+        .combatants
+        .iter()
+        .filter(|c| c.side == CombatSide::Player)
+        .collect();
+    if players.is_empty() {
+        return None;
+    }
+
+    let card_w = 185.0;
+    let card_h = 104.0;
+    let gap = 10.0;
+    let total_w = players.len() as f32 * card_w + (players.len().saturating_sub(1)) as f32 * gap;
+    let start_x = (w - total_w - 16.0).max(240.0);
+    let y0 = h - card_h - 14.0;
+    let mut picked = None;
+
+    for (idx, c) in players.iter().enumerate() {
+        let x0 = start_x + idx as f32 * (card_w + gap);
+        let is_active = active_actor == Some(c.id);
+        let hovered = mx >= x0 && mx <= x0 + card_w && my >= y0 && my <= y0 + card_h;
+
+        let (br, bg, bb, ba) = if !c.alive() {
+            (0.10, 0.08, 0.09, 0.72)
+        } else if is_active {
+            (0.12, 0.16, 0.24, 0.92)
+        } else {
+            (0.06, 0.09, 0.14, 0.84)
+        };
+        ui.fill_rect(x0, y0, x0 + card_w, y0 + card_h, br, bg, bb, ba);
+        if is_active {
+            ui.fill_rect(x0, y0, x0 + card_w, y0 + 3.0, 1.0, 0.84, 0.28, 1.0);
+        } else if target_mode && hovered {
+            ui.fill_rect(x0, y0, x0 + card_w, y0 + 3.0, 0.35, 0.95, 0.55, 1.0);
+        }
+
+        let name_line = format!(
+            "{} Lv.{}{}",
+            c.name,
+            c.stats.level,
+            if c.defending { " [防]" } else { "" }
+        );
+        let name_col = if c.alive() {
+            (0.96, 0.96, 1.0)
+        } else {
+            (0.6, 0.45, 0.45)
+        };
+        ui.text_at(
+            x0 + 8.0,
+            y0 + 6.0,
+            name_col.0,
+            name_col.1,
+            name_col.2,
+            1.0,
+            &name_line,
+        );
+
+        let bw = card_w - 16.0;
+        let bx = x0 + 8.0;
+
+        // HP bar (精)
+        let hp_frac = if c.stats.max_hp > 0 {
+            (c.hp as f32 / c.stats.max_hp as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        draw_stat_bar(
+            ui,
+            bx,
+            y0 + 28.0,
+            bw,
+            13.0,
+            hp_frac,
+            (0.22, 0.78, 0.34),
+            &format!("精 {}/{}", c.hp, c.stats.max_hp),
+        );
+
+        // MP bar (神)
+        let mp_frac = if c.stats.max_mp > 0 {
+            (c.mp as f32 / c.stats.max_mp as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        draw_stat_bar(
+            ui,
+            bx,
+            y0 + 46.0,
+            bw,
+            13.0,
+            mp_frac,
+            (0.24, 0.56, 0.92),
+            &format!("神 {}/{}", c.mp, c.stats.max_mp),
+        );
+
+        // Rage bar (气)
+        let rage_frac = (c.rage as f32 / 100.0).clamp(0.0, 1.0);
+        draw_stat_bar(
+            ui,
+            bx,
+            y0 + 64.0,
+            bw,
+            12.0,
+            rage_frac,
+            (0.95, 0.62, 0.16),
+            &format!("气 {}/100", c.rage),
+        );
+
+        // Status badges
+        if !c.statuses.is_empty() {
+            let badges: String = c
+                .statuses
+                .iter()
+                .take(3)
+                .map(|s| short_status(s.kind))
+                .collect::<Vec<_>>()
+                .join(" ");
+            ui.text_at_small(bx, y0 + 82.0, 0.95, 0.85, 0.45, 1.0, &badges);
+        }
+
+        if target_mode && hovered && clicked {
+            picked = Some(c.id);
+        }
+    }
+
+    picked
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_command_panel(
+    ui: &ComRc<IUiHost>,
+    sim: &BattleSimulation,
+    state: &Pal4PersistentState,
+    actor_id: CombatantId,
+    h: f32,
+    mx: f32,
+    my: f32,
+    clicked: bool,
+    hud: &mut CombatHudState,
+) -> Option<CombatUiAction> {
+    let actor = sim.combatant(actor_id)?;
+    let x0 = 16.0;
+    let panel_w = 212.0;
+
+    match hud.submenu {
+        CommandSubmenu::Root => {
+            let panel_h = 152.0;
+            let y0 = h - panel_h - 14.0;
+            ui.fill_rect(x0, y0, x0 + panel_w, y0 + panel_h, 0.06, 0.08, 0.13, 0.90);
+            ui.fill_rect(x0, y0, x0 + panel_w, y0 + 2.0, 0.95, 0.78, 0.28, 1.0);
+            ui.text_at_small(
+                x0 + 8.0,
+                y0 + 5.0,
+                1.0,
+                0.92,
+                0.65,
+                1.0,
+                &format!("{} 的行动", actor.name),
+            );
+
+            let bw = 94.0;
+            let bh = 26.0;
+            let gx = 8.0;
+            let gy = 6.0;
+            let bx0 = x0 + 8.0;
+            let bx1 = bx0 + bw + gx;
+            let by0 = y0 + 24.0;
+
+            if draw_button(
+                ui,
+                bx0,
+                by0,
+                bw,
+                bh,
+                "攻击 [Space]",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::SelectTarget(PendingTargetAction::Attack);
+            }
+            if draw_button(
+                ui,
+                bx1,
+                by0,
+                bw,
+                bh,
+                "仙术",
+                mx,
+                my,
+                clicked,
+                !actor.magics.is_empty(),
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::Magic;
+            }
+            if draw_button(
+                ui,
+                bx0,
+                by0 + bh + gy,
+                bw,
+                bh,
+                "特技",
+                mx,
+                my,
+                clicked,
+                !actor.stunts.is_empty(),
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::Stunt;
+            }
+            if draw_button(
+                ui,
+                bx1,
+                by0 + bh + gy,
+                bw,
+                bh,
+                "物品",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::Item;
+            }
+            if draw_button(
+                ui,
+                bx0,
+                by0 + (bh + gy) * 2.0,
+                bw,
+                bh,
+                "防御 [D]",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                return Some(CombatUiAction::SubmitCommand(
+                    actor_id,
+                    CombatCommand::Defend,
+                ));
+            }
+            if draw_button(
+                ui,
+                bx1,
+                by0 + (bh + gy) * 2.0,
+                bw,
+                bh,
+                "逃跑 [F]",
+                mx,
+                my,
+                clicked,
+                sim.config.allow_flee,
+                false,
+            ) {
+                return Some(CombatUiAction::SubmitCommand(actor_id, CombatCommand::Flee));
+            }
+            if draw_button(
+                ui,
+                bx0,
+                by0 + (bh + gy) * 3.0,
+                bw,
+                bh,
+                "自动 [A]",
+                mx,
+                my,
+                clicked,
+                true,
+                sim.config.auto_fight,
+            ) {
+                return Some(CombatUiAction::ToggleAuto);
+            }
+            if draw_button(
+                ui,
+                bx1,
+                by0 + (bh + gy) * 3.0,
+                bw,
+                bh,
+                "速战 [Q]",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                return Some(CombatUiAction::RunQuickCombat);
+            }
+            None
+        }
+        CommandSubmenu::Magic => {
+            let panel_h = 220.0;
+            let y0 = h - panel_h - 14.0;
+            ui.fill_rect(x0, y0, x0 + 250.0, y0 + panel_h, 0.05, 0.08, 0.14, 0.94);
+            ui.text_at_small(x0 + 8.0, y0 + 6.0, 0.65, 0.88, 1.0, 1.0, "选择仙术");
+            if draw_button(
+                ui,
+                x0 + 188.0,
+                y0 + 4.0,
+                54.0,
+                20.0,
+                "返回",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::Root;
+                return None;
+            }
+            let mut ry = y0 + 28.0;
+            let sealed = actor.has_status(StatusKind::Forbidden);
+            for &mid in actor.magics.iter().take(7) {
+                if let Some(m) = sim.gameplay.magics.get(&mid) {
+                    let can_cast = !sealed && actor.mp >= m.consumed_mp;
+                    let label = format!("{} (神:{})", m.name, m.consumed_mp);
+                    if draw_button(
+                        ui,
+                        x0 + 8.0,
+                        ry,
+                        234.0,
+                        24.0,
+                        &label,
+                        mx,
+                        my,
+                        clicked,
+                        can_cast,
+                        false,
+                    ) {
+                        if let Some(auto_target) = auto_target_for_code(m.target) {
+                            hud.submenu = CommandSubmenu::Root;
+                            return Some(CombatUiAction::SubmitCommand(
+                                actor_id,
+                                CombatCommand::Magic {
+                                    magic_id: mid,
+                                    target: auto_target,
+                                },
+                            ));
+                        } else {
+                            hud.submenu =
+                                CommandSubmenu::SelectTarget(PendingTargetAction::Magic(mid));
+                        }
+                    }
+                    ry += 26.0;
+                }
+            }
+            None
+        }
+        CommandSubmenu::Stunt => {
+            let panel_h = 200.0;
+            let y0 = h - panel_h - 14.0;
+            ui.fill_rect(x0, y0, x0 + 250.0, y0 + panel_h, 0.08, 0.07, 0.12, 0.94);
+            ui.text_at_small(x0 + 8.0, y0 + 6.0, 1.0, 0.80, 0.45, 1.0, "选择特技");
+            if draw_button(
+                ui,
+                x0 + 188.0,
+                y0 + 4.0,
+                54.0,
+                20.0,
+                "返回",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::Root;
+                return None;
+            }
+            let mut ry = y0 + 28.0;
+            let sealed = actor.has_status(StatusKind::Seal);
+            for &sid in actor.stunts.iter().take(6) {
+                if let Some(s) = sim.gameplay.stunts.get(&sid) {
+                    let can_use = !sealed && actor.rage >= s.consumed_rage;
+                    let label = format!("{} (气:{})", s.name, s.consumed_rage);
+                    if draw_button(
+                        ui,
+                        x0 + 8.0,
+                        ry,
+                        234.0,
+                        24.0,
+                        &label,
+                        mx,
+                        my,
+                        clicked,
+                        can_use,
+                        false,
+                    ) {
+                        if let Some(auto_target) = auto_target_for_code(s.target) {
+                            hud.submenu = CommandSubmenu::Root;
+                            return Some(CombatUiAction::SubmitCommand(
+                                actor_id,
+                                CombatCommand::Stunt {
+                                    stunt_id: sid,
+                                    target: auto_target,
+                                },
+                            ));
+                        } else {
+                            hud.submenu =
+                                CommandSubmenu::SelectTarget(PendingTargetAction::Stunt(sid));
+                        }
+                    }
+                    ry += 26.0;
+                }
+            }
+            None
+        }
+        CommandSubmenu::Item => {
+            let panel_h = 220.0;
+            let y0 = h - panel_h - 14.0;
+            ui.fill_rect(x0, y0, x0 + 250.0, y0 + panel_h, 0.06, 0.09, 0.10, 0.94);
+            ui.text_at_small(x0 + 8.0, y0 + 6.0, 0.65, 0.95, 0.72, 1.0, "选择物品");
+            if draw_button(
+                ui,
+                x0 + 188.0,
+                y0 + 4.0,
+                54.0,
+                20.0,
+                "返回",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::Root;
+                return None;
+            }
+            let mut ry = y0 + 28.0;
+            let mut shown = 0usize;
+            for (&pid, prop) in &sim.gameplay.properties {
+                if shown >= 7 {
+                    break;
+                }
+                if prop.skill_id <= 0 {
+                    continue;
+                }
+                let count = state.equipment_count(pid);
+                if count <= 0 {
+                    continue;
+                }
+                let label = format!("{} x{}", prop.name, count);
+                if draw_button(
+                    ui,
+                    x0 + 8.0,
+                    ry,
+                    234.0,
+                    24.0,
+                    &label,
+                    mx,
+                    my,
+                    clicked,
+                    true,
+                    false,
+                ) {
+                    if let Some(auto_target) = auto_target_for_code(prop.target) {
+                        hud.submenu = CommandSubmenu::Root;
+                        return Some(CombatUiAction::SubmitCommand(
+                            actor_id,
+                            CombatCommand::Item {
+                                item_id: pid,
+                                target: auto_target,
+                            },
+                        ));
+                    } else {
+                        hud.submenu = CommandSubmenu::SelectTarget(PendingTargetAction::Item(pid));
+                    }
+                }
+                ry += 26.0;
+                shown += 1;
+            }
+            if shown == 0 {
+                ui.text_at_small(
+                    x0 + 12.0,
+                    y0 + 44.0,
+                    0.7,
+                    0.72,
+                    0.76,
+                    1.0,
+                    "没有可用战斗物品",
+                );
+            }
+            None
+        }
+        CommandSubmenu::SelectTarget(_) => {
+            let panel_h = 74.0;
+            let y0 = h - panel_h - 14.0;
+            ui.fill_rect(x0, y0, x0 + 230.0, y0 + panel_h, 0.12, 0.10, 0.06, 0.92);
+            ui.fill_rect(x0, y0, x0 + 230.0, y0 + 2.0, 1.0, 0.82, 0.25, 1.0);
+            ui.text_at_small(
+                x0 + 10.0,
+                y0 + 10.0,
+                1.0,
+                0.92,
+                0.65,
+                1.0,
+                "请点击目标 (敌人/队友)",
+            );
+            if draw_button(
+                ui,
+                x0 + 10.0,
+                y0 + 36.0,
+                96.0,
+                26.0,
+                "取消",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::Root;
+            }
+            None
+        }
+    }
+}
+
+fn render_settlement_overlay(
+    ui: &ComRc<IUiHost>,
+    sim: &BattleSimulation,
+    sett: &BattleSettlement,
+    w: f32,
+    h: f32,
+    mx: f32,
+    my: f32,
+    clicked: bool,
+) -> bool {
+    let pw = 420.0_f32.min(w - 40.0);
+    let ph = 300.0_f32.min(h - 40.0);
+    let x0 = (w - pw) * 0.5;
+    let y0 = (h - ph) * 0.5;
+
+    ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.45);
+    ui.fill_rect(x0, y0, x0 + pw, y0 + ph, 0.06, 0.08, 0.13, 0.94);
+    ui.fill_rect(x0, y0, x0 + pw, y0 + 3.0, 1.0, 0.82, 0.28, 1.0);
+
+    let title = match sett.outcome {
+        BattleOutcome::Victory => format!("战斗胜利  评价: {}", sett.grade.label()),
+        BattleOutcome::Defeat => "战斗失败".to_string(),
+        BattleOutcome::Fled => "撤退成功".to_string(),
+        BattleOutcome::Ongoing => "战斗结算".to_string(),
+    };
+    ui.text_at_size(x0 + 20.0, y0 + 16.0, 22.0, 1.0, 0.92, 0.62, 1.0, &title);
+
+    let mut y = y0 + 54.0;
+    ui.text_at(
+        x0 + 20.0,
+        y,
+        0.9,
+        0.92,
+        0.96,
+        1.0,
+        &format!(
+            "评价分数: {}   获得金钱: +{} 文",
+            sett.score, sett.money_gained
+        ),
+    );
+    y += 28.0;
+
+    for (&role_slot, &exp) in &sett.exp_per_role {
+        if exp <= 0 {
+            continue;
+        }
+        let name = sim
+            .gameplay
+            .roles
+            .get(&role_slot)
+            .map(|r| r.name.as_str())
+            .unwrap_or("队员");
+        let lvl_up = sett
+            .level_ups
+            .iter()
+            .find(|lu| lu.0 == role_slot)
+            .map(|lu| format!("  升级! Lv.{} -> Lv.{}", lu.1, lu.2))
+            .unwrap_or_default();
+        ui.text_at_small(
+            x0 + 24.0,
+            y,
+            0.85,
+            0.96,
+            0.82,
+            1.0,
+            &format!("{}: +{} EXP{}", name, exp, lvl_up),
+        );
+        y += 20.0;
+    }
+
+    if !sett.items_gained.is_empty() {
+        y += 6.0;
+        ui.text_at_small(x0 + 20.0, y, 0.78, 0.88, 1.0, 1.0, "获得物品:");
+        y += 18.0;
+        for &(item_id, count) in sett.items_gained.iter().take(4) {
+            let item_name = sim
+                .gameplay
+                .properties
+                .get(&item_id)
+                .map(|p| p.name.as_str())
+                .unwrap_or("物品");
+            ui.text_at_small(
+                x0 + 28.0,
+                y,
+                0.92,
+                0.94,
+                0.98,
+                1.0,
+                &format!("{} x{}", item_name, count),
+            );
+            y += 18.0;
+        }
+    }
+
+    draw_button(
+        ui,
+        x0 + (pw - 140.0) * 0.5,
+        y0 + ph - 42.0,
+        140.0,
+        30.0,
+        "继续 [Enter]",
+        mx,
+        my,
+        clicked,
+        true,
+        true,
+    )
+}
+
+fn draw_stat_bar(
+    ui: &ComRc<IUiHost>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    frac: f32,
+    color: (f32, f32, f32),
+    label: &str,
+) {
+    ui.fill_rect(x, y, x + w, y + h, 0.14, 0.16, 0.20, 0.9);
+    ui.fill_rect(x, y, x + w * frac, y + h, color.0, color.1, color.2, 0.95);
+    ui.text_at_small(x + 4.0, y - 1.0, 1.0, 1.0, 1.0, 0.96, label);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_button(
+    ui: &ComRc<IUiHost>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    mx: f32,
+    my: f32,
+    clicked: bool,
+    enabled: bool,
+    highlighted: bool,
+) -> bool {
+    let hovered = enabled && mx >= x && mx <= x + w && my >= y && my <= y + h;
+    let (r, g, b, a) = if !enabled {
+        (0.14, 0.15, 0.18, 0.65)
+    } else if hovered {
+        (0.32, 0.38, 0.52, 0.95)
+    } else if highlighted {
+        (0.24, 0.30, 0.42, 0.92)
+    } else {
+        (0.14, 0.18, 0.26, 0.88)
+    };
+    ui.fill_rect(x, y, x + w, y + h, r, g, b, a);
+    let tc = if enabled { 0.96 } else { 0.50 };
+    ui.text_at_small(x + 7.0, y + 5.0, tc, tc, tc, 1.0, label);
+    hovered && clicked
+}
+
+fn auto_target_for_code(target_code: i32) -> Option<CombatTarget> {
+    match target_code {
+        // PAL4 target codes: 2 = all allies, 4 = all enemies, 5 = self
+        2 => Some(CombatTarget::AllAllies),
+        4 => Some(CombatTarget::AllEnemies),
+        5 => Some(CombatTarget::SelfOnly),
+        _ => None,
+    }
+}
+
+fn short_status(kind: StatusKind) -> &'static str {
+    match kind {
+        StatusKind::Bound => "[定]",
+        StatusKind::Seal => "[封]",
+        StatusKind::Forbidden => "[禁]",
+        StatusKind::Sleep => "[眠]",
+        StatusKind::Mad => "[狂]",
+        StatusKind::Disorder => "[乱]",
+        StatusKind::WaterPoison => "[水毒]",
+        StatusKind::FirePoison => "[火毒]",
+        StatusKind::ThunderPoison => "[雷毒]",
+        StatusKind::AirPoison => "[风毒]",
+        StatusKind::EarthPoison => "[土毒]",
+        StatusKind::ImmunePhysical => "[物免]",
+        StatusKind::ImmuneMagic => "[法免]",
+        StatusKind::ReflectMagic => "[反弹]",
+        StatusKind::StatMod => "[增减]",
+    }
+}

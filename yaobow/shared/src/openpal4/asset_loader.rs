@@ -28,11 +28,11 @@ use radiance::{
 
 use crate::{
     loaders::{
-        Pal4TextureResolver,
         anm::{load_amf, load_anm},
         bsp::create_entity_from_bsp_model,
-        dff::{DffLoaderConfig, create_entity_from_dff_chunks, create_entity_from_dff_model},
+        dff::{create_entity_from_dff_chunks, create_entity_from_dff_model, DffLoaderConfig},
         smp::load_smp,
+        Pal4TextureResolver,
     },
     scripting::angelscript::ScriptModule,
 };
@@ -670,6 +670,94 @@ impl AssetLoader {
 
         println!("Loaded scene: {} {}", scene_name, block_name);
         Ok((scene, entity))
+    }
+
+    /// Load a PAL4 3D combat arena from `/gamedata/PALWorld/CombatWorld/<scene>/`.
+    /// Probes case variants of `<scene>.bsp`, applies optional `<scene>_ltMap.cfg`
+    /// lightmap modulation and `<scene>_sky.dff` skybox, and falls back to `m01`
+    /// when a requested arena name is absent.
+    pub fn load_combat_scene(&self, combat_scene: &str) -> anyhow::Result<ComRc<IScene>> {
+        let mut candidates = Vec::new();
+        let trimmed = combat_scene.trim();
+        if !trimmed.is_empty() {
+            candidates.push(trimmed.to_string());
+            let lower = trimmed.to_ascii_lowercase();
+            if lower != trimmed {
+                candidates.push(lower);
+            }
+            let upper = trimmed.to_ascii_uppercase();
+            if upper != trimmed {
+                candidates.push(upper);
+            }
+        }
+        if !candidates.iter().any(|c| c.eq_ignore_ascii_case("m01")) {
+            candidates.push("m01".to_string());
+            candidates.push("M01".to_string());
+        }
+
+        let mut resolved: Option<(String, String)> = None;
+        'outer: for dir in &candidates {
+            for file_stem in [
+                dir.as_str(),
+                &dir.to_ascii_uppercase(),
+                &dir.to_ascii_lowercase(),
+            ] {
+                let path = format!("/gamedata/PALWorld/CombatWorld/{}/{}.bsp", dir, file_stem);
+                if self.vfs.exists(&path) {
+                    resolved = Some((dir.clone(), file_stem.to_string()));
+                    break 'outer;
+                }
+            }
+        }
+
+        let Some((dir, stem)) = resolved else {
+            anyhow::bail!("combat arena BSP not found for '{}'", combat_scene);
+        };
+
+        let bsp_path = format!("/gamedata/PALWorld/CombatWorld/{}/{}.bsp", dir, stem);
+        let ltmap_path = format!("/gamedata/PALWorld/CombatWorld/{}/{}_ltMap.cfg", dir, stem);
+        let mut ltmap = if self.vfs.exists(&ltmap_path) {
+            self.vfs
+                .read_to_end(&ltmap_path)
+                .ok()
+                .and_then(|data| LtMapCfg::read(&mut Cursor::new(data)).ok())
+                .unwrap_or(LtMapCfg::IDENTITY)
+        } else {
+            LtMapCfg::IDENTITY
+        };
+        if ltmap.intensity == 0.0 {
+            ltmap.intensity = 1.0;
+        }
+        let bsp_lightmap_tint =
+            Some([ltmap.tint[0], ltmap.tint[1], ltmap.tint[2], ltmap.intensity]);
+
+        let scene = CoreScene::create();
+        let entity = create_entity_from_bsp_model(
+            &self.component_factory,
+            &self.vfs,
+            bsp_path,
+            format!("combat_world_{}", dir),
+            &DffLoaderConfig {
+                texture_resolver: &self.texture_resolver,
+                keep_right_to_render_only: false,
+                force_unique_materials: false,
+                ignore_root_frame_translation: false,
+                bsp_lightmap_tint,
+                dynamic_lighting: false,
+                normal_maps: false,
+                fog_exempt: false,
+                foliage_resolver: None,
+            },
+        )?;
+        scene.add_entity(entity);
+
+        let sky_path = format!("/gamedata/PALWorld/CombatWorld/{}/{}_sky.dff", dir, stem);
+        if let Some(sky) = self.try_load_dff(sky_path, "combat_sky".to_string()) {
+            scene.add_entity(sky);
+        }
+
+        log::info!("Loaded PAL4 combat arena: {}/{}", dir, stem);
+        Ok(scene)
     }
 
     /// Try to load the optional `<block>_ltMap.cfg` — a 16-byte

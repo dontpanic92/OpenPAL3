@@ -1,0 +1,713 @@
+//! 3D combat arena presentation, actor animations, dynamic camera, and SFX/VFX.
+
+use std::{collections::HashMap, rc::Rc};
+
+use crosscom::ComRc;
+use radiance::{
+    audio::{AudioEngine, AudioMemorySource, Codec},
+    comdef::{IEntity, IEntityExt, IScene, ISceneExt},
+    math::Vec3,
+    scene::CoreScene,
+};
+
+use super::{
+    battle::BattleSimulation,
+    catalog::CombatCatalog,
+    state::{CombatEvent, CombatSide, CombatantId, StatusKind},
+};
+use crate::openpal4::{
+    actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
+    asset_loader::AssetLoader,
+    comdef::IPal4ActorAnimationController,
+};
+
+/// Party formation home positions (3 active slots on +Z side facing -Z).
+const PARTY_SLOTS: [Vec3; 4] = [
+    Vec3 {
+        x: -85.0,
+        y: 0.0,
+        z: 135.0,
+    },
+    Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 155.0,
+    },
+    Vec3 {
+        x: 85.0,
+        y: 0.0,
+        z: 135.0,
+    },
+    Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 195.0,
+    },
+];
+
+/// Monster formation home positions (up to 6 slots in 2 rows on -Z side facing +Z).
+const MONSTER_SLOTS: [Vec3; 6] = [
+    Vec3 {
+        x: -95.0,
+        y: 0.0,
+        z: -115.0,
+    },
+    Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: -135.0,
+    },
+    Vec3 {
+        x: 95.0,
+        y: 0.0,
+        z: -115.0,
+    },
+    Vec3 {
+        x: -120.0,
+        y: 0.0,
+        z: -215.0,
+    },
+    Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: -230.0,
+    },
+    Vec3 {
+        x: 120.0,
+        y: 0.0,
+        z: -215.0,
+    },
+];
+
+const OVERVIEW_CAM_POS: Vec3 = Vec3 {
+    x: 110.0,
+    y: 145.0,
+    z: 300.0,
+};
+const OVERVIEW_CAM_TARGET: Vec3 = Vec3 {
+    x: 0.0,
+    y: 35.0,
+    z: -20.0,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupKind {
+    Damage,
+    Crit,
+    Heal,
+    Miss,
+    Status,
+    Banner,
+}
+
+#[derive(Debug, Clone)]
+pub struct CombatPopup {
+    pub text: String,
+    pub kind: PopupKind,
+    pub target_id: Option<CombatantId>,
+    /// Normalized screen anchor `(0..1, 0..1)` when not projected.
+    pub norm_x: f32,
+    pub norm_y: f32,
+    pub age: f32,
+    pub lifetime: f32,
+}
+
+struct ActorVisual {
+    side: CombatSide,
+    model_name: String,
+    entity: ComRc<IEntity>,
+    anim: Option<ComRc<IPal4ActorAnimationController>>,
+    home_pos: Vec3,
+    facing_target: Vec3,
+    lunge_target: Option<Vec3>,
+    lunge_timer: f32,
+    lunge_duration: f32,
+    action_recover_timer: f32,
+    dead: bool,
+}
+
+pub struct CombatPresentation {
+    scene: ComRc<IScene>,
+    loader: Rc<AssetLoader>,
+    audio_engine: Rc<dyn AudioEngine>,
+    actors: HashMap<CombatantId, ActorVisual>,
+    cam_pos: Vec3,
+    cam_target: Vec3,
+    cam_goal_pos: Vec3,
+    cam_goal_target: Vec3,
+    cam_focus_timer: f32,
+    elapsed: f32,
+    sfx_ring: Vec<Box<dyn AudioMemorySource>>,
+    pub popups: Vec<CombatPopup>,
+    pub action_banner: Option<(String, f32)>,
+    pub screen_flash: Option<([f32; 4], f32)>,
+}
+
+impl CombatPresentation {
+    pub fn build(
+        sim: &BattleSimulation,
+        loader: Rc<AssetLoader>,
+        audio_engine: Rc<dyn AudioEngine>,
+    ) -> Self {
+        let scene = loader
+            .load_combat_scene(&sim.config.combat_scene)
+            .unwrap_or_else(|err| {
+                log::warn!(
+                    "CombatPresentation: falling back to empty scene for '{}': {:#}",
+                    sim.config.combat_scene,
+                    err
+                );
+                CoreScene::create()
+            });
+
+        {
+            let mut cam = scene.camera_mut();
+            cam.set_fov43(45_f32.to_radians());
+            cam.transform_mut()
+                .set_position(&OVERVIEW_CAM_POS)
+                .look_at(&OVERVIEW_CAM_TARGET);
+        }
+
+        let mut pres = Self {
+            scene,
+            loader,
+            audio_engine,
+            actors: HashMap::new(),
+            cam_pos: OVERVIEW_CAM_POS,
+            cam_target: OVERVIEW_CAM_TARGET,
+            cam_goal_pos: OVERVIEW_CAM_POS,
+            cam_goal_target: OVERVIEW_CAM_TARGET,
+            cam_focus_timer: 0.0,
+            elapsed: 0.0,
+            sfx_ring: Vec::new(),
+            popups: Vec::new(),
+            action_banner: None,
+            screen_flash: None,
+        };
+
+        pres.spawn_combatants(sim);
+        pres
+    }
+
+    pub fn scene(&self) -> ComRc<IScene> {
+        self.scene.clone()
+    }
+
+    fn spawn_combatants(&mut self, sim: &BattleSimulation) {
+        const FALLBACK_ROLE_MODELS: [&str; 4] = ["101", "103", "106", "105"];
+
+        for c in &sim.combatants {
+            let (home_pos, facing_target) = match c.side {
+                CombatSide::Player => (
+                    PARTY_SLOTS[c.slot.min(PARTY_SLOTS.len() - 1)],
+                    Vec3::new(0.0, 0.0, -135.0),
+                ),
+                CombatSide::Enemy => (
+                    MONSTER_SLOTS[c.slot.min(MONSTER_SLOTS.len() - 1)],
+                    Vec3::new(0.0, 0.0, 155.0),
+                ),
+            };
+
+            let model_name = if !c.model.is_empty() {
+                c.model.clone()
+            } else if let Some(rs) = c.role_slot {
+                FALLBACK_ROLE_MODELS[rs.min(3)].to_string()
+            } else {
+                continue;
+            };
+
+            let entity_name = format!("combat_{:?}_{}", c.side, c.id);
+            let Ok(entity) = self
+                .loader
+                .load_actor(&entity_name, &model_name, Some("Z01"))
+                .or_else(|_| self.loader.load_actor(&entity_name, &model_name, None))
+            else {
+                log::warn!(
+                    "CombatPresentation: failed to load actor model '{}' for '{}'",
+                    model_name,
+                    c.name
+                );
+                continue;
+            };
+
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&home_pos)
+                .look_at(&facing_target);
+            self.scene.add_entity(entity.clone());
+
+            let anim = entity
+                .get_component(IPal4ActorAnimationController::uuid())
+                .and_then(|c| c.query_interface::<IPal4ActorAnimationController>());
+            if let Some(ref ctrl) = anim {
+                if let Ok(idle) = self.loader.load_animation(&model_name, "Z01") {
+                    ctrl.set_default(idle.keyframes, idle.events);
+                    ctrl.play_default();
+                }
+            }
+
+            self.actors.insert(
+                c.id,
+                ActorVisual {
+                    side: c.side,
+                    model_name,
+                    entity,
+                    anim,
+                    home_pos,
+                    facing_target,
+                    lunge_target: None,
+                    lunge_timer: 0.0,
+                    lunge_duration: 0.45,
+                    action_recover_timer: 0.0,
+                    dead: !c.alive(),
+                },
+            );
+        }
+    }
+
+    pub fn on_events(
+        &mut self,
+        events: &[CombatEvent],
+        sim: &BattleSimulation,
+        catalog: &CombatCatalog,
+    ) {
+        for ev in events {
+            match ev {
+                CombatEvent::AttackPerformed {
+                    attacker,
+                    target,
+                    protected_by,
+                    hit,
+                    blocked,
+                    crit,
+                    damage,
+                    ..
+                } => {
+                    let effective_target = protected_by.unwrap_or(*target);
+                    self.trigger_lunge(*attacker, effective_target);
+                    self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
+                    self.focus_camera_on(*attacker, Some(effective_target), 0.9);
+                    self.play_sfx_first(&["WA01", "WA02", "WA03"]);
+
+                    if !hit {
+                        self.push_popup(effective_target, "MISS".to_string(), PopupKind::Miss, sim);
+                    } else {
+                        let hurt_clip = self.hurt_clip_for(effective_target);
+                        self.play_actor_clip(
+                            effective_target,
+                            hurt_clip,
+                            Pal4ActorAnimationConfig::OneTime,
+                        );
+                        self.play_wounded_sfx(effective_target, sim, catalog);
+                        let label = if *crit {
+                            format!("暴击 -{}", damage)
+                        } else if *blocked {
+                            format!("格挡 -{}", damage)
+                        } else {
+                            format!("-{}", damage)
+                        };
+                        self.push_popup(
+                            effective_target,
+                            label,
+                            if *crit {
+                                PopupKind::Crit
+                            } else {
+                                PopupKind::Damage
+                            },
+                            sim,
+                        );
+                        if *crit {
+                            self.screen_flash = Some(([1.0, 0.85, 0.35, 0.28], 0.18));
+                        }
+                    }
+                }
+                CombatEvent::JointAttackTriggered {
+                    leader,
+                    partner,
+                    target,
+                    damage,
+                } => {
+                    self.trigger_lunge(*leader, *target);
+                    self.trigger_lunge(*partner, *target);
+                    self.play_actor_clip(*leader, "Z03", Pal4ActorAnimationConfig::OneTime);
+                    self.play_actor_clip(*partner, "Z03", Pal4ActorAnimationConfig::OneTime);
+                    self.action_banner = Some(("合击!".to_string(), 1.2));
+                    self.push_popup(*target, format!("合击 -{}", damage), PopupKind::Crit, sim);
+                    self.screen_flash = Some(([1.0, 0.75, 0.25, 0.25], 0.2));
+                }
+                CombatEvent::CounterAttack {
+                    attacker,
+                    target,
+                    damage,
+                } => {
+                    self.trigger_lunge(*attacker, *target);
+                    self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
+                    self.push_popup(*target, format!("反击 -{}", damage), PopupKind::Damage, sim);
+                }
+                CombatEvent::MagicCast {
+                    caster, magic_id, ..
+                } => {
+                    let clip = catalog
+                        .magic_meta
+                        .get(magic_id)
+                        .map(|m| m.animation.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Z07");
+                    self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
+                    self.focus_camera_on(*caster, None, 1.0);
+                    self.play_sfx_first(&["WA05", "WA06", "WA04"]);
+                    if let Some(m) = sim.gameplay.magics.get(magic_id) {
+                        self.action_banner = Some((m.name.clone(), 1.2));
+                    }
+                    self.screen_flash = Some(([0.35, 0.65, 1.0, 0.18], 0.22));
+                }
+                CombatEvent::StuntUsed {
+                    caster, stunt_id, ..
+                } => {
+                    let clip = catalog
+                        .stunt_meta
+                        .get(stunt_id)
+                        .map(|s| s.animation.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Z08");
+                    self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
+                    self.focus_camera_on(*caster, None, 1.2);
+                    self.play_sfx_first(&["WA07", "WA08", "WA04"]);
+                    if let Some(s) = sim.gameplay.stunts.get(stunt_id) {
+                        self.action_banner = Some((s.name.clone(), 1.4));
+                    }
+                    self.screen_flash = Some(([1.0, 0.55, 0.2, 0.24], 0.26));
+                }
+                CombatEvent::ItemUsed { actor, item_id } => {
+                    self.play_actor_clip(*actor, "Z09", Pal4ActorAnimationConfig::OneTime);
+                    self.play_sfx_first(&["WA09", "WA10"]);
+                    if let Some(p) = sim.gameplay.properties.get(item_id) {
+                        self.action_banner = Some((p.name.clone(), 1.0));
+                    }
+                }
+                CombatEvent::HpChanged { target, delta, .. } => {
+                    if *delta > 0 {
+                        self.push_popup(*target, format!("+{}", delta), PopupKind::Heal, sim);
+                    } else if *delta < 0 {
+                        // Damage from AttackPerformed already spawned a popup; only add
+                        // here for non-physical skill/poison ticks when no popup exists
+                        // this frame for the same target.
+                        let already = self
+                            .popups
+                            .iter()
+                            .any(|p| p.target_id == Some(*target) && p.age < 0.05);
+                        if !already {
+                            let hurt_clip = self.hurt_clip_for(*target);
+                            self.play_actor_clip(
+                                *target,
+                                hurt_clip,
+                                Pal4ActorAnimationConfig::OneTime,
+                            );
+                            self.push_popup(*target, format!("{}", delta), PopupKind::Damage, sim);
+                        }
+                    }
+                }
+                CombatEvent::StatusApplied { target, kind, .. } => {
+                    self.push_popup(
+                        *target,
+                        status_label(*kind).to_string(),
+                        PopupKind::Status,
+                        sim,
+                    );
+                }
+                CombatEvent::DefendStarted { actor } => {
+                    self.play_actor_clip(*actor, "Z04", Pal4ActorAnimationConfig::OneTime);
+                    self.push_popup(*actor, "防御".to_string(), PopupKind::Status, sim);
+                }
+                CombatEvent::FleeAttempt { actor, succeeded } => {
+                    let msg = if *succeeded {
+                        "逃跑成功!"
+                    } else {
+                        "逃跑失败"
+                    };
+                    self.push_popup(*actor, msg.to_string(), PopupKind::Status, sim);
+                }
+                CombatEvent::CombatantDefeated { id, .. } => {
+                    if let Some(v) = self.actors.get_mut(id) {
+                        v.dead = true;
+                        let dead_clip = match v.side {
+                            CombatSide::Player => "Z06",
+                            CombatSide::Enemy => "Z04",
+                        };
+                        if let Some(ref ctrl) = v.anim {
+                            ctrl.play_action(dead_clip, Pal4ActorAnimationConfig::OneTime);
+                        }
+                    }
+                }
+                CombatEvent::BattleEnded { outcome } => {
+                    let banner = match outcome {
+                        super::state::BattleOutcome::Victory => "战斗胜利!",
+                        super::state::BattleOutcome::Defeat => "全军覆没...",
+                        super::state::BattleOutcome::Fled => "成功撤退",
+                        super::state::BattleOutcome::Ongoing => "",
+                    };
+                    if !banner.is_empty() {
+                        self.action_banner = Some((banner.to_string(), 3.0));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn update(&mut self, delta_sec: f32, ending: bool) {
+        let dt = delta_sec.clamp(0.0, 0.1);
+        self.elapsed += dt;
+
+        // Advance actor lunge & idle recovery.
+        for actor in self.actors.values_mut() {
+            if let Some(target_pos) = actor.lunge_target {
+                actor.lunge_timer += dt;
+                let t = (actor.lunge_timer / actor.lunge_duration).clamp(0.0, 1.0);
+                // Smooth out-and-back triangle curve peaking at t = 0.35.
+                let k = if t < 0.35 {
+                    t / 0.35
+                } else {
+                    1.0 - ((t - 0.35) / 0.65)
+                };
+                let pos = Vec3::new(
+                    actor.home_pos.x + (target_pos.x - actor.home_pos.x) * k * 0.55,
+                    actor.home_pos.y,
+                    actor.home_pos.z + (target_pos.z - actor.home_pos.z) * k * 0.55,
+                );
+                actor
+                    .entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&pos)
+                    .look_at(&actor.facing_target);
+                if t >= 1.0 {
+                    actor.lunge_target = None;
+                    actor
+                        .entity
+                        .transform()
+                        .borrow_mut()
+                        .set_position(&actor.home_pos)
+                        .look_at(&actor.facing_target);
+                }
+            }
+
+            if actor.action_recover_timer > 0.0 {
+                actor.action_recover_timer -= dt;
+                if actor.action_recover_timer <= 0.0 && !actor.dead {
+                    if let Some(ref ctrl) = actor.anim {
+                        ctrl.play_default();
+                    }
+                }
+            }
+        }
+
+        // Camera interpolation.
+        if ending {
+            let angle = self.elapsed * 0.35;
+            self.cam_goal_pos = Vec3::new(angle.sin() * 240.0, 125.0, 120.0 + angle.cos() * 180.0);
+            self.cam_goal_target = Vec3::new(0.0, 40.0, 120.0);
+        } else if self.cam_focus_timer > 0.0 {
+            self.cam_focus_timer -= dt;
+            if self.cam_focus_timer <= 0.0 {
+                self.cam_goal_pos = OVERVIEW_CAM_POS;
+                self.cam_goal_target = OVERVIEW_CAM_TARGET;
+            }
+        } else {
+            // Subtle idle sway on the overview camera.
+            let sway = (self.elapsed * 0.4).sin() * 14.0;
+            self.cam_goal_pos = Vec3::new(
+                OVERVIEW_CAM_POS.x + sway,
+                OVERVIEW_CAM_POS.y,
+                OVERVIEW_CAM_POS.z,
+            );
+            self.cam_goal_target = OVERVIEW_CAM_TARGET;
+        }
+
+        let lerp_t = (dt * 4.5).clamp(0.0, 1.0);
+        self.cam_pos = lerp_vec3(self.cam_pos, self.cam_goal_pos, lerp_t);
+        self.cam_target = lerp_vec3(self.cam_target, self.cam_goal_target, lerp_t);
+
+        {
+            let mut cam = self.scene.camera_mut();
+            cam.transform_mut()
+                .set_position(&self.cam_pos)
+                .look_at(&self.cam_target);
+        }
+
+        // Advance floating popups, banner, and screen flash.
+        for p in &mut self.popups {
+            p.age += dt;
+            p.norm_y -= dt * 0.055;
+        }
+        self.popups.retain(|p| p.age < p.lifetime);
+
+        if let Some((_, ref mut rem)) = self.action_banner {
+            *rem -= dt;
+            if *rem <= 0.0 {
+                self.action_banner = None;
+            }
+        }
+        if let Some((_, ref mut rem)) = self.screen_flash {
+            *rem -= dt;
+            if *rem <= 0.0 {
+                self.screen_flash = None;
+            }
+        }
+    }
+
+    fn trigger_lunge(&mut self, attacker: CombatantId, target: CombatantId) {
+        let Some(target_pos) = self.actors.get(&target).map(|a| a.home_pos) else {
+            return;
+        };
+        if let Some(a) = self.actors.get_mut(&attacker) {
+            a.lunge_target = Some(target_pos);
+            a.lunge_timer = 0.0;
+            a.lunge_duration = 0.45;
+        }
+    }
+
+    fn hurt_clip_for(&self, id: CombatantId) -> &'static str {
+        match self.actors.get(&id).map(|a| a.side) {
+            Some(CombatSide::Player) => "Z05",
+            _ => "Z02",
+        }
+    }
+
+    fn play_actor_clip(&mut self, id: CombatantId, clip: &str, config: Pal4ActorAnimationConfig) {
+        let Some(actor) = self.actors.get_mut(&id) else {
+            return;
+        };
+        if actor.dead {
+            return;
+        }
+        if let Some(ref ctrl) = actor.anim {
+            if self.loader.load_animation(&actor.model_name, clip).is_ok() {
+                ctrl.play_action(clip, config);
+                actor.action_recover_timer = 0.75;
+            } else if clip != "Z03" && self.loader.load_animation(&actor.model_name, "Z03").is_ok()
+            {
+                ctrl.play_action("Z03", config);
+                actor.action_recover_timer = 0.75;
+            }
+        }
+    }
+
+    fn focus_camera_on(&mut self, actor: CombatantId, target: Option<CombatantId>, duration: f32) {
+        let Some(a_pos) = self.actors.get(&actor).map(|a| a.home_pos) else {
+            return;
+        };
+        let mid = if let Some(t_pos) = target
+            .and_then(|id| self.actors.get(&id))
+            .map(|a| a.home_pos)
+        {
+            Vec3::new((a_pos.x + t_pos.x) * 0.5, 35.0, (a_pos.z + t_pos.z) * 0.5)
+        } else {
+            Vec3::new(a_pos.x, 40.0, a_pos.z)
+        };
+        self.cam_goal_pos = Vec3::new(mid.x + 120.0, 120.0, mid.z + 210.0);
+        self.cam_goal_target = mid;
+        self.cam_focus_timer = duration;
+    }
+
+    fn push_popup(
+        &mut self,
+        target: CombatantId,
+        text: String,
+        kind: PopupKind,
+        sim: &BattleSimulation,
+    ) {
+        let (norm_x, norm_y) = sim
+            .combatant(target)
+            .map(|c| match c.side {
+                CombatSide::Player => (0.28 + (c.slot as f32) * 0.16, 0.62),
+                CombatSide::Enemy => (
+                    0.26 + ((c.slot % 3) as f32) * 0.18,
+                    if c.slot < 3 { 0.38 } else { 0.28 },
+                ),
+            })
+            .unwrap_or((0.5, 0.45));
+        let jitter = ((self.popups.len() as f32) * 0.018) % 0.06;
+        self.popups.push(CombatPopup {
+            text,
+            kind,
+            target_id: Some(target),
+            norm_x: norm_x + jitter - 0.02,
+            norm_y: norm_y - jitter,
+            age: 0.0,
+            lifetime: 1.25,
+        });
+    }
+
+    fn play_wounded_sfx(
+        &mut self,
+        target: CombatantId,
+        sim: &BattleSimulation,
+        catalog: &CombatCatalog,
+    ) {
+        if let Some(c) = sim.combatant(target) {
+            if let Some(mid) = c.monster_id {
+                if let Some(def) = catalog.monsters.get(&mid) {
+                    let candidates: Vec<&str> = def
+                        .wounded_sounds
+                        .iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !candidates.is_empty() {
+                        self.play_sfx_first(&candidates);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn play_sfx_first(&mut self, names: &[&str]) {
+        for &name in names {
+            let trimmed = name.trim_end_matches(".wav").trim_end_matches(".WAV");
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(data) = self.loader.load_sound(trimmed, "wav") {
+                let mut src = self.audio_engine.create_source();
+                src.set_data(data, Codec::Wav);
+                src.play(false);
+                if self.sfx_ring.len() >= 6 {
+                    self.sfx_ring.remove(0);
+                }
+                self.sfx_ring.push(src);
+                return;
+            }
+        }
+    }
+}
+
+fn lerp_vec3(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    Vec3::new(
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t,
+        a.z + (b.z - a.z) * t,
+    )
+}
+
+fn status_label(kind: StatusKind) -> &'static str {
+    match kind {
+        StatusKind::Bound => "定身",
+        StatusKind::Seal => "封印",
+        StatusKind::Forbidden => "禁咒",
+        StatusKind::Sleep => "睡眠",
+        StatusKind::Mad => "狂暴",
+        StatusKind::Disorder => "混乱",
+        StatusKind::WaterPoison => "水毒",
+        StatusKind::FirePoison => "火毒",
+        StatusKind::ThunderPoison => "雷毒",
+        StatusKind::AirPoison => "风毒",
+        StatusKind::EarthPoison => "土毒",
+        StatusKind::ImmunePhysical => "物免",
+        StatusKind::ImmuneMagic => "法免",
+        StatusKind::ReflectMagic => "反弹",
+        StatusKind::StatMod => "状态变化",
+    }
+}
