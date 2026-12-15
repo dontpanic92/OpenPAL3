@@ -174,6 +174,20 @@ fn pal5_texture_candidates(model_path: &Path, texture_name: &str) -> Vec<PathBuf
                     .join(character_folder)
                     .join(texture_name.to_string() + ".dds"),
             );
+            let folder_str = character_folder.to_string_lossy();
+            let base_folder = folder_str.trim_end_matches(|c: char| c.is_ascii_digit());
+            if !base_folder.is_empty() && base_folder != folder_str {
+                paths.push(
+                    PathBuf::from("/Texture/NpcP5")
+                        .join(base_folder)
+                        .join(texture_name.to_string() + ".dds"),
+                );
+                paths.push(
+                    PathBuf::from("/Texture/ArmsP5")
+                        .join(base_folder)
+                        .join(texture_name.to_string() + ".dds"),
+                );
+            }
         }
         if normalised
             .to_str()
@@ -361,5 +375,14 @@ mod pal5_texture_tests {
             got,
             vec![p("/Texture/BuildingP5/zhiwu/tree_yinxingqiu.dds")]
         );
+    }
+
+    #[test]
+    fn pal5_numbered_npc_variant_falls_back_to_base_npc_and_arms_folders() {
+        let model = Path::new("/Model/NpcP5/linweiyang3/linweiyang3.dff");
+        let body = pal5_texture_candidates(model, "linweiyang");
+        assert!(body.contains(&p("/Texture/NpcP5/linweiyang/linweiyang.dds")));
+        let weapon = pal5_texture_candidates(model, "changlijian");
+        assert!(weapon.contains(&p("/Texture/ArmsP5/linweiyang/changlijian.dds")));
     }
 }

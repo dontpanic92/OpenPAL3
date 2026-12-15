@@ -52,13 +52,15 @@ impl DynamicUniformBufferManager {
     pub fn allocate_buffer(&self) -> usize {
         let mut usage = self.usage.lock().unwrap();
         for i in 0..usage.len() {
-            if usage[i] == false {
+            if !usage[i] {
                 usage[i] = true;
                 return i;
             }
         }
 
-        panic!("No uniform buffer available");
+        let id = usage.len();
+        usage.push(true);
+        id
     }
 
     pub fn alignment(&self) -> u64 {
@@ -77,6 +79,23 @@ impl DynamicUniformBufferManager {
     pub fn allocated_slots(&self) -> usize {
         let usage = self.usage.lock().unwrap();
         usage.iter().filter(|&&u| u).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_uniform_buffer_manager_grows_past_initial_pool_size() {
+        let mgr = DynamicUniformBufferManager::new(64);
+        let initial = DynamicUniformBufferManager::POOL_SIZE as usize;
+        for expected in 0..=initial {
+            assert_eq!(mgr.allocate_buffer(), expected);
+        }
+        assert_eq!(mgr.allocated_slots(), initial + 1);
+        mgr.deallocate_buffer(42);
+        assert_eq!(mgr.allocate_buffer(), 42);
     }
 }
 

@@ -293,6 +293,19 @@ extern "C" fn pal5_player_get_weapon_model_id(state: *mut lua_State) -> i32 {
     2
 }
 
+extern "C" fn pal5_player_get_pos(state: *mut lua_State) -> i32 {
+    unsafe {
+        let context = borrow_ctx!(state);
+        let role_id = lua50_32_sys::lua_tonumber(state, 1);
+        let (x, y, z) = context.borrow().player_get_pos(role_id);
+        lua50_32_sys::lua_settop(state, 0);
+        lua50_32_sys::lua_pushnumber(state, x);
+        lua50_32_sys::lua_pushnumber(state, y);
+        lua50_32_sys::lua_pushnumber(state, z);
+    }
+    3
+}
+
 extern "C" fn pal5_npc_get_at(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
@@ -424,6 +437,7 @@ pub fn create_lua_vm(
     cmd!(vm, "global", "SetWideScreen", global_set_wide_screen, a: number);
     cmd!(vm, "global", "PlayMusic", global_play_music, a: number, b: number);
     cmd!(vm, "global", "GetMusicID", global_get_music_id => num);
+    cmd!(vm, "global", "GetGameStat", global_get_game_stat => num);
     cmd!(vm, "global", "MusicFadeIn", global_music_fade_in, a: number);
     cmd!(vm, "global", "MusicFadeOut", global_music_fade_out, a: number);
     cmd!(vm, "global", "PlaySound", global_play_sound, a: number, b: number);
@@ -443,6 +457,10 @@ pub fn create_lua_vm(
     cmd!(vm, "player", "Control", player_control, a: number);
     cmd!(vm, "player", "Stop", player_stop);
     cmd!(vm, "player", "MoveTo", player_move_to, a: number, b: number);
+    cmd!(vm, "player", "MoveBackTo", player_move_back_to, a: number, b: number, c: number);
+    vm.register_namespaced("player", "GetPos", Some(pal5_player_get_pos));
+    cmd!(vm, "player", "GetLevel", player_get_level, a: number => num);
+    cmd!(vm, "player", "SetAnim", player_set_anim, a: number, b: number);
     cmd!(vm, "player", "GetMainPlayer", player_get_main_player => num);
     cmd!(vm, "player", "SetMainPlayer", player_set_main_player, a: number);
     cmd!(vm, "player", "SetVisible", player_set_visible, a: number, b: number);
@@ -553,19 +571,24 @@ const STUBS: &[(&str, &str)] = &[
     ("global", "EndSceu67ne"),
     ("global", "PlaySoundLoop"),
     ("global", "Print"),
+    ("global", "Restart"),
+    ("global", "SetSoundVolume"),
     ("global", "StopLastSound"),
     ("global", "WaitForNpcDisappear"),
     // player grants / stats / lighting.
     ("player", "AddEquip"),
     ("player", "AddFormula"),
+    ("player", "ChangeLevel"),
     ("player", "ChangeMP"),
     ("player", "ChangeHP"),
     ("player", "AddPointLight"),
     ("player", "AutoSave"),
+    ("player", "CreateSE"),
     ("player", "SetMoveMode"),
     ("player", "SetPointLightFlash"),
     ("player", "SetSpeed"),
     ("player", "SetWeapon"),
+    ("player", "SetXiuWei"),
     // npc AI / collision / attachments / props.
     ("npc", "AddPatrolPoint"),
     ("npc", "SetPatrolType"),
@@ -589,6 +612,7 @@ const STUBS: &[(&str, &str)] = &[
     // camera extras.
     ("camera", "Shake"),
     // map / effect / ui extras.
+    ("map", "ChangeFog"),
     ("map", "CreateNameSE"),
     ("map", "EnablePreLight"),
     ("map", "SceneEffect"),
@@ -596,9 +620,13 @@ const STUBS: &[(&str, &str)] = &[
     ("map", "SetDirColor"),
     ("map", "SetGrassColor"),
     ("map", "Weather"),
+    ("effect", "BlackWhite"),
+    ("effect", "Clear"),
     ("effect", "Heat"),
     ("effect", "MotionBlur"),
+    ("effect", "Sepia"),
     ("effect", "SetFilterTexture"),
+    ("effect", "Transition"),
     ("ui", "CloseFan"),
     ("ui", "CloseSmallRender"),
     ("ui", "MirrorPic"),
@@ -609,5 +637,6 @@ const STUBS: &[(&str, &str)] = &[
     ("ui", "SetSmallRenderPos"),
     ("ui", "ShowHelpDlg"),
     ("ui", "ShowSmallRender"),
+    ("ui", "ShowTimerDlg"),
     ("ui", "ShowWorldMap"),
 ];

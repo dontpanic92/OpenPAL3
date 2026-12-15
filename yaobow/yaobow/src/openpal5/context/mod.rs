@@ -640,15 +640,16 @@ impl Pal5ScriptContext {
                 if self.scene_loaded {
                     self.scene_manager.pop_scene();
                 }
-                self.scene_manager.push_scene(scene.scene.clone());
-                self.scene = Some(scene);
-                self.scene_loaded = true;
-                self.current_map_id = Some(map_id);
+                self.scene = None;
                 self.npcs.clear();
                 self.map_events.clear();
                 self.interactables.clear();
                 self.players.clear();
                 self.player_anim = None;
+                self.scene_manager.push_scene(scene.scene.clone());
+                self.scene = Some(scene);
+                self.scene_loaded = true;
+                self.current_map_id = Some(map_id);
                 self.respawn_party();
                 log::info!("PAL5: loaded scene '{scene_name}' (map {map_id})");
             }
@@ -690,6 +691,10 @@ impl Pal5ScriptContext {
     }
 
     pub fn global_get_music_id(&mut self) -> f64 {
+        0.0
+    }
+
+    pub fn global_get_game_stat(&mut self) -> f64 {
         0.0
     }
 

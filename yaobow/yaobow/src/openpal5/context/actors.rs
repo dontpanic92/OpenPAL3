@@ -316,6 +316,28 @@ impl Pal5ScriptContext {
         self.player_move_target = Some(Vec3::new(x as f32, y, z as f32));
     }
 
+    pub fn player_move_back_to(&mut self, _role_id: f64, x: f64, z: f64) {
+        self.player_move_to(x, z);
+    }
+
+    pub fn player_get_pos(&self, _role_id: f64) -> (f64, f64, f64) {
+        (
+            self.player_pos.x as f64,
+            self.player_pos.y as f64,
+            self.player_pos.z as f64,
+        )
+    }
+
+    pub fn player_get_level(&mut self, _role_id: f64) -> f64 {
+        1.0
+    }
+
+    pub fn player_set_anim(&mut self, _role_id: f64, anim_id: f64) {
+        let anim = anim_id as i32;
+        self.player_anim = None;
+        self.set_leader_anim(anim, anim == 200);
+    }
+
     pub fn player_at(&self, x: f64, z: f64) -> bool {
         self.player_move_target.is_none()
             || ((self.player_pos.x - x as f32).abs() < 2.0

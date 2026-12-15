@@ -340,6 +340,7 @@ impl IEntityImpl for CoreEntity {
             c.on_unloading();
         }
 
+        self.props_mut().rendering_component = None;
         self.props_mut().children.clear();
     }
 
