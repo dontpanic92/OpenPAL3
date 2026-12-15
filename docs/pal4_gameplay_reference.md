@@ -7320,13 +7320,23 @@ establish the remaining two Settings sections (`mode == 2`):
 - Moved sidebar mode-switch and `SettingWindow1` hit-tests ahead of `self.draw(...)`
   in `system_menu.p7` so switching to Settings and toggling radio buttons take
   effect on the click-release frame without a 1-frame overlay flash.
+- **Native `SettingWindow1` keyboard focus graph (`0x0047f38a..0x0047f47a`,
+  `0x004818f0..0x00481bd0`):** Down from `ScroolAudio2` enters `SettingWindow1`
+  at the first unselected button starting from `BtnSeq1` walking right; Up/Down/Left/Right
+  traverse the 10-node 2x5 graph (`BtnSeq1..3`, `BtnClip1..2` on row 0; `BtnAuto1..3`,
+  `BtnIntro1..2` on row 1, preserving native `0x0047f402` `BtnIntro2.up -> BtnAuto3`),
+  skipping already-selected (`+0x4b2`) buttons; Up past the top row returns focus
+  to `ScroolAudio2`; Enter (`DIK_RETURN` / key `44`) activates the focused button;
+  the focused node renders its native hover art (`+0x4b1`).
 
 Validation: `system_settings_renders_gameplay_toggles_and_statistics`,
+`system_settings_keyboard_focus_traverses_setting_window1_graph`,
+`system_audio_arrow_keys_focus_visible_sliders_and_step_ten_percent_without_bypassing_capture`,
 `system_audio_thumbs_use_native_size_travel_hover_and_captured_art_without_an_extra_track`,
 `system_audio_settings_entry_and_reentry_activate_music_focus_without_changing_gains`
-(plus 11 other `system` tests in `pal4_game_menu_ui`), 30/30 `shared --lib` tests,
+(plus 10 other `system` tests in `pal4_game_menu_ui`), 30/30 `shared --lib` tests,
 `cargo fmt --all`, `cargo build -p yaobow`, and live isolated 2560x1782 visual
 verification in `Q01` confirming zero 1-frame flash on Settings entry, native
-default checkmarks, all 4 radio groups toggling immediately, and aligned
-`StaticInfo1..12` table rows.
+default checkmarks, all 4 radio groups toggling immediately, aligned
+`StaticInfo1..12` table rows, and keyboard focus highlight/skip/slider return.
 

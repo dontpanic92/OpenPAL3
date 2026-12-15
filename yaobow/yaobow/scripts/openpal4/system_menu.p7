@@ -16,7 +16,7 @@ pub struct SystemMenu(
     rows: &save_rows.SaveRows, portable_rows: &save_rows.SaveRows, pub first: int,
     pub mode: int, pub page: int, pub selected: int, pub modal: int,
     held: int, dragging: int, drag_origin: float, thumb_drag: bool, drag_offset: float,
-    audio_focus: int, music_highlight: bool, sound_highlight: bool, audio_hover: int,
+    audio_focus: int, setting_focus: int, music_highlight: bool, sound_highlight: bool, audio_hover: int,
     audio_x: float, audio_y: float,
     waiting: bool, pub feedback: string,
 ) {
@@ -50,7 +50,7 @@ pub struct SystemMenu(
     pub fn reset(self: &Self) {
         self.mode = 0; self.page = 0; self.selected = 0; self.first = 0; self.modal = -1;
         self.held = -1; self.dragging = -1; self.thumb_drag = false; self.drag_offset = 0.0;
-        self.audio_focus = 0; self.music_highlight = false; self.sound_highlight = false; self.audio_hover = -1;
+        self.audio_focus = 0; self.setting_focus = -1; self.music_highlight = false; self.sound_highlight = false; self.audio_hover = -1;
         self.audio_x = 0.0; self.audio_y = 0.0;
         self.waiting = false; self.feedback = "";
         self.game.refresh_slots();
@@ -58,6 +58,7 @@ pub struct SystemMenu(
     }
     fn set_mode(self: &Self, mode: int) {
         self.mode = mode;
+        self.setting_focus = -1;
         if mode == 2 {
             self.audio_focus = 0; self.music_highlight = true; self.sound_highlight = false; self.audio_hover = -1;
         }
@@ -123,24 +124,65 @@ pub struct SystemMenu(
         }
         if self.dragging >= 0 { return; }
         if self.mode == 2 {
-            if self.input.key_pressed_or_repeated(40) || self.input.key_pressed_or_repeated(42) {
-                let focus=max(0,min(1,self.audio_focus+if self.input.key_pressed_or_repeated(40) { -1 } else { 1 }));
-                if focus!=self.audio_focus {
-                    self.highlight_audio(self.audio_focus,false);
-                    self.audio_focus=focus; self.highlight_audio(focus,true);
-                }
-            }
-            if self.input.key_pressed_or_repeated(39) || self.input.key_pressed_or_repeated(41) {
-                let music=self.audio_focus==0;
-                let old=self.game.audio_volume(music);
-                let value=max(0.0,min(1.0,old+if self.input.key_pressed_or_repeated(39) { -0.1 } else { 0.1 }));
-                if value!=old {
-                    if self.game.set_audio_volume(music,value) {
-                        if !self.game.save_audio_settings() {
-                            self.feedback="音量已应用，但设定保存失败。"; self.modal=4;
+            if self.input.key_pressed_or_repeated(40) {
+                if self.audio_focus == 1 {
+                    self.highlight_audio(1, false);
+                    self.audio_focus = 0; self.highlight_audio(0, true);
+                } else {
+                    if self.setting_focus >= 0 {
+                        let next = self.setting_walk(self.setting_next(self.setting_focus, 2), 2);
+                        if next >= 0 {
+                            self.setting_focus = next;
+                        } else {
+                            self.setting_focus = -1; self.audio_focus = 1; self.highlight_audio(1, true);
                         }
                     }
                 }
+            }
+            if self.input.key_pressed_or_repeated(42) {
+                if self.audio_focus == 0 {
+                    self.highlight_audio(0, false);
+                    self.audio_focus = 1; self.highlight_audio(1, true);
+                } else {
+                    if self.audio_focus == 1 {
+                        self.highlight_audio(1, false);
+                        self.audio_focus = -1;
+                        let next = self.setting_walk(0, 1);
+                        if next >= 0 { self.setting_focus = next; }
+                    } else {
+                        if self.setting_focus >= 0 {
+                            let next = self.setting_walk(self.setting_next(self.setting_focus, 3), 3);
+                            if next >= 0 { self.setting_focus = next; }
+                        }
+                    }
+                }
+            }
+            if self.input.key_pressed_or_repeated(39) || self.input.key_pressed_or_repeated(41) {
+                let left = self.input.key_pressed_or_repeated(39);
+                if self.audio_focus >= 0 {
+                    let music = self.audio_focus == 0;
+                    let old = self.game.audio_volume(music);
+                    let value = max(0.0, min(1.0, old + if left { -0.1 } else { 0.1 }));
+                    if value != old {
+                        if self.game.set_audio_volume(music, value) {
+                            if !self.game.save_audio_settings() {
+                                self.feedback = "音量已应用，但设定保存失败。"; self.modal = 4;
+                            }
+                        }
+                    }
+                } else {
+                    if self.setting_focus >= 0 {
+                        let dir = if left { 0 } else { 1 };
+                        let next = self.setting_walk(self.setting_next(self.setting_focus, dir), dir);
+                        if next >= 0 { self.setting_focus = next; }
+                    }
+                }
+            }
+            if self.input.key_pressed(44) && self.setting_focus >= 0 {
+                self.game.set_gameplay_setting(
+                    self.setting_node_kind(self.setting_focus),
+                    self.setting_node_val(self.setting_focus),
+                );
             }
             return;
         }
@@ -177,6 +219,41 @@ pub struct SystemMenu(
         }
         true
     }
+    fn setting_node_name(self: &Self, idx: int) -> string {
+        let names: array<string> = [
+            "BtnSeq1","BtnSeq2","BtnSeq3","BtnClip1","BtnClip2",
+            "BtnAuto1","BtnAuto2","BtnAuto3","BtnIntro1","BtnIntro2"
+        ];
+        names[idx]
+    }
+    fn setting_node_kind(self: &Self, idx: int) -> int {
+        let kinds: array<int> = [1,1,1, 3,3, 0,0,0, 2,2];
+        kinds[idx]
+    }
+    fn setting_node_val(self: &Self, idx: int) -> int {
+        let vals: array<int> = [0,1,2, 0,1, 1,0,2, 1,0];
+        vals[idx]
+    }
+    fn setting_next(self: &Self, idx: int, dir: int) -> int {
+        // Native SettingWindow1 focus graph (0x0047f38a..0x0047f47a); BtnIntro2.up links to BtnAuto3.
+        if dir == 0 { let t: array<int> = [-1,0,1,2,3, -1,5,6,7,8]; return t[idx]; }
+        if dir == 1 { let t: array<int> = [1,2,3,4,-1, 6,7,8,9,-1]; return t[idx]; }
+        if dir == 2 { let t: array<int> = [-1,-1,-1,-1,-1, 0,1,2,3,7]; return t[idx]; }
+        let t: array<int> = [5,6,7,8,9, -1,-1,-1,-1,-1];
+        t[idx]
+    }
+    fn setting_walk(self: &Self, start: int, dir: int) -> int {
+        let mut cur = start;
+        while cur >= 0 {
+            if !self.setting_selected(self.setting_node_name(cur)) { return cur; }
+            cur = self.setting_next(cur, dir);
+        }
+        return -1;
+    }
+    fn setting_focused(self: &Self, name: string) -> bool {
+        if self.mode != 2 || self.setting_focus < 0 { return false; }
+        self.setting_node_name(self.setting_focus) == name
+    }
     fn setting_selected(self: &Self, name: string) -> bool {
         if self.mode != 2 { return false; }
         if name == "BtnSeq1" { return self.game.gameplay_setting(1) == 0; }
@@ -209,8 +286,9 @@ pub struct SystemMenu(
             let rect = art.rects[id];
             let over = native.contains(rect, x, y) && handle.draw_is_interactive(i);
             let selected = !modal && !self.game.portable_save_active() && self.setting_selected(name);
-            let state = if !self.waiting && (modal || self.modal < 0) && over {
-                if down { 2 } else { 1 }
+            let focused = !modal && !self.game.portable_save_active() && self.setting_focused(name);
+            let state = if !self.waiting && (modal || self.modal < 0) && (over || focused) {
+                if over && down { 2 } else { 1 }
             } else { 0 };
             let image = if selected {
                 &native.Sprite(handle.draw_selected_texture_com_id(i), handle.draw_selected_u0(i), handle.draw_selected_v0(i),
@@ -302,19 +380,11 @@ pub struct SystemMenu(
             }
         }
         if was_settings && self.mode == 2 && !blocked && self.dragging < 0 {
-            let setting_names: array<string> = [
-                "BtnSeq1","BtnSeq2","BtnSeq3",
-                "BtnAuto1","BtnAuto2","BtnAuto3",
-                "BtnClip1","BtnClip2",
-                "BtnIntro1","BtnIntro2"
-            ];
-            let setting_kinds: array<int> = [1,1,1, 0,0,0, 3,3, 2,2];
-            let setting_vals: array<int> = [0,1,2, 1,0,2, 0,1, 1,0];
             for i in Range(0, 10) {
-                let r = self.layout.rect(setting_names[i]);
+                let r = self.layout.rect(self.setting_node_name(i));
                 if r.w > 0.0 && r.h > 0.0 {
                     if self.hit(3600 + i, r, x, y, press, release) {
-                        self.game.set_gameplay_setting(setting_kinds[i], setting_vals[i]);
+                        self.game.set_gameplay_setting(self.setting_node_kind(i), self.setting_node_val(i));
                         self.held = -1;
                     }
                 }
@@ -475,7 +545,7 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
         [],[],&native.Sprite(0,0.0,0.0,0.0,0.0),&native.Sprite(0,0.0,0.0,0.0,0.0),
         &native.Sprite(0,0.0,0.0,0.0,0.0),
         &native.Sprite(0,0.0,0.0,0.0,0.0),
-        save_rows.make(),save_rows.make(),0,0,0,0,-1,-1,-1,0.0,false,0.0,0,false,false,-1,0.0,0.0,false,"");
+        save_rows.make(),save_rows.make(),0,0,0,0,-1,-1,-1,0.0,false,0.0,0,-1,false,false,-1,0.0,0.0,false,"");
 }
 
 fn audio_thumb(slider: gui.Rect, value: float) -> gui.Rect {

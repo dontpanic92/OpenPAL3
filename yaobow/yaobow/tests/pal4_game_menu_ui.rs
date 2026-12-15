@@ -1988,7 +1988,6 @@ fn system_audio_arrow_keys_focus_visible_sliders_and_step_ten_percent_without_by
         gains(0.5, 0.75);
         h.key(38);
         h.key(42);
-        h.key(42);
         focus(vec![9300, 9301]);
         h.key(39);
         gains(0.5, 0.65);
@@ -8245,4 +8244,76 @@ fn system_settings_renders_gameplay_toggles_and_statistics() {
     assert_eq!(h.bridge.gameplay_setting(0), 2);
     assert_eq!(h.bridge.gameplay_setting(3), 0);
     assert_eq!(h.bridge.gameplay_setting(2), 0);
+}
+
+#[test]
+fn system_settings_keyboard_focus_traverses_setting_window1_graph() {
+    let saves = SystemSaves::new();
+    let h = Harness::in_namespace(saves.namespace());
+    h.host
+        .call_void("record_system_thumbs", vec![h.menu.clone()])
+        .unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let id = h.host.intern(ui);
+    let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    h.host.root(ui.clone());
+
+    assert!(h.bridge.open(6));
+    h.key(-1);
+    h.frame(ui.clone(), 0., 0., false);
+    h.click(&ui, 770., 386.);
+    assert!(h.bridge.set_audio_volume(false, 0.75));
+
+    let slider_thumbs = || {
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        recorder
+            .calls
+            .borrow()
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::ImageRect { texture_com_id, .. }
+                    if [9300, 9301].contains(texture_com_id) =>
+                {
+                    Some(*texture_com_id)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Music -> Sound -> SettingWindow1 (BtnSeq1, since default battle_seq=2 selects BtnSeq3).
+    h.key(42);
+    assert_eq!(slider_thumbs(), vec![9300, 9301]);
+    h.key(42);
+    assert_eq!(slider_thumbs(), vec![9300, 9300]);
+    h.key(44); // Enter activates BtnSeq1 (battle_seq = 0)
+    assert_eq!(h.bridge.gameplay_setting(1), 0);
+
+    // Right across row 0: BtnSeq2 -> BtnSeq3 -> BtnClip1 (skips selected BtnClip2).
+    h.key(41);
+    h.key(41);
+    h.key(41);
+    h.key(41); // blocked by selected BtnClip2
+    h.key(44); // Enter activates BtnClip1 (clip_distance = 0)
+    assert_eq!(h.bridge.gameplay_setting(3), 0);
+
+    // Right to now-unselected BtnClip2 -> Down to BtnIntro2 -> Enter (show_intro = 0).
+    h.key(41);
+    h.key(42);
+    h.key(44);
+    assert_eq!(h.bridge.gameplay_setting(2), 0);
+
+    // Native 0x0047f402: Up from BtnIntro2 links to BtnAuto3 -> Enter (auto_save = 2).
+    h.key(40);
+    h.key(44);
+    assert_eq!(h.bridge.gameplay_setting(0), 2);
+
+    // Up from BtnAuto3 -> BtnSeq3 -> Up returns to Sound slider.
+    h.key(40);
+    h.key(40);
+    assert_eq!(slider_thumbs(), vec![9300, 9301]);
+    h.key(39);
+    assert!((h.bridge.audio_volume(false) - 0.65).abs() < 0.000002);
 }
