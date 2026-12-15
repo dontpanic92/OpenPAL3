@@ -2016,6 +2016,9 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   credit in `settlement.rs`, and enemy `7372` gaining Attack Up on turn 3) are
   now supported; only mid-battle summoning enemies (`7378`, `7395`) remain
   gated by `unsupported_turn_effects`.
+- Enemy AI (`ai.rs`) now tolerates `vitals.removed` (escaped) actors and
+  remaps enemy spell `7711` (`0x1e1f`) via native `0x4d9c7f -> 0x4fb6b0` to
+  `[207, 215, 232, 224, 240]`, accepted by `validate_enemy_spell`.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

@@ -1389,7 +1389,10 @@ impl BattleState {
         if matches!(profile.role_id, 738 | 739) {
             return Err(SpellError::UnsupportedBoss);
         }
-        if !profile.spells.contains(&spell_id) {
+        if !profile.spells.contains(&spell_id)
+            && !(profile.spells.contains(&7711)
+                && super::ai::ENEMY_7711_REMAPPED_SPELLS.contains(&spell_id))
+        {
             return Err(SpellError::NotOwned);
         }
         self.validate_spell_effect(source, spell_id, targets, data, admission)

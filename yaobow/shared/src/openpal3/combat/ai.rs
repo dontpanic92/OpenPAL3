@@ -140,8 +140,7 @@ fn choose_action(
         {
             return Err(AiError::InvalidVitals);
         }
-        if actor.vitals.removed
-            || (data.is_none() && actor.element_table.iter().any(|&value| value != 0))
+        if (data.is_none() && actor.element_table.iter().any(|&value| value != 0))
             || (data.is_none() && actor.poison.active.contains(&true))
         {
             return Err(AiError::UnsupportedStatusOrFormation);
@@ -153,8 +152,7 @@ fn choose_action(
     if let Some(data) = data {
         for &id in profile.spells.iter().filter(|&&id| id != 0) {
             let spell = data.magic(id).ok_or(AiError::UnknownSpell)?;
-            if !matches!((spell.kind, spell.target_mode), (1 | 3, 1 | 2) | (2, 3 | 4)) || id == 7711
-            {
+            if !matches!((spell.kind, spell.target_mode), (1 | 3, 1 | 2) | (2, 3 | 4)) {
                 return Err(AiError::UnsupportedSpellKind);
             }
             if spell.prerequisite != -1 {
@@ -182,18 +180,22 @@ fn choose_action(
     let source_max = actor.vitals.maximum.hp;
     let healthy = source_hp >= source_max / 2;
     let critical = !healthy && source_hp < source_max / 4;
-    // Cache 0x4d94f0 counts present members in bands 3..5 (HP < max_hp / 2),
+    // Cache 0x4d94f0 counts present non-removed members in bands 3..5 (HP < max_hp / 2),
     // including disabled dead actors. Two or more enable area-action attempts.
     let enemy_needs_area_heal = actors[5..]
         .iter()
         .flatten()
-        .filter(|actor| actor.vitals.current.hp < actor.vitals.maximum.hp / 2)
+        .filter(|actor| {
+            !actor.vitals.removed && actor.vitals.current.hp < actor.vitals.maximum.hp / 2
+        })
         .count()
         >= 2;
     let party_needs_area_action = actors[..5]
         .iter()
         .flatten()
-        .filter(|actor| actor.vitals.current.hp < actor.vitals.maximum.hp / 2)
+        .filter(|actor| {
+            !actor.vitals.removed && actor.vitals.current.hp < actor.vitals.maximum.hp / 2
+        })
         .count()
         >= 2;
     let living_enemies: Vec<_> = actors[5..]
@@ -246,7 +248,7 @@ fn choose_action(
     // than choosing uniformly among living party members.
     let mut start = ACTOR_SLOTS;
     for (slot, actor) in actors.iter().enumerate() {
-        if rng.next_u15() % 3 == 1 && actor.is_some() {
+        if rng.next_u15() % 3 == 1 && actor.as_ref().is_some_and(|a| !a.vitals.removed) {
             start = slot;
             break;
         }
@@ -348,6 +350,7 @@ fn choose_action(
                     }
                 }
                 if let Some(spell_id) = select_offense(false, target_hp) {
+                    let spell_id = remap_enemy_spell_4fb6b0(spell_id, rng);
                     return Ok(Some(EnemyAction::Spell {
                         spell_id,
                         target: Some(slot),
@@ -381,6 +384,18 @@ fn choose_action(
         }
     }
     Ok(None)
+}
+
+/// Native `0x4fb6b0` (called from `0x4d9c7f`): remaps enemy spell `7711`
+/// (`0x1e1f`) to one of the five single-target elemental spells.
+pub(super) const ENEMY_7711_REMAPPED_SPELLS: [u32; 5] = [207, 215, 232, 224, 240];
+
+fn remap_enemy_spell_4fb6b0(spell_id: u32, rng: &mut CombatRng) -> u32 {
+    if spell_id == 7711 {
+        ENEMY_7711_REMAPPED_SPELLS[(rng.next_u15() % 5) as usize]
+    } else {
+        spell_id
+    }
 }
 
 /// Native `0x4f4aa0`: estimated HP delta of a magic definition for AI selection.
@@ -1751,9 +1766,9 @@ mod tests {
     fn unsupported_known_spell_categories_do_not_advance_rng() {
         use fileformats::pal3::gdb::MagicDefinition;
         let data = crate::openpal3::loaders::stats::test_data_with_magic(&[MagicDefinition {
-            id: 7711,
-            kind: 2,
-            target_mode: 3,
+            id: 7799,
+            kind: 4,
+            target_mode: 5,
             prerequisite: -1,
             ..Default::default()
         }]);
@@ -1761,7 +1776,7 @@ mod tests {
         actors[0] = Some(actor());
         actors[5] = Some(actor());
         let mut profile = profile();
-        profile.spells[0] = 7711;
+        profile.spells[0] = 7799;
         let mut rng = CombatRng::new(6);
         let before = rng;
         assert_eq!(
@@ -1769,6 +1784,84 @@ mod tests {
             Err(AiError::UnsupportedSpellKind)
         );
         assert_eq!(rng, before);
+    }
+
+    #[test]
+    fn enemy_spell_7711_remaps_via_4fb6b0_and_ai_tolerates_removed_actors() {
+        use fileformats::pal3::gdb::MagicDefinition;
+        let mut resource_amounts = [0; 12];
+        resource_amounts[0] = -40;
+        let mut defs = vec![MagicDefinition {
+            id: 7711,
+            kind: 2,
+            target_mode: 3,
+            mp_cost: 5,
+            resource_amounts,
+            prerequisite: -1,
+            ..Default::default()
+        }];
+        for &id in &ENEMY_7711_REMAPPED_SPELLS {
+            defs.push(MagicDefinition {
+                id,
+                kind: 2,
+                target_mode: 3,
+                mp_cost: 5,
+                resource_amounts,
+                prerequisite: -1,
+                ..Default::default()
+            });
+        }
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&defs);
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        let mut caster = actor();
+        caster.vitals.current.mp = 50;
+        caster.vitals.maximum.mp = 50;
+        actors[5] = Some(caster);
+        let mut escaped = actor();
+        escaped.vitals.enabled = false;
+        escaped.vitals.removed = true;
+        escaped.vitals.current.hp = 0;
+        escaped.escaped = true;
+        actors[6] = Some(escaped);
+
+        let mut profile = profile();
+        profile.spells[0] = 7711;
+        let mut remapped = None;
+        for seed in 1..=64 {
+            let mut rng = CombatRng::new(seed);
+            let action =
+                choose_offensive_action(&actors, 5, &profile, &mut rng, [true; ACTOR_SLOTS], &data)
+                    .unwrap();
+            if let Some(EnemyAction::Spell {
+                spell_id,
+                target: Some(0),
+            }) = action
+            {
+                assert!(ENEMY_7711_REMAPPED_SPELLS.contains(&spell_id));
+                remapped = Some(spell_id);
+                break;
+            }
+        }
+        let spell_id = remapped.expect("expected 7711 to be chosen and remapped");
+        let mut battle = BattleState::new(
+            actors,
+            crate::openpal3::combat::timeline::Opening::EnemiesReady,
+            1,
+            0,
+        );
+        let report = battle
+            .resolve_enemy_spell(
+                5,
+                &profile,
+                spell_id,
+                SpellTargets::Single(0),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(report.targets.len(), 1);
+        assert_eq!(report.targets[0].target, 0);
     }
 
     #[test]
