@@ -45,6 +45,12 @@ pub struct PhysicalActor {
     pub role_id: Option<u32>,
     /// Native `0x4f0360`: boss flag used for single-enemy combined-action fallback targeting.
     pub is_boss: bool,
+    /// Native `0x4ed595` (`[role + 0x59c]`): per-turn enemy escape chance percent (`0x4ecd10`).
+    pub turn_escape_chance: i32,
+    /// Native `0x4ecd90` (`[role + 0x597]`): set when enemy escaped on its own turn (no XP/money/drops).
+    pub escaped: bool,
+    /// Native `[role + 0x590]`: accepted turn count (used by `0x4ece88` enemy `7372` turn-3 Attack Up).
+    pub accepted_turns: i32,
     pub death_credit: Option<DeathCredit>,
     pub experience_bonus_percent: f32,
     pub money_bonus_percent: f32,
@@ -369,6 +375,9 @@ impl PhysicalActor {
         Self {
             role_id: None,
             is_boss: false,
+            turn_escape_chance: 0,
+            escaped: false,
+            accepted_turns: 0,
             death_credit: None,
             experience_bonus_percent: 0.0,
             money_bonus_percent: 0.0,
@@ -2811,6 +2820,28 @@ impl BattleState {
                 }
             }
         }
+        // Native 0x4ecd10..0x4eceab: enemy per-turn escape roll (`[role + 0x59c]`)
+        // and enemy 7372 (`0x1ccc`) turn-3 Attack Up (`SetRoleState(slot, 6, 1, 1)`).
+        let (role_id, turn_escape_chance, accepted_turns, alive) = {
+            let actor = self.actors[slot].as_mut().unwrap();
+            actor.accepted_turns = actor.accepted_turns.wrapping_add(1);
+            (
+                actor.role_id,
+                actor.turn_escape_chance,
+                actor.accepted_turns,
+                actor.vitals.enabled && actor.vitals.current.hp > 0,
+            )
+        };
+        if slot >= 5 && alive && turn_escape_chance > 0 && self.roll_percent(turn_escape_chance) {
+            let actor = self.actors[slot].as_mut().unwrap();
+            actor.escaped = true;
+            actor.vitals.enabled = false;
+            actor.vitals.removed = true;
+            actor.vitals.current.hp = 0;
+            self.timeline.reset_progress(slot);
+        } else if alive && role_id == Some(7372) && accepted_turns == 3 {
+            self.apply_native_state(slot, 6);
+        }
         Ok(ticks)
     }
 
@@ -2891,7 +2922,7 @@ impl BattleState {
 
     /// Native `0x4f3e20` (`SetRoleState(target, state_id, true, true)`) for
     /// one-based native state IDs `1..=23`.
-    fn apply_native_state(&mut self, target: usize, state_id: u8) {
+    pub(super) fn apply_native_state(&mut self, target: usize, state_id: u8) {
         let Some(alive_and_invuln) = self.actors[target]
             .as_ref()
             .map(|a| (a.vitals.current.hp > 0, a.vitals.invulnerable))
@@ -5130,5 +5161,35 @@ mod tests {
         assert_eq!(r4.targets[0].target, 1);
         assert!(r4.targets[0].qi_change > 0);
         assert_eq!(r4.targets[0].hp_change, 0);
+    }
+
+    #[test]
+    fn enemy_turn_escape_and_7372_attack_up_match_native_4ecd10_4ece88() {
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        let mut escaper = actor();
+        escaper.turn_escape_chance = 100;
+        let mut berserker = actor();
+        berserker.role_id = Some(7372);
+        actors[5] = Some(escaper);
+        actors[6] = Some(berserker);
+
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        // Enemy 5 escapes on its turn without death_credit.
+        battle.process_poison_turn(5).unwrap();
+        let e5 = battle.actor(5).unwrap();
+        assert!(e5.escaped);
+        assert!(!e5.vitals.enabled);
+        assert!(e5.vitals.removed);
+        assert_eq!(e5.vitals.current.hp, 0);
+        assert!(e5.death_credit.is_none());
+
+        // Enemy 7372 gains Attack Up (native state 6) on its 3rd accepted turn, not before.
+        battle.process_poison_turn(6).unwrap();
+        assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(false));
+        battle.process_poison_turn(6).unwrap();
+        assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(false));
+        battle.process_poison_turn(6).unwrap();
+        assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(true));
     }
 }

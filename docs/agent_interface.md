@@ -2010,6 +2010,12 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   (`2 * sum(0x4ef7e0)` with ±10% variance and HP/Qi/MP sign flags), and
   `presentation_host.rs` displays `rule.name` on the spell banner and runs
   death presentations.
+- Enemy battle-entry `initial_conditions` (`0x4ed5fa..0x4ed61f` calling
+  `0x4f3e20` for native states `1..=23`) and enemy turn-start effects
+  (`0x4ecd10..0x4eceab`: `turn_escape_chance` fleeing without XP/money/drop
+  credit in `settlement.rs`, and enemy `7372` gaining Attack Up on turn 3) are
+  now supported; only mid-battle summoning enemies (`7378`, `7395`) remain
+  gated by `unsupported_turn_effects`.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

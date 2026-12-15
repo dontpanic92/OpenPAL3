@@ -138,7 +138,7 @@ impl BattleSettlement {
                 .combat_role(actor.role_id.ok_or(SettlementFailure::UnknownRole)?)
                 .ok_or(SettlementFailure::UnknownRole)?;
             definitions[index] = Some(definition);
-            if !actor.vitals.enabled {
+            if !actor.vitals.enabled && !actor.escaped {
                 total_exp = total_exp.wrapping_add(definition.experience);
                 base_money = base_money.wrapping_add(i32::from(definition.money));
                 if let Some(credit) = actor.death_credit {
@@ -278,7 +278,7 @@ impl BattleSettlement {
                     continue;
                 };
                 let actor = battle.actor(index + 5).unwrap();
-                if actor.vitals.enabled {
+                if actor.vitals.enabled || actor.escaped {
                     continue;
                 }
                 if definition.reward_item != 0 && definition.reward_item_count > 0 {
@@ -1042,6 +1042,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn escaped_enemy_grants_no_xp_money_or_drops() {
+        let (state, battle, data) = fixture();
+        let mut actors = std::array::from_fn(|slot| battle.actor(slot).cloned());
+        let enemy = actors[5].as_mut().unwrap();
+        enemy.vitals.enabled = false;
+        enemy.vitals.removed = true;
+        enemy.escaped = true;
+        enemy.death_credit = None;
+        let battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        let plan = BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Victory, true)
+            .unwrap();
+        assert_eq!(plan.report().pending_experience[0], 0);
+        assert_eq!(plan.report().money_gained, 0);
+        assert!(plan.report().items.is_empty());
     }
 
     fn resources(value: &serde_json::Value) -> Resources {

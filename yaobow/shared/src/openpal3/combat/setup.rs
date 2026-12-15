@@ -100,15 +100,14 @@ impl BattleSetup {
         let mut actors = std::array::from_fn(|_| None);
         let mut formation_slots = [None; ACTOR_SLOTS];
         let mut enemy_profiles = std::array::from_fn(|_| None);
+        let mut enemy_initial_conditions = [[false; 23]; 6];
         for (index, id) in enemies.into_iter().enumerate() {
             let Some(id) = id else { continue };
             let definition = data.combat_role(id).ok_or(SetupError::UnknownRole(id))?;
             if matches!(id, 738 | 739) {
                 return Err(SetupError::UnsupportedBoss);
             }
-            if definition.initial_conditions.contains(&true) {
-                return Err(SetupError::UnsupportedConditions);
-            }
+            enemy_initial_conditions[index] = definition.initial_conditions;
             let [
                 hp,
                 qi,
@@ -143,8 +142,8 @@ impl BattleSetup {
             actor.qi_gain = definition.qi_gain;
             actor.poison_immune =
                 definition.status_immune || definition.model.starts_with(['B', 'b']);
-            actor.unsupported_turn_effects =
-                definition.turn_escape_chance > 0.0 || matches!(id, 7372 | 7378 | 7395);
+            actor.turn_escape_chance = definition.turn_escape_chance as i32;
+            actor.unsupported_turn_effects = matches!(id, 7378 | 7395);
             actor.steal_pool = StealPool {
                 money: i32::from(definition.stealable_money),
                 item_id: definition.stealable_item,
@@ -275,10 +274,19 @@ impl BattleSetup {
             SetupOpening::Fixed(opening) => opening,
             SetupOpening::Ordinary(approach) => approach.roll(&mut rng),
         };
+        let mut battle = BattleState::with_rng(actors, opening, rng, money)
+            .with_party_magic(magic.clone())
+            .with_combined_actions(data);
+        // Native 0x4ed5fa..0x4ed61f: apply enemy initial conditions `1..=23` via `0x4f3e20`.
+        for (index, flags) in enemy_initial_conditions.iter().enumerate() {
+            for (cond_idx, &enabled) in flags.iter().enumerate() {
+                if enabled {
+                    battle.apply_native_state(5 + index, (cond_idx + 1) as u8);
+                }
+            }
+        }
         Ok(Self {
-            battle: BattleState::with_rng(actors, opening, rng, money)
-                .with_party_magic(magic.clone())
-                .with_combined_actions(data),
+            battle,
             enemy_profiles,
             formation_slots,
         })
