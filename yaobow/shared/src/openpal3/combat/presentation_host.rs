@@ -410,7 +410,19 @@ impl BattlePresentationHost {
                 &data,
             )
             .map_err(|error| anyhow::anyhow!("Unsupported trial AI {}: {error:?}", role.id))?;
-            for spell_id in profile.spells.into_iter().filter(|&id| id != 0) {
+            let mut preflight_spells = Vec::new();
+            for raw_id in profile.spells.into_iter().filter(|&id| id != 0) {
+                let raw_spell = data.magic(raw_id).context("Unknown trial spell")?;
+                if !super::ai::is_enemy_ai_selectable_spell(raw_spell, data.game()) {
+                    continue;
+                }
+                if super::ai::is_remapped_enemy_spell(raw_id, data.game()) {
+                    preflight_spells.extend(super::ai::ENEMY_7711_REMAPPED_SPELLS);
+                } else {
+                    preflight_spells.push(raw_id);
+                }
+            }
+            for spell_id in preflight_spells {
                 let spell = data.magic(spell_id).context("Unknown trial spell")?;
                 if actors[..5]
                     .iter()

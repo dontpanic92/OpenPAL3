@@ -1502,7 +1502,10 @@ impl BattleState {
             return Err(SpellError::InvalidActor);
         }
         if !profile.spells.contains(&spell_id)
-            && !(profile.spells.contains(&7711)
+            && !(profile
+                .spells
+                .iter()
+                .any(|&id| super::ai::is_remapped_enemy_spell(id, data.game()))
                 && super::ai::ENEMY_7711_REMAPPED_SPELLS.contains(&spell_id))
             && !(profile.role_id == 739 && spell_id == 7709)
         {
@@ -1622,7 +1625,6 @@ impl BattleState {
                 || spell.resource_amounts[1..].iter().any(|&value| value != 0)
         } else {
             spell.resource_amounts[0] > 0
-                || (spell.resource_amounts[0] == 0 && !has_condition_effect)
                 || spell.resource_modes[0] != 0
                 || spell.resource_amounts[1..].iter().any(|&value| value != 0)
         };

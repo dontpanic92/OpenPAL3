@@ -65,6 +65,12 @@ impl StatsData {
         self.game
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_game_for_test(mut self, game: crate::GameType) -> Self {
+        self.game = game;
+        self
+    }
+
     pub fn experience_threshold(&self, level: i32) -> i32 {
         self.experience[(level.clamp(1, 100) - 1) as usize]
     }
@@ -94,6 +100,10 @@ impl StatsData {
 
     pub fn combat_role(&self, id: u32) -> Option<&RoleDefinition> {
         self.combat_roles.get(&id)
+    }
+
+    pub fn combat_roles(&self) -> impl Iterator<Item = &RoleDefinition> {
+        self.combat_roles.values()
     }
 
     pub fn combined_actions(&self) -> &[CombinedActionDefinition] {

@@ -249,7 +249,11 @@ fn choose_action(
                     }
                 }
                 if let Some(spell_id) = select_offense(false, target_hp) {
-                    let spell_id = remap_enemy_spell_4fb6b0(spell_id, rng);
+                    let spell_id = remap_enemy_spell_4fb6b0(
+                        spell_id,
+                        data.map_or(crate::GameType::PAL3, StatsData::game),
+                        rng,
+                    );
                     return Ok(Some(EnemyAction::Spell {
                         spell_id,
                         target: Some(slot),
@@ -329,10 +333,10 @@ fn validate_enemy_ai_inputs<'a>(
         if let Some(data) = data {
             for &id in profile.spells.iter().filter(|&&id| id != 0) {
                 let spell = data.magic(id).ok_or(AiError::UnknownSpell)?;
-                if !matches!((spell.kind, spell.target_mode), (1 | 3, 1 | 2) | (2, 3 | 4)) {
+                if !matches!(spell.kind, 0..=3) || !matches!(spell.target_mode, 0..=4) {
                     return Err(AiError::UnsupportedSpellKind);
                 }
-                if spell.prerequisite != -1 {
+                if is_enemy_ai_selectable_spell(spell, data.game()) && spell.prerequisite != -1 {
                     return Err(AiError::UnsupportedSpellPrerequisite);
                 }
             }
@@ -412,12 +416,36 @@ fn side_hp_summary(slice: &[Option<PhysicalActor>]) -> (bool, i32) {
     (needs_area, average_hp)
 }
 
-/// Native `0x4fb6b0` (called from `0x4d9c7f`): remaps enemy spell `7711`
-/// (`0x1e1f`) to one of the five single-target elemental spells.
+/// Native enemy AI selectors (`0x4f4da0`, `0x4f5070`, `0x4f5330`, `0x4f6370` in PAL3;
+/// `0x4e6b0b` in PAL3A) only consider ally buff/heal/cure (`kind 1|3, target_mode 1|2`)
+/// and enemy-targeted offensive magic (`kind 2, target_mode 3|4`). Other valid GDB spell
+/// categories carried on enemy roles (e.g. `kind 1, target_mode 3|4` debuffs, PAL3A
+/// Wuling `kind 0, target_mode 0`, `kind 0` role skills `4106`/`4206`, PAL3A `230`
+/// `kind 3, target_mode 3`) are skipped by native AI. PAL3 `7710` (唤妖术) is gated by
+/// native `0x4f7618` to summon-only when alone with a free summon slot.
+pub(super) fn is_enemy_ai_selectable_spell(
+    spell: &fileformats::pal3::gdb::MagicDefinition,
+    game: crate::GameType,
+) -> bool {
+    if game == crate::GameType::PAL3 && spell.id == 7710 {
+        return false;
+    }
+    matches!((spell.kind, spell.target_mode), (1 | 3, 1 | 2) | (2, 3 | 4))
+}
+
+/// Native `0x4fb6b0` (PAL3, `7711` / `0x1e1f`) and `0x4eca39` (PAL3A, `7714` / `0x1e22`):
+/// remaps placeholder enemy spell to one of the five single-target elemental spells.
 pub(super) const ENEMY_7711_REMAPPED_SPELLS: [u32; 5] = [207, 215, 232, 224, 240];
 
-fn remap_enemy_spell_4fb6b0(spell_id: u32, rng: &mut CombatRng) -> u32 {
-    if spell_id == 7711 {
+pub(super) fn is_remapped_enemy_spell(spell_id: u32, game: crate::GameType) -> bool {
+    matches!(
+        (game, spell_id),
+        (crate::GameType::PAL3, 7711) | (crate::GameType::PAL3A, 7714)
+    )
+}
+
+fn remap_enemy_spell_4fb6b0(spell_id: u32, game: crate::GameType, rng: &mut CombatRng) -> u32 {
+    if is_remapped_enemy_spell(spell_id, game) {
         ENEMY_7711_REMAPPED_SPELLS[(rng.next_u15() % 5) as usize]
     } else {
         spell_id
@@ -543,7 +571,11 @@ fn select_buff_spell(
     let mut count = 0usize;
     for &id in profile.spells.iter().filter(|&&id| id != 0) {
         let spell = data.magic(id).unwrap();
-        if spell.kind == 1 && spell.target_mode == if area { 2 } else { 1 } && spell.mp_cost <= mp {
+        if is_enemy_ai_selectable_spell(spell, data.game())
+            && spell.kind == 1
+            && spell.target_mode == if area { 2 } else { 1 }
+            && spell.mp_cost <= mp
+        {
             candidates[count] = id;
             count += 1;
         }

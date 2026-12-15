@@ -1107,3 +1107,263 @@ fn native_offensive_ai_matches_spell_targets_and_rng() {
         oracle.cases.len()
     );
 }
+
+#[test]
+fn enemy_ai_skips_unselectable_spells_remaps_pal3a_7714_and_allows_zero_damage_254() {
+    use crate::openpal3::combat::battle::BattleState;
+    use crate::openpal3::combat::magic::SpellTargets;
+    use crate::openpal3::combat::timeline::Opening;
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    let mut dmg40 = [0i16; 12];
+    dmg40[0] = -40;
+    let mut defs = vec![
+        // Native enemy-targeted debuff (`kind=1, target_mode=3`) — skipped by enemy AI.
+        MagicDefinition {
+            id: 255,
+            kind: 1,
+            target_mode: 3,
+            mp_cost: 10,
+            prerequisite: -1,
+            ..Default::default()
+        },
+        // PAL3A role skill (`kind=0, target_mode=4, prerequisite=10`) — skipped by enemy AI.
+        MagicDefinition {
+            id: 4106,
+            kind: 0,
+            target_mode: 4,
+            mp_cost: 0,
+            prerequisite: 10,
+            ..Default::default()
+        },
+        // PAL3 `7710` (唤妖术) — gated by native `0x4f7618`.
+        MagicDefinition {
+            id: 7710,
+            kind: 1,
+            target_mode: 1,
+            mp_cost: 10,
+            prerequisite: -1,
+            ..Default::default()
+        },
+        // Shipped `254` (五彩光波) — `kind=2, target_mode=3, resource_amounts=[0;12]`.
+        MagicDefinition {
+            id: 254,
+            kind: 2,
+            target_mode: 3,
+            mp_cost: 15,
+            prerequisite: -1,
+            ..Default::default()
+        },
+        // PAL3A `7714` placeholder (`0x4eca39`).
+        MagicDefinition {
+            id: 7714,
+            kind: 2,
+            target_mode: 3,
+            mp_cost: 10,
+            base_effect: -40,
+            prerequisite: -1,
+            ..Default::default()
+        },
+    ];
+    for &id in &ENEMY_7711_REMAPPED_SPELLS {
+        defs.push(MagicDefinition {
+            id,
+            kind: 2,
+            target_mode: 3,
+            mp_cost: 10,
+            base_effect: -40,
+            resource_amounts: dmg40,
+            prerequisite: -1,
+            ..Default::default()
+        });
+    }
+
+    let pal3_data = crate::openpal3::loaders::stats::test_data_with_magic(&defs);
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    actors[0] = Some(actor());
+    let mut enemy = actor();
+    enemy.vitals.current.mp = 100;
+    enemy.vitals.maximum.mp = 100;
+    actors[5] = Some(enemy);
+
+    // 1. Unselectable debuff/role-skill + PAL3 `7710` do not fail AI and `7710` is never selected.
+    let mut prof = profile();
+    prof.spells = [255, 4106, 7710, 0];
+    for seed in 1..=32 {
+        let mut rng = CombatRng::new(seed);
+        let action =
+            choose_offensive_action(&actors, 5, &prof, &mut rng, [true; ACTOR_SLOTS], &pal3_data)
+                .unwrap();
+        assert!(
+            !matches!(action, Some(EnemyAction::Spell { .. })),
+            "unselectable spells and PAL3 7710 must not be selected"
+        );
+    }
+
+    // 2. Spell `254` validates and resolves with `hp_change == 0`.
+    prof.spells = [254, 0, 0, 0];
+    let mut battle = BattleState::new(actors.clone(), Opening::Normal, 1, 0);
+    let report = battle
+        .resolve_enemy_spell(
+            5,
+            &prof,
+            254,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &pal3_data,
+        )
+        .unwrap();
+    assert_eq!(report.mp_change, -15);
+    assert_eq!(report.targets.len(), 1);
+    assert_eq!(report.targets[0].hp_change, 0);
+
+    // 3. PAL3A `7714` remaps via `0x4eca39` and passes `validate_enemy_spell`.
+    let pal3a_data = pal3_data.with_game_for_test(crate::GameType::PAL3A);
+    prof.spells = [7714, 0, 0, 0];
+    let mut remapped_seen = None;
+    for seed in 1..=64 {
+        let mut rng = CombatRng::new(seed);
+        if let Ok(Some(EnemyAction::Spell { spell_id, .. })) = choose_offensive_action(
+            &actors,
+            5,
+            &prof,
+            &mut rng,
+            [true; ACTOR_SLOTS],
+            &pal3a_data,
+        ) {
+            assert!(ENEMY_7711_REMAPPED_SPELLS.contains(&spell_id));
+            remapped_seen = Some(spell_id);
+            break;
+        }
+    }
+    let remapped = remapped_seen.expect("PAL3A 7714 should remap to an elemental spell");
+    let pal3a_battle = BattleState::new(actors, Opening::Normal, 1, 0);
+    pal3a_battle
+        .validate_enemy_spell(
+            5,
+            &prof,
+            remapped,
+            SpellTargets::Single(0),
+            &pal3a_data,
+            false,
+        )
+        .unwrap();
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn audit_shipped_pal3_and_pal3a_enemy_ai_and_spells() {
+    use crate::openpal3::combat::battle::BattleState;
+    use crate::openpal3::combat::magic::SpellTargets;
+    use crate::openpal3::combat::timeline::Opening;
+    use crate::openpal3::loaders::stats::StatsData;
+    use common::store_ext::StoreExt2;
+
+    for (game, env_var, gdb_path) in [
+        (
+            crate::GameType::PAL3,
+            "PAL3_ASSET_PATH",
+            "/basedata/basedata/cbdata/PAL3_Softstar.gdb",
+        ),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "/basedata/basedata/cbdata/PAL3A_Softstar.gdb",
+        ),
+    ] {
+        let Ok(asset_path) = std::env::var(env_var) else {
+            continue;
+        };
+        let vfs = packfs::init_virtual_fs(asset_path, None);
+        let data = StatsData::load_for_game(
+            &vfs.read_to_end(gdb_path).unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap(),
+            game,
+        )
+        .unwrap();
+
+        let mut total_roles = 0usize;
+        let mut ai_failures = Vec::new();
+        let mut spell_failures = Vec::new();
+        for role in data.combat_roles() {
+            total_roles += 1;
+            let profile = EnemyAiProfile::from_role(role);
+            let mut actors = std::array::from_fn(|_| None);
+            actors[0] = Some(actor());
+            let mut enemy = actor();
+            enemy.role_id = Some(role.id);
+            enemy.vitals.current.mp = 9999;
+            enemy.vitals.maximum.mp = 9999;
+            actors[5] = Some(enemy);
+            let mut rng = CombatRng::new(0);
+            if let Err(err) =
+                choose_offensive_action(&actors, 5, &profile, &mut rng, [true; ACTOR_SLOTS], &data)
+            {
+                ai_failures.push((
+                    role.id,
+                    role.name.clone(),
+                    profile.spells,
+                    format!("{err:?}"),
+                ));
+            }
+            let battle = BattleState::new(actors.clone(), Opening::Normal, 0, 0);
+            let mut preflight_spells = Vec::new();
+            for raw_id in profile.spells.into_iter().filter(|&id| id != 0) {
+                let Some(raw_spell) = data.magic(raw_id) else {
+                    spell_failures.push((role.id, raw_id, "UnknownSpell".into()));
+                    continue;
+                };
+                if !is_enemy_ai_selectable_spell(raw_spell, data.game()) {
+                    continue;
+                }
+                if is_remapped_enemy_spell(raw_id, data.game()) {
+                    preflight_spells.extend(ENEMY_7711_REMAPPED_SPELLS);
+                } else {
+                    preflight_spells.push(raw_id);
+                }
+            }
+            for spell_id in preflight_spells {
+                let Some(spell) = data.magic(spell_id) else {
+                    spell_failures.push((role.id, spell_id, "UnknownSpell".into()));
+                    continue;
+                };
+                let targets = match spell.target_mode {
+                    1 => SpellTargets::Single(5),
+                    2 => SpellTargets::Group(std::array::from_fn(|slot| slot == 5)),
+                    3 => SpellTargets::Single(0),
+                    4 => SpellTargets::Group(std::array::from_fn(|slot| slot == 0)),
+                    other => {
+                        spell_failures.push((
+                            role.id,
+                            spell_id,
+                            format!("target_mode={other} kind={}", spell.kind),
+                        ));
+                        continue;
+                    }
+                };
+                if let Err(err) =
+                    battle.validate_enemy_spell(5, &profile, spell_id, targets, &data, false)
+                {
+                    spell_failures.push((role.id, spell_id, format!("{err:?}")));
+                }
+            }
+        }
+        eprintln!(
+            "[{}] total_roles={total_roles}, ai_failures={}, spell_failures={}",
+            game.app_name(),
+            ai_failures.len(),
+            spell_failures.len(),
+        );
+        assert!(
+            ai_failures.is_empty(),
+            "[{}] AI failures: {ai_failures:?}",
+            game.app_name()
+        );
+        assert!(
+            spell_failures.is_empty(),
+            "[{}] Spell failures: {spell_failures:?}",
+            game.app_name()
+        );
+    }
+}
