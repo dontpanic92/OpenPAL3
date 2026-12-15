@@ -1,0 +1,175 @@
+#![cfg(feature = "pal4")]
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use binrw::BinRead;
+use common::store_ext::StoreExt2;
+use fileformats::npc::MonsterInfoFile;
+use mini_fs::StoreExt;
+use packfs::init_virtual_fs;
+use shared::openpal4::{
+    combat::{
+        catalog::CombatCatalog, BattleConfig, BattleOutcome, BattlePhase, BattleSettlement,
+        BattleSimulation, CombatCommand, CombatGrade, CombatSide,
+    },
+    gameplay::GameplayCatalog,
+    session::Pal4Session,
+    states::persistent_state::Pal4PersistentState,
+};
+
+fn pal4_asset_root() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("PAL4_ASSET_ROOT") {
+        let pb = PathBuf::from(p);
+        if pb.join("gamedata").exists() {
+            return Some(pb);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let pb = PathBuf::from(home).join("data/PAL4");
+        if pb.join("gamedata").exists() {
+            return Some(pb);
+        }
+    }
+    None
+}
+
+#[test]
+fn pal4_session_combat_staging_and_generation_lifecycle() {
+    let session = Pal4Session::new();
+    assert_eq!(session.combat_generation(), 0);
+    assert!(!session.has_pending_battle());
+
+    session.add_staged_combat_monster(401, 0);
+    session.add_staged_combat_monster(402, 1);
+    session.config_staged_combat_param(true, 0, 0, 0);
+    session.config_staged_combat_bgm("PI01".to_string());
+    session.config_staged_combat_camera("cam01".to_string());
+    session.config_staged_combat_vip_monster(401);
+
+    session.start_staged_combat("m01".to_string());
+    assert!(session.has_pending_battle());
+
+    let req = session.take_pending_battle().expect("pending battle");
+    assert_eq!(req.config.combat_scene, "m01");
+    assert_eq!(req.config.bgm.as_deref(), Some("PI01"));
+    assert_eq!(req.config.camera.as_deref(), Some("cam01"));
+    assert_eq!(req.config.vip_monster_id, Some(401));
+    assert!(req.config.auto_fight);
+    assert_eq!(req.monsters, vec![(401, 0), (402, 1)]);
+
+    let dummy_settlement = BattleSettlement {
+        outcome: BattleOutcome::Victory,
+        score: 240,
+        grade: CombatGrade::Special,
+        total_base_exp: 500,
+        exp_per_role: [(0, 500)].into_iter().collect(),
+        level_ups: vec![(0, 1, 2)],
+        money_gained: 80,
+        items_gained: vec![],
+        grade_bonus_item: None,
+        defeated_monster_ids: vec![401, 402],
+    };
+    session.finish_battle(
+        BattleOutcome::Victory,
+        dummy_settlement,
+        Some("mst_01".to_string()),
+    );
+
+    assert_eq!(session.combat_generation(), 1);
+    assert_eq!(session.last_battle_outcome(), Some(BattleOutcome::Victory));
+    assert_eq!(
+        session.take_completed_encounter_monster(),
+        Some(("mst_01".to_string(), BattleOutcome::Victory))
+    );
+    assert!(session.take_completed_encounter_monster().is_none());
+}
+
+#[test]
+fn pal4_real_assets_mst_encounter_through_settlement() {
+    let Some(root) = pal4_asset_root() else {
+        return;
+    };
+    let vfs = init_virtual_fs(&root, None);
+    let gameplay = Rc::new(GameplayCatalog::load(&vfs).expect("load GameplayCatalog"));
+    let combat = Rc::new(CombatCatalog::load(&vfs).expect("load CombatCatalog"));
+
+    // Parse real m01/1/mstInfo.mst field monster placement file.
+    let mut reader = std::io::BufReader::new(
+        vfs.open("/gamedata/scenedata/m01/1/mstInfo.mst")
+            .expect("open m01/1/mstInfo.mst"),
+    );
+    let mst_file = MonsterInfoFile::read(&mut reader).expect("parse mstInfo.mst");
+    let first_mst = mst_file
+        .data
+        .iter()
+        .find(|m| !m.monster_ids.is_empty())
+        .expect("at least one monster group in m01/1");
+
+    // Verify CombatWorld/m01.cpk BSP is mounted in VFS (`/m01/M01/M01.bsp`).
+    assert!(
+        vfs.exists(&"/gamedata/PALWorld/CombatWorld/m01/M01/M01.bsp")
+            || vfs.exists(&"/gamedata/PALWorld/CombatWorld/m01/m01/m01.bsp")
+            || vfs.exists(&"/gamedata/PALWorld/CombatWorld/m01/M01.bsp"),
+        "expected CombatWorld m01/M01/M01.bsp in VFS"
+    );
+
+    let mut state = Pal4PersistentState::new("OpenPAL4".to_string());
+    state.set_in_team(0, true);
+    state.set_in_team(1, true);
+    {
+        let p0 = state.player_mut(0);
+        p0.level = 15;
+        p0.hp = 999;
+        p0.mp = 200;
+    }
+    {
+        let p1 = state.player_mut(1);
+        p1.level = 15;
+        p1.hp = 999;
+        p1.mp = 200;
+    }
+
+    let monster_ids: Vec<i32> = first_mst.monster_ids.iter().copied().take(3).collect();
+    let config = BattleConfig {
+        combat_scene: "m01".to_string(),
+        rng_seed: 0x4242_1337,
+        ..BattleConfig::default()
+    };
+
+    let mut sim = BattleSimulation::from_party_and_monsters(
+        gameplay.clone(),
+        combat.clone(),
+        &state,
+        &monster_ids,
+        config,
+    )
+    .expect("build BattleSimulation from real mstInfo monsters");
+
+    let mut steps = 0;
+    while sim.outcome() == BattleOutcome::Ongoing && steps < 400 {
+        steps += 1;
+        let _ = sim.tick(250.0);
+        if let BattlePhase::AwaitingPlayerCommand(actor_id) = sim.phase {
+            if let Some(target) = sim.alive_ids(CombatSide::Enemy).into_iter().next() {
+                let _ = sim.submit_command(actor_id, CombatCommand::Attack { target });
+            }
+        }
+    }
+
+    assert_eq!(
+        sim.outcome(),
+        BattleOutcome::Victory,
+        "Lv15 party should defeat m01 field monsters"
+    );
+
+    let mut settlement = BattleSettlement::compute(&mut sim);
+    assert!(settlement.total_base_exp > 0);
+    let money_before = state.money();
+    let exp_before = state.player(0).unwrap().experience;
+    settlement.apply_to_persistent_state(&sim, &mut state, &gameplay);
+    assert!(state.money() >= money_before);
+    let p0_after = state.player(0).unwrap();
+    assert!(p0_after.experience > exp_before || p0_after.level > 15);
+    assert!(!settlement.defeated_monster_ids.is_empty());
+}

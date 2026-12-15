@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use common::store_ext::StoreExt2;
 use fileformats::pal4::database::{Database, Table, Value};
 use mini_fs::MiniFs;

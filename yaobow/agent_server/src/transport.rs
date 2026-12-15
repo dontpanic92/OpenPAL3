@@ -22,9 +22,9 @@
 use std::io::Write;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -399,6 +399,7 @@ fn handle_request(
         (Method::Get, "/v1/scene/triggers") => Ok(AgentCommand::GetSceneTriggers),
         (Method::Get, "/v1/scene/objects") => Ok(AgentCommand::GetSceneObjects),
         (Method::Get, "/v1/perf") => Ok(AgentCommand::GetPerfMetrics),
+        (Method::Get, "/v1/combat/state") => Ok(AgentCommand::GetCombatState),
         (Method::Get, url_str) if url_str.starts_with("/v1/script/globals") => {
             parse_script_globals_query(url_str)
                 .map(AgentCommand::GetScriptGlobals)
@@ -629,6 +630,12 @@ fn parse_post_command(url: &str, req: &mut Request) -> Result<AgentCommand, Agen
         }
         "/v1/menu/status" => {
             AgentCommand::SetStatusMenu(parse::<crate::protocol::StatusMenuParams>(&body)?)
+        }
+        "/v1/combat/start" => {
+            AgentCommand::StartCombat(parse::<crate::protocol::CombatStartParams>(&body)?)
+        }
+        "/v1/combat/command" => {
+            AgentCommand::CombatAction(parse::<crate::protocol::CombatActionParams>(&body)?)
         }
         _ => {
             return Err(AgentError::bad_request(format!(

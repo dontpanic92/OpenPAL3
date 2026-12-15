@@ -695,27 +695,49 @@ impl AssetLoader {
             candidates.push("M01".to_string());
         }
 
+        // `packfs` mounts `CombatWorld/<scene>.cpk` at
+        // `/gamedata/PALWorld/CombatWorld/<scene>` and each CPK wraps its
+        // files in an inner `<SCENE>/` directory (so `m01.cpk` exposes
+        // `/gamedata/PALWorld/CombatWorld/m01/M01/M01.bsp`). Also probe
+        // unpacked (`.../<dir>/<stem>.bsp`) and flat (`.../<stem>.bsp`)
+        // layouts as fallbacks.
         let mut resolved: Option<(String, String)> = None;
         'outer: for dir in &candidates {
-            for file_stem in [
+            let variants = [
                 dir.as_str(),
                 &dir.to_ascii_uppercase(),
                 &dir.to_ascii_lowercase(),
-            ] {
-                let path = format!("/gamedata/PALWorld/CombatWorld/{}/{}.bsp", dir, file_stem);
-                if self.vfs.exists(&path) {
-                    resolved = Some((dir.clone(), file_stem.to_string()));
+            ];
+            for file_stem in variants {
+                for inner in variants {
+                    let cpk_prefix = format!("/gamedata/PALWorld/CombatWorld/{}/{}", dir, inner);
+                    let cpk_path = format!("{}/{}.bsp", cpk_prefix, file_stem);
+                    if self.vfs.exists(&cpk_path) {
+                        resolved = Some((cpk_prefix, file_stem.to_string()));
+                        break 'outer;
+                    }
+                }
+                let nested_prefix = format!("/gamedata/PALWorld/CombatWorld/{}", dir);
+                let nested_path = format!("{}/{}.bsp", nested_prefix, file_stem);
+                if self.vfs.exists(&nested_path) {
+                    resolved = Some((nested_prefix, file_stem.to_string()));
+                    break 'outer;
+                }
+                let flat_prefix = "/gamedata/PALWorld/CombatWorld".to_string();
+                let flat_path = format!("{}/{}.bsp", flat_prefix, file_stem);
+                if self.vfs.exists(&flat_path) {
+                    resolved = Some((flat_prefix, file_stem.to_string()));
                     break 'outer;
                 }
             }
         }
 
-        let Some((dir, stem)) = resolved else {
+        let Some((base_dir, stem)) = resolved else {
             anyhow::bail!("combat arena BSP not found for '{}'", combat_scene);
         };
 
-        let bsp_path = format!("/gamedata/PALWorld/CombatWorld/{}/{}.bsp", dir, stem);
-        let ltmap_path = format!("/gamedata/PALWorld/CombatWorld/{}/{}_ltMap.cfg", dir, stem);
+        let bsp_path = format!("{}/{}.bsp", base_dir, stem);
+        let ltmap_path = format!("{}/{}_ltMap.cfg", base_dir, stem);
         let mut ltmap = if self.vfs.exists(&ltmap_path) {
             self.vfs
                 .read_to_end(&ltmap_path)
@@ -736,7 +758,7 @@ impl AssetLoader {
             &self.component_factory,
             &self.vfs,
             bsp_path,
-            format!("combat_world_{}", dir),
+            format!("combat_world_{}", stem),
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
                 keep_right_to_render_only: false,
@@ -751,12 +773,12 @@ impl AssetLoader {
         )?;
         scene.add_entity(entity);
 
-        let sky_path = format!("/gamedata/PALWorld/CombatWorld/{}/{}_sky.dff", dir, stem);
+        let sky_path = format!("{}/{}_sky.dff", base_dir, stem);
         if let Some(sky) = self.try_load_dff(sky_path, "combat_sky".to_string()) {
             scene.add_entity(sky);
         }
 
-        log::info!("Loaded PAL4 combat arena: {}/{}", dir, stem);
+        log::info!("Loaded PAL4 combat arena: {}/{}", base_dir, stem);
         Ok(scene)
     }
 

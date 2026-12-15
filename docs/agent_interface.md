@@ -6816,3 +6816,15 @@ curl -s -XPOST localhost:8765/v1/script/eval \
 > title-selector launch and the CLI direct-boot, so the agent bridge is
 > installed on the service before either builds a director.
 
+## PAL4 Combat Endpoints
+
+PAL4 exposes combat automation endpoints handled by `Pal4Service::pump_agent`
+in both Story and Battle modes:
+
+| Method | Path | Body / Response |
+| ------ | ---- | --------------- |
+| `GET`  | `/v1/combat/state` | Returns `{"type":"combat_state","data":{...}}` with `active`, `director_phase`, `sim_phase`, `waiting_actor`, `outcome`, `bout_count`, `scene`, `auto_fight`, `combatants`, and `settlement` (or `active: false`, `combat_generation`, `last_outcome`, `last_settlement` outside battle). |
+| `POST` | `/v1/combat/start` | `{"scene":"m01","monsters":[401,401],"bgm":"PI01","allow_flee":true,"auto_fight":false,"seed":12345}` — queues a battle transition from Story mode. |
+| `POST` | `/v1/combat/command` | `{"action":"attack"|"magic"|"stunt"|"item"|"defend"|"flee"|"auto"|"quick"|"dismiss","actor_id":1,"target_id":4,"id":1001}` — submits a command or toggles auto/quick/dismiss on the active `Pal4BattleDirector`. |
+
+

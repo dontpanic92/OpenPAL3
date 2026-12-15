@@ -38,8 +38,8 @@ use radiance::comdef::{IApplication, IApplicationExt, IDirector, IScene};
 #[cfg(feature = "agent")]
 use radiance::input::{InputEngine, SyntheticInputBridge};
 use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle};
-use radiance_scripting::services::ImguiTextureCache;
 use radiance_scripting::services::audio::AudioSource as ScriptAudioSource;
+use radiance_scripting::services::ImguiTextureCache;
 
 use crate::loaders::cegui::layout as cegui_layout;
 use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
@@ -55,7 +55,7 @@ use crate::openpal4::modes::{
 };
 use crate::openpal4::pal4_debug::create_debug_session;
 use crate::openpal4::session::Pal4Session;
-use crate::openpal4::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
+use crate::openpal4::states::persistent_state::{Pal4PersistentState, PAL4_APP_NAME};
 use common::store_ext::StoreExt2;
 
 /// PAL4 save namespace lives in
@@ -402,6 +402,9 @@ impl Pal4Service {
                     AgentCommand::EnterLoadGame(SlotParams { slot }),
                 );
                 env.reply(response);
+            } else if Self::is_combat_command(&env.command) {
+                let response = self.dispatch_combat_command(&scene_manager, env.command.clone());
+                env.reply(response);
             } else if Self::is_mode_control_command(&env.command) {
                 // Mode-control commands (new_game / load / exit) install
                 // the next director via the `SceneManager`. Handled here
@@ -498,6 +501,243 @@ impl Pal4Service {
         scene_manager
             .director()
             .and_then(|d| d.query_interface::<IOpenPAL4Director>())
+    }
+
+    #[cfg(feature = "agent")]
+    fn active_battle_director(
+        scene_manager: &ComRc<radiance::comdef::ISceneManager>,
+    ) -> Option<ComRc<super::comdef::IPal4BattleDirector>> {
+        scene_manager
+            .director()
+            .and_then(|d| d.query_interface::<super::comdef::IPal4BattleDirector>())
+    }
+
+    #[cfg(feature = "agent")]
+    fn is_combat_command(command: &AgentCommand) -> bool {
+        matches!(
+            command,
+            AgentCommand::GetCombatState
+                | AgentCommand::StartCombat(_)
+                | AgentCommand::CombatAction(_)
+        )
+    }
+
+    #[cfg(feature = "agent")]
+    fn dispatch_combat_command(
+        &self,
+        scene_manager: &ComRc<radiance::comdef::ISceneManager>,
+        command: AgentCommand,
+    ) -> AgentResponse {
+        use super::combat::{
+            BattleConfig, BattlePhase, CombatCommand, CombatSide, CombatTarget, Pal4BattleDirector,
+        };
+        use super::session::PendingBattleRequest;
+
+        match command {
+            AgentCommand::GetCombatState => {
+                if let Some(battle_rc) = Self::active_battle_director(scene_manager) {
+                    let battle = battle_rc.inner::<Pal4BattleDirector>();
+                    let sim = battle.sim();
+                    let waiting_actor = match sim.phase {
+                        BattlePhase::AwaitingPlayerCommand(id) => Some(id),
+                        _ => None,
+                    };
+                    let combatants: Vec<serde_json::Value> = sim
+                        .combatants
+                        .iter()
+                        .map(|c| {
+                            serde_json::json!({
+                                "id": c.id,
+                                "side": format!("{:?}", c.side),
+                                "slot": c.slot,
+                                "name": c.name,
+                                "level": c.stats.level,
+                                "hp": c.hp,
+                                "max_hp": c.stats.max_hp,
+                                "mp": c.mp,
+                                "max_mp": c.stats.max_mp,
+                                "rage": c.rage,
+                                "atb": c.atb_progress,
+                                "alive": c.alive(),
+                                "defending": c.defending,
+                                "is_boss": c.is_boss,
+                            })
+                        })
+                        .collect();
+                    let settlement = battle.settlement().map(|s| {
+                        serde_json::json!({
+                            "outcome": format!("{:?}", s.outcome),
+                            "grade": s.grade.label(),
+                            "score": s.score,
+                            "money_gained": s.money_gained,
+                            "exp_per_role": s.exp_per_role,
+                            "items_gained": s.items_gained,
+                        })
+                    });
+                    AgentResponse::CombatState(serde_json::json!({
+                        "active": true,
+                        "director_phase": format!("{:?}", battle.phase()),
+                        "sim_phase": format!("{:?}", sim.phase),
+                        "waiting_actor": waiting_actor,
+                        "outcome": format!("{:?}", sim.outcome()),
+                        "bout_count": sim.bout_count,
+                        "scene": sim.config.combat_scene,
+                        "auto_fight": sim.config.auto_fight,
+                        "combatants": combatants,
+                        "settlement": settlement,
+                    }))
+                } else {
+                    let sess = self.session.borrow();
+                    let last = sess.last_battle_settlement().map(|s| {
+                        serde_json::json!({
+                            "outcome": format!("{:?}", s.outcome),
+                            "grade": s.grade.label(),
+                            "score": s.score,
+                            "money_gained": s.money_gained,
+                        })
+                    });
+                    AgentResponse::CombatState(serde_json::json!({
+                        "active": false,
+                        "combat_generation": sess.combat_generation(),
+                        "last_outcome": sess.last_battle_outcome().map(|o| format!("{:?}", o)),
+                        "last_settlement": last,
+                    }))
+                }
+            }
+            AgentCommand::StartCombat(params) => {
+                if Self::active_battle_director(scene_manager).is_some() {
+                    return AgentResponse::err(AgentError::conflict("combat already active"));
+                }
+                let mut config = BattleConfig::default();
+                if let Some(scene) = params.scene {
+                    if !scene.is_empty() {
+                        config.combat_scene = scene;
+                    }
+                }
+                if let Some(bgm) = params.bgm {
+                    config.bgm = Some(bgm);
+                }
+                if let Some(allow_flee) = params.allow_flee {
+                    config.allow_flee = allow_flee;
+                }
+                if let Some(auto_fight) = params.auto_fight {
+                    config.auto_fight = auto_fight;
+                }
+                let monsters: Vec<(i32, usize)> = params
+                    .monsters
+                    .into_iter()
+                    .take(6)
+                    .enumerate()
+                    .map(|(slot, id)| (id, slot))
+                    .collect();
+                self.session.borrow().request_battle(PendingBattleRequest {
+                    config,
+                    monsters,
+                    source_monster_name: None,
+                    seed: params.seed,
+                });
+                AgentResponse::Ok
+            }
+            AgentCommand::CombatAction(params) => {
+                let Some(battle_rc) = Self::active_battle_director(scene_manager) else {
+                    return AgentResponse::err(AgentError::conflict("no active combat"));
+                };
+                let battle = battle_rc.inner::<Pal4BattleDirector>();
+                let act = params.action.to_ascii_lowercase();
+                match act.as_str() {
+                    "auto" => {
+                        battle.toggle_auto_fight();
+                        AgentResponse::Ok
+                    }
+                    "quick" => {
+                        battle.run_quick_combat();
+                        AgentResponse::Ok
+                    }
+                    "dismiss" => {
+                        battle.dismiss_ending();
+                        AgentResponse::Ok
+                    }
+                    _ => {
+                        let (waiting_actor, default_enemy) = {
+                            let sim = battle.sim();
+                            let w = match sim.phase {
+                                BattlePhase::AwaitingPlayerCommand(id) => Some(id),
+                                _ => None,
+                            };
+                            let e = sim.alive_ids(CombatSide::Enemy).into_iter().next();
+                            (w, e)
+                        };
+                        let Some(actor_id) = params.actor_id.or(waiting_actor) else {
+                            return AgentResponse::err(AgentError::conflict(
+                                "combat is not awaiting player command",
+                            ));
+                        };
+                        let cmd = match act.as_str() {
+                            "attack" => {
+                                let Some(target) = params.target_id.or(default_enemy) else {
+                                    return AgentResponse::err(AgentError::bad_request(
+                                        "no alive enemy target",
+                                    ));
+                                };
+                                CombatCommand::Attack { target }
+                            }
+                            "magic" => {
+                                let Some(magic_id) = params.id else {
+                                    return AgentResponse::err(AgentError::bad_request(
+                                        "magic action requires 'id'",
+                                    ));
+                                };
+                                let target = params
+                                    .target_id
+                                    .map(CombatTarget::Single)
+                                    .unwrap_or(CombatTarget::AllEnemies);
+                                CombatCommand::Magic { magic_id, target }
+                            }
+                            "stunt" => {
+                                let Some(stunt_id) = params.id else {
+                                    return AgentResponse::err(AgentError::bad_request(
+                                        "stunt action requires 'id'",
+                                    ));
+                                };
+                                let target = params
+                                    .target_id
+                                    .map(CombatTarget::Single)
+                                    .unwrap_or(CombatTarget::AllEnemies);
+                                CombatCommand::Stunt { stunt_id, target }
+                            }
+                            "item" => {
+                                let Some(item_id) = params.id else {
+                                    return AgentResponse::err(AgentError::bad_request(
+                                        "item action requires 'id'",
+                                    ));
+                                };
+                                let target = params
+                                    .target_id
+                                    .map(CombatTarget::Single)
+                                    .unwrap_or(CombatTarget::SelfOnly);
+                                CombatCommand::Item { item_id, target }
+                            }
+                            "defend" => CombatCommand::Defend,
+                            "flee" => CombatCommand::Flee,
+                            _ => {
+                                return AgentResponse::err(AgentError::bad_request(format!(
+                                    "unknown combat action '{}'",
+                                    params.action
+                                )));
+                            }
+                        };
+                        if battle.submit_command(actor_id, cmd) {
+                            AgentResponse::Ok
+                        } else {
+                            AgentResponse::err(AgentError::conflict(
+                                "combat command rejected by simulation",
+                            ))
+                        }
+                    }
+                }
+            }
+            _ => unreachable!("dispatch_combat_command called with non-combat command"),
+        }
     }
 
     /// Whether `command` is a `/v1/load` (`LoadSlot`) issued with **no**

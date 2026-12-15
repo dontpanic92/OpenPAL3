@@ -87,6 +87,21 @@ fn every_command_roundtrips() {
         }),
         AgentCommand::GetPerfMetrics,
         AgentCommand::SetDebugCamera(agent_server::protocol::DebugCameraParams { enabled: true }),
+        AgentCommand::GetCombatState,
+        AgentCommand::StartCombat(agent_server::protocol::CombatStartParams {
+            scene: Some("m01".into()),
+            monsters: vec![401, 401],
+            bgm: Some("PI01".into()),
+            allow_flee: Some(true),
+            auto_fight: Some(false),
+            seed: Some(12345),
+        }),
+        AgentCommand::CombatAction(agent_server::protocol::CombatActionParams {
+            action: "attack".into(),
+            actor_id: Some(1),
+            target_id: Some(4),
+            id: None,
+        }),
         AgentCommand::SetCamera(agent_server::protocol::CameraPoseParams {
             eye: [10.0, 20.0, 30.0],
             target: [1.0, 2.0, 3.0],

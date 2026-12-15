@@ -161,6 +161,15 @@ pub enum AgentCommand {
     /// / assertions) without forging a synthetic avatar click. Requires
     /// an active adventure director with the player in control.
     SetStatusMenu(StatusMenuParams),
+
+    /// Inspect live combat state (active phase, combatants, ATB, settlement).
+    GetCombatState,
+
+    /// Start a PAL4 combat encounter directly from automation.
+    StartCombat(CombatStartParams),
+
+    /// Issue a combat command (`attack`/`magic`/`stunt`/`item`/`defend`/`flee`/`auto`/`quick`/`dismiss`).
+    CombatAction(CombatActionParams),
 }
 
 /// Top-level agent response. Mirrors [`AgentCommand`] roughly but with
@@ -193,8 +202,42 @@ pub enum AgentResponse {
     TraceDrain(TraceDrainResponse),
     /// Snapshot reply for [`AgentCommand::GetPerfMetrics`].
     PerfMetrics(PerfMetricsResponse),
+    /// Snapshot reply for [`AgentCommand::GetCombatState`].
+    CombatState(serde_json::Value),
     /// Operation failed.
     Error(AgentError),
+}
+
+/// Parameters for `POST /v1/combat/start`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CombatStartParams {
+    #[serde(default)]
+    pub scene: Option<String>,
+    #[serde(default)]
+    pub monsters: Vec<i32>,
+    #[serde(default)]
+    pub bgm: Option<String>,
+    #[serde(default)]
+    pub allow_flee: Option<bool>,
+    #[serde(default)]
+    pub auto_fight: Option<bool>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+/// Parameters for `POST /v1/combat/command`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CombatActionParams {
+    /// One of `"attack"`, `"magic"`, `"stunt"`, `"item"`, `"defend"`,
+    /// `"flee"`, `"auto"`, `"quick"`, `"dismiss"`.
+    pub action: String,
+    #[serde(default)]
+    pub actor_id: Option<u32>,
+    #[serde(default)]
+    pub target_id: Option<u32>,
+    /// Magic ID, Stunt ID, or Property/Item ID for `"magic"` / `"stunt"` / `"item"`.
+    #[serde(default)]
+    pub id: Option<i32>,
 }
 
 /// Single key event with edge semantics.
