@@ -492,13 +492,6 @@ impl BattlePresentationHost {
             }
             for spell_id in preflight_spells {
                 let spell = data.magic(spell_id).context("Unknown trial spell")?;
-                if actors[..5]
-                    .iter()
-                    .flatten()
-                    .any(|actor| actor.vitals.money_shield)
-                {
-                    bail!("Unsupported trial spell money-shield presentation");
-                }
                 let targets = match spell.target_mode {
                     1 => super::magic::SpellTargets::Single(source),
                     2 => super::magic::SpellTargets::Group(std::array::from_fn(|slot| {

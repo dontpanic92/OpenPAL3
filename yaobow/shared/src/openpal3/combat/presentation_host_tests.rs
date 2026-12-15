@@ -8801,3 +8801,108 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
     assert!(host.blocked().is_none());
     host.arena.scene.unload();
 }
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_trial_enemy_spell_absorbs_into_money_shield_and_publishes_money_feedback() {
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let data = assets.stats_data();
+    let (enemy_role_id, spell_id) = (1..=2000u32)
+        .find_map(|role_id| {
+            let role = data.combat_role(role_id)?;
+            let spell_id = role.spells.into_iter().find(|&id| {
+                id != 0
+                    && data.magic(id).is_some_and(|m| {
+                        m.kind == 2 && matches!(m.target_mode, 3 | 4) && m.resource_amounts[0] < 0
+                    })
+            })?;
+            Some((role_id, spell_id))
+        })
+        .expect("shipped PAL3 data must have an enemy role with an HP-damaging spell");
+    let mut host = Box::new(live_admission_host(assets.clone(), 5, 0));
+    let actors = std::array::from_fn(|slot| {
+        host.commands
+            .battle()
+            .actor(slot)
+            .cloned()
+            .map(|mut actor| {
+                actor.attributes.mp = 10000;
+                actor.vitals.maximum.mp = 10000;
+                actor.vitals.current.mp = 10000;
+                if slot == 0 {
+                    actor.vitals.money_shield = true;
+                }
+                if slot == 5 {
+                    actor.role_id = Some(enemy_role_id);
+                }
+                actor
+            })
+    });
+    host.commands = BattleCommands::new(BattleState::new(actors, Opening::EnemiesReady, 1, 5000));
+    host.commands.set_running(true);
+    host.enable_trial_casting(&assets).unwrap();
+    let initial_hp = host.commands.battle().actor(0).unwrap().vitals.current.hp;
+    let initial_money = host.commands.battle().money();
+    let enemy_role = data.combat_role(enemy_role_id).unwrap();
+    let profile = EnemyAiProfile::from_role(enemy_role);
+    let spell = data.magic(spell_id).unwrap();
+    let targets = if spell.target_mode == 4 {
+        SpellTargets::Group([
+            true, false, false, false, false, false, false, false, false, false, false,
+        ])
+    } else {
+        SpellTargets::Single(0)
+    };
+    let id = host
+        .commands
+        .queue_enemy_spell(5, &profile, spell_id, targets, &data)
+        .unwrap();
+    host.queued[5] = Some(id);
+    let mut saw_money_feedback = false;
+    let mut seen_texts = Vec::new();
+    let mut saw_cast_finish = false;
+    for _ in 0..1200 {
+        host.arena.scene.update(1. / 60.);
+        let step = host.advance(1. / 60.).unwrap();
+        if step.casts.iter().any(|(slot, c)| *slot == 5 && c.finished) {
+            saw_cast_finish = true;
+        }
+        for draw in &host.feedback_draws {
+            if draw.slot == 0 {
+                if !seen_texts.contains(&draw.text) {
+                    seen_texts.push(draw.text.clone());
+                }
+                if draw.color == 0x32ffff && draw.text.starts_with('-') {
+                    saw_money_feedback = true;
+                }
+            }
+        }
+        if saw_money_feedback {
+            break;
+        }
+    }
+    assert!(
+        saw_money_feedback,
+        "money_shield must emit negative money floating feedback (spell={spell_id}, cast_finished={saw_cast_finish}, mp5={}, hp={}->{}, money={}->{}, seen={seen_texts:?}, blocked={:?})",
+        host.commands.battle().actor(5).unwrap().vitals.current.mp,
+        initial_hp,
+        host.commands.battle().actor(0).unwrap().vitals.current.hp,
+        initial_money,
+        host.commands.battle().money(),
+        host.blocked()
+    );
+    assert_eq!(
+        host.commands.battle().actor(0).unwrap().vitals.current.hp,
+        initial_hp
+    );
+    assert!(host.commands.battle().money() < initial_money);
+    assert!(host.blocked().is_none());
+    host.arena.scene.unload();
+}
