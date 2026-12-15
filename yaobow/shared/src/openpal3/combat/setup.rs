@@ -103,55 +103,8 @@ impl BattleSetup {
         for (index, id) in enemies.into_iter().enumerate() {
             let Some(id) = id else { continue };
             let definition = data.combat_role(id).ok_or(SetupError::UnknownRole(id))?;
-            if matches!(id, 738 | 739) {
-                return Err(SetupError::UnsupportedBoss);
-            }
             enemy_initial_conditions[index] = definition.initial_conditions;
-            let [
-                hp,
-                qi,
-                mp,
-                attack,
-                defense,
-                speed,
-                luck,
-                water,
-                fire,
-                wind,
-                thunder,
-                earth,
-            ] = definition.attributes;
-            let mut actor = PhysicalActor::new(
-                definition.level,
-                Attributes {
-                    hp,
-                    qi,
-                    mp,
-                    attack,
-                    defense,
-                    speed,
-                    luck,
-                    elements: [water, fire, wind, thunder, earth],
-                },
-                Resources { hp, qi, mp },
-            );
-            actor.normal_attack = definition.normal_attack;
-            actor.role_id = Some(id);
-            actor.is_boss = definition.model.starts_with(['B', 'b']);
-            actor.qi_gain = definition.qi_gain;
-            actor.poison_immune =
-                definition.status_immune || definition.model.starts_with(['B', 'b']);
-            actor.turn_escape_chance = definition.turn_escape_chance as i32;
-            actor.steal_pool = StealPool {
-                money: i32::from(definition.stealable_money),
-                item_id: definition.stealable_item,
-                item_count: i32::from(definition.stealable_item_count),
-            };
-            actor.reduced_pattern = matches!(actor.normal_attack, 916..=923 | 926..=928);
-            actor.element_table = definition.attack_elements.map(|value| {
-                let value = value as u32;
-                (value << 16) | value
-            });
+            let actor = build_enemy_actor(definition, id);
             actors[5 + index] = Some(actor);
             formation_slots[5 + index] = Some(index as u8 + 1);
             enemy_profiles[index] = Some(EnemyAiProfile::from_role(definition));
@@ -334,6 +287,57 @@ pub fn shuffle_enemy_slots(enemies: &mut [Option<u32>; 6], rng: &mut CombatRng) 
         let right = (rng.next_u15() % 6) as usize;
         enemies.swap(left, right);
     }
+}
+
+pub(crate) fn build_enemy_actor(
+    definition: &fileformats::pal3::gdb::RoleDefinition,
+    id: u32,
+) -> PhysicalActor {
+    let [
+        hp,
+        qi,
+        mp,
+        attack,
+        defense,
+        speed,
+        luck,
+        water,
+        fire,
+        wind,
+        thunder,
+        earth,
+    ] = definition.attributes;
+    let mut actor = PhysicalActor::new(
+        definition.level,
+        Attributes {
+            hp,
+            qi,
+            mp,
+            attack,
+            defense,
+            speed,
+            luck,
+            elements: [water, fire, wind, thunder, earth],
+        },
+        Resources { hp, qi, mp },
+    );
+    actor.normal_attack = definition.normal_attack;
+    actor.role_id = Some(id);
+    actor.is_boss = definition.model.starts_with(['B', 'b']);
+    actor.qi_gain = definition.qi_gain;
+    actor.poison_immune = definition.status_immune || definition.model.starts_with(['B', 'b']);
+    actor.turn_escape_chance = definition.turn_escape_chance as i32;
+    actor.steal_pool = StealPool {
+        money: i32::from(definition.stealable_money),
+        item_id: definition.stealable_item,
+        item_count: i32::from(definition.stealable_item_count),
+    };
+    actor.reduced_pattern = matches!(actor.normal_attack, 916..=923 | 926..=928);
+    actor.element_table = definition.attack_elements.map(|value| {
+        let value = value as u32;
+        (value << 16) | value
+    });
+    actor
 }
 
 #[cfg(test)]

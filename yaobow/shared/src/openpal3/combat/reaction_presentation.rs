@@ -244,8 +244,7 @@ impl HitReaction {
     pub fn preflight(battle: &BattleState, slot: usize, entity: &ComRc<IEntity>) -> Result<()> {
         let actor = battle.actor(slot).context("Missing reaction actor")?;
         if !matches!(slot, 0..=10)
-            || (slot >= 5
-                && (actor.role_id.is_none() || matches!(actor.role_id, Some(720 | 738 | 739))))
+            || (slot >= 5 && actor.role_id.is_none())
             || actor.unsupported_turn_effects
             || actor.vitals.removed
         {

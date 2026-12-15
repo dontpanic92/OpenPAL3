@@ -2047,6 +2047,21 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   `0x4f34e0`) plus in-battle magic/money/favor mutations without Qi/MP/poison
   copyback or victory XP/money/item rewards, and `ActiveTrial` waits for the
   `"FleeSuccess"` banner without opening Victory/Defeat result UI.
+- Two-phase boss `738` (`0x2e2`) → `739` (`0x2e3`) parity (`0x4f2e1f`, `0x4f8fa0`,
+  `0x4d71e0 -> 0x4db160`, `0x4fe95e`/`0x4ff09d -> 0x50c320`): un-gated `738`/`739`
+  from setup, spells/skills/items/magic-sword, melee/reaction presentation, and
+  movement (`570.0` fast travel speed on approach and return); when `738` reaches
+  `hp == 0`, it skips death/rewards, cancels its commands (`0x5136d0`), transforms
+  in place into `739` preserving formation and applying `initial_conditions`,
+  swaps its 3D MV3 entity and plays `"z39"` via `PresentationHostStep::boss_transforms`,
+  and `739` deterministically opens with group spell `7709` (`0x1e1d`, zero RNG
+  draws) whenever `cur_hp == max_hp`.
+- Boss `720` (`0x2d0`) blink-travel parity (`0x4fe943`/`0x4ff083 -> 0x50c970`):
+  un-gated `720` from melee/reaction presentation and movement, wired
+  `ActorBlinkTravel` to use `"z1"` for enemy slots (`5..11`) vs `"z04"` for
+  party slots (`0..5`), and dispatched `720`'s melee approach (single
+  `BlinkApproach` -> `StartAttack`) and return (`BlinkReturn` -> `RestoreBlinkRest`)
+  through `ActorBlinkTravel`.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

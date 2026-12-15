@@ -111,10 +111,11 @@ pub fn attack_contact_point(
     Ok(result)
 }
 
-/// Standard native 0x50bcd0 travel, shared by approach and return tasks.
-/// Other party/monster travel callbacks must not be substituted with this.
+/// Standard native 0x50bcd0 (380.0) and fast boss 0x50c320 (570.0 for 738/739)
+/// travel, shared by approach and return tasks.
 pub struct StandardTravel {
     slot: usize,
+    speed: f32,
     position: Vec3,
     destination: Vec3,
     velocity: Option<Vec3>,
@@ -125,11 +126,21 @@ pub struct StandardTravel {
 
 impl StandardTravel {
     pub fn new(slot: usize, position: Vec3, destination: Vec3) -> Result<Self> {
+        Self::with_speed(slot, position, destination, 380.)
+    }
+
+    /// Native `0x50c320` (`0x56ffd0 = 570.0f`): fast approach/return travel for bosses `738`/`739`.
+    pub fn new_fast(slot: usize, position: Vec3, destination: Vec3) -> Result<Self> {
+        Self::with_speed(slot, position, destination, 570.)
+    }
+
+    fn with_speed(slot: usize, position: Vec3, destination: Vec3, speed: f32) -> Result<Self> {
         if slot >= 11 || !finite(position) || !finite(destination) {
             bail!("Invalid standard travel actor or coordinates");
         }
         Ok(Self {
             slot,
+            speed,
             position: reflected(position),
             destination: reflected(destination),
             velocity: None,
@@ -179,9 +190,9 @@ impl StandardTravel {
             }
             let direction = normalize(remaining);
             self.velocity = Some(Vec3::new(
-                direction.x * 380.,
-                direction.y * 380.,
-                direction.z * 380.,
+                direction.x * self.speed,
+                direction.y * self.speed,
+                direction.z * self.speed,
             ));
             self.yaw = Some(heading(direction));
             step.start_animation = true;
@@ -485,11 +496,18 @@ enum TravelMotion {
 }
 
 impl TravelMotion {
-    fn new(slot: usize, position: Vec3, destination: Vec3) -> Result<Self> {
+    fn new(
+        slot: usize,
+        enemy_role: Option<u32>,
+        position: Vec3,
+        destination: Vec3,
+    ) -> Result<Self> {
         Ok(if slot == 1 {
             Self::XueJian(XueJianTravel::new(position, destination)?)
         } else if slot == 3 {
             Self::ZiXuan(ZiXuanTravel::new(position, destination)?)
+        } else if slot >= 5 && matches!(enemy_role, Some(738 | 739)) {
+            Self::Standard(StandardTravel::new_fast(slot, position, destination)?)
         } else {
             Self::Standard(StandardTravel::new(slot, position, destination)?)
         })
@@ -515,6 +533,7 @@ impl TravelMotion {
 
 pub struct ActorTravel {
     slot: usize,
+    enemy_role: Option<u32>,
     destination: Vec3,
     entity: ComRc<IEntity>,
     controller: ComRc<IRoleController>,
@@ -533,7 +552,7 @@ impl ActorTravel {
     ) -> Result<Self> {
         let clip = match slot {
             0 | 1 | 2 | 3 | 4 => "z03",
-            5..=10 if enemy_role.is_some() && !matches!(enemy_role, Some(720 | 738 | 739)) => "z3",
+            5..=10 if enemy_role.is_some() => "z3",
             _ => bail!("Unsupported actor travel callback"),
         };
         let controller = RoleController::get_role_controller(entity.clone())
@@ -543,10 +562,11 @@ impl ActorTravel {
             bail!("Travel requires a battle-owned active role");
         }
         let position = entity.transform().borrow().position();
-        let motion = TravelMotion::new(slot, position, destination)?;
+        let motion = TravelMotion::new(slot, enemy_role, position, destination)?;
         let playback_id = role.playback_id();
         Ok(Self {
             slot,
+            enemy_role,
             destination,
             entity,
             controller,
@@ -643,6 +663,7 @@ impl ActorTravel {
         self.animation = None;
         self.motion = TravelMotion::new(
             self.slot,
+            self.enemy_role,
             self.entity.transform().borrow().position(),
             self.destination,
         )?;
@@ -717,6 +738,18 @@ mod tests {
                 .unwrap()
                 .looping
         );
+    }
+
+    #[test]
+    fn boss_738_and_739_use_native_50c320_fast_570_travel() {
+        let mut normal =
+            StandardTravel::new(5, Vec3::new(0., 0., 0.), Vec3::new(1000., 0., 0.)).unwrap();
+        let mut fast =
+            StandardTravel::new_fast(5, Vec3::new(0., 0., 0.), Vec3::new(1000., 0., 0.)).unwrap();
+        let normal_step = normal.advance(0.5, true).unwrap();
+        let fast_step = fast.advance(0.5, true).unwrap();
+        assert!((normal_step.position.x - 190.).abs() < 1e-3);
+        assert!((fast_step.position.x - 285.).abs() < 1e-3);
     }
 
     #[test]

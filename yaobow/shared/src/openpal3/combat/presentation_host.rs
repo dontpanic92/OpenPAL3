@@ -58,6 +58,8 @@ pub struct PresentationHostStep {
     pub stolen_items: Vec<(u32, i32)>,
     /// Item IDs whose stacks were stolen from the player by enemy attack `914`.
     pub stolen_player_items: Vec<u32>,
+    /// Native `0x4f2e1f -> 0x4f8fa0`: pending in-place boss transforms (`(slot, role_id)`).
+    pub boss_transforms: Vec<(usize, u32)>,
 }
 
 #[cfg(test)]
@@ -8472,6 +8474,24 @@ impl BattlePresentationHost {
         Ok(())
     }
 
+    /// Native `0x4f2e1f -> 0x5136d0 + 0x4f8fa0 -> 0x4f8bb0(slot, role_id)`:
+    /// transforms boss `738` in `slot` into `739`, cancels its queued/active
+    /// commands, and replaces its 3D entity and per-slot presentation state.
+    pub fn apply_boss_transform(
+        &mut self,
+        slot: usize,
+        role_id: u32,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        entity: crosscom::ComRc<radiance::comdef::IEntity>,
+    ) -> Result<()> {
+        self.commands.cancel_actor_commands(slot);
+        self.commands
+            .battle_mut()
+            .apply_boss_transform(slot, role_id, data)
+            .ok_or_else(|| anyhow::anyhow!("Cannot transform boss slot {slot} into {role_id}"))?;
+        self.install_summoned_enemy(slot, entity)
+    }
+
     pub fn set_flee_supported(&mut self, supported: bool) {
         self.flee_supported = supported;
     }
@@ -9449,6 +9469,7 @@ impl BattlePresentationHost {
             self.guard_result(result)?;
         }
         report.cleanup_audio = std::mem::take(&mut self.pending_cleanup_audio);
+        report.boss_transforms = self.commands.battle_mut().take_pending_boss_transforms();
         Ok(report)
     }
 

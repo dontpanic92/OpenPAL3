@@ -161,6 +161,10 @@ impl BlinkTravel {
     }
 }
 
+fn blink_idle_clip(slot: usize) -> &'static str {
+    if slot < 5 { "z04" } else { "z1" }
+}
+
 /// Body binding only. Attached weapon models and group cancellation remain
 /// separate owners; dropping or invalidating this task must not reset them.
 pub struct ActorBlinkTravel {
@@ -207,8 +211,9 @@ impl ActorBlinkTravel {
             bail!("Blink requires a battle-owned active role");
         }
         if motion.needs_animation() {
-            if !role.prepare_anim("z04") {
-                bail!("Missing blink idle animation z04");
+            let clip = blink_idle_clip(motion.slot);
+            if !role.prepare_anim(clip) {
+                bail!("Missing blink idle animation {clip}");
             }
             if !role.supports_model_alpha() {
                 bail!("Unsupported blink model alpha");
@@ -261,7 +266,10 @@ impl ActorBlinkTravel {
             bail!("Cannot apply blink model alpha");
         }
         if step.travel.start_animation {
-            match ActorAnimation::start_loop(self.controller.clone(), "z04") {
+            match ActorAnimation::start_loop(
+                self.controller.clone(),
+                blink_idle_clip(self.motion.slot),
+            ) {
                 Ok(animation) => self.animation = Some(animation),
                 Err(error) => {
                     role.set_model_alpha(previous_alpha);
@@ -366,6 +374,24 @@ mod tests {
         assert_eq!(finished.alpha, BlinkAlpha::Translucent(0.44));
         assert!(finished.travel.finished);
         assert_eq!(finished.travel.stop_sound, Some("we014"));
+    }
+
+    #[test]
+    fn boss_720_enemy_slot_blink_uses_enemy_idle_clip_and_particle_221() {
+        assert_eq!(blink_idle_clip(2), "z04");
+        assert_eq!(blink_idle_clip(5), "z1");
+        let mut motion =
+            BlinkTravel::new(5, Vec3::new(0., 0., 0.), Vec3::new(100., 0., 0.), 180.).unwrap();
+        let first = motion.advance(0.2, true, 1., false).unwrap();
+        assert_eq!(first.particle.map(|(id, _)| id), Some(221));
+        assert_eq!(first.travel.start_sound.map(|s| s.name), Some("we014"));
+        let jumped = motion.advance(0.3, true, 0.5, false).unwrap();
+        assert_eq!(jumped.travel.position.x, 100.);
+        assert_eq!(jumped.travel.yaw_degrees, Some(180.));
+        let done = motion.advance(0.6, true, -0.25, false).unwrap();
+        assert!(done.travel.finished);
+        assert_eq!(done.alpha, BlinkAlpha::Opaque);
+        assert_eq!(done.travel.stop_sound, Some("we014"));
     }
 
     #[test]

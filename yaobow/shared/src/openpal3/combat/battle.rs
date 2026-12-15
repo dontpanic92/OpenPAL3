@@ -584,6 +584,8 @@ pub struct BattleState {
     money: i32,
     must_fail: bool,
     pending_deaths: [bool; ACTOR_SLOTS],
+    /// Native `0x4f2e1f -> 0x4f8fa0`: pending in-place boss transforms (e.g. `738 -> 739`).
+    pending_boss_transforms: [Option<u32>; ACTOR_SLOTS],
     party_magic: Option<MagicState>,
     protect_target: Option<usize>,
     favor_deltas: [i32; 5],
@@ -620,6 +622,7 @@ impl BattleState {
             money,
             must_fail: false,
             pending_deaths: [false; ACTOR_SLOTS],
+            pending_boss_transforms: [None; ACTOR_SLOTS],
             party_magic: None,
             protect_target: None,
             favor_deltas: [0; 5],
@@ -1484,12 +1487,10 @@ impl BattleState {
         {
             return Err(SpellError::InvalidActor);
         }
-        if matches!(profile.role_id, 738 | 739) {
-            return Err(SpellError::UnsupportedBoss);
-        }
         if !profile.spells.contains(&spell_id)
             && !(profile.spells.contains(&7711)
                 && super::ai::ENEMY_7711_REMAPPED_SPELLS.contains(&spell_id))
+            && !(profile.role_id == 739 && spell_id == 7709)
         {
             return Err(SpellError::NotOwned);
         }
@@ -1644,9 +1645,6 @@ impl BattleState {
             {
                 return Err(SpellError::InvalidTarget);
             }
-            if source < 5 && matches!(actor.role_id, Some(738 | 739)) {
-                return Err(SpellError::UnsupportedBoss);
-            }
             if actor.unsupported_equipment {
                 return Err(SpellError::UnsupportedEquipment);
             }
@@ -1733,9 +1731,6 @@ impl BattleState {
                 || (!can_revive && (!actor.vitals.enabled || actor.vitals.current.hp <= 0))
             {
                 return Err(SpellError::InvalidTarget);
-            }
-            if matches!(actor.role_id, Some(738 | 739)) {
-                return Err(SpellError::UnsupportedBoss);
             }
             if actor.unsupported_equipment {
                 return Err(SpellError::UnsupportedEquipment);
@@ -2134,9 +2129,6 @@ impl BattleState {
             {
                 return Err(SpellError::InvalidTarget);
             }
-            if matches!(actor.role_id, Some(738 | 739)) {
-                return Err(SpellError::UnsupportedBoss);
-            }
             if actor.unsupported_equipment {
                 return Err(SpellError::UnsupportedEquipment);
             }
@@ -2249,9 +2241,6 @@ impl BattleState {
                 || actor.vitals.invulnerable
             {
                 continue;
-            }
-            if matches!(actor.role_id, Some(738 | 739)) {
-                return Err(SpellError::UnsupportedBoss);
             }
             if actor.unsupported_equipment {
                 return Err(SpellError::UnsupportedEquipment);
@@ -3271,11 +3260,17 @@ impl BattleState {
             actor.set_sleep_condition(false, 0);
         }
         if mutation.applied && after == 0 {
-            self.pending_deaths[slot] = true;
-            actor.death_credit = Some(DeathCredit {
-                source,
-                time: self.timeline.time(),
-            });
+            // Native `0x4f2e1f`: boss `738` (`0x2e2`) does not die at HP <= 0;
+            // it runs `0x5136d0` cleanup and transforms in-place into `739` (`0x2e3`).
+            if slot >= 5 && actor.role_id == Some(738) {
+                self.pending_boss_transforms[slot] = Some(739);
+            } else {
+                self.pending_deaths[slot] = true;
+                actor.death_credit = Some(DeathCredit {
+                    source,
+                    time: self.timeline.time(),
+                });
+            }
             actor.poison.clear_on_death();
             actor.stat_modifiers = StatModifiers::default();
             actor.double_damage = false;
@@ -3295,6 +3290,51 @@ impl BattleState {
             self.timeline.reset_progress(slot);
         }
         after.wrapping_sub(before)
+    }
+
+    /// Drains pending native `0x4f2e1f -> 0x4f8fa0` in-place boss transforms (`(slot, role_id)`).
+    pub fn take_pending_boss_transforms(&mut self) -> Vec<(usize, u32)> {
+        let mut out = Vec::new();
+        for slot in 5..ACTOR_SLOTS {
+            if let Some(role_id) = self.pending_boss_transforms[slot].take() {
+                out.push((slot, role_id));
+            }
+        }
+        out
+    }
+
+    /// Native `0x4f8fa0 -> 0x4f8bb0(slot, role_id)`: replaces an enemy slot in-place
+    /// with a fresh `role_id` actor (e.g. `738 -> 739`), preserving formation slot and
+    /// applying its initial conditions and timeline speed.
+    pub fn apply_boss_transform(
+        &mut self,
+        slot: usize,
+        role_id: u32,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Option<super::ai::EnemyAiProfile> {
+        if slot < 5 || slot >= ACTOR_SLOTS {
+            return None;
+        }
+        let definition = data.combat_role(role_id)?;
+        let formation = self.actors[slot]
+            .as_ref()
+            .map(|actor| actor.formation)
+            .unwrap_or(0);
+        let mut actor = super::setup::build_enemy_actor(definition, role_id);
+        actor.formation = formation;
+        let speed = actor.effective_speed();
+        self.actors[slot] = Some(actor);
+        self.pending_deaths[slot] = false;
+        self.pending_boss_transforms[slot] = None;
+        self.timeline.update_speed(slot, speed);
+        self.timeline.hold_actor(slot, false);
+        self.timeline.reset_progress(slot);
+        for (cond_idx, &enabled) in definition.initial_conditions.iter().enumerate() {
+            if enabled {
+                self.apply_native_state(slot, (cond_idx + 1) as u8);
+            }
+        }
+        Some(super::ai::EnemyAiProfile::from_role(definition))
     }
 
     /// Native 0x4f98b0(3) (`0x4f9e09..0x4f9f1c`) flee success percentage.
@@ -5564,5 +5604,83 @@ mod tests {
             .unwrap();
         assert_eq!(s3, None);
         assert_eq!(battle.rng().draws(), draws_after_t2);
+    }
+
+    #[test]
+    fn boss_738_transforms_in_place_into_739_at_zero_hp_without_dying() {
+        use fileformats::pal3::gdb::RoleDefinition;
+
+        let mut role_739 = RoleDefinition::default();
+        role_739.id = 739;
+        role_739.model = "B39".to_owned();
+        role_739.level = 60;
+        role_739.attributes[0] = 9000; // hp
+        role_739.attributes[2] = 500; // mp
+        role_739.attributes[5] = 45; // speed
+        let data =
+            crate::openpal3::loaders::stats::test_data_with_combat_items(&[role_739], &[], &[]);
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(
+            30,
+            Attributes {
+                hp: 500,
+                qi: 0,
+                mp: 100,
+                attack: 100,
+                defense: 20,
+                speed: 20,
+                luck: 10,
+                elements: [0; 5],
+            },
+            Resources {
+                hp: 500,
+                qi: 0,
+                mp: 100,
+            },
+        ));
+        let mut boss = PhysicalActor::new(
+            50,
+            Attributes {
+                hp: 100,
+                qi: 0,
+                mp: 100,
+                attack: 80,
+                defense: 20,
+                speed: 25,
+                luck: 10,
+                elements: [0; 5],
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 100,
+            },
+        );
+        boss.role_id = Some(738);
+        boss.formation = 2;
+        boss.chaos = true;
+        actors[5] = Some(boss);
+
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        assert_eq!(battle.apply_hp(5, -200, 0), -100);
+        // 738 does NOT die: pending_deaths stays false, death_credit stays None, conditions cleared.
+        assert!(!battle.pending_deaths[5]);
+        assert!(battle.actor(5).unwrap().death_credit.is_none());
+        assert!(!battle.actor(5).unwrap().chaos);
+        assert_eq!(battle.take_pending_boss_transforms(), vec![(5, 739)]);
+        assert!(battle.take_pending_boss_transforms().is_empty());
+
+        let profile = battle
+            .apply_boss_transform(5, 739, &data)
+            .expect("739 role definition should transform slot 5");
+        assert_eq!(profile.role_id, 739);
+        let transformed = battle.actor(5).unwrap();
+        assert_eq!(transformed.role_id, Some(739));
+        assert_eq!(transformed.formation, 2);
+        assert!(transformed.vitals.enabled);
+        assert_eq!(transformed.vitals.current.hp, 9000);
+        assert_eq!(transformed.vitals.maximum.hp, 9000);
+        assert_eq!(battle.timeline().meter(5).unwrap().ready, 0);
     }
 }

@@ -254,7 +254,6 @@ mod tests {
             (5, SpellError::UnsupportedPrerequisite),
             (6, SpellError::UnsupportedEquipment),
             (7, SpellError::UnsupportedKind),
-            (8, SpellError::UnsupportedBoss),
             (9, SpellError::InvalidActor),
         ] {
             let mut spell = party_definition(301, 4);

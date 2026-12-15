@@ -403,6 +403,31 @@ impl BattleCommands {
         &self.battle
     }
 
+    pub(super) fn battle_mut(&mut self) -> &mut BattleState {
+        &mut self.battle
+    }
+
+    /// Native `0x5136d0`: cancels any queued/active command owned by `slot`
+    /// (used when boss `738` transforms in-place into `739`).
+    pub(super) fn cancel_actor_commands(&mut self, slot: usize) {
+        for idx in 0..self.queue.len() {
+            if self
+                .queue
+                .iter()
+                .nth(idx)
+                .and_then(Option::as_ref)
+                .is_some_and(|cmd| cmd.source == slot)
+            {
+                self.queue.set(idx, None);
+            }
+        }
+        if self.selection_source == Some(slot) {
+            self.selection_source = None;
+        }
+        self.battle.timeline_mut().hold_actor(slot, false);
+        self.battle.timeline_mut().reset_progress(slot);
+    }
+
     #[cfg(test)]
     pub(super) fn set_player_manager_slot_for_test(&mut self, slot: usize) {
         assert!(slot < self.queue.len());

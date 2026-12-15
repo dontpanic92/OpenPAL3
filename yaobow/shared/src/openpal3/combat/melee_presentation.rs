@@ -198,11 +198,7 @@ impl MeleePresentation {
             2 if actor.weapon_subtype == 7 && !actor.unsupported_turn_effects => {
                 ("z02", "z03", "z04")
             }
-            5..=10
-                if actor.role_id.is_some() && !matches!(actor.role_id, Some(720 | 738 | 739)) =>
-            {
-                ("g", "z3", "z1")
-            }
+            5..=10 if actor.role_id.is_some() => ("g", "z3", "z1"),
             _ => bail!("Unsupported melee presentation actor {source}"),
         })
     }
@@ -362,7 +358,7 @@ impl MeleePresentation {
             if !finite(contact) || !finite(rest) {
                 bail!("Invalid ranged attack coordinates");
             }
-        } else if source == 2 {
+        } else if source == 2 || actor.role_id == Some(720) {
             ActorBlinkTravel::new(entity.clone(), source, rest, rest_yaw)?;
         } else {
             ActorTravel::new(entity.clone(), source, actor.role_id, rest)?;
@@ -420,14 +416,17 @@ impl MeleePresentation {
             };
             return Ok(Phase::FaceTarget(yaw));
         }
-        let standard = ActorTravel::new(entity.clone(), source, enemy_role, contact)?;
         Ok(if source == 2 {
+            let standard = ActorTravel::new(entity.clone(), source, enemy_role, contact)?;
             Phase::PendingBlinkApproach(
                 ActorBlinkTravel::new(entity, source, contact, rest_yaw)?,
                 standard,
             )
+        } else if enemy_role == Some(720) {
+            // Native `0x4fe943`: boss `720` (`0x2d0`) queues a single `0x50c970` blink approach.
+            Phase::BlinkApproach(ActorBlinkTravel::new(entity, source, contact, rest_yaw)?)
         } else {
-            Phase::Approach(standard)
+            Phase::Approach(ActorTravel::new(entity, source, enemy_role, contact)?)
         })
     }
 
@@ -442,7 +441,7 @@ impl MeleePresentation {
                 vec![Phase::BlinkApproach(blink), Phase::Approach(standard)]
             }
             Phase::StartReturn if self.ranged_in_place => vec![Phase::RestoreBlinkRest],
-            Phase::StartReturn if self.source == 2 => vec![
+            Phase::StartReturn if self.source == 2 || self.enemy_role == Some(720) => vec![
                 Phase::BlinkReturn(ActorBlinkTravel::new(
                     self.entity.clone(),
                     self.source,
@@ -765,7 +764,11 @@ impl MeleePresentation {
                     bail!("Disabled melee blink source");
                 }
                 self.phase = if step.travel.finished {
-                    Phase::TravelComplete
+                    if !returning_blink && self.source >= 5 {
+                        Phase::StartAttack
+                    } else {
+                        Phase::TravelComplete
+                    }
                 } else if returning_blink {
                     Phase::BlinkReturn(travel)
                 } else {

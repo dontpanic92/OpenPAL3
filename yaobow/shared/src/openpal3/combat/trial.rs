@@ -343,6 +343,27 @@ impl ActiveTrial {
                     }
                 }
             }
+            for &(slot, role_id) in &step.boss_transforms {
+                let data = state.asset_mgr().stats_data();
+                if let Some(role) = data.combat_role(role_id) {
+                    let model = role.model.clone();
+                    let entity = create_mv3_entity(
+                        state.asset_mgr(),
+                        &model,
+                        "z1",
+                        format!("trial-battle-{slot}"),
+                        true,
+                    )
+                    .map_err(|error| {
+                        anyhow::anyhow!("Cannot load transformed boss {model}: {error:?}")
+                    })?;
+                    self.host
+                        .apply_boss_transform(slot, role_id, &data, entity)?;
+                    self.names[slot] = model;
+                    // Native `0x4f8fa0 -> 0x511340("z39")`
+                    let _ = state.play_combat_sound("z39");
+                }
+            }
             step.play_motion_audio(state)?;
             if let Some(Err(error)) = step.ui_command {
                 log::warn!("PAL3 trial command rejected: {error:?}");
@@ -842,9 +863,9 @@ mod tests {
             )
         });
 
-        // A genuine unsupported authored boss must leave the adventure intact.
+        // An unknown authored role must fail setup and leave the adventure intact.
         let mut rejected = StoryBattleLifecycle::default();
-        rejected.request([739, 0, 0, 0, 0, 0], true).unwrap();
+        rejected.request([99999, 0, 0, 0, 0, 0], true).unwrap();
         let error = ActiveTrial::prepare(
             &state,
             &scenes,

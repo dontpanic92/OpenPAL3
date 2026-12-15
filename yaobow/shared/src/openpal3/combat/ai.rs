@@ -117,10 +117,7 @@ fn choose_action(
     if !at_rest[source] {
         return Err(AiError::UnsupportedPresentation);
     }
-    if profile.role_id == 739 {
-        return Err(AiError::UnsupportedBoss);
-    }
-    if data.is_none() && profile.spells.iter().any(|&id| id != 0) {
+    if data.is_none() && (profile.spells.iter().any(|&id| id != 0) || profile.role_id == 739) {
         return Err(AiError::UnsupportedCasting);
     }
     if actor.unsupported_weapon_on_hit {
@@ -175,6 +172,26 @@ fn choose_action(
     }
     let source_hp = actor.vitals.current.hp;
     let source_max = actor.vitals.maximum.hp;
+    // Native `0x4d71e0 -> 0x4db160`: boss `739` (`0x2e3`) opens with spell `7709`
+    // (`0x1e1d`, group target `-1` -> `None`) whenever `cur_hp == max_hp` (no RNG draw).
+    if profile.role_id == 739 && source_hp == source_max {
+        let data = data.ok_or(AiError::UnsupportedCasting)?;
+        let spell = data.magic(7709).ok_or(AiError::UnknownSpell)?;
+        if !matches!((spell.kind, spell.target_mode), (1 | 3, 1 | 2) | (2, 3 | 4)) {
+            return Err(AiError::UnsupportedSpellKind);
+        }
+        let any_party = actors.iter().take(5).any(|candidate| {
+            candidate.as_ref().is_some_and(|target| {
+                target.vitals.enabled && !target.vitals.removed && target.vitals.current.hp > 0
+            })
+        });
+        if any_party {
+            return Ok(Some(EnemyAction::Spell {
+                spell_id: 7709,
+                target: None,
+            }));
+        }
+    }
     let healthy = source_hp >= source_max / 2;
     let critical = !healthy && source_hp < source_max / 4;
     // Cache 0x4d94f0 counts present non-removed members in bands 3..5 (HP < max_hp / 2),
@@ -1302,6 +1319,57 @@ mod tests {
             );
             assert_eq!(rng.draws(), no_target_draws);
         }
+    }
+
+    #[test]
+    fn boss_739_opens_with_spell_7709_at_full_hp_only() {
+        use fileformats::pal3::gdb::MagicDefinition;
+
+        let mut spell_7709 = MagicDefinition::default();
+        spell_7709.id = 7709;
+        spell_7709.name = "boss739_open".to_owned();
+        spell_7709.kind = 2;
+        spell_7709.target_mode = 4;
+        spell_7709.mp_cost = 10;
+        spell_7709.prerequisite = -1;
+        spell_7709.resource_amounts[0] = -100;
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&[spell_7709]);
+
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(actor());
+        let mut dead = actor();
+        dead.vitals.enabled = false;
+        dead.vitals.current.hp = 0;
+        actors[1] = Some(dead);
+        actors[2] = Some(actor());
+        let mut boss = actor();
+        boss.role_id = Some(739);
+        actors[5] = Some(boss);
+
+        let profile = EnemyAiProfile {
+            role_id: 739,
+            spells: [0; 4],
+            uses_items: false,
+        };
+        let mut rng = CombatRng::new(42);
+        let action = choose_offensive_action(&actors, 5, &profile, &mut rng, [true; 11], &data)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            action,
+            EnemyAction::Spell {
+                spell_id: 7709,
+                target: None,
+            }
+        );
+        assert_eq!(rng.draws(), 0);
+
+        // Once damaged (cur_hp < max_hp), falls back to normal AI (physical attack).
+        actors[5].as_mut().unwrap().vitals.current.hp -= 1;
+        let action = choose_offensive_action(&actors, 5, &profile, &mut rng, [true; 11], &data)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(action, EnemyAction::Physical { target: 0 | 2 }));
     }
 
     #[test]
