@@ -226,6 +226,7 @@ struct Harness {
     state: Rc<RefCell<Pal4Session>>,
     bridge: ComRc<shared::openpal4::comdef::IPal4MenuState>,
     audio_save_attempts: Rc<Cell<usize>>,
+    minimap_skill_images: Rc<RefCell<Vec<(i64, String, String)>>>,
 }
 
 impl Harness {
@@ -242,9 +243,29 @@ impl Harness {
         host.set_script_assets(install_script_assets());
         let audio_save_attempts = Rc::new(Cell::new(0));
         let attempts = audio_save_attempts.clone();
+        let minimap_skill_images: Rc<RefCell<Vec<(i64, String, String)>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let skill_images = minimap_skill_images.clone();
         host.with_ctx_mut(|ctx| {
             ctx.register_host_function("test.pal4_audio_save_attempt".into(), move |_ctx| {
                 attempts.set(attempts.get() + 1);
+                Ok(())
+            });
+            ctx.register_host_function("test.pal4_minimap_skill_image".into(), move |ctx| {
+                let frame = ctx.stack_frame_mut()?;
+                let image = match frame.stack.pop().unwrap() {
+                    Data::String(s) => s.to_string(),
+                    _ => String::new(),
+                };
+                let set = match frame.stack.pop().unwrap() {
+                    Data::String(s) => s.to_string(),
+                    _ => String::new(),
+                };
+                let state = match frame.stack.pop().unwrap() {
+                    Data::Int(v) => v,
+                    _ => -1,
+                };
+                skill_images.borrow_mut().push((state, set, image));
                 Ok(())
             });
         });
@@ -278,11 +299,21 @@ impl Harness {
             ]
             .concat(),
         );
+        let game_menu_source = include_str!("../scripts/openpal4/game_menu.p7").replace(
+            "self.minimap.image(\"BtnSkill\", ",
+            "record_minimap_skill_image(self, ",
+        );
         host.add_binding(
             "yaobow.openpal4.game_menu",
             [
-                include_str!("../scripts/openpal4/game_menu.p7"),
+                game_menu_source.as_str(),
                 r#"
+                @intrinsic(name="test.pal4_minimap_skill_image")
+                fn log_minimap_skill_image(state: int, set: string, image: string);
+                fn record_minimap_skill_image(menu: &GameMenu, state: int, set: string, image: string) {
+                    log_minimap_skill_image(state, set, image);
+                    menu.minimap.image("BtnSkill", state, set, image);
+                }
                 pub fn record_row_art(menu: &GameMenu) {
                     let mut sprites: array<&native.Sprite> = [];
                     for i in Range(0,19) {
@@ -313,6 +344,26 @@ impl Harness {
                     }
                     menu.equipment_portraits = portraits;
                 }
+                pub fn record_status_role_art(menu: &GameMenu) {
+                    menu.status_glows = [
+                        &native.Sprite(9300,0.0,0.0,1.0,1.0),
+                        &native.Sprite(9301,0.0,0.0,1.0,1.0),
+                    ];
+                    let mut names: array<&native.Sprite> = [];
+                    for i in Range(0,12) {
+                        names.push(&native.Sprite(9310+i,0.0,0.0,1.0,1.0));
+                    }
+                    menu.status_names = names;
+                }
+                pub fn record_minimap_hud_art(menu: &GameMenu) {
+                    let mut frame: array<&native.Sprite> = [];
+                    for i in Range(0,8) {
+                        frame.push(&native.Sprite(9400+i,0.0,0.0,1.0,1.0));
+                    }
+                    menu.minimap_frame = frame;
+                }
+                pub fn minimap_visible(menu: &GameMenu) -> int { if menu.minimap_visible { 1 } else { 0 } }
+                pub fn prepare_minimap_for_test(menu: &GameMenu) { menu.prepare_minimap(); }
                 "#,
             ]
             .concat(),
@@ -393,6 +444,15 @@ impl Harness {
                 anchor(menu.info, "staticTimeInfo",12.0,81.0,89.0,14.0);
                 anchor(menu.info, "staticGameTimeInfo",12.0,124.0,89.0,14.0);
                 anchor(menu.status, "qi1",12.0,258.0,140.0,14.0);
+                anchor(menu.status, "RolePanel1",65.0,6.0,148.0,492.0);
+                anchor(menu.status, "RolePanel2",221.0,6.0,148.0,492.0);
+                anchor(menu.status, "baise1",65.0,6.0,148.0,492.0);
+                anchor(menu.status, "baise2",221.0,6.0,148.0,492.0);
+                anchor(menu.status, "RoleName1",88.0,455.0,104.0,32.0);
+                anchor(menu.status, "RoleName2",244.0,455.0,104.0,32.0);
+                anchor(menu.minimap, "ImgMinimap",0.0,0.0,176.0,176.0);
+                anchor(menu.minimap, "BtnMinimap",9.0,144.0,47.0,54.0);
+                anchor(menu.minimap, "StaticScene",77.0,181.0,102.0,16.0);
                 anchor(menu.properties, "PropertyList",377.0,35.0,306.0,189.0);
                 anchor(menu.properties, "PropertyClassImage",0.0,0.0,51.0,236.0);
                 anchor(menu.properties, "PropertyWindow",338.0,0.0,379.0,240.0);
@@ -506,6 +566,10 @@ impl Harness {
             pub fn record_row_art(menu: &game_menu.GameMenu) { game_menu.record_row_art(menu); }
             pub fn record_property_titles(menu: &game_menu.GameMenu) { game_menu.record_property_titles(menu); }
             pub fn record_equipment_portraits(menu: &game_menu.GameMenu) { game_menu.record_equipment_portraits(menu); }
+            pub fn record_status_role_art(menu: &game_menu.GameMenu) { game_menu.record_status_role_art(menu); }
+            pub fn record_minimap_hud_art(menu: &game_menu.GameMenu) { game_menu.record_minimap_hud_art(menu); }
+            pub fn minimap_visible(menu: &game_menu.GameMenu) -> int { game_menu.minimap_visible(menu) }
+            pub fn prepare_minimap_for_test(menu: &game_menu.GameMenu) { game_menu.prepare_minimap_for_test(menu); }
             pub fn frame(menu: &game_menu.GameMenu, ui: &radiance.IUiHost, x: float, y: float, down: bool) -> int {
                 menu.paint_at(ui, x, y, down); menu.selected
             }
@@ -552,6 +616,7 @@ impl Harness {
             state,
             bridge,
             audio_save_attempts,
+            minimap_skill_images,
         }
     }
     fn key(&self, key: i32) {
@@ -5950,6 +6015,161 @@ fn new_equipment_preserves_oldest_compatible_ties_and_newest_incompatible_rows()
         assert_eq!(h.bridge.equipped_item(0, 0), 3701);
         assert_eq!(h.bridge.item_quantity(3701), 0);
         assert_eq!(h.bridge.item_quantity(3700), 1);
+    }
+}
+
+#[test]
+fn role_state_window_tracks_active_leader_and_hover_highlights() {
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let h = Harness::new();
+        h.state.borrow_mut().state_mut().set_in_team(1, true);
+        h.host
+            .call_void("record_status_role_art", vec![h.menu.clone()])
+            .unwrap();
+        h.key(38);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+
+        let drawn = |x: f64, y: f64| -> Vec<(i32, i32)> {
+            recorder.calls.borrow_mut().clear();
+            h.frame(ui.clone(), ox + x * scale, y * scale, false);
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::ImageRect {
+                        texture_com_id, x0, ..
+                    } if (9300..9322).contains(texture_com_id) => {
+                        Some((*texture_com_id, x0.round() as i32))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let x_baise1 = (ox + 65. * scale).round() as i32;
+        let x_baise2 = (ox + 221. * scale).round() as i32;
+        let x_name1 = (ox + 88. * scale).round() as i32;
+        let x_name2 = (ox + 244. * scale).round() as i32;
+
+        // status_names is laid out as state * 4 + role:
+        // state 0 (idle): 9310..9313, state 1 (hover): 9314..9317, state 2 (leader): 9318..9321.
+        assert_eq!(h.bridge.leader(), 0);
+        assert_eq!(
+            drawn(600., 300.),
+            vec![(9301, x_baise1), (9318, x_name1), (9311, x_name2)],
+            "idle status highlights at {width}x{height}"
+        );
+
+        assert_eq!(
+            drawn(280., 180.),
+            vec![
+                (9301, x_baise1),
+                (9318, x_name1),
+                (9300, x_baise2),
+                (9315, x_name2),
+            ],
+            "hovered role 1 highlights at {width}x{height}"
+        );
+
+        h.click(&ui, ox + 280. * scale, 180. * scale);
+        assert_eq!(h.bridge.leader(), 1);
+        assert_eq!(
+            drawn(600., 300.),
+            vec![(9310, x_name1), (9301, x_baise2), (9319, x_name2)],
+            "switched leader highlights at {width}x{height}"
+        );
+
+        assert_eq!(
+            drawn(120., 180.),
+            vec![
+                (9300, x_baise1),
+                (9314, x_name1),
+                (9301, x_baise2),
+                (9319, x_name2),
+            ],
+            "hovered role 0 highlights at {width}x{height}"
+        );
+    }
+}
+
+#[test]
+fn minimap_hud_m_key_toggles_visibility_only_when_hud_available() {
+    let h = Harness::new();
+    h.host
+        .call_void("record_minimap_hud_art", vec![h.menu.clone()])
+        .unwrap();
+    let is_visible = || {
+        matches!(
+            h.host
+                .call_returning_data("minimap_visible", vec![h.menu.clone()])
+                .unwrap(),
+            Data::Int(1)
+        )
+    };
+    assert!(is_visible());
+    // Key::M == 13 toggles minimap while adventure HUD is active and available.
+    h.key(13);
+    assert!(!is_visible());
+    h.key(13);
+    assert!(is_visible());
+    // When menu host is unavailable (e.g. cutscene/script), M must not toggle.
+    h.bridge.inner::<Pal4MenuState>().set_available(false);
+    h.key(13);
+    assert!(is_visible());
+    h.bridge.inner::<Pal4MenuState>().set_available(true);
+    // When a menu tab is open, M must not toggle the adventure minimap.
+    h.key(38);
+    h.key(13);
+    assert!(is_visible());
+}
+
+#[test]
+fn minimap_btn_skill_updates_icon_per_active_leader() {
+    let h = Harness::new();
+    for role in 0..4 {
+        h.state.borrow_mut().state_mut().set_in_team(role, true);
+    }
+    h.bridge.inner::<Pal4MenuState>().set_available(true);
+
+    // Verify native pal4_dump.exe (0x47b04c..0x47c0a3) mapping:
+    // role 0 (Tianhe) -> 1, role 1 (Lingsha) -> 2,
+    // role 2 (Mengli) -> 4, role 3 (Ziying) -> 3.
+    let expected = [
+        (0usize, "dituanniuxiangzi1", "dituanniuxiangzi1_2"),
+        (1usize, "dituanniuxiangzi2", "dituanniuxiangzi2_2"),
+        (2usize, "dituanniuxiangzi4", "dituanniuxiangzi4_2"),
+        (3usize, "dituanniuxiangzi3", "dituanniuxiangzi3_2"),
+    ];
+    for (role, normal, hover) in expected {
+        h.minimap_skill_images.borrow_mut().clear();
+        h.state.borrow_mut().state_mut().set_leader(role);
+        h.host
+            .call_void("prepare_minimap_for_test", vec![h.menu.clone()])
+            .unwrap();
+        assert_eq!(
+            *h.minimap_skill_images.borrow(),
+            vec![
+                (0, "zhujiemian0".to_string(), normal.to_string()),
+                (1, "zhujiemian0".to_string(), hover.to_string()),
+                (2, "zhujiemian0".to_string(), normal.to_string()),
+            ],
+            "BtnSkill icon mismatch for leader role {role}"
+        );
+        // Repeated call with same leader must not re-push redundant image updates.
+        h.minimap_skill_images.borrow_mut().clear();
+        h.host
+            .call_void("prepare_minimap_for_test", vec![h.menu.clone()])
+            .unwrap();
+        assert!(h.minimap_skill_images.borrow().is_empty());
     }
 }
 

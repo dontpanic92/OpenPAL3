@@ -7050,3 +7050,166 @@ real-asset `pal4_gameplay_data`, targeted `pal4_game_menu_ui` (`forging` +
 visually confirming Forging `锻造` `EditEquipmentAttr` rendering `武+25 暴击+25%`
 above `剩余灵蕴：0  已锻造：1` for forged `木剑`, all real saves and `yaobow.toml`
 hash-identical) passed.
+
+### Adventure HUD minimap viewport panning (`MiniMap.df`) & player arrow (`actor.png`) (`0x0040c388`, `0x0040de60`)
+
+Disassembly of `palColorMiniMapManager` (`0x0040c388..0x0040c39e`,
+`0x0040de60..0x0040dfa4`) and inspection of `gamedata/scenedata/<scene>/<block>/MiniMap.df`
+and `gamedata/ui/minimapIcon/actor.png` establish the native minimap projection:
+`MiniMap.df` is a 32-byte binary header+layer0 (`count: i32`, `scale: i32`,
+`max_x, max_y, max_z, min_x, min_y, min_z: [f32; 6]`). World position projects
+to texture pixel coordinates `px = (world_x - min_x) / scale`,
+`py = (world_z - min_z) / scale` (no Y-flip). The HUD crops a centered 1:1
+`176×176` viewport (`view_x = px - 88`, `view_y = py - 88`) with out-of-bounds
+margins left transparent and draws the `16×16` golden player arrow
+(`gamedata/ui/minimapIcon/actor.png`) centered in `ImgMinimap`.
+
+`menu_state.rs` now parses `MiniMap.df` (`parse_minimap_df`), computes clipped
+destination/UV rects (`compute_minimap_viewport`), and exposes
+`IPal4MenuState::minimap_actor_icon()` and `minimap_viewport(field)`
+(`openpal4.idl`). `OpenPAL4Director::update` pushes `leader_pos()` into
+`menu_state.set_leader_world_pos(pos.x, pos.z)` each frame before `menu.tick()`,
+and `game_menu.p7` renders the cropped `ImgMinimap` viewport plus the centered
+`16×16` `actor.png` arrow (falling back to the full texture if `MiniMap.df` is
+absent).
+
+Validation: 135/135 `shared --features pal4 openpal4::` tests (including
+`parse_minimap_df_and_compute_centered_and_clamped_viewports`), 3/3 real-asset
+`pal4_gameplay_data` tests (verifying `Q01/Q01/MiniMap.df` `scale == 18` and
+`gamedata/ui/minimapIcon/actor.png` `16×16`),
+`app_factory_and_actor_controller_compile_with_menu_contracts`, `cargo check`,
+`cargo build`, `cargo fmt --all -- --check`, and isolated live acceptance on
+Q01/Q01 (owned PID 73156, visually confirming the non-stretched 176×176 Q01
+minimap crop centered on the player's position `(-579, -421)` with the native
+yellow `actor.png` arrow centered inside `ImgMinimap`, all user saves and
+`yaobow.toml` hash-identical) passed.
+
+### RoleStateWindow active-leader and hover highlight sprites (2026-04-17)
+
+Disassembly of `RoleStateWindow` in owned `pal4_dump.exe` (`0x00473ef0..0x0047480c`
+constructor, `0x00475500` hover state, `0x004759e0` idle state, `0x00475df0`
+active/selected state, `0x004763e0` mouse-enter, `0x00476a80` click/activate)
+establishes the three-state card highlight rules for `roleStateWindow/baise1..4`
+and `roleStateWindow/RoleName1..4`:
+
+- **State 0 (idle non-leader):** clears `baise%d` and draws `kuang0:renwuanniu1`
+  / `renwuanniub` / `renwuanniuc` / `renwuanniud` on `RoleName%d`.
+- **State 1 (hovered non-leader):** draws `kuang0:huangse` on `baise%d` and
+  `kuang0:renwuanniu2` / `renwuanniu2b2` / `renwuanniu2c2` / `renwuanniu2d2` on
+  `RoleName%d`.
+- **State 2 (active party leader):** draws `kuang0:huose` on `baise%d` and
+  `kuang0:renwuanniu3` / `renwuanniu3b3` / `renwuanniu3c3` / `renwuanniu3d3` on
+  `RoleName%d`.
+
+`game_menu.p7` now captures `status_glows` (`huangse`, `huose`) and
+`status_names` (all 12 `renwuanniu*` sprites) via the visible `"RolePanel1"`
+template window at startup, suppresses default `baise1..4` / `RoleName1..4`
+layout draws in `allowed()` for `kind == 0`, and draws the state-driven glow
+and name plaque in `paint_status()` after processing `RolePanel1..4` clicks
+against `self.game.leader()`.
+
+Validation: `role_state_window_tracks_active_leader_and_hover_highlights`
+(covering `800×600`, `1600×900`, and `1600×1200` viewports for idle, hover,
+leader-click switch, and reverse hover), `cargo fmt --all -- --check`, and
+isolated live acceptance on Q01/Q01 with Tianhe + Lingsha in party (owned PID
+76318, visually confirming `huose` + `renwuanniu3*` on the active leader,
+`huangse` + `renwuanniu2*` on the hovered card, and live leader transfer when
+clicking `RolePanel2`) passed.
+
+### Adventure HUD minimap frame (`zyixiakuang1..8`), `zhuoxia1` z-order, centered `StaticScene`, and `M`-key toggle (2026-04-17)
+
+Inspection of owned `gamedata/ui/layouts/minimap.xml`,
+`gamedata/ui/imagesets/zhujiemian_0.imageset`, and `MiniMapWindow` in
+`pal4_dump.exe` (`0x00478c90` `BtnMinimap`, `0x00478e00`/`0x00478e50` toggle)
+establishes four Adventure HUD minimap details:
+
+- `ImgMinimap` (`176×176`) carries an 8-piece border frame
+  (`zhujiemian0:zyixiakuang1..8`, corners `13×11`, `12×11`, `13×4`, `12×4`) that
+  hides together with the map texture when toggled off.
+- `zhuoxia1` (`dikuang`, `BtnMinimap` `北` compass, `StaticScene`,
+  `dituanniudi1`, `BtnSkill`, `BtnMarker`) sets `AlwaysOnTop="True"` at
+  `y=144..203` and overlaps the bottom edge of `ImgMinimap` (`y=0..176`), so
+  `ImgMinimap` + `actor.png` + `zyixiakuang1..8` must draw *before*
+  `self.draw(..., self.minimap, 7, ...)` rather than after it.
+- `StaticScene` specifies `HorzFormatting="HorzCentred"` and
+  `TextColours="tl:FFFBFFD8 ..."`.
+- Pressing `M` (`Key::M == 13`) toggles `minimap_visible` while the adventure
+  HUD is active and available (`tab < 0 && self.game.available()`).
+
+`game_menu.p7` now captures `minimap_frame` (`zyixiakuang1..8`) in
+`install_minimap()`, draws `ImgMinimap` texture + `actor.png` + 8-piece frame
+before `self.draw(c, self.minimap, 7, ...)`, centers `StaticScene` using
+`self.minimap.color("StaticScene", 0..3)`, and wires `Key::M` in `tick()`.
+
+Validation: `minimap_hud_m_key_toggles_visibility_only_when_hud_available`,
+`role_state_window_tracks_active_leader_and_hover_highlights`,
+`app_factory_and_actor_controller_compile_with_menu_contracts`,
+`cargo check -p yaobow --all-targets`, `cargo fmt --all -- --check`, and
+isolated live acceptance on Q01/Q01 (owned PID 80254, visually confirming the
+8-piece `zyixiakuang1..8` border, unclipped circular `北` `BtnMinimap` compass
+drawn on top of `ImgMinimap`, centered `#FBFFD8` `青鸾峰` `StaticScene`, and
+clean `M`-key hide of map + arrow + border while keeping `zhuoxia1` intact; all
+user saves and `yaobow.toml` hash-identical) passed.
+
+### Adventure HUD `BtnSkill` per-leader field-skill icon switching (2026-04-17)
+
+Inspection of owned `gamedata/ui/layouts/minimap.xml`,
+`gamedata/ui/imagesets/zhujiemian_0.imageset`, and `pal4_dump.exe`
+(`0x0047b04c..0x0047c0a3`, jump table `0x0047c1b4`) establishes the native
+per-leader `BtnSkill` icon mapping (note the Mengli/Ziying swap matching
+`tou1/tou2/tou4/tou3`):
+
+- `role 0` (Yun Tianhe): `zhujiemian0:dituanniuxiangzi1` (Normal/Pushed),
+  `dituanniuxiangzi1_2` (Hover) — gold beast trap
+- `role 1` (Han Lingsha): `zhujiemian0:dituanniuxiangzi2` (Normal/Pushed),
+  `dituanniuxiangzi2_2` (Hover) — red treasure chest
+- `role 2` (Liu Mengli): `zhujiemian0:dituanniuxiangzi4` (Normal/Pushed),
+  `dituanniuxiangzi4_2` (Hover) — purple incense burner
+- `role 3` (Murong Ziying): `zhujiemian0:dituanniuxiangzi3` (Normal/Pushed),
+  `dituanniuxiangzi3_2` (Hover) — blue sword crystal
+
+`game_menu.p7` now tracks `minimap_role` (reset to `-1` in `install_minimap`)
+and runs `prepare_minimap()` before `self.draw(c, self.minimap, 7, ...)` to
+rebind `BtnSkill`'s Normal, Hover, and Pushed images whenever the active leader
+changes.
+
+Validation: `minimap_btn_skill_updates_icon_per_active_leader`,
+`minimap_hud_m_key_toggles_visibility_only_when_hud_available`,
+`cargo build -p yaobow`, `cargo fmt --all -- --check`, and isolated live
+acceptance on M01/1 cycling leaders `0 -> 1 -> 2 -> 3` via `Tab` (visually
+confirming all four distinct `dituanniuxiangzi{1,2,4,3}` icons live on
+`BtnSkill`; all user saves and `yaobow.toml` hash-identical) passed.
+
+### Equipment list forged-instance backpack preservation & preview parity (2026-04-17)
+
+Inspection of owned `pal4_dump.exe` (`0x0044fea0` Equipment list builder,
+`0x004c3ab0`/`0x004c3b00` in-team/out-of-team equipped filters, and
+`OLDefaultItem` ctor `0x004b2c60`) confirmed native equipment rows operate on
+per-instance equipment entries rather than dropping forged state when an item
+moves to the backpack.
+
+In `yaobow/shared/src/openpal4/states/persistent_state.rs` and
+`yaobow/shared/src/openpal4/menu_state.rs`:
+
+- Added `Pal4PersistentState::backpack_forged_instance(item_id)` selecting the
+  highest-`id` unequipped `ForgedEquipmentInstance` for `item_id`.
+- Updated `equip_from_inventory` to re-attach an unequipped forged instance
+  before falling back to `recent_equipment`, preserving forged `bonus_stats`,
+  `magic_prescription`, and potential across unequip and weapon/armor swaps.
+- Updated `compare_equipment_stat` and `IPal4MenuState::item_effect` to include
+  the unequipped backpack forged instance's `bonus_stats` and `ling_info` when
+  previewing backpack equipment in the Equipment list.
+- Updated `add_equipment` removal (`after < before`) to prune excess oldest
+  unequipped `forged_instances` whenever `unequipped_forged.len() > after`,
+  preventing discarded forged bonuses from leaking onto newly acquired plain
+  copies while leaving equipped forged instances untouched.
+
+Validation: `forged_equipment_survives_unequip_swap_preview_and_prunes_on_discard`,
+`unequipped_forged_item_effect_reflects_forged_bonus_and_magic`, full 74-test
+`pal4_game_menu_ui` suite, `cargo fmt --all -- --check`,
+`cargo check -p shared -p yaobow --all-targets`, and `cargo build -p yaobow`
+passed.
+
+
+
+

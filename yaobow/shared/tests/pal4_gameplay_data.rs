@@ -54,6 +54,19 @@ fn original_database_initializes_and_persists_gameplay() {
         .expect("decode Q01 MiniMap_0.png")
         .to_rgba8();
     assert!(minimap_rgba.width() > 0 && minimap_rgba.height() > 0);
+    let minimap_df =
+        common::store_ext::StoreExt2::read_to_end(&vfs, "/gamedata/scenedata/Q01/Q01/MiniMap.df")
+            .expect("Q01 MiniMap.df in scenedata.cpk");
+    let def =
+        shared::openpal4::menu_state::parse_minimap_df(&minimap_df).expect("parse Q01 MiniMap.df");
+    assert_eq!(def.scale, 18.0);
+    let actor_bytes =
+        common::store_ext::StoreExt2::read_to_end(&vfs, "/gamedata/ui/minimapIcon/actor.png")
+            .expect("minimapIcon/actor.png in ui.cpk");
+    let actor_rgba = image::load_from_memory(&actor_bytes)
+        .expect("decode minimapIcon/actor.png")
+        .to_rgba8();
+    assert_eq!(actor_rgba.dimensions(), (16, 16));
     let minimap_xml =
         common::store_ext::StoreExt2::read_to_end(&vfs, "/gamedata/ui/layouts/minimap.xml")
             .expect("minimap.xml in ui.cpk");

@@ -24,12 +24,98 @@ pub struct Pal4MenuState {
     loader: RefCell<Option<Rc<super::asset_loader::AssetLoader>>>,
     mission_pictures:
         RefCell<HashMap<String, Option<ComRc<radiance_scripting::comdef::services::ISprite>>>>,
-    minimap_textures:
-        RefCell<HashMap<String, Option<ComRc<radiance_scripting::comdef::services::ISprite>>>>,
+    minimap_textures: RefCell<HashMap<String, MiniMapAsset>>,
+    minimap_actor_icon:
+        RefCell<Option<Option<ComRc<radiance_scripting::comdef::services::ISprite>>>>,
+    leader_world_xz: Cell<(f32, f32)>,
     scratch: RefCell<String>,
     audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
     persist_audio: Cell<bool>,
     pending_leader: Cell<Option<usize>>,
+}
+
+#[derive(Clone)]
+struct MiniMapAsset {
+    sprite: Option<ComRc<radiance_scripting::comdef::services::ISprite>>,
+    width: u32,
+    height: u32,
+    def: Option<MiniMapDef>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MiniMapDef {
+    pub scale: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+    pub max_z: f32,
+    pub min_x: f32,
+    pub min_y: f32,
+    pub min_z: f32,
+}
+
+/// Parses PAL4's binary `MiniMap.df` (layer count + layer 0 scale & sup/inf bounds).
+pub fn parse_minimap_df(bytes: &[u8]) -> Option<MiniMapDef> {
+    if bytes.len() < 32 {
+        return None;
+    }
+    let count = i32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let scale = i32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    if count <= 0 || scale <= 0 {
+        return None;
+    }
+    let f = |off: usize| f32::from_le_bytes(bytes[off..off + 4].try_into().ok().unwrap_or([0; 4]));
+    Some(MiniMapDef {
+        scale: scale as f32,
+        max_x: f(8),
+        max_y: f(12),
+        max_z: f(16),
+        min_x: f(20),
+        min_y: f(24),
+        min_z: f(28),
+    })
+}
+
+/// Native `palColorMiniMapManager` (`0x40c388`, `0x40df3b`) world-to-viewport crop:
+/// returns `[dx0, dy0, dx1, dy1, u0, v0, u1, v1, has_actor]`.
+pub fn compute_minimap_viewport(
+    def: Option<&MiniMapDef>,
+    tex_w: u32,
+    tex_h: u32,
+    world_x: f32,
+    world_z: f32,
+    view_w: f32,
+    view_h: f32,
+) -> [f32; 9] {
+    if tex_w == 0 || tex_h == 0 || view_w <= 0.0 || view_h <= 0.0 {
+        return [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+    }
+    let Some(def) = def else {
+        return [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+    };
+    let w = tex_w as f32;
+    let h = tex_h as f32;
+    let px = (world_x - def.min_x) / def.scale;
+    let py = (world_z - def.min_z) / def.scale;
+    if !px.is_finite() || !py.is_finite() || px < 0.0 || py < 0.0 || px > w || py > h {
+        return [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+    }
+    let vx0 = px - view_w * 0.5;
+    let vy0 = py - view_h * 0.5;
+    let sx0 = vx0.clamp(0.0, w);
+    let sy0 = vy0.clamp(0.0, h);
+    let sx1 = (vx0 + view_w).clamp(0.0, w);
+    let sy1 = (vy0 + view_h).clamp(0.0, h);
+    [
+        (sx0 - vx0) / view_w,
+        (sy0 - vy0) / view_h,
+        (sx1 - vx0) / view_w,
+        (sy1 - vy0) / view_h,
+        sx0 / w,
+        sy0 / h,
+        sx1 / w,
+        sy1 / h,
+        1.0,
+    ]
 }
 
 ComObject_Pal4MenuState!(super::Pal4MenuState);
@@ -107,6 +193,8 @@ impl Pal4MenuState {
             loader: RefCell::new(None),
             mission_pictures: RefCell::new(HashMap::new()),
             minimap_textures: RefCell::new(HashMap::new()),
+            minimap_actor_icon: RefCell::new(None),
+            leader_world_xz: Cell::new((0.0, 0.0)),
             scratch: RefCell::new(String::new()),
             audio_mix,
             persist_audio: Cell::new(persist_audio),
@@ -123,6 +211,86 @@ impl Pal4MenuState {
 
     pub fn set_available(&self, available: bool) {
         self.available.set(available);
+    }
+
+    pub fn set_leader_world_pos(&self, x: f32, z: f32) {
+        self.leader_world_xz.set((x, z));
+    }
+
+    fn load_minimap_asset(&self) -> Option<MiniMapAsset> {
+        use common::store_ext::StoreExt2;
+        let (scene, block) = {
+            let session = self.session.borrow();
+            (
+                session.state().scene_name().to_string(),
+                session.state().block_name().to_string(),
+            )
+        };
+        if scene.is_empty() || block.is_empty() {
+            return None;
+        }
+        if self.loader.borrow().is_none() || self.thumbnail_uploader.borrow().is_none() {
+            return None;
+        }
+        let key = format!("{scene}/{block}");
+        if let Some(cached) = self.minimap_textures.borrow().get(&key) {
+            return Some(cached.clone());
+        }
+        let asset = (|| {
+            let loader = self.loader.borrow();
+            let loader = loader.as_ref()?;
+            let uploader = self.thumbnail_uploader.borrow();
+            let uploader = uploader.as_ref()?;
+            let vfs = loader.vfs();
+            let bytes = vfs
+                .read_to_end(&format!(
+                    "/gamedata/scenedata/{scene}/{block}/MiniMap_0.png"
+                ))
+                .or_else(|_| {
+                    vfs.read_to_end(&format!(
+                        "/gamedata/scenedata/{}/{block}/MiniMap_0.png",
+                        scene.to_ascii_lowercase()
+                    ))
+                })
+                .ok()?;
+            let mut rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            // PAL4 MiniMap_0.png stores alpha=0 (fog-of-war mask) in the raw asset.
+            if rgba.pixels().all(|p| p[3] == 0) {
+                for px in rgba.pixels_mut() {
+                    if px[0] > 4 || px[1] > 4 || px[2] > 4 {
+                        px[3] = 200;
+                    }
+                }
+            }
+            let (width, height) = rgba.dimensions();
+            let sprite = uploader.upload(rgba.into_raw(), width, height);
+            let def = vfs
+                .read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/MiniMap.df"))
+                .or_else(|_| {
+                    vfs.read_to_end(&format!(
+                        "/gamedata/scenedata/{}/{block}/MiniMap.df",
+                        scene.to_ascii_lowercase()
+                    ))
+                })
+                .ok()
+                .and_then(|b| parse_minimap_df(&b));
+            Some(MiniMapAsset {
+                sprite,
+                width,
+                height,
+                def,
+            })
+        })()
+        .unwrap_or(MiniMapAsset {
+            sprite: None,
+            width: 0,
+            height: 0,
+            def: None,
+        });
+        self.minimap_textures
+            .borrow_mut()
+            .insert(key, asset.clone());
+        Some(asset)
     }
 
     pub(crate) fn set_preview(&self, preview: super::menu_preview::Pal4MenuPreview) {
@@ -743,22 +911,14 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         unsafe { (*self.scratch.as_ptr()).as_str() }
     }
     fn minimap_texture(&self) -> Option<ComRc<radiance_scripting::comdef::services::ISprite>> {
+        self.load_minimap_asset().and_then(|asset| asset.sprite)
+    }
+    fn minimap_actor_icon(&self) -> Option<ComRc<radiance_scripting::comdef::services::ISprite>> {
         use common::store_ext::StoreExt2;
-        let (scene, block) = {
-            let session = self.session.borrow();
-            (
-                session.state().scene_name().to_string(),
-                session.state().block_name().to_string(),
-            )
-        };
-        if scene.is_empty() || block.is_empty() {
-            return None;
-        }
         if self.loader.borrow().is_none() || self.thumbnail_uploader.borrow().is_none() {
             return None;
         }
-        let key = format!("{scene}/{block}");
-        if let Some(cached) = self.minimap_textures.borrow().get(&key) {
+        if let Some(cached) = self.minimap_actor_icon.borrow().as_ref() {
             return cached.clone();
         }
         let sprite = (|| {
@@ -768,32 +928,34 @@ impl IPal4MenuStateImpl for Pal4MenuState {
             let uploader = uploader.as_ref()?;
             let vfs = loader.vfs();
             let bytes = vfs
-                .read_to_end(&format!(
-                    "/gamedata/scenedata/{scene}/{block}/MiniMap_0.png"
-                ))
-                .or_else(|_| {
-                    vfs.read_to_end(&format!(
-                        "/gamedata/scenedata/{}/{block}/MiniMap_0.png",
-                        scene.to_ascii_lowercase()
-                    ))
-                })
+                .read_to_end("/gamedata/ui/minimapIcon/actor.png")
+                .or_else(|_| vfs.read_to_end("/gamedata/ui/minimapicon/actor.png"))
                 .ok()?;
-            let mut rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
-            // PAL4 MiniMap_0.png stores alpha=0 (fog-of-war mask) in the raw asset.
-            if rgba.pixels().all(|p| p[3] == 0) {
-                for px in rgba.pixels_mut() {
-                    if px[0] > 4 || px[1] > 4 || px[2] > 4 {
-                        px[3] = 200;
-                    }
-                }
-            }
+            let rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
             let (width, height) = rgba.dimensions();
             uploader.upload(rgba.into_raw(), width, height)
         })();
-        self.minimap_textures
-            .borrow_mut()
-            .insert(key, sprite.clone());
+        *self.minimap_actor_icon.borrow_mut() = Some(sprite.clone());
         sprite
+    }
+    fn minimap_viewport(&self, field: i32) -> f32 {
+        let idx = match usize::try_from(field) {
+            Ok(i) if i < 9 => i,
+            _ => return 0.0,
+        };
+        let Some(asset) = self.load_minimap_asset() else {
+            return [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0][idx];
+        };
+        let (wx, wz) = self.leader_world_xz.get();
+        compute_minimap_viewport(
+            asset.def.as_ref(),
+            asset.width,
+            asset.height,
+            wx,
+            wz,
+            176.0,
+            176.0,
+        )[idx]
     }
     fn available(&self) -> bool {
         self.available.get()
@@ -903,6 +1065,29 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         self.descriptions.get(&id).map_or("", String::as_str)
     }
     fn item_effect(&self, id: i32) -> &str {
+        if let Some(equip) = self.catalog.equipment.get(&id) {
+            let session = self.session.borrow();
+            if let Some(forged) = session.state().backpack_forged_instance(id) {
+                let extra_ling = forged
+                    .magic_prescription
+                    .and_then(|rx_id| self.catalog.prescriptions.get(&rx_id))
+                    .map(|rx| {
+                        if !rx.property.trim().is_empty() {
+                            rx.property.trim()
+                        } else {
+                            rx.name.trim()
+                        }
+                    });
+                let formatted = self.catalog.format_equipment_effect_for(
+                    equip,
+                    Some(&forged.bonus_stats),
+                    extra_ling,
+                );
+                drop(session);
+                *self.scratch.borrow_mut() = formatted;
+                return unsafe { (*self.scratch.as_ptr()).as_str() };
+            }
+        }
         self.effects.get(&id).map_or("", String::as_str)
     }
     fn equipped_item_effect(&self, role: i32, position: i32) -> &str {
@@ -1094,4 +1279,162 @@ impl IPal4MenuStateImpl for Pal4MenuState {
 
 fn clean_description(text: &str) -> String {
     text.chars().filter(|&c| c != '$' && c != '\r').collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_minimap_df_and_compute_centered_and_clamped_viewports() {
+        let mut bytes = Vec::with_capacity(32);
+        bytes.extend_from_slice(&1i32.to_le_bytes());
+        bytes.extend_from_slice(&18i32.to_le_bytes());
+        for v in [10267.35f32, 2766.6, 1962.66, -13456.12, -6819.75, -5229.05] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let def = parse_minimap_df(&bytes).expect("valid MiniMap.df");
+        assert_eq!(def.scale, 18.0);
+        assert!((def.min_x - (-13456.12)).abs() < 0.01);
+        assert!((def.min_z - (-5229.05)).abs() < 0.01);
+
+        // Interior Q01 point (-579, -421) -> px ≈ 715.4, py ≈ 267.1 (176x176 fits inside 1317x399)
+        let vp = compute_minimap_viewport(Some(&def), 1317, 399, -579.0, -421.0, 176.0, 176.0);
+        assert_eq!(vp[8], 1.0);
+        assert!((vp[0] - 0.0).abs() < 1e-5 && (vp[2] - 1.0).abs() < 1e-5);
+        assert!((vp[1] - 0.0).abs() < 1e-5 && (vp[3] - 1.0).abs() < 1e-5);
+        let center_u = (vp[4] + vp[6]) * 0.5 * 1317.0;
+        let center_v = (vp[5] + vp[7]) * 0.5 * 399.0;
+        assert!((center_u - 715.395).abs() < 0.1);
+        assert!((center_v - 267.114).abs() < 0.1);
+
+        // Near top-left corner (px = 20, py = 20): left/top margin is transparent, player stays centered.
+        let near_edge = compute_minimap_viewport(
+            Some(&def),
+            1317,
+            399,
+            def.min_x + 20.0 * 18.0,
+            def.min_z + 20.0 * 18.0,
+            176.0,
+            176.0,
+        );
+        assert_eq!(near_edge[8], 1.0);
+        assert!((near_edge[0] - (68.0 / 176.0)).abs() < 1e-4);
+        assert!((near_edge[1] - (68.0 / 176.0)).abs() < 1e-4);
+        assert!((near_edge[2] - 1.0).abs() < 1e-4);
+        assert_eq!(near_edge[4], 0.0);
+        assert_eq!(near_edge[5], 0.0);
+
+        // Missing MiniMap.df falls back to full texture with no actor arrow.
+        let fallback = compute_minimap_viewport(None, 1317, 399, 0.0, 0.0, 176.0, 176.0);
+        assert_eq!(fallback, [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn unequipped_forged_item_effect_reflects_forged_bonus_and_magic() {
+        use crate::openpal4::gameplay::{
+            CharacterStats, EquipmentDefinition, EquipmentType, GameplayCatalog,
+            PrescriptionDefinition,
+        };
+
+        let mut catalog = GameplayCatalog::default();
+        catalog.game_strings.insert(0x0c, "武".into());
+        let mut base = CharacterStats::default();
+        base.integers.insert("CA_PHYSICAL".into(), 10);
+        catalog.equipment.insert(
+            3501,
+            EquipmentDefinition {
+                id: 3501,
+                kind: EquipmentType::Body,
+                name: "木甲".into(),
+                description: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                level_limits: [1, 0, 0, 0],
+                price: 100,
+                skill_id: 0,
+                forge_potential: 3,
+                ling_info: "基础灵蕴".into(),
+                stats: base,
+            },
+        );
+        let mut bonus = CharacterStats::default();
+        bonus.integers.insert("CA_PHYSICAL".into(), 15);
+        catalog.prescriptions.insert(
+            8100,
+            PrescriptionDefinition {
+                id: 8100,
+                name: "真武".into(),
+                description: String::new(),
+                property: "武+15".into(),
+                kind: 1,
+                equip_types: [true; 7],
+                product_id: 0,
+                need_potential: 1,
+                skill_id: 0,
+                price: 0,
+                materials: [(0, 0); 4],
+                bonus_stats: bonus,
+            },
+        );
+        catalog.prescriptions.insert(
+            8101,
+            PrescriptionDefinition {
+                id: 8101,
+                name: "武魂".into(),
+                description: String::new(),
+                property: "攻击力提升".into(),
+                kind: 2,
+                equip_types: [true; 7],
+                product_id: 0,
+                need_potential: 0,
+                skill_id: 0,
+                price: 0,
+                materials: [(0, 0); 4],
+                bonus_stats: CharacterStats::default(),
+            },
+        );
+
+        let catalog = Rc::new(catalog);
+        let mut session = Pal4Session::new();
+        session
+            .state_mut()
+            .player_mut(0)
+            .base_stats
+            .integers
+            .insert("CA_PHYSICAL".into(), 0);
+        session.install_catalog(catalog.clone()).unwrap();
+        {
+            let st = session.state_mut();
+            st.player_mut(0).in_team = true;
+            st.player_mut(0).level = 5;
+            st.grant_smith_system(true, true, true, true);
+            st.add_prescription(8100);
+            st.add_prescription(8101);
+            st.add_equipment(3501, 1);
+            st.equip_from_inventory(0, 3501, &catalog).unwrap();
+            assert!(st.apply_smith_to_equipped(0, 2, 8100, &catalog));
+            assert!(st.apply_smith_to_equipped(0, 2, 8101, &catalog));
+            st.unequip_to_inventory(0, 2, &catalog).unwrap();
+        }
+        let session = Rc::new(RefCell::new(session));
+        let menu = Pal4MenuState::create(session.clone());
+        let effect = menu.item_effect(3501).to_string();
+        assert_eq!(
+            effect,
+            "武+25 <br/><colour red=0 green=0 blue=0 alpha=255>(攻击力提升) </colour>"
+        );
+
+        // After discarding and re-adding a plain copy, item_effect falls back to base stats.
+        {
+            let mut s = session.borrow_mut();
+            s.state_mut().discard_item(3501, &catalog).unwrap();
+            s.state_mut().add_equipment(3501, 1);
+        }
+        let plain = menu.item_effect(3501).to_string();
+        assert_eq!(
+            plain,
+            "武+10 <br/><colour red=0 green=0 blue=0 alpha=255>(基础灵蕴) </colour>"
+        );
+    }
 }

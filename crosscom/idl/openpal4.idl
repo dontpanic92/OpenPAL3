@@ -126,6 +126,8 @@ interface IPal4MenuState: IUnknown {
     bool set_leader(int role);
     &str scene_display_name();
     ISprite? minimap_texture();
+    ISprite? minimap_actor_icon();
+    float minimap_viewport(int field);
     bool member_present(int role);
     &str member_name(int role);
     // level, HP, max HP, MP, max MP, physical, toughness, speed, luck, will, EXP

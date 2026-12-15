@@ -876,9 +876,10 @@ impl IDirectorImpl for OpenPAL4Director {
                     session.close_menu();
                 }
             }
-            state
-                .inner::<super::menu_state::Pal4MenuState>()
-                .set_available(available);
+            let menu_state_ref = state.inner::<super::menu_state::Pal4MenuState>();
+            menu_state_ref.set_available(available);
+            let pos = self.vm.borrow().vm_context().leader_pos();
+            menu_state_ref.set_leader_world_pos(pos.x, pos.z);
             menu.tick();
             let open = session.borrow().menu_tab().is_some();
             if open != self.menu_was_open.replace(open) {

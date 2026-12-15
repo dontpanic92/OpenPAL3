@@ -184,10 +184,12 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     slot_focus: int, slot_highlight: int,
     portable_save: bool,
     saved_rows: array<int>, saved_quantities: array<int>, saved_count: int, saved_detail: int,
-    hud_role: int, hud_hp_step: int, hud_rage_step: int, clock: float, pointer_x: float, pointer_y: float, hovered: int, marked_item: int,
+    hud_role: int, hud_hp_step: int, hud_rage_step: int, minimap_role: int, clock: float, pointer_x: float, pointer_y: float, hovered: int, marked_item: int,
     detail_item: int, preview_item: int, preview_yaw: float, preview_start: float, dragging_preview: bool,
     property_rows: &ListArt, equipment_rows: &ListArt, property_titles: array<&native.Sprite>,
     equipment_portraits: array<&native.Sprite>, equipment_role_names: array<&native.Sprite>,
+    status_glows: array<&native.Sprite>, status_names: array<&native.Sprite>,
+    minimap_frame: array<&native.Sprite>,
     pub first: int, pub scroll_y: float,
     scroll_drag: bool, scroll_offset: float,
     pub feedback: string,
@@ -214,6 +216,13 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     pub fn install_minimap(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.minimap = native.make(layout);
+        self.minimap_role = -1;
+        let mut frame: array<&native.Sprite> = [];
+        for i in Range(0, 8) {
+            frame.push(native.capture(self.minimap, "zuoxia1", "zhujiemian0", "zyixiakuang" + number(i + 1)));
+        }
+        self.minimap.image("zuoxia1", 0, "zhujiemian0", "dikuang");
+        self.minimap_frame = frame;
     }
     fn reset_selection(self: &Self) {
         self.actions.reset();
@@ -239,7 +248,13 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             return 0;
         }
         let tab = self.game.active_tab();
-        if tab < 0 { self.previous_tab = -1; return 0; }
+        if tab < 0 {
+            self.previous_tab = -1;
+            if self.game.available() && self.input.key_pressed(13) {
+                self.minimap_visible = !self.minimap_visible;
+            }
+            return 0;
+        }
         if tab == 6 { self.system.tick(); return 0; }
         if tab == 3 {
             for i in Range(0, 6) {
@@ -549,6 +564,10 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         if kind == 1 && (name == "PropertyText" || name == "PropertyLeftArrowButton"
             || name == "PropertyRightArrowButton") { return false; }
         if kind == 0 {
+            for i in Range(0, 4) {
+                let suffix = number(i + 1);
+                if name == "baise" + suffix || name == "RoleName" + suffix { return false; }
+            }
             let mut node = id;
             while node >= 0 {
                 let ancestor = layout.names[node];
@@ -674,6 +693,18 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             self.hud_rage_step = rage_step;
         }
     }
+    fn prepare_minimap(self: &Self) {
+        let role = self.game.leader();
+        if role < 0 || role > 3 { return; }
+        if self.minimap_role != role {
+            let normal: array<string> = ["dituanniuxiangzi1", "dituanniuxiangzi2", "dituanniuxiangzi4", "dituanniuxiangzi3"];
+            let hover: array<string> = ["dituanniuxiangzi1_2", "dituanniuxiangzi2_2", "dituanniuxiangzi4_2", "dituanniuxiangzi3_2"];
+            self.minimap.image("BtnSkill", 0, "zhujiemian0", normal[role]);
+            self.minimap.image("BtnSkill", 1, "zhujiemian0", hover[role]);
+            self.minimap.image("BtnSkill", 2, "zhujiemian0", normal[role]);
+            self.minimap_role = role;
+        }
+    }
     pub fn paint_at(self: &Self, ui: &radiance.IUiHost, mouse_x: float, mouse_y: float, down: bool) {
         let tab = self.game.active_tab();
         let portable = self.game.portable_save_active();
@@ -696,27 +727,79 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                     if self.game.open(0) { self.role = self.game.leader(); self.reset_selection(); }
                 }
                 if self.minimap.handle != null {
-                    self.draw(c, self.minimap, 7, x, y, down);
                     if self.minimap_visible {
                         let map_rect = self.minimap.rect("ImgMinimap");
                         if map_rect.w > 0.0 && map_rect.h > 0.0 {
                             let tex = self.game.minimap_texture();
                             if tex != null {
                                 let img = tex!;
-                                c.ui.image_rect(img.com_id(),
-                                    c.x + map_rect.x * c.scale, c.y + map_rect.y * c.scale,
-                                    c.x + (map_rect.x + map_rect.w) * c.scale, c.y + (map_rect.y + map_rect.h) * c.scale,
-                                    0.0, 0.0, 1.0, 1.0);
+                                let dx0 = self.game.minimap_viewport(0);
+                                let dy0 = self.game.minimap_viewport(1);
+                                let dx1 = self.game.minimap_viewport(2);
+                                let dy1 = self.game.minimap_viewport(3);
+                                let u0 = self.game.minimap_viewport(4);
+                                let v0 = self.game.minimap_viewport(5);
+                                let u1 = self.game.minimap_viewport(6);
+                                let v1 = self.game.minimap_viewport(7);
+                                if dx1 > dx0 && dy1 > dy0 {
+                                    c.ui.image_rect(img.com_id(),
+                                        c.x + (map_rect.x + dx0 * map_rect.w) * c.scale,
+                                        c.y + (map_rect.y + dy0 * map_rect.h) * c.scale,
+                                        c.x + (map_rect.x + dx1 * map_rect.w) * c.scale,
+                                        c.y + (map_rect.y + dy1 * map_rect.h) * c.scale,
+                                        u0, v0, u1, v1);
+                                }
+                                if self.game.minimap_viewport(8) > 0.5 {
+                                    let arrow = self.game.minimap_actor_icon();
+                                    if arrow != null {
+                                        let a = arrow!;
+                                        let cx = map_rect.x + map_rect.w * 0.5;
+                                        let cy = map_rect.y + map_rect.h * 0.5;
+                                        c.ui.image_rect(a.com_id(),
+                                            c.x + (cx - 8.0) * c.scale,
+                                            c.y + (cy - 8.0) * c.scale,
+                                            c.x + (cx + 8.0) * c.scale,
+                                            c.y + (cy + 8.0) * c.scale,
+                                            0.0, 0.0, 1.0, 1.0);
+                                    }
+                                }
+                            }
+                            if self.minimap_frame.len() == 8 {
+                                let lw = 13.0; let rw = 12.0; let th = 11.0; let bh = 4.0;
+                                let mx = map_rect.x; let my = map_rect.y;
+                                let mw = map_rect.w; let mh = map_rect.h;
+                                self.minimap_frame[0].draw(c.ui, gui.Rect(mx, my, lw, th), c.x, c.y, c.scale);
+                                self.minimap_frame[1].draw(c.ui, gui.Rect(mx + mw - rw, my, rw, th), c.x, c.y, c.scale);
+                                self.minimap_frame[2].draw(c.ui, gui.Rect(mx, my + mh - bh, lw, bh), c.x, c.y, c.scale);
+                                self.minimap_frame[3].draw(c.ui, gui.Rect(mx + mw - rw, my + mh - bh, rw, bh), c.x, c.y, c.scale);
+                                self.minimap_frame[4].draw(c.ui, gui.Rect(mx + lw, my, max(0.0, mw - lw - rw), th), c.x, c.y, c.scale);
+                                self.minimap_frame[5].draw(c.ui, gui.Rect(mx + mw - rw, my + th, rw, max(0.0, mh - th - bh)), c.x, c.y, c.scale);
+                                self.minimap_frame[6].draw(c.ui, gui.Rect(mx + lw, my + mh - bh, max(0.0, mw - lw - rw), bh), c.x, c.y, c.scale);
+                                self.minimap_frame[7].draw(c.ui, gui.Rect(mx, my + th, lw, max(0.0, mh - th - bh)), c.x, c.y, c.scale);
                             }
                         }
                     }
+                    self.prepare_minimap();
+                    self.draw(c, self.minimap, 7, x, y, down);
                     let scene_rect = self.minimap.rect("StaticScene");
                     if scene_rect.w > 0.0 && scene_rect.h > 0.0 {
                         let scene_name = self.game.scene_display_name();
                         if scene_name != "" {
-                            c.ui.text_at_native(0, c.x + (scene_rect.x + 4.0) * c.scale,
-                                c.y + (scene_rect.y + 2.0) * c.scale, 12.0 * c.scale,
-                                0.0, 0.0, 1.0, 1.0, 1.0, 1.0, scene_name);
+                            let size = 12.0 * c.scale;
+                            let left = c.x + scene_rect.x * c.scale;
+                            let top = c.y + scene_rect.y * c.scale;
+                            let right = left + scene_rect.w * c.scale;
+                            let bottom = top + scene_rect.h * c.scale;
+                            let tx = c.ui.pixel_aligned_native((left + right - c.ui.text_width_native(0, size, scene_name)) / 2.0);
+                            let ty = top + c.ui.pixel_aligned_native((scene_rect.h * c.scale - c.ui.text_line_height_native(0, size)) / 2.0);
+                            c.ui.clip_rect(left, top, right, bottom, () => {
+                                c.ui.text_at_native(0, tx, ty, size, 0.0, 0.0,
+                                    self.minimap.color("StaticScene", 0),
+                                    self.minimap.color("StaticScene", 1),
+                                    self.minimap.color("StaticScene", 2),
+                                    self.minimap.color("StaticScene", 3),
+                                    scene_name);
+                            });
                         }
                     }
                     if self.hit(2002, self.minimap.rect("BtnMinimap"), true, x, y, press, release) {
@@ -794,6 +877,19 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             if self.hit(2400 + role, self.status.rect("RolePanel" + s), true, x, y, press, release) {
                 if self.game.set_leader(role) { self.role = role; }
             }
+        }
+        let leader = self.game.leader();
+        for role in Range(0, 4) {
+            if !self.game.member_present(role) { continue; }
+            let s = number(role + 1);
+            let hovered = native.contains(self.status.rect("RolePanel" + s), x, y);
+            let state = if role == leader { 2 } else { if hovered { 1 } else { 0 } };
+            if state == 2 {
+                self.status_glows[1].draw(c.ui, self.status.rect("baise" + s), c.x, c.y, c.scale);
+            } else if state == 1 {
+                self.status_glows[0].draw(c.ui, self.status.rect("baise" + s), c.x, c.y, c.scale);
+            }
+            self.status_names[state * 4 + role].draw(c.ui, self.status.rect("RoleName" + s), c.x, c.y, c.scale);
             let level = self.game.member_value(role,0);
             if !self.levels.level(c.ui,level,self.status.rect("RoleLevel"+s),c.x,c.y,c.scale) {
                 c.label(self.status,"RoleLevel"+s,number(level),13.0);
@@ -1050,8 +1146,6 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
     for i in Range(0,title_images.len()) {
         property_titles.push(native.capture(property_art,"PropertyText","zi0",title_images[i]));
     }
-    let roles: array<string> = ["tianhe1", "hanlinsha1", "liumenli1", "ziying1"];
-    for i in Range(0, 4) { status_art.image("RolePanel" + number(i + 1), 0, "kuang0", roles[i]); }
     property_art.image("PropertyClassImage", 0, "zi0", "wupin");
     equipment_art.image("PropertyClassImage", 0, "zi0", "zhuangbei");
     let portrait_images: array<string> = ["tou1","tou2","tou4","tou3"];
@@ -1064,12 +1158,28 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
     for i in Range(0,4) {
         equipment_role_names.push(native.capture(equipment_art,"StaticRoleName","zi0",role_name_images[i]));
     }
+    let status_glow_images: array<string> = ["huangse", "huose"];
+    let mut status_glows: array<&native.Sprite> = [];
+    for i in Range(0, 2) {
+        status_glows.push(native.capture(status_art, "RolePanel1", "kuang0", status_glow_images[i]));
+    }
+    let status_name_images: array<string> = [
+        "renwuanniu1", "renwuanniub", "renwuanniuc", "renwuanniud",
+        "renwuanniu2", "renwuanniu2b2", "renwuanniu2c2", "renwuanniu2d2",
+        "renwuanniu3", "renwuanniu3b3", "renwuanniu3c3", "renwuanniu3d3",
+    ];
+    let mut status_names: array<&native.Sprite> = [];
+    for i in Range(0, status_name_images.len()) {
+        status_names.push(native.capture(status_art, "RolePanel1", "kuang0", status_name_images[i]));
+    }
+    let roles: array<string> = ["tianhe1", "hanlinsha1", "liumenli1", "ziying1"];
+    for i in Range(0, 4) { status_art.image("RolePanel" + number(i + 1), 0, "kuang0", roles[i]); }
     return &GameMenu(game, input, status_art, property_art, equipment_art,
         native.make(portrait), native.make(null), true, native.make(toolbar), native.make(frame), native.make(info),
         system_menu.make(game, input),item_actions.make(game,input),magic_menu.make(game,input),
         forging_menu.make(game,input),mission_menu.make(game,input),native.bitmap_font(equipment_art,"Level_font"),
-        0, -1, 0, -1, -1, false, true, 0, -1, -1, false, [], [], 0, 0, -1, -1, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0, 0.0, 0.0, false,
-        property_rows,equipment_rows,property_titles,equipment_portraits,equipment_role_names,0,0.0,false,0.0,"");
+        0, -1, 0, -1, -1, false, true, 0, -1, -1, false, [], [], 0, 0, -1, -1, -1, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0, 0.0, 0.0, false,
+        property_rows,equipment_rows,property_titles,equipment_portraits,equipment_role_names,status_glows,status_names,[],0,0.0,false,0.0,"");
 }
 
 fn slot_position(control: int) -> int {

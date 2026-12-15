@@ -795,6 +795,9 @@ impl Pal4PersistentState {
         for slot_idx in 0..6 {
             if slot_idx == position {
                 predicted = predicted.saturating_add(candidate.stats.integer(stat_name));
+                if let Some(bonus) = self.backpack_forged_instance(item_id) {
+                    predicted = predicted.saturating_add(bonus.bonus_stats.integer(stat_name));
+                }
             } else if let Some(equipped_id) = self.equipped_item_at(role, slot_idx) {
                 let Some(equipped) = catalog.equipment.get(&equipped_id) else {
                     return 0;
@@ -1073,6 +1076,15 @@ impl Pal4PersistentState {
             .and_then(|inst_id| self.forged_instances.get(&inst_id))
     }
 
+    /// Returns the most recently created unequipped forged instance for `item_id`
+    /// currently sitting in the backpack, if any.
+    pub fn backpack_forged_instance(&self, item_id: i32) -> Option<&ForgedEquipmentInstance> {
+        self.forged_instances
+            .values()
+            .filter(|f| f.item_id == item_id && !self.instance_equipped(f.id))
+            .max_by_key(|f| f.id)
+    }
+
     pub fn equipped_forged_count(&self, role: usize, equip_slot: usize) -> i32 {
         self.equipped_forged_instance(role, equip_slot)
             .map_or(0, |f| {
@@ -1216,11 +1228,18 @@ impl Pal4PersistentState {
             .at_mut(position)
             .replace(id);
         let instance = candidate
-            .recent_equipment
-            .iter()
-            .rev()
-            .find(|entry| entry.item_id == id && !candidate.instance_equipped(entry.instance))
-            .map(|entry| entry.instance);
+            .backpack_forged_instance(id)
+            .map(|f| f.id)
+            .or_else(|| {
+                candidate
+                    .recent_equipment
+                    .iter()
+                    .rev()
+                    .find(|entry| {
+                        entry.item_id == id && !candidate.instance_equipped(entry.instance)
+                    })
+                    .map(|entry| entry.instance)
+            });
         candidate.player_mut(slot).equipment_instances[position as usize] = instance;
         candidate.change_equipment_count(id, -1);
         if let Some(previous) = previous {
@@ -1388,6 +1407,19 @@ impl Pal4PersistentState {
             let removed: Vec<_> = available.into_iter().take(remove).collect();
             self.recent_equipment
                 .retain(|entry| !removed.contains(&entry.instance));
+            let mut unequipped_forged: Vec<u64> = self
+                .forged_instances
+                .values()
+                .filter(|f| f.item_id == equip_id && !self.instance_equipped(f.id))
+                .map(|f| f.id)
+                .collect();
+            if unequipped_forged.len() > after as usize {
+                unequipped_forged.sort_unstable();
+                let excess = unequipped_forged.len() - after as usize;
+                for inst_id in unequipped_forged.into_iter().take(excess) {
+                    self.forged_instances.remove(&inst_id);
+                }
+            }
         }
     }
 
@@ -2621,6 +2653,209 @@ mod tests {
         assert_eq!(
             catalog.format_equipment_effect_for(equip_ref, Some(&forged.bonus_stats), extra),
             "武+25 暴击+25% <br/><colour red=0 green=0 blue=0 alpha=255>(攻击力提升) </colour>"
+        );
+    }
+
+    #[test]
+    fn forged_equipment_survives_unequip_swap_preview_and_prunes_on_discard() {
+        let mut catalog = GameplayCatalog::default();
+        let mut body_stats = CharacterStats::default();
+        body_stats.integers.insert("CA_TOUGHNESS".into(), 10);
+        catalog.equipment.insert(
+            3601,
+            EquipmentDefinition {
+                id: 3601,
+                kind: EquipmentType::Body,
+                name: "TestArmor".into(),
+                description: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                level_limits: [1, 1, 1, 1],
+                price: 100,
+                skill_id: 0,
+                forge_potential: 3,
+                ling_info: String::new(),
+                stats: body_stats,
+            },
+        );
+        let mut weapon_a = CharacterStats::default();
+        weapon_a.integers.insert("CA_PHYSICAL".into(), 20);
+        catalog.equipment.insert(
+            3501,
+            EquipmentDefinition {
+                id: 3501,
+                kind: EquipmentType::Sword,
+                name: "SwordA".into(),
+                description: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                level_limits: [1, 0, 0, 1],
+                price: 100,
+                skill_id: 0,
+                forge_potential: 3,
+                ling_info: String::new(),
+                stats: weapon_a,
+            },
+        );
+        let mut weapon_b = CharacterStats::default();
+        weapon_b.integers.insert("CA_PHYSICAL".into(), 30);
+        catalog.equipment.insert(
+            3502,
+            EquipmentDefinition {
+                id: 3502,
+                kind: EquipmentType::Sword,
+                name: "SwordB".into(),
+                description: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                level_limits: [1, 0, 0, 1],
+                price: 100,
+                skill_id: 0,
+                forge_potential: 3,
+                ling_info: String::new(),
+                stats: weapon_b,
+            },
+        );
+        let mut bonus_def = CharacterStats::default();
+        bonus_def.integers.insert("CA_TOUGHNESS".into(), 15);
+        catalog.prescriptions.insert(
+            8200,
+            crate::openpal4::gameplay::PrescriptionDefinition {
+                id: 8200,
+                name: "ForgeDef".into(),
+                description: String::new(),
+                property: "防+15".into(),
+                kind: 1,
+                equip_types: [true; 7],
+                product_id: 0,
+                need_potential: 1,
+                skill_id: 0,
+                price: 0,
+                materials: [(0, 0); 4],
+                bonus_stats: bonus_def,
+            },
+        );
+        let mut bonus_atk = CharacterStats::default();
+        bonus_atk.integers.insert("CA_PHYSICAL".into(), 12);
+        catalog.prescriptions.insert(
+            8201,
+            crate::openpal4::gameplay::PrescriptionDefinition {
+                id: 8201,
+                name: "ForgeAtk".into(),
+                description: String::new(),
+                property: "武+12".into(),
+                kind: 1,
+                equip_types: [true; 7],
+                product_id: 0,
+                need_potential: 1,
+                skill_id: 0,
+                price: 0,
+                materials: [(0, 0); 4],
+                bonus_stats: bonus_atk,
+            },
+        );
+
+        let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+        state.player_mut(0).in_team = true;
+        state.player_mut(0).level = 5;
+        state.grant_smith_system(true, true, true, true);
+        state.add_prescription(8200);
+        state.add_prescription(8201);
+
+        // 1. Forge equipped body armor (+15 defense), unequip -> preview delta includes +15 -> re-equip preserves it.
+        state.add_equipment(3601, 1);
+        state.equip_from_inventory(0, 3601, &catalog).unwrap();
+        assert!(state.apply_smith_to_equipped(0, 2, 8200, &catalog));
+        assert_eq!(
+            state
+                .player(0)
+                .unwrap()
+                .effective_stats
+                .integer("CA_TOUGHNESS"),
+            25
+        );
+
+        state.unequip_to_inventory(0, 2, &catalog).unwrap();
+        assert_eq!(
+            state
+                .player(0)
+                .unwrap()
+                .effective_stats
+                .integer("CA_TOUGHNESS"),
+            0
+        );
+        assert!(state.backpack_forged_instance(3601).is_some());
+        assert_eq!(
+            state.compare_equipment_stat(0, 3601, "CA_TOUGHNESS", &catalog),
+            25
+        );
+
+        state.equip_from_inventory(0, 3601, &catalog).unwrap();
+        assert_eq!(
+            state
+                .player(0)
+                .unwrap()
+                .effective_stats
+                .integer("CA_TOUGHNESS"),
+            25
+        );
+        assert!(state.equipped_forged_instance(0, 2).is_some());
+
+        // 2. Forge weapon 3501 (+12 power => 32), swap to plain 3502 (30), preview 3501 => +2, swap back => 32.
+        state.add_equipment(3501, 1);
+        state.add_equipment(3502, 1);
+        state.equip_from_inventory(0, 3501, &catalog).unwrap();
+        assert!(state.apply_smith_to_equipped(0, 0, 8201, &catalog));
+        assert_eq!(
+            state
+                .player(0)
+                .unwrap()
+                .effective_stats
+                .integer("CA_PHYSICAL"),
+            32
+        );
+
+        state.equip_from_inventory(0, 3502, &catalog).unwrap();
+        assert_eq!(
+            state
+                .player(0)
+                .unwrap()
+                .effective_stats
+                .integer("CA_PHYSICAL"),
+            30
+        );
+        assert_eq!(
+            state.compare_equipment_stat(0, 3501, "CA_PHYSICAL", &catalog),
+            2
+        );
+
+        state.equip_from_inventory(0, 3501, &catalog).unwrap();
+        assert_eq!(
+            state
+                .player(0)
+                .unwrap()
+                .effective_stats
+                .integer("CA_PHYSICAL"),
+            32
+        );
+
+        // 3. Unequip forged 3601 and discard it -> forged instance pruned so a newly granted plain 3601 is plain (+10).
+        state.unequip_to_inventory(0, 2, &catalog).unwrap();
+        state.discard_item(3601, &catalog).unwrap();
+        assert!(state.backpack_forged_instance(3601).is_none());
+        state.add_equipment(3601, 1);
+        assert_eq!(
+            state.compare_equipment_stat(0, 3601, "CA_TOUGHNESS", &catalog),
+            10
+        );
+        state.equip_from_inventory(0, 3601, &catalog).unwrap();
+        assert_eq!(
+            state
+                .player(0)
+                .unwrap()
+                .effective_stats
+                .integer("CA_TOUGHNESS"),
+            10
         );
     }
 }
