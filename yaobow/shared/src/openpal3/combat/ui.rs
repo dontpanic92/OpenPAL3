@@ -139,6 +139,7 @@ pub struct BattleUi {
     protect_snapshot: Option<usize>,
     protect_ok_pressed: bool,
     selecting_skill: bool,
+    skill_scroll: SpellScroll,
     skill_hover: Option<usize>,
     skill_description: String,
     inventory: Option<crate::openpal3::states::inventory::InventoryState>,
@@ -828,6 +829,7 @@ impl BattleUi {
         self.spell_scroll = Default::default();
         self.spell_first = Default::default();
         self.spell_hover = Default::default();
+        self.skill_scroll = Default::default();
         self.item_scroll = Default::default();
     }
 
@@ -844,6 +846,7 @@ impl BattleUi {
             self.spell_scroll = Default::default();
             self.spell_first = Default::default();
             self.spell_hover = Default::default();
+            self.skill_scroll = Default::default();
             self.item_scroll = Default::default();
             self.item_hover = [None; 3];
             self.item_description.clear();
@@ -1999,6 +2002,7 @@ impl BattleUi {
         self.skill = None;
         self.target = None;
         self.selecting_skill = true;
+        self.skill_scroll = Default::default();
         self.skill_hover = None;
         self.skill_description.clear();
         if self.skin.is_some() {
@@ -2011,6 +2015,7 @@ impl BattleUi {
 
     pub fn close_skill(&mut self) {
         self.selecting_skill = false;
+        self.skill_scroll = Default::default();
         self.skill_hover = None;
         self.skill_description.clear();
     }
@@ -3248,25 +3253,73 @@ impl BattleUi {
                     [-1, -1]
                 };
                 if let Some(input) = input {
-                    if self.handle_skill_menu_input(ui, commands, &rows, keys, input, mouse) {
+                    if self.handle_skill_menu_input(
+                        ui,
+                        commands,
+                        &rows,
+                        pointer_enabled,
+                        keys,
+                        input,
+                        mouse,
+                    ) {
                         return;
                     }
+                } else {
+                    self.skill_scroll.update(
+                        rows.len(),
+                        [-1, -1],
+                        0,
+                        false,
+                        false,
+                        ui.io().delta_time,
+                    );
                 }
-                self.render_skill_menu_rows(ui, commands, source, &rows, root, list, mouse, scale);
+                let first = self.skill_scroll.first;
+                let scroll_pieces = self.skill_scroll.pieces();
+                self.render_skill_menu_rows(
+                    ui,
+                    commands,
+                    source,
+                    &rows,
+                    first,
+                    &scroll_pieces,
+                    root,
+                    list,
+                    mouse,
+                    scale,
+                );
             });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_skill_menu_input(
         &mut self,
         ui: &Ui,
         commands: &BattleCommands,
         rows: &[spell_selection::SkillRow],
+        pointer_enabled: bool,
         keys: [bool; 3],
         input: spell_selection::SpellMouseInput,
         mouse: [i32; 2],
     ) -> bool {
-        let hovered = ((0..186).contains(&mouse[0]) && (4..116).contains(&mouse[1]))
-            .then(|| ((mouse[1] - 4) / 19) as usize)
+        let scroll_input = self.skill_scroll.update(
+            rows.len(),
+            mouse,
+            if pointer_enabled {
+                (ui.io().mouse_wheel * 120.) as i32
+            } else {
+                0
+            },
+            input.clicked,
+            input.held,
+            ui.io().delta_time,
+        );
+        if scroll_input.consumed {
+            return false;
+        }
+        let mut first = self.skill_scroll.first;
+        let hovered = ((0..186).contains(&mouse[0]) && (4..97).contains(&mouse[1]))
+            .then(|| first + ((mouse[1] - 4) / 19) as usize)
             .filter(|&row| row < rows.len());
         if let Some(selected) = hovered {
             if self.skill_hover != Some(selected) {
@@ -3301,12 +3354,17 @@ impl BattleUi {
                 None
             };
             if let Some(down) = direction {
-                let current = self.skill_hover.unwrap_or(0);
+                let current = self.skill_hover.unwrap_or(first);
                 let next = if down {
                     (current + 1).min(rows.len() - 1)
                 } else {
                     current.saturating_sub(1)
                 };
+                if next < first {
+                    first = self.skill_scroll.keyboard_shift(false);
+                } else if next >= first + 5 {
+                    first = self.skill_scroll.keyboard_shift(true);
+                }
                 self.skill_hover = Some(next);
                 self.skill_description = rows[next].description().to_owned();
             }
@@ -3329,6 +3387,7 @@ impl BattleUi {
                 }
             }
         }
+        let _ = first;
         false
     }
 
@@ -3339,6 +3398,8 @@ impl BattleUi {
         commands: &BattleCommands,
         source: usize,
         rows: &[spell_selection::SkillRow],
+        first: usize,
+        scroll_pieces: &[(usize, [i32; 4])],
         root: [f32; 2],
         list: [f32; 4],
         mouse: [i32; 2],
@@ -3355,10 +3416,10 @@ impl BattleUi {
             [root[0] + list[0] * scale, root[1] + list[1] * scale],
             [root[0] + list[2] * scale, root[1] + list[3] * scale],
             || {
-                for (index, row) in rows.iter().enumerate() {
+                for (visible, row) in rows.iter().skip(first).take(5).enumerate() {
                     ui.set_cursor_pos([
                         list[0] * scale,
-                        (list[1] + 4. + index as f32 * 19.) * scale,
+                        (list[1] + 4. + visible as f32 * 19.) * scale,
                     ]);
                     let has_qi = actor_qi >= i32::from(row.definition.qi_cost);
                     let executable =
@@ -3371,7 +3432,7 @@ impl BattleUi {
                     let hovered = ui
                         .is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED)
                         && (0..186).contains(&mouse[0])
-                        && (4..116).contains(&mouse[1]);
+                        && (4..97).contains(&mouse[1]);
                     let color = if executable {
                         [230. / 255., 224. / 255., 198. / 255., 1.0]
                     } else {
@@ -3380,7 +3441,7 @@ impl BattleUi {
                     for (text, position) in row
                         .columns()
                         .iter()
-                        .zip(spell_selection::skill_row_text_positions(index))
+                        .zip(spell_selection::skill_row_text_positions(visible))
                     {
                         draw_spell_text(
                             text,
@@ -3407,9 +3468,13 @@ impl BattleUi {
             },
         );
         if let Some(skin) = &self.skin {
-            if let Some(row) = self.skill_hover.filter(|&row| row < rows.len()) {
-                skin.skill_selection(ui, scale, row);
+            if let Some(row) = self
+                .skill_hover
+                .filter(|&row| row >= first && row < (first + 5).min(rows.len()))
+            {
+                skin.skill_selection(ui, scale, row - first);
             }
+            skin.skill_scroll(ui, scale, scroll_pieces);
         }
         for glyph in spell_selection::skill_description_glyphs(&self.skill_description) {
             draw_spell_text(

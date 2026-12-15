@@ -131,25 +131,25 @@ impl EffectRuntime {
         else {
             return Ok(None);
         };
-        let plan = self.plans.entry(positioned.effect_id).or_insert_with(|| {
-            EffectPlan::prepare(&self.catalog, positioned.effect_id).map(std::rc::Rc::new)
-        });
+        self.spawn_effect_at(positioned.effect_id, positioned.position)
+    }
+
+    fn spawn_effect_at(&mut self, effect_id: i32, position: [f32; 3]) -> Result<Option<u32>> {
+        let plan = self
+            .plans
+            .entry(effect_id)
+            .or_insert_with(|| EffectPlan::prepare(&self.catalog, effect_id).map(std::rc::Rc::new));
         let plan = match plan {
             Ok(plan) => plan.clone(),
             // Unsupported effect kinds (particles, meshes, etc.) stay gated
             // rather than fabricating output or blocking casting.
             Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind)) => return Ok(None),
-            Err(error) => bail!("Invalid spell effect {}: {error:?}", positioned.effect_id),
+            Err(error) => bail!("Invalid spell effect {effect_id}: {error:?}"),
         };
         let group = self
             .world
-            .start(&mut self.ids, plan, positioned.position)
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "Cannot start spell effect {}: {error:?}",
-                    positioned.effect_id
-                )
-            })?;
+            .start(&mut self.ids, plan, position)
+            .map_err(|error| anyhow::anyhow!("Cannot start spell effect {effect_id}: {error:?}"))?;
         Ok(Some(group))
     }
 }
@@ -165,11 +165,12 @@ struct ActionVisualStage {
 struct ActionPose {
     animation: Option<ActorAnimation>,
     visuals: Vec<ActionVisualStage>,
+    active_effects: Vec<u32>,
 }
 
-/// Active Combined Action stage hold matching native `0x4ff3d0` (setup) and
-/// `0x4ff740` (restore), keeping the battle timeline paused until all
-/// participant action poses finish.
+/// Active Combined Action stage hold matching native `0x4ff3d0` (setup),
+/// `0x4ff5c0` (wait for pose + spawned effect groups), and `0x4ff740` (restore),
+/// keeping the battle timeline paused until participant poses and effects finish.
 struct CombinedLayoutHold {
     participants: Vec<usize>,
     hid_slot10: bool,
@@ -2370,19 +2371,22 @@ impl BattlePresentationHost {
         now: f32,
     ) -> Result<()> {
         let mut visuals = Vec::new();
+        let mut active_effects = Vec::new();
         if let (Some((_, links)), Some(effects)) = (&self.trial_casting, &mut self.effects) {
             if let Some(link) = links.get(action_id) {
                 for stage in link.stages {
                     if stage.effect_id >= 0 {
                         let trigger_time = now + stage.start_time.max(0.0);
                         if trigger_time <= now {
-                            effects.spawn_action_stage(
+                            if let Some(group) = effects.spawn_action_stage(
                                 self.arena.visual_anchors(),
                                 stage,
                                 source,
                                 primary_target,
                                 targets_enemies,
-                            )?;
+                            )? {
+                                active_effects.push(group);
+                            }
                         } else {
                             visuals.push(ActionVisualStage {
                                 trigger_time,
@@ -2396,11 +2400,16 @@ impl BattlePresentationHost {
             }
         }
         let animation = self.start_actor_pose_animation(source, clip, fallback_clip);
-        self.action_poses[source] = if animation.is_some() || !visuals.is_empty() {
-            Some(ActionPose { animation, visuals })
-        } else {
-            None
-        };
+        self.action_poses[source] =
+            if animation.is_some() || !visuals.is_empty() || !active_effects.is_empty() {
+                Some(ActionPose {
+                    animation,
+                    visuals,
+                    active_effects,
+                })
+            } else {
+                None
+            };
         Ok(())
     }
 
@@ -2423,6 +2432,7 @@ impl BattlePresentationHost {
             self.action_poses[slot] = Some(ActionPose {
                 animation: Some(animation),
                 visuals: Vec::new(),
+                active_effects: Vec::new(),
             });
         }
     }
@@ -2468,13 +2478,15 @@ impl BattlePresentationHost {
                     let mut remaining = Vec::new();
                     for visual in pose.visuals.drain(..) {
                         if visual.trigger_time <= now {
-                            effects.spawn_action_stage(
+                            if let Some(group) = effects.spawn_action_stage(
                                 anchors,
                                 visual.stage,
                                 slot,
                                 visual.target,
                                 visual.targets_enemies,
-                            )?;
+                            )? {
+                                pose.active_effects.push(group);
+                            }
                         } else {
                             remaining.push(visual);
                         }
@@ -2482,6 +2494,14 @@ impl BattlePresentationHost {
                     pose.visuals = remaining;
                 } else {
                     pose.visuals.clear();
+                }
+            }
+            if !pose.active_effects.is_empty() {
+                if let Some(effects) = &self.effects {
+                    pose.active_effects
+                        .retain(|&group| effects.world.group_active(group).unwrap_or(false));
+                } else {
+                    pose.active_effects.clear();
                 }
             }
             if let Some(animation) = pose.animation.as_mut() {
@@ -2509,7 +2529,8 @@ impl BattlePresentationHost {
                     }
                 }
             }
-            if pose.animation.is_none() && pose.visuals.is_empty() {
+            if pose.animation.is_none() && pose.visuals.is_empty() && pose.active_effects.is_empty()
+            {
                 self.action_poses[slot] = None;
             }
         }
@@ -2840,6 +2861,11 @@ impl BattlePresentationHost {
             },
             steal_inventory,
         )?;
+        if let Some((effect_id, pos)) = step.travel_particle
+            && let Some(effects) = &mut self.effects
+        {
+            effects.spawn_effect_at(effect_id as i32, [-pos.x, pos.y, -pos.z])?;
+        }
         for hit in &step.hits {
             if let Some(item_id) = hit.stolen_player_item {
                 report.stolen_player_items.push(item_id);

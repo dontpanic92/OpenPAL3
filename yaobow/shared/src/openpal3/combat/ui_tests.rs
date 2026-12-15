@@ -7357,3 +7357,164 @@ fn item_menu_scrollbar_supports_arrow_clicks_thumb_drag_and_keyboard() {
     ctx.render();
     assert!(ui.item_scroll[0].first > 1);
 }
+
+#[test]
+fn skill_menu_scrollbar_supports_arrow_clicks_wheel_and_hover_offset() {
+    use crate::openpal3::{
+        loaders::stats::test_data_with_magic,
+        states::{magic::MagicState, stats::Resources},
+    };
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    let definitions: Vec<MagicDefinition> = (0..8u32)
+        .map(|idx| MagicDefinition {
+            id: 4101 + idx,
+            name: format!("特技{idx}"),
+            description: format!("前缀$特技说明{idx}"),
+            kind: 0,
+            qi_cost: 20,
+            usable_by: [true, false, false, false, false],
+            ..Default::default()
+        })
+        .collect();
+    let data = Rc::new(test_data_with_magic(&definitions));
+    let mut magic = MagicState::default();
+    for def in &definitions {
+        assert!(magic.learn(0, def.id, &data));
+    }
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = Default::default();
+    actors[0] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+            attack: 20,
+            defense: 10,
+            speed: 20,
+            luck: 10,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+        },
+    ));
+    actors[5] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+            attack: 10,
+            defense: 5,
+            speed: 10,
+            luck: 5,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+        },
+    ));
+    let battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
+    let commands = BattleCommands::new(battle);
+
+    let mut ui = BattleUi::default();
+    ui.spell_data = Some(Rc::clone(&data));
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.open_skill(&commands));
+
+    let mut ctx = imgui::Context::create();
+    ctx.set_ini_filename(None);
+    ctx.io_mut().display_size = [800., 600.];
+    ctx.io_mut().config_input_trickle_event_queue = false;
+    ctx.fonts().build_rgba32_texture();
+
+    let panel = spell_selection::SKILL_PANEL;
+    let list = spell_selection::SKILL_LIST;
+    let to_screen = |mx: f32, my: f32| [panel[0] + list[0] + mx, panel[1] + list[1] + my];
+
+    // Prime window geometry.
+    let down_arrow = to_screen(194., 89.);
+    ctx.io_mut().add_mouse_pos_event(down_arrow);
+    ui.draw_skill_menu(ctx.frame(), &commands, [false; 3], None, false);
+    ctx.render();
+
+    // 1. Click down-arrow -> scrolls first from 0 to 1 without selecting a skill.
+    ctx.io_mut().add_mouse_pos_event(down_arrow);
+    ui.draw_skill_menu(
+        ctx.frame(),
+        &commands,
+        [false; 3],
+        Some(spell_selection::SpellMouseInput {
+            clicked: true,
+            first_clicked: true,
+            held: true,
+        }),
+        false,
+    );
+    ctx.render();
+    assert_eq!(ui.skill_scroll.first, 1);
+    assert!(ui.selecting_skill);
+    assert!(!ui.selecting_target);
+
+    // 2. Hover visible row 4 (index 4 + first 1 = skill 5) -> description updates to "特技说明5".
+    ctx.io_mut()
+        .add_mouse_pos_event(to_screen(50., 4. + 4. * 19. + 5.));
+    ui.draw_skill_menu(
+        ctx.frame(),
+        &commands,
+        [false; 3],
+        Some(spell_selection::SpellMouseInput {
+            clicked: false,
+            first_clicked: false,
+            held: false,
+        }),
+        false,
+    );
+    ctx.render();
+    assert_eq!(ui.skill_hover, Some(5));
+    assert_eq!(ui.skill_description(), "特技说明5");
+
+    // 3. Click up-arrow -> scrolls first back to 0.
+    let up_arrow = to_screen(194., 8.);
+    ctx.io_mut().add_mouse_pos_event(up_arrow);
+    ui.draw_skill_menu(
+        ctx.frame(),
+        &commands,
+        [false; 3],
+        Some(spell_selection::SpellMouseInput {
+            clicked: true,
+            first_clicked: true,
+            held: true,
+        }),
+        false,
+    );
+    ctx.render();
+    assert_eq!(ui.skill_scroll.first, 0);
+
+    // 4. Mouse wheel down -> scrolls first to 1.
+    ctx.io_mut().add_mouse_pos_event(to_screen(50., 20.));
+    ctx.io_mut().add_mouse_wheel_event([0., -1.]);
+    ui.draw_skill_menu(
+        ctx.frame(),
+        &commands,
+        [false; 3],
+        Some(spell_selection::SpellMouseInput {
+            clicked: false,
+            first_clicked: false,
+            held: false,
+        }),
+        false,
+    );
+    ctx.render();
+    assert_eq!(ui.skill_scroll.first, 1);
+
+    // 5. Closing skill menu resets scroll offset.
+    ui.close_skill();
+    assert_eq!(ui.skill_scroll.first, 0);
+}

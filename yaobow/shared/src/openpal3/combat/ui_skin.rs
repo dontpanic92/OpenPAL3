@@ -762,6 +762,25 @@ impl BattleUiSkin {
         }
     }
 
+    pub(super) fn skill_scroll(&self, ui: &imgui::Ui, scale: f32, pieces: &[(usize, [i32; 4])]) {
+        let origin = ui.window_pos();
+        let list = super::spell_selection::SKILL_LIST;
+        for &(image, rect) in pieces {
+            self.image(
+                ui,
+                &self.spells.scroll[image],
+                [
+                    origin[0] + (list[0] + rect[0] as f32) * scale,
+                    origin[1] + (list[1] + rect[1] as f32) * scale,
+                    origin[0] + (list[0] + rect[2] as f32) * scale,
+                    origin[1] + (list[1] + rect[3] as f32) * scale,
+                ],
+                [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
+                u32::MAX,
+            );
+        }
+    }
+
     pub(super) fn skill_selection(&self, ui: &imgui::Ui, scale: f32, row: usize) {
         let origin = ui.window_pos();
         let list = super::spell_selection::SKILL_LIST;
