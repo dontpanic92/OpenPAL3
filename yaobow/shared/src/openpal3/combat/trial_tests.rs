@@ -299,7 +299,7 @@ fn run_trials(native_ui: bool) {
     let mut rejected = StoryBattleLifecycle::default();
     rejected.request([99999, 0, 0, 0, 0, 0], true).unwrap();
     let error = ActiveTrial::prepare(
-        &state,
+        &mut state,
         &scenes,
         context.frame(),
         *rejected.current().unwrap(),
@@ -1037,4 +1037,198 @@ fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
     );
     assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
     scenes.unload_all_scenes();
+}
+
+fn run_shipped_ordinary_world_encounter_trial(
+    game: crate::GameType,
+    asset_path: String,
+    scene_name: &str,
+    sub_scene: &str,
+) {
+    use radiance::comdef::IEntityExt;
+
+    let game_name = game.app_name();
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(asset_path, None)),
+        game,
+    ));
+    let data = assets.stats_data();
+    let mut persistent = PersistentState::new(game_name.to_owned());
+    for _ in 0..25 {
+        assert!(persistent.advance_level(0, &data));
+    }
+    persistent.stats_mut().fill_all_resources(&data);
+    let persistent = Rc::new(RefCell::new(persistent));
+    let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent);
+    state.story_battle_mut().enable_trial();
+    assert!(
+        state.combat_bgm(scene_name).is_some(),
+        "{game_name} {scene_name} should resolve a combat BGM from music.txt"
+    );
+
+    let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
+    let adventure = assets.load_scn(scene_name, sub_scene);
+    scenes.push_scene(adventure.clone());
+    adventure.set_active(true);
+
+    let scn_comp = scenes.scn_scene().unwrap();
+    let scn = scn_comp.inner::<ScnScene>();
+    // Find the first active monster (b1 == 2) with a valid enemy palette and move the controlled player into contact.
+    let (monster_pos, monster_entity) = scn
+        .scn_roles()
+        .iter()
+        .filter(|r| r.b1 == 2 && r.dw74 != 0)
+        .find_map(|r| {
+            let entity = scn.get_role_entity(r.index as i32)?;
+            let pos = entity.transform().borrow().position();
+            Some((pos, entity))
+        })
+        .expect("shipped dungeon scene must contain an active monster");
+    let player = scn
+        .get_role_entity(state.role_controlled())
+        .expect("controlled party leader must exist");
+    player.transform().borrow_mut().set_position(&monster_pos);
+    // Ensure a second monster exists if present so we can verify selective owner retirement.
+    let other_monster = scn
+        .scn_roles()
+        .iter()
+        .filter(|r| r.b1 == 2 && r.dw74 != 0)
+        .filter_map(|r| scn.get_role_entity(r.index as i32))
+        .find(|e| !std::ptr::eq(&**e, &*monster_entity));
+
+    let trigger = scn
+        .poll_world_encounter(&player, state.role_input_counter(), 0)
+        .expect("walking into a shipped monster must trigger a world encounter");
+    assert!(monster_entity.visible());
+    assert_ne!(trigger.palette, [0, 0, 0]);
+    assert!(trigger.count > 0);
+
+    let id = state
+        .request_ordinary_encounter(
+            trigger.count,
+            trigger.palette,
+            trigger.approach,
+            trigger.owner,
+        )
+        .expect("ordinary world encounter must enter battle");
+
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+    struct Textures;
+    impl radiance_scripting::TextureResolver for Textures {
+        fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(id as usize))
+        }
+    }
+    let cache =
+        radiance_scripting::services::texture_cache::ImguiTextureCache::new(Rc::new(UnusedFactory));
+    let skin = Rc::new(
+        super::super::ui_skin::BattleUiSkin::load(
+            &assets,
+            &radiance_scripting::services::sprite::SpriteUploader::new(&cache),
+            Rc::new(RefCell::new(Textures)),
+        )
+        .unwrap(),
+    );
+    let mut driver = StoryBattleTrial {
+        ui_skin: Some(skin),
+        ..StoryBattleTrial::default()
+    };
+
+    assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
+    context.render();
+    assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+    assert_eq!(driver.active.as_ref().unwrap().id, id);
+    assert!(!adventure.is_active());
+
+    // Drive battle to Victory via melee attacks.
+    for _ in 0..16000 {
+        if let Some(active) = &mut driver.active {
+            active.host.arena().scene.set_active(true);
+            if active.result.is_none()
+                && active.host.entry_finished()
+                && active.host.commands().ready_actors().any(|slot| slot == 0)
+                && !active.host.has_pending_presentations()
+                && active.host.select_source(0)
+            {
+                if let Some(target) = (5..11).find(|&slot| {
+                    active
+                        .host
+                        .commands()
+                        .battle()
+                        .actor(slot)
+                        .is_some_and(|a| a.vitals.enabled && a.vitals.current.hp > 0)
+                }) {
+                    assert!(active.host.select_attack_target(target));
+                }
+            }
+        }
+        driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+        context.render();
+        assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+        scenes.scene().unwrap().update(1. / 60.);
+        if driver.active.as_ref().is_some_and(|a| a.result.is_some()) {
+            break;
+        }
+    }
+    assert_eq!(
+        driver
+            .active
+            .as_ref()
+            .and_then(|a| a.result.as_ref().map(|(o, _)| *o)),
+        Some(BattleOutcome::Victory),
+        "{game_name} ordinary world encounter should reach Victory"
+    );
+
+    // Dismiss native victory UI and verify scene restore + selective monster retirement.
+    context.io_mut().add_key_event(imgui::Key::Enter, true);
+    driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
+    context.render();
+    context.io_mut().add_key_event(imgui::Key::Enter, false);
+    for _ in 0..1000 {
+        driver.update(&mut state, &scenes, context.frame(), 0.1);
+        context.render();
+        assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+        if driver.active.is_none() {
+            break;
+        }
+    }
+    assert!(driver.active.is_none());
+    assert!(adventure.is_active());
+    assert!(
+        !monster_entity.visible(),
+        "{game_name} defeated world monster must be retired after battle settlement"
+    );
+    if let Some(other) = other_monster {
+        assert!(
+            other.visible(),
+            "{game_name} other uninvolved monsters must remain active"
+        );
+    }
+    scenes.unload_all_scenes();
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3_ASSET_PATH"]
+fn shipped_pal3_ordinary_world_encounter_polls_battles_and_retires_monster() {
+    run_shipped_ordinary_world_encounter_trial(
+        crate::GameType::PAL3,
+        std::env::var("PAL3_ASSET_PATH").unwrap(),
+        "m02",
+        "1",
+    );
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_ordinary_world_encounter_polls_battles_and_retires_monster() {
+    run_shipped_ordinary_world_encounter_trial(
+        crate::GameType::PAL3A,
+        std::env::var("PAL3A_ASSET_PATH").unwrap(),
+        "m01",
+        "1",
+    );
 }

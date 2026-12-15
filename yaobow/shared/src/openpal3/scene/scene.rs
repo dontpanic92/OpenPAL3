@@ -16,7 +16,8 @@ use crate::openpal3::comdef::IRoleController;
 use crate::openpal3::loaders::nav_loader::{NavFile, NavMapPoint};
 use crate::openpal3::loaders::scn_loader::{ScnFile, ScnNode};
 use crate::openpal3::scene::{
-    EncounterRoleOwner, RoleAnimationRepeatMode, RoleController, RoleState,
+    EncounterRoleOwner, MonsterAiConfig, MonsterAiState, RoleAnimationRepeatMode, RoleController,
+    RoleState,
 };
 use crate::openpal3::states::persistent_state::PersistentState;
 use crosscom::ComRc;
@@ -216,9 +217,9 @@ impl ScnScene {
 
     pub(crate) fn bind_role_presence(&self, state: &mut PersistentState) {
         if self.nav.native {
+            let entities = self.source_role_entities.borrow();
             state.bind_scene_role_presence(
-                self.source_role_entities
-                    .borrow()
+                entities
                     .iter()
                     .map(|entity| {
                         let controller = RoleController::get_role_controller(entity.clone()?)?;
@@ -226,25 +227,61 @@ impl ScnScene {
                     })
                     .collect(),
             );
+            state.bind_scene_role_states(
+                entities
+                    .iter()
+                    .map(|entity| {
+                        let controller = RoleController::get_role_controller(entity.clone()?)?;
+                        Some(
+                            crate::openpal3::states::persistent_state::SceneRoleStateBinding::Live(
+                                controller,
+                            ),
+                        )
+                    })
+                    .collect(),
+            );
         }
     }
 
-    /// File checkpoints restore this byte before entry scripts, never on ordinary reentry.
+    /// File checkpoints restore current-scene role state before entry scripts,
+    /// never on ordinary reentry (`0x41bca0`).
     pub(crate) fn restore_role_presence(&self, state: &PersistentState) -> anyhow::Result<()> {
-        let Some(saved) = state.scene_role_presence() else {
+        let saved_presence = state.scene_role_presence();
+        let saved_states = state.scene_role_states();
+        if saved_presence.is_none() && saved_states.is_none() {
             return Ok(());
-        };
+        }
         let entities = self.source_role_entities.borrow();
-        anyhow::ensure!(
-            self.nav.native && saved.len() == entities.len(),
-            "Saved role-presence source count does not match the loaded scene"
-        );
-        for (entity, presence) in entities.iter().zip(saved) {
-            if let (Some(entity), Some(presence)) = (entity, presence) {
-                if let Some(controller) = RoleController::get_role_controller(entity.clone()) {
-                    controller
-                        .inner::<RoleController>()
-                        .set_native_presence(u32::from(presence.get() as u8));
+        if let Some(saved) = saved_presence {
+            anyhow::ensure!(
+                self.nav.native && saved.len() == entities.len(),
+                "Saved role-presence source count does not match the loaded scene"
+            );
+        }
+        if let Some(saved) = saved_states.as_ref() {
+            anyhow::ensure!(
+                self.nav.native && saved.len() == entities.len(),
+                "Saved role-state source count does not match the loaded scene"
+            );
+        }
+        if let Some(saved) = saved_states {
+            for (entity, saved_role) in entities.iter().zip(&saved) {
+                if let (Some(entity), Some(saved_role)) = (entity, saved_role) {
+                    if let Some(controller) = RoleController::get_role_controller(entity.clone()) {
+                        controller
+                            .inner::<RoleController>()
+                            .restore_native_role_state(saved_role);
+                    }
+                }
+            }
+        } else if let Some(saved) = saved_presence {
+            for (entity, presence) in entities.iter().zip(saved) {
+                if let (Some(entity), Some(presence)) = (entity, presence) {
+                    if let Some(controller) = RoleController::get_role_controller(entity.clone()) {
+                        controller
+                            .inner::<RoleController>()
+                            .set_native_presence(u32::from(presence.get() as u8));
+                    }
                 }
             }
         }
@@ -1880,6 +1917,11 @@ impl ScnScene {
         &self.scn_name
     }
 
+    #[cfg(test)]
+    pub(crate) fn scn_roles(&self) -> &[crate::openpal3::loaders::scn_loader::ScnRole] {
+        &self.scn_file.roles
+    }
+
     pub(crate) fn prepare_bee(&self) -> bool {
         if self.asset_mgr.game() != crate::GameType::PAL3 {
             return false;
@@ -2312,6 +2354,94 @@ impl ScnScene {
         ))
     }
 
+    /// Number of active scene mechanisms currently blocking world-encounter
+    /// contact via native `0x42c1c0` `NodeWaitState`.
+    pub fn encounter_blocking_node_count(&self) -> i32 {
+        self.mechanisms
+            .borrow()
+            .iter()
+            .filter(|m| !m.node_wait_state().complete())
+            .count() as i32
+    }
+
+    /// Evaluate all loaded world-monster roles (`b1 == 2`) against the
+    /// controlled player using native `0x417420` `EncounterContact` and
+    /// `0x411f60` `EncounterOwnerState`.
+    pub fn poll_world_encounter(
+        &self,
+        player: &ComRc<IEntity>,
+        role_input_counter: i32,
+        script_blocking_count: i32,
+    ) -> Option<WorldEncounterTrigger> {
+        use crate::openpal3::combat::encounters::{
+            ContactActor, EncounterContact, EncounterOwnerState,
+        };
+        if !self.nav.native {
+            return None;
+        }
+        let player_rc = RoleController::get_role_controller(player.clone())?;
+        let player_ctrl = player_rc.inner::<RoleController>();
+        let player_pos = player.transform().borrow().position();
+        let player_actor = ContactActor {
+            position: [player_pos.x, player_pos.y, player_pos.z],
+            forward: player_ctrl.forward_vector(),
+            radius: player_ctrl.encounter_radius(),
+            logical_height: player_pos.y,
+        };
+        let node_blocking = self.encounter_blocking_node_count();
+        let sources = self.source_role_entities.borrow();
+        for (source_ordinal, role) in self.scn_file.roles.iter().enumerate() {
+            if role.b1 != 2 {
+                continue;
+            }
+            let count = (role.path_mode & 0xff) as u8;
+            let palette = [role.dw74, role.dw78, role.dw7c];
+            if count == 0 || palette == [0; 3] {
+                continue;
+            }
+            let Some(Some(enemy_entity)) = sources.get(source_ordinal) else {
+                continue;
+            };
+            if std::ptr::eq(&**enemy_entity, &**player) {
+                continue;
+            }
+            let Some(enemy_rc) = RoleController::get_role_controller(enemy_entity.clone()) else {
+                continue;
+            };
+            let enemy_ctrl = enemy_rc.inner::<RoleController>();
+            let enemy_pos = enemy_entity.transform().borrow().position();
+            let enemy_actor = ContactActor {
+                position: [enemy_pos.x, enemy_pos.y, enemy_pos.z],
+                forward: enemy_ctrl.forward_vector(),
+                radius: enemy_ctrl.encounter_radius(),
+                logical_height: enemy_pos.y,
+            };
+            let owner_state = EncounterOwnerState {
+                presence: enemy_ctrl.presence(),
+            };
+            let contact = EncounterContact {
+                enemy: enemy_actor,
+                player: Some(player_actor),
+                enemy_enabled: enemy_ctrl.is_active(),
+                role_input_counter,
+                player_action: 0,
+                game_mode: 2,
+                blocking_counts: [node_blocking, script_blocking_count],
+            };
+            if let Some(approach) = owner_state.approach(contact) {
+                let owner = EncounterRoleOwner::new(enemy_rc);
+                return Some(WorldEncounterTrigger {
+                    source_ordinal,
+                    count,
+                    palette,
+                    approach,
+                    owner,
+                });
+            }
+        }
+        None
+    }
+
     /// All role entities currently in the scene (named `ROLE_<n>`).
     pub fn role_entities(&self) -> Vec<ComRc<IEntity>> {
         self.scene
@@ -2335,7 +2465,12 @@ impl ScnScene {
                 None => continue,
             };
             let controller = rc.inner::<RoleController>();
-            if !controller.has_patrol() || (self.nav.native && !controller.is_active()) {
+            if !controller.has_patrol()
+                || (self.nav.native && !controller.is_active())
+                || controller
+                    .monster_ai()
+                    .is_some_and(|(_, state)| state != MonsterAiState::Patrol)
+            {
                 continue;
             }
             let target = match controller.patrol_target() {
@@ -2381,6 +2516,169 @@ impl ScnScene {
                 .look_at(&look_at)
                 .set_position(&new_position);
             controller.walk();
+        }
+    }
+
+    /// Advance world-monster AI (`b1 == 2`) by `delta_sec` following native
+    /// `0x417420..0x41764e` (Patrol -> Chase via `MonsterAcquisition` ->
+    /// ReturnHome past `return_radius` -> Patrol; Paused when
+    /// `role_input_counter <= 0`).
+    pub fn step_monsters(&self, delta_sec: f32, player: &ComRc<IEntity>, role_input_counter: i32) {
+        use crate::openpal3::combat::encounters::MonsterAcquisition;
+
+        let player_pos = player.transform().borrow().position();
+        let player_layer = RoleController::get_role_controller(player.clone())
+            .map(|rc| rc.inner::<RoleController>().nav_layer())
+            .unwrap_or(0);
+        let dt = delta_sec.max(0.);
+
+        for (source_ordinal, source) in self.scn_file.roles.iter().enumerate() {
+            if source.b1 != 2 {
+                continue;
+            }
+            let Some(entity) = self
+                .source_role_entities
+                .borrow()
+                .get(source_ordinal)
+                .and_then(|slot| slot.as_ref())
+                .cloned()
+            else {
+                continue;
+            };
+            if std::ptr::eq(&*entity, &**player) {
+                continue;
+            }
+            let Some(rc) = RoleController::get_role_controller(entity.clone()) else {
+                continue;
+            };
+            let controller = rc.inner::<RoleController>();
+            if !controller.is_active() {
+                continue;
+            }
+            let Some((config, ai_state)) = controller.monster_ai() else {
+                continue;
+            };
+            let layer = controller.nav_layer();
+            let pos = entity.transform().borrow().position();
+            let acquisition = MonsterAcquisition {
+                position: [pos.x, pos.y, pos.z],
+                forward: controller.forward_vector(),
+                target: Some([player_pos.x, player_pos.y, player_pos.z]),
+                same_layer: layer == player_layer,
+                disabled: false,
+                home: config.home,
+                return_radius: config.return_radius,
+                sight_radius: config.sight_radius,
+            };
+            let visible = || {
+                let start = self.scene_coord_to_nav_coord(layer, &pos);
+                let end = self.scene_coord_to_nav_coord(layer, &player_pos);
+                super::script_path::script_line_visible(
+                    (start.0 as i32, start.1 as i32),
+                    (end.0 as i32, end.1 as i32),
+                    |(x, z)| {
+                        if x < 0 || z < 0 {
+                            return None;
+                        }
+                        self.nav.get(layer, x, z).map(|cell| {
+                            ScriptPathCell::from_object(
+                                cell.distance_to_border.min(u32::from(u8::MAX)) as u8,
+                                None,
+                            )
+                        })
+                    },
+                )
+            };
+
+            let move_toward = |target: Vec3, speed: f32, run: bool| -> bool {
+                let dx = target.x - pos.x;
+                let dz = target.z - pos.z;
+                let dist = (dx * dx + dz * dz).sqrt();
+                let step = speed * dt;
+                if dist <= step.max(1.0) {
+                    return true;
+                }
+                let dir = Vec3::new(dx / dist, 0., dz / dist);
+                let mut next = Vec3::add(&pos, &Vec3::scalar_mul(step, &dir));
+                if self.nav.native {
+                    if let Some(placed) = controller.place_script_position(next) {
+                        next = placed;
+                    } else {
+                        next.y = self.nav.role_ground_height(layer, &next) + 1.;
+                    }
+                } else {
+                    let nav_coord = self.scene_coord_to_nav_coord(layer, &next);
+                    next.y = self.get_height(layer, nav_coord);
+                }
+                let look_at = Vec3::new(target.x, next.y, target.z);
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .look_at(&look_at)
+                    .set_position(&next);
+                if run {
+                    controller.run();
+                } else {
+                    controller.walk();
+                }
+                false
+            };
+
+            match ai_state {
+                MonsterAiState::Patrol => {
+                    if acquisition.acquired(visible) {
+                        controller.set_monster_ai_state(MonsterAiState::Chase);
+                    } else if role_input_counter <= 0 {
+                        controller.idle();
+                        controller.set_monster_ai_state(MonsterAiState::Paused);
+                    }
+                }
+                MonsterAiState::Chase => {
+                    if role_input_counter <= 0 {
+                        controller.idle();
+                        controller.set_monster_ai_state(MonsterAiState::Paused);
+                        continue;
+                    }
+                    let speed = if config.chase_speed > f32::EPSILON {
+                        config.chase_speed
+                    } else {
+                        120.
+                    };
+                    move_toward(player_pos, speed, true);
+                    let after = entity.transform().borrow().position();
+                    let home_dx = after.x - config.home[0];
+                    let home_dz = after.z - config.home[1];
+                    let home_dist = (home_dx * home_dx + home_dz * home_dz).sqrt();
+                    if config.return_radius > 0. && home_dist > config.return_radius {
+                        controller.set_monster_ai_state(MonsterAiState::ReturnHome);
+                    }
+                }
+                MonsterAiState::ReturnHome => {
+                    if role_input_counter <= 0 {
+                        controller.idle();
+                        controller.set_monster_ai_state(MonsterAiState::Paused);
+                        continue;
+                    }
+                    if acquisition.acquired(visible) {
+                        controller.set_monster_ai_state(MonsterAiState::Chase);
+                        continue;
+                    }
+                    let home_target = Vec3::new(config.home[0], pos.y, config.home[1]);
+                    let speed = if config.walk_speed > f32::EPSILON {
+                        config.walk_speed
+                    } else {
+                        80.
+                    };
+                    if move_toward(home_target, speed, false) {
+                        controller.set_monster_ai_state(MonsterAiState::Patrol);
+                    }
+                }
+                MonsterAiState::Paused => {
+                    if role_input_counter > 0 {
+                        controller.set_monster_ai_state(MonsterAiState::ReturnHome);
+                    }
+                }
+            }
         }
     }
 
@@ -2803,10 +3101,27 @@ impl ScnScene {
                         role.move_speed as f32,
                     );
                 }
+                if role.b1 == 2 {
+                    let scene_cfg = load_monster_scene_config(&self.asset_mgr);
+                    let stats = self.asset_mgr.stats_data();
+                    let role_def = stats.combat_role(role.dw74);
+                    let range_class = role_def.map(|d| d.walk_range_class).unwrap_or(1);
+                    let walk_class = role_def.map(|d| d.free_speed_class).unwrap_or(1);
+                    let chase_class = role_def.map(|d| d.chase_speed_class).unwrap_or(1);
+                    let walk_range = scene_cfg.walk_range(range_class);
+                    rc.set_monster_ai(MonsterAiConfig {
+                        home: [role.position_x, role.position_z],
+                        return_radius: scene_cfg.attack_range * walk_range,
+                        sight_radius: scene_cfg.find_radius_l,
+                        walk_speed: scene_cfg.walk_speed(walk_class),
+                        chase_speed: scene_cfg.attack_speed(chase_class),
+                    });
+                }
                 if role.sce_proc_id != 0 {
                     rc.set_proc_id(role.sce_proc_id as i32);
                 }
                 if self.nav.native {
+                    rc.set_native_movement_mode(role.dw58);
                     rc.set_script_height_navigation(self.nav.clone());
                     rc.set_script_movement_source(role.b1, role.move_speed);
                     let physical = Vec3::new(role.position_x, 0., role.position_z);
@@ -2836,6 +3151,112 @@ impl ScnScene {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct MonsterSceneConfig {
+    walk_range: [f32; 3],
+    walk_speed: [f32; 3],
+    find_radius_l: f32,
+    attack_speed: [f32; 3],
+    attack_range: f32,
+}
+
+impl Default for MonsterSceneConfig {
+    fn default() -> Self {
+        Self {
+            walk_range: [120., 240., 360.],
+            walk_speed: [45., 65., 85.],
+            find_radius_l: 240.,
+            attack_speed: [90., 120., 150.],
+            attack_range: 1.5,
+        }
+    }
+}
+
+impl MonsterSceneConfig {
+    fn walk_range(&self, class: u8) -> f32 {
+        match class {
+            1 => self.walk_range[0],
+            2 => self.walk_range[1],
+            3 => self.walk_range[2],
+            _ => 0.,
+        }
+    }
+
+    fn walk_speed(&self, class: u8) -> f32 {
+        match class {
+            1 => self.walk_speed[0],
+            2 => self.walk_speed[1],
+            3 => self.walk_speed[2],
+            _ => self.walk_speed[0],
+        }
+    }
+
+    fn attack_speed(&self, class: u8) -> f32 {
+        match class {
+            1 => self.attack_speed[0],
+            2 => self.attack_speed[1],
+            3 => self.attack_speed[2],
+            _ => self.attack_speed[0],
+        }
+    }
+}
+
+fn parse_monster_scene_config(text: &str) -> MonsterSceneConfig {
+    let mut cfg = MonsterSceneConfig::default();
+    let mut in_monster = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with("//") {
+            continue;
+        }
+        let upper = line.to_ascii_uppercase();
+        if upper.starts_with("BEGIN") && upper.contains("MONSTER") {
+            in_monster = true;
+            continue;
+        }
+        if in_monster && upper.starts_with("END") {
+            break;
+        }
+        if !in_monster {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        let Some(val_str) = parts.next() else {
+            continue;
+        };
+        let Ok(val) = val_str.trim_matches(&['$', '&'][..]).parse::<f32>() else {
+            continue;
+        };
+        match key {
+            "WalkRangeS" => cfg.walk_range[0] = val,
+            "WalkRangeM" => cfg.walk_range[1] = val,
+            "WalkRangeL" => cfg.walk_range[2] = val,
+            "WalkSpeedS" => cfg.walk_speed[0] = val,
+            "WalkSpeedM" => cfg.walk_speed[1] = val,
+            "WalkSpeedL" => cfg.walk_speed[2] = val,
+            "FindRadiusL" => cfg.find_radius_l = val,
+            "AttackSpeedS" => cfg.attack_speed[0] = val,
+            "AttackSpeedM" => cfg.attack_speed[1] = val,
+            "AttackSpeedL" => cfg.attack_speed[2] = val,
+            "AttackRange" => cfg.attack_range = val,
+            _ => {}
+        }
+    }
+    cfg
+}
+
+fn load_monster_scene_config(asset_mgr: &AssetManager) -> MonsterSceneConfig {
+    use common::store_ext::StoreExt2;
+
+    asset_mgr
+        .vfs()
+        .read_to_end_from_gbk("/basedata/basedata/datascript/scene.txt")
+        .map(|text| parse_monster_scene_config(&text))
+        .unwrap_or_default()
+}
 
 struct ScnNodeTypes;
 impl ScnNodeTypes {
@@ -3213,6 +3634,14 @@ pub struct LadderTrigger {
 
 #[allow(dead_code)]
 pub struct TriggerTarget {}
+
+pub struct WorldEncounterTrigger {
+    pub source_ordinal: usize,
+    pub count: u8,
+    pub palette: [u32; 3],
+    pub approach: crate::openpal3::combat::encounters::EncounterApproach,
+    pub owner: EncounterRoleOwner,
+}
 
 pub enum LadderTestResult {
     SceProc(u32),

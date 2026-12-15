@@ -169,7 +169,7 @@ impl StoryBattleTrial {
 
 impl ActiveTrial {
     fn prepare(
-        state: &GlobalState,
+        state: &mut GlobalState,
         scenes: &ComRc<ISceneManager>,
         ui: &Ui,
         request: StoryBattleRequest,
@@ -187,17 +187,30 @@ impl ActiveTrial {
         let data = assets.stats_data();
         let mut setup = {
             let persistent = state.persistent_state();
-            let mut setup = BattleSetup::new(
-                persistent.party(),
-                persistent.stats(),
-                persistent.magic(),
-                &data,
-                request.enemies,
-                Opening::Normal,
-                // Asset fixtures need reproducible outcomes; live battles stay random.
-                CombatRng::new(if cfg!(test) { 6 } else { rand::random() }),
-                persistent.money(),
-            )
+            // Asset fixtures need reproducible outcomes; live battles stay random.
+            let rng = CombatRng::new(if cfg!(test) { 6 } else { rand::random() });
+            let mut setup = match request.ordinary_approach {
+                Some(approach) => BattleSetup::ordinary(
+                    persistent.party(),
+                    persistent.stats(),
+                    persistent.magic(),
+                    &data,
+                    request.enemies,
+                    approach,
+                    rng,
+                    persistent.money(),
+                ),
+                None => BattleSetup::new(
+                    persistent.party(),
+                    persistent.stats(),
+                    persistent.magic(),
+                    &data,
+                    request.enemies,
+                    Opening::Normal,
+                    rng,
+                    persistent.money(),
+                ),
+            }
             .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?;
             let favor = persistent.battle_fields().favor;
             for (role, value) in favor.into_iter().enumerate() {
@@ -211,6 +224,7 @@ impl ActiveTrial {
         let config = ArenaConfig::load(&assets)?;
         let terrain = scn.combat_terrain_at_role(state.role_controlled());
         let selection = config.select(scn.name(), scn.sub_name(), terrain)?;
+        state.play_combat_bgm(scn.name());
         let [width, height] = ui.io().display_size;
         let (mut arena, entry) = BattleArena::load_ordinary_entry(
             &assets,

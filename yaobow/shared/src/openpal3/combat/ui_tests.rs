@@ -7025,3 +7025,161 @@ fn skill_list_to_command_execution_and_cancel_roundtrip() {
     assert_eq!(commands.battle().actor(1).unwrap().vitals.current.hp, 150);
     assert_eq!(commands.battle().actor(0).unwrap().vitals.current.qi, 30);
 }
+
+#[test]
+fn mid_selection_seal_cancels_matching_target_picking_and_clears_highlights() {
+    let (data, mut commands) = spell_commands();
+    let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.io_mut().add_mouse_pos_event([700., 100.]);
+    context.fonts().build_rgba32_texture();
+
+    // Case 1: magic_sealed cancels Spell target-picking (0x4fd805..0x4fd81c),
+    // while item_sealed does NOT cancel Spell target-picking.
+    let mut ui = BattleUi::default();
+    ui.enable_player_spells(data.clone());
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.open_spells(&commands));
+    assert!(ui.begin_spell(&commands, 301));
+    assert!(ui.selecting_target);
+
+    let mut enemy_hit = [false; ACTOR_SLOTS];
+    enemy_hit[5] = true;
+    commands
+        .battle_mut()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .item_sealed = true;
+    ui.draw_with_actor_idle(
+        context.frame(),
+        &commands,
+        &names,
+        [true; ACTOR_SLOTS],
+        true,
+        Some(enemy_hit),
+    );
+    context.render();
+    assert!(
+        ui.selecting_target,
+        "item_sealed must not cancel spell target picking"
+    );
+    assert_eq!(ui.target, Some(5));
+
+    commands
+        .battle_mut()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .magic_sealed = true;
+    ui.draw_with_actor_idle(
+        context.frame(),
+        &commands,
+        &names,
+        [true; ACTOR_SLOTS],
+        true,
+        Some(enemy_hit),
+    );
+    context.render();
+    assert!(
+        !ui.selecting_target,
+        "magic_sealed must cancel spell target picking"
+    );
+    assert!(ui.selecting_spell);
+    assert_eq!(ui.target, None);
+    assert_eq!(ui.selected_scene_actors(&commands), [false; ACTOR_SLOTS]);
+    assert_eq!(ui.selected_scene_labels(&commands), [false; ACTOR_SLOTS]);
+
+    // Case 2: item_sealed cancels Item target-picking (0x4fd7ee..0x4fd803),
+    // while magic_sealed does NOT cancel Item target-picking.
+    let mut item = fileformats::pal3::gdb::ItemDefinition::default();
+    item.id = 6301;
+    item.name = "止血草".into();
+    item.category = 1;
+    item.use_context = 1;
+    item.use_scope = 1;
+    item.amounts[0] = 50;
+    let item_data = Rc::new(crate::openpal3::loaders::stats::test_data_with_items(&[
+        item,
+    ]));
+    let mut inventory = crate::openpal3::states::inventory::InventoryState::default();
+    inventory.add_stack(6301, 2);
+
+    commands
+        .battle_mut()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .item_sealed = false;
+    commands
+        .battle_mut()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .magic_sealed = true;
+    let mut ui = BattleUi::default();
+    ui.enable_player_spells(item_data);
+    ui.set_inventory(inventory);
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.open_item(&commands));
+    assert!(ui.begin_item(&commands, 6301));
+    assert!(ui.selecting_target);
+
+    ui.draw_with_actor_idle(
+        context.frame(),
+        &commands,
+        &names,
+        [true; ACTOR_SLOTS],
+        true,
+        Some([false; ACTOR_SLOTS]),
+    );
+    context.render();
+    assert!(
+        ui.selecting_target,
+        "magic_sealed must not cancel item target picking"
+    );
+
+    commands
+        .battle_mut()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .item_sealed = true;
+    ui.draw_with_actor_idle(
+        context.frame(),
+        &commands,
+        &names,
+        [true; ACTOR_SLOTS],
+        true,
+        Some([false; ACTOR_SLOTS]),
+    );
+    context.render();
+    assert!(
+        !ui.selecting_target,
+        "item_sealed must cancel item target picking"
+    );
+    assert!(ui.selecting_item);
+    assert_eq!(ui.selected_scene_actors(&commands), [false; ACTOR_SLOTS]);
+}
+
+#[test]
+fn single_target_face_pair_matches_native_single_vs_group_mode() {
+    let (data, commands) = spell_commands();
+    let mut ui = BattleUi::default();
+    ui.enable_player_spells(data);
+    assert!(ui.select_source(&commands, 0));
+    assert_eq!(ui.single_target_face_pair(&commands), None);
+
+    // Single-target physical attack -> faces hovered enemy slot 5.
+    assert!(ui.begin_attack(&commands));
+    assert_eq!(ui.single_target_face_pair(&commands), Some((0, 5)));
+
+    // Single-target spell (301, target_mode=3) -> faces hovered enemy slot 5.
+    ui.back();
+    assert!(ui.open_spells(&commands));
+    assert!(ui.begin_spell(&commands, 301));
+    assert_eq!(ui.single_target_face_pair(&commands), Some((0, 5)));
+
+    // Group-target spell (331, target_mode=4) -> native jumps to 0x4fd5b0, skips FaceTo.
+    ui.back();
+    assert!(ui.open_spells(&commands));
+    assert!(ui.begin_spell(&commands, 331));
+    assert_eq!(ui.single_target_face_pair(&commands), None);
+}

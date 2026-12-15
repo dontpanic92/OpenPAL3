@@ -84,7 +84,8 @@ pub struct RoleDefinition {
     pub attack_elements: [i32; 5],
     pub experience: i32,
     pub normal_attack: u32,
-    /// World locomotion selectors at 0x2f3/0x2f4, not numeric speeds.
+    /// World locomotion selectors at 0x2f1/0x2f3/0x2f4, not numeric speeds.
+    pub walk_range_class: u8,
     pub free_speed_class: u8,
     pub chase_speed_class: u8,
     pub spells: [u32; 4],
@@ -142,6 +143,7 @@ pub fn read_roles(bytes: &[u8]) -> io::Result<Vec<RoleDefinition>> {
                 attack_elements: std::array::from_fn(|i| integer(0x244 + i * 4)),
                 experience: integer(0x2e4),
                 normal_attack: integer(0x2ec) as u32,
+                walk_range_class: record[0x2f1],
                 free_speed_class: record[0x2f3],
                 chase_speed_class: record[0x2f4],
                 spells: std::array::from_fn(|i| integer(0x2f8 + i * 4) as u32),

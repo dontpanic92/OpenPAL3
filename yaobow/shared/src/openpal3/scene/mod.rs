@@ -31,8 +31,8 @@ pub(crate) use role_controller::actor_animation_tests::{
     fixture_for_game as role_action_fixture_for_game,
 };
 pub use role_controller::{
-    EncounterRoleOwner, RoleAnimationRepeatMode, RoleController, RoleState,
-    create_animated_mesh_from_mv3, create_mv3_entity,
+    EncounterRoleOwner, MonsterAiConfig, MonsterAiState, RoleAnimationRepeatMode, RoleController,
+    RoleState, SavedSceneRole, create_animated_mesh_from_mv3, create_mv3_entity,
 };
 #[cfg(test)]
 pub(crate) use scene::encounter_owner_tests::fixture as encounter_owner_fixture;

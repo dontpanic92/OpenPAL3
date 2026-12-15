@@ -605,6 +605,70 @@ impl BattleUi {
         })
     }
 
+    /// Native `0x4fd570..0x4fd5ab`: during single-target picking (not group/all
+    /// target modes), returns `(source, target)` so the host rotates `source`
+    /// toward `target` via `Role::FaceTo` (`0x50a2b0`) whenever `source` is idle.
+    pub(super) fn single_target_face_pair(
+        &self,
+        commands: &BattleCommands,
+    ) -> Option<(usize, usize)> {
+        if !self.selecting_target
+            || self.pending.is_some()
+            || self.source_cancel_frames.is_some()
+            || matches!(
+                self.target_frame,
+                NativeTargetFrame::SpellQueued
+                    | NativeTargetFrame::Opening
+                    | NativeTargetFrame::Completed(_)
+            )
+        {
+            return None;
+        }
+        let source = self.source?;
+        let anchor = self.target?;
+        let target = if let Some(spell) = self.spell {
+            let def = self.spell_data.as_ref()?.magic(spell)?;
+            let can_revive = def.kind == 1 && def.conditions[24] == 2;
+            match spell_selection::targets_with_revive(
+                commands.battle(),
+                def.target_mode,
+                anchor,
+                can_revive,
+            ) {
+                Some(SpellTargets::Single(target)) => target,
+                _ => return None,
+            }
+        } else if let Some(item) = self.item {
+            let def = self.spell_data.as_ref()?.item(item)?;
+            let can_revive = def.category == 1 && def.conditions[24] == 2;
+            match spell_selection::targets_with_revive(
+                commands.battle(),
+                def.use_scope,
+                anchor,
+                can_revive,
+            ) {
+                Some(SpellTargets::Single(target)) => target,
+                _ => return None,
+            }
+        } else if let Some(skill) = self.skill {
+            let def = self.spell_data.as_ref()?.magic(skill)?;
+            let can_revive = matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2;
+            match spell_selection::targets_with_revive(
+                commands.battle(),
+                def.target_mode,
+                anchor,
+                can_revive,
+            ) {
+                Some(SpellTargets::Single(target)) => target,
+                _ => return None,
+            }
+        } else {
+            Self::validate_attack_selection(commands, source, anchor).ok()?;
+            anchor
+        };
+        Some((source, target))
+    }
+
     pub(super) fn selected_scene_labels(&self, commands: &BattleCommands) -> [bool; ACTOR_SLOTS] {
         if self.source_cancel_frames.is_some() {
             return [false; ACTOR_SLOTS];
@@ -2210,8 +2274,14 @@ impl BattleUi {
             .map(|font| ui.push_font(font));
         self.draw_party_panel(ui, commands, names, actor_idle, height);
         if skip_controls {
-            if self.selecting_spell && self.skin.is_some() {
-                self.draw_spell_menu(ui, commands, [false; 3], None, false);
+            if self.skin.is_some() {
+                if self.selecting_spell {
+                    self.draw_spell_menu(ui, commands, [false; 3], None, false);
+                } else if self.selecting_skill {
+                    self.draw_skill_menu(ui, commands, [false; 3], None, false);
+                } else if self.selecting_item {
+                    self.draw_item_menu(ui, commands, [false; 3], None, false);
+                }
             }
             return;
         }
@@ -2359,6 +2429,10 @@ impl BattleUi {
                 self.back();
                 if self.selecting_spell {
                     self.open_spells(commands);
+                } else if self.selecting_item {
+                    self.open_item(commands);
+                } else if self.selecting_skill {
+                    self.open_skill(commands);
                 } else {
                     self.target_frame = NativeTargetFrame::Returning;
                 }
@@ -2368,8 +2442,18 @@ impl BattleUi {
         if self.source.is_none() || self.selecting_target || self.selecting_spell {
             self.command_source = None;
         }
-        let target_cancel =
-            !skip_controls && self.selecting_target && (cancel_key || right_mouse.first_clicked);
+        // Native `0x4fd7ea..0x4fd81c`: mid-selection seal cancels Item (`0x106`, state 16)
+        // or Spell (`0x105`, state 15) target picking and clears all target highlights.
+        let sealed_target_cancel = self
+            .source
+            .and_then(|slot| commands.battle().actor(slot))
+            .is_some_and(|actor| {
+                (self.item.is_some() && actor.item_sealed)
+                    || (self.spell.is_some() && actor.magic_sealed)
+            });
+        let target_cancel = !skip_controls
+            && self.selecting_target
+            && (cancel_key || right_mouse.first_clicked || sealed_target_cancel);
         // The native wheel ignores 0x80; spell cancellation is arbitrated before its children.
         if self.skin.is_none()
             && !self.selecting_target
@@ -3189,12 +3273,12 @@ impl BattleUi {
             if input.first_clicked {
                 let row = &rows[selected];
                 if row.enabled && self.skill_availability(commands, row.definition.id).is_ok() {
-                    if self.skin.is_some() {
+                    if self.begin_skill(commands, row.definition.id) && self.skin.is_some() {
                         self.audio.push(super::audio_playback::AudioCue {
                             name: "wa002".into(),
                         });
+                        self.target_frame = NativeTargetFrame::SpellQueued;
                     }
-                    self.begin_skill(commands, row.definition.id);
                     return true;
                 } else if self.skin.is_some() {
                     self.audio.push(super::audio_playback::AudioCue {
@@ -3227,12 +3311,12 @@ impl BattleUi {
                 if let Some(selected) = self.skill_hover {
                     let row = &rows[selected];
                     if row.enabled && self.skill_availability(commands, row.definition.id).is_ok() {
-                        if self.skin.is_some() {
+                        if self.begin_skill(commands, row.definition.id) && self.skin.is_some() {
                             self.audio.push(super::audio_playback::AudioCue {
                                 name: "wa002".into(),
                             });
+                            self.target_frame = NativeTargetFrame::SpellQueued;
                         }
-                        self.begin_skill(commands, row.definition.id);
                         return true;
                     } else if self.skin.is_some() {
                         self.audio.push(super::audio_playback::AudioCue {
@@ -3550,6 +3634,7 @@ impl BattleUi {
                 self.audio.push(super::audio_playback::AudioCue {
                     name: "wa002".into(),
                 });
+                self.target_frame = NativeTargetFrame::SpellQueued;
             }
             return true;
         }

@@ -793,6 +793,43 @@ impl AdventureDirectorProps {
                 .step_patrols(delta_sec);
         }
 
+        if self.sce_vm.global_state().story_battle().trial_enabled()
+            && !self.sce_vm.global_state().story_battle().suspended()
+            && self.sce_vm.state().asset_mgr().game().is_pal3_family()
+        {
+            let trigger = self
+                .scene_manager
+                .get_resolved_role(self.sce_vm.state(), -1)
+                .and_then(|player| {
+                    let scene_rc = self.scene_manager.scn_scene()?;
+                    let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
+                    let role_input_counter = self.sce_vm.global_state().role_input_counter();
+                    scn.step_monsters(delta_sec, &player, role_input_counter);
+                    let script_blocking = i32::from(self.sce_vm.state().context().is_running());
+                    scn.poll_world_encounter(&player, role_input_counter, script_blocking)
+                });
+            if let Some(trigger) = trigger {
+                match self.sce_vm.global_state_mut().request_ordinary_encounter(
+                    trigger.count,
+                    trigger.palette,
+                    trigger.approach,
+                    trigger.owner,
+                ) {
+                    Ok(_) => {
+                        if self.update_combat_trial(0.) {
+                            return None;
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "Skipped world encounter for source role {}: {error:?}",
+                            trigger.source_ordinal
+                        );
+                    }
+                }
+            }
+        }
+
         self.camera_rotation =
             get_camera_rotation(self.input_engine.clone(), self.camera_rotation, delta_sec);
 

@@ -5,9 +5,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::openpal3::comdef::IRoleController;
 use crate::openpal3::loaders::stats::StatsData;
-use crate::openpal3::scene::MechanismState;
+use crate::openpal3::scene::{MechanismState, RoleController, SavedSceneRole};
 use crate::ydirs;
+use crosscom::ComRc;
 
 use super::inventory::{InventoryState, linked_items};
 use super::magic::MagicState;
@@ -19,6 +21,53 @@ pub const PAL3_APP_NAME: &str = "OpenPAL3";
 
 // Live cells capture retirement at serialization, without another director tick.
 type SceneRolePresence = Vec<Option<Rc<Cell<u32>>>>;
+
+#[derive(Clone)]
+pub(crate) enum SceneRoleStateBinding {
+    Live(ComRc<IRoleController>),
+    Restored(SavedSceneRole),
+}
+
+impl SceneRoleStateBinding {
+    fn snapshot(&self) -> SavedSceneRole {
+        match self {
+            Self::Live(controller) => controller
+                .inner::<RoleController>()
+                .capture_native_role_state(),
+            Self::Restored(saved) => *saved,
+        }
+    }
+}
+
+type SceneRoleStates = Vec<Option<SceneRoleStateBinding>>;
+
+fn serialize_role_states<S: serde::Serializer>(
+    roles: &Option<SceneRoleStates>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    roles
+        .as_ref()
+        .map(|roles| {
+            roles
+                .iter()
+                .map(|role| role.as_ref().map(SceneRoleStateBinding::snapshot))
+                .collect::<Vec<_>>()
+        })
+        .serialize(serializer)
+}
+
+fn deserialize_role_states<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SceneRoleStates>, D::Error> {
+    Ok(
+        Option::<Vec<Option<SavedSceneRole>>>::deserialize(deserializer)?.map(|roles| {
+            roles
+                .into_iter()
+                .map(|role| role.map(SceneRoleStateBinding::Restored))
+                .collect()
+        }),
+    )
+}
 
 fn serialize_role_presence<S: serde::Serializer>(
     roles: &Option<SceneRolePresence>,
@@ -77,6 +126,13 @@ pub struct PersistentState {
         deserialize_with = "deserialize_role_presence"
     )]
     scene_role_presence: Option<SceneRolePresence>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_role_states",
+        deserialize_with = "deserialize_role_states"
+    )]
+    scene_role_states: Option<SceneRoleStates>,
     #[serde(default)]
     scene_mechanisms: HashMap<String, HashMap<u16, MechanismState>>,
     #[serde(default)]
@@ -107,6 +163,7 @@ impl PersistentState {
             scene: None,
             sub_scene: None,
             scene_role_presence: None,
+            scene_role_states: None,
             scene_mechanisms: HashMap::new(),
             scene_object_visibility: HashMap::new(),
         }
@@ -509,6 +566,7 @@ impl PersistentState {
     pub fn set_scene_name(&mut self, scene: String, sub_scene: String) {
         // Even a same-map cached reentry reconstructs actors from authored defaults.
         self.scene_role_presence = None;
+        self.scene_role_states = None;
         self.scene = Some(scene);
         self.sub_scene = Some(sub_scene);
     }
@@ -527,6 +585,19 @@ impl PersistentState {
 
     pub(crate) fn bind_scene_role_presence(&mut self, roles: SceneRolePresence) {
         self.scene_role_presence = Some(roles);
+    }
+
+    pub(crate) fn scene_role_states(&self) -> Option<Vec<Option<SavedSceneRole>>> {
+        self.scene_role_states.as_ref().map(|roles| {
+            roles
+                .iter()
+                .map(|role| role.as_ref().map(SceneRoleStateBinding::snapshot))
+                .collect()
+        })
+    }
+
+    pub(crate) fn bind_scene_role_states(&mut self, roles: SceneRoleStates) {
+        self.scene_role_states = Some(roles);
     }
 
     pub fn mechanism_states(

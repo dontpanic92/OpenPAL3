@@ -653,6 +653,66 @@ impl Mechanism {
             })
     }
 
+    /// Map this owned mechanism's live state onto native `0x42c1c0` `NodeWaitState`
+    /// so world-encounter admission uses the verified wait predicate.
+    pub fn node_wait_state(&self) -> crate::openpal3::combat::encounters::NodeWaitState {
+        let (state, pending) = match self.kind as u8 {
+            5 => {
+                if let Some(transport) = self.transport() {
+                    let state = match transport.phase {
+                        TransportPhase::Start => 0,
+                        TransportPhase::End => 3,
+                        _ => 1,
+                    };
+                    let pending =
+                        i32::from(transport.approach.is_some() || transport.exit.is_some());
+                    (state, pending)
+                } else {
+                    (0, 0)
+                }
+            }
+            22 => {
+                let state = if self.state.motion.is_some() {
+                    1
+                } else if self.state.raised {
+                    2
+                } else {
+                    0
+                };
+                let pending = i32::from(self.state.interaction.is_some());
+                (state, pending)
+            }
+            26 => {
+                let state = match self.state.chest.as_ref().map(|c| &c.phase) {
+                    Some(ChestPhase::Closed) | None => 0,
+                    Some(ChestPhase::Opened) => 1,
+                    Some(_) => 2,
+                };
+                (state, 0)
+            }
+            36 => {
+                let pending = i32::from(self.action_locked() || self.state.interaction.is_some());
+                (0, pending)
+            }
+            _ => {
+                let busy = self.action_locked()
+                    || self.state.motion.is_some()
+                    || self.state.animation_time.is_some()
+                    || self.state.interaction.is_some()
+                    || self
+                        .pickup()
+                        .is_some_and(|p| p.interaction.is_some() || p.waiting_for_script);
+                (u8::from(busy), 0)
+            }
+        };
+        crate::openpal3::combat::encounters::NodeWaitState {
+            active: self.active,
+            kind: self.kind,
+            state,
+            pending,
+        }
+    }
+
     pub fn action_sound(&self, variant: bool) -> &str {
         if !self.sound.is_empty() {
             return &self.sound;
@@ -1050,6 +1110,34 @@ mod tests {
             completed: false,
         });
         mechanism
+    }
+
+    #[test]
+    fn mechanism_node_wait_state_matches_active_blocking_phases() {
+        let mut platform = mechanism(22);
+        assert!(platform.node_wait_state().complete());
+        platform.state.motion = Some(1.0);
+        assert!(!platform.node_wait_state().complete());
+        platform.set_active(false);
+        assert!(platform.node_wait_state().complete());
+        platform.set_active(true);
+        platform.state.motion = None;
+        platform.state.raised = true;
+        assert!(platform.node_wait_state().complete());
+
+        let mut chest = mechanism(26);
+        chest.state.chest = Some(ChestState {
+            attempts: 0,
+            phase: ChestPhase::Closed,
+        });
+        assert!(chest.node_wait_state().complete());
+        chest.state.chest.as_mut().unwrap().phase = ChestPhase::Opening {
+            role: 0,
+            elapsed: 0.2,
+        };
+        assert!(!chest.node_wait_state().complete());
+        chest.state.chest.as_mut().unwrap().phase = ChestPhase::Opened;
+        assert!(chest.node_wait_state().complete());
     }
 
     #[test]

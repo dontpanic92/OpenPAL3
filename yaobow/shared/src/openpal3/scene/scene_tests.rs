@@ -129,8 +129,7 @@ fn file_role_presence_uses_live_source_slots_and_rebinds_after_restore() {
             json["scene_role_presence"],
             serde_json::json!([null, 0, 0, 255])
         );
-        let mut saved =
-            PersistentState::load_from_path(game.app_name(), &checkpoint.0).unwrap();
+        let mut saved = PersistentState::load_from_path(game.app_name(), &checkpoint.0).unwrap();
         let (loaded, new_actors) = fixture(game);
         let paused = new_actors[0].1.inner::<RoleController>();
         paused.start_script_back_step(75.);
@@ -755,8 +754,7 @@ fn shipped_encounter_owner_slots_survive_synchronous_and_deferred_loading() {
                     "{map}/{block}, deferred={deferred}, source{ordinal}"
                 );
                 if let Some(entity) = entity {
-                    let controller =
-                        RoleController::get_role_controller(entity.clone()).unwrap();
+                    let controller = RoleController::get_role_controller(entity.clone()).unwrap();
                     assert_eq!(
                         controller.inner::<RoleController>().is_active(),
                         source.flag_0x54 as u8 != 0,
@@ -808,5 +806,241 @@ fn shipped_encounter_owner_slots_survive_synchronous_and_deferred_loading() {
                     Some(serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap());
             }
         }
+    }
+}
+
+#[test]
+fn parse_monster_scene_config_reads_native_keys() {
+    let sample = "\
+BEGIN, role
+WalkSpeed $100&
+END
+BEGIN, monster
+WalkRangeS $110&
+WalkRangeM $220&
+WalkRangeL $330&
+WalkSpeedS $40&
+WalkSpeedM $60&
+WalkSpeedL $80&
+FindRadiusL $260&
+AttackSpeedS $95&
+AttackSpeedM $125&
+AttackSpeedL $155&
+AttackRange $1.75&
+END
+";
+    let cfg = parse_monster_scene_config(sample);
+    assert_eq!(cfg.walk_range, [110., 220., 330.]);
+    assert_eq!(cfg.walk_speed, [40., 60., 80.]);
+    assert_eq!(cfg.find_radius_l, 260.);
+    assert_eq!(cfg.attack_speed, [95., 125., 155.]);
+    assert_eq!(cfg.attack_range, 1.75);
+    assert_eq!(cfg.walk_range(0), 0.);
+    assert_eq!(cfg.walk_range(2), 220.);
+}
+
+#[test]
+fn monster_ai_chases_returns_home_and_pauses_on_input_lock() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (scene, instances) = fixture(game);
+        let (monster_entity, monster_rc) = &instances[0];
+        let monster = monster_rc.inner::<RoleController>();
+        monster.set_monster_ai(MonsterAiConfig {
+            home: [0., 0.],
+            return_radius: 100.,
+            sight_radius: 200.,
+            walk_speed: 60.,
+            chase_speed: 120.,
+        });
+        monster_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 0.));
+
+        // Player inside immediate 120-unit acquisition bubble and within 0.8*return_radius (80).
+        let (player_entity, _) = &instances[2];
+        player_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 60.));
+
+        // Step 1: Patrol -> Chase via MonsterAcquisition.
+        scene.step_monsters(0.1, player_entity, 1);
+        assert_eq!(monster.monster_ai().unwrap().1, MonsterAiState::Chase);
+
+        // Step 2: Chase advances monster toward player.
+        scene.step_monsters(0.2, player_entity, 1);
+        let pos = monster_entity.transform().borrow().position();
+        assert!(pos.z > 10., "chasing monster should move toward player");
+
+        // Step 3: Move player beyond tether (> return_radius=100) and chase past tether -> ReturnHome.
+        player_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 300.));
+        for _ in 0..10 {
+            scene.step_monsters(0.2, player_entity, 1);
+        }
+        assert_eq!(monster.monster_ai().unwrap().1, MonsterAiState::ReturnHome);
+
+        // Step 4: Input lock pauses monster; unlocking resumes ReturnHome.
+        scene.step_monsters(0.1, player_entity, 0);
+        assert_eq!(monster.monster_ai().unwrap().1, MonsterAiState::Paused);
+        scene.step_monsters(0.1, player_entity, 1);
+        assert_eq!(monster.monster_ai().unwrap().1, MonsterAiState::ReturnHome);
+
+        // Step 5: Returning home reaches home -> Patrol.
+        for _ in 0..30 {
+            scene.step_monsters(0.2, player_entity, 1);
+        }
+        assert_eq!(monster.monster_ai().unwrap().1, MonsterAiState::Patrol);
+    }
+}
+
+#[test]
+fn full_role_state_captures_and_restores_28_byte_fields_and_skips_mode_3() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (source, actors) = fixture(game);
+        let mut state = PersistentState::new(game.app_name().into());
+        state.set_scene_name("fixture".into(), "x".into());
+        source.bind_role_presence(&mut state);
+
+        // Role 0 (mode != 3): captures physical XYZ, layer, yaw, proc_id, and low byte of presence.
+        let r0 = actors[0].1.inner::<RoleController>();
+        r0.set_script_presence(256); // low byte 0
+        r0.set_nav_layer(1);
+        r0.set_script_pose(super::super::script_movement::ScriptMotionPose {
+            physical: Vec3::new(12.5, 0., -44.25),
+            ground: Vec3::new(12.5, 3., -44.25),
+            logical: Vec3::new(12.5, 4., -44.25),
+            previous: Vec3::new(12.5, 0., -44.25),
+        });
+        r0.set_native_yaw(45.);
+        r0.set_proc_id(777);
+
+        // Role 1 (mode == 3): captures logical XYZ.
+        let r1 = actors[1].1.inner::<RoleController>();
+        r1.set_native_movement_mode(3);
+        r1.set_script_presence(-1); // low byte 255
+        r1.set_nav_layer(1);
+        r1.set_script_pose(super::super::script_movement::ScriptMotionPose {
+            physical: Vec3::new(1., 2., 3.),
+            ground: Vec3::new(1., 5., 3.),
+            logical: Vec3::new(88., 99., 111.),
+            previous: Vec3::new(1., 2., 3.),
+        });
+        r1.set_native_yaw(120.);
+        r1.set_proc_id(888);
+
+        let json = serde_json::to_value(&state).unwrap();
+        let saved: PersistentState = serde_json::from_value(json).unwrap();
+        let states = saved.scene_role_states().unwrap();
+        assert!(states[0].is_none());
+        let s0 = states[1].unwrap();
+        assert_eq!(s0.presence, 0);
+        assert_eq!(s0.position, [12.5, 0., -44.25]);
+        assert_eq!(s0.layer, 1);
+        assert!((s0.yaw - 45.).abs() < 0.01);
+        assert_eq!(s0.procedure, 777);
+
+        let s1 = states[2].unwrap();
+        assert_eq!(s1.presence, 255);
+        assert_eq!(s1.position, [88., 99., 111.]);
+        assert_eq!(s1.layer, 1);
+        assert!((s1.yaw - 120.).abs() < 0.01);
+        assert_eq!(s1.procedure, 888);
+
+        // Restore into a fresh scene where role 1 has destination movement mode 3.
+        let (loaded, new_actors) = fixture(game);
+        let dst0 = new_actors[0].1.inner::<RoleController>();
+        let dst1 = new_actors[1].1.inner::<RoleController>();
+        dst1.set_native_movement_mode(3);
+        dst1.set_nav_layer(0);
+        dst1.set_proc_id(42);
+        dst1.set_native_yaw(10.);
+        new_actors[1]
+            .0
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(5., 6., 7.));
+
+        loaded.restore_role_presence(&saved).unwrap();
+
+        // Role 0 (mode != 3): all fields restored.
+        assert_eq!(dst0.presence(), 0);
+        assert_eq!(dst0.nav_layer(), 1);
+        let dst0_pos = new_actors[0].0.transform().borrow().position();
+        assert!((dst0_pos.x - 12.5).abs() < 0.01);
+        assert!((dst0_pos.z + 44.25).abs() < 0.01);
+        assert!((dst0.native_yaw() - 45.).abs() < 0.01);
+        assert_eq!(dst0.proc_id(), 777);
+
+        // Role 1 (destination mode == 3): presence restored, all other fields untouched.
+        assert_eq!(dst1.presence(), 255);
+        assert_eq!(dst1.nav_layer(), 0);
+        assert_eq!(dst1.proc_id(), 42);
+        assert!((dst1.native_yaw() - 10.).abs() < 0.01);
+        let dst1_pos = new_actors[1].0.transform().borrow().position();
+        assert_eq!([dst1_pos.x, dst1_pos.y, dst1_pos.z], [5., 6., 7.]);
+    }
+}
+
+#[test]
+fn world_encounter_poll_detects_contact_respects_blockers_and_retires_owner() {
+    use crate::openpal3::combat::encounters::EncounterApproach;
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (scene, instances) = fixture(game);
+        // instances[0] is source ordinal 1 (monster b1 == 2),
+        // instances[1] is source ordinal 2 (monster b1 == 2),
+        // instances[2] is source ordinal 3 (NPC b1 == 1).
+        let (other_monster, _) = &instances[0];
+        let (monster, monster_rc) = &instances[1];
+        let (player, _) = &instances[2];
+
+        other_monster
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(500., 0., 0.));
+        // Place monster at origin facing +Z, player behind monster at z = -15 facing +Z.
+        monster
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., 0.));
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., -100.));
+        assert!(scene.poll_world_encounter(player, 1, 0).is_none());
+
+        // Within combined default contact radii (12 + 12 = 24), distance = 15 >= 12.
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., -15.));
+
+        // Blocked by RoleInput counter <= 0 or active script wait.
+        assert!(scene.poll_world_encounter(player, 0, 0).is_none());
+        assert!(scene.poll_world_encounter(player, 1, 1).is_none());
+
+        // Unblocked contact behind monster yields PartyBehind and captures source ordinal 2.
+        let trigger = scene
+            .poll_world_encounter(player, 1, 0)
+            .expect("expected world encounter contact");
+        assert_eq!(trigger.source_ordinal, 2);
+        assert_eq!(trigger.count, 1);
+        assert_eq!(trigger.palette, [7301, 0, 0]);
+        assert_eq!(trigger.approach, EncounterApproach::PartyBehind);
+
+        // GameOver preserves monster presence; ContinueStory retires it so next poll returns None.
+        trigger.owner.finish(BattleReturn::GameOver);
+        assert!(monster_rc.inner::<RoleController>().is_active());
+        let retry = scene
+            .poll_world_encounter(player, 1, 0)
+            .expect("monster should remain active after GameOver");
+        retry.owner.finish(BattleReturn::ContinueStory {
+            restore_input: true,
+        });
+        assert!(!monster_rc.inner::<RoleController>().is_active());
+        assert!(scene.poll_world_encounter(player, 1, 0).is_none());
     }
 }

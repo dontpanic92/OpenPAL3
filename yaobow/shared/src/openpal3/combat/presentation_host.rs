@@ -673,6 +673,25 @@ impl BattlePresentationHost {
             guard_supported,
             scene_hits,
         );
+        // Native `0x4fd570..0x4fd5ab`: rotate idle source actor toward hovered
+        // single target via `Role::FaceTo` (`0x50a2b0`).
+        let actor_idle = self.selector_actor_idle();
+        if let Some((source, target)) = self.ui.single_target_face_pair(&self.commands)
+            && actor_idle[source]
+            && let (Some(source_entity), Some(target_entity)) =
+                (self.arena.actor(source), self.arena.actor(target))
+        {
+            let source_pos = source_entity.transform().borrow().position();
+            let target_pos = target_entity.transform().borrow().position();
+            let mut diff = radiance::math::Vec3::sub(&target_pos, &source_pos);
+            if diff.norm() > 0. {
+                diff.normalize();
+                apply_heading(
+                    &mut source_entity.transform().borrow_mut(),
+                    super::movement::heading(diff),
+                );
+            }
+        }
         let [display_w, display_h] = ui.io().display_size;
         if display_w.is_finite() && display_h.is_finite() && display_w >= 1. && display_h >= 1. {
             self.feedback_viewport = [display_w as u32, display_h as u32];

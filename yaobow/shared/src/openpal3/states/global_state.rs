@@ -11,11 +11,13 @@ use crate::openpal3::{
     combat::{
         audio_playback::CombatAudioBank,
         battle::BattleState,
+        encounters::EncounterApproach,
         ending_group::{DefeatPresentation, DefeatStep, EndingEvent},
         ending_music::{EndingMusicState, EndingMusicStep, EndingMusicTask},
         ending_ui::EndingUiInput,
         lifecycle::{self, BattleId, BattleReturn, LifecycleError, StoryBattleLifecycle},
         settlement::{BattleSettlement, SettlementFailure},
+        setup::generate_ordinary_enemy_slots,
     },
     scene::EncounterRoleOwner,
 };
@@ -76,7 +78,9 @@ pub struct GlobalState {
     ending_music: EndingMusicState,
     story_battle: StoryBattleLifecycle,
     encounter_owner: Option<(BattleId, EncounterRoleOwner)>,
+    crt_rng_seed: u32,
     default_scene_bgm: HashMap<String, String>,
+    default_combat_bgm: HashMap<String, String>,
     video_player: Box<VideoPlayer>,
     audio_mix: Arc<Pal3AudioMix>,
 
@@ -98,8 +102,9 @@ impl GlobalState {
         let video_player = asset_mgr.component_factory().create_video_player();
         let sound_sources = vec![];
         let music_path = "/basedata/basedata/datascript/music.txt";
-        let default_scene_bgm =
-            parse_music_mapping(asset_mgr.vfs().read_to_end_from_gbk(music_path).unwrap());
+        let music_text = asset_mgr.vfs().read_to_end_from_gbk(music_path).unwrap();
+        let default_scene_bgm = parse_music_section(&music_text, "scene");
+        let default_combat_bgm = parse_music_section(&music_text, "combat");
 
         let role_controlled = if asset_mgr.game().is_pal3_family() {
             persistent_state.borrow().role_controlled()
@@ -119,7 +124,9 @@ impl GlobalState {
             ending_music: Default::default(),
             story_battle: StoryBattleLifecycle::default(),
             encounter_owner: None,
+            crt_rng_seed: if cfg!(test) { 6 } else { rand::random() },
             default_scene_bgm,
+            default_combat_bgm,
             video_player,
             audio_mix,
             pass_through_wall: false,
@@ -128,6 +135,12 @@ impl GlobalState {
 
     pub fn adv_input_enabled(&self) -> bool {
         self.adv_input.enabled()
+    }
+
+    pub fn role_input_counter(&self) -> i32 {
+        self.adv_input
+            .role_input_counter
+            .unwrap_or(i32::from(self.adv_input.enabled))
     }
 
     pub fn apply_role_input(&mut self, value: i32) {
@@ -157,6 +170,35 @@ impl GlobalState {
         let restore_input = self.adv_input_enabled();
         let id = self.story_battle.request(enemies, restore_input)?;
         self.encounter_owner = owner.map(|owner| (id, owner));
+        self.adv_input.enabled = false;
+        Ok(id)
+    }
+
+    /// Native 0x407560 ordinary world-encounter submission: generates the
+    /// formation from the EXE CRT RNG stream, resets battle settings, and binds
+    /// the captured world monster owner so victory/return retires it.
+    pub(crate) fn request_ordinary_encounter(
+        &mut self,
+        count: u8,
+        palette: [u32; 3],
+        approach: EncounterApproach,
+        owner: EncounterRoleOwner,
+    ) -> Result<BattleId, LifecycleError> {
+        if !self.asset_mgr.game().is_pal3_family() {
+            return Err(LifecycleError::UnsupportedEncounterOwner);
+        }
+        if self.story_battle.suspended() {
+            return Err(LifecycleError::Busy);
+        }
+        let mut next_seed = self.crt_rng_seed;
+        let enemies = generate_ordinary_enemy_slots(count, palette, &mut next_seed)
+            .map_err(|_| LifecycleError::InvalidEnemy)?;
+        let restore_input = self.adv_input_enabled();
+        let id = self
+            .story_battle
+            .request_ordinary(enemies, approach, restore_input)?;
+        self.crt_rng_seed = next_seed;
+        self.encounter_owner = Some((id, owner));
         self.adv_input.enabled = false;
         Ok(id)
     }
@@ -233,6 +275,28 @@ impl GlobalState {
         let data = self.asset_mgr.load_music_data(name);
         self.bgm_source.set_data(data, AudioCodec::Mp3);
         self.bgm_source.play(true);
+    }
+
+    pub fn combat_bgm(&self, scene_name: &str) -> Option<&str> {
+        self.default_combat_bgm
+            .get(&scene_name.to_lowercase())
+            .map(String::as_str)
+            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("NONE"))
+    }
+
+    /// Native PAL3 `0x53e680` (`SoundMgr::PlayCombatMusic`): looks up the
+    /// current scene name under the `combat` section of `music.txt` and plays
+    /// `music/<track>.mp3` on the looping BGM stream.
+    pub fn play_combat_bgm(&mut self, scene_name: &str) -> bool {
+        let Some(name) = self.combat_bgm(scene_name).map(str::to_owned) else {
+            return false;
+        };
+        let Ok(data) = self.asset_mgr.try_load_music_data(&name) else {
+            return false;
+        };
+        self.bgm_source.set_data(data, AudioCodec::Mp3);
+        self.bgm_source.play(true);
+        true
     }
 
     pub fn play_default_bgm(&mut self) {
@@ -520,40 +584,58 @@ impl FopState {
     }
 }
 
-fn parse_music_mapping(mapping: String) -> HashMap<String, String> {
-    let mut scene_mapping = HashMap::new();
-    let scene_begin_regex = Regex::new(r"BEGIN,\s*scene").unwrap();
-    let scene_end_regex = Regex::new(r"END").unwrap();
+fn parse_music_section(mapping: &str, section: &str) -> HashMap<String, String> {
+    let mut entries = HashMap::new();
+    let begin_regex = Regex::new(&format!(r"(?i)BEGIN,\s*{}", regex::escape(section))).unwrap();
+    let end_regex = Regex::new(r"END").unwrap();
     let music_mapping_regex = Regex::new(r"(.+?)\s*\$(.+?)&").unwrap();
-    let mut scene_mapping_state = 0;
+    let mut state = 0;
     for line in mapping.split('\n') {
-        match scene_mapping_state {
+        match state {
             0 => {
-                if scene_begin_regex.is_match(line) {
-                    scene_mapping_state = 1;
+                if begin_regex.is_match(line) {
+                    state = 1;
                 }
             }
             1 => {
-                if scene_end_regex.is_match(line) {
-                    scene_mapping_state = 2;
-                } else {
-                    let capture = music_mapping_regex.captures_iter(line).next();
-                    if let Some(c) = capture {
-                        scene_mapping.insert(c[1].to_lowercase(), c[2].to_string());
-                    }
+                if end_regex.is_match(line) {
+                    state = 2;
+                } else if let Some(c) = music_mapping_regex.captures_iter(line).next() {
+                    entries.insert(c[1].trim().to_lowercase(), c[2].trim().to_string());
                 }
             }
             _ => {}
         }
     }
 
-    scene_mapping
+    entries
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde::Deserialize;
+
+    #[test]
+    fn parse_music_section_reads_scene_and_combat_tables() {
+        let sample = "\
+BEGIN, scene
+q01 $PI01&
+m01 $PI02&
+END
+BEGIN, combat
+m01 $PI10&
+m12 $PI11&
+END
+";
+        let scenes = parse_music_section(sample, "scene");
+        let combat = parse_music_section(sample, "combat");
+        assert_eq!(scenes.get("q01").map(String::as_str), Some("PI01"));
+        assert_eq!(scenes.get("m01").map(String::as_str), Some("PI02"));
+        assert_eq!(combat.get("m01").map(String::as_str), Some("PI10"));
+        assert_eq!(combat.get("m12").map(String::as_str), Some("PI11"));
+        assert!(!combat.contains_key("q01"));
+    }
 
     #[test]
     fn native_fop_preserves_accumulator_across_operator_changes() {

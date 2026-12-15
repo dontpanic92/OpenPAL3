@@ -1,5 +1,6 @@
 use super::{
     battle::BattleState,
+    encounters::EncounterApproach,
     resources::{CombatSide, DefeatCheck, side_defeated},
     timeline::ACTOR_SLOTS,
 };
@@ -128,6 +129,7 @@ pub struct StoryBattleRequest {
     pub enemies: [Option<u32>; 6],
     pub settings: BattleSettings,
     pub restore_input: bool,
+    pub ordinary_approach: Option<EncounterApproach>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +253,40 @@ impl StoryBattleLifecycle {
             enemies: enemies.map(|id| (id != 0).then_some(id as u32)),
             settings: self.settings,
             restore_input,
+            ordinary_approach: None,
+        });
+        self.phase = StoryPhase::Requested;
+        Ok(id)
+    }
+
+    /// Native 0x417802..0x417824 ordinary world-encounter battle request.
+    /// Resets battle settings to ordinary defaults (no must-fail, default round
+    /// limit, game-over enabled) and carries the resolved contact approach.
+    pub fn request_ordinary(
+        &mut self,
+        enemies: [Option<u32>; 6],
+        approach: EncounterApproach,
+        restore_input: bool,
+    ) -> Result<BattleId, LifecycleError> {
+        if self.suspended() {
+            return Err(LifecycleError::Busy);
+        }
+        if enemies.iter().all(Option::is_none) {
+            return Err(LifecycleError::InvalidEnemy);
+        }
+        let next = self
+            .next_id
+            .checked_add(1)
+            .ok_or(LifecycleError::IdExhausted)?;
+        let id = BattleId(next);
+        self.next_id = next;
+        self.settings = BattleSettings::default();
+        self.request = Some(StoryBattleRequest {
+            id,
+            enemies,
+            settings: self.settings,
+            restore_input,
+            ordinary_approach: Some(approach),
         });
         self.phase = StoryPhase::Requested;
         Ok(id)
@@ -381,6 +417,42 @@ mod tests {
         actors[0] = actor(party);
         actors[5] = actor(enemy);
         BattleState::new(actors, Opening::PartyReady, 1, 0)
+    }
+
+    #[test]
+    fn ordinary_encounter_request_resets_settings_and_carries_approach() {
+        let mut lifecycle = StoryBattleLifecycle::default();
+        lifecycle
+            .configure(BattleSettings {
+                max_rounds: 3,
+                must_fail: true,
+                game_over_enabled: false,
+            })
+            .unwrap();
+        assert_eq!(
+            lifecycle.request_ordinary([None; 6], EncounterApproach::PartyBehind, true),
+            Err(LifecycleError::InvalidEnemy)
+        );
+        let id = lifecycle
+            .request_ordinary(
+                [Some(7301), None, None, None, None, None],
+                EncounterApproach::PartyBehind,
+                true,
+            )
+            .unwrap();
+        let req = lifecycle.current().unwrap();
+        assert_eq!(req.id, id);
+        assert_eq!(req.settings, BattleSettings::default());
+        assert_eq!(req.ordinary_approach, Some(EncounterApproach::PartyBehind));
+        assert!(req.restore_input);
+        assert_eq!(
+            lifecycle.request_ordinary(
+                [Some(7301), None, None, None, None, None],
+                EncounterApproach::Normal,
+                true,
+            ),
+            Err(LifecycleError::Busy)
+        );
     }
 
     fn signals() -> TerminalSignals {

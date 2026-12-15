@@ -71,7 +71,6 @@ pub(super) fn idle_clip_with(
     }
 }
 
-#[cfg(test)]
 pub(super) fn idle_clip(slot: usize, actor: &PhysicalActor) -> &'static str {
     idle_clip_with(CombatActionClips::PAL3, slot, actor)
 }

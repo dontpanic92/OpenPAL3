@@ -15,7 +15,7 @@ use radiance::components::mesh::{
     AnimatedMeshComponent, Geometry, MorphAnimationState, MorphTarget, StaticMeshComponent,
     TexCoord,
 };
-use radiance::math::{Mat44, Vec3};
+use radiance::math::{Mat44, Transform, Vec3};
 use radiance::rendering::{ComponentFactory, MaterialDef, Pal3ActorMaterialDef};
 use radiance::scene::CoreEntity;
 use std::cell::{Cell, RefCell};
@@ -75,6 +75,32 @@ pub fn create_mv3_entity(
     Ok(entity)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedSceneRole {
+    pub presence: u8,
+    pub position: [f32; 3],
+    pub layer: u8,
+    pub yaw: f32,
+    pub procedure: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonsterAiState {
+    Patrol = 0,
+    Chase = 1,
+    ReturnHome = 2,
+    Paused = 3,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MonsterAiConfig {
+    pub home: [f32; 2],
+    pub return_radius: f32,
+    pub sight_radius: f32,
+    pub walk_speed: f32,
+    pub chase_speed: f32,
+}
+
 pub struct RoleController {
     entity: ComRc<IEntity>,
     model_name: RefCell<String>,
@@ -101,6 +127,7 @@ pub struct RoleController {
     patrol_forward: RefCell<bool>,
     patrol_mode: RefCell<u32>,
     patrol_speed: RefCell<f32>,
+    monster_ai: RefCell<Option<(MonsterAiConfig, MonsterAiState)>>,
     script_action: RefCell<Option<ScriptAction>>,
     // Native role+500 survives RoleStop independently of the current clip.
     script_held: Cell<bool>,
@@ -110,6 +137,8 @@ pub struct RoleController {
     script_pose: Cell<Option<ScriptMotionPose>>,
     script_kind: Cell<u8>,
     script_walk_speed_override: Cell<u32>,
+    // Native [ecx + 0x4f4] (authored ScnRole::dw58); mode 3 skips non-presence restore.
+    native_movement_mode: Cell<u32>,
 }
 
 /// Captures an actual role instance, never an authored ID to look up after battle.
@@ -205,6 +234,7 @@ impl RoleController {
             patrol_forward: RefCell::new(true),
             patrol_mode: RefCell::new(0),
             patrol_speed: RefCell::new(0.),
+            monster_ai: RefCell::new(None),
             script_action: RefCell::new(None),
             script_held: Cell::new(false),
             script_movement: RefCell::new(None),
@@ -213,6 +243,7 @@ impl RoleController {
             script_pose: Cell::new(None),
             script_kind: Cell::new(0),
             script_walk_speed_override: Cell::new(0),
+            native_movement_mode: Cell::new(0),
         };
         if asset_mgr.game().is_pal3_family() {
             // Native roles bind their initial clip even when authored absent.
@@ -243,6 +274,29 @@ impl RoleController {
     pub fn collision_bounds(&self) -> Option<(Vec3, Vec3)> {
         let name = self.active_anim_name.borrow();
         self.animation_bounds(name.as_str())
+    }
+
+    /// Native `0x41262c..0x412647` world-actor contact radius:
+    /// `0.4 * hypot(xlen, zlen)` from the actor's local bounding box.
+    pub fn encounter_radius(&self) -> f32 {
+        let Some((min, max)) = self.collision_bounds() else {
+            return 12.0;
+        };
+        let xlen = (max.x - min.x).abs();
+        let zlen = (max.z - min.z).abs();
+        let radius = xlen.hypot(zlen) * 0.4;
+        if radius.is_finite() && radius > 0.0 {
+            radius
+        } else {
+            12.0
+        }
+    }
+
+    pub fn forward_vector(&self) -> [f32; 3] {
+        let transform = self.entity.transform();
+        let transform = transform.borrow();
+        let matrix = transform.matrix();
+        [matrix[0][2], matrix[1][2], matrix[2][2]]
     }
 
     pub fn animation_bounds(&self, name: &str) -> Option<(Vec3, Vec3)> {
@@ -411,6 +465,87 @@ impl RoleController {
 
     pub fn set_proc_id(&self, proc_id: i32) {
         *self.proc_id.borrow_mut() = proc_id;
+    }
+
+    pub(crate) fn set_native_movement_mode(&self, mode: u32) {
+        self.native_movement_mode.set(mode);
+    }
+
+    pub(crate) fn native_yaw(&self) -> f32 {
+        let transform = self.entity.transform();
+        let transform = transform.borrow();
+        let matrix = transform.matrix();
+        let angle = matrix[0][2].atan2(matrix[2][2]);
+        (std::f32::consts::PI - angle).to_degrees()
+    }
+
+    pub(crate) fn set_native_yaw(&self, yaw_deg: f32) {
+        let pos = self.entity.transform().borrow().position();
+        let mut transform = Transform::new();
+        transform
+            .set_position(&pos)
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::PI - yaw_deg.to_radians());
+        *self.entity.transform().borrow_mut() = transform;
+    }
+
+    /// Native `0x41bc30`: captures 28-byte current-scene role state.
+    /// Presence stores the low byte (raw 256 -> 0). Movement mode 3 captures
+    /// logical XYZ; all other modes capture physical XYZ.
+    pub(crate) fn capture_native_role_state(&self) -> SavedSceneRole {
+        let pos = if self.native_movement_mode.get() == 3 {
+            self.script_pose.get().map_or_else(
+                || self.entity.transform().borrow().position(),
+                |p| p.logical,
+            )
+        } else {
+            self.script_pose.get().map_or_else(
+                || self.entity.transform().borrow().position(),
+                |p| p.physical,
+            )
+        };
+        SavedSceneRole {
+            presence: self.presence.get() as u8,
+            position: [pos.x, pos.y, pos.z],
+            layer: self.nav_layer() as u8,
+            yaw: self.native_yaw(),
+            procedure: self.proc_id(),
+        }
+    }
+
+    /// Native `0x41bca0`: always zero-extends and applies presence; when
+    /// destination movement mode is 3, skips layer, position, yaw, and procedure.
+    pub(crate) fn restore_native_role_state(&self, saved: &SavedSceneRole) {
+        self.set_native_presence(u32::from(saved.presence));
+        if self.native_movement_mode.get() == 3 {
+            return;
+        }
+        let layer = usize::from(saved.layer);
+        self.set_nav_layer(layer);
+        let pos = Vec3::new(saved.position[0], saved.position[1], saved.position[2]);
+        if let Some(nav) = self.script_height_navigation.borrow().as_ref() {
+            let clamped_layer = layer.min(nav.layer_count().saturating_sub(1));
+            let ground_y = nav.role_ground_height(clamped_layer, &Vec3::new(pos.x, 0., pos.z));
+            let mut pose = self.script_pose.get().unwrap_or(ScriptMotionPose {
+                physical: Vec3::new(pos.x, 0., pos.z),
+                ground: Vec3::new(pos.x, ground_y, pos.z),
+                logical: Vec3::new(pos.x, ground_y + 1., pos.z),
+                previous: Vec3::new(pos.x, 0., pos.z),
+            });
+            pose.physical.x = pos.x;
+            pose.physical.z = pos.z;
+            pose.previous = pose.physical;
+            pose.ground = Vec3::new(pos.x, ground_y, pos.z);
+            pose.logical = Vec3::new(pos.x, ground_y + 1., pos.z);
+            self.script_pose.set(Some(pose));
+            self.entity
+                .transform()
+                .borrow_mut()
+                .set_position(&pose.logical);
+        } else {
+            self.entity.transform().borrow_mut().set_position(&pos);
+        }
+        self.set_native_yaw(saved.yaw);
+        self.set_proc_id(saved.procedure);
     }
 
     pub fn play_anim(&self, anim_name: &str, repeat_mode: RoleAnimationRepeatMode) {
@@ -1002,6 +1137,20 @@ impl RoleController {
 
     pub fn patrol_speed(&self) -> f32 {
         *self.patrol_speed.borrow()
+    }
+
+    pub fn set_monster_ai(&self, config: MonsterAiConfig) {
+        *self.monster_ai.borrow_mut() = Some((config, MonsterAiState::Patrol));
+    }
+
+    pub fn monster_ai(&self) -> Option<(MonsterAiConfig, MonsterAiState)> {
+        *self.monster_ai.borrow()
+    }
+
+    pub fn set_monster_ai_state(&self, state: MonsterAiState) {
+        if let Some((_, current)) = &mut *self.monster_ai.borrow_mut() {
+            *current = state;
+        }
     }
 
     /// Current patrol target waypoint, if any.
