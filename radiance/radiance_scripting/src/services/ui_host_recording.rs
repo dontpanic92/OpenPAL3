@@ -987,7 +987,7 @@ impl IUiHostImpl for HostFacade {
         s: &str,
     ) {
         let measured = self.inner.char_size.borrow().0;
-        let lines = super::ui_host::native_sc_text_runs(s, width, |ch| {
+        let lines = super::ui_host::native_sc_text_runs(s, width, [r, g, b, a], |ch| {
             if measured > 0. {
                 measured
             } else if ch.is_ascii() {
@@ -1002,16 +1002,16 @@ impl IUiHostImpl for HostFacade {
             line_space,
         });
         for (line, runs) in lines.into_iter().enumerate() {
-            for (offset, text) in runs {
+            for run in runs {
                 self.inner.record(UiCall::TextAt {
-                    x: x + offset,
+                    x: x + run.x,
                     y: y + line as f32 * (size + line_space),
                     size: Some(size),
-                    r,
-                    g,
-                    b,
-                    a,
-                    s: text,
+                    r: run.color[0],
+                    g: run.color[1],
+                    b: run.color[2],
+                    a: run.color[3],
+                    s: run.text,
                 });
             }
         }

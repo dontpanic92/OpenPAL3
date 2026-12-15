@@ -475,9 +475,9 @@ impl OpenPAL4Director {
     ) {
         *self.rendering_engine.borrow_mut() = Some(engine);
         if let (Some((state, _)), Some(uploader)) = (self.game_menu.borrow().as_ref(), uploader) {
-            state
-                .inner::<super::menu_state::Pal4MenuState>()
-                .set_thumbnail_uploader(uploader);
+            let menu_state = state.inner::<super::menu_state::Pal4MenuState>();
+            menu_state.set_thumbnail_uploader(uploader);
+            menu_state.set_loader(self.vm.borrow().vm_context.loader.clone());
         }
     }
 
@@ -889,9 +889,14 @@ impl IDirectorImpl for OpenPAL4Director {
                 };
                 session.borrow_mut().state_mut().set_thumbnail(thumbnail);
             }
-            state
-                .inner::<super::menu_state::Pal4MenuState>()
-                .update_preview(session.borrow().menu_tab());
+            let menu_state = state.inner::<super::menu_state::Pal4MenuState>();
+            if let Some(new_leader) = menu_state.take_pending_leader() {
+                self.vm
+                    .borrow_mut()
+                    .vm_context_mut()
+                    .switch_leader_in_scene(new_leader);
+            }
+            menu_state.update_preview(session.borrow().menu_tab());
             if session.borrow().menu_tab().is_some() {
                 self.vm.borrow_mut().vm_context_mut().update(delta_sec);
                 #[cfg(feature = "agent")]
@@ -1095,6 +1100,14 @@ impl IUiLayerImpl for OpenPAL4Director {
         {
             let vm = self.vm.borrow();
             let session = vm.vm_context.session();
+            if session.world_map_open() {
+                self.rendered_clean_frame.set(false);
+                super::native_dialog::draw_world_map(
+                    vm.vm_context.ui.ui(),
+                    &vm.vm_context.loader,
+                    &session,
+                );
+            }
             if let Some(text) = session.reward_notice() {
                 super::native_dialog::draw_reward_notice(
                     vm.vm_context.ui.ui(),

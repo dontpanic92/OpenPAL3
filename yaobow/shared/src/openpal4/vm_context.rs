@@ -579,6 +579,36 @@ impl Pal4VmContext {
         self.scene.borrow().set_active_leader(leader);
     }
 
+    pub fn switch_leader_in_scene(&mut self, new_leader: usize) {
+        if new_leader >= super::states::persistent_state::PLAYER_COUNT {
+            return;
+        }
+        let mut old_pos_mat = None;
+        for slot in 0..super::states::persistent_state::PLAYER_COUNT {
+            if slot == new_leader {
+                continue;
+            }
+            let scene = self.scene.borrow();
+            let entity = scene.get_player(slot);
+            if entity.visible() {
+                let tr = entity.transform();
+                let t = tr.borrow();
+                old_pos_mat = Some((slot, t.position(), *t.matrix()));
+                break;
+            }
+        }
+        if let Some((old_slot, pos, mat)) = old_pos_mat {
+            self.enable_player(old_slot, false);
+            let scene = self.scene.borrow();
+            let next = scene.get_player(new_leader);
+            let tr = next.transform();
+            let mut t = tr.borrow_mut();
+            t.set_matrix(mat);
+            t.set_position(&pos);
+        }
+        self.set_leader(new_leader as i32);
+    }
+
     pub fn set_player_pos(&mut self, player: i32, pos: &Vec3) {
         let player = self.map_player(player);
 

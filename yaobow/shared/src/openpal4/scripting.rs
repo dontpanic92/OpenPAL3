@@ -1660,7 +1660,10 @@ fn arena_music_stop(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionSt
 }
 
 fn world_map_set_state(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _file_str: i32, _state_id: i32);
+    as_params!(vm, file_str: i32, state_id: i32);
+    if let Some(name) = get_str(vm, file_str as usize) {
+        vm.vm_context.session().set_world_map_state(&name, state_id);
+    }
     Pal4FunctionState::Completed
 }
 
@@ -1847,35 +1850,31 @@ fn open_system_ui(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionStat
 }
 
 fn grant_smith_system(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_smith1:i32,_smith2:i32,_smith3:i32,_smith4:i32);
+    as_params!(vm, smith1: i32, smith2: i32, smith3: i32, smith4: i32);
+    vm.vm_context.session_mut().state_mut().grant_smith_system(
+        smith1 != 0,
+        smith2 != 0,
+        smith3 != 0,
+        smith4 != 0,
+    );
     Pal4FunctionState::Completed
 }
 
 fn grant_magic_system(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_magic1:i32,_magic2:i32);
+    as_params!(vm, magic1: i32, magic2: i32);
+    vm.vm_context
+        .session_mut()
+        .state_mut()
+        .grant_magic_system(magic1 != 0, magic2 != 0);
     Pal4FunctionState::Completed
 }
 
 fn check_magic_mastered(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    // PAL4's `giCheckMagicMastered` is emitted with NO operand-stack
-    // args and the return value is consumed via the `Rret4` opcode
-    // (which copies the AS `r1` return register onto the stack).
-    // See M01/func2004 disasm at pc=0x61bc:
-    //
-    //   61bc: CallSys -161   ; giCheckMagicMastered
-    //   61c4: Rret4           ; push r1 onto stack
-    //   61c8: Ub              ; zero-extend low byte
-    //   61cc: Jnz off=228     ; if non-zero, exit the magic-tutorial loop
-    //
-    // We hard-code "mastered" (return 1) so the loop exits
-    // immediately and the plot can progress past the magic-grant
-    // sequence in M01/1 without us having to implement the magic
-    // tutorial UI. The prior implementation popped a phantom arg
-    // and `stack_push`ed 1 — but the script never read the
-    // stack, just r1 (which stayed 0), so the loop ran forever
-    // showing the same dialog. See CLAUDE.md AS calling-convention
-    // notes.
-    vm.set_ret_value(1);
+    // PAL4's `giCheckMagicMastered` (`0x005d61b0` -> `0x0042faf0`) takes no
+    // stack arguments and returns via AngelScript `r1` (`Rret4`): 1 iff any
+    // in-team party member has learned at least one spell in any element.
+    let mastered = vm.vm_context.session().state().any_party_magic_mastered();
+    vm.set_ret_value(i32::from(mastered));
     Pal4FunctionState::Completed
 }
 
@@ -2135,12 +2134,17 @@ fn select_dialog_set_default_select(
 }
 
 fn show_quest_dialog(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_quest_file_str:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, quest_file_str: i32);
+    let text = get_str(vm, quest_file_str as usize).unwrap_or_default();
+    if text.is_empty() {
+        return Pal4FunctionState::Completed;
+    }
+    begin_dialog(vm, &text, DialogKind::Confirmation, [0.5, 0.5])
 }
 
 fn get_quest_dialog_result(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    vm.set_ret_value(1);
+    let choice = vm.vm_context.session().take_common_dialog_choice();
+    vm.set_ret_value(i32::from(choice == 1));
     Pal4FunctionState::Completed
 }
 
@@ -2180,7 +2184,11 @@ fn remove_equipment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionSt
 }
 
 fn add_prescription(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_prescription_id:i32,_add_prescription :i32);
+    as_params!(vm, prescription_id: i32, _notify: i32);
+    vm.vm_context
+        .session_mut()
+        .state_mut()
+        .add_prescription(prescription_id);
     Pal4FunctionState::Completed
 }
 
@@ -3254,25 +3262,119 @@ fn gob_movment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
 }
 
 fn show_tutorial(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _key_id: i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, key_id: i32);
+    let text = vm
+        .vm_context
+        .session()
+        .catalog()
+        .tutorials
+        .get(&key_id)
+        .cloned();
+    match text {
+        Some(text) if !text.is_empty() => begin_dialog(vm, &text, DialogKind::Tutorial, [0.0, 0.0]),
+        _ => Pal4FunctionState::Completed,
+    }
+}
+
+/// Executes a function inside PAL4's `worldMap.csb` (`"init"` or a destination
+/// callback like `"Q02"`) against a snapshot of the live `script_globals` array,
+/// capturing `giWorldMapSetState` visibility calls and any `giArenaLoad` target.
+pub fn eval_world_map_script(
+    module: Rc<RefCell<crate::scripting::angelscript::ScriptModule>>,
+    fn_name: &str,
+    globals: &[u32],
+) -> (Vec<(String, i32)>, Option<(String, String)>) {
+    use crate::scripting::angelscript::{
+        GlobalFunctionState, ScriptGlobalContext, ScriptGlobalFunction, ScriptVm,
+    };
+    struct WorldMapEvalCtx {
+        states: Vec<(String, i32)>,
+        destination: Option<(String, String)>,
+    }
+    fn eval_get_str(vm: &mut ScriptVm<WorldMapEvalCtx>, idx: usize) -> Option<String> {
+        let resolved = vm.resolve_object_index(idx as u32)?;
+        vm.get_object(resolved).cloned()
+    }
+    let template = create_context();
+    let mut ctx = ScriptGlobalContext::new();
+    let base_len = ctx.functions().len();
+    for f in template.functions().iter().skip(base_len) {
+        let name = f.name.as_str();
+        if name == "giWorldMapSetState" {
+            ctx.register_function(ScriptGlobalFunction::new(
+                "giWorldMapSetState",
+                Box::new(|_, vm: &mut ScriptVm<WorldMapEvalCtx>| {
+                    as_params!(vm, name_str: i32, state_id: i32);
+                    if let Some(name) = eval_get_str(vm, name_str as usize) {
+                        vm.vm_context.states.push((name, state_id));
+                    }
+                    GlobalFunctionState::Completed
+                }),
+            ));
+        } else if name == "giArenaLoad" {
+            ctx.register_function(ScriptGlobalFunction::new(
+                "giArenaLoad",
+                Box::new(|_, vm: &mut ScriptVm<WorldMapEvalCtx>| {
+                    as_params!(vm, scene_str: i32, block_str: i32, _param: i32);
+                    let scene = eval_get_str(vm, scene_str as usize).unwrap_or_default();
+                    let block = eval_get_str(vm, block_str as usize).unwrap_or_default();
+                    if !scene.is_empty() {
+                        vm.vm_context.destination = Some((scene, block));
+                    }
+                    GlobalFunctionState::Completed
+                }),
+            ));
+        } else {
+            ctx.register_function(ScriptGlobalFunction::new(
+                name,
+                Box::new(|_, _| GlobalFunctionState::Completed),
+            ));
+        }
+    }
+    ctx.restore_globals(globals);
+    let g = Rc::new(RefCell::new(ctx));
+    let mut sub_vm = ScriptVm::new_idle(
+        g,
+        WorldMapEvalCtx {
+            states: Vec::new(),
+            destination: None,
+        },
+    );
+    if !module
+        .borrow()
+        .functions
+        .iter()
+        .any(|f| f.name.as_str() == fn_name)
+    {
+        return (Vec::new(), None);
+    }
+    sub_vm.set_function_by_name2(module, fn_name);
+    for _ in 0..512 {
+        if sub_vm.is_idle() {
+            break;
+        }
+        sub_vm.execute(0.0);
+    }
+    (sub_vm.vm_context.states, sub_vm.vm_context.destination)
 }
 
 fn show_world_map(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    // The world map is a destination picker: the script blocks on it
-    // until the player clicks one of the unlocked icons, which fires
-    // a function from `worldMap.csb` that calls `giArenaLoad`.
-    //
-    // We model it as a continuation that polls `take_world_map_choice`.
-    // The caller (planner via `POST /v1/world_map/choose`, or a real
-    // user via a future on-screen map UI) buffers a `(scene, block)`
-    // pair; the continuation consumes it on the next tick and performs
-    // the giArenaLoad equivalent inline so the surrounding script can
-    // continue with its post-map cleanup (e.g. `giPlayerUnLock`) in
-    // the new scene's frame budget. See the symmetry with the
-    // dialog-choice plumbing — the world map is exactly the same idea
-    // with a `(scene, block)` payload instead of an `i32` index.
+    // The world map is a destination picker: native `WorldMapWindow`
+    // runs `worldMap.csb::init()` (`0x00483fe3`) to enable unlocked
+    // buttons via `giWorldMapSetState`, then blocks until the player
+    // clicks an unlocked icon (running `worldMap.csb::<scene>()` to
+    // resolve `(scene, block)` via `giArenaLoad`) or an agent buffers
+    // a choice via `POST /v1/world_map/choose`.
     vm.vm_context.session().open_world_map();
+    let world_map_module = vm.vm_context.loader.load_script_module("worldMap").ok();
+    if let Some(module) = world_map_module.clone() {
+        let globals = vm.g.borrow().globals_snapshot();
+        let (states, _) = eval_world_map_script(module, "init", &globals);
+        let session = vm.vm_context.session();
+        for (name, state) in states {
+            session.set_world_map_state(&name, state);
+        }
+    }
 
     // Two-phase continuation: first wait for the agent / player to
     // pick a destination, then arm the loading overlay and wait for
@@ -3292,8 +3394,18 @@ fn show_world_map(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionStat
         loop {
             match &phase {
                 WorldMapPhase::WaitChoice => {
-                    let Some((scene, block)) = vm.vm_context.session().take_world_map_choice()
-                    else {
+                    let choice = vm.vm_context.session().take_world_map_choice().or_else(|| {
+                        let cb = vm.vm_context.session().take_world_map_callback()?;
+                        let module = world_map_module.clone()?;
+                        let globals = vm.g.borrow().globals_snapshot();
+                        let (_, dest) = eval_world_map_script(module, &cb, &globals);
+                        if dest.is_none() {
+                            // Callback produced no destination; keep map open.
+                            vm.vm_context.session().open_world_map();
+                        }
+                        dest
+                    });
+                    let Some((scene, block)) = choice else {
                         return ContinuationState::Loop;
                     };
                     // Same error-handling story as `arena_load`:

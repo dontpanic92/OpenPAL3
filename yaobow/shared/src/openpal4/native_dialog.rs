@@ -56,6 +56,7 @@ pub(crate) enum DialogKind {
     Message,
     Selection,
     Confirmation,
+    Tutorial,
 }
 
 impl DialogKind {
@@ -63,6 +64,7 @@ impl DialogKind {
         match self {
             Self::Talk => "ScenarioDialog/EditDialog",
             Self::Selection => "SelectDialog/EditQuestion",
+            Self::Tutorial => "TutorialWindow/EditInfo",
             _ => "CommonDialog/Message",
         }
     }
@@ -90,6 +92,8 @@ impl DialogArtwork {
             "CommonDialog",
             "SelectDialog",
             "hintWindow",
+            "TutorialWindow",
+            "WorldMap",
         ] {
             let parsed =
                 layout::load_layout(loader.vfs(), &format!("/gamedata/ui/layouts/{file}.xml"))
@@ -164,7 +168,16 @@ impl DialogArtwork {
         let mut index = crate::loaders::cegui::ui_layout_handle::ImagesetIndex::new(
             "/gamedata/ui/imagesets".into(),
         );
-        for set in ["zhujiemian0", "duihuakuang0", "kuang20", "gy0"] {
+        for set in [
+            "zhujiemian0",
+            "duihuakuang0",
+            "kuang20",
+            "gy0",
+            "kuang0",
+            "biaoti0",
+            "maimai0",
+            "8000",
+        ] {
             let (atlas, png) = index.load(loader.vfs(), set)?;
             let sprite = Rc::new(radiance::rendering::Sprite::load_from_image(
                 image::load_from_memory(&png)?.to_rgba8(),
@@ -436,6 +449,62 @@ pub(crate) fn draw_reward_notice(ui: &Ui, loader: &AssetLoader, text: &str) {
     }
 }
 
+/// Native `WorldMapWindow` constructor (`0x00483700..0x00483ceb`) mapping
+/// `WorldMap.xml` `Btn1..Btn21` to their `worldMap.csb` scene/callback IDs.
+pub(crate) const WORLD_MAP_BUTTONS: [(&str, &str); 21] = [
+    ("Btn1", "M05"),
+    ("Btn2", "Q05"),
+    ("Btn3", "M15"),
+    ("Btn4", "M03"),
+    ("Btn5", "Q13"),
+    ("Btn6", "M17"),
+    ("Btn7", "M13"),
+    ("Btn8", "Q09"),
+    ("Btn9", "Q08"),
+    ("Btn10", "Q01"),
+    ("Btn11", "Q06"),
+    ("Btn12", "M14"),
+    ("Btn13", "Q03"),
+    ("Btn14", "Q02"),
+    ("Btn15", "M09"),
+    ("Btn16", "Q07"),
+    ("Btn17", "M11"),
+    ("Btn18", "M02"),
+    ("Btn19", "Q04"),
+    ("Btn20", "M19"),
+    ("Btn21", "Q10"),
+];
+
+pub(crate) fn draw_world_map(ui: &Ui, loader: &AssetLoader, session: &super::session::Pal4Session) {
+    let Some(art) = loader.dialog_artwork() else {
+        return;
+    };
+    let canvas = Canvas::new(ui.io().display_size);
+    let mouse = [
+        (ui.io().mouse_pos[0] - canvas.x) / canvas.scale,
+        (ui.io().mouse_pos[1] - canvas.y) / canvas.scale,
+    ];
+    let down = ui.is_mouse_down(MouseButton::Left);
+    let clicked = ui.is_mouse_released(MouseButton::Left);
+    art.draw(ui, "WorldMap/ditu", art.rect("WorldMap/ditu"), 0, canvas);
+    for &(btn, scene_id) in &WORLD_MAP_BUTTONS {
+        if session.world_map_state(scene_id) == 0 {
+            continue;
+        }
+        let key = format!("WorldMap/{btn}");
+        let rect = art.rect(&key);
+        let hovered = mouse[0] >= rect[0]
+            && mouse[0] < rect[0] + rect[2]
+            && mouse[1] >= rect[1]
+            && mouse[1] < rect[1] + rect[3];
+        let state = if hovered { if down { 2 } else { 1 } } else { 0 };
+        art.draw(ui, &key, rect, state, canvas);
+        if hovered && clicked {
+            session.buffer_world_map_callback(scene_id.to_string());
+        }
+    }
+}
+
 pub(crate) struct NativeDialogPresenter {
     art: Option<Rc<DialogArtwork>>,
     kind: DialogKind,
@@ -542,12 +611,15 @@ impl NativeDialogPresenter {
             .map(|font| ui.push_font(font));
         let talk = self.kind == DialogKind::Talk;
         let selection = self.kind == DialogKind::Selection;
+        let tutorial = self.kind == DialogKind::Tutorial;
         let mut text_rect = art.rect(self.kind.text_widget());
         let size = if talk { 20. } else { 13. };
         let spacing = if talk {
             3.
         } else if selection {
             8.
+        } else if tutorial {
+            6.
         } else {
             0.
         };
@@ -594,7 +666,7 @@ impl NativeDialogPresenter {
         } else {
             (273., 107.)
         };
-        let offset = if talk {
+        let offset = if talk || tutorial {
             [0., 0.]
         } else {
             [
@@ -640,6 +712,11 @@ impl NativeDialogPresenter {
             let mut foot = art.rect("SelectDialog/Panelfoot");
             foot[1] += (rows - 1) as f32 * 24.;
             art.draw(ui, "SelectDialog/Panelfoot", translated(foot), 0, canvas);
+        } else if tutorial {
+            for name in ["di", "kuangshang", "kuangzhong", "kuangxia"] {
+                let name = format!("TutorialWindow/{name}");
+                art.draw(ui, &name, art.rect(&name), 0, canvas);
+            }
         } else {
             for name in ["FrameMessage", "FrameButton"] {
                 let name = format!("CommonDialog/{name}");
@@ -716,6 +793,8 @@ impl NativeDialogPresenter {
             .map(|index| {
                 let name = if selection {
                     "SelectDialog/StaticAnswer"
+                } else if tutorial {
+                    "TutorialWindow/BtnOk"
                 } else if self.kind == DialogKind::Confirmation {
                     if index == 0 {
                         "CommonDialog/BtYes"

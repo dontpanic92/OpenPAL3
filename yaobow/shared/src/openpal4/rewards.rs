@@ -357,6 +357,8 @@ mod tests {
                 level_limits: [0; 4],
                 price: 0,
                 skill_id: 0,
+                forge_potential: 0,
+                ling_info: String::new(),
                 stats: CharacterStats::default(),
             },
         );

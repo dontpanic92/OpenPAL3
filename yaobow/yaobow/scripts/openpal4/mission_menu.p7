@@ -1,0 +1,197 @@
+import radiance;
+import scripting_services;
+import shared.openpal4;
+import radiance_scripting.ui as gui;
+import yaobow.openpal4.native_layout as native;
+
+pub struct MissionMenu(
+    pub game: &openpal4.IPal4MenuState,
+    pub input: &scripting_services.IInputService,
+    pub layout: &native.NativeLayout,
+    pub mode: int,
+    pub selected: int,
+    pub scroll_y: float,
+    held: int,
+) {
+    pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+        self.layout = native.make(layout);
+    }
+
+    pub fn reset(self: &Self) {
+        self.mode = 0;
+        self.selected = 0;
+        self.scroll_y = 0.0;
+        self.held = -1;
+    }
+
+    fn hit(self: &Self, key: int, rect: gui.Rect, enabled: bool,
+        x: float, y: float, press: bool, release: bool) -> bool {
+        if !enabled { return false; }
+        if press && native.contains(rect, x, y) { self.held = key; }
+        release && self.held == key && native.contains(rect, x, y)
+    }
+
+    fn visible(self: &Self, id: int) -> bool {
+        let name = self.layout.names[id];
+        if name == "ImgDisusedMask" { return false; }
+        let mut node = id;
+        while node >= 0 {
+            let ancestor = self.layout.names[node];
+            if ancestor == "PanelPicture" || ancestor == "PanelDesc" { return self.mode == 0; }
+            if ancestor == "PanelScenario" { return self.mode == 1; }
+            node = self.layout.parents[node];
+        }
+        true
+    }
+
+    fn draw_layout(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool) {
+        if self.layout.handle == null { return; }
+        let handle = self.layout.handle!;
+        for i in Range(0, handle.draw_count()) {
+            let id = handle.draw_window_id(i);
+            if !self.visible(id) { continue; }
+            let name = self.layout.names[id];
+            let selected = (name == "BtnMission" && self.mode == 0)
+                || (name == "BtnScenario" && self.mode == 1);
+            let rect = self.layout.rects[id];
+            let over = native.contains(rect, x, y) && handle.draw_is_interactive(i);
+            let state = if selected { 4 } else { if over { if down { 2 } else { 1 } } else { 0 } };
+            let mut sprite = &native.Sprite(handle.draw_texture_com_id(i), handle.draw_u0(i),
+                handle.draw_v0(i), handle.draw_u1(i), handle.draw_v1(i));
+            if state == 4 && handle.draw_selected_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_selected_texture_com_id(i),
+                    handle.draw_selected_u0(i), handle.draw_selected_v0(i),
+                    handle.draw_selected_u1(i), handle.draw_selected_v1(i));
+            } else { if state == 2 && handle.draw_pressed_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_pressed_texture_com_id(i),
+                    handle.draw_pressed_u0(i), handle.draw_pressed_v0(i),
+                    handle.draw_pressed_u1(i), handle.draw_pressed_v1(i));
+            } else { if state == 1 && handle.draw_hover_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_hover_texture_com_id(i),
+                    handle.draw_hover_u0(i), handle.draw_hover_v0(i),
+                    handle.draw_hover_u1(i), handle.draw_hover_v1(i));
+            } } }
+            sprite.draw(ui, rect, ox, oy, scale);
+        }
+    }
+
+    fn count(self: &Self) -> int {
+        if self.mode == 0 { self.game.mission_count() } else { self.game.story_count() }
+    }
+
+    fn clamp_scroll(self: &Self) {
+        let list = self.layout.rect("List");
+        let page = max(1.0, list.h - 26.0);
+        let limit = max(0.0, (self.count() as float) * 27.0 - page);
+        self.scroll_y = max(0.0, min(limit, self.scroll_y));
+    }
+
+    pub fn tick(self: &Self) {
+        let count = self.count();
+        if self.selected >= count { self.selected = max(0, count - 1); }
+        if self.input.key_pressed(40) && self.selected > 0 { self.selected = self.selected - 1; }
+        if self.input.key_pressed(42) && self.selected + 1 < count { self.selected = self.selected + 1; }
+        let list = self.layout.rect("List");
+        let page = max(27.0, list.h - 26.0);
+        let top = (self.selected as float) * 27.0;
+        self.scroll_y = max(min(self.scroll_y, top), top + 27.0 - page);
+        self.clamp_scroll();
+    }
+
+    pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool, press: bool, release: bool) {
+        self.layout.image("zj", 0, "zi0", if self.mode == 0 { "renwutishia" } else { "juqinggaishua" });
+        self.layout.image("ImageLabel", 0, "zi0", if self.mode == 0 { "renwubiaoti" } else { "juqingzhangjie" });
+        self.draw_layout(ui, ox, oy, scale, x, y, down);
+
+        if self.hit(5100, self.layout.rect("BtnMission"), true, x, y, press, release) {
+            self.mode = 0; self.selected = 0; self.scroll_y = 0.0;
+        }
+        if self.hit(5101, self.layout.rect("BtnScenario"), true, x, y, press, release) {
+            self.mode = 1; self.selected = 0; self.scroll_y = 0.0;
+        }
+
+        let list = self.layout.rect("List");
+        let body = gui.Rect(list.x + 2.0, list.y + 28.0, max(0.0, list.w - 34.0), max(0.0, list.h - 30.0));
+        if native.contains(list, x, y) {
+            let wheel = ui.mouse_wheel();
+            if wheel != 0.0 {
+                self.scroll_y = self.scroll_y - wheel * max(1.0, (list.h - 26.0) * 0.1);
+                self.clamp_scroll();
+            }
+        }
+        let count = self.count();
+        if self.selected >= count { self.selected = max(0, count - 1); }
+
+        if body.w > 0.0 && body.h > 0.0 {
+            ui.clip_rect(ox + body.x * scale, oy + body.y * scale,
+                ox + (body.x + body.w) * scale, oy + (body.y + body.h) * scale, () => {
+                for index in Range(0, count) {
+                    let row_y = body.y + (index as float) * 27.0 - self.scroll_y;
+                    if row_y + 27.0 < body.y || row_y > body.y + body.h { continue; }
+                    let hit_rect = gui.Rect(body.x, row_y, body.w, 27.0);
+                    if self.hit(5200 + index, hit_rect, native.contains(body, x, y), x, y, press, release) {
+                        self.selected = index;
+                    }
+                    if index == self.selected {
+                        ui.fill_rect(ox + body.x * scale, oy + (row_y + 2.0) * scale,
+                            ox + (body.x + body.w) * scale, oy + (row_y + 26.0) * scale,
+                            0.95, 0.85, 0.35, 0.35);
+                    }
+                    let title = if self.mode == 0 {
+                        self.game.mission_name(index)
+                    } else {
+                        self.game.story_name(index)
+                    };
+                    ui.text_at_native(1, ox + (body.x + 7.0) * scale, oy + (row_y + 8.0) * scale,
+                        13.0 * scale, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, title);
+                }
+            });
+        }
+
+        if count > 0 {
+            if self.mode == 0 {
+                let pic_rect = self.layout.rect("ImgMission");
+                if pic_rect.w > 0.0 && pic_rect.h > 0.0 {
+                    let pic = self.game.mission_picture(self.selected);
+                    if pic != null {
+                        let image = pic!;
+                        ui.image_rect(image.com_id(),
+                            ox + pic_rect.x * scale, oy + pic_rect.y * scale,
+                            ox + (pic_rect.x + pic_rect.w) * scale, oy + (pic_rect.y + pic_rect.h) * scale,
+                            0.0, 0.0, 1.0, 1.0);
+                    }
+                }
+                let desc_rect = self.layout.rect("EditDescription");
+                if desc_rect.w > 0.0 && desc_rect.h > 0.0 {
+                    let text = self.game.mission_description(self.selected);
+                    ui.clip_rect(ox + desc_rect.x * scale, oy + desc_rect.y * scale,
+                        ox + (desc_rect.x + desc_rect.w) * scale, oy + (desc_rect.y + desc_rect.h) * scale, () => {
+                        ui.text_at_native_sc(1, ox + desc_rect.x * scale, oy + desc_rect.y * scale,
+                            13.0 * scale, desc_rect.w * scale, 10.0 * scale,
+                            0.0, 0.0, 0.0, 1.0, text);
+                    });
+                }
+            } else {
+                let story_rect = self.layout.rect("ListStory");
+                let text_rect = gui.Rect(story_rect.x + 8.0, story_rect.y + 8.0,
+                    max(0.0, story_rect.w - 44.0), max(0.0, story_rect.h - 16.0));
+                if text_rect.w > 0.0 && text_rect.h > 0.0 {
+                    let text = self.game.story_memo(self.selected);
+                    ui.clip_rect(ox + text_rect.x * scale, oy + text_rect.y * scale,
+                        ox + (text_rect.x + text_rect.w) * scale, oy + (text_rect.y + text_rect.h) * scale, () => {
+                        ui.text_at_native_sc(1, ox + text_rect.x * scale, oy + text_rect.y * scale,
+                            13.0 * scale, text_rect.w * scale, 10.0 * scale,
+                            0.0, 0.0, 0.0, 1.0, text);
+                    });
+                }
+            }
+        }
+        if !down { self.held = -1; }
+    }
+}
+
+pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &MissionMenu {
+    return &MissionMenu(game, input, native.make(null), 0, 0, 0.0, -1);
+}

@@ -40,6 +40,10 @@ pub struct PlayerState {
     #[serde(default)]
     pub skills: Vec<i32>,
     #[serde(default)]
+    pub learned_magics: [Vec<i32>; 5],
+    #[serde(default)]
+    pub magic_investments: [Vec<(i32, i32)>; 5],
+    #[serde(default)]
     pub equipment: PlayerEquipment,
     #[serde(default)]
     pub equipment_instances: [Option<u64>; 6],
@@ -62,6 +66,8 @@ impl Default for PlayerState {
             rage: 0,
             in_team: false,
             skills: Vec::new(),
+            learned_magics: Default::default(),
+            magic_investments: Default::default(),
             equipment: PlayerEquipment::default(),
             equipment_instances: [None; 6],
             experience: 0,
@@ -79,6 +85,16 @@ impl PlayerState {
 struct RecentEquipment {
     item_id: i32,
     instance: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForgedEquipmentInstance {
+    pub id: u64,
+    pub item_id: i32,
+    pub used_potential: i32,
+    pub smith_prescriptions: Vec<i32>,
+    pub magic_prescription: Option<i32>,
+    pub bonus_stats: CharacterStats,
 }
 
 /// Serializable snapshot of PAL4 game progress. Saved as slot-based
@@ -172,6 +188,18 @@ pub struct Pal4PersistentState {
     script_globals: Vec<u32>,
     #[serde(default = "default_menu_grants")]
     menu_grants: [bool; 8],
+    /// Native `giGrantMagicSystem(magic1, magic2)` flags (`0x14` = elements, `0x13` = learn).
+    #[serde(default = "default_magic_system_grants")]
+    magic_system_grants: [bool; 2],
+    /// Native `giGrantSmithSystem(s1, s2, s3, s4)` flags (`0x0f..=0x12`).
+    #[serde(default = "default_smith_system_grants")]
+    smith_system_grants: [bool; 4],
+    /// Unlocked `Prescription` IDs added via `giAddPrescription`.
+    #[serde(default)]
+    prescriptions: Vec<i32>,
+    /// Per-instance Smithery/AddMagic upgrades keyed by unique equipment instance ID.
+    #[serde(default)]
+    forged_instances: HashMap<u64, ForgedEquipmentInstance>,
     #[serde(default)]
     play_seconds: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +208,14 @@ pub struct Pal4PersistentState {
 
 fn default_menu_grants() -> [bool; 8] {
     [true; 8]
+}
+
+fn default_magic_system_grants() -> [bool; 2] {
+    [true; 2]
+}
+
+fn default_smith_system_grants() -> [bool; 4] {
+    [true; 4]
 }
 
 fn default_camera_follow_players() -> [bool; PLAYER_COUNT] {
@@ -237,6 +273,10 @@ impl Pal4PersistentState {
             next_equipment_instance: 0,
             script_globals: Vec::new(),
             menu_grants: default_menu_grants(),
+            magic_system_grants: default_magic_system_grants(),
+            smith_system_grants: default_smith_system_grants(),
+            prescriptions: Vec::new(),
+            forged_instances: HashMap::new(),
             play_seconds: 0.0,
             thumbnail_png: None,
         }
@@ -682,6 +722,17 @@ impl Pal4PersistentState {
         catalog: &GameplayCatalog,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(slot < PLAYER_COUNT, "invalid PAL4 player {slot}");
+        let instance_bonuses: Vec<CharacterStats> = self
+            .player(slot)
+            .map(|player| {
+                player
+                    .equipment_instances
+                    .iter()
+                    .flatten()
+                    .filter_map(|id| self.forged_instances.get(id).map(|f| f.bonus_stats.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let player = self.player_mut(slot);
         let mut effective = player.base_stats.clone();
         for id in player.equipment.ids() {
@@ -691,6 +742,26 @@ impl Pal4PersistentState {
                 .ok_or_else(|| anyhow::anyhow!("unknown equipped PAL4 item {id}"))?;
             effective.add(&equipment.stats);
         }
+        for bonus in &instance_bonuses {
+            effective.add(bonus);
+        }
+        const ELEMENT_KEYS: [&str; 5] = [
+            "EFE_WATER",
+            "EFE_FIRE",
+            "EFE_THUNDER",
+            "EFE_AIR",
+            "EFE_EARTH",
+        ];
+        for (element, key) in ELEMENT_KEYS.iter().enumerate() {
+            let bonus: i32 = player.magic_investments[element]
+                .iter()
+                .map(|(_, points)| *points)
+                .sum();
+            if bonus != 0 {
+                let entry = effective.integers.entry((*key).to_string()).or_default();
+                *entry = entry.saturating_add(bonus);
+            }
+        }
         player.max_hp = effective.integer("CA_MAX_HP").max(0);
         player.max_mp = effective.integer("CA_MAX_MP").max(0);
         player.hp = player.hp.clamp(0, player.max_hp);
@@ -698,6 +769,420 @@ impl Pal4PersistentState {
         player.rage = player.rage.clamp(0, PlayerState::MAX_RAGE);
         player.effective_stats = effective;
         Ok(())
+    }
+
+    /// Predicts `projected - current` for `stat_name` if `role` equips plain
+    /// candidate `item_id` into its native target slot, preserving other slots'
+    /// forged-instance bonuses and the character's magic elemental investments.
+    pub fn compare_equipment_stat(
+        &self,
+        role: usize,
+        item_id: i32,
+        stat_name: &str,
+        catalog: &GameplayCatalog,
+    ) -> i32 {
+        let Some(player) = self.player(role) else {
+            return 0;
+        };
+        if !catalog.can_equip(role, player.level, item_id) {
+            return 0;
+        }
+        let Some(candidate) = catalog.equipment.get(&item_id) else {
+            return 0;
+        };
+        let position = player.equipment.script_slot(candidate.kind) as usize;
+        let mut predicted = player.base_stats.integer(stat_name);
+        for slot_idx in 0..6 {
+            if slot_idx == position {
+                predicted = predicted.saturating_add(candidate.stats.integer(stat_name));
+            } else if let Some(equipped_id) = self.equipped_item_at(role, slot_idx) {
+                let Some(equipped) = catalog.equipment.get(&equipped_id) else {
+                    return 0;
+                };
+                predicted = predicted.saturating_add(equipped.stats.integer(stat_name));
+                if let Some(bonus) = player.equipment_instances[slot_idx]
+                    .and_then(|inst_id| self.forged_instances.get(&inst_id))
+                {
+                    predicted = predicted.saturating_add(bonus.bonus_stats.integer(stat_name));
+                }
+            }
+        }
+        const ELEMENT_KEYS: [&str; 5] = [
+            "EFE_WATER",
+            "EFE_FIRE",
+            "EFE_THUNDER",
+            "EFE_AIR",
+            "EFE_EARTH",
+        ];
+        if let Some(element) = ELEMENT_KEYS.iter().position(|&key| key == stat_name) {
+            let bonus: i32 = player.magic_investments[element]
+                .iter()
+                .map(|(_, points)| *points)
+                .sum();
+            predicted = predicted.saturating_add(bonus);
+        }
+        predicted.saturating_sub(player.effective_stats.integer(stat_name))
+    }
+
+    pub fn grant_magic_system(&mut self, elements_granted: bool, learn_granted: bool) {
+        self.magic_system_grants = [elements_granted, learn_granted];
+    }
+
+    pub fn magic_elements_granted(&self) -> bool {
+        self.magic_system_grants[0]
+    }
+
+    pub fn magic_learn_granted(&self) -> bool {
+        self.magic_system_grants[1]
+    }
+
+    /// Native total 仙灵 points (`0x00584580`): `level + 9` for Mengli (`role == 2`),
+    /// `level + 4` for all other playable roles.
+    pub fn magic_total_points(&self, role: usize) -> i32 {
+        let Some(player) = self.player(role) else {
+            return 0;
+        };
+        player.level + if role == 2 { 9 } else { 4 }
+    }
+
+    /// Native `MagicManager::getElementUsedPoints` (`0x0042fa20`).
+    pub fn magic_element_used_points(&self, role: usize, element: usize) -> i32 {
+        if element >= 5 {
+            return 0;
+        }
+        self.player(role).map_or(0, |player| {
+            player.magic_investments[element]
+                .iter()
+                .map(|(_, points)| *points)
+                .sum()
+        })
+    }
+
+    /// Native `MagicManager::getRemainingPoints` (`0x0042fa70`).
+    pub fn magic_remaining_points(&self, role: usize) -> i32 {
+        let used: i32 = (0..5)
+            .map(|element| self.magic_element_used_points(role, element))
+            .sum();
+        self.magic_total_points(role) - used
+    }
+
+    pub fn magic_is_learned(&self, role: usize, magic_id: i32) -> bool {
+        self.player(role).is_some_and(|player| {
+            player
+                .learned_magics
+                .iter()
+                .any(|list| list.contains(&magic_id))
+        })
+    }
+
+    /// Native `MagicWindow` learning eligibility (`0x00457470..0x004574dc`).
+    pub fn can_learn_magic(&self, role: usize, magic_id: i32, catalog: &GameplayCatalog) -> bool {
+        let Some(player) = self.player(role) else {
+            return false;
+        };
+        if !player.in_team {
+            return false;
+        }
+        let Some(magic) = catalog.magics.get(&magic_id) else {
+            return false;
+        };
+        if magic.element >= 5 || magic.need_point <= 0 {
+            return false;
+        }
+        if player.learned_magics[magic.element].contains(&magic_id) {
+            return false;
+        }
+        self.magic_element_used_points(role, magic.element) >= magic.need_total_used_point
+            && self.magic_remaining_points(role) >= magic.need_point
+    }
+
+    /// Native `MagicWindow` learn transaction (`0x00459018..0x004590af`):
+    /// records `(magic_id, need_point)` in `magic_investments[element]`, marks
+    /// `magic_id` learned, and recalculates element affinities (`EFE_*`).
+    pub fn learn_magic(&mut self, role: usize, magic_id: i32, catalog: &GameplayCatalog) -> bool {
+        if !self.can_learn_magic(role, magic_id, catalog) {
+            return false;
+        }
+        let Some(magic) = catalog.magics.get(&magic_id) else {
+            return false;
+        };
+        let element = magic.element;
+        let need_point = magic.need_point;
+        let player = self.player_mut(role);
+        if let Some((_, invested)) = player.magic_investments[element]
+            .iter_mut()
+            .find(|(id, _)| *id == magic_id)
+        {
+            *invested += need_point;
+        } else {
+            player.magic_investments[element].push((magic_id, need_point));
+            player.magic_investments[element].sort_by_key(|(id, _)| *id);
+        }
+        player.learned_magics[element].push(magic_id);
+        let _ = self.recalculate_player(role, catalog);
+        true
+    }
+
+    /// Native `giCheckMagicMastered` (`0x005d61b0` -> `0x0042faf0`): returns true iff
+    /// any `in_team` party member has learned at least one spell in any element.
+    pub fn any_party_magic_mastered(&self) -> bool {
+        (0..PLAYER_COUNT).any(|role| {
+            self.player(role).is_some_and(|player| {
+                player.in_team && player.learned_magics.iter().any(|list| !list.is_empty())
+            })
+        })
+    }
+
+    pub fn role_stunts(&self, role: usize, catalog: &GameplayCatalog) -> Vec<i32> {
+        let Some(player) = self.player(role) else {
+            return Vec::new();
+        };
+        if role >= PLAYER_COUNT {
+            return Vec::new();
+        }
+        catalog
+            .stunts
+            .values()
+            .filter(|stunt| {
+                player.skills.contains(&stunt.id)
+                    || (stunt.level_limits[role] > 0 && player.level >= stunt.level_limits[role])
+            })
+            .map(|stunt| stunt.id)
+            .collect()
+    }
+
+    pub fn grant_smith_system(&mut self, s1: bool, s2: bool, s3: bool, s4: bool) {
+        self.smith_system_grants = [s1, s2, s3, s4];
+    }
+
+    pub fn smith_mode_granted(&self, mode: usize) -> bool {
+        self.smith_system_grants.get(mode).copied().unwrap_or(false)
+    }
+
+    pub fn add_prescription(&mut self, prescription_id: i32) {
+        if prescription_id > 0 && !self.prescriptions.contains(&prescription_id) {
+            self.prescriptions.push(prescription_id);
+        }
+    }
+
+    pub fn unlocked_prescriptions_for_mode(
+        &self,
+        mode: i32,
+        catalog: &GameplayCatalog,
+    ) -> Vec<i32> {
+        self.prescriptions
+            .iter()
+            .copied()
+            .filter(|id| {
+                catalog
+                    .prescriptions
+                    .get(id)
+                    .is_some_and(|recipe| recipe.kind == mode)
+            })
+            .collect()
+    }
+
+    /// Atomic Founding (`TYPE == 0`) eligibility check: recipe unlocked, Founding mode
+    /// granted, valid product equipment, sufficient money, and all materials in stock.
+    pub fn can_forge_founding(&self, prescription_id: i32, catalog: &GameplayCatalog) -> bool {
+        if !self.smith_mode_granted(0) || !self.prescriptions.contains(&prescription_id) {
+            return false;
+        }
+        let Some(recipe) = catalog.prescriptions.get(&prescription_id) else {
+            return false;
+        };
+        if recipe.kind != 0
+            || recipe.price < 0
+            || self.money < recipe.price
+            || !catalog.equipment.contains_key(&recipe.product_id)
+        {
+            return false;
+        }
+        // Aggregate duplicate material IDs if a recipe ever lists the same material twice.
+        let mut required: HashMap<i32, i32> = HashMap::new();
+        for &(mat_id, count) in &recipe.materials {
+            if mat_id > 0 && count > 0 {
+                let entry = required.entry(mat_id).or_default();
+                *entry = entry.saturating_add(count);
+            }
+        }
+        required
+            .into_iter()
+            .all(|(mat_id, count)| self.equipment_count(mat_id) >= count)
+    }
+
+    /// Atomically consumes materials and money and grants one copy of `PRA_PRODUCT_ID`.
+    /// Rejected calls leave money, inventory, and prescriptions unchanged.
+    pub fn forge_founding(&mut self, prescription_id: i32, catalog: &GameplayCatalog) -> bool {
+        if !self.can_forge_founding(prescription_id, catalog) {
+            return false;
+        }
+        let Some(recipe) = catalog.prescriptions.get(&prescription_id) else {
+            return false;
+        };
+        self.money -= recipe.price;
+        for &(mat_id, count) in &recipe.materials {
+            if mat_id > 0 && count > 0 {
+                let _ = self.add_property(mat_id, -count, catalog);
+            }
+        }
+        self.add_equipment(recipe.product_id, 1);
+        true
+    }
+
+    pub fn equipped_item_at(&self, role: usize, equip_slot: usize) -> Option<i32> {
+        let player = self.player(role)?;
+        match equip_slot {
+            0 => player.equipment.weapon,
+            1 => player.equipment.head,
+            2 => player.equipment.body,
+            3 => player.equipment.feet,
+            4 => player.equipment.accessories[0],
+            5 => player.equipment.accessories[1],
+            _ => None,
+        }
+    }
+
+    pub fn equipped_potential_remaining(
+        &self,
+        role: usize,
+        equip_slot: usize,
+        catalog: &GameplayCatalog,
+    ) -> i32 {
+        let Some(item_id) = self.equipped_item_at(role, equip_slot) else {
+            return 0;
+        };
+        let Some(equip) = catalog.equipment.get(&item_id) else {
+            return 0;
+        };
+        let used = self
+            .player(role)
+            .and_then(|p| p.equipment_instances.get(equip_slot).copied().flatten())
+            .and_then(|inst_id| self.forged_instances.get(&inst_id))
+            .map_or(0, |f| f.used_potential);
+        (equip.forge_potential - used).max(0)
+    }
+
+    pub fn equipped_forged_instance(
+        &self,
+        role: usize,
+        equip_slot: usize,
+    ) -> Option<&ForgedEquipmentInstance> {
+        self.player(role)
+            .and_then(|p| p.equipment_instances.get(equip_slot).copied().flatten())
+            .and_then(|inst_id| self.forged_instances.get(&inst_id))
+    }
+
+    pub fn equipped_forged_count(&self, role: usize, equip_slot: usize) -> i32 {
+        self.equipped_forged_instance(role, equip_slot)
+            .map_or(0, |f| {
+                f.smith_prescriptions.len() as i32 + i32::from(f.magic_prescription.is_some())
+            })
+    }
+
+    pub fn can_apply_smith_to_equipped(
+        &self,
+        role: usize,
+        equip_slot: usize,
+        prescription_id: i32,
+        catalog: &GameplayCatalog,
+    ) -> bool {
+        let Some(player) = self.player(role) else {
+            return false;
+        };
+        if !player.in_team || equip_slot >= 6 || !self.prescriptions.contains(&prescription_id) {
+            return false;
+        }
+        let Some(item_id) = self.equipped_item_at(role, equip_slot) else {
+            return false;
+        };
+        let Some(equip) = catalog.equipment.get(&item_id) else {
+            return false;
+        };
+        let Some(recipe) = catalog.prescriptions.get(&prescription_id) else {
+            return false;
+        };
+        if !matches!(recipe.kind, 1 | 2)
+            || !self.smith_mode_granted(recipe.kind as usize)
+            || !recipe.equip_types[equip.kind as usize]
+            || recipe.price < 0
+            || self.money < recipe.price
+        {
+            return false;
+        }
+        let existing = player.equipment_instances[equip_slot]
+            .and_then(|inst_id| self.forged_instances.get(&inst_id));
+        if recipe.kind == 1 {
+            let used = existing.map_or(0, |f| f.used_potential);
+            if recipe.need_potential <= 0 || used + recipe.need_potential > equip.forge_potential {
+                return false;
+            }
+        } else if existing.is_some_and(|f| f.magic_prescription.is_some()) {
+            return false;
+        }
+        let mut required: HashMap<i32, i32> = HashMap::new();
+        for &(mat_id, count) in &recipe.materials {
+            if mat_id > 0 && count > 0 {
+                let entry = required.entry(mat_id).or_default();
+                *entry = entry.saturating_add(count);
+            }
+        }
+        required
+            .into_iter()
+            .all(|(mat_id, count)| self.equipment_count(mat_id) >= count)
+    }
+
+    pub fn apply_smith_to_equipped(
+        &mut self,
+        role: usize,
+        equip_slot: usize,
+        prescription_id: i32,
+        catalog: &GameplayCatalog,
+    ) -> bool {
+        if !self.can_apply_smith_to_equipped(role, equip_slot, prescription_id, catalog) {
+            return false;
+        }
+        let Some(item_id) = self.equipped_item_at(role, equip_slot) else {
+            return false;
+        };
+        let Some(recipe) = catalog.prescriptions.get(&prescription_id) else {
+            return false;
+        };
+        self.money -= recipe.price;
+        for &(mat_id, count) in &recipe.materials {
+            if mat_id > 0 && count > 0 {
+                let _ = self.add_property(mat_id, -count, catalog);
+            }
+        }
+        let inst_id = match self
+            .player(role)
+            .and_then(|p| p.equipment_instances[equip_slot])
+        {
+            Some(id) => id,
+            None => {
+                self.next_equipment_instance = self.next_equipment_instance.saturating_add(1);
+                let id = self.next_equipment_instance;
+                self.player_mut(role).equipment_instances[equip_slot] = Some(id);
+                id
+            }
+        };
+        let entry =
+            self.forged_instances
+                .entry(inst_id)
+                .or_insert_with(|| ForgedEquipmentInstance {
+                    id: inst_id,
+                    item_id,
+                    ..Default::default()
+                });
+        if recipe.kind == 1 {
+            entry.used_potential += recipe.need_potential;
+            entry.smith_prescriptions.push(prescription_id);
+        } else {
+            entry.magic_prescription = Some(prescription_id);
+        }
+        entry.bonus_stats.add(&recipe.bonus_stats);
+        let _ = self.recalculate_player(role, catalog);
+        true
     }
 
     pub fn equip_from_inventory(
@@ -1311,6 +1796,8 @@ mod tests {
                     level_limits: [1, 0, 0, 1],
                     price: 0,
                     skill_id: 0,
+                    forge_potential: 3,
+                    ling_info: String::new(),
                     stats: stats(hp, 0, physical),
                 },
             );
@@ -1602,6 +2089,140 @@ mod tests {
     }
 
     #[test]
+    fn magic_learning_rules_points_affinity_mastery_and_persistence() {
+        use crate::openpal4::gameplay::MagicDefinition;
+        let mut catalog = catalog();
+        catalog.magics.insert(
+            5000,
+            MagicDefinition {
+                id: 5000,
+                name: "冰咒".into(),
+                description: "desc".into(),
+                prop: "prop".into(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 5,
+                parent_magic: 0,
+                attached_skill: 7500,
+                consumed_mp: 15,
+                target: 2,
+                ai_cmd_type: 0,
+            },
+        );
+        catalog.magics.insert(
+            5001,
+            MagicDefinition {
+                id: 5001,
+                name: "雨润".into(),
+                description: "desc".into(),
+                prop: "prop".into(),
+                element: 0,
+                need_total_used_point: 5,
+                need_point: 5,
+                parent_magic: 0,
+                attached_skill: 7501,
+                consumed_mp: 25,
+                target: 1,
+                ai_cmd_type: 2,
+            },
+        );
+        catalog.magics.insert(
+            5030,
+            MagicDefinition {
+                id: 5030,
+                name: "冰刺".into(),
+                description: "enemy".into(),
+                prop: "enemy".into(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 0,
+                consumed_mp: 0,
+                target: 2,
+                ai_cmd_type: 0,
+            },
+        );
+
+        let mut state = Pal4PersistentState::new(PAL4_APP_NAME.to_string());
+        state.initialize_players(&catalog).unwrap();
+        assert!(state.magic_elements_granted());
+        assert!(state.magic_learn_granted());
+        state.grant_magic_system(false, false);
+        assert!(!state.magic_elements_granted());
+        assert!(!state.magic_learn_granted());
+        state.grant_magic_system(true, false);
+        assert!(state.magic_elements_granted());
+        assert!(!state.magic_learn_granted());
+
+        // Native 0x584580: level + 4 for Tianhe/Lingsha/Ziying, level + 9 for Mengli (role 2).
+        assert_eq!(state.magic_total_points(0), 5);
+        assert_eq!(state.magic_total_points(1), 5);
+        assert_eq!(state.magic_total_points(2), 10);
+        assert_eq!(state.magic_total_points(3), 5);
+        assert!(!state.any_party_magic_mastered());
+
+        // Prerequisite, absent role, and enemy spell (need_point == 0) are rejected.
+        assert!(!state.learn_magic(0, 5001, &catalog));
+        assert!(!state.learn_magic(2, 5000, &catalog));
+        assert!(!state.learn_magic(0, 5030, &catalog));
+
+        // Tianhe learns 5000 (costs 5 -> 0 remaining, EFE_WATER += 5, mastery becomes true).
+        let water_before = state
+            .player(0)
+            .unwrap()
+            .effective_stats
+            .integer("EFE_WATER");
+        assert!(state.learn_magic(0, 5000, &catalog));
+        assert!(state.magic_is_learned(0, 5000));
+        assert_eq!(state.magic_element_used_points(0, 0), 5);
+        assert_eq!(state.magic_remaining_points(0), 0);
+        assert_eq!(
+            state
+                .player(0)
+                .unwrap()
+                .effective_stats
+                .integer("EFE_WATER"),
+            water_before + 5
+        );
+        assert!(state.any_party_magic_mastered());
+
+        // Duplicate learn and insufficient points for tier 2 are rejected.
+        assert!(!state.learn_magic(0, 5000, &catalog));
+        assert!(!state.learn_magic(0, 5001, &catalog));
+
+        // Mengli joins at level 1 with 10 points -> can learn both 5000 and 5001.
+        state.set_in_team(2, true);
+        assert!(state.learn_magic(2, 5000, &catalog));
+        assert!(state.learn_magic(2, 5001, &catalog));
+        assert_eq!(state.magic_element_used_points(2, 0), 10);
+        assert_eq!(state.magic_remaining_points(2), 0);
+
+        // Leveling up preserves learned magic element affinities.
+        state.set_player_level(0, 2, &catalog).unwrap();
+        assert_eq!(state.magic_total_points(0), 6);
+        assert_eq!(state.magic_remaining_points(0), 1);
+        assert_eq!(
+            state
+                .player(0)
+                .unwrap()
+                .effective_stats
+                .integer("EFE_WATER"),
+            catalog.levels[&(0, 2)].stats.integer("EFE_WATER") + 5
+        );
+
+        // Save/reload JSON round-trip preserves grants, learned spells, and investments.
+        let json = serde_json::to_string(&state).unwrap();
+        let restored: Pal4PersistentState = serde_json::from_str(&json).unwrap();
+        assert!(restored.magic_elements_granted());
+        assert!(!restored.magic_learn_granted());
+        assert!(restored.magic_is_learned(0, 5000));
+        assert!(restored.magic_is_learned(2, 5001));
+        assert_eq!(restored.magic_element_used_points(2, 0), 10);
+        assert!(restored.any_party_magic_mastered());
+    }
+
+    #[test]
     fn unequipping_preserves_instances_and_recency_and_clamps_resources_after_reload() {
         let catalog = catalog();
         let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
@@ -1754,5 +2375,252 @@ mod tests {
         std::fs::remove_dir(&temporary).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn equipment_comparison_preserves_magic_affinity_and_unrelated_forged_bonuses() {
+        let mut catalog = GameplayCatalog::default();
+        let mut weapon_a_stats = CharacterStats::default();
+        weapon_a_stats.integers.insert("CA_PHYSICAL".into(), 20);
+        catalog.equipment.insert(
+            3501,
+            EquipmentDefinition {
+                id: 3501,
+                kind: EquipmentType::Sword,
+                name: "剑甲".into(),
+                description: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                level_limits: [1, 0, 0, 0],
+                price: 100,
+                skill_id: 0,
+                forge_potential: 3,
+                ling_info: String::new(),
+                stats: weapon_a_stats,
+            },
+        );
+        let mut weapon_b_stats = CharacterStats::default();
+        weapon_b_stats.integers.insert("CA_PHYSICAL".into(), 30);
+        catalog.equipment.insert(
+            3502,
+            EquipmentDefinition {
+                id: 3502,
+                kind: EquipmentType::Sword,
+                name: "剑乙".into(),
+                description: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                level_limits: [1, 0, 0, 0],
+                price: 200,
+                skill_id: 0,
+                forge_potential: 3,
+                ling_info: String::new(),
+                stats: weapon_b_stats,
+            },
+        );
+        let mut body_stats = CharacterStats::default();
+        body_stats.integers.insert("CA_TOUGHNESS".into(), 15);
+        catalog.equipment.insert(
+            3586,
+            EquipmentDefinition {
+                id: 3586,
+                kind: EquipmentType::Body,
+                name: "布衣".into(),
+                description: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                level_limits: [1, 0, 0, 0],
+                price: 100,
+                skill_id: 0,
+                forge_potential: 3,
+                ling_info: String::new(),
+                stats: body_stats,
+            },
+        );
+        catalog.magics.insert(
+            5000,
+            crate::openpal4::gameplay::MagicDefinition {
+                id: 5000,
+                name: "冰咒".into(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_point: 5,
+                need_total_used_point: 0,
+                parent_magic: 0,
+                attached_skill: 0,
+                consumed_mp: 15,
+                target: 0,
+                ai_cmd_type: 0,
+            },
+        );
+        let mut weapon_forge_bonus = CharacterStats::default();
+        weapon_forge_bonus.integers.insert("CA_PHYSICAL".into(), 12);
+        catalog.prescriptions.insert(
+            8000,
+            crate::openpal4::gameplay::PrescriptionDefinition {
+                id: 8000,
+                name: String::new(),
+                description: String::new(),
+                property: String::new(),
+                kind: 1,
+                equip_types: [true; 7],
+                product_id: 0,
+                need_potential: 1,
+                skill_id: 0,
+                price: 0,
+                materials: [(0, 0); 4],
+                bonus_stats: weapon_forge_bonus,
+            },
+        );
+        let mut body_forge_bonus = CharacterStats::default();
+        body_forge_bonus.integers.insert("CA_TOUGHNESS".into(), 10);
+        catalog.prescriptions.insert(
+            8001,
+            crate::openpal4::gameplay::PrescriptionDefinition {
+                id: 8001,
+                name: String::new(),
+                description: String::new(),
+                property: String::new(),
+                kind: 1,
+                equip_types: [true; 7],
+                product_id: 0,
+                need_potential: 1,
+                skill_id: 0,
+                price: 0,
+                materials: [(0, 0); 4],
+                bonus_stats: body_forge_bonus,
+            },
+        );
+
+        let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+        state.player_mut(0).in_team = true;
+        state.player_mut(0).level = 5;
+        state.add_equipment(3501, 2);
+        state.add_equipment(3502, 1);
+        state.add_equipment(3586, 1);
+        state.equip_from_inventory(0, 3501, &catalog).unwrap();
+        state.equip_from_inventory(0, 3586, &catalog).unwrap();
+        assert!(state.learn_magic(0, 5000, &catalog));
+        state.grant_smith_system(true, true, true, true);
+        state.add_prescription(8000);
+        state.add_prescription(8001);
+        assert!(state.apply_smith_to_equipped(0, 0, 8000, &catalog));
+        assert!(state.apply_smith_to_equipped(0, 2, 8001, &catalog));
+
+        // Magic affinity (EFE_WATER +5) and unrelated forged body (+10 CA_TOUGHNESS)
+        // must remain 0 delta when comparing a weapon candidate.
+        assert_eq!(
+            state.compare_equipment_stat(0, 3502, "EFE_WATER", &catalog),
+            0
+        );
+        assert_eq!(
+            state.compare_equipment_stat(0, 3502, "CA_TOUGHNESS", &catalog),
+            0
+        );
+        // Replacing forged weapon 3501 (20 + 12 = 32) with plain 3502 (30) is -2,
+        // and with plain 3501 (20) is -12.
+        assert_eq!(
+            state.compare_equipment_stat(0, 3502, "CA_PHYSICAL", &catalog),
+            -2
+        );
+        assert_eq!(
+            state.compare_equipment_stat(0, 3501, "CA_PHYSICAL", &catalog),
+            -12
+        );
+    }
+
+    #[test]
+    fn forged_equipment_effect_combines_bonus_stats_and_native_ling_info() {
+        let mut catalog = GameplayCatalog::default();
+        catalog.game_strings.insert(0x0c, "武".into());
+        catalog.game_strings.insert(0x54, "暴击".into());
+
+        let mut base = CharacterStats::default();
+        base.integers.insert("CA_PHYSICAL".into(), 10);
+        catalog.equipment.insert(
+            3501,
+            EquipmentDefinition {
+                id: 3501,
+                kind: EquipmentType::Sword,
+                name: "木剑".into(),
+                description: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                level_limits: [1, 0, 0, 0],
+                price: 100,
+                skill_id: 0,
+                forge_potential: 3,
+                ling_info: "基础灵蕴".into(),
+                stats: base,
+            },
+        );
+
+        let mut forge_bonus = CharacterStats::default();
+        forge_bonus.integers.insert("CA_PHYSICAL".into(), 15);
+        forge_bonus
+            .rates
+            .insert("CA_ADDITIONAL_CRITICAL".into(), 0.25);
+        catalog.prescriptions.insert(
+            8100,
+            crate::openpal4::gameplay::PrescriptionDefinition {
+                id: 8100,
+                name: "真武".into(),
+                description: String::new(),
+                property: "武+15 暴击+25%".into(),
+                kind: 1,
+                equip_types: [true; 7],
+                product_id: 0,
+                need_potential: 2,
+                skill_id: 0,
+                price: 0,
+                materials: [(0, 0); 4],
+                bonus_stats: forge_bonus,
+            },
+        );
+        catalog.prescriptions.insert(
+            8101,
+            crate::openpal4::gameplay::PrescriptionDefinition {
+                id: 8101,
+                name: "武魂".into(),
+                description: String::new(),
+                property: "攻击力提升".into(),
+                kind: 2,
+                equip_types: [true; 7],
+                product_id: 0,
+                need_potential: 0,
+                skill_id: 0,
+                price: 0,
+                materials: [(0, 0); 4],
+                bonus_stats: CharacterStats::default(),
+            },
+        );
+
+        let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+        state.player_mut(0).in_team = true;
+        state.player_mut(0).level = 5;
+        state.add_equipment(3501, 1);
+        state.equip_from_inventory(0, 3501, &catalog).unwrap();
+        state.grant_smith_system(true, true, true, true);
+        state.add_prescription(8100);
+        state.add_prescription(8101);
+
+        let equip_ref = &catalog.equipment[&3501];
+        assert_eq!(
+            catalog.format_equipment_effect(equip_ref),
+            "武+10 <br/><colour red=0 green=0 blue=0 alpha=255>(基础灵蕴) </colour>"
+        );
+
+        assert!(state.apply_smith_to_equipped(0, 0, 8100, &catalog));
+        assert!(state.apply_smith_to_equipped(0, 0, 8101, &catalog));
+        let forged = state.equipped_forged_instance(0, 0).unwrap();
+        let extra = forged
+            .magic_prescription
+            .and_then(|id| catalog.prescriptions.get(&id))
+            .map(|rx| rx.property.as_str());
+        assert_eq!(
+            catalog.format_equipment_effect_for(equip_ref, Some(&forged.bonus_stats), extra),
+            "武+25 暴击+25% <br/><colour red=0 green=0 blue=0 alpha=255>(攻击力提升) </colour>"
+        );
     }
 }

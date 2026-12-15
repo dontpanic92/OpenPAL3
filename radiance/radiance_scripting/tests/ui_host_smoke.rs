@@ -895,3 +895,84 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
         }
     }
 }
+
+#[test]
+fn native_sc_rich_text_parses_cross_color_runs_breaks_and_forbidden_punctuation() {
+    let (recorder, ui) = RecordingUiHost::create();
+    // 1. Mid-line <colour>, </colour>, <dc0>, <br/>, <font>, and literal unknown <tag>.
+    ui.text_at_native_sc(
+        1,
+        10.0,
+        20.0,
+        13.0,
+        200.0,
+        10.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        "甲<colour red=255 green=0 blue=0>乙丙</colour><dc0>丁</dc0><br/><font name=systemBold>戊<x></font>",
+    );
+    let runs: Vec<_> = recorder
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|call| match call {
+            UiCall::TextAt {
+                x,
+                y,
+                r,
+                g,
+                b,
+                a,
+                s,
+                ..
+            } => Some((*x, *y, [*r, *g, *b, *a], s.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        vec![
+            (10.0, 20.0, [0.0, 0.0, 0.0, 1.0], "甲".to_string()),
+            (23.0, 20.0, [1.0, 0.0, 0.0, 1.0], "乙丙".to_string()),
+            (49.0, 20.0, [0.0, 0.0, 0.0, 1.0], "丁".to_string()),
+            (10.0, 43.0, [0.0, 0.0, 0.0, 1.0], "戊<x>".to_string()),
+        ]
+    );
+
+    // 2. Cross-color LEADING_FORBIDDEN punctuation repair preserves each char's color.
+    recorder.calls.borrow_mut().clear();
+    ui.text_at_native_sc(
+        1,
+        10.0,
+        20.0,
+        13.0,
+        52.0,
+        10.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        "甲乙丙<colour red=0 green=0 blue=255>丁</colour>，戊",
+    );
+    let wrapped: Vec<_> = recorder
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|call| match call {
+            UiCall::TextAt { y, r, g, b, s, .. } => Some((*y, [*r, *g, *b], s.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wrapped,
+        vec![
+            (20.0, [0.0, 0.0, 0.0], "甲".to_string()),
+            (20.0, [0.0, 0.0, 0.0], "乙".to_string()),
+            (20.0, [0.0, 0.0, 0.0], "丙".to_string()),
+            (43.0, [0.0, 0.0, 1.0], "丁".to_string()),
+            (43.0, [0.0, 0.0, 0.0], "，戊".to_string()),
+        ]
+    );
+}

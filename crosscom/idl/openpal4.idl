@@ -122,8 +122,11 @@ interface IPal4MenuState: IUnknown {
     bool tab_enabled(int tab);
     bool open(int tab);
     void close();
-    bool member_present(int role);
     int leader();
+    bool set_leader(int role);
+    &str scene_display_name();
+    ISprite? minimap_texture();
+    bool member_present(int role);
     &str member_name(int role);
     // level, HP, max HP, MP, max MP, physical, toughness, speed, luck, will, EXP
     int member_value(int role, int field);
@@ -137,6 +140,7 @@ interface IPal4MenuState: IUnknown {
     &str item_name(int id);
     &str item_description(int id);
     &str item_effect(int id);
+    &str equipped_item_effect(int role, int position);
     int item_price(int id);
     // Per-role equip level; nonpositive means incompatible.
     int equipment_level_limit(int role, int id);
@@ -168,6 +172,47 @@ interface IPal4MenuState: IUnknown {
     bool set_audio_volume(bool music, float volume);
     bool save_audio_settings();
     bool portable_save_active();
+    bool magic_elements_granted();
+    bool magic_learn_granted();
+    int magic_count(int element);
+    int magic_id(int element, int index);
+    &str magic_name(int id);
+    &str magic_description(int id);
+    &str magic_effect(int id);
+    int magic_need_point(int id);
+    int magic_need_total_point(int id);
+    int magic_total_points(int role);
+    int magic_element_used_points(int role, int element);
+    int magic_remaining_points(int role);
+    bool magic_learned(int role, int id);
+    bool can_learn_magic(int role, int id);
+    bool learn_magic(int role, int id);
+    int stunt_count(int role);
+    int stunt_id(int role, int index);
+    &str stunt_name(int id);
+    &str stunt_description(int id);
+    &str stunt_effect(int id);
+    int mission_count();
+    &str mission_name(int index);
+    &str mission_description(int index);
+    ISprite? mission_picture(int index);
+    int story_count();
+    &str story_name(int index);
+    &str story_memo(int index);
+    bool smith_mode_granted(int mode);
+    int prescription_count(int mode);
+    int prescription_id(int mode, int index);
+    &str prescription_name(int id);
+    &str prescription_description(int id);
+    &str prescription_effect(int id);
+    int prescription_price(int id);
+    int prescription_product(int id);
+    bool can_forge(int id);
+    bool forge(int id);
+    int equipped_potential_remaining(int role, int slot);
+    int equipped_forged_count(int role, int slot);
+    bool can_apply_smith(int role, int slot, int prescription_id);
+    bool apply_smith(int role, int slot, int prescription_id);
 }
 [uuid(d8800081-5242-4c84-a965-c48c94c81102)]
 class Pal4MenuState: IPal4MenuState {}

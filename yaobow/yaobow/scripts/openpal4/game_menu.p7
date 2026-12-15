@@ -5,6 +5,9 @@ import radiance_scripting.ui as gui;
 import yaobow.openpal4.native_layout as native;
 import yaobow.openpal4.system_menu;
 import yaobow.openpal4.item_actions;
+import yaobow.openpal4.magic_menu;
+import yaobow.openpal4.forging_menu;
+import yaobow.openpal4.mission_menu;
 
 struct Canvas(ui: &radiance.IUiHost, x: float, y: float, scale: float) {
     fn text(self: &Self, rect: gui.Rect, text: string, size: float) {
@@ -167,20 +170,24 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     pub input: &scripting_services.IInputService,
     pub status: &native.NativeLayout, pub properties: &native.NativeLayout,
     pub equipment: &native.NativeLayout, pub portrait: &native.NativeLayout,
+    pub minimap: &native.NativeLayout, minimap_visible: bool,
     pub toolbar: &native.NativeLayout, pub frame: &native.NativeLayout,
     pub info: &native.NativeLayout,
     pub system: &system_menu.SystemMenu,
     pub actions: &item_actions.ItemActions,
+    pub magic: &magic_menu.MagicMenu,
+    pub forging: &forging_menu.ForgingMenu,
+    pub mission: &mission_menu.MissionMenu,
     levels: &native.BitmapFont,
     pub role: int, pub category: int, pub selected: int,
     previous_tab: int, held: int, mouse_held: bool, guard_click: bool, header_arrow: int,
     slot_focus: int, slot_highlight: int,
     portable_save: bool,
     saved_rows: array<int>, saved_quantities: array<int>, saved_count: int, saved_detail: int,
-    hud_role: int, clock: float, pointer_x: float, pointer_y: float, hovered: int, marked_item: int,
+    hud_role: int, hud_hp_step: int, hud_rage_step: int, clock: float, pointer_x: float, pointer_y: float, hovered: int, marked_item: int,
     detail_item: int, preview_item: int, preview_yaw: float, preview_start: float, dragging_preview: bool,
     property_rows: &ListArt, equipment_rows: &ListArt, property_titles: array<&native.Sprite>,
-    equipment_portraits: array<&native.Sprite>,
+    equipment_portraits: array<&native.Sprite>, equipment_role_names: array<&native.Sprite>,
     pub first: int, pub scroll_y: float,
     scroll_drag: bool, scroll_offset: float,
     pub feedback: string,
@@ -195,6 +202,18 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     pub fn install_actions(self: &Self, popup: ?&scripting_services.IUiLayoutHandle,
         targets: ?&scripting_services.IUiLayoutHandle, dialog: ?&scripting_services.IUiLayoutHandle) {
         self.actions.install(popup,targets,dialog);
+    }
+    pub fn install_magic(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+        self.magic.install(layout);
+    }
+    pub fn install_forging(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+        self.forging.install(layout);
+    }
+    pub fn install_mission(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+        self.mission.install(layout);
+    }
+    pub fn install_minimap(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+        self.minimap = native.make(layout);
     }
     fn reset_selection(self: &Self) {
         self.actions.reset();
@@ -222,6 +241,37 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let tab = self.game.active_tab();
         if tab < 0 { self.previous_tab = -1; return 0; }
         if tab == 6 { self.system.tick(); return 0; }
+        if tab == 3 {
+            for i in Range(0, 6) {
+                if self.input.key_pressed(27 + i) {
+                    if self.game.open(i) { self.reset_selection(); self.previous_tab = i; return 0; }
+                }
+            }
+            if self.input.key_pressed(17) { self.next_role(-1); }
+            if self.input.key_pressed(5) { self.next_role(1); }
+            self.magic.tick(self.role);
+            return 0;
+        }
+        if tab == 4 {
+            for i in Range(0, 6) {
+                if self.input.key_pressed(27 + i) {
+                    if self.game.open(i) { self.reset_selection(); self.previous_tab = i; return 0; }
+                }
+            }
+            if self.input.key_pressed(17) { self.next_role(-1); }
+            if self.input.key_pressed(5) { self.next_role(1); }
+            self.forging.tick(self.role);
+            return 0;
+        }
+        if tab == 5 {
+            for i in Range(0, 6) {
+                if self.input.key_pressed(27 + i) {
+                    if self.game.open(i) { self.reset_selection(); self.previous_tab = i; return 0; }
+                }
+            }
+            self.mission.tick();
+            return 0;
+        }
         if self.actions.active() { self.actions.tick(); return 0; }
         self.ensure_selection();
         if tab == 2 {
@@ -285,7 +335,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             }
             return 0;
         }
-        for i in Range(0, 3) {
+        for i in Range(0, 6) {
             if self.input.key_pressed(27 + i) {
                 if self.game.open(i) { self.reset_selection(); self.previous_tab = i; }
             }
@@ -333,6 +383,9 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         }
         self.portable_save = portable; self.previous_tab = tab;
         if tab == 6 { self.system.reset(); }
+        if tab == 3 { self.magic.reset(); }
+        if tab == 4 { self.forging.reset(); }
+        if tab == 5 { self.mission.reset(); }
     }
     fn page_size(self: &Self) -> int { if self.game.active_tab() == 2 { 4 } else { 6 } }
     fn next_role(self: &Self, direction: int) {
@@ -479,7 +532,14 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn allowed(self: &Self, layout: &native.NativeLayout, id: int, kind: int) -> bool {
         let name = layout.names[id];
-        if kind == 3 { return name == "youshang" || name == "xuecao" || name == "BtnSystem"; }
+        if kind == 3 {
+            return name == "youshang" || name == "xuecao" || name == "BtnSystem"
+                || name == "ImgHpMask" || name == "ImgRageMask";
+        }
+        if kind == 7 {
+            if name == "SceneTimer" || name == "StaticTimer" || name == "ImgMinimap" { return false; }
+            return true;
+        }
         if kind == 2 {
             for i in Range(0, 4) {
                 if name == "ImgRole" + number(i) { return false; }
@@ -590,14 +650,29 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn prepare_portrait(self: &Self) {
         let role = self.game.leader();
-        if self.hud_role == role || role < 0 || role > 3 { return; }
-        let normal: array<string> = ["touxianganniu1", "touxianganniua1", "touxianganniuc1", "touxianganniud1"];
-        let hover: array<string> = ["touxianganniu2", "touxianganniub2", "touxianganniuc2", "touxianganniud2"];
-        let pressed: array<string> = ["touxianganniu3", "touxianganniub3", "touxianganniuc3", "touxianganniud3"];
-        self.portrait.image("BtnSystem", 0, "zhujiemian0", normal[role]);
-        self.portrait.image("BtnSystem", 1, "zhujiemian0", hover[role]);
-        self.portrait.image("BtnSystem", 2, "zhujiemian0", pressed[role]);
-        self.hud_role = role;
+        if role < 0 || role > 3 { return; }
+        if self.hud_role != role {
+            let normal: array<string> = ["touxianganniu1", "touxianganniua1", "touxianganniuc1", "touxianganniud1"];
+            let hover: array<string> = ["touxianganniu2", "touxianganniub2", "touxianganniuc2", "touxianganniud2"];
+            let pressed: array<string> = ["touxianganniu3", "touxianganniub3", "touxianganniuc3", "touxianganniud3"];
+            self.portrait.image("BtnSystem", 0, "zhujiemian0", normal[role]);
+            self.portrait.image("BtnSystem", 1, "zhujiemian0", hover[role]);
+            self.portrait.image("BtnSystem", 2, "zhujiemian0", pressed[role]);
+            self.hud_role = role;
+        }
+        let hp = self.game.member_value(role, 1);
+        let max_hp = self.game.member_value(role, 2);
+        let hp_step = if max_hp <= 0 { 0 } else { min(9, max(0, (hp * 10) / max_hp)) };
+        if self.hud_hp_step != hp_step {
+            self.portrait.image("ImgHpMask", 0, "zhujiemian0", "hp" + number(hp_step));
+            self.hud_hp_step = hp_step;
+        }
+        let rage = self.game.member_value(role, 16);
+        let rage_step = min(9, max(0, rage / 10));
+        if self.hud_rage_step != rage_step {
+            self.portrait.image("ImgRageMask", 0, "zhujiemian0", "mp" + number(rage_step));
+            self.hud_rage_step = rage_step;
+        }
     }
     pub fn paint_at(self: &Self, ui: &radiance.IUiHost, mouse_x: float, mouse_y: float, down: bool) {
         let tab = self.game.active_tab();
@@ -620,6 +695,34 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                 if self.hit(2000, self.portrait.rect("BtnSystem"), true, x, y, press, release) {
                     if self.game.open(0) { self.role = self.game.leader(); self.reset_selection(); }
                 }
+                if self.minimap.handle != null {
+                    self.draw(c, self.minimap, 7, x, y, down);
+                    if self.minimap_visible {
+                        let map_rect = self.minimap.rect("ImgMinimap");
+                        if map_rect.w > 0.0 && map_rect.h > 0.0 {
+                            let tex = self.game.minimap_texture();
+                            if tex != null {
+                                let img = tex!;
+                                c.ui.image_rect(img.com_id(),
+                                    c.x + map_rect.x * c.scale, c.y + map_rect.y * c.scale,
+                                    c.x + (map_rect.x + map_rect.w) * c.scale, c.y + (map_rect.y + map_rect.h) * c.scale,
+                                    0.0, 0.0, 1.0, 1.0);
+                            }
+                        }
+                    }
+                    let scene_rect = self.minimap.rect("StaticScene");
+                    if scene_rect.w > 0.0 && scene_rect.h > 0.0 {
+                        let scene_name = self.game.scene_display_name();
+                        if scene_name != "" {
+                            c.ui.text_at_native(0, c.x + (scene_rect.x + 4.0) * c.scale,
+                                c.y + (scene_rect.y + 2.0) * c.scale, 12.0 * c.scale,
+                                0.0, 0.0, 1.0, 1.0, 1.0, 1.0, scene_name);
+                        }
+                    }
+                    if self.hit(2002, self.minimap.rect("BtnMinimap"), true, x, y, press, release) {
+                        self.minimap_visible = !self.minimap_visible;
+                    }
+                }
             }
         } else {
             if tab != 6 { self.ensure_selection(); }
@@ -631,7 +734,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             let blocked = self.actions.active() || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
             let toolbar_blocked = blocked || self.game.portable_save_active();
             self.draw(c, self.frame, 5, if toolbar_blocked { -1.0 } else { x }, y, down && !toolbar_blocked);
-            if tab != 6 || portable {
+            if (tab != 6 && tab != 3 && tab != 4 && tab != 5) || portable {
                 self.draw(c,layout,if portable { 1 } else { tab },
                     if toolbar_blocked { -1.0 } else { x },y,down && !toolbar_blocked);
             }
@@ -658,10 +761,21 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                 self.system.paint(ui,c.x,c.y,c.scale,x,y,down,press,release);
                 self.sync_tab();
             }
-            else { if tab == 0 { self.paint_status(c); }
+            else { if tab == 3 {
+                let delta = self.magic.paint(ui, c.x, c.y, c.scale, x, y, down, press, release, self.role);
+                if delta != 0 { self.next_role(delta); }
+            }
+            else { if tab == 4 {
+                let delta = self.forging.paint(ui, c.x, c.y, c.scale, x, y, down, press, release, self.role);
+                if delta != 0 { self.next_role(delta); }
+            }
+            else { if tab == 5 {
+                self.mission.paint(ui, c.x, c.y, c.scale, x, y, down, press, release);
+            }
+            else { if tab == 0 { self.paint_status(c, if blocked { -1.0 } else { x }, y, press && !blocked, release && !blocked); }
             else { self.paint_items(c, layout, tab, if blocked { -1.0 } else { x }, y,
                 press && !blocked, release && !blocked, down && !blocked); }
-            }
+            } } } }
             if tab == 2 {
                 self.draw(c, self.toolbar, 4, if toolbar_blocked { -1.0 } else { x }, y, down && !toolbar_blocked);
             }
@@ -673,10 +787,13 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         self.pointer_x = x; self.pointer_y = y;
         if !down { self.held = -1; }
     }
-    fn paint_status(self: &Self, c: &Canvas) {
+    fn paint_status(self: &Self, c: &Canvas, x: float, y: float, press: bool, release: bool) {
         for role in Range(0, 4) {
             if !self.game.member_present(role) { continue; }
             let s = number(role + 1);
+            if self.hit(2400 + role, self.status.rect("RolePanel" + s), true, x, y, press, release) {
+                if self.game.set_leader(role) { self.role = role; }
+            }
             let level = self.game.member_value(role,0);
             if !self.levels.level(c.ui,level,self.status.rect("RoleLevel"+s),c.x,c.y,c.scale) {
                 c.label(self.status,"RoleLevel"+s,number(level),13.0);
@@ -734,7 +851,12 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         } else {
             if self.hit(2300, layout.rect("BtnLeftArrow"), true, x, y, press, release) { self.next_role(-1); }
             if self.hit(2301, layout.rect("BtnRightArrow"), true, x, y, press, release) { self.next_role(1); }
-            c.text(layout.rect("StaticRoleName"), self.game.member_name(self.role), 13.0);
+            let role_sprite = self.equipment_role_names[self.role];
+            if role_sprite.texture != 0 {
+                role_sprite.draw(c.ui, layout.rect("StaticRoleName"), c.x, c.y, c.scale);
+            } else {
+                c.text(layout.rect("StaticRoleName"), self.game.member_name(self.role), 13.0);
+            }
         }
         let list = layout.rect(if tab == 1 { "PropertyList" } else { "List" });
         let hit = list_hit_area(list);
@@ -826,8 +948,17 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         if detail > 0 {
             c.formatted(layout, if tab == 1 { "PropertyDescription" } else { "StaticDescription" },
                 self.game.item_description(detail), if tab == 1 { 10.0 } else { 9.0 });
+            let mut eff = self.game.item_effect(detail);
+            if tab == 2 && self.detail_item > 0 {
+                for slot in Range(0, 6) {
+                    if self.game.equipped_item(self.role, slot) == self.detail_item {
+                        eff = self.game.equipped_item_effect(self.role, slot);
+                        break;
+                    }
+                }
+            }
             c.formatted(layout, if tab == 1 { "PropertyProp" } else { "StaticProperty" },
-                self.game.item_effect(detail), if tab == 1 { 10.0 } else { 9.0 });
+                eff, if tab == 1 { 10.0 } else { 9.0 });
         }
         if tab == 2 {
             let level = self.game.member_value(self.role,0);
@@ -921,16 +1052,24 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
     }
     let roles: array<string> = ["tianhe1", "hanlinsha1", "liumenli1", "ziying1"];
     for i in Range(0, 4) { status_art.image("RolePanel" + number(i + 1), 0, "kuang0", roles[i]); }
+    property_art.image("PropertyClassImage", 0, "zi0", "wupin");
+    equipment_art.image("PropertyClassImage", 0, "zi0", "zhuangbei");
     let portrait_images: array<string> = ["tou1","tou2","tou4","tou3"];
     let mut equipment_portraits: array<&native.Sprite> = [];
     for i in Range(0,4) {
         equipment_portraits.push(native.capture(equipment_art,"ImgRole"+number(i),"gy0",portrait_images[i]));
     }
+    let role_name_images: array<string> = ["yuntianhe","hanlingsha","liumengli","murongziying"];
+    let mut equipment_role_names: array<&native.Sprite> = [];
+    for i in Range(0,4) {
+        equipment_role_names.push(native.capture(equipment_art,"StaticRoleName","zi0",role_name_images[i]));
+    }
     return &GameMenu(game, input, status_art, property_art, equipment_art,
-        native.make(portrait), native.make(toolbar), native.make(frame), native.make(info),
-        system_menu.make(game, input),item_actions.make(game,input),native.bitmap_font(equipment_art,"Level_font"),
-        0, -1, 0, -1, -1, false, true, 0, -1, -1, false, [], [], 0, 0, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0, 0.0, 0.0, false,
-        property_rows,equipment_rows,property_titles,equipment_portraits,0,0.0,false,0.0,"");
+        native.make(portrait), native.make(null), true, native.make(toolbar), native.make(frame), native.make(info),
+        system_menu.make(game, input),item_actions.make(game,input),magic_menu.make(game,input),
+        forging_menu.make(game,input),mission_menu.make(game,input),native.bitmap_font(equipment_art,"Level_font"),
+        0, -1, 0, -1, -1, false, true, 0, -1, -1, false, [], [], 0, 0, -1, -1, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0, 0.0, 0.0, false,
+        property_rows,equipment_rows,property_titles,equipment_portraits,equipment_role_names,0,0.0,false,0.0,"");
 }
 
 fn slot_position(control: int) -> int {

@@ -144,6 +144,8 @@ pub struct EquipmentDefinition {
     pub level_limits: [i32; PLAYER_COUNT],
     pub price: i32,
     pub skill_id: i32,
+    pub forge_potential: i32,
+    pub ling_info: String,
     pub stats: CharacterStats,
 }
 
@@ -183,6 +185,70 @@ pub struct RecoveryEffect {
     pub proportional: bool,
 }
 
+pub const MAGIC_ELEMENT_COUNT: usize = 5;
+
+#[derive(Debug, Clone)]
+pub struct MagicDefinition {
+    pub id: i32,
+    pub name: String,
+    pub description: String,
+    pub prop: String,
+    pub element: usize,
+    pub need_total_used_point: i32,
+    pub need_point: i32,
+    pub parent_magic: i32,
+    pub attached_skill: i32,
+    pub consumed_mp: i32,
+    pub target: i32,
+    pub ai_cmd_type: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct StuntDefinition {
+    pub id: i32,
+    pub name: String,
+    pub description: String,
+    pub prop: String,
+    pub level_limits: [i32; PLAYER_COUNT],
+    pub consumed_rage: i32,
+    pub ai_cmd_type: i32,
+    pub target: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct MissionDefinition {
+    pub depended_id: i32,
+    pub trunk: i32,
+    pub quest_id: i32,
+    pub name: String,
+    pub picture: String,
+    pub description: String,
+    pub story_show: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoryDefinition {
+    pub id: i32,
+    pub name: String,
+    pub memo: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PrescriptionDefinition {
+    pub id: i32,
+    pub name: String,
+    pub description: String,
+    pub property: String,
+    pub kind: i32,
+    pub equip_types: [bool; 7],
+    pub product_id: i32,
+    pub need_potential: i32,
+    pub skill_id: i32,
+    pub price: i32,
+    pub materials: [(i32, i32); 4],
+    pub bonus_stats: CharacterStats,
+}
+
 #[derive(Debug, Default)]
 pub struct GameplayCatalog {
     pub roles: BTreeMap<usize, RoleDefinition>,
@@ -190,12 +256,55 @@ pub struct GameplayCatalog {
     pub equipment: BTreeMap<i32, EquipmentDefinition>,
     pub properties: BTreeMap<i32, PropertyDefinition>,
     pub skills: BTreeMap<i32, SkillDefinition>,
+    pub magics: BTreeMap<i32, MagicDefinition>,
+    pub stunts: BTreeMap<i32, StuntDefinition>,
+    pub missions: Vec<MissionDefinition>,
+    pub stories: Vec<StoryDefinition>,
+    pub prescriptions: BTreeMap<i32, PrescriptionDefinition>,
+    pub tutorials: BTreeMap<i32, String>,
     pub scene_names: HashMap<(String, String), String>,
     pub story_descriptions: BTreeMap<i32, (String, String)>,
     pub game_strings: BTreeMap<i32, String>,
 }
 
 impl GameplayCatalog {
+    pub fn player_magics_for_element(&self, element: usize) -> Vec<&MagicDefinition> {
+        self.magics
+            .values()
+            .filter(|magic| magic.element == element && magic.need_point > 0)
+            .collect()
+    }
+
+    /// Native `getActiveMissions` (`0x004dac10`): for each `trunk` ascending,
+    /// selects the mission with the highest `quest_id <= script_globals[trunk]`.
+    pub fn active_missions(&self, globals: &[u32]) -> Vec<&MissionDefinition> {
+        let mut by_trunk: BTreeMap<i32, &MissionDefinition> = BTreeMap::new();
+        for mission in &self.missions {
+            let Ok(trunk) = usize::try_from(mission.trunk) else {
+                continue;
+            };
+            let current = globals.get(trunk).copied().unwrap_or(0) as i32;
+            if mission.quest_id <= current {
+                match by_trunk.get(&mission.trunk) {
+                    Some(existing) if existing.quest_id >= mission.quest_id => {}
+                    _ => {
+                        by_trunk.insert(mission.trunk, mission);
+                    }
+                }
+            }
+        }
+        by_trunk.into_values().collect()
+    }
+
+    /// Native `Story_isUnlocked` (`0x0046f850`): unlocked iff `story.id < script_globals[0]`.
+    pub fn unlocked_stories(&self, globals: &[u32]) -> Vec<&StoryDefinition> {
+        let plot = globals.first().copied().unwrap_or(0) as i32;
+        self.stories
+            .iter()
+            .filter(|story| story.id < plot)
+            .collect()
+    }
+
     pub fn is_portable_save_item(&self, id: i32) -> bool {
         // The native inventory dispatcher special-cases this item, not function 9120.
         let Some(item) = self.properties.get(&id) else {
@@ -271,6 +380,109 @@ impl GameplayCatalog {
             .is_some_and(|minimum| *minimum > 0 && level >= *minimum)
     }
 
+    /// Formats an equipment definition's native `StaticProperty` text following
+    /// original `0x004d2410`: 19 integer stats (`GameString` `0x29..0x2b`,
+    /// `0x0c..0x15`, `0x42..0x47`) followed by 16 percentage rate stats
+    /// (`GameString` `0x48..0x57`, `val * 100` truncated to `i32` with `%`),
+    /// plus `EA_LING_INFO` wrapped in `<br/><colour red=0 green=0 blue=0 alpha=255>(...) </colour>`
+    /// (`0x00451669..0x00451726`, constants `0x8a6e14` / `0x8a6e08`).
+    pub fn format_equipment_effect(&self, equipment: &EquipmentDefinition) -> String {
+        self.format_equipment_effect_for(equipment, None, None)
+    }
+
+    pub fn format_equipment_effect_for(
+        &self,
+        equipment: &EquipmentDefinition,
+        bonus_stats: Option<&CharacterStats>,
+        extra_ling_info: Option<&str>,
+    ) -> String {
+        const INT_STATS: [(&str, i32); 19] = [
+            ("CA_MAX_HP", 0x29),
+            ("CA_ADDITIONAL_RAGE", 0x2a),
+            ("CA_MAX_MP", 0x2b),
+            ("CA_PHYSICAL", 0x0c),
+            ("CA_TOUGHNESS", 0x0d),
+            ("CA_SPEED", 0x0e),
+            ("CA_LUCKY", 0x0f),
+            ("CA_WILL", 0x10),
+            ("EFE_WATER", 0x11),
+            ("EFE_FIRE", 0x12),
+            ("EFE_THUNDER", 0x13),
+            ("EFE_AIR", 0x14),
+            ("EFE_EARTH", 0x15),
+            ("CA_ATTACK_PHYSICAL_ADDITIONAL", 0x42),
+            ("CA_ATTACK_WATER_ADDITIONAL", 0x43),
+            ("CA_ATTACK_FIRE_ADDITIONAL", 0x44),
+            ("CA_ATTACK_THUNDER_ADDITIONAL", 0x45),
+            ("CA_ATTACK_AIR_ADDITIONAL", 0x46),
+            ("CA_ATTACK_EARTH_ADDITIONAL", 0x47),
+        ];
+        const RATE_STATS: [(&str, i32); 16] = [
+            ("CA_ATTACK_PHYSICAL_EXTRACT", 0x48),
+            ("CA_ATTACK_WATER_EXTRACT", 0x49),
+            ("CA_ATTACK_FIRE_EXTRACT", 0x4a),
+            ("CA_ATTACK_THUNDER_EXTRACT", 0x4b),
+            ("CA_ATTACK_AIR_EXTRACT", 0x4c),
+            ("CA_ATTACK_EARTH_EXTRACT", 0x4d),
+            ("CA_ATTACK_PHYSICAL_REACT", 0x4e),
+            ("CA_ATTACK_WATER_REACT", 0x4f),
+            ("CA_ATTACK_FIRE_REACT", 0x50),
+            ("CA_ATTACK_THUNDER_REACT", 0x51),
+            ("CA_ATTACK_AIR_REACT", 0x52),
+            ("CA_ATTACK_EARTH_REACT", 0x53),
+            ("CA_ADDITIONAL_CRITICAL", 0x54),
+            ("CA_FEND_OFF", 0x55),
+            ("CA_ADDITIONAL_HITTING", 0x56),
+            ("CA_PAY_FOR_SPARE", 0x57),
+        ];
+        let mut out = String::new();
+        for &(key, gs_id) in &INT_STATS {
+            let value = equipment.stats.integer(key) + bonus_stats.map_or(0, |b| b.integer(key));
+            if value == 0 {
+                continue;
+            }
+            let Some(label) = self.game_strings.get(&gs_id) else {
+                continue;
+            };
+            if value > 0 {
+                out.push_str(&format!("{label}+{value} "));
+            } else {
+                out.push_str(&format!("{label}{value} "));
+            }
+        }
+        for &(key, gs_id) in &RATE_STATS {
+            let value = equipment.stats.rates.get(key).copied().unwrap_or(0.0)
+                + bonus_stats
+                    .and_then(|b| b.rates.get(key).copied())
+                    .unwrap_or(0.0);
+            let pct = (value * 100.0) as i32;
+            if pct == 0 {
+                continue;
+            }
+            let Some(label) = self.game_strings.get(&gs_id) else {
+                continue;
+            };
+            if pct > 0 {
+                out.push_str(&format!("{label}+{pct}% "));
+            } else {
+                out.push_str(&format!("{label}{pct}% "));
+            }
+        }
+        let ling = extra_ling_info
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let s = equipment.ling_info.trim();
+                (!s.is_empty()).then_some(s)
+            });
+        if let Some(info) = ling {
+            out.push_str(&format!(
+                "<br/><colour red=0 green=0 blue=0 alpha=255>({info}) </colour>"
+            ));
+        }
+        out
+    }
+
     pub fn load(vfs: &MiniFs) -> Result<Self> {
         let bytes = vfs
             .read_to_end("/gamedata/database/Pal4db.db")
@@ -337,6 +549,8 @@ impl GameplayCatalog {
                 level_limits: row.player_integers("_LV_LMT")?,
                 price: row.integer("EA_PRICE")?,
                 skill_id: row.integer("EA_SKILL_ID")?,
+                forge_potential: row.integer("EA_FORGE_POTENTIAL").unwrap_or(0),
+                ling_info: row.text("EA_LING_INFO").unwrap_or_default(),
                 stats: row.stats()?,
             };
             ensure!(
@@ -397,6 +611,155 @@ impl GameplayCatalog {
                 catalog.skills.insert(id, skill).is_none(),
                 "duplicate skill {id}"
             );
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "Magic") {
+            for values in &table.rows {
+                let row = Row { table, values };
+                let id = row.integer("ID")?;
+                let element = row.integer("FELEMENTS")?;
+                let Ok(element) = usize::try_from(element) else {
+                    continue;
+                };
+                if element >= MAGIC_ELEMENT_COUNT {
+                    continue;
+                }
+                let magic = MagicDefinition {
+                    id,
+                    name: row.text("NAME")?,
+                    description: row.text("DESCRIPTION")?,
+                    prop: row.text("PROP")?,
+                    element,
+                    need_total_used_point: row.integer("NEED_TOTAL_USED_POINT")?,
+                    need_point: row.integer("NEED_POINT")?,
+                    parent_magic: row.integer("PARENT_MAGIC")?,
+                    attached_skill: row.integer("ATTACHED_SKILL")?,
+                    consumed_mp: row.integer("CONSUMED_MP")?,
+                    target: row.integer("TARGET")?,
+                    ai_cmd_type: row.integer("AI_CMD_TYPE")?,
+                };
+                ensure!(
+                    catalog.magics.insert(id, magic).is_none(),
+                    "duplicate magic {id}"
+                );
+            }
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "Stunt") {
+            for values in &table.rows {
+                let row = Row { table, values };
+                let id = row.integer("ID")?;
+                let stunt = StuntDefinition {
+                    id,
+                    name: row.text("NAME")?,
+                    description: row.text("DESCRIPTION")?,
+                    prop: row.text("PROP")?,
+                    level_limits: row.player_integers("_LV_LMT")?,
+                    consumed_rage: row.integer("CONSUMED_RAGE")?,
+                    ai_cmd_type: row.integer("AI_CMD_TYPE")?,
+                    target: row.integer("TARGET")?,
+                };
+                ensure!(
+                    catalog.stunts.insert(id, stunt).is_none(),
+                    "duplicate stunt {id}"
+                );
+            }
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "Mission") {
+            for values in &table.rows {
+                let row = Row { table, values };
+                catalog.missions.push(MissionDefinition {
+                    depended_id: row.integer("DEPENDED_ID")?,
+                    trunk: row.integer("TRUNK")?,
+                    quest_id: row.integer("QUEST_ID")?,
+                    name: row.text("NAME")?,
+                    picture: row.text("PICTURE")?,
+                    description: row.text("DESCRIPTION")?,
+                    story_show: row.integer("STORY_SHOW")?,
+                });
+            }
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "Story") {
+            for values in &table.rows {
+                let row = Row { table, values };
+                catalog.stories.push(StoryDefinition {
+                    id: row.integer("ID")?,
+                    name: row.text("NAME")?,
+                    memo: row.text("MEMO")?,
+                });
+            }
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "Prescription") {
+            const BONUS_INT_COLS: [(&str, &str); 19] = [
+                ("PRI_MAX_HP", "CA_MAX_HP"),
+                ("PRI_ADDED_RAGE", "CA_ADDITIONAL_RAGE"),
+                ("PRI_MAX_MP", "CA_MAX_MP"),
+                ("PRI_WU", "CA_PHYSICAL"),
+                ("PRI_DEFENCE", "CA_TOUGHNESS"),
+                ("PRI_SPEED", "CA_SPEED"),
+                ("PRI_LUCKY", "CA_LUCKY"),
+                ("PRI_MAGIC_ATTACK", "CA_WILL"),
+                ("EFE_WATER", "EFE_WATER"),
+                ("EFE_FIRE", "EFE_FIRE"),
+                ("EFE_THUNDER", "EFE_THUNDER"),
+                ("EFE_AIR", "EFE_AIR"),
+                ("EFE_EARTH", "EFE_EARTH"),
+                ("PAA_PHYSICAL_ADD", "CA_ATTACK_PHYSICAL_ADDITIONAL"),
+                ("PAA_WATER_ADD", "CA_ATTACK_WATER_ADDITIONAL"),
+                ("PAA_FIRE_ADD", "CA_ATTACK_FIRE_ADDITIONAL"),
+                ("PAA_THUNDER_ADD", "CA_ATTACK_THUNDER_ADDITIONAL"),
+                ("PAA_AIR_ADD", "CA_ATTACK_AIR_ADDITIONAL"),
+                ("PAA_EARTH_ADD", "CA_ATTACK_EARTH_ADDITIONAL"),
+            ];
+            for values in &table.rows {
+                let row = Row { table, values };
+                let id = row.integer("ID")?;
+                let mut bonus_stats = CharacterStats::default();
+                for &(src, dst) in &BONUS_INT_COLS {
+                    if let Ok(v) = row.integer(src) {
+                        if v != 0 {
+                            bonus_stats.integers.insert(dst.to_string(), v);
+                        }
+                    }
+                }
+                let prescription = PrescriptionDefinition {
+                    id,
+                    name: row.text("PRA_NAME")?,
+                    description: row.text("PRA_DESCRIPTION")?,
+                    property: row.text("PRA_PROPERTY")?,
+                    kind: row.integer("TYPE")?,
+                    equip_types: [
+                        row.integer("EET_SWORD").unwrap_or(0) != 0,
+                        row.integer("EET_DSWORD").unwrap_or(0) != 0,
+                        row.integer("EET_INSTRUMENT").unwrap_or(0) != 0,
+                        row.integer("EET_HELMET").unwrap_or(0) != 0,
+                        row.integer("EET_CORSELET").unwrap_or(0) != 0,
+                        row.integer("EET_LEGHARNESS").unwrap_or(0) != 0,
+                        row.integer("EET_ORNAMENT").unwrap_or(0) != 0,
+                    ],
+                    product_id: row.integer("PRA_PRODUCT_ID")?,
+                    need_potential: row.integer("PRA_NEED_POTENTIAL")?,
+                    skill_id: row.integer("PRA_SKILL_ID")?,
+                    price: row.integer("PRA_PRICE")?,
+                    materials: [
+                        (row.integer("P_MAT_1")?, row.integer("P_MAT_1_NUMBER")?),
+                        (row.integer("P_MAT_2")?, row.integer("P_MAT_2_NUMBER")?),
+                        (row.integer("P_MAT_3")?, row.integer("P_MAT_3_NUMBER")?),
+                        (row.integer("P_MAT_4")?, row.integer("P_MAT_4_NUMBER")?),
+                    ],
+                    bonus_stats,
+                };
+                ensure!(
+                    catalog.prescriptions.insert(id, prescription).is_none(),
+                    "duplicate prescription {id}"
+                );
+            }
+        }
+        if let Some(table) = database.tables.iter().find(|t| t.name == "Tutorial") {
+            for values in &table.rows {
+                let row = Row { table, values };
+                catalog
+                    .tutorials
+                    .insert(row.integer("ID")?, row.text("STRING")?);
+            }
         }
         if let Some(table) = database.tables.iter().find(|t| t.name == "Scene") {
             for values in &table.rows {

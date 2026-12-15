@@ -194,6 +194,8 @@ fn catalog() -> Rc<GameplayCatalog> {
                 level_limits: [1, 0, 0, 1],
                 price: 300,
                 skill_id: 0,
+                forge_potential: 3,
+                ling_info: String::new(),
                 stats: CharacterStats {
                     integers: [("CA_PHYSICAL".into(), 10)].into(),
                     ..Default::default()
@@ -346,7 +348,47 @@ impl Harness {
                 anchor(menu.toolbar, "Role",16.0,524.0,97.0,76.0);
                 anchor(menu.toolbar, "Property",118.0,524.0,97.0,76.0);
                 anchor(menu.toolbar, "Equipment",219.0,524.0,97.0,76.0);
+                anchor(menu.toolbar, "Magic",320.0,524.0,97.0,76.0);
+                anchor(menu.toolbar, "Forging",420.0,524.0,97.0,76.0);
+                anchor(menu.toolbar, "Task",520.0,524.0,97.0,76.0);
                 anchor(menu.toolbar, "System",620.0,524.0,97.0,76.0);
+                anchor(menu.forging.layout, "ButtonFound",724.0,165.0,65.0,65.0);
+                anchor(menu.forging.layout, "ButtonSmithery",724.0,221.0,65.0,65.0);
+                anchor(menu.forging.layout, "ButtonAddMagic",724.0,273.0,65.0,65.0);
+                anchor(menu.forging.layout, "ListPrescription",377.0,35.0,306.0,189.0);
+                anchor(menu.forging.layout, "EditPrescriptionInfo",387.0,249.0,292.0,99.0);
+                anchor(menu.forging.layout, "EditPrescriptionAttr",387.0,379.0,292.0,127.0);
+                anchor(menu.forging.layout, "EditEquipmentInfo",57.0,249.0,292.0,99.0);
+                anchor(menu.forging.layout, "EditEquipmentAttr",57.0,379.0,292.0,127.0);
+                anchor(menu.forging.layout, "anniu1",484.0,478.0,92.0,23.0);
+                anchor(menu.mission.layout, "BtnMission",724.0,165.0,65.0,65.0);
+                anchor(menu.mission.layout, "BtnScenario",724.0,221.0,65.0,65.0);
+                anchor(menu.mission.layout, "List",383.0,35.0,300.0,461.0);
+                anchor(menu.mission.layout, "EditDescription",51.0,410.0,292.0,76.0);
+                anchor(menu.mission.layout, "ListStory",53.0,35.0,300.0,461.0);
+                anchor(menu.magic.layout, "BtnLeft",378.0,2.0,28.0,34.0);
+                anchor(menu.magic.layout, "BtnRight",652.0,2.0,28.0,34.0);
+                anchor(menu.magic.layout, "StaticRoleName",484.0,9.0,92.0,18.0);
+                anchor(menu.magic.layout, "BtnStunt",724.0,165.0,65.0,65.0);
+                anchor(menu.magic.layout, "BtnMagicWater",724.0,221.0,65.0,65.0);
+                anchor(menu.magic.layout, "BtnMagicFire",724.0,276.0,65.0,65.0);
+                anchor(menu.magic.layout, "BtnMagicThunder",724.0,332.0,65.0,65.0);
+                anchor(menu.magic.layout, "BtnMagicAir",724.0,388.0,65.0,65.0);
+                anchor(menu.magic.layout, "BtnMagicEarth",724.0,445.0,65.0,65.0);
+                anchor(menu.magic.layout, "zi1",612.0,41.0,25.0,19.0);
+                anchor(menu.magic.layout, "zia",505.0,244.0,25.0,19.0);
+                anchor(menu.magic.layout, "zib",654.0,244.0,25.0,19.0);
+                anchor(menu.magic.layout, "EditInfo",387.0,289.0,292.0,99.0);
+                anchor(menu.magic.layout, "EditProp",387.0,420.0,292.0,73.0);
+                let magic_row_y: array<float> = [66.0,95.0,124.0,153.0,182.0,211.0,240.0];
+                let magic_digits: array<string> = ["0","1","2","3","4","5","6"];
+                for row in Range(0,6) {
+                    anchor(menu.magic.layout, "StaticMagicName"+magic_digits[row],415.0,magic_row_y[row],100.0,24.0);
+                    anchor(menu.magic.layout, "BtnMagicPoint"+magic_digits[row],547.0,magic_row_y[row]-1.0,110.0,23.0);
+                }
+                for row in Range(0,7) {
+                    anchor(menu.magic.layout, "BtnStunt"+magic_digits[row],423.0,magic_row_y[row],213.0,22.0);
+                }
                 anchor(menu.frame, "btnClose",754.0,554.0,40.0,40.0);
                 anchor(menu.info, "staticTimeInfo",12.0,81.0,89.0,14.0);
                 anchor(menu.info, "staticGameTimeInfo",12.0,124.0,89.0,14.0);
@@ -7060,6 +7102,382 @@ fn inventory_scroll_arrows_wheel_and_drag_do_not_select_or_activate_rows() {
             "inventory shrink must clamp an old pixel offset"
         );
         assert_eq!(first(), 0);
+    }
+}
+
+#[test]
+fn magic_tab_renders_elements_points_and_learns_with_mastery_and_grants() {
+    use shared::openpal4::gameplay::{MagicDefinition, StuntDefinition};
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let defs = Rc::get_mut(&mut custom).unwrap();
+        defs.stunts.insert(
+            5500,
+            StuntDefinition {
+                id: 5500,
+                name: "猎兽".into(),
+                description: "狩猎野兽之法".into(),
+                prop: "对野兽伤害提高".into(),
+                level_limits: [2, 0, 0, 0],
+                consumed_rage: 0,
+                ai_cmd_type: 3,
+                target: 0,
+            },
+        );
+        defs.stunts.insert(
+            5502,
+            StuntDefinition {
+                id: 5502,
+                name: "落星式".into(),
+                description: "箭矢如流星".into(),
+                prop: "敌方全体减精".into(),
+                level_limits: [0, 0, 0, 0],
+                consumed_rage: 30,
+                ai_cmd_type: 0,
+                target: 4,
+            },
+        );
+        for (id, name, desc, prop, element, need_total, need_point) in [
+            (5000, "冰咒", "水系初级法术", "敌方单体，减精", 0, 0, 5),
+            (5001, "雨润", "水系恢复法术", "我方单体，加精", 0, 5, 5),
+            (5006, "炎咒", "火系初级法术", "敌方单体，减精", 1, 0, 5),
+        ] {
+            defs.magics.insert(
+                id,
+                MagicDefinition {
+                    id,
+                    name: name.into(),
+                    description: desc.into(),
+                    prop: prop.into(),
+                    element,
+                    need_total_used_point: need_total,
+                    need_point,
+                    parent_magic: 0,
+                    attached_skill: 0,
+                    consumed_mp: 15,
+                    target: 2,
+                    ai_cmd_type: 0,
+                },
+            );
+        }
+        let h = Harness::with_catalog(&format!("OpenPAL4MagicTab_{width}"), custom);
+        h.state.borrow_mut().state_mut().set_in_team(2, true);
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+
+        assert!(h.bridge.tab_enabled(3));
+        assert!(h.bridge.open(3));
+        h.key(-1);
+        assert!(!h.state.borrow().state().any_party_magic_mastered());
+
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        let has_text = |needle: &str| {
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == needle))
+        };
+        assert!(has_text("冰咒") && has_text("雨润"));
+        assert!(has_text("水系初级法术") && has_text("敌方单体，减精"));
+
+        // Click BtnMagicPoint1 (5001, needs 5 used points) -> rejected.
+        h.click(&ui, ox + 590. * scale, 105. * scale);
+        assert!(!h.bridge.magic_learned(0, 5001));
+        assert!(!h.state.borrow().state().any_party_magic_mastered());
+
+        // Click BtnMagicPoint0 (5000, needs 0 used, costs 5) -> Tianhe learns 冰咒!
+        h.click(&ui, ox + 590. * scale, 75. * scale);
+        assert!(h.bridge.magic_learned(0, 5000));
+        assert_eq!(h.bridge.magic_element_used_points(0, 0), 5);
+        assert_eq!(h.bridge.magic_remaining_points(0), 0);
+        assert!(h.state.borrow().state().any_party_magic_mastered());
+
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(has_text("已学会"));
+
+        // Switch role via BtnRight -> Mengli (role 2, 10 points), switch to Fire element, learn 炎咒 via Enter.
+        h.click(&ui, ox + 665. * scale, 15. * scale);
+        h.click(&ui, ox + 750. * scale, 300. * scale);
+        h.key(51);
+        assert!(h.bridge.magic_learned(2, 5006));
+        assert_eq!(h.bridge.magic_remaining_points(2), 5);
+
+        // Switch back to Tianhe (role 0), grant level 2 + story stunt 5502, open PanelStunt.
+        h.click(&ui, ox + 390. * scale, 15. * scale);
+        {
+            let mut session = h.state.borrow_mut();
+            session.state_mut().player_mut(0).level = 2;
+            session.state_mut().add_skill(0, 5502);
+        }
+        assert_eq!(h.bridge.stunt_count(0), 2);
+        h.click(&ui, ox + 750. * scale, 195. * scale);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(has_text("猎兽") && has_text("落星式"));
+        assert!(has_text("狩猎野兽之法") && has_text("对野兽伤害提高"));
+        h.click(&ui, ox + 450. * scale, 105. * scale);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(has_text("箭矢如流星") && has_text("敌方全体减精"));
+
+        // Revoking magic_elements_granted blocks learning further spells.
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .grant_magic_system(false, false);
+        assert!(!h.bridge.can_learn_magic(2, 5000));
+        assert!(!h.bridge.learn_magic(2, 5000));
+    }
+}
+
+#[test]
+fn mission_tab_filters_active_missions_and_unlocked_stories_from_globals() {
+    use shared::openpal4::gameplay::{MissionDefinition, StoryDefinition};
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let defs = Rc::get_mut(&mut custom).unwrap();
+        for (dep, trunk, qid, name, desc) in [
+            (1, 0, 10201, "回房拿弓箭", "回小木屋取弓和剑"),
+            (2, 0, 10300, "进洞抓山猪", "追进石沉溪洞"),
+            (3, 0, 10600, "洞中找猪妖", "继续深入石沉溪洞"),
+            (300, 1, 1, "尚书之子", "去陈州找尚书之子"),
+            (301, 1, 2, "钱庄取钱", "到钱庄取回银两"),
+            (310, 2, 1, "未触发支线", "不该出现"),
+        ] {
+            defs.missions.push(MissionDefinition {
+                depended_id: dep,
+                trunk,
+                quest_id: qid,
+                name: name.into(),
+                picture: String::new(),
+                description: desc.into(),
+                story_show: 0,
+            });
+        }
+        for (id, name, memo) in [
+            (10300, "晚起祭父", "黄山青鸾峰上拜祭亡父"),
+            (10400, "石沉溪洞", "追赶大山猪进入石沉溪洞"),
+            (10600, "未解锁章节", "等于当前进度不解锁"),
+        ] {
+            defs.stories.push(StoryDefinition {
+                id,
+                name: name.into(),
+                memo: memo.into(),
+            });
+        }
+        let h = Harness::with_catalog(&format!("OpenPAL4MissionTab_{width}"), custom);
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .set_script_globals(vec![10600, 2, 0]);
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+
+        assert!(h.bridge.tab_enabled(5));
+        assert!(h.bridge.open(5));
+        h.key(-1);
+        assert_eq!(h.bridge.mission_count(), 2);
+        assert_eq!(h.bridge.story_count(), 2);
+
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        let has_text = |needle: &str| {
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == needle))
+        };
+        assert!(has_text("洞中找猪妖") && has_text("钱庄取钱"));
+        assert!(!has_text("回房拿弓箭") && !has_text("未触发支线"));
+        assert!(has_text("继续深入石沉溪洞"));
+
+        // Select second active mission via Down key -> updates EditDescription.
+        h.key(42);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(has_text("到钱庄取回银两"));
+
+        // Switch to BtnScenario -> shows unlocked stories (< 10600) and memo in ListStory.
+        h.click(&ui, ox + 750. * scale, 250. * scale);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(has_text("晚起祭父") && has_text("石沉溪洞"));
+        assert!(!has_text("未解锁章节"));
+        assert!(has_text("黄山青鸾峰上拜祭亡父"));
+
+        // Click second story row -> updates ListStory memo.
+        h.click(&ui, ox + 450. * scale, 100. * scale);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(has_text("追赶大山猪进入石沉溪洞"));
+
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn forging_tab_enforces_grants_and_atomically_crafts_founding_recipes() {
+    use shared::openpal4::gameplay::PrescriptionDefinition;
+    for (width, height, ox, scale) in [
+        (800, 600, 0., 1.),
+        (1600, 900, 200., 1.5),
+        (1600, 1200, 0., 2.),
+    ] {
+        let mut custom = catalog();
+        let defs = Rc::get_mut(&mut custom).unwrap();
+        defs.prescriptions.insert(
+            8101,
+            PrescriptionDefinition {
+                id: 8101,
+                name: "锋灵刃".into(),
+                description: "需要材料3100×2".into(),
+                property: "攻击+25".into(),
+                kind: 0,
+                equip_types: [false; 7],
+                product_id: 3502,
+                need_potential: 0,
+                skill_id: 0,
+                price: 450,
+                materials: [(3100, 2), (0, 0), (0, 0), (0, 0)],
+                bonus_stats: Default::default(),
+            },
+        );
+        defs.prescriptions.insert(
+            8000,
+            PrescriptionDefinition {
+                id: 8000,
+                name: "习武".into(),
+                description: "锻造配方".into(),
+                property: "武+20".into(),
+                kind: 1,
+                equip_types: [true, true, true, false, false, false, false],
+                product_id: 0,
+                need_potential: 1,
+                skill_id: 0,
+                price: 20,
+                materials: [(3100, 1), (0, 0), (0, 0), (0, 0)],
+                bonus_stats: shared::openpal4::gameplay::CharacterStats {
+                    integers: [("CA_PHYSICAL".into(), 20)].into(),
+                    ..Default::default()
+                },
+            },
+        );
+        let h = Harness::with_catalog(&format!("OpenPAL4ForgingTab_{width}"), custom);
+        {
+            let mut session = h.state.borrow_mut();
+            session.state_mut().add_prescription(8101);
+            session.state_mut().add_prescription(8000);
+            session.state_mut().add_money(200);
+        }
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(width, height);
+        let id = h.host.intern(ui);
+        let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+        h.host.root(ui.clone());
+
+        assert!(h.bridge.tab_enabled(4));
+        assert!(h.bridge.open(4));
+        h.key(-1);
+        assert_eq!(h.bridge.prescription_count(0), 1);
+        assert_eq!(h.bridge.prescription_count(1), 1);
+        assert!(
+            !h.bridge.can_forge(8101),
+            "insufficient money must block forging"
+        );
+        assert!(
+            !h.bridge.can_forge(8000),
+            "Smithery recipe must not forge via Founding"
+        );
+
+        // Insufficient money click on anniu1 -> complete no-op.
+        let before = serde_json::to_value(h.state.borrow().state()).unwrap();
+        h.frame(ui.clone(), 0., 0., false);
+        h.click(&ui, ox + 520. * scale, 488. * scale);
+        assert_eq!(
+            serde_json::to_value(h.state.borrow().state()).unwrap(),
+            before
+        );
+
+        // Add enough money (total 500 >= 450); stock of 3100 is already 2 -> forge succeeds atomically!
+        h.state.borrow_mut().state_mut().add_money(300);
+        assert!(h.bridge.can_forge(8101));
+        let before_3502 = h.bridge.item_quantity(3502);
+        h.click(&ui, ox + 520. * scale, 488. * scale);
+        assert_eq!(h.bridge.money(), 50);
+        assert_eq!(h.bridge.item_quantity(3100), 0);
+        assert_eq!(h.bridge.item_quantity(3502), before_3502 + 1);
+        assert!(
+            !h.bridge.can_forge(8101),
+            "depleted materials block second forge"
+        );
+
+        // Switch to ButtonSmithery (mode 1) -> displays 习武 and applies per-instance upgrade to equipped weapon.
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .add_property(3100, 1, &catalog())
+            .unwrap();
+        let phys_before = h.bridge.member_value(0, 5);
+        h.click(&ui, ox + 750. * scale, 250. * scale);
+        recorder.calls.borrow_mut().clear();
+        h.frame(ui.clone(), 0., 0., false);
+        assert!(
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "习武"))
+        );
+        assert!(h.bridge.can_apply_smith(0, 0, 8000));
+        assert_eq!(h.bridge.equipped_potential_remaining(0, 0), 3);
+        h.click(&ui, ox + 520. * scale, 488. * scale);
+        assert_eq!(h.bridge.money(), 30);
+        assert_eq!(h.bridge.item_quantity(3100), 0);
+        assert_eq!(h.bridge.equipped_potential_remaining(0, 0), 2);
+        assert_eq!(h.bridge.equipped_forged_count(0, 0), 1);
+        assert_eq!(h.bridge.member_value(0, 5), phys_before + 20);
+        // Plain backpack copy (3502) does not inherit the forged instance's bonus when swapped.
+        assert!(h.bridge.open(2));
+        assert!(h.bridge.equip(0, 3502));
+        assert_eq!(h.bridge.member_value(0, 5), phys_before);
+        assert_eq!(h.bridge.equipped_forged_count(0, 0), 0);
+
+        // Save/reload preserves prescriptions and smith_system_grants.
+        h.state
+            .borrow_mut()
+            .state_mut()
+            .grant_smith_system(false, true, false, false);
+        let saved = serde_json::to_string(h.state.borrow().state()).unwrap();
+        let restored: shared::openpal4::states::persistent_state::Pal4PersistentState =
+            serde_json::from_str(&saved).unwrap();
+        assert!(!restored.smith_mode_granted(0));
+        assert!(restored.smith_mode_granted(1));
+        assert_eq!(
+            restored.unlocked_prescriptions_for_mode(0, &h.state.borrow().catalog()),
+            vec![8101]
+        );
     }
 }
 

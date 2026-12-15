@@ -1,0 +1,256 @@
+import radiance;
+import scripting_services;
+import shared.openpal4;
+import radiance_scripting.ui as gui;
+import yaobow.openpal4.native_layout as native;
+
+pub struct MagicMenu(
+    pub game: &openpal4.IPal4MenuState,
+    pub input: &scripting_services.IInputService,
+    pub layout: &native.NativeLayout,
+    pub element: int,
+    pub selected: int,
+    held: int,
+) {
+    pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+        self.layout = native.make(layout);
+    }
+
+    pub fn reset(self: &Self) {
+        self.element = 0;
+        self.selected = 0;
+        self.held = -1;
+    }
+
+    fn hit(self: &Self, key: int, rect: gui.Rect, enabled: bool,
+        x: float, y: float, press: bool, release: bool) -> bool {
+        if !enabled { return false; }
+        if press && native.contains(rect, x, y) { self.held = key; }
+        release && self.held == key && native.contains(rect, x, y)
+    }
+
+    fn visible(self: &Self, id: int, role: int) -> bool {
+        let name = self.layout.names[id];
+        let pics: array<string> = ["PicWater", "PicFire", "PicThurder", "PicWind", "PicEarth"];
+        for i in Range(0, 5) {
+            if name == pics[i] { return self.element == i; }
+        }
+        let stunt_count = self.game.stunt_count(role);
+        for row in Range(0, 7) {
+            if name == "Stuntpic" + number(row) || name == "BtnStunt" + number(row) {
+                if self.element != -1 || row >= stunt_count { return false; }
+            }
+        }
+        let magic_count = if self.element >= 0 { self.game.magic_count(self.element) } else { 0 };
+        for row in Range(0, 6) {
+            if name == "Magicpic" + number(row) {
+                if self.element < 0 || row >= magic_count { return false; }
+            }
+        }
+        let mut node = id;
+        while node >= 0 {
+            let ancestor = self.layout.names[node];
+            if ancestor == "PanelStunt" { return self.element == -1; }
+            if ancestor == "PanelMagic" { return self.element >= 0; }
+            node = self.layout.parents[node];
+        }
+        true
+    }
+
+    fn draw_layout(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool, role: int) {
+        if self.layout.handle == null { return; }
+        let handle = self.layout.handle!;
+        let elem_buttons: array<string> = [
+            "BtnMagicWater", "BtnMagicFire", "BtnMagicThunder", "BtnMagicAir", "BtnMagicEarth"
+        ];
+        let elements_ok = self.game.magic_elements_granted();
+        let learn_ok = self.game.magic_learn_granted();
+        for i in Range(0, handle.draw_count()) {
+            let id = handle.draw_window_id(i);
+            if !self.visible(id, role) { continue; }
+            let name = self.layout.names[id];
+            let mut enabled = true;
+            let mut selected = false;
+            if name == "BtnStunt" {
+                enabled = learn_ok;
+                selected = self.element == -1;
+            }
+            for e in Range(0, 5) {
+                if name == elem_buttons[e] {
+                    enabled = elements_ok;
+                    selected = self.element == e;
+                }
+            }
+            for row in Range(0, 6) {
+                if name == "BtnMagicPoint" + number(row) {
+                    let magic_id = self.game.magic_id(self.element, row);
+                    enabled = magic_id > 0 && (self.game.magic_learned(role, magic_id)
+                        || self.game.can_learn_magic(role, magic_id));
+                }
+            }
+            let rect = self.layout.rects[id];
+            let over = enabled && native.contains(rect, x, y) && handle.draw_is_interactive(i);
+            let state = if !enabled { 3 } else { if selected { 4 } else {
+                if over { if down { 2 } else { 1 } } else { 0 }
+            } };
+            let mut sprite = &native.Sprite(handle.draw_texture_com_id(i), handle.draw_u0(i),
+                handle.draw_v0(i), handle.draw_u1(i), handle.draw_v1(i));
+            if state == 3 && handle.draw_disabled_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_disabled_texture_com_id(i),
+                    handle.draw_disabled_u0(i), handle.draw_disabled_v0(i),
+                    handle.draw_disabled_u1(i), handle.draw_disabled_v1(i));
+            } else { if state == 4 && handle.draw_selected_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_selected_texture_com_id(i),
+                    handle.draw_selected_u0(i), handle.draw_selected_v0(i),
+                    handle.draw_selected_u1(i), handle.draw_selected_v1(i));
+            } else { if state == 2 && handle.draw_pressed_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_pressed_texture_com_id(i),
+                    handle.draw_pressed_u0(i), handle.draw_pressed_v0(i),
+                    handle.draw_pressed_u1(i), handle.draw_pressed_v1(i));
+            } else { if state == 1 && handle.draw_hover_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_hover_texture_com_id(i),
+                    handle.draw_hover_u0(i), handle.draw_hover_v0(i),
+                    handle.draw_hover_u1(i), handle.draw_hover_v1(i));
+            } } } }
+            sprite.draw(ui, rect, ox, oy, scale);
+        }
+    }
+
+    fn text(self: &Self, ui: &radiance.IUiHost, rect: gui.Rect, value: string,
+        ox: float, oy: float, scale: float, gray: float) {
+        if rect.w <= 0.0 || rect.h <= 0.0 { return; }
+        ui.clip_rect(ox + rect.x * scale, oy + rect.y * scale,
+            ox + (rect.x + rect.w) * scale, oy + (rect.y + rect.h) * scale, () => {
+            ui.text_at_native(1, ox + rect.x * scale, oy + rect.y * scale,
+                13.0 * scale, 0.0, 0.0, gray, gray, gray, 1.0, value);
+        });
+    }
+
+    fn formatted(self: &Self, ui: &radiance.IUiHost, name: string, value: string,
+        ox: float, oy: float, scale: float) {
+        let rect = self.layout.rect(name);
+        if rect.w <= 0.0 || rect.h <= 0.0 { return; }
+        ui.clip_rect(ox + rect.x * scale, oy + rect.y * scale,
+            ox + (rect.x + rect.w) * scale, oy + (rect.y + rect.h) * scale, () => {
+            ui.text_at_native_sc(1, ox + rect.x * scale, oy + rect.y * scale,
+                13.0 * scale, rect.w * scale, 10.0 * scale,
+                0.0, 0.0, 0.0, 1.0, value);
+        });
+    }
+
+    pub fn tick(self: &Self, role: int) -> int {
+        let count = if self.element == -1 { self.game.stunt_count(role) } else { self.game.magic_count(self.element) };
+        if self.selected >= count { self.selected = max(0, count - 1); }
+        if self.input.key_pressed(40) && self.selected > 0 { self.selected = self.selected - 1; }
+        if self.input.key_pressed(42) && self.selected + 1 < count { self.selected = self.selected + 1; }
+        if self.element >= 0 && (self.input.key_pressed(51) || self.input.key_pressed(0)) {
+            let id = self.game.magic_id(self.element, self.selected);
+            if id > 0 && self.game.can_learn_magic(role, id) {
+                self.game.learn_magic(role, id);
+            }
+        }
+        0
+    }
+
+    pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool, press: bool, release: bool, role: int) -> int {
+        let mut role_delta = 0;
+        let role_images: array<string> = ["yuntianhe", "hanlingsha", "liumengli", "murongziying"];
+        if role >= 0 && role < 4 {
+            self.layout.image("StaticRoleName", 0, "zi0", role_images[role]);
+        }
+        self.draw_layout(ui, ox, oy, scale, x, y, down, role);
+        if self.hit(4100, self.layout.rect("BtnLeft"), true, x, y, press, release) { role_delta = -1; }
+        if self.hit(4101, self.layout.rect("BtnRight"), true, x, y, press, release) { role_delta = 1; }
+        if self.layout.handle == null {
+            self.text(ui, self.layout.rect("StaticRoleName"), self.game.member_name(role), ox, oy, scale, 0.0);
+        }
+
+        if self.hit(4199, self.layout.rect("BtnStunt"), self.game.magic_learn_granted(), x, y, press, release) {
+            self.element = -1;
+            self.selected = 0;
+        }
+        let elem_buttons: array<string> = [
+            "BtnMagicWater", "BtnMagicFire", "BtnMagicThunder", "BtnMagicAir", "BtnMagicEarth"
+        ];
+        let elements_ok = self.game.magic_elements_granted();
+        for e in Range(0, 5) {
+            if self.hit(4200 + e, self.layout.rect(elem_buttons[e]), elements_ok, x, y, press, release) {
+                self.element = e;
+                self.selected = 0;
+            }
+        }
+
+        if self.element == -1 {
+            let count = self.game.stunt_count(role);
+            if self.selected >= count { self.selected = max(0, count - 1); }
+            for row in Range(0, 7) {
+                if row >= count { continue; }
+                let id = self.game.stunt_id(role, row);
+                if id <= 0 { continue; }
+                let r = self.layout.rect("BtnStunt" + number(row));
+                if self.hit(4500 + row, r, true, x, y, press, release) {
+                    self.selected = row;
+                }
+                self.text(ui, gui.Rect(r.x + 4.0, r.y + 4.0, r.w - 4.0, r.h),
+                    self.game.stunt_name(id), ox, oy, scale, 0.0);
+            }
+            let selected_id = self.game.stunt_id(role, self.selected);
+            if selected_id > 0 {
+                self.formatted(ui, "EditInfo", self.game.stunt_description(selected_id), ox, oy, scale);
+                self.formatted(ui, "EditProp", self.game.stunt_effect(selected_id), ox, oy, scale);
+            }
+        } else {
+            self.text(ui, self.layout.rect("zi1"), number(self.game.magic_element_used_points(role, self.element)), ox, oy, scale, 0.0);
+            self.text(ui, self.layout.rect("zia"), number(self.game.magic_total_points(role)), ox, oy, scale, 0.0);
+            self.text(ui, self.layout.rect("zib"), number(self.game.magic_remaining_points(role)), ox, oy, scale, 0.0);
+
+            let count = self.game.magic_count(self.element);
+            if self.selected >= count { self.selected = max(0, count - 1); }
+            for row in Range(0, 6) {
+                if row >= count { continue; }
+                let id = self.game.magic_id(self.element, row);
+                if id <= 0 { continue; }
+                let learned = self.game.magic_learned(role, id);
+                let can_learn = self.game.can_learn_magic(role, id);
+                let name_rect = self.layout.rect("StaticMagicName" + number(row));
+                let point_rect = self.layout.rect("BtnMagicPoint" + number(row));
+                if self.hit(4300 + row, name_rect, true, x, y, press, release) {
+                    self.selected = row;
+                }
+                if self.hit(4400 + row, point_rect, can_learn, x, y, press, release) {
+                    self.selected = row;
+                    self.game.learn_magic(role, id);
+                }
+                let gray = if learned || can_learn { 0.0 } else { 0.5 };
+                self.text(ui, gui.Rect(name_rect.x + 4.0, name_rect.y + 4.0, name_rect.w - 4.0, name_rect.h),
+                    self.game.magic_name(id), ox, oy, scale, gray);
+                let point_label = if learned { "已学会" } else { number(self.game.magic_need_point(id)) };
+                self.text(ui, gui.Rect(point_rect.x + 28.0, point_rect.y + 4.0, point_rect.w - 28.0, point_rect.h),
+                    point_label, ox, oy, scale, gray);
+            }
+
+            let selected_id = self.game.magic_id(self.element, self.selected);
+            if selected_id > 0 {
+                self.formatted(ui, "EditInfo", self.game.magic_description(selected_id), ox, oy, scale);
+                self.formatted(ui, "EditProp", self.game.magic_effect(selected_id), ox, oy, scale);
+            }
+        }
+        if !down { self.held = -1; }
+        role_delta
+    }
+}
+
+pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &MagicMenu {
+    return &MagicMenu(game, input, native.make(null), 0, 0, -1);
+}
+
+fn number(n: int) -> string {
+    if n < 0 { return "-" + number(-n); }
+    if n == 0 { return "0"; }
+    let digits: array<string> = ["0","1","2","3","4","5","6","7","8","9"];
+    let mut value = n; let mut out = "";
+    while value > 0 { out = digits[value % 10] + out; value = value / 10; }
+    out
+}

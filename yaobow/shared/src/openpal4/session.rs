@@ -96,6 +96,10 @@ pub struct Pal4SessionTransient {
     /// so external drivers know they must `POST /v1/world_map/choose`
     /// before the script can advance.
     world_map_open: Cell<bool>,
+    /// Per-destination visibility state set by `giWorldMapSetState(name, state)`.
+    world_map_states: RefCell<std::collections::HashMap<String, i32>>,
+    /// Clicked destination callback name (e.g. `"Q02"`) to execute in `worldMap.csb`.
+    world_map_callback: RefCell<Option<String>>,
     /// Buffered world-map destination as `(scene, block)`. Set by
     /// `/v1/world_map/choose`, consumed by the `giShowWorldMap`
     /// continuation. `None` ≡ "no choice yet".
@@ -251,7 +255,7 @@ impl Pal4Session {
 
     pub fn request_menu(&self, tab: i32, forced: bool) -> bool {
         if self.portable_save_active()
-            || !matches!(tab, 0..=2 | 6)
+            || !matches!(tab, 0..=6)
             || self.camera_input_blocked()
             || !self.state.menu_enabled(tab)
             || !self.transient.menu_host_available.get()
@@ -416,6 +420,36 @@ impl Pal4Session {
     /// continuation entry). Idempotent.
     pub fn open_world_map(&self) {
         self.transient.world_map_open.set(true);
+        self.transient.world_map_states.borrow_mut().clear();
+        self.transient.world_map_callback.borrow_mut().take();
+    }
+
+    pub fn set_world_map_state(&self, name: &str, state: i32) {
+        self.transient
+            .world_map_states
+            .borrow_mut()
+            .insert(name.to_ascii_uppercase(), state);
+    }
+
+    pub fn world_map_state(&self, name: &str) -> i32 {
+        self.transient
+            .world_map_states
+            .borrow()
+            .get(&name.to_ascii_uppercase())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn buffer_world_map_callback(&self, name: String) {
+        *self.transient.world_map_callback.borrow_mut() = Some(name);
+    }
+
+    pub fn take_world_map_callback(&self) -> Option<String> {
+        let cb = self.transient.world_map_callback.borrow_mut().take();
+        if cb.is_some() {
+            self.transient.world_map_open.set(false);
+        }
+        cb
     }
 
     /// Buffer a `(scene, block)` destination for the next world-map
@@ -725,7 +759,11 @@ mod tests {
         session.advance_menu_input_frame();
         assert!(!session.menu_input_blocked());
         assert!(session.state().player_locked());
-        assert!(!session.request_menu(3, true));
+        assert!(session.request_menu(3, true));
+        assert!(session.request_menu(4, true));
+        assert!(session.request_menu(5, true));
+        assert!(!session.request_menu(7, true));
+        session.close_menu();
         let mut session = session;
         session.state_mut().grant_menu(1, false);
         assert!(!session.request_menu(1, true));

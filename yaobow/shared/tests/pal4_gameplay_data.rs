@@ -21,7 +21,44 @@ fn original_database_initializes_and_persists_gameplay() {
         (catalog.properties.len(), catalog.equipment.len()),
         (246, 188)
     );
+    assert_eq!(
+        (
+            catalog.magics.len(),
+            catalog.stunts.len(),
+            catalog.missions.len(),
+            catalog.stories.len(),
+            catalog.prescriptions.len(),
+            catalog.tutorials.len(),
+        ),
+        (143, 218, 195, 33, 150, 26)
+    );
+    assert!(catalog.tutorials[&1].contains("队列界面"));
     assert_eq!(catalog.roles[&0].stats.integer("CA_MAX_HP"), 90);
+    // Native 0x4d2410 equipment StaticProperty formatting uses real GameString labels.
+    let sword_prop = catalog.format_equipment_effect(&catalog.equipment[&3501]);
+    assert!(
+        sword_prop.contains("武+"),
+        "expected native 武+ stat in 3501 property text, got {sword_prop:?}"
+    );
+    let body_prop = catalog.format_equipment_effect(&catalog.equipment[&3586]);
+    assert!(
+        body_prop.contains("防+"),
+        "expected native 防+ stat in 3586 property text, got {body_prop:?}"
+    );
+    let minimap_bytes = common::store_ext::StoreExt2::read_to_end(
+        &vfs,
+        "/gamedata/scenedata/Q01/Q01/MiniMap_0.png",
+    )
+    .expect("Q01 MiniMap_0.png in scenedata.cpk");
+    let minimap_rgba = image::load_from_memory(&minimap_bytes)
+        .expect("decode Q01 MiniMap_0.png")
+        .to_rgba8();
+    assert!(minimap_rgba.width() > 0 && minimap_rgba.height() > 0);
+    let minimap_xml =
+        common::store_ext::StoreExt2::read_to_end(&vfs, "/gamedata/ui/layouts/minimap.xml")
+            .expect("minimap.xml in ui.cpk");
+    let xml_str = String::from_utf8_lossy(&minimap_xml);
+    assert!(xml_str.contains("ImgMinimap") && xml_str.contains("StaticScene"));
     assert_eq!(catalog.scene_names[&("Q01".into(), "Q01".into())], "青鸾峰");
     let (_, (chapter, memo)) = catalog
         .story_descriptions
@@ -63,6 +100,28 @@ fn original_database_initializes_and_persists_gameplay() {
     let restored: Pal4PersistentState =
         serde_json::from_str(&serde_json::to_string(state).unwrap()).unwrap();
     assert_eq!(restored.app_name(), PAL4_APP_NAME);
+
+    // Real worldMap.csb evaluation: init() unlocks destinations from script_globals
+    // and destination callbacks resolve their (scene, block) via giArenaLoad.
+    let bytes = common::store_ext::StoreExt2::read_to_end(&vfs, "/gamedata/script/worldMap.csb")
+        .expect("worldMap.csb in original PAL4 assets");
+    let module = Rc::new(RefCell::new(
+        shared::scripting::angelscript::ScriptModule::read_from_buffer(&bytes).unwrap(),
+    ));
+    let mut globals = vec![0u32; 64];
+    globals[0] = 70600;
+    let (states, _) =
+        shared::openpal4::scripting::eval_world_map_script(module.clone(), "init", &globals);
+    assert!(
+        !states.is_empty(),
+        "worldMap.csb::init() must emit giWorldMapSetState calls at plot 70600"
+    );
+    let (_, dest) = shared::openpal4::scripting::eval_world_map_script(module, "Q02", &globals);
+    assert!(
+        dest.as_ref()
+            .is_some_and(|(scene, _)| scene.eq_ignore_ascii_case("Q02")),
+        "worldMap.csb::Q02() must resolve a Q02 destination, got {dest:?}"
+    );
     assert_eq!(restored.money(), 250);
     assert!(restored.player(1).unwrap().in_team);
     assert_eq!(restored.player(1).unwrap().level, 2);

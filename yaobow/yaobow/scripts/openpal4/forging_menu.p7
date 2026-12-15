@@ -1,0 +1,279 @@
+import radiance;
+import scripting_services;
+import shared.openpal4;
+import radiance_scripting.ui as gui;
+import yaobow.openpal4.native_layout as native;
+
+pub struct ForgingMenu(
+    pub game: &openpal4.IPal4MenuState,
+    pub input: &scripting_services.IInputService,
+    pub layout: &native.NativeLayout,
+    pub mode: int,
+    pub selected: int,
+    pub equip_slot: int,
+    pub scroll_y: float,
+    held: int,
+) {
+    pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
+        self.layout = native.make(layout);
+    }
+
+    pub fn reset(self: &Self) {
+        self.mode = 0;
+        self.selected = 0;
+        self.equip_slot = 0;
+        self.scroll_y = 0.0;
+        self.held = -1;
+    }
+
+    fn hit(self: &Self, key: int, rect: gui.Rect, enabled: bool,
+        x: float, y: float, press: bool, release: bool) -> bool {
+        if !enabled { return false; }
+        if press && native.contains(rect, x, y) { self.held = key; }
+        release && self.held == key && native.contains(rect, x, y)
+    }
+
+    fn visible(self: &Self, id: int) -> bool {
+        let name = self.layout.names[id];
+        if name == "ImgDisusedMask" || name == "StaticImageSystemBar" || name == "anniu" {
+            return false;
+        }
+        true
+    }
+
+    fn draw_layout(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool, can_act: bool) {
+        if self.layout.handle == null { return; }
+        let handle = self.layout.handle!;
+        let mode_buttons: array<string> = ["ButtonFound", "ButtonSmithery", "ButtonAddMagic"];
+        for i in Range(0, handle.draw_count()) {
+            let id = handle.draw_window_id(i);
+            if !self.visible(id) { continue; }
+            let name = self.layout.names[id];
+            let mut enabled = true;
+            let mut selected = false;
+            for m in Range(0, 3) {
+                if name == mode_buttons[m] {
+                    enabled = self.game.smith_mode_granted(m);
+                    selected = self.mode == m;
+                }
+            }
+            if name == "anniu1" { enabled = can_act; }
+            let rect = self.layout.rects[id];
+            let over = enabled && native.contains(rect, x, y) && handle.draw_is_interactive(i);
+            let state = if !enabled { 3 } else { if selected { 4 } else {
+                if over { if down { 2 } else { 1 } } else { 0 }
+            } };
+            let mut sprite = &native.Sprite(handle.draw_texture_com_id(i), handle.draw_u0(i),
+                handle.draw_v0(i), handle.draw_u1(i), handle.draw_v1(i));
+            if state == 3 && handle.draw_disabled_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_disabled_texture_com_id(i),
+                    handle.draw_disabled_u0(i), handle.draw_disabled_v0(i),
+                    handle.draw_disabled_u1(i), handle.draw_disabled_v1(i));
+            } else { if state == 4 && handle.draw_selected_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_selected_texture_com_id(i),
+                    handle.draw_selected_u0(i), handle.draw_selected_v0(i),
+                    handle.draw_selected_u1(i), handle.draw_selected_v1(i));
+            } else { if state == 2 && handle.draw_pressed_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_pressed_texture_com_id(i),
+                    handle.draw_pressed_u0(i), handle.draw_pressed_v0(i),
+                    handle.draw_pressed_u1(i), handle.draw_pressed_v1(i));
+            } else { if state == 1 && handle.draw_hover_texture_com_id(i) != 0 {
+                sprite = &native.Sprite(handle.draw_hover_texture_com_id(i),
+                    handle.draw_hover_u0(i), handle.draw_hover_v0(i),
+                    handle.draw_hover_u1(i), handle.draw_hover_v1(i));
+            } } } }
+            sprite.draw(ui, rect, ox, oy, scale);
+        }
+    }
+
+    fn clamp_scroll(self: &Self) {
+        let list = self.layout.rect("ListPrescription");
+        let page = max(1.0, list.h - 26.0);
+        let limit = max(0.0, (self.game.prescription_count(self.mode) as float) * 27.0 - page);
+        self.scroll_y = max(0.0, min(limit, self.scroll_y));
+    }
+
+    pub fn tick(self: &Self, role: int) {
+        let count = self.game.prescription_count(self.mode);
+        if self.selected >= count { self.selected = max(0, count - 1); }
+        if self.input.key_pressed(40) && self.selected > 0 { self.selected = self.selected - 1; }
+        if self.input.key_pressed(42) && self.selected + 1 < count { self.selected = self.selected + 1; }
+        if self.input.key_pressed(51) || self.input.key_pressed(0) {
+            let id = self.game.prescription_id(self.mode, self.selected);
+            if id > 0 {
+                if self.mode == 0 && self.game.can_forge(id) {
+                    self.game.forge(id);
+                } else {
+                    if self.mode > 0 && self.game.can_apply_smith(role, self.equip_slot, id) {
+                        self.game.apply_smith(role, self.equip_slot, id);
+                    }
+                }
+            }
+        }
+        let list = self.layout.rect("ListPrescription");
+        let page = max(27.0, list.h - 26.0);
+        let top = (self.selected as float) * 27.0;
+        self.scroll_y = max(min(self.scroll_y, top), top + 27.0 - page);
+        self.clamp_scroll();
+    }
+
+    fn formatted(self: &Self, ui: &radiance.IUiHost, name: string, value: string,
+        ox: float, oy: float, scale: float) {
+        let rect = self.layout.rect(name);
+        if rect.w <= 0.0 || rect.h <= 0.0 { return; }
+        ui.clip_rect(ox + rect.x * scale, oy + rect.y * scale,
+            ox + (rect.x + rect.w) * scale, oy + (rect.y + rect.h) * scale, () => {
+            ui.text_at_native_sc(1, ox + rect.x * scale, oy + rect.y * scale,
+                13.0 * scale, rect.w * scale, 10.0 * scale,
+                0.0, 0.0, 0.0, 1.0, value);
+        });
+    }
+
+    pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
+        x: float, y: float, down: bool, press: bool, release: bool, role: int) -> int {
+        let mut role_delta = 0;
+        let count = self.game.prescription_count(self.mode);
+        if self.selected >= count { self.selected = max(0, count - 1); }
+        let selected_id = if count > 0 { self.game.prescription_id(self.mode, self.selected) } else { 0 };
+        let can_act = selected_id > 0 && if self.mode == 0 {
+            self.game.can_forge(selected_id)
+        } else {
+            self.game.can_apply_smith(role, self.equip_slot, selected_id)
+        };
+
+        self.draw_layout(ui, ox, oy, scale, x, y, down, can_act);
+        if self.hit(6050, self.layout.rect("ButtonLeft"), true, x, y, press, release) { role_delta = -1; }
+        if self.hit(6051, self.layout.rect("ButtonRight"), true, x, y, press, release) { role_delta = 1; }
+
+        let mode_buttons: array<string> = ["ButtonFound", "ButtonSmithery", "ButtonAddMagic"];
+        for m in Range(0, 3) {
+            if self.hit(6100 + m, self.layout.rect(mode_buttons[m]),
+                self.game.smith_mode_granted(m), x, y, press, release) {
+                self.mode = m; self.selected = 0; self.scroll_y = 0.0;
+            }
+        }
+
+        if self.mode > 0 {
+            let eq_list = self.layout.rect("ListEquipment");
+            let eq_body = gui.Rect(eq_list.x + 2.0, eq_list.y + 28.0,
+                max(0.0, eq_list.w - 34.0), max(0.0, eq_list.h - 30.0));
+            if eq_body.w > 0.0 && eq_body.h > 0.0 {
+                ui.clip_rect(ox + eq_body.x * scale, oy + eq_body.y * scale,
+                    ox + (eq_body.x + eq_body.w) * scale, oy + (eq_body.y + eq_body.h) * scale, () => {
+                    for slot in Range(0, 6) {
+                        let item_id = self.game.equipped_item(role, slot);
+                        if item_id <= 0 { continue; }
+                        let row_y = eq_body.y + (slot as float) * 27.0;
+                        let hit_rect = gui.Rect(eq_body.x, row_y, eq_body.w, 27.0);
+                        if self.hit(6400 + slot, hit_rect, native.contains(eq_body, x, y), x, y, press, release) {
+                            self.equip_slot = slot;
+                        }
+                        if slot == self.equip_slot {
+                            ui.fill_rect(ox + eq_body.x * scale, oy + (row_y + 2.0) * scale,
+                                ox + (eq_body.x + eq_body.w) * scale, oy + (row_y + 26.0) * scale,
+                                0.95, 0.85, 0.35, 0.35);
+                        }
+                        ui.text_at_native(1, ox + (eq_body.x + 7.0) * scale, oy + (row_y + 8.0) * scale,
+                            13.0 * scale, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, self.game.item_name(item_id));
+                    }
+                });
+            }
+            let eq_id = self.game.equipped_item(role, self.equip_slot);
+            if eq_id > 0 {
+                self.formatted(ui, "EditEquipmentInfo", self.game.item_description(eq_id), ox, oy, scale);
+                let eff = self.game.equipped_item_effect(role, self.equip_slot);
+                let rem = self.game.equipped_potential_remaining(role, self.equip_slot);
+                let cnt = self.game.equipped_forged_count(role, self.equip_slot);
+                let summary = "剩余灵蕴：" + number(rem) + "  已锻造：" + number(cnt);
+                let attr = if eff == "" { summary } else { eff + "\n" + summary };
+                self.formatted(ui, "EditEquipmentAttr", attr, ox, oy, scale);
+            }
+        }
+
+        let list = self.layout.rect("ListPrescription");
+        let body = gui.Rect(list.x + 2.0, list.y + 28.0, max(0.0, list.w - 34.0), max(0.0, list.h - 30.0));
+        if native.contains(list, x, y) {
+            let wheel = ui.mouse_wheel();
+            if wheel != 0.0 {
+                self.scroll_y = self.scroll_y - wheel * max(1.0, (list.h - 26.0) * 0.1);
+                self.clamp_scroll();
+            }
+        }
+        let count = self.game.prescription_count(self.mode);
+        if self.selected >= count { self.selected = max(0, count - 1); }
+
+        if body.w > 0.0 && body.h > 0.0 {
+            ui.clip_rect(ox + body.x * scale, oy + body.y * scale,
+                ox + (body.x + body.w) * scale, oy + (body.y + body.h) * scale, () => {
+                for index in Range(0, count) {
+                    let row_y = body.y + (index as float) * 27.0 - self.scroll_y;
+                    if row_y + 27.0 < body.y || row_y > body.y + body.h { continue; }
+                    let hit_rect = gui.Rect(body.x, row_y, body.w, 27.0);
+                    if self.hit(6200 + index, hit_rect, native.contains(body, x, y), x, y, press, release) {
+                        self.selected = index;
+                    }
+                    if index == self.selected {
+                        ui.fill_rect(ox + body.x * scale, oy + (row_y + 2.0) * scale,
+                            ox + (body.x + body.w) * scale, oy + (row_y + 26.0) * scale,
+                            0.95, 0.85, 0.35, 0.35);
+                    }
+                    let id = self.game.prescription_id(self.mode, index);
+                    let gray = if self.mode == 0 && !self.game.can_forge(id) { 0.5 } else { 0.0 };
+                    ui.text_at_native(1, ox + (body.x + 7.0) * scale, oy + (row_y + 8.0) * scale,
+                        13.0 * scale, 0.0, 0.0, gray, gray, gray, 1.0, self.game.prescription_name(id));
+                }
+            });
+        }
+
+        let selected_id = if count > 0 { self.game.prescription_id(self.mode, self.selected) } else { 0 };
+        let can_act = selected_id > 0 && if self.mode == 0 {
+            self.game.can_forge(selected_id)
+        } else {
+            self.game.can_apply_smith(role, self.equip_slot, selected_id)
+        };
+        if selected_id > 0 {
+            self.formatted(ui, "EditPrescriptionInfo", self.game.prescription_description(selected_id), ox, oy, scale);
+            let price = self.game.prescription_price(selected_id);
+            let effect = self.game.prescription_effect(selected_id);
+            let attr = if effect == "" { "费用：" + number(price) } else { effect + "\n费用：" + number(price) };
+            self.formatted(ui, "EditPrescriptionAttr", attr, ox, oy, scale);
+            if self.mode == 0 {
+                let product = self.game.prescription_product(selected_id);
+                if product > 0 {
+                    self.formatted(ui, "EditEquipmentInfo", self.game.item_description(product), ox, oy, scale);
+                    self.formatted(ui, "EditEquipmentAttr", self.game.item_effect(product), ox, oy, scale);
+                }
+            }
+        }
+        let action_btn = self.layout.rect("anniu1");
+        if action_btn.w > 0.0 && action_btn.h > 0.0 {
+            let label = if self.mode == 0 { "熔炼" } else { if self.mode == 1 { "锻造" } else { "注灵" } };
+            let gray = if can_act { 0.0 } else { 0.5 };
+            ui.text_at_native(1, ox + (action_btn.x + 30.0) * scale, oy + (action_btn.y + 4.0) * scale,
+                13.0 * scale, 0.0, 0.0, gray, gray, gray, 1.0, label);
+            if self.hit(6300, action_btn, can_act, x, y, press, release) {
+                if self.mode == 0 {
+                    self.game.forge(selected_id);
+                } else {
+                    self.game.apply_smith(role, self.equip_slot, selected_id);
+                }
+            }
+        }
+        if !down { self.held = -1; }
+        role_delta
+    }
+}
+
+pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &ForgingMenu {
+    return &ForgingMenu(game, input, native.make(null), 0, 0, 0, 0.0, -1);
+}
+
+fn number(n: int) -> string {
+    if n < 0 { return "-" + number(-n); }
+    if n == 0 { return "0"; }
+    let digits: array<string> = ["0","1","2","3","4","5","6","7","8","9"];
+    let mut value = n; let mut out = "";
+    while value > 0 { out = digits[value % 10] + out; value = value / 10; }
+    out
+}

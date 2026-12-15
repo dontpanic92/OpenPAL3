@@ -6618,3 +6618,435 @@ Owned processes/discovery/slots are cleaned up and existing save hashes
 are unchanged. Both standard particle emitters, finite nonstored effect
 playback/retirement and complete M07 controller acceptance remain pending;
 this geometry/material prerequisite does not register H_077 or admit M07.
+
+### Native Magic catalog, learning state, and script grants
+
+Disassembly of `pal4_dump.exe` establishes the exact native Magic (仙术) data
+model and script hooks:
+
+- **Catalog (`Pal4db.db` `Magic` table):** 143 total rows across 5 elements
+  (`FELEMENTS` 0..4 = Water/Fire/Thunder/Wind/Earth); IDs `5000..5029` (6 per
+  element, `NEED_POINT > 0`) are playable spells, while `5030+` (`NEED_POINT == 0`)
+  are enemy spells. `GameplayCatalog::from_database` now loads `Magic` into
+  `GameplayCatalog::magics` with `player_magics_for_element`.
+- **Total 仙灵 points (`0x00584580`, vtable `0x843f58` slot 0):**
+  `level + 9` for Mengli (`role == 2`), `level + 4` for Tianhe/Lingsha/Ziying.
+- **Per-character MagicManager (`player + 0x938`):**
+  stores `learned_magics: [Vec<i32>; 5]` and `magic_investments: [Vec<(i32, i32)>; 5]`.
+  `getElementUsedPoints` (`0x0042fa20`) sums invested points per element;
+  `getRemainingPoints` (`0x0042fa70`) returns `total_points - sum(used[0..5])`.
+- **Learning eligibility and transaction (`0x00457470..0x004574dc`, `0x00459018..0x004590af`):**
+  requires an `in_team` playable role, unlearned player spell (`need_point > 0`),
+  `used_in_element >= NEED_TOTAL_USED_POINT`, and `remaining_points >= NEED_POINT`.
+  Learning records `(magic_id, NEED_POINT)` in `magic_investments[element]`
+  (`0x0042f300`), appends `magic_id` to `learned_magics[element]` (`0x0042ee40`),
+  and adds `+NEED_POINT` to the character's element affinity (`EFE_WATER`..`EFE_EARTH`,
+  `0x0045905c..0x0045908b`), preserved across level-ups in `recalculate_player`.
+- **Script hooks:**
+  `giGrantMagicSystem(bool magic1, bool magic2)` (`0x005d6170`) persists grant
+  flags `0x14` (`magic1`, gating the 5 element buttons at `0x00458ca4`) and
+  `0x13` (`magic2`, gating the single button at `+0xa8` at `0x00458c7e`).
+  `giCheckMagicMastered()` (`0x005d61b0` -> `0x0042faf0`) returns true iff any
+  `in_team` party member has at least one spell in `learned_magics[0..5]`.
+  `Pal4PersistentState::any_party_magic_mastered` implements this predicate;
+  `scripting.rs::check_magic_mastered` intentionally retains its temporary `1`
+  return until tab 3 (`magicWindow.xml`) UI is wired in `pal4-ui-magic-ui`.
+
+Validation: 20/20 `shared` `persistent_state` unit tests (including
+`magic_learning_rules_points_affinity_mastery_and_persistence`), 3/3 real-asset
+`pal4_gameplay_data` tests against owned `Pal4db.db`, `cargo check -p yaobow --all-targets`,
+`cargo fmt --all -- --check`, and `git diff --check` passed.
+
+#### Native Magic tab 3 UI (`magicWindow.xml`) and `giCheckMagicMastered` switchover
+
+`IPal4MenuState` (`crosscom/idl/openpal4.idl` / `menu_state.rs`) now exposes
+the Magic query and learning bridge, `session.rs` and `menu_state.rs` enable
+tab `3`, and `scripting.rs::check_magic_mastered` (`giCheckMagicMastered`)
+now returns `i32::from(state.any_party_magic_mastered())` instead of a
+hard-coded `1`.
+
+`yaobow/yaobow/scripts/openpal4/magic_menu.p7` renders `magicWindow.xml` for
+tab `3` (`factory.p7` / `game_menu.p7`):
+- 5 element buttons (`BtnMagicWater..Earth`, gated by `magic_elements_granted`)
+  and `BtnStunt` (gated by `magic_learn_granted`, `PanelStunt` deferred).
+- `ImageWuling` active-element highlight (`PicWater`/`PicFire`/`PicThurder`/`PicWind`/`PicEarth`).
+- Role header (`BtnLeft`/`BtnRight`, `zi0` `StaticRoleName` image).
+- Point counters (`zi1` used in element, `zia` total 仙灵, `zib` remaining 仙灵),
+  6 spell rows (`StaticMagicName0..5` + `BtnMagicPoint0..5` showing `已学会` or
+  `NEED_POINT`), and `EditInfo`/`EditProp` descriptions via `text_at_native_sc`.
+- Pointer click and keyboard (`Up`/`Down`, `Q`/`E`, `Enter`/`Space`, `Num1..Num4`)
+  navigation and atomic learning.
+
+Validation: 20/20 `persistent_state` tests, new 3-scale
+`magic_tab_renders_elements_points_and_learns_with_mastery_and_grants` +
+`app_factory_and_actor_controller_compile_with_menu_contracts`, `cargo check`,
+`cargo build`, `cargo fmt --all -- --check`, and `git diff --check` passed.
+Isolated original-asset acceptance (owned PID 25519, 2560x1782) visually
+verified `magicWindow.xml`, real `冰咒` learning (`0/5/5` -> `5/5/0`, `已学会`),
+Water->Fire `ImageWuling` switching, Mengli's 10-point role switch, clean
+engine log, and unchanged user-save/config/owned fingerprints; owned resources
+and helper were removed.
+
+#### Native `PanelStunt` (特技) view in Magic tab 3
+
+`GameplayCatalog::from_database` now loads `Pal4db.db`'s `Stunt` table into
+`GameplayCatalog::stunts` (25 playable character stunts `5500..5524` with
+per-role `ePT_*_LV_LMT` unlock levels). `Pal4PersistentState::role_stunts`
+computes each character's known stunts as the union of level-unlocked stunts
+(`level_limits[role] > 0 && level >= level_limits[role]`) and script-granted
+stunts in `PlayerState::skills` (`giPlayerAddSkill`), exposed via 5 Stunt
+query methods on `IPal4MenuState`.
+
+`magic_menu.p7` now supports `BtnStunt` (`element = -1`, gated by
+`magic_learn_granted` / `0x13`), switching between `PanelMagic` and
+`PanelStunt`, hiding unused `Stuntpic0..6`/`BtnStunt0..6`/`Magicpic0..5` rows,
+and displaying selected stunt descriptions/effects in `EditInfo`/`EditProp`.
+
+Validation: 3/3 real-asset `pal4_gameplay_data` tests, expanded 3-scale
+`magic_tab_renders_elements_points_and_learns_with_mastery_and_grants` +
+factory compile test, `cargo check`, `cargo build`, `cargo fmt --all -- --check`,
+and `git diff --check` passed. Isolated live acceptance (owned PID 27598,
+2560x1782) verified `PanelStunt` switching (`猎兽`, `飞羽箭`, story-granted
+`落星式`), stunt selection updating `EditInfo`/`EditProp`, clean `StaticRoleName`
+header without text overlap, unchanged canonical state/script globals, clean
+engine log, and intact user files; owned resources cleaned. (Full M01 `func2004`
+live tutorial save/reload walkthrough remains open under `pal4-ui-magic`.)
+
+### Native Mission/Story journal tab 5 (`MissionWindow.xml`)
+
+Disassembly of `pal4_dump.exe` establishes the native `MissionWindow`
+filtering rules:
+- **Active Missions (`getActiveMissions`, `0x004dac10`, `0x004dade9..0x004dae18`):**
+  `Mission` rows carry `DEPENDED_ID` (row key), `QUEST_ID` (threshold), and
+  `TRUNK` (index into `script_globals`). For each `TRUNK` ascending, the
+  active mission is the row with the highest `QUEST_ID <= script_globals[TRUNK]`
+  (unstarted quest lines with `script_globals[TRUNK] == 0` are excluded).
+- **Unlocked Stories (`Story_isUnlocked`, `0x0046f850`):**
+  `Story` rows are unlocked iff `story.ID < script_globals[0]` (main plot ID).
+
+`GameplayCatalog::from_database` now loads `Mission` (195 rows) and `Story`
+(33 rows) from `Pal4db.db` with `active_missions` and `unlocked_stories`.
+`IPal4MenuState` (`openpal4.idl` / `menu_state.rs`) exposes 6 Mission/Story
+query methods and enables tab `5` (`session.rs` / `menu_state.rs`).
+`yaobow/yaobow/scripts/openpal4/mission_menu.p7` renders `MissionWindow.xml`
+in both `BtnMission` (active quests + `EditDescription`) and `BtnScenario`
+(unlocked story chapters + `ListStory` memo) modes with keyboard (`Up`/`Down`,
+`Num1..Num6`) and pointer/wheel scrolling.
+
+Validation: 3/3 real-asset `pal4_gameplay_data` tests, 3-scale
+`mission_tab_filters_active_missions_and_unlocked_stories_from_globals` +
+factory compile test, `cargo check`, `cargo build`, `cargo fmt --all -- --check`,
+and `git diff --check` passed. Isolated live acceptance (owned PID 30303,
+2560x1782) verified `MissionWindow.xml` rendering, mission selection updating
+`EditDescription`, `BtnScenario` switching to `PanelScenario`, unchanged
+canonical state/script globals, clean engine log, and intact user files;
+owned resources cleaned. (`ImgMission` quest preview artwork, `giShowQuestDialog`,
+and `giShowTutorial` presenter remain open under `pal4-ui-quests`.)
+
+### Native Forging catalog, grants, atomic Founding and tab 4 (`SmithWindow.xml`)
+
+Disassembly of `pal4_dump.exe` establishes the native Forging script hooks:
+- `giGrantSmithSystem(bool s1, bool s2, bool s3, bool s4)` (`0x005d6100`)
+  persists system grant flags `0x0f..=0x12` (`Pal4PersistentState::smith_system_grants`).
+- `giAddPrescription(int id, bool notify)` (`0x005d7780`) adds an unlocked
+  `Prescription` ID (`Pal4PersistentState::prescriptions`); `notify == false`
+  still records the prescription.
+
+`GameplayCatalog::from_database` now loads `Pal4db.db`'s `Prescription` table
+(150 rows: 54 `TYPE == 0` Founding/熔炼, 44 `TYPE == 1` Smithery/锻造, 52
+`TYPE == 2` AddMagic/注灵). `Pal4PersistentState::can_forge_founding` and
+`forge_founding` implement atomic Founding transactions (validating mode grant,
+unlocked prescription, `TYPE == 0`, valid `PRA_PRODUCT_ID`, sufficient money,
+and aggregated material counts, consuming materials and money and granting
+`PRA_PRODUCT_ID` without mutating state on rejection).
+
+`session.rs` and `menu_state.rs` now enable tab `4` (completing all 7 main
+toolbar tabs `0..=6`), `IPal4MenuState` exposes 10 Forging COM methods, and
+`yaobow/yaobow/scripts/openpal4/forging_menu.p7` renders `SmithWindow.xml`
+(`ButtonFound`/`ButtonSmithery`/`ButtonAddMagic`, `ListPrescription`,
+`EditPrescriptionInfo`/`EditPrescriptionAttr`, product `EditEquipmentInfo`/
+`EditEquipmentAttr`, and `anniu1` Founding action).
+
+Validation: 3/3 real-asset `pal4_gameplay_data` tests, 3-scale
+`forging_tab_enforces_grants_and_atomically_crafts_founding_recipes` +
+factory compile test, `cargo check`, `cargo build`, `cargo fmt --all -- --check`,
+and `git diff --check` passed. Isolated live acceptance (owned PID 32150,
+2560x1782) verified `SmithWindow.xml` rendering, real atomic Founding of
+`8101 锋灵刃` (`money` `1000 -> 550`, `3131`×3 & `3169`×2 consumed, `3505`
+granted), Smithery mode switch, clean engine log, and intact user files;
+owned resources cleaned.
+
+#### Per-instance Smithery (`TYPE == 1`) and AddMagic (`TYPE == 2`) upgrades
+
+`EquipmentDefinition` now loads `EA_FORGE_POTENTIAL` (`gameplay.rs`), and
+`PrescriptionDefinition` loads the 7-slot `EET_*` compatibility mask plus
+19 integer `bonus_stats` columns (`PRI_*`, `EFE_*`, `PAA_*_ADD`).
+`Pal4PersistentState` persists `forged_instances: HashMap<u64, ForgedEquipmentInstance>`
+keyed by unique equipment instance ID, applied in `recalculate_player` so
+forged bonuses survive level-ups and never alias plain grouped backpack copies.
+`can_apply_smith_to_equipped` and `apply_smith_to_equipped` enforce mode grants,
+unlocked prescriptions, `EET_*` type compatibility, potential budget (`TYPE == 1`)
+or single-灵 limit (`TYPE == 2`), money, and aggregated material stock atomically.
+
+`IPal4MenuState` exposes 4 per-instance Forging methods, and `forging_menu.p7`
+renders the active role's equipped items in `ListEquipment` (`ButtonLeft`/
+`ButtonRight`/`Q`/`E` role switching), displays remaining potential and forged
+count in `EditEquipmentAttr`, and wires `anniu1` ("锻造" / "注灵") to
+`apply_smith`.
+
+Validation: 132/132 `shared` `openpal4::` tests, 3/3 real-asset
+`pal4_gameplay_data` tests, expanded 3-scale
+`forging_tab_enforces_grants_and_atomically_crafts_founding_recipes` (covering
+Founding, per-instance Smithery, distinct-instance isolation on swap, and
+save/reload), `cargo check`, `cargo build`, `cargo fmt --all -- --check`,
+`git diff --check`, and isolated live acceptance (owned PID 39034, `8000 习武`
+on equipped `3505 锋灵刃`, `money` `500 -> 480`, `3131`×2 consumed, clean log,
+user files intact) passed.
+
+### Native `TutorialWindow` presenter and `giShowQuestDialog` flow
+
+- **`Pal4db.db` `Tutorial` table (26 rows):** loaded into
+  `GameplayCatalog::tutorials` (`gameplay.rs`), verified against owned original
+  `Pal4db.db` in `pal4_gameplay_data.rs`.
+- **`DialogKind::Tutorial` (`native_dialog.rs`):** `DialogArtwork::load` now
+  parses `TutorialWindow.xml` and loads `kuang0`/`biaoti0`/`maimai0` imagesets;
+  `NativeDialogPresenter` renders `di`/`kuangshang`/`kuangzhong`/`kuangxia`,
+  paginated `EditInfo` text, and `BtnOk` confirmation (inheriting modal script
+  `Yield`, input blocking, and `fast_forward` auto-skip from `begin_dialog`).
+- **Script hooks (`scripting.rs`):**
+  - `giShowTutorial(int iKey)` (`0x005e71f0`) looks up `catalog.tutorials[&iKey]`
+    and invokes `begin_dialog(..., DialogKind::Tutorial, [0.0, 0.0])`.
+  - `giShowQuestDialog(string& in)` (`0x005d7350`) presents a modal
+    `DialogKind::Confirmation` dialog instead of silently returning, and
+    `giGetQuestDialogResult()` returns `1` on confirm (`choice == 1`) and `0`
+    on cancel rather than hard-coding `1`.
+
+Validation: 132/132 `shared` `openpal4::` unit tests (updating
+`session::tests::menu_requests_respect_grants_and_block_closing_input_without_changing_script_lock`
+for enabled tabs `3..=5`), 3/3 real-asset `pal4_gameplay_data` tests verifying
+all 6 newly loaded tables (`Magic` 143, `Stunt` 218, `Mission` 195, `Story` 33,
+`Prescription` 150, `Tutorial` 26), `cargo check`, `cargo build`,
+`cargo fmt --all -- --check`, `git diff --check`, and isolated live boot check
+(owned PID 34396, clean engine log, user files intact) passed.
+
+### Native on-screen World Map picker (`WorldMap.xml` + `worldMap.csb`)
+
+Disassembly of `pal4_dump.exe` establishes the native `WorldMapWindow` flow:
+- **Button-to-scene table (`0x00483700..0x00483ceb`):** maps `WorldMap.xml`
+  `Btn1..Btn21` to the 21 exact scene/callback IDs (`M05`, `Q05`, `M15`, `M03`,
+  `Q13`, `M17`, `M13`, `Q09`, `Q08`, `Q01`, `Q06`, `M14`, `Q03`, `Q02`, `M09`,
+  `Q07`, `M11`, `M02`, `Q04`, `M19`, `Q10`).
+- **State gating (`giWorldMapSetState`, `0x005d49d0` -> `0x00484040`):**
+  stores per-destination `state` and shows the button iff `state != 0`.
+- **Native script execution (`0x00483fe3`, `0x00484721..0x0048477a`):**
+  on `giShowWorldMap()`, runs `worldMap.csb::init()` against live
+  `script_globals` to populate unlocked buttons, and on clicking an unlocked
+  `Btn{i}` runs `worldMap.csb::<scene>()` to resolve `(scene, block)` via
+  `giArenaLoad`.
+
+`scripting.rs::eval_world_map_script` evaluates real `worldMap.csb` bytecode
+against a `create_context()`-aligned function table and live `globals_snapshot`,
+wired into `show_world_map` alongside existing `POST /v1/world_map/choose`.
+`native_dialog.rs::DialogArtwork` loads `WorldMap.xml` and the `8000` imageset,
+and `draw_world_map` (called from `OpenPAL4Director::render` while
+`session.world_map_open()`) renders `ditu` (`8000:map`) and unlocked
+`Btn1..Btn21` buttons with hover/pressed states and click dispatch.
+
+Validation: 132/132 `shared` `openpal4::` unit tests, 3/3 real-asset
+`pal4_gameplay_data` tests executing original `worldMap.csb::init()` and
+`worldMap.csb::Q02()` from `script.cpk`, `cargo check`, `cargo build`,
+`cargo fmt --all -- --check`, `git diff --check`, and isolated live boot
+(owned PID 37216, clean engine log, user files intact) passed.
+
+### `ImgMission` quest preview artwork and Magic save/reload acceptance
+
+`Pal4db.db` `Mission::PICTURE` values (e.g. `Z_10201`) resolve to PNG files
+packed in `ui.cpk` under `/gamedata/ui/quest/<PICTURE>.png`.
+`IPal4MenuState::mission_picture(index) -> Option<ComRc<ISprite>>`
+(`crosscom/idl/openpal4.idl`, `yaobow/shared/src/openpal4/menu_state.rs`,
+wired with `AssetLoader` in `director.rs::set_save_preview`) lazily decodes
+and caches those PNGs via `SpriteUploader`, and `mission_menu.p7` renders the
+returned sprite inside `ImgMission`'s authored rect.
+
+Validation: `mission_tab_filters_active_missions_and_unlocked_stories_from_globals`,
+`cargo check`, `cargo build`, `cargo fmt --all -- --check`, `git diff --check`,
+and isolated live acceptance (owned PID 43914, 2560x1782) passed. Visual
+inspection confirmed `Z_10201.png` inside `ImgMission` on tab 5 and live
+Water spell `5000` (`冰咒`) learning on tab 3 (`0/14/14` -> `5/14/9`, `已学会`,
+`EFE_WATER: 5`) persisting identically across save and reload on fixture slot 96.
+
+### Equipment comparison with magic affinities and forged instances
+
+`Pal4PersistentState::compare_equipment_stat` (delegated by
+`IPal4MenuState::equipment_comparison_delta`) now mirrors `recalculate_player`:
+projected stats retain `magic_investments` elemental affinity bonuses
+(`EFE_WATER..EFE_EARTH`) and `forged_instances` bonuses on all non-replaced
+equipment slots, while dropping any forged bonus on the slot being replaced by
+a plain backpack candidate. This eliminates false negative deltas after learning
+magic or forging unrelated gear.
+
+Validation: `equipment_comparison_preserves_magic_affinity_and_unrelated_forged_bonuses`,
+133/133 `shared` `openpal4::` tests, 3/3 real-asset `pal4_gameplay_data` tests,
+16/16 `ui_host_smoke` tests, all 71/71 `pal4_game_menu_ui` tests, `cargo check`,
+`cargo build`, `cargo fmt --all -- --check`, and `git diff --check` passed.
+
+### Native Equipment `StaticProperty` stat line (`0x004d2410`)
+
+Disassembly of `EquipmentWindow::updateDetails` (`0x00451664`) and its stat
+formatter `0x004d2410` establishes the native `StaticProperty` (`[ebp+0x6c]`)
+text for equipment: 19 integer stats (`GameString` `0x29..0x2b`, `0x0c..0x15`,
+`0x42..0x47`) followed by 16 percentage rate stats (`GameString` `0x48..0x57`,
+`val * 100` truncated to `i32` with `%`), formatted as `{label}+{val} ` (or
+`{label}{val} ` when negative).
+
+`GameplayCatalog::format_equipment_effect` (`gameplay.rs`) implements this exact
+35-stat order using real `Pal4db.db` `GameString` labels, and
+`Pal4MenuState::create_internal` (`menu_state.rs`) now populates `effects` for
+all equipment definitions (previously only `properties` were populated, leaving
+`StaticProperty` blank on Equipment tab 2).
+
+Validation: real-asset `pal4_gameplay_data` (`3501` `"武+"`, `3586` `"防+"`),
+133/133 `shared` `openpal4::` tests, `equipment_comparison` menu UI tests,
+`cargo check`, `cargo build`, `cargo fmt --all -- --check`, `git diff --check`,
+and isolated live acceptance (owned PID 49008, 2560x1782, visually confirming
+`"武+10"` in `StaticProperty` for `木剑`, all real saves and `yaobow.toml`
+hash-identical) passed.
+
+### Native Property/Equipment `PropertyClassImage` left banners (`zi0:wupin` / `zi0:zhuangbei`)
+
+Both `PropertyWindow.xml` and `EquipmentWindow.xml` author a placeholder `恢复`
+image on `PropertyClassImage`. Original `PropertyWindow` (`0x004731ba..0x00473228`)
+replaces it with `zi0:wupin` (`物品`) and `EquipmentWindow` (`0x004526e6..0x00452762`)
+replaces it with `zi0:zhuangbei` (`装备`). `make_game_menu` (`game_menu.p7`)
+now applies both `image("PropertyClassImage", 0, "zi0", ...)` overrides at boot.
+
+Validation: `native_list_header_and_vertical_geometry_separate_paint_and_hit_origins`,
+`cargo check`, `cargo build`, `cargo fmt --all -- --check`, `git diff --check`,
+and isolated live acceptance (owned PID 52263, 2560x1782, visually confirming
+`"物品"` on tab 1 and `"装备"` on tab 2, all real saves and `yaobow.toml`
+hash-identical) passed.
+
+### Native Equipment `StaticRoleName` calligraphic `zi0` images
+
+Original `EquipmentWindow` sets `StaticRoleName` to `zi0:yuntianhe` (`0x00450e17`),
+`zi0:hanlingsha` (`0x00450f00`), `zi0:liumengli` (`0x004510ab`), and
+`zi0:murongziying` (`0x00450fee`). `make_game_menu` (`game_menu.p7`) now
+captures those four `zi0` sprites and draws `equipment_role_names[self.role]`
+in `StaticRoleName` (retaining plain-text fallback only when `texture == 0` in
+headless synthetic tests).
+
+Validation: `equipment_character_switch_rebuilds_cursors_and_scroll_but_preserves_category_and_stock`,
+`cargo check`, `cargo build`, `cargo fmt --all -- --check`, `git diff --check`,
+and isolated live acceptance (owned PID 53732, 2560x1782, visually confirming
+native calligraphic `云天河` and `E`-switched `韩菱纱`, all real saves and
+`yaobow.toml` hash-identical) passed.
+
+### Cross-color rich-text runs in `text_at_native_sc` and `EA_LING_INFO`
+
+`radiance/radiance_scripting/src/services/ui_host.rs::native_sc_text_runs`
+(and `ui_host_recording.rs`) now parses PAL4's inline CEGUI/Oiram rich-text
+tags (`<colour red=.. green=.. blue=.. [alpha=..]>`, `</colour>`, `<dcN>` /
+`</dcN>`, `<br/>` / `<br>`, `<font ...>` / `</font>`) into per-character
+color attributes before running `procSplitGlyph` / `reformatLines` /
+`StableWidthText` spacing. Adjacent same-color glyphs coalesce when `extra == 0`
+so plain single-color descriptions emit identical runs; cross-color forbidden
+punctuation retains each character's own color, and unrecognized `<...>`
+sequences are preserved literally.
+
+`EquipmentDefinition` (`gameplay.rs`) now also loads `EA_LING_INFO` and
+`format_equipment_effect` appends `\n({ling_info}) ` when non-empty, matching
+`EquipmentWindow::updateDetails` (`0x00451669..0x00451726`).
+
+Validation: 17/17 `ui_host_smoke` (including new
+`native_sc_rich_text_parses_cross_color_runs_breaks_and_forbidden_punctuation`),
+133/133 `shared` `openpal4::`, 3/3 real-asset `pal4_gameplay_data`,
+2/2 `equipment_comparison` menu UI tests, `cargo check`, `cargo build`,
+`cargo fmt --all -- --check`, and `git diff --check` passed.
+
+### Adventure HUD leader HP/Rage arc gauges (`portrait.xml`)
+
+Disassembly of `pal4_dump.exe` (`0x00478f77..0x00479080`) establishes the
+top-right adventure HUD portrait's live leader gauges:
+- `ImgHpMask` (`0x0047834b`): `zhujiemian0:hp0..hp9`, step
+  `min(9, floor(hp / max_hp * 10.0))` (`0x843958` = `10.0f`).
+- `ImgRageMask` (`0x00478392`): `zhujiemian0:mp0..mp9`, step
+  `min(9, floor(rage * 0.1))` (`0x842e50` = `0.1f`; despite the `mp%d` image
+  prefix, `0x0047904d` queries stat `8` = `rage`, not MP).
+
+`game_menu.p7` now allows `ImgHpMask` and `ImgRageMask` in `allowed(kind == 3)`
+and updates both in `prepare_portrait()` whenever the leader's step changes.
+
+Validation: `native_portrait_opens_menu_and_native_close_consumes_input_at_multiple_sizes`,
+`cargo check`, `cargo build`, `cargo fmt --all -- --check`, `git diff --check`,
+and isolated live acceptance (owned PID 57052, 2560x1782, visually confirming
+red `hp5` at 105/210 HP and blue `mp6` at 60/100 Rage around Tianhe's HUD
+portrait, all real saves and `yaobow.toml` hash-identical) passed.
+
+### Tab 0 `RoleStateWindow` interactive party-leader switching
+
+`IPal4MenuState::set_leader(int role) -> bool` (`openpal4.idl`, `menu_state.rs`)
+validates `role` is present in the party, updates `Pal4PersistentState::leader`,
+and records a pending leader sync drained in `OpenPAL4Director::update`
+(`director.rs`) via `Pal4VmContext::switch_leader_in_scene` (`vm_context.rs`),
+which hides the previous visible protagonist, transfers its exact transform and
+position to the new leader, and switches the active actor controller.
+`game_menu.p7::paint_status` hit-tests present `RolePanel1..4` cards on tab 0
+and keeps `self.role` synchronized with the newly selected leader.
+
+Validation: 133/133 `shared` `openpal4::` tests, `cargo check`, `cargo build`,
+`cargo fmt --all -- --check`, `git diff --check`, and isolated live acceptance
+(owned PID 58669, 2560x1782, clicking `RolePanel2` on tab 0 switched `/v1/state`
+`leader` from `0` to `1`, visually confirmed Lingsha standing at Tianhe's exact
+Q01 pose and Lingsha's HUD portrait + `hp9`/`mp4` gauges, all real saves and
+`yaobow.toml` hash-identical) passed.
+
+### Adventure HUD minimap and scene-name plaque (`minimap.xml`)
+
+PAL4's adventure HUD mounts `/gamedata/ui/layouts/minimap.xml` (`StaticScene`,
+`ImgMinimap`, `BtnMinimap`) at the top-left of the 800x600 canvas alongside
+`portrait.xml` at the top-right. Scene minimaps live in `scenedata.cpk` at
+`/gamedata/scenedata/<scene>/<block>/MiniMap_0.png` and store `alpha = 0` on
+all raw pixels (fog-of-war mask in the original renderer).
+
+`IPal4MenuState` (`openpal4.idl`, `menu_state.rs`) now exposes
+`scene_display_name() -> &str` (resolving `(scene, block)` via `catalog.scene_names`)
+and `minimap_texture() -> Option<ComRc<ISprite>>` (lazily decoding and caching
+`MiniMap_0.png` via `SpriteUploader`, normalizing all-zero alpha non-black pixels
+to translucent `alpha = 200`, and skipping cache insertion before `loader`/`uploader`
+initialization). `factory.p7` installs `minimap.xml` and `game_menu.p7` renders
+the frame, translucent `ImgMinimap` texture, `StaticScene` label, and `BtnMinimap`
+visibility toggle while the adventure HUD is active (`tab < 0 && available()`).
+
+Validation: `app_factory_and_actor_controller_compile_with_menu_contracts`,
+real-asset `pal4_gameplay_data` (3/3, verifying `Q01/Q01/MiniMap_0.png` decode
+and `minimap.xml`), `cargo check`, `cargo build`, `cargo fmt --all -- --check`,
+`git diff --check`, and isolated live acceptance (owned PID 62341, 2560x1782,
+visually confirming translucent Q01 minimap inside `ImgMinimap` above the
+`minimap.xml` compass bar and `"青鸾峰"` plaque, all real saves and `yaobow.toml`
+hash-identical) passed.
+
+### Forged equipment instance `StaticProperty` / `EditEquipmentAttr` parity (`0x00451664`, `0x004d2410`)
+
+Disassembly of `EquipmentWindow::updateDetails` (`0x00451664..0x00451726`)
+establishes that `0x004d2410` formats the equipment instance's combined stats
+(base + forged bonuses) across all 19 integer and 16 rate fields, and appends
+`EA_LING_INFO` wrapped in the exact native inline markup at `0x8a6e14` / `0x8a6e08`:
+`<br/><colour red=0 green=0 blue=0 alpha=255>(...) </colour>`.
+
+`GameplayCatalog::format_equipment_effect_for` (`gameplay.rs`) now combines
+base `EquipmentDefinition::stats` with optional forged `bonus_stats` and
+`extra_ling_info` (from `ForgedEquipmentInstance::magic_prescription`) using
+that native markup. `Pal4PersistentState` exposes `equipped_item_at` and
+`equipped_forged_instance`, and `IPal4MenuState::equipped_item_effect(role, position)`
+(`openpal4.idl`, `menu_state.rs`) formats equipped forged instances for both
+`ForgingWindow` (`forging_menu.p7`, `EditEquipmentAttr` in `锻造`/`注灵` modes)
+and `EquipmentWindow` (`game_menu.p7`, `StaticProperty` for equipped detail).
+
+Validation: 134/134 `shared` `openpal4::` tests (including
+`forged_equipment_effect_combines_bonus_stats_and_native_ling_info`), 3/3
+real-asset `pal4_gameplay_data`, targeted `pal4_game_menu_ui` (`forging` +
+`equipment_comparison`), `cargo check`, `cargo build`, `cargo fmt --all -- --check`,
+`git diff --check`, and isolated live acceptance (owned PID 65949, 2560x1782,
+visually confirming Forging `锻造` `EditEquipmentAttr` rendering `武+25 暴击+25%`
+above `剩余灵蕴：0  已锻造：1` for forged `木剑`, all real saves and `yaobow.toml`
+hash-identical) passed.
