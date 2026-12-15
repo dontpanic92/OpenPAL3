@@ -23,9 +23,7 @@ fn scene_route_release_drops_follow_path_without_retiring_straight_or_back_step(
     for mode in [2, 4, 8] {
         let mut motion = ScriptStraightMotion::new(velocity(Vec3::new(1., 0., 2.)));
         match mode {
-            2 => {
-                motion.request_route(ScriptRoute::new(&[position, target]).unwrap(), 80., 800.)
-            }
+            2 => motion.request_route(ScriptRoute::new(&[position, target]).unwrap(), 80., 800.),
             4 => motion.request(position, target, 80., 800.).unwrap(),
             _ => motion.request_back_step(position, Vec3::new(0., 0., 1.), 75.),
         }
@@ -739,8 +737,7 @@ fn route_motion_matches_original_ground_pose_velocity_and_retirement_frames() {
 #[ignore = "requires PAL3_ROLE_LOCOMOTION_ANIMATION_ORACLE from original selector controls"]
 fn locomotion_animation_matches_original_model_prefix_kind_and_mode_selection() {
     let native: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(std::env::var("PAL3_ROLE_LOCOMOTION_ANIMATION_ORACLE").unwrap())
-            .unwrap(),
+        &std::fs::read(std::env::var("PAL3_ROLE_LOCOMOTION_ANIMATION_ORACLE").unwrap()).unwrap(),
     )
     .unwrap();
     for case in native["cases"].as_array().unwrap() {
@@ -1714,8 +1711,7 @@ fn back_step_is_capped_and_retires_on_the_following_tick_without_snapping() {
 #[ignore = "requires PAL3_SCRIPT_ROLE_MOVEMENT_WORLD_ORACLE from local original actor updates"]
 fn back_step_matches_original_world_trajectories_and_collision_rejection() {
     let native: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(std::env::var("PAL3_SCRIPT_ROLE_MOVEMENT_WORLD_ORACLE").unwrap())
-            .unwrap(),
+        &std::fs::read(std::env::var("PAL3_SCRIPT_ROLE_MOVEMENT_WORLD_ORACLE").unwrap()).unwrap(),
     )
     .unwrap();
     let f = |value: &serde_json::Value| f32::from_bits(value.as_u64().unwrap() as u32);
@@ -1742,8 +1738,7 @@ fn back_step_matches_original_world_trajectories_and_collision_rejection() {
     {
         let yaw = f64::from(f(&case["yaw"])) * f64::from(0.01745329238474369_f32);
         let direction = Vec3::new(-(yaw.sin() as f32), -0., -(yaw.cos() as f32));
-        let mut work =
-            ScriptBackStep::new(Vec3::new(0., 0., 0.), direction, f(&case["distance"]));
+        let mut work = ScriptBackStep::new(Vec3::new(0., 0., 0.), direction, f(&case["distance"]));
         let mut position = Vec3::new(0., 0., 0.);
         for snapshot in &case["snapshots"].as_array().unwrap()[1..] {
             if case["gate"] == 1 {

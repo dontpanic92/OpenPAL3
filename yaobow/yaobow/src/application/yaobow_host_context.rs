@@ -9,9 +9,9 @@ use radiance_scripting::comdef::services::{IAppServiceImpl, IHostContext};
 use radiance_scripting::services::{
     AudioService, GameRegistry, HostContext, InputService, TextureService, VfsService,
 };
+use shared::GameType;
 use shared::config::YaobowConfig;
 use shared::config_service::ConfigService;
-use shared::GameType;
 
 /// Rust-side composition only. Scripts receive the generic host and their
 /// own typed game service, never this collection.

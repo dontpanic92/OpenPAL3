@@ -25,13 +25,13 @@ use crosscom::ComRc;
 use radiance::comdef::IApplicationExt;
 use radiance::comdef::{IApplication, IDirector};
 
+use shared::GameType;
 #[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
 use shared::openpal5::comdef::{IPal5Service, IPal5ServiceImpl};
-use shared::GameType;
 
 #[cfg(feature = "agent")]
-use super::agent::{dispatch_pal5_command, Pal5DispatchCtx};
+use super::agent::{Pal5DispatchCtx, dispatch_pal5_command};
 #[cfg(feature = "agent")]
 use super::director::Pal5StoryDirector;
 

@@ -19,7 +19,7 @@ use crate::scripting::lua50_32::{Lua5032Vm, LuaValue};
 
 use super::{
     asset_loader::AssetLoader,
-    scripting::{create_lua_vm, SWD5Context, RESERVED_GLOBAL_NAMES},
+    scripting::{RESERVED_GLOBAL_NAMES, SWD5Context, create_lua_vm},
 };
 
 pub struct OpenSWD5Director {

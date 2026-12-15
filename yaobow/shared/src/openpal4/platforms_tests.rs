@@ -1,7 +1,7 @@
 use super::*;
 use radiance::rendering::{
-    ComponentFactory, MaterialDef, RenderObjectHandle, RenderTarget, RenderingComponent,
-    Texture, TextureDef, VertexBuffer, VideoPlayer,
+    ComponentFactory, MaterialDef, RenderObjectHandle, RenderTarget, RenderingComponent, Texture,
+    TextureDef, VertexBuffer, VideoPlayer,
 };
 use radiance::{math::Transform, scene::CoreEntity};
 use std::rc::Rc;
@@ -153,9 +153,8 @@ fn original_m17_item_controllers_require_all_rendered_targets_before_admission()
         .retain(|function| function.name != "func7001");
     super::super::item_activation::admit(&scene.scene, &module, true);
     assert!(!controller.borrow().available(), "callback is required");
-    module =
-        ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M17.csb").unwrap())
-            .unwrap();
+    module = ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M17.csb").unwrap())
+        .unwrap();
     super::super::item_activation::admit(&scene.scene, &module, true);
     assert!(
         !controller.borrow().available(),
@@ -269,8 +268,7 @@ fn original_m14_transport_buttons_use_real_meshes_and_physical_interaction_gates
         )
         .replace('\\', "/");
         let entity =
-            create_entity_from_dff_model(&factory, &vfs, path, name.into(), true, &config)
-                .unwrap();
+            create_entity_from_dff_model(&factory, &vfs, path, name.into(), true, &config).unwrap();
         entity
             .transform()
             .borrow_mut()
@@ -474,26 +472,14 @@ fn original_q04_clip_registers_bind_pose_skins_but_keeps_floating_and_mixed_mesh
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory(supported));
         for block in ["Q04H", "Q04HY"] {
             let path = format!("/gamedata/PALWorld/Q04/{block}/G.dff");
-            let entity = create_entity_from_dff_model(
-                &factory,
-                &vfs,
-                &path,
-                "MO001".into(),
-                true,
-                &config,
-            )
-            .unwrap();
+            let entity =
+                create_entity_from_dff_model(&factory, &vfs, &path, "MO001".into(), true, &config)
+                    .unwrap();
             assert!(!enable_camera_clip(&entity));
             assert_eq!(enable_motion_camera_clip(&entity), supported);
-            let mixed = create_entity_from_dff_model(
-                &factory,
-                &vfs,
-                &path,
-                "mixed".into(),
-                true,
-                &config,
-            )
-            .unwrap();
+            let mixed =
+                create_entity_from_dff_model(&factory, &vfs, &path, "mixed".into(), true, &config)
+                    .unwrap();
             let extra = CoreEntity::create("rigid child".into(), true);
             let mesh = StaticMeshComponent::new(extra.clone(), Vec::new(), factory.clone());
             mesh.set_model_sphere_center([0., 0., 0.]);
@@ -532,8 +518,7 @@ fn original_rendered_platform_reactivation_filters_collision_and_clears_the_ride
         )
         .replace('\\', "/");
         let entity =
-            create_entity_from_dff_model(&factory, &vfs, path, name.into(), true, &config)
-                .unwrap();
+            create_entity_from_dff_model(&factory, &vfs, path, name.into(), true, &config).unwrap();
         entity
             .transform()
             .borrow_mut()
@@ -689,9 +674,9 @@ fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
                             entry.position[1] + 1000.,
                             entry.position[2] + z,
                         );
-                        world.dynamic_floor_hit(&origin).map(|(_, depth)| {
-                            Vec3::new(origin.x, origin.y - depth + 8., origin.z)
-                        })
+                        world
+                            .dynamic_floor_hit(&origin)
+                            .map(|(_, depth)| Vec3::new(origin.x, origin.y - depth + 8., origin.z))
                     })
                 })
                 .unwrap_or_else(|| panic!("{name} has no contact near its pivot"));
@@ -748,9 +733,7 @@ fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
             scene.prepare_platform_rider(0);
             assert!(scene.platform_rider.borrow().is_some(), "{name} re-enable");
             if stored {
-                use super::super::states::persistent_state::{
-                    PAL4_APP_NAME, Pal4PersistentState,
-                };
+                use super::super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
                 stored_count += 1;
                 let current = *entity.transform().borrow().matrix();
                 for (active, visible) in
@@ -859,8 +842,7 @@ fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
                 for row in 0..4 {
                     for col in 0..4 {
                         assert!(
-                            (entity.transform().borrow().matrix()[row][col]
-                                - current[row][col])
+                            (entity.transform().borrow().matrix()[row][col] - current[row][col])
                                 .abs()
                                 < 0.001,
                             "{name} invalid restore mutated pose"
@@ -1313,8 +1295,7 @@ fn original_boarding_platforms_have_complete_programs_and_script_entries() {
                 assert!(calls.contains(&"giFlashOutWhite"));
             } else {
                 for call in function.inst2.iter().filter(|i| i.inst == 12) {
-                    let index =
-                        u32::from_le_bytes(call.params[..4].try_into().unwrap()) as usize;
+                    let index = u32::from_le_bytes(call.params[..4].try_into().unwrap()) as usize;
                     let helper = &script.functions[index];
                     assert_eq!(helper.param_types.len(), 10);
                     assert_eq!(helper.inst2.last().unwrap().params, 10u16.to_le_bytes());

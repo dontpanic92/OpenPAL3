@@ -146,9 +146,9 @@ fn original_m20_manual_motions_use_absolute_delays_and_hold_the_open_pose() {
                     .iter_mut()
                     .filter_map(|p| match p {
                         GobProperty::GobPropertyObjectArray(a)
-                            if a.0.first().is_some_and(|t| {
-                                t.name.starts_with(Machine::TASK_LIST_PREFIX)
-                            }) =>
+                            if a.0
+                                .first()
+                                .is_some_and(|t| t.name.starts_with(Machine::TASK_LIST_PREFIX)) =>
                         {
                             Some(&mut a.0)
                         }
@@ -217,10 +217,9 @@ fn original_automatic_forward_machines_repeat_both_legs_and_restore_each_tick() 
         let mut reached = [0; 2];
         let mut repeat_boundaries = 0;
         for _ in 0..160 {
-            let saved: SequentialProgress = serde_json::from_str(
-                &serde_json::to_string(&original.snapshot(&entity)).unwrap(),
-            )
-            .unwrap();
+            let saved: SequentialProgress =
+                serde_json::from_str(&serde_json::to_string(&original.snapshot(&entity)).unwrap())
+                    .unwrap();
             if saved.phase == Phase::Idle && saved.automatic_pending {
                 repeat_boundaries += 1;
             }
@@ -368,10 +367,9 @@ fn original_sequential_platforms_reach_every_waypoint_reverse_and_restore_each_c
         let mut reached = vec![false; original.legs.len()];
         let mut returned = vec![false; original.legs.len()];
         for _ in 0..700 {
-            let saved: SequentialProgress = serde_json::from_str(
-                &serde_json::to_string(&original.snapshot(&entity)).unwrap(),
-            )
-            .unwrap();
+            let saved: SequentialProgress =
+                serde_json::from_str(&serde_json::to_string(&original.snapshot(&entity)).unwrap())
+                    .unwrap();
             let reloaded = CoreEntity::create("reloaded".into(), true);
             let mut restored = fresh();
             assert!(restored.restore(&reloaded, saved));

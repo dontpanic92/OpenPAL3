@@ -53,16 +53,12 @@ fn camera_auto_seek_selects_only_current_leader_and_preserves_control_across_sav
     assert!(!state.player_locked());
     state.set_leader(2);
     state.set_camera_auto_seek(true);
-    assert!(
-        (0..PLAYER_COUNT).all(|player| state.camera_follows_player(player) == (player == 2))
-    );
+    assert!((0..PLAYER_COUNT).all(|player| state.camera_follows_player(player) == (player == 2)));
     state.set_leader(1);
     assert!(!state.camera_follows_player(state.leader()));
     state.set_player_locked(true);
     state.set_camera_auto_seek(true);
-    assert!(
-        (0..PLAYER_COUNT).all(|player| state.camera_follows_player(player) == (player == 1))
-    );
+    assert!((0..PLAYER_COUNT).all(|player| state.camera_follows_player(player) == (player == 1)));
     let mut restored: Pal4PersistentState =
         serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
     assert!(restored.player_locked());
@@ -96,9 +92,7 @@ fn catalog() -> GameplayCatalog {
                 stats: stats(90, 30, 18),
             },
         );
-        for (level, hp, mp, physical, experience) in
-            [(1, 210, 30, 24, 54), (2, 250, 40, 30, 150)]
-        {
+        for (level, hp, mp, physical, experience) in [(1, 210, 30, 24, 54), (2, 250, 40, 30, 150)] {
             catalog.levels.insert(
                 (slot, level),
                 LevelDefinition {

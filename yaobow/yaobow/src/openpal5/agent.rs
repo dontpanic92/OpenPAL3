@@ -23,8 +23,8 @@ use agent_server::protocol::{
     ScriptGlobalsResponse, StateSnapshot, TriggerEntry,
 };
 use radiance::input::Key;
-use shared::agent_common::handlers;
 use shared::agent_common::AgentBridge;
+use shared::agent_common::handlers;
 
 use super::context::Pal5ScriptContext;
 

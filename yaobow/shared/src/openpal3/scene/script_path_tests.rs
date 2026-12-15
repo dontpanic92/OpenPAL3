@@ -104,8 +104,7 @@ fn native_initial_fixture(
     case: &serde_json::Value,
     scene: (&str, &str),
 ) -> (Vec<ScnNode>, ScriptInitialNavigation) {
-    let rectangle =
-        |v: &serde_json::Value| std::array::from_fn(|i| v[i].as_i64().unwrap() as i32);
+    let rectangle = |v: &serde_json::Value| std::array::from_fn(|i| v[i].as_i64().unwrap() as i32);
     let mut nodes = vec![];
     let mut models = vec![];
     for input in case["nodes"].as_array().unwrap() {
@@ -180,8 +179,7 @@ fn initial_navigation_matches_original_cached_model_grids() {
         &std::fs::read(std::env::var("PAL3_SCRIPT_INITIAL_GRID_ORACLE").unwrap()).unwrap(),
     )
     .unwrap();
-    let rectangle =
-        |v: &serde_json::Value| std::array::from_fn(|i| v[i].as_i64().unwrap() as i32);
+    let rectangle = |v: &serde_json::Value| std::array::from_fn(|i| v[i].as_i64().unwrap() as i32);
     for case in native["cases"].as_array().unwrap() {
         let (nodes, snapshot) = native_initial_fixture(case, ("fixture", "x"));
         for (slot, node) in nodes.iter().enumerate() {
@@ -302,9 +300,7 @@ fn queued_navigation_matches_original_shaped_grid_histories() {
             let mut apply = |event| -> Result<()> {
                 let object = objects[slot].as_mut().unwrap();
                 match event {
-                    ScriptObjectEvent::PassState(value) => {
-                        object.predicate.pass_state = value != 0
-                    }
+                    ScriptObjectEvent::PassState(value) => object.predicate.pass_state = value != 0,
                     ScriptObjectEvent::Activity(value) => object.predicate.active = value != 0,
                     ScriptObjectEvent::Footprint(remove) => {
                         if !node.name.eq_ignore_ascii_case("g01.cvd")
@@ -366,8 +362,7 @@ fn queued_navigation_matches_original_shaped_grid_histories() {
                         );
                         let cell = ScriptPathCell::from_object(
                             clearances[layer][index],
-                            owner
-                                .map(|slot| objects[slot as usize].as_ref().unwrap().predicate),
+                            owner.map(|slot| objects[slot as usize].as_ref().unwrap().predicate),
                         );
                         assert_eq!(
                             frame["walkable"][layer][index], cell.walkable,
@@ -644,8 +639,7 @@ fn restoration_rejects_unverified_kinds_layers_and_endpoints() {
 #[ignore = "requires PAL3_SCRIPT_OBJECT_RESTORE_LAYER_ORACLE from local original type40 restore"]
 fn restoration_layer_matches_original_shaped_grids() {
     let native: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_RESTORE_LAYER_ORACLE").unwrap())
-            .unwrap(),
+        &std::fs::read(std::env::var("PAL3_SCRIPT_OBJECT_RESTORE_LAYER_ORACLE").unwrap()).unwrap(),
     )
     .unwrap();
     let float = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32);
@@ -821,13 +815,12 @@ fn restoration_layer_uses_pre_copy_coords_pose_and_separate_final_position() {
         yaw: 37.,
     };
     let mut samples = 0;
-    let plan =
-        ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |layer, coord| {
-            samples += 1;
-            assert_eq!((layer, coord), (1, (5, 4)));
-            Ok(100.125)
-        })
-        .unwrap();
+    let plan = ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |layer, coord| {
+        samples += 1;
+        assert_eq!((layer, coord), (1, (5, 4)));
+        Ok(100.125)
+    })
+    .unwrap();
     assert_eq!(samples, 1);
     let transfer = plan.transfer.unwrap();
     assert_eq!(transfer.publish.position.x, 12.);
@@ -838,9 +831,8 @@ fn restoration_layer_uses_pre_copy_coords_pose_and_separate_final_position() {
     assert!(!plan.object.active);
     assert!(!plan.object.pass_state);
     restored.dw184[5] = 1;
-    let plan =
-        ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| Ok(100.125))
-            .unwrap();
+    let plan = ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| Ok(100.125))
+        .unwrap();
     assert_eq!(plan.transfer.unwrap().publish.position.y, 130.125);
     assert_eq!(plan.final_position.y, 17.);
 }
@@ -872,10 +864,8 @@ fn restoration_layer_skips_unchanged_layers_and_rejects_invalid_inputs() {
             .is_err()
     );
     assert!(
-        ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| Ok(
-            f32::INFINITY
-        ))
-        .is_err()
+        ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| Ok(f32::INFINITY))
+            .is_err()
     );
     assert!(
         ScriptPathLayerRestoration::new(&current, &restored, pose, 30., |_, _| bail!(
@@ -918,8 +908,7 @@ fn restoration_switch_matches_original_grids_and_saved_link_order() {
                 .iter()
                 .map(|v| v.as_u64().unwrap() as u8)
                 .collect();
-            let restored =
-                crate::openpal3::loaders::scn_loader::read_script_node_fixture(&bytes);
+            let restored = crate::openpal3::loaders::scn_loader::read_script_node_fixture(&bytes);
             let standalone = case["action"] == "sync";
             let work = if standalone {
                 case["work"].as_u64().unwrap() as u8
@@ -1107,9 +1096,7 @@ fn initial_navigation_rejects_unverified_models_and_slots() {
             clearances: vec![3],
         }]
     };
-    assert!(
-        ScriptInitialNavigation::new(&[node.clone()], &[None], layers(), ("x", "y")).is_err()
-    );
+    assert!(ScriptInitialNavigation::new(&[node.clone()], &[None], layers(), ("x", "y")).is_err());
     node.active = 0;
     for kind in [0, 2, 3, 4] {
         assert!(
@@ -1127,27 +1114,17 @@ fn initial_navigation_rejects_unverified_models_and_slots() {
         bounds: None,
     })];
     node.name = "+4".into();
-    assert!(
-        ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_ok()
-    );
+    assert!(ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_ok());
     node.name = "G01.CVD".into();
-    assert!(
-        ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_ok()
-    );
+    assert!(ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_ok());
     node.node_type = 24;
     node.ladder_nav_coord1.1 = 1;
-    assert!(
-        ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_err()
-    );
+    assert!(ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_err());
     node.ladder_nav_coord1.1 = 0;
     node.node_type = 37;
-    assert!(
-        ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_err()
-    );
+    assert!(ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_err());
     node.name = "+3".into();
-    assert!(
-        ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_ok()
-    );
+    assert!(ScriptInitialNavigation::new(&[node.clone()], &models, layers(), ("x", "y")).is_ok());
     assert!(
         ScriptInitialNavigation::new(
             &vec![node; 256],
@@ -1490,8 +1467,7 @@ fn object_navigation_occupancy_matches_original() {
         for operation in case["operations"].as_array().unwrap() {
             let mut rectangle =
                 std::array::from_fn(|i| operation["rectangle"][i].as_i64().unwrap() as i32);
-            occupancy
-                .write_rectangle(&mut rectangle, operation["slot"].as_u64().unwrap() as u8);
+            occupancy.write_rectangle(&mut rectangle, operation["slot"].as_u64().unwrap() as u8);
             for (i, coordinate) in rectangle.iter().enumerate() {
                 assert_eq!(
                     *coordinate,

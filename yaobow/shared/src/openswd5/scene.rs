@@ -452,10 +452,7 @@ impl Swd5Scene {
                     // with the body and hair).
                     let identity = radiance::math::Mat44::new_identity();
                     for child in face.children() {
-                        child
-                            .transform()
-                            .borrow_mut()
-                            .set_matrix(identity.clone());
+                        child.transform().borrow_mut().set_matrix(identity.clone());
                     }
                     entity.attach(face.clone());
                     face

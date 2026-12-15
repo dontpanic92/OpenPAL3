@@ -94,9 +94,7 @@ fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
                             [cmd_params.idx_offset..cmd_params.idx_offset + count];
                         let vertices: Vec<_> = indices
                             .iter()
-                            .map(|index| {
-                                list.vtx_buffer()[cmd_params.vtx_offset + *index as usize]
-                            })
+                            .map(|index| list.vtx_buffer()[cmd_params.vtx_offset + *index as usize])
                             .collect();
                         let rect = &native["geometry"][side]["rect"];
                         for (vertex, corner, uv) in [
@@ -106,10 +104,8 @@ fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
                             assert_eq!(
                                 vertex.pos,
                                 [
-                                    origin[0]
-                                        + rect[corner[0]].as_f64().unwrap() as f32 * scale,
-                                    origin[1]
-                                        + rect[corner[1]].as_f64().unwrap() as f32 * scale,
+                                    origin[0] + rect[corner[0]].as_f64().unwrap() as f32 * scale,
+                                    origin[1] + rect[corner[1]].as_f64().unwrap() as f32 * scale,
                                 ]
                             );
                             assert_eq!(vertex.uv, uv);
@@ -783,8 +779,7 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
                             .into_iter()
                             .map(|offset| {
                                 list.vtx_buffer()[cmd_params.vtx_offset
-                                    + list.idx_buffer()[cmd_params.idx_offset + offset]
-                                        as usize]
+                                    + list.idx_buffer()[cmd_params.idx_offset + offset] as usize]
                             })
                             .collect();
                         assert!(vertices.iter().map(|v| v.pos).eq([
@@ -822,8 +817,7 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
         actors[0] = Some(party);
         actors[5] = Some(enemy);
         let commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
-        let models =
-            std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
+        let models = std::array::from_fn(|slot| if slot == 0 { "101" } else { "B06" }.to_owned());
         let mut panel = BattleUi::default();
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         assert!(panel.select_source(&commands, 0));
@@ -850,9 +844,12 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
                         let imgui::DrawCmd::Elements { cmd_params, .. } = command else {
                             continue;
                         };
-                        if skin.hud.statuses.iter().any(|sprite| {
-                            cmd_params.texture_id.id() == sprite.com_id() as usize
-                        }) {
+                        if skin
+                            .hud
+                            .statuses
+                            .iter()
+                            .any(|sprite| cmd_params.texture_id.id() == sprite.com_id() as usize)
+                        {
                             icons += 1;
                         }
                     }
@@ -885,8 +882,7 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
         &std::fs::read(std::env::var("PAL3_TIMELINE_HUD_ORACLE").unwrap()).unwrap(),
     )
     .unwrap();
-    let models =
-        std::array::from_fn(|slot| native["models"][slot].as_str().unwrap().to_owned());
+    let models = std::array::from_fn(|slot| native["models"][slot].as_str().unwrap().to_owned());
     let assets = AssetManager::new(
         Rc::new(UnusedFactory),
         Rc::new(packfs::init_virtual_fs(
@@ -1001,11 +997,7 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
                                     as usize];
                             (vertex.pos, vertex.uv, vertex.col)
                         });
-                        packets.push((
-                            cmd_params.texture_id.id(),
-                            vertices,
-                            cmd_params.clip_rect,
-                        ));
+                        packets.push((cmd_params.texture_id.id(), vertices, cmd_params.clip_rect));
                     }
                 }
             }
@@ -1026,8 +1018,8 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
                         [460, 8, 524, 72]
                     }
                 } else {
-                    let rect = &positions[(slot + frame.min(5)) % positions.len()]["markers"]
-                        [slot]["rect"];
+                    let rect = &positions[(slot + frame.min(5)) % positions.len()]["markers"][slot]
+                        ["rect"];
                     std::array::from_fn(|i| rect[i].as_i64().unwrap() as i32)
                 };
                 let color = if selected[slot] {
@@ -1038,9 +1030,7 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
                 expected.push((sprites[slot], rect, color));
             }
             assert_eq!(packets.len(), expected.len(), "frame {frame} at {size:?}");
-            for ((texture, vertices, clip), (sprite, rect, color)) in
-                packets.iter().zip(expected)
-            {
+            for ((texture, vertices, clip), (sprite, rect, color)) in packets.iter().zip(expected) {
                 assert_eq!(*texture, sprite.com_id() as usize);
                 let uv = bitmap_uv(
                     [sprite.width(), sprite.height()],
@@ -1222,8 +1212,7 @@ fn shipped_status_icons_draw_packed_cropped_and_paused_at_four_viewports() {
                             .into_iter()
                             .map(|offset| {
                                 list.vtx_buffer()[cmd_params.vtx_offset
-                                    + list.idx_buffer()[cmd_params.idx_offset + offset]
-                                        as usize]
+                                    + list.idx_buffer()[cmd_params.idx_offset + offset] as usize]
                             })
                             .collect();
                         assert!(vertices.iter().map(|v| v.pos).eq(positions));

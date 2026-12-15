@@ -2,9 +2,9 @@ mod debug_layer;
 mod sce_proc_hooks;
 pub mod service;
 
+use shared::GameType;
 #[cfg(feature = "agent")]
 use shared::agent_common::AgentBootOptions;
-use shared::GameType;
 
 use crate::application::{boot_for, run_app};
 

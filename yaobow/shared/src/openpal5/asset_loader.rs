@@ -18,8 +18,8 @@ use radiance::{
 };
 
 use crate::loaders::{
-    dff::{create_entity_from_dff_chunks_ref, DffLoaderConfig},
     FoliageCard, FoliageResolver, Pal5TextureResolver,
+    dff::{DffLoaderConfig, create_entity_from_dff_chunks_ref},
 };
 
 /// PAL5 leaf/sprite-card resolver backed by `Config/uvlist.tb`. Maps a model's

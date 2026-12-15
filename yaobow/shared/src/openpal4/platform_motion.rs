@@ -20,7 +20,6 @@ struct Leg {
     yaw: Option<f32>,
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 enum Phase {
     Idle,

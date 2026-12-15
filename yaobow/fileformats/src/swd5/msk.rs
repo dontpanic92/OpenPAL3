@@ -97,14 +97,8 @@ impl MskFile {
         max_step_down: f32,
     ) -> Option<f32> {
         let mut best: Option<f32> = None;
-        self.root.sample_ground_y(
-            x,
-            z,
-            ref_y,
-            max_step_up,
-            max_step_down,
-            &mut best,
-        );
+        self.root
+            .sample_ground_y(x, z, ref_y, max_step_up, max_step_down, &mut best);
         best
     }
 
@@ -122,8 +116,7 @@ impl MskFile {
             p0[1].max(p1[1]) + body_height,
             p0[2].max(p1[2]) + 1e-3,
         ];
-        self.root
-            .segment_hits_wall(p0, p1, seg_min, seg_max)
+        self.root.segment_hits_wall(p0, p1, seg_min, seg_max)
     }
 
     /// Resolve a player movement step from `from` by `delta_xz`.
@@ -187,8 +180,14 @@ impl MskFile {
         let candidates = [
             (dx, 0.0),
             (0.0, dz),
-            ((dx * diag - dz * diag) * diag, (dx * diag + dz * diag) * diag),
-            ((dx * diag + dz * diag) * diag, (-dx * diag + dz * diag) * diag),
+            (
+                (dx * diag - dz * diag) * diag,
+                (dx * diag + dz * diag) * diag,
+            ),
+            (
+                (dx * diag + dz * diag) * diag,
+                (-dx * diag + dz * diag) * diag,
+            ),
         ];
 
         let mut best: Option<([f32; 3], f32)> = None;
@@ -279,7 +278,8 @@ impl MskNode {
                     match ref_y {
                         Some(ry) => {
                             if y >= ry - max_step_down && y <= ry + max_step_up {
-                                let better = best.map_or(true, |cur| (y - ry).abs() < (cur - ry).abs());
+                                let better =
+                                    best.map_or(true, |cur| (y - ry).abs() < (cur - ry).abs());
                                 if better {
                                     *best = Some(y);
                                 }
@@ -490,12 +490,7 @@ fn segment_intersects_wall_tri_xz(p0: [f32; 3], p1: [f32; 3], tri: &[[f32; 3]; 3
     false
 }
 
-fn segments_intersect_2d(
-    a: (f32, f32),
-    b: (f32, f32),
-    c: (f32, f32),
-    d: (f32, f32),
-) -> bool {
+fn segments_intersect_2d(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) -> bool {
     let r = (b.0 - a.0, b.1 - a.1);
     let s = (d.0 - c.0, d.1 - c.1);
     let rxs = r.0 * s.1 - r.1 * s.0;
@@ -581,7 +576,13 @@ mod tests {
             0, 1, 2, 0, 2, 3, // sloped floor
             4, 5, 6, 4, 6, 7, // vertical wall
         ];
-        let bytes = build_single_leaf_msk([-1.0, -1.0, -1.0], [25.0, 10.0, 25.0], &verts, &indices, true);
+        let bytes = build_single_leaf_msk(
+            [-1.0, -1.0, -1.0],
+            [25.0, 10.0, 25.0],
+            &verts,
+            &indices,
+            true,
+        );
         let msk = MskFile::read(&bytes).expect("parse msk");
 
         // Sample ground height halfway up the slope (z = 10 -> y ≈ 2.0).
@@ -594,12 +595,18 @@ mod tests {
         // Walking diagonally across the wall at z=10 (x=5) slides along X
         // instead of crossing z=10.
         let moved = msk.resolve_move([5.0, 1.8, 9.0], [2.0, 2.0]).unwrap();
-        assert!(moved[2] < 10.0, "should not cross wall at z=10, got {moved:?}");
+        assert!(
+            moved[2] < 10.0,
+            "should not cross wall at z=10, got {moved:?}"
+        );
         assert!(moved[0] > 5.0, "should slide along +X, got {moved:?}");
 
         // Walking off the x=0 edge slides along Z.
         let slid = msk.resolve_move([0.5, 1.0, 5.0], [-2.0, 2.0]).unwrap();
-        assert!(slid[0] >= 0.0 && slid[2] > 5.0, "expected Z slide, got {slid:?}");
+        assert!(
+            slid[0] >= 0.0 && slid[2] > 5.0,
+            "expected Z slide, got {slid:?}"
+        );
     }
 
     #[test]
@@ -613,12 +620,23 @@ mod tests {
             [10.0, 12.0, 10.0],
         ];
         let indices = [0, 1, 2, 3, 4, 5];
-        let bytes = build_single_leaf_msk([-1.0, -1.0, -1.0], [12.0, 15.0, 12.0], &verts, &indices, false);
+        let bytes = build_single_leaf_msk(
+            [-1.0, -1.0, -1.0],
+            [12.0, 15.0, 12.0],
+            &verts,
+            &indices,
+            false,
+        );
         let msk = MskFile::read(&bytes).expect("parse msk");
 
         let lower = msk.sample_ground_y(7.0, 3.0, Some(0.5), 6.0, 10.0).unwrap();
-        let upper = msk.sample_ground_y(7.0, 3.0, Some(11.5), 6.0, 10.0).unwrap();
+        let upper = msk
+            .sample_ground_y(7.0, 3.0, Some(11.5), 6.0, 10.0)
+            .unwrap();
         assert!(lower.abs() < 0.05, "expected lower floor ~0, got {lower}");
-        assert!((upper - 12.0).abs() < 0.05, "expected upper floor ~12, got {upper}");
+        assert!(
+            (upper - 12.0).abs() < 0.05,
+            "expected upper floor ~12, got {upper}"
+        );
     }
 }

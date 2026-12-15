@@ -418,10 +418,12 @@ fn load_clump(
     // skinned atomics there rather than under `entities[atomic.frame].0` so
     // non-root `atomic.frame` transforms are not applied a second time.
     let skin_root_entity = root_bone_frame_idx
-        .and_then(|idx| match frame_attachment(chunk.frames[idx].parent, idx) {
-            FrameAttachment::Child(parent_id) => Some(entities[parent_id].0.clone()),
-            _ => None,
-        })
+        .and_then(
+            |idx| match frame_attachment(chunk.frames[idx].parent, idx) {
+                FrameAttachment::Child(parent_id) => Some(entities[parent_id].0.clone()),
+                _ => None,
+            },
+        )
         .unwrap_or_else(|| parent.clone());
 
     for atomic in &chunk.atomics {

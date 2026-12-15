@@ -31,8 +31,8 @@
 use std::sync::Arc;
 
 use crosscom::ComRc;
-use fileformats::pal5::alp::{terrain_texture_name, WEIGHT_EDGE};
-use fileformats::pal5::mp::{MpFile, CELL_WORLD_SIZE, PATCH_WORLD_SIZE};
+use fileformats::pal5::alp::{WEIGHT_EDGE, terrain_texture_name};
+use fileformats::pal5::mp::{CELL_WORLD_SIZE, MpFile, PATCH_WORLD_SIZE};
 use image::{Rgba, RgbaImage};
 use radiance::comdef::IEntity;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
