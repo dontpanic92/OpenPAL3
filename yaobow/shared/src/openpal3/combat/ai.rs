@@ -327,10 +327,37 @@ pub fn choose_player_ai_action(
         return None;
     }
     let actor = battle.actor(source)?;
-    if !actor.ai.enabled || actor.unsupported_turn_effects {
+    if actor.unsupported_turn_effects
+        || actor.skips_turn()
+        || (!actor.ai.enabled && !actor.chaos && !actor.double_damage)
+    {
         return None;
     }
+    // Native `0x4d8793`/`0x4d8b01` -> `0x4d8d41`: Chaos (state 18) attacks a random
+    // alive non-self actor across all 11 slots (allies or enemies).
+    if actor.chaos {
+        let candidates: Vec<usize> = (0..ACTOR_SLOTS)
+            .filter(|&slot| {
+                slot != source
+                    && battle
+                        .actor(slot)
+                        .is_some_and(|a| !a.vitals.removed && a.vitals.current.hp > 0)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let mut rng = *battle.rng();
+        let target = candidates[(rng.next_u15() as usize) % candidates.len()];
+        return Some(PlayerAiAction::Attack { target });
+    }
     let mut strategy = actor.ai;
+    // Native `0x4d8bc2`/`0x51397b`: Berserk (state 19) forces offensive auto-attack
+    // even when manual control had `actor.ai` disabled, without defensive healing.
+    if actor.double_damage {
+        strategy.attack = true;
+        strategy.negative = false;
+    }
     // Native `0x4f7608` (state 15 = seal magic) and `0x4f758b` (state 16 = seal item).
     if actor.magic_sealed {
         strategy.magic = false;

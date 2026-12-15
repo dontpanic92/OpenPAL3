@@ -74,7 +74,16 @@ pub struct PhysicalActor {
     pub magic_sealed: bool,
     /// Native condition 16 (`conditions[15]`, `0x4f4212`): seals items (wheel + dispatch + AI).
     pub item_sealed: bool,
+    /// Native condition 14 (`conditions[13]`, `0x4f41c6`): Hold/Fix (`定`, 4 turns, skips turn, cannot evade).
     pub cannot_evade: bool,
+    /// Native turn timer (`+0x4c6`) for condition 14 (`cannot_evade` / Hold: 4 turns).
+    pub hold_remaining: i16,
+    /// Native condition 17 (`conditions[16]`, `0x4f4234`): Sleep (`眠`, 2..=8 turns, wakes on HP damage).
+    pub sleep: bool,
+    /// Native turn timer (`+0x4c6`) for condition 17 (`sleep`: `(rand() % 7) + 2` turns).
+    pub sleep_remaining: i16,
+    /// Native condition 18 (`conditions[17]`, `0x4f429b`): Chaos (`乱`, auto-attacks random alive non-self actor).
+    pub chaos: bool,
     pub counter: bool,
     pub critical_bonus_percent: f32,
     pub unsupported_equipment: bool,
@@ -97,6 +106,8 @@ impl PhysicalActor {
             14 => self.cannot_evade,
             15 => self.magic_sealed,
             16 => self.item_sealed,
+            17 => self.sleep,
+            18 => self.chaos,
             19 => self.double_damage,
             20 => self.reflect,
             21 => self.physical_barrier,
@@ -139,12 +150,28 @@ impl PhysicalActor {
         )
     }
 
+    /// Native `0x4f0760..0x4f07c8`: manual player command-wheel control is blocked while
+    /// Hold (14), Sleep (17), Chaos (18), or Berserk (19) is active.
+    pub fn can_manually_control(&self) -> bool {
+        !self.cannot_evade && !self.sleep && !self.chaos && !self.double_damage
+    }
+
+    /// Native `0x513925`/`0x513938`/`0x513a7c`/`0x513a8b`: Hold (14) and Sleep (17) skip
+    /// the actor's ready turn (resetting ATB after turn-boundary timers tick).
+    pub fn skips_turn(&self) -> bool {
+        self.cannot_evade || self.sleep
+    }
+
     /// Native `0x4f3eaf..0x4f3ecf`: enabling any condition in `14..=23` first clears all
     /// mutually exclusive conditions in `14..=23`.
     fn clear_exclusive_conditions_14_to_23(&mut self) {
         self.cannot_evade = false;
+        self.hold_remaining = 0;
         self.magic_sealed = false;
         self.item_sealed = false;
+        self.sleep = false;
+        self.sleep_remaining = 0;
+        self.chaos = false;
         self.double_damage = false;
         self.reflect = false;
         self.physical_barrier = false;
@@ -152,6 +179,70 @@ impl PhysicalActor {
         self.barrier_remaining = [0; 3];
         self.vitals.invulnerable = false;
         self.invulnerable_remaining = 0;
+    }
+
+    /// Native `0x4f41c6` (`conditions[13]`, state 14 = Hold/Fix):
+    /// enabling clears mutually exclusive states `14..=23` and sets a 4-turn timer.
+    pub fn set_hold_condition(&mut self, enabled: bool) -> bool {
+        if self.vitals.invulnerable {
+            return false;
+        }
+        let before = (self.cannot_evade, self.hold_remaining);
+        if enabled {
+            self.clear_exclusive_conditions_14_to_23();
+            self.cannot_evade = true;
+            self.hold_remaining = 4;
+        } else {
+            self.cannot_evade = false;
+            self.hold_remaining = 0;
+        }
+        before != (self.cannot_evade, self.hold_remaining)
+    }
+
+    /// Native `0x4f4234` (`conditions[16]`, state 17 = Sleep):
+    /// enabling clears mutually exclusive states `14..=23` and sets duration `(rand() % 7) + 2`.
+    pub fn set_sleep_condition(&mut self, enabled: bool, duration: i16) -> bool {
+        if self.vitals.invulnerable {
+            return false;
+        }
+        let before = (self.sleep, self.sleep_remaining);
+        if enabled {
+            self.clear_exclusive_conditions_14_to_23();
+            self.sleep = true;
+            self.sleep_remaining = duration.max(1);
+        } else {
+            self.sleep = false;
+            self.sleep_remaining = 0;
+        }
+        before != (self.sleep, self.sleep_remaining)
+    }
+
+    /// Native `0x4f429b` (`conditions[17]`, state 18 = Chaos):
+    /// enabling clears mutually exclusive states `14..=23` and sets `chaos = true` (`0x7fff`).
+    pub fn set_chaos_condition(&mut self, enabled: bool) -> bool {
+        if self.vitals.invulnerable {
+            return false;
+        }
+        let before = self.chaos;
+        if enabled {
+            self.clear_exclusive_conditions_14_to_23();
+        }
+        self.chaos = enabled;
+        before != self.chaos
+    }
+
+    /// Native `0x4f42d5` (`conditions[18]`, state 19 = Berserk/Mad):
+    /// enabling clears mutually exclusive states `14..=23` and sets `double_damage = true` (`0x7fff`).
+    pub fn set_berserk_condition(&mut self, enabled: bool) -> bool {
+        if self.vitals.invulnerable {
+            return false;
+        }
+        let before = self.double_damage;
+        if enabled {
+            self.clear_exclusive_conditions_14_to_23();
+        }
+        self.double_damage = enabled;
+        before != self.double_damage
     }
 
     /// Native `0x4f4300..0x4f4376` (`SetCondition` for conditions 20/21/22):
@@ -296,6 +387,10 @@ impl PhysicalActor {
             magic_sealed: false,
             item_sealed: false,
             cannot_evade: false,
+            hold_remaining: 0,
+            sleep: false,
+            sleep_remaining: 0,
+            chaos: false,
             counter: false,
             critical_bonus_percent: 0.0,
             unsupported_equipment: false,
@@ -726,6 +821,7 @@ impl BattleState {
             return false;
         };
         hero.vitals.current.hp > 0
+            && !hero.cannot_evade
             && hero.formation == 6
             && hero.vitals.current.hp >= hero.vitals.maximum.hp / 2
             && ally.vitals.current.hp > 0
@@ -876,7 +972,7 @@ impl BattleState {
                     .wrapping_mul(5)
                     .max(0),
             );
-        if defender.cannot_evade || defender.reflect {
+        if defender.cannot_evade || defender.sleep || defender.reflect {
             evaded = false;
         }
         report.evaded = evaded;
@@ -1004,7 +1100,8 @@ impl BattleState {
         if !attacker.vitals.enabled || attacker.vitals.removed || attacker.vitals.current.hp <= 0 {
             return Err(AttackError::InvalidActor);
         }
-        if (source < 5) == (target < 5)
+        if source == target
+            || ((source < 5) == (target < 5) && !attacker.chaos)
             || defender.vitals.current.hp <= 0
             || defender.vitals.removed
         {
@@ -1093,32 +1190,16 @@ impl BattleState {
             return Err(SpellError::NotOwned);
         }
         let unsupported_player_conditions = if spell.kind == 1 {
-            spell.conditions[13] != 0
-                || spell.conditions[16..19].iter().any(|&value| value != 0)
-                || !matches!(spell.conditions[24], 0 | 2)
+            !matches!(spell.conditions[24], 0 | 2)
                 || spell.conditions[..5]
                     .iter()
                     .any(|&value| !matches!(value, 0 | 2))
-                || spell.conditions[5..13]
-                    .iter()
-                    .any(|&value| !matches!(value, 0..=2))
-                || spell.conditions[14..16]
-                    .iter()
-                    .any(|&value| !matches!(value, 0..=2))
-                || spell.conditions[19..24]
+                || spell.conditions[5..24]
                     .iter()
                     .any(|&value| !matches!(value, 0..=2))
         } else {
             spell.conditions[..5].iter().any(|&value| value != 0)
-                || spell.conditions[5..13]
-                    .iter()
-                    .any(|&value| !matches!(value, 0..=2))
-                || spell.conditions[13] != 0
-                || spell.conditions[14..16]
-                    .iter()
-                    .any(|&value| !matches!(value, 0..=2))
-                || spell.conditions[16..19].iter().any(|&value| value != 0)
-                || spell.conditions[19..24]
+                || spell.conditions[5..24]
                     .iter()
                     .any(|&value| !matches!(value, 0..=2))
                 || spell.conditions[24] != 0
@@ -1163,25 +1244,15 @@ impl BattleState {
             return Err(SpellError::UnsupportedKind);
         }
         let can_revive = spell.kind == 1 && spell.conditions[24] == 2;
-        if spell.conditions[13] != 0
-            || spell.conditions[16..19].iter().any(|&value| value != 0)
-            || (spell.conditions[24] != 0 && !can_revive)
-            || spell.conditions[..13]
-                .iter()
-                .any(|&value| !matches!(value, 0..=2))
-            || spell.conditions[14..16]
-                .iter()
-                .any(|&value| !matches!(value, 0..=2))
-            || spell.conditions[19..24]
+        if (spell.conditions[24] != 0 && !can_revive)
+            || spell.conditions[..24]
                 .iter()
                 .any(|&value| !matches!(value, 0..=2))
         {
             return Err(SpellError::UnsupportedConditions);
         }
-        let has_condition_effect = spell.conditions[..13].iter().any(|&value| value != 0)
-            || spell.conditions[14..16].iter().any(|&value| value != 0)
-            || spell.conditions[19..24].iter().any(|&value| value != 0)
-            || can_revive;
+        let has_condition_effect =
+            spell.conditions[..24].iter().any(|&value| value != 0) || can_revive;
         let invalid_resources = if spell.kind == 1 {
             spell.resource_amounts[0] < 0
                 || !matches!(spell.resource_modes[0], 0..=2)
@@ -1271,14 +1342,10 @@ impl BattleState {
             return Err(SpellError::UnsupportedKind);
         }
         let can_revive = item.category == 1 && item.conditions[24] == 2;
-        let unsupported_conditions = item.conditions[13] != 0
-            || item.conditions[16..19].iter().any(|&v| v != 0)
-            || (item.conditions[24] != 0 && !can_revive)
+        let unsupported_conditions = (item.conditions[24] != 0 && !can_revive)
             || !matches!(item.conditions[25], 0..=2)
             || item.conditions[26..].iter().any(|&v| v != 0)
-            || item.conditions[5..13].iter().any(|&v| !matches!(v, 0..=2))
-            || item.conditions[14..16].iter().any(|&v| !matches!(v, 0..=2))
-            || item.conditions[19..24].iter().any(|&v| !matches!(v, 0..=2))
+            || item.conditions[5..24].iter().any(|&v| !matches!(v, 0..=2))
             || if item.category == 1 {
                 item.conditions[..5].iter().any(|&v| !matches!(v, 0 | 2))
             } else {
@@ -1287,11 +1354,8 @@ impl BattleState {
         if unsupported_conditions {
             return Err(SpellError::UnsupportedConditions);
         }
-        let has_condition = item.conditions[..13].iter().any(|&v| v != 0)
-            || item.conditions[14..16].iter().any(|&v| v != 0)
-            || item.conditions[19..24].iter().any(|&v| v != 0)
-            || item.conditions[25] != 0
-            || can_revive;
+        let has_condition =
+            item.conditions[..24].iter().any(|&v| v != 0) || item.conditions[25] != 0 || can_revive;
         let has_resource = (0..3).any(|i| item.amounts[i] != 0 || item.modes[i] == 2);
         if item.amounts[3..].iter().any(|&v| v != 0)
             || item.modes[..3].iter().any(|&m| !matches!(m, 0..=2))
@@ -1395,11 +1459,29 @@ impl BattleState {
                     speed_changed = true;
                 }
             }
+            let sleep_duration = if item.conditions[16] == 1 {
+                ((self.rng.next_u15() % 7) + 2) as i16
+            } else {
+                0
+            };
+            let actor = self.actors[target].as_mut().unwrap();
+            if item.conditions[13] != 0 {
+                actor.set_hold_condition(item.conditions[13] == 1);
+            }
             if item.conditions[14] != 0 {
                 actor.set_magic_sealed_condition(item.conditions[14] == 1);
             }
             if item.conditions[15] != 0 {
                 actor.set_item_sealed_condition(item.conditions[15] == 1);
+            }
+            if item.conditions[16] != 0 {
+                actor.set_sleep_condition(item.conditions[16] == 1, sleep_duration);
+            }
+            if item.conditions[17] != 0 {
+                actor.set_chaos_condition(item.conditions[17] == 1);
+            }
+            if item.conditions[18] != 0 {
+                actor.set_berserk_condition(item.conditions[18] == 1);
             }
             for (index, &request) in item.conditions[19..22].iter().enumerate() {
                 if request != 0 {
@@ -1571,19 +1653,12 @@ impl BattleState {
         }
         let ally_target = matches!(def.target_mode, 1 | 2);
         let can_revive = ally_target && def.conditions[24] == 2;
-        let unsupported_conditions = def.conditions[13] != 0
-            || def.conditions[16..19].iter().any(|&v| v != 0)
-            || (def.conditions[24] != 0 && !can_revive)
-            || def.conditions[..13].iter().any(|&v| !matches!(v, 0..=2))
-            || def.conditions[14..16].iter().any(|&v| !matches!(v, 0..=2))
-            || def.conditions[19..24].iter().any(|&v| !matches!(v, 0..=2));
+        let unsupported_conditions = (def.conditions[24] != 0 && !can_revive)
+            || def.conditions[..24].iter().any(|&v| !matches!(v, 0..=2));
         if unsupported_conditions {
             return Err(SpellError::UnsupportedConditions);
         }
-        let has_condition = def.conditions[..13].iter().any(|&v| v != 0)
-            || def.conditions[14..16].iter().any(|&v| v != 0)
-            || def.conditions[19..24].iter().any(|&v| v != 0)
-            || can_revive;
+        let has_condition = def.conditions[..24].iter().any(|&v| v != 0) || can_revive;
         let has_resource = def.resource_amounts[..3].iter().any(|&v| v != 0);
         let has_special_effect = matches!(def.id, 0x1005 | 0x1006);
         if def.resource_amounts[3..].iter().any(|&v| v != 0)
@@ -1694,11 +1769,29 @@ impl BattleState {
                     speed_changed = true;
                 }
             }
+            let sleep_duration = if def.conditions[16] == 1 {
+                ((self.rng.next_u15() % 7) + 2) as i16
+            } else {
+                0
+            };
+            let actor = self.actors[target].as_mut().unwrap();
+            if def.conditions[13] != 0 {
+                actor.set_hold_condition(def.conditions[13] == 1);
+            }
             if def.conditions[14] != 0 {
                 actor.set_magic_sealed_condition(def.conditions[14] == 1);
             }
             if def.conditions[15] != 0 {
                 actor.set_item_sealed_condition(def.conditions[15] == 1);
+            }
+            if def.conditions[16] != 0 {
+                actor.set_sleep_condition(def.conditions[16] == 1, sleep_duration);
+            }
+            if def.conditions[17] != 0 {
+                actor.set_chaos_condition(def.conditions[17] == 1);
+            }
+            if def.conditions[18] != 0 {
+                actor.set_berserk_condition(def.conditions[18] == 1);
             }
             for (index, &request) in def.conditions[19..22].iter().enumerate() {
                 if request != 0 {
@@ -2005,11 +2098,29 @@ impl BattleState {
                     speed_modifier_changed = true;
                 }
             }
+            let sleep_duration = if spell.conditions[16] == 1 {
+                ((self.rng.next_u15() % 7) + 2) as i16
+            } else {
+                0
+            };
+            let actor = self.actors[target].as_mut().unwrap();
+            if spell.conditions[13] != 0 {
+                actor.set_hold_condition(spell.conditions[13] == 1);
+            }
             if spell.conditions[14] != 0 {
                 actor.set_magic_sealed_condition(spell.conditions[14] == 1);
             }
             if spell.conditions[15] != 0 {
                 actor.set_item_sealed_condition(spell.conditions[15] == 1);
+            }
+            if spell.conditions[16] != 0 {
+                actor.set_sleep_condition(spell.conditions[16] == 1, sleep_duration);
+            }
+            if spell.conditions[17] != 0 {
+                actor.set_chaos_condition(spell.conditions[17] == 1);
+            }
+            if spell.conditions[18] != 0 {
+                actor.set_berserk_condition(spell.conditions[18] == 1);
             }
             for (index, &request) in spell.conditions[19..22].iter().enumerate() {
                 if request != 0 {
@@ -2172,6 +2283,18 @@ impl BattleState {
                 }
             }
         }
+        if actor.cannot_evade && actor.hold_remaining > 0 {
+            actor.hold_remaining = actor.hold_remaining.saturating_sub(1);
+            if actor.hold_remaining <= 0 && !actor.vitals.invulnerable {
+                actor.set_hold_condition(false);
+            }
+        }
+        if actor.sleep && actor.sleep_remaining > 0 {
+            actor.sleep_remaining = actor.sleep_remaining.saturating_sub(1);
+            if actor.sleep_remaining <= 0 && !actor.vitals.invulnerable {
+                actor.set_sleep_condition(false, 0);
+            }
+        }
         if actor.vitals.invulnerable && actor.invulnerable_remaining > 0 {
             actor.invulnerable_remaining = actor.invulnerable_remaining.saturating_sub(1);
             if actor.invulnerable_remaining <= 0 {
@@ -2188,7 +2311,7 @@ impl BattleState {
     fn validate_effect_pair(&self, source: usize, target: usize) -> Result<(), AttackError> {
         let attacker = self.actor(source).ok_or(AttackError::InvalidActor)?;
         let defender = self.actor(target).ok_or(AttackError::InvalidTarget)?;
-        if (source < 5) == (target < 5) {
+        if source == target || ((source < 5) == (target < 5) && !attacker.chaos) {
             return Err(AttackError::InvalidTarget);
         }
         if attacker.unsupported_equipment || defender.unsupported_equipment {
@@ -2245,6 +2368,10 @@ impl BattleState {
         actor.magic_sealed = false;
         actor.item_sealed = false;
         actor.cannot_evade = false;
+        actor.hold_remaining = 0;
+        actor.sleep = false;
+        actor.sleep_remaining = 0;
+        actor.chaos = false;
         let speed = actor.effective_speed();
         self.timeline.hold_actor(target, false);
         self.timeline.reset_progress(target);
@@ -2270,6 +2397,10 @@ impl BattleState {
             |notice| publish(slot, notice),
         );
         let after = actor.vitals.current.hp;
+        // Native `0x4f2dda..0x4f2df5`: taking HP damage (`delta < 0`) immediately wakes Sleep (state 17).
+        if delta < 0 && actor.sleep {
+            actor.set_sleep_condition(false, 0);
+        }
         if mutation.applied && after == 0 {
             self.pending_deaths[slot] = true;
             actor.death_credit = Some(DeathCredit {
@@ -2288,6 +2419,10 @@ impl BattleState {
             actor.magic_sealed = false;
             actor.item_sealed = false;
             actor.cannot_evade = false;
+            actor.hold_remaining = 0;
+            actor.sleep = false;
+            actor.sleep_remaining = 0;
+            actor.chaos = false;
             self.timeline.reset_progress(slot);
         }
         after.wrapping_sub(before)
@@ -2409,7 +2544,7 @@ mod tests {
                 for unknown in [false, true] {
                     let mut rule = rule.clone();
                     if unknown {
-                        rule.conditions[1] = 16;
+                        rule.conditions[1] = 23;
                     }
                     let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
                         crate::openpal3::loaders::stats::test_data(),
@@ -3747,6 +3882,133 @@ mod tests {
         assert_eq!(
             super::super::ai::choose_player_ai_action(&battle, 0, Some(&inv), Some(&data)),
             Some(super::super::ai::PlayerAiAction::Defend)
+        );
+    }
+
+    #[test]
+    fn hold_sleep_chaos_and_berserk_conditions_match_native_semantics() {
+        use fileformats::pal3::gdb::{MagicDefinition, RoleDefinition};
+
+        let mut actors = std::array::from_fn(|_| None);
+        let mut a0 = actor();
+        a0.vitals.current.mp = 200;
+        a0.vitals.maximum.mp = 200;
+        a0.formation = 6;
+        let mut a1 = actor();
+        a1.vitals.current.hp = 10;
+        a1.vitals.maximum.hp = 200;
+        let mut e5 = actor();
+        e5.vitals.current.mp = 200;
+        e5.vitals.maximum.mp = 200;
+        actors[0] = Some(a0);
+        actors[1] = Some(a1);
+        actors[5] = Some(e5);
+
+        let make_spell = |id: u32, kind: u8, target_mode: u8, cond_idx: usize, cond_val: i16| {
+            let mut s = MagicDefinition {
+                id,
+                kind,
+                target_mode,
+                usable_by: [true; 5],
+                prerequisite: -1,
+                ..Default::default()
+            };
+            s.elements[0] = true;
+            s.conditions[cond_idx] = cond_val;
+            s
+        };
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&[
+            make_spell(9400, 2, 3, 13, 1), // Hold (state 14, 4 turns)
+            make_spell(9401, 2, 3, 16, 1), // Sleep (state 17, 2..=8 turns)
+            make_spell(9402, 2, 3, 17, 1), // Chaos (state 18, permanent)
+            make_spell(9403, 2, 3, 18, 1), // Berserk (state 19, permanent)
+        ]);
+        let enemy_role = RoleDefinition {
+            spells: [9400, 9401, 9402, 9403],
+            ..Default::default()
+        };
+        let enemy_profile = EnemyAiProfile::from_role(&enemy_role);
+        let mut battle = BattleState::new(actors, Opening::Normal, 0x5678, 0);
+        battle.set_protect_target(Some(1));
+        assert!(battle.can_protect_role(1));
+
+        // State 14 (Hold): 4-turn timer, blocks manual control, skips turn, blocks Protect (`0x4eeebd`).
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9400,
+                SpellTargets::Single(0),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(battle.actor(0).unwrap().native_condition(14), Some(true));
+        assert_eq!(battle.actor(0).unwrap().hold_remaining, 4);
+        assert!(!battle.actor(0).unwrap().can_manually_control());
+        assert!(battle.actor(0).unwrap().skips_turn());
+        assert!(!battle.can_protect_role(1));
+        for _ in 0..4 {
+            battle.process_poison_turn(0).unwrap();
+        }
+        assert_eq!(battle.actor(0).unwrap().native_condition(14), Some(false));
+        assert!(battle.can_protect_role(1));
+
+        // State 17 (Sleep): 2..=8 turn timer, skips turn, immediately wakes on HP damage (`0x4f2dda`).
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9401,
+                SpellTargets::Single(0),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(battle.actor(0).unwrap().native_condition(17), Some(true));
+        assert!((2..=8).contains(&battle.actor(0).unwrap().sleep_remaining));
+        assert!(battle.actor(0).unwrap().skips_turn());
+        assert!(battle.apply_hp(0, -10, 5) < 0);
+        assert_eq!(battle.actor(0).unwrap().native_condition(17), Some(false));
+        assert_eq!(battle.actor(0).unwrap().sleep_remaining, 0);
+
+        // State 18 (Chaos): clears `14..=23`, blocks manual control, allows friendly-fire physical attacks.
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9402,
+                SpellTargets::Single(0),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(battle.actor(0).unwrap().native_condition(18), Some(true));
+        assert!(!battle.actor(0).unwrap().can_manually_control());
+        let chaos_choice = super::super::ai::choose_player_ai_action(&battle, 0, None, Some(&data));
+        assert!(matches!(
+            chaos_choice,
+            Some(super::super::ai::PlayerAiAction::Attack { target }) if target != 0
+        ));
+        battle.resolve_physical(0, 1).unwrap();
+
+        // State 19 (Berserk): clears Chaos (`0x4f3eaf`), blocks manual control, auto-attacks enemy.
+        battle
+            .resolve_enemy_spell(
+                5,
+                &enemy_profile,
+                9403,
+                SpellTargets::Single(0),
+                [true; ACTOR_SLOTS],
+                &data,
+            )
+            .unwrap();
+        assert_eq!(battle.actor(0).unwrap().native_condition(18), Some(false));
+        assert_eq!(battle.actor(0).unwrap().native_condition(19), Some(true));
+        assert!(!battle.actor(0).unwrap().can_manually_control());
+        assert_eq!(
+            super::super::ai::choose_player_ai_action(&battle, 0, None, Some(&data)),
+            Some(super::super::ai::PlayerAiAction::Attack { target: 5 })
         );
     }
 }

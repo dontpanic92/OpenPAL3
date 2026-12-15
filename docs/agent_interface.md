@@ -1836,6 +1836,41 @@ AI checks `0x4f758b`/`0x4f7608`) verified:
   poisons `1..=5` (`0x4f3ea1`), and is blocked only while invulnerable.
 Shared PAL3/PAL3A parity across `battle.rs`, `commands.rs`, `ui.rs`, and `ai.rs`.
 
+**Native Hold (`conditions[13]`, state 14), Sleep (`conditions[16]`, state 17), Chaos (`conditions[17]`, state 18), and Berserk (`conditions[18]`, state 19).**
+Clean-room disassembly of `PAL3unpacked.exe` (`SetRoleState` `0x4f41c6`/`0x4f4234`/`0x4f429b`/`0x4f42d5`,
+manual-control check `0x4f0760..0x4f07c8`, evade check `0x4f0bc0..0x4f0bf1`,
+Protect check `0x4eeebd`, wake-on-damage `0x4f2dda..0x4f2df5`, ATB ready loop
+`0x513925..0x513ab8`, and Chaos/Berserk AI `0x4d7156`/`0x4d8580`/`0x4d8793`/`0x4d8b01`/`0x4d8d41`) verified:
+- `conditions[13]` (state 14, Hold/`cannot_evade`): 4-turn timer, blocks manual
+  control, skips ready turns (resets ATB), suppresses evasion, and blocks Protect.
+- `conditions[16]` (state 17, Sleep): `(rand() % 7) + 2` (`2..=8`) turn timer,
+  blocks manual control, skips ready turns, suppresses evasion, and wakes
+  immediately on HP damage (`delta < 0`).
+- `conditions[17]` (state 18, Chaos): permanent (`0x7fff`) until dispelled/overwritten,
+  blocks manual control, auto-attacks a random alive non-self actor across all 11 slots
+  (allowing friendly fire).
+- `conditions[18]` (state 19, Berserk/`double_damage`): permanent (`0x7fff`),
+  blocks manual control, routes ready turns to offensive AI dispatch, and doubles
+  physical attack damage.
+All 26 native status conditions (`states 1..=26`) are now wired across spells,
+items, skills, turn timers, UI, and AI with shared PAL3/PAL3A parity.
+
+**Complete 19-icon native combat status HUD & enemy target-label parity.**
+Clean-room disassembly of `PAL3unpacked.exe` (`CBUI::Create` `0x51706c..0x517615`,
+texture table `0x570454`, and `ShowRoleState` `0x50b580..0x50ba50`) verified all 19
+`ui/combat/state/specstate/*.tga` status icons:
+- Stat buffs/debuffs (`states 6..=13`, order `attackinc/dec`, `defenceinc/dec`,
+  `speedinc/dec`, `luckinc/dec`): Party HUD at `(PANEL_X[slot] + 15/39/63/87, 576)`
+  with `[22, 23]` size; enemy target-label packed at `24px` (`0x18`) X-step.
+- Exclusive conditions (`states 14..=23`: `stable`, `blank`, `forbid`, `sleep`,
+  `chaos`, `mad`, `mirror`, `wall`, `bound`, `hermit`) at `(PANEL_X[slot] + 111, 579)`
+  and Poison Immunity (`state 26`: `immunity`) at `(PANEL_X[slot] + 131, 579)`;
+  enemy target-label packed at `20px` (`0x14`) X-step.
+Verified against both PAL3 and PAL3A shipped assets (`shipped_status_icons_draw_packed_cropped_and_paused_at_four_viewports`,
+`shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pulse`,
+`shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_results`).
+Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
+
 
 `PAL3_TARGET_INVALIDATION_ORACLE` is required by
 `shipped_target_invalidation_matches_original_frames`. It binds12 life/death/

@@ -10,17 +10,21 @@ use super::{
     party_hud::{STATUS_ART, status_icons},
 };
 
-pub(super) fn status_rects(actor: &PhysicalActor, baseline: [i32; 2]) -> [Option<[i32; 4]>; 7] {
+pub(super) fn status_rects(
+    actor: &PhysicalActor,
+    baseline: [i32; 2],
+) -> [Option<[i32; 4]>; STATUS_ART.len()] {
     let active = status_icons(actor);
     let [mut x, y] = baseline;
     std::array::from_fn(|index| {
         if !active[index] {
             return None;
         }
-        let (_, _, [width, height]) = STATUS_ART[index];
+        let (_, _, _, [width, height], step) = STATUS_ART[index];
         let rect = [x, y, x + width, y + height];
-        // Native 50b580 packs these conditions at 20px steps, not icon widths.
-        x += 20;
+        // Native 0x50b580 packs stat buffs/debuffs (6..=13) at 24px steps
+        // and conditions (14..=26) at 20px steps, not icon widths.
+        x += step;
         Some(rect)
     })
 }
@@ -136,6 +140,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn enemy_status_rects_pack_stat_mods_at_24px_and_conditions_at_20px() {
+        use crate::openpal3::states::stats::{Attributes, Resources};
+
+        let mut actor = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 100,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        actor.stat_modifiers.active[0] = true; // attackinc (6, 22x23, step 24)
+        actor.stat_modifiers.active[7] = true; // speeddec (13, 22x23, step 24)
+        actor.sleep = true; // sleep (17, 16x16, step 20)
+        actor.poison_immune = true; // immunity (26, 37x17, step 20)
+        let packed: Vec<_> = status_rects(&actor, [100, 200])
+            .into_iter()
+            .zip(STATUS_ART)
+            .filter_map(|(rect, (_, name, _, _, _))| rect.map(|r| (name, r)))
+            .collect();
+        assert_eq!(
+            packed,
+            vec![
+                ("attackinc", [100, 200, 122, 223]),
+                ("speeddec", [124, 200, 146, 223]),
+                ("sleep", [148, 200, 164, 216]),
+                ("immunity", [168, 200, 205, 217]),
+            ]
+        );
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ENEMY_STATUS_ORACLE from the local original executable"]
     fn original_enemy_status_rows() {
         use crate::openpal3::states::stats::{Attributes, Resources};
@@ -170,7 +210,13 @@ mod tests {
                 },
             );
             actor.vitals.enabled = case["enabled"].as_bool().unwrap();
+            actor.stat_modifiers.active =
+                std::array::from_fn(|i| conditions.contains(&(i as u8 + 6)));
             actor.cannot_evade = conditions.contains(&14);
+            actor.magic_sealed = conditions.contains(&15);
+            actor.item_sealed = conditions.contains(&16);
+            actor.sleep = conditions.contains(&17);
+            actor.chaos = conditions.contains(&18);
             actor.double_damage = conditions.contains(&19);
             actor.reflect = conditions.contains(&20);
             actor.physical_barrier = conditions.contains(&21);
@@ -195,7 +241,7 @@ mod tests {
                     let path = icon["image"].as_str().unwrap();
                     let index = STATUS_ART
                         .iter()
-                        .position(|(_, name, _)| path.ends_with(&format!("\\{name}.tga")))
+                        .position(|(_, name, _, _, _)| path.ends_with(&format!("\\{name}.tga")))
                         .unwrap();
                     (
                         index,

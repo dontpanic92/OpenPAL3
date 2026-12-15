@@ -29,7 +29,7 @@ struct HudArtwork {
     bars: [ComRc<ISprite>; 4],
     sword: Option<[ComRc<ISprite>; 2]>,
     number: ComRc<ISprite>,
-    statuses: [ComRc<ISprite>; 7],
+    statuses: [ComRc<ISprite>; super::party_hud::STATUS_ART.len()],
 }
 
 /// Native `CBUI::Create` (0x517970..0x5179fe) `ui/combat/dialog.tga` (ID `0x400`, `CBUI +0x438`)
@@ -477,7 +477,7 @@ impl BattleUiSkin {
                 number: load_base("gbdata/number")?,
                 statuses: party_hud::STATUS_ART
                     .iter()
-                    .map(|(_, name, _)| load(&format!("state/specstate/{name}")))
+                    .map(|(_, name, _, _, _)| load(&format!("state/specstate/{name}")))
                     .collect::<Result<Vec<_>>>()?
                     .try_into()
                     .ok()
@@ -2752,7 +2752,12 @@ mod tests {
         let mut roles = std::array::from_fn(|_| None);
         roles[1] = Some(actor());
         let mut active = actor();
+        active.stat_modifiers.active = [true; 8];
         active.cannot_evade = true;
+        active.magic_sealed = true;
+        active.item_sealed = true;
+        active.sleep = true;
+        active.chaos = true;
         active.double_damage = true;
         active.reflect = true;
         active.physical_barrier = true;
@@ -2765,7 +2770,12 @@ mod tests {
         let cleared = BattleState::new(
             std::array::from_fn(|role| {
                 battle.actor(role).cloned().map(|mut actor| {
+                    actor.stat_modifiers.active = [false; 8];
                     actor.cannot_evade = false;
+                    actor.magic_sealed = false;
+                    actor.item_sealed = false;
+                    actor.sleep = false;
+                    actor.chaos = false;
                     actor.double_damage = false;
                     actor.reflect = false;
                     actor.physical_barrier = false;

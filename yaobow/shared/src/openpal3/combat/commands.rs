@@ -573,6 +573,12 @@ impl BattleCommands {
         self.battle.set_actor_ai(slot, ai)
     }
 
+    /// Native `0x513ab8` (`0x4db750(slot, 0, 0, 0)`): resets a ready incapacitated actor's
+    /// ATB meter after its turn-boundary status timers have ticked.
+    pub(super) fn skip_incapacitated_turn(&mut self, slot: usize) {
+        self.battle.timeline_mut().reset_progress(slot);
+    }
+
     /// Native 0x4df3d0 (`CanLineup`): allowed when no living party member has a queued/active command.
     pub fn can_lineup(&self) -> bool {
         (0..5).all(|slot| {

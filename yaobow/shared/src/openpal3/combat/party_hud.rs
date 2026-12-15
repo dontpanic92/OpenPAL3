@@ -8,18 +8,33 @@ use super::{
 const PANEL_X: [i32; 4] = [0, 207, 403, 600];
 const GAUGE_X: [i32; 4] = [119, 314, 510, 707];
 
-pub(super) const STATUS_ART: [(u8, &str, [i32; 2]); 7] = [
-    (14, "stable", [16, 16]),
-    (19, "mad", [16, 16]),
-    (20, "mirror", [20, 17]),
-    (21, "wall", [18, 18]),
-    (22, "bound", [19, 17]),
-    (23, "hermit", [18, 17]),
-    (26, "immunity", [37, 17]),
+/// Native `CBUI::Create` (`0x51706c..0x517615`, table `0x570454`) and
+/// `ShowRoleState` (`0x50b580..0x50ba50`): all 19 `state/specstate/*.tga` icons
+/// with `(condition, asset_name, [panel_dx, panel_dy], [width, height], enemy_step)`.
+pub(super) const STATUS_ART: [(u8, &str, [i32; 2], [i32; 2], i32); 19] = [
+    (6, "attackinc", [15, 85], [22, 23], 24),
+    (7, "attackdec", [15, 85], [22, 23], 24),
+    (8, "defenceinc", [39, 85], [22, 23], 24),
+    (9, "defencedec", [39, 85], [22, 23], 24),
+    (12, "speedinc", [63, 85], [22, 23], 24),
+    (13, "speeddec", [63, 85], [22, 23], 24),
+    (10, "luckinc", [87, 85], [22, 23], 24),
+    (11, "luckdec", [87, 85], [22, 23], 24),
+    (14, "stable", [111, 88], [16, 16], 20),
+    (15, "blank", [111, 88], [16, 16], 20),
+    (16, "forbid", [111, 88], [16, 16], 20),
+    (17, "sleep", [111, 88], [16, 16], 20),
+    (18, "chaos", [111, 88], [16, 16], 20),
+    (19, "mad", [111, 88], [16, 16], 20),
+    (20, "mirror", [111, 88], [20, 17], 20),
+    (21, "wall", [111, 88], [18, 18], 20),
+    (22, "bound", [111, 88], [19, 17], 20),
+    (23, "hermit", [111, 88], [18, 17], 20),
+    (26, "immunity", [131, 88], [37, 17], 20),
 ];
 
-pub(super) fn status_icons(actor: &PhysicalActor) -> [bool; 7] {
-    STATUS_ART.map(|(condition, _, _)| {
+pub(super) fn status_icons(actor: &PhysicalActor) -> [bool; STATUS_ART.len()] {
+    STATUS_ART.map(|(condition, _, _, _, _)| {
         actor
             .native_condition(i32::from(condition))
             .expect("HUD status must have an owned condition")
@@ -27,9 +42,10 @@ pub(super) fn status_icons(actor: &PhysicalActor) -> [bool; 7] {
 }
 
 pub(super) fn status_rect(slot: usize, index: usize) -> [i32; 4] {
-    let (condition, _, [width, height]) = STATUS_ART[index];
-    let x = PANEL_X[slot] + if condition == 26 { 131 } else { 111 };
-    [x, 579, x + width, 579 + height]
+    let (_, _, [dx, dy], [width, height], _) = STATUS_ART[index];
+    let x = PANEL_X[slot] + dx;
+    let y = 491 + dy;
+    [x, y, x + width, y + height]
 }
 
 fn status_tint(now: f32) -> u32 {
@@ -357,14 +373,34 @@ mod tests {
         actor.counter = true;
         actor.vitals.defending = true;
         actor.poison.active[0] = true;
-        assert_eq!(status_icons(&actor), [false; 7]);
-        actor.reflect = true;
-        actor.vitals.invulnerable = true;
-        actor.magic_barrier = true;
+        assert_eq!(status_icons(&actor), [false; STATUS_ART.len()]);
+        actor.stat_modifiers.active[0] = true; // attackinc (6)
+        actor.stat_modifiers.active[7] = true; // speeddec (13)
+        actor.magic_sealed = true; // blank (15)
+        actor.sleep = true; // sleep (17)
+        actor.reflect = true; // mirror (20)
+        actor.magic_barrier = true; // bound (22)
+        actor.vitals.invulnerable = true; // hermit (23)
+        let active_names: Vec<_> = status_icons(&actor)
+            .into_iter()
+            .zip(STATUS_ART)
+            .filter_map(|(active, (_, name, _, _, _))| active.then_some(name))
+            .collect();
         assert_eq!(
-            status_icons(&actor),
-            [false, false, true, false, true, true, false]
+            active_names,
+            vec![
+                "attackinc",
+                "speeddec",
+                "blank",
+                "sleep",
+                "mirror",
+                "bound",
+                "hermit"
+            ]
         );
+        assert_eq!(status_rect(0, 0), [15, 576, 37, 599]);
+        assert_eq!(status_rect(0, 8), [111, 579, 127, 595]);
+        assert_eq!(status_rect(0, 18), [131, 579, 168, 596]);
         let mut hud = PartyHud::new(&battle).unwrap();
         hud.advance(&battle, 0., 4.).unwrap();
         let before = hud.status_tint;
@@ -388,7 +424,12 @@ mod tests {
             actor.vitals.current.hp = case["hp"].as_i64().unwrap() as i32;
             actor.vitals.enabled = case["enabled"].as_bool().unwrap();
             let active = |condition| case["condition"] == condition || case["condition"] == "all";
+            actor.stat_modifiers.active = std::array::from_fn(|i| active((i + 6) as i32));
             actor.cannot_evade = active(14);
+            actor.magic_sealed = active(15);
+            actor.item_sealed = active(16);
+            actor.sleep = active(17);
+            actor.chaos = active(18);
             actor.double_damage = active(19);
             actor.reflect = active(20);
             actor.physical_barrier = active(21);
@@ -404,18 +445,18 @@ mod tests {
                     let path = widget["image"].as_str().unwrap().replace('\\', "/");
                     STATUS_ART
                         .iter()
-                        .find(|(_, name, _)| path.ends_with(&format!("/{name}.tga")))
-                        .map(|(_, name, _)| *name)
+                        .find(|(_, name, _, _, _)| path.ends_with(&format!("/{name}.tga")))
+                        .map(|(_, name, _, _, _)| *name)
                 })
                 .collect();
             let actual: Vec<_> = status_icons(&actor)
                 .into_iter()
                 .zip(STATUS_ART)
-                .filter_map(|(active, (_, name, _))| active.then_some(name))
+                .filter_map(|(active, (_, name, _, _, _))| active.then_some(name))
                 .collect();
             assert_eq!(actual, expected, "{case}");
         }
-        for (index, (_, name, _)) in STATUS_ART.iter().enumerate() {
+        for (index, (_, name, _, _, _)) in STATUS_ART.iter().enumerate() {
             for slot in 0..4 {
                 let widget = native["widgets"]
                     .as_array()

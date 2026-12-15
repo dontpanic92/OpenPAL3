@@ -685,7 +685,7 @@ mod tests {
     fn unsupported_status_and_insufficient_raw_mp_reject_atomically() {
         let mut poison = definition(207, 3);
         poison.resource_amounts[0] = 0;
-        poison.conditions[16] = 1;
+        poison.conditions[24] = 1;
         let data = test_data_with_magic(&[poison, definition(208, 3)]);
         let profile = EnemyAiProfile {
             role_id: 706,

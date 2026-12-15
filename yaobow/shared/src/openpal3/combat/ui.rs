@@ -438,6 +438,11 @@ impl BattleUi {
             slot < 5
                 && actor_idle[slot]
                 && !commands.battle().actor(slot).unwrap().ai.enabled
+                && commands
+                    .battle()
+                    .actor(slot)
+                    .unwrap()
+                    .can_manually_control()
                 && !commands
                     .battle()
                     .actor(slot)

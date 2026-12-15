@@ -9594,6 +9594,23 @@ impl BattlePresentationHost {
         }
         if self.turns_allowed && !self.round_limit_reached && !self.ui.is_open() {
             let idle = self.actor_idle();
+            // Native `0x513925`/`0x513938`/`0x513a7c`/`0x513a8b` -> `0x513ab8`:
+            // Hold (state 14) and Sleep (state 17) skip ready turns and reset ATB.
+            let skip_ready: Vec<usize> = self
+                .commands
+                .ready_actors()
+                .filter(|&slot| {
+                    idle[slot]
+                        && self
+                            .commands
+                            .battle()
+                            .actor(slot)
+                            .is_some_and(|actor| actor.skips_turn())
+                })
+                .collect();
+            for slot in skip_ready {
+                self.commands.skip_incapacitated_turn(slot);
+            }
             let ai_ready: Vec<usize> = self
                 .commands
                 .ready_actors()
@@ -9601,7 +9618,9 @@ impl BattlePresentationHost {
                     slot < 5
                         && idle[slot]
                         && self.commands.battle().actor(slot).is_some_and(|actor| {
-                            actor.ai.enabled && !actor.unsupported_turn_effects
+                            !actor.skips_turn()
+                                && !actor.unsupported_turn_effects
+                                && (actor.ai.enabled || actor.chaos || actor.double_damage)
                         })
                 })
                 .collect();
