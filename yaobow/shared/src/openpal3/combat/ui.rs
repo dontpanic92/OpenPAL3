@@ -144,7 +144,7 @@ pub struct BattleUi {
     inventory: Option<crate::openpal3::states::inventory::InventoryState>,
     selecting_item: bool,
     item_tab: usize,
-    item_scroll: [usize; 3],
+    item_scroll: [SpellScroll; 3],
     item_hover: [Option<usize>; 3],
     item_description: String,
     command_source: Option<usize>,
@@ -828,6 +828,7 @@ impl BattleUi {
         self.spell_scroll = Default::default();
         self.spell_first = Default::default();
         self.spell_hover = Default::default();
+        self.item_scroll = Default::default();
     }
 
     fn back(&mut self) {
@@ -843,6 +844,7 @@ impl BattleUi {
             self.spell_scroll = Default::default();
             self.spell_first = Default::default();
             self.spell_hover = Default::default();
+            self.item_scroll = Default::default();
             self.item_hover = [None; 3];
             self.item_description.clear();
             self.skill_hover = None;
@@ -2067,6 +2069,7 @@ impl BattleUi {
         self.skill = None;
         self.target = None;
         self.selecting_item = true;
+        self.item_scroll = Default::default();
         self.item_hover = [None; 3];
         self.item_description.clear();
         if self.skin.is_some() {
@@ -3445,14 +3448,6 @@ impl BattleUi {
             self.close_item();
             return;
         };
-        let rows = spell_selection::item_rows_with_charges(
-            &data,
-            &inventory,
-            self.item_tab,
-            commands.battle().spirit_bead_charges(),
-        );
-        let max_first = rows.len().saturating_sub(5);
-        self.item_scroll[self.item_tab] = self.item_scroll[self.item_tab].min(max_first);
         let [width, height] = ui.io().display_size;
         let scale = (width / 800.).min(height / 600.);
         let canvas = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
@@ -3517,8 +3512,6 @@ impl BattleUi {
                     self.item_tab,
                     commands.battle().spirit_bead_charges(),
                 );
-                let max_first = rows.len().saturating_sub(5);
-                let first = self.item_scroll[self.item_tab].min(max_first);
                 let mouse = if input.is_some() && pointer_enabled {
                     [
                         (local_mouse[0] - list[0]).floor() as i32,
@@ -3532,8 +3525,6 @@ impl BattleUi {
                         ui,
                         commands,
                         &rows,
-                        first,
-                        max_first,
                         pointer_enabled,
                         keys,
                         input,
@@ -3542,10 +3533,28 @@ impl BattleUi {
                         return;
                     }
                 } else {
-                    self.item_scroll[self.item_tab] = first;
+                    self.item_scroll[self.item_tab].update(
+                        rows.len(),
+                        [-1, -1],
+                        0,
+                        false,
+                        false,
+                        ui.io().delta_time,
+                    );
                 }
-                let first = self.item_scroll[self.item_tab];
-                self.render_item_menu_rows(ui, commands, &rows, first, root, list, mouse, scale);
+                let first = self.item_scroll[self.item_tab].first;
+                let scroll_pieces = self.item_scroll[self.item_tab].pieces();
+                self.render_item_menu_rows(
+                    ui,
+                    commands,
+                    &rows,
+                    first,
+                    &scroll_pieces,
+                    root,
+                    list,
+                    mouse,
+                    scale,
+                );
             });
     }
 
@@ -3555,28 +3564,35 @@ impl BattleUi {
         ui: &Ui,
         commands: &BattleCommands,
         rows: &[spell_selection::ItemRow],
-        mut first: usize,
-        max_first: usize,
         pointer_enabled: bool,
         keys: [bool; 3],
         input: spell_selection::SpellMouseInput,
         mouse: [i32; 2],
     ) -> bool {
-        let wheel = ui.io().mouse_wheel;
-        if pointer_enabled && wheel != 0. && max_first > 0 {
-            if wheel > 0. {
-                first = first.saturating_sub(1);
+        let tab = self.item_tab;
+        let scroll_input = self.item_scroll[tab].update(
+            rows.len(),
+            mouse,
+            if pointer_enabled {
+                (ui.io().mouse_wheel * 120.) as i32
             } else {
-                first = (first + 1).min(max_first);
-            }
+                0
+            },
+            input.clicked,
+            input.held,
+            ui.io().delta_time,
+        );
+        if scroll_input.consumed {
+            return false;
         }
+        let mut first = self.item_scroll[tab].first;
         let hovered = ((0..186).contains(&mouse[0]) && (4..97).contains(&mouse[1]))
             .then(|| first + ((mouse[1] - 4) / 19) as usize)
             .filter(|&row| row < rows.len());
         let mut activated_item = None;
         if let Some(selected) = hovered {
-            if self.item_hover[self.item_tab] != Some(selected) {
-                self.item_hover[self.item_tab] = Some(selected);
+            if self.item_hover[tab] != Some(selected) {
+                self.item_hover[tab] = Some(selected);
                 self.item_description = rows[selected].description().to_owned();
             }
             if input.first_clicked {
@@ -3590,7 +3606,7 @@ impl BattleUi {
                 }
             }
         } else {
-            self.item_hover[self.item_tab] = None;
+            self.item_hover[tab] = None;
         }
         if ui.is_window_focused() && !rows.is_empty() {
             let direction = if keys[0] {
@@ -3601,22 +3617,22 @@ impl BattleUi {
                 None
             };
             if let Some(down) = direction {
-                let current = self.item_hover[self.item_tab].unwrap_or(first);
+                let current = self.item_hover[tab].unwrap_or(first);
                 let next = if down {
                     (current + 1).min(rows.len() - 1)
                 } else {
                     current.saturating_sub(1)
                 };
                 if next < first {
-                    first = next;
+                    first = self.item_scroll[tab].keyboard_shift(false);
                 } else if next >= first + 5 {
-                    first = next - 4;
+                    first = self.item_scroll[tab].keyboard_shift(true);
                 }
-                self.item_hover[self.item_tab] = Some(next);
+                self.item_hover[tab] = Some(next);
                 self.item_description = rows[next].description().to_owned();
             }
             if keys[2] {
-                if let Some(selected) = self.item_hover[self.item_tab] {
+                if let Some(selected) = self.item_hover[tab] {
                     let row = &rows[selected];
                     if row.enabled && self.item_availability(commands, row.definition.id).is_ok() {
                         activated_item = Some(row.definition.id);
@@ -3628,7 +3644,7 @@ impl BattleUi {
                 }
             }
         }
-        self.item_scroll[self.item_tab] = first;
+        let _ = first;
         if let Some(item_id) = activated_item {
             if self.begin_item(commands, item_id) && self.skin.is_some() {
                 self.audio.push(super::audio_playback::AudioCue {
@@ -3648,6 +3664,7 @@ impl BattleUi {
         commands: &BattleCommands,
         rows: &[spell_selection::ItemRow],
         first: usize,
+        scroll_pieces: &[(usize, [i32; 4])],
         root: [f32; 2],
         list: [f32; 4],
         mouse: [i32; 2],
@@ -3718,10 +3735,7 @@ impl BattleUi {
             {
                 skin.spell_selection(ui, scale, row - first);
             }
-            let mut scroll = SpellScroll::default();
-            scroll.update(rows.len(), [-1, -1], 0, false, false, 0.);
-            scroll.first = first;
-            skin.spell_scroll(ui, scale, &scroll.pieces());
+            skin.spell_scroll(ui, scale, scroll_pieces);
         }
         for glyph in spell_selection::item_description_glyphs(&self.item_description) {
             draw_spell_text(

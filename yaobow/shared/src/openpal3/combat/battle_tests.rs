@@ -2045,6 +2045,7 @@ fn combined_action_resolves_targets_and_damage_like_native_4f2800() {
     let r1 = battle
         .resolve_combined_action(0, 501, Some(5), [true; ACTOR_SLOTS], &data)
         .unwrap();
+    assert_eq!(r1.participants, vec![0, 1]);
     assert_eq!(
         r1.targets.iter().map(|t| t.target).collect::<Vec<_>>(),
         vec![5, 6]

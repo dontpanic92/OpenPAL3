@@ -502,6 +502,7 @@ pub struct CombinedTargetReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CombinedActionReport {
     pub combined_id: u32,
+    pub participants: Vec<usize>,
     pub targets: Vec<CombinedTargetReport>,
 }
 
@@ -696,6 +697,15 @@ impl BattleState {
     ) {
         self.combined_actions
             .get_or_insert_with(|| (data.game(), data.combined_actions().to_vec()));
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_combined_actions_for_test(
+        &mut self,
+        game: crate::GameType,
+        rules: Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
+    ) {
+        self.combined_actions = Some((game, rules));
     }
 
     pub(super) fn unsupported_attack_redirect(&self, source: usize) -> Option<u32> {
@@ -1212,6 +1222,18 @@ impl BattleState {
             _ => vec![],
         };
 
+        let mut participants = Vec::with_capacity(rule.roles.len());
+        for &role in &rule.roles {
+            if role == 0 {
+                continue;
+            }
+            if let Some(slot) = Self::combined_role_slot(game, role) {
+                if is_alive(slot) && !participants.contains(&slot) {
+                    participants.push(slot);
+                }
+            }
+        }
+
         let mut report_targets = Vec::with_capacity(targets.len());
         for target in targets {
             let calc_amount = |this: &mut Self| -> i32 {
@@ -1289,6 +1311,7 @@ impl BattleState {
         }
         Ok(CombinedActionReport {
             combined_id,
+            participants,
             targets: report_targets,
         })
     }

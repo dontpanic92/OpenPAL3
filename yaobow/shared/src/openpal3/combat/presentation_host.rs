@@ -2295,6 +2295,11 @@ impl BattlePresentationHost {
             true,
             now,
         )?;
+        for &participant in &combined_report.participants {
+            if participant != source {
+                self.start_participant_action_pose(participant, clips.magic, Some(clips.skill1));
+            }
+        }
         let damaged: Vec<usize> = combined_report
             .targets
             .iter()
@@ -2356,19 +2361,56 @@ impl BattlePresentationHost {
                 }
             }
         }
-        let animation = self
-            .commands
+        let animation = self.start_actor_pose_animation(source, clip, fallback_clip);
+        self.action_poses[source] = if animation.is_some() || !visuals.is_empty() {
+            Some(ActionPose { animation, visuals })
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    fn start_participant_action_pose(
+        &mut self,
+        slot: usize,
+        clip: &'static str,
+        fallback_clip: Option<&'static str>,
+    ) {
+        if self.melees[slot].is_some() || self.guards[slot].is_some() || self.casts[slot].is_some()
+        {
+            return;
+        }
+        let Some(animation) = self.start_actor_pose_animation(slot, clip, fallback_clip) else {
+            return;
+        };
+        if let Some(existing) = self.action_poses[slot].as_mut() {
+            existing.animation = Some(animation);
+        } else {
+            self.action_poses[slot] = Some(ActionPose {
+                animation: Some(animation),
+                visuals: Vec::new(),
+            });
+        }
+    }
+
+    fn start_actor_pose_animation(
+        &mut self,
+        slot: usize,
+        clip: &'static str,
+        fallback_clip: Option<&'static str>,
+    ) -> Option<ActorAnimation> {
+        self.commands
             .battle()
-            .actor(source)
+            .actor(slot)
             .filter(|actor| {
                 actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
             })
-            .and_then(|_| self.arena.actor(source))
+            .and_then(|_| self.arena.actor(slot))
             .and_then(|entity| RoleController::get_role_controller(entity))
             .and_then(|controller| {
-                self.idle_reactions[source] = None;
-                self.guard_idle_playback[source] = None;
-                self.preparation_idle_playback[source] = None;
+                self.idle_reactions[slot] = None;
+                self.guard_idle_playback[slot] = None;
+                self.preparation_idle_playback[slot] = None;
                 match ActorAnimation::start(controller.clone(), clip) {
                     Ok(anim) => Some(anim),
                     Err(ActorAnimationError::MissingAnimation) => {
@@ -2376,13 +2418,7 @@ impl BattlePresentationHost {
                     }
                     Err(_) => None,
                 }
-            });
-        self.action_poses[source] = if animation.is_some() || !visuals.is_empty() {
-            Some(ActionPose { animation, visuals })
-        } else {
-            None
-        };
-        Ok(())
+            })
     }
 
     fn advance_action_poses(&mut self) -> Result<()> {

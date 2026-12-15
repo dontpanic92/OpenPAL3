@@ -7183,3 +7183,177 @@ fn single_target_face_pair_matches_native_single_vs_group_mode() {
     assert!(ui.begin_spell(&commands, 331));
     assert_eq!(ui.single_target_face_pair(&commands), None);
 }
+
+#[test]
+fn item_menu_scrollbar_supports_arrow_clicks_thumb_drag_and_keyboard() {
+    use crate::openpal3::{
+        loaders::stats::test_data_with_items,
+        states::{inventory::InventoryState, stats::Resources},
+    };
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let items: Vec<ItemDefinition> = (0..8u32)
+        .map(|i| {
+            let mut item = ItemDefinition {
+                id: 6400 + i,
+                name: format!("止血草{i}"),
+                description: format!("恢复{i}"),
+                category: 1,
+                use_context: 1,
+                use_kind: 0,
+                ..Default::default()
+            };
+            item.amounts[0] = 50;
+            item
+        })
+        .collect();
+    let data = Rc::new(test_data_with_items(&items));
+    let mut inventory = InventoryState::default();
+    for i in 0..8u32 {
+        inventory.add_stack(6400 + i, 2);
+    }
+
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+            attack: 20,
+            defense: 10,
+            speed: 20,
+            luck: 10,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+        },
+    ));
+    actors[5] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+            attack: 10,
+            defense: 5,
+            speed: 10,
+            luck: 5,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+        },
+    ));
+    let commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+
+    let mut ui = BattleUi::default();
+    ui.spell_data = Some(Rc::clone(&data));
+    ui.set_inventory(inventory);
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.open_item(&commands));
+
+    let mut ctx = imgui::Context::create();
+    ctx.set_ini_filename(None);
+    ctx.io_mut().display_size = [800., 600.];
+    ctx.io_mut().config_input_trickle_event_queue = false;
+    ctx.fonts().build_rgba32_texture();
+
+    let panel = spell_selection::ITEM_PANEL;
+    let list = spell_selection::ITEM_LIST;
+    let to_screen = |mx: f32, my: f32| [panel[0] + list[0] + mx, panel[1] + list[1] + my];
+
+    // Prime window geometry/hover state first.
+    let down_arrow = to_screen(194., 89.);
+    ctx.io_mut().add_mouse_pos_event(down_arrow);
+    ui.draw_item_menu(ctx.frame(), &commands, [false; 3], None, false);
+    ctx.render();
+
+    // 1. Click down-arrow (list-local x=194, y=89) -> scrolls first from 0 to 1 without selecting item.
+    ctx.io_mut().add_mouse_pos_event(down_arrow);
+    ui.draw_item_menu(
+        ctx.frame(),
+        &commands,
+        [false; 3],
+        Some(spell_selection::SpellMouseInput {
+            clicked: true,
+            first_clicked: true,
+            held: true,
+        }),
+        false,
+    );
+    ctx.render();
+    assert_eq!(ui.item_scroll[0].first, 1);
+    assert!(ui.selecting_item);
+    assert!(!ui.selecting_target);
+
+    // 2. Click up-arrow (list-local x=194, y=8) -> scrolls first back to 0.
+    let up_arrow = to_screen(194., 8.);
+    ctx.io_mut().add_mouse_pos_event(up_arrow);
+    ui.draw_item_menu(
+        ctx.frame(),
+        &commands,
+        [false; 3],
+        Some(spell_selection::SpellMouseInput {
+            clicked: true,
+            first_clicked: true,
+            held: true,
+        }),
+        false,
+    );
+    ctx.render();
+    assert_eq!(ui.item_scroll[0].first, 0);
+
+    // 3. Mouse wheel down inside list -> scrolls first to 1.
+    ctx.io_mut().add_mouse_pos_event(to_screen(50., 20.));
+    ctx.io_mut().add_mouse_wheel_event([0., -1.]);
+    ui.draw_item_menu(
+        ctx.frame(),
+        &commands,
+        [false; 3],
+        Some(spell_selection::SpellMouseInput {
+            clicked: false,
+            first_clicked: false,
+            held: false,
+        }),
+        false,
+    );
+    ctx.render();
+    assert_eq!(ui.item_scroll[0].first, 1);
+
+    // 4. Drag scrollbar thumb downward -> advances first to the end (3).
+    let thumb_start = to_screen(194., 36.);
+    ctx.io_mut().add_mouse_pos_event(thumb_start);
+    ui.draw_item_menu(
+        ctx.frame(),
+        &commands,
+        [false; 3],
+        Some(spell_selection::SpellMouseInput {
+            clicked: true,
+            first_clicked: true,
+            held: true,
+        }),
+        false,
+    );
+    ctx.render();
+    let thumb_end = to_screen(194., 76.);
+    ctx.io_mut().add_mouse_pos_event(thumb_end);
+    ui.draw_item_menu(
+        ctx.frame(),
+        &commands,
+        [false; 3],
+        Some(spell_selection::SpellMouseInput {
+            clicked: false,
+            first_clicked: false,
+            held: true,
+        }),
+        false,
+    );
+    ctx.render();
+    assert!(ui.item_scroll[0].first > 1);
+}
