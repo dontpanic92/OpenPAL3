@@ -1922,6 +1922,24 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x4fe70a..0x4fe75c`,
   restores `rest_yaw` + idle `"z04"` without blinking or touching model alpha.
 - Long Kui scythe (`weapon_subtype == 7`) remains gated on weapon/combat-group
   alpha bindings (`MeleePresentation::clips`).
+
+**Physical on-hit status procs (`battle.rs`, `setup.rs`, `ai.rs`).**
+Clean-room disassembly of `PAL3unpacked.exe` (`0x4f0e3f -> 0x4f1cc0`,
+`0x4f0e4b -> 0x4f2560`, `0x4f98b0` mode 4 at `0x4f9f1f`, `0x4f3380`/`0x4f33d0`,
+`0x4f3d10`, `0x4f1fa0` cases `1`/`27`/`28`/`30`) verified and wired:
+- Party weapon on-hit procs (`0x4f2560`): `setup.rs` populates
+  `PhysicalActor::weapon_on_hit_chances[0..23]` from `weapon_condition_flags`
+  and `conditions`; on a non-reflected physical hit, `battle.rs` scans indices
+  `0..23` in order, rolls `roll_percent(chance)`, applies the first winning
+  native state `1..=23` (`0x4f3e20`), and returns immediately.
+- Enemy `normal_attack` on-hit procs (`0x4f1cc0`, jump table `0x4f1f28`): rolls
+  `5 + effective_luck(source) - effective_luck(target)` (`0x4f9f1f`) and
+  dispatches `901..=911`/`916..=921`/`926..=928` (native states `1..=5`,
+  `14..=19`), `912` (`AbsorbMP`/`AbsorbQi` up to 10 each), `913` (native
+  `money/200 - money/100 <= 0` no-op), `915` (random poison `1..=5` unless
+  `poison_immune`), and `922..=925`/`929` (no-op). Only `914` (steal item from
+  external player inventory `0xc05f30`) remains gated as
+  `UnsupportedOnHitEffect`.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

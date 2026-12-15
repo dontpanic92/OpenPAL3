@@ -87,6 +87,9 @@ pub struct PhysicalActor {
     pub counter: bool,
     pub critical_bonus_percent: f32,
     pub unsupported_equipment: bool,
+    /// Native `0x4f2560`: per-condition weapon on-hit proc chances for native
+    /// state IDs `1..=23` (`weapon_condition_flags[i] && conditions[i] > 0`).
+    pub weapon_on_hit_chances: [i16; 23],
     pub unsupported_weapon_on_hit: bool,
     pub steal_chance_percent: i32,
     pub steal_pool: StealPool,
@@ -394,6 +397,7 @@ impl PhysicalActor {
             counter: false,
             critical_bonus_percent: 0.0,
             unsupported_equipment: false,
+            weapon_on_hit_chances: [0; 23],
             unsupported_weapon_on_hit: false,
             steal_chance_percent: 0,
             steal_pool: StealPool::default(),
@@ -1068,14 +1072,26 @@ impl BattleState {
                 report.qi_change = actor.vitals.current.qi.wrapping_sub(before);
             }
             if source >= 5 {
-                // Native case 4 consumes RNG even when IDs 922..925 have no
-                // additional effect. It uses target luck, not the case-3
-                // party-level/minimum-luck formula.
+                // Native 0x4f0e3f -> 0x4f1cc0 + 0x4f98b0 mode 4 (0x4f9f1f):
+                // consumes RNG even when IDs 922..925/929 have no additional
+                // effect. Uses target luck, not the case-3 party-level formula.
                 let chance = attacker
                     .effective_luck()
                     .wrapping_sub(defender.effective_luck())
                     .wrapping_add(5);
-                self.roll_percent(chance);
+                if self.roll_percent(chance) {
+                    self.apply_enemy_normal_attack_proc(source, recipient, attacker.normal_attack);
+                }
+            } else {
+                // Native 0x4f0e4b -> 0x4f2560: party weapon on-hit status procs.
+                // Scans indices 0..23 in order and stops at the first successful
+                // proc (`SetRoleState(target, i + 1, true, true)`).
+                for (index, &chance) in attacker.weapon_on_hit_chances.iter().enumerate() {
+                    if chance > 0 && self.roll_percent(i32::from(chance)) {
+                        self.apply_native_state(recipient, (index + 1) as u8);
+                        break;
+                    }
+                }
             }
             if self.roll_percent(attacker.steal_chance_percent) {
                 let theft = self.actors[target]
@@ -2457,13 +2473,139 @@ impl BattleState {
         if attacker.unsupported_weapon_on_hit {
             return Err(AttackError::UnsupportedOnHitEffect);
         }
-        if source >= 5
-            && (901..=929).contains(&attacker.normal_attack)
-            && !(922..=925).contains(&attacker.normal_attack)
-        {
+        // Native 0x4f1cc0 case 914 -> 0x4f1fa0(28) steals an item from the
+        // player's external inventory (`0xc05f30`), which BattleState does not own.
+        if source >= 5 && attacker.normal_attack == 914 {
             return Err(AttackError::UnsupportedOnHitEffect);
         }
         Ok(())
+    }
+
+    /// Native `0x4f1cc0` (jump table `0x4f1f28`): enemy `normal_attack`
+    /// (`901..=929`) on-hit procs after the mode-4 luck roll succeeds.
+    fn apply_enemy_normal_attack_proc(&mut self, source: usize, target: usize, normal_attack: u32) {
+        match normal_attack {
+            901 => self.apply_native_state(target, 3),
+            902 | 918 | 926 => self.apply_native_state(target, 4),
+            903 => self.apply_native_state(target, 1),
+            904 => self.apply_native_state(target, 2),
+            905 | 920 | 927 => self.apply_native_state(target, 5),
+            906 => self.apply_native_state(target, 14),
+            907 | 919 | 921 => self.apply_native_state(target, 15),
+            908 | 928 => self.apply_native_state(target, 16),
+            909 => self.apply_native_state(target, 17),
+            910 | 916 => self.apply_native_state(target, 18),
+            911 | 917 => self.apply_native_state(target, 19),
+            912 => {
+                // Native 0x4f3380 (AbsorbMP 10) + 0x4f33d0 (AbsorbQi 10).
+                let (taken_mp, taken_qi) = match self.actors[target].as_mut() {
+                    Some(defender) if defender.vitals.current.hp > 0 => {
+                        let mp = defender.vitals.current.mp.clamp(0, 10);
+                        let qi = defender.vitals.current.qi.clamp(0, 10);
+                        defender.vitals.change_mp(-mp);
+                        defender.vitals.change_qi(-qi);
+                        (mp, qi)
+                    }
+                    _ => (0, 0),
+                };
+                if let Some(attacker) = self.actors[source].as_mut() {
+                    if taken_mp > 0 {
+                        attacker.vitals.change_mp(taken_mp);
+                    }
+                    if taken_qi > 0 {
+                        attacker.vitals.change_qi(taken_qi);
+                    }
+                }
+            }
+            // Native 0x4f1fa0(27) at 0x4f2138 computes `money/200 - money/100`,
+            // which is <= 0 for all non-negative money, making 913 a no-op.
+            913 => {}
+            915 => {
+                // Native 0x4f1fa0(1) -> 0x4f3d10: applies random poison 1..=5
+                // unless target is poison-immune or dead.
+                let can_poison = self.actors[target].as_ref().is_some_and(|defender| {
+                    defender.vitals.current.hp > 0 && !defender.poison_immune
+                });
+                if can_poison {
+                    let poison_id = (self.rng.next_u15() % 5 + 1) as u8;
+                    self.apply_native_state(target, poison_id);
+                }
+            }
+            // 922..=925 have no proc; 929 -> 0x4f1fa0(30) at 0x4f22b7 is a no-op.
+            _ => {}
+        }
+    }
+
+    /// Native `0x4f3e20` (`SetRoleState(target, state_id, true, true)`) for
+    /// one-based native state IDs `1..=23`.
+    fn apply_native_state(&mut self, target: usize, state_id: u8) {
+        let Some(alive_and_invuln) = self.actors[target]
+            .as_ref()
+            .map(|a| (a.vitals.current.hp > 0, a.vitals.invulnerable))
+        else {
+            return;
+        };
+        if !alive_and_invuln.0 {
+            return;
+        }
+        let sleep_duration = if state_id == 17 && !alive_and_invuln.1 {
+            ((self.rng.next_u15() % 7) + 2) as i16
+        } else {
+            0
+        };
+        let mut speed_modifier_changed = false;
+        let Some(actor) = self.actors[target].as_mut() else {
+            return;
+        };
+        match state_id {
+            1..=5 => {
+                actor.poison.set(
+                    (state_id - 1) as usize,
+                    true,
+                    actor.vitals.invulnerable,
+                    actor.poison_immune,
+                );
+            }
+            6..=13 => {
+                let index = (state_id - 6) as usize;
+                if actor
+                    .stat_modifiers
+                    .set(index, true, actor.vitals.invulnerable)
+                    && index >= 6
+                {
+                    speed_modifier_changed = true;
+                }
+            }
+            14 => {
+                actor.set_hold_condition(true);
+            }
+            15 => {
+                actor.set_magic_sealed_condition(true);
+            }
+            16 => {
+                actor.set_item_sealed_condition(true);
+            }
+            17 => {
+                actor.set_sleep_condition(true, sleep_duration);
+            }
+            18 => {
+                actor.set_chaos_condition(true);
+            }
+            19 => {
+                actor.set_berserk_condition(true);
+            }
+            20..=22 => {
+                actor.set_barrier_condition(target, (state_id - 20) as usize, true);
+            }
+            23 => {
+                actor.set_invulnerable_condition(true);
+            }
+            _ => {}
+        }
+        if speed_modifier_changed {
+            let speed = actor.effective_speed();
+            self.timeline.update_speed(target, speed);
+        }
     }
 
     fn roll_percent(&mut self, chance: i32) -> bool {
@@ -2714,7 +2856,7 @@ mod tests {
         let mut actors = std::array::from_fn(|_| None);
         actors[0] = Some(actor());
         let mut enemy = actor();
-        enemy.normal_attack = 901;
+        enemy.normal_attack = 914;
         actors[5] = Some(enemy);
         let mut battle = BattleState::new(actors, Opening::Normal, 1, 200);
         let rng = *battle.rng();
@@ -3488,6 +3630,81 @@ mod tests {
             skill_report.targets[0].hp_change
         );
         assert_eq!(battle.timeline().meter(1).unwrap().ready, 0);
+    }
+
+    #[test]
+    fn party_weapon_on_hit_proc_applies_first_matching_state_and_stops() {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut hero = actor();
+        // Native 0x4f2560 scans 0..23 in order and stops on the first proc:
+        // state 3 (index 2 = Thunder poison) and state 14 (index 13 = Hold).
+        hero.weapon_on_hit_chances[2] = 100;
+        hero.weapon_on_hit_chances[13] = 100;
+        let mut enemy = actor();
+        enemy.attributes.luck = 0;
+        actors[0] = Some(hero);
+        actors[5] = Some(enemy);
+        let mut battle = BattleState::new(actors, Opening::Normal, 7, 0);
+        let report = battle.resolve_physical(0, 5).unwrap();
+        assert_eq!(report.outcome, AttackOutcome::Hit);
+        let target = battle.actor(5).unwrap();
+        assert!(
+            target.poison.active[2],
+            "state 3 (Thunder poison) should proc"
+        );
+        assert!(
+            !target.cannot_evade,
+            "0x4f2560 returns immediately after the first successful proc"
+        );
+    }
+
+    #[test]
+    fn enemy_normal_attack_on_hit_procs_apply_status_mp_qi_absorb_and_random_poison() {
+        // Case 901: Thunder poison (state 3) via luck chance (5 + src_luck - dst_luck).
+        let mut actors = std::array::from_fn(|_| None);
+        let mut hero = actor();
+        hero.attributes.luck = 0;
+        hero.vitals.current.mp = 25;
+        hero.vitals.current.qi = 18;
+        let mut enemy = actor();
+        enemy.attributes.luck = 100; // chance = 105% -> guaranteed proc
+        enemy.normal_attack = 901;
+        enemy.vitals.current.mp = 0;
+        enemy.vitals.current.qi = 0;
+        actors[0] = Some(hero.clone());
+        actors[5] = Some(enemy.clone());
+        let mut battle = BattleState::new(actors, Opening::Normal, 3, 0);
+        assert_eq!(
+            battle.resolve_physical(5, 0).unwrap().outcome,
+            AttackOutcome::Hit
+        );
+        assert!(battle.actor(0).unwrap().poison.active[2]);
+
+        // Case 912: AbsorbMP(target -> source, 10) + AbsorbQi(target -> source, 10).
+        let mut actors = std::array::from_fn(|_| None);
+        enemy.normal_attack = 912;
+        actors[0] = Some(hero.clone());
+        actors[5] = Some(enemy.clone());
+        let mut battle = BattleState::new(actors, Opening::Normal, 3, 0);
+        assert_eq!(
+            battle.resolve_physical(5, 0).unwrap().outcome,
+            AttackOutcome::Hit
+        );
+        assert_eq!(battle.actor(0).unwrap().vitals.current.mp, 15);
+        assert_eq!(battle.actor(5).unwrap().vitals.current.mp, 10);
+        assert_eq!(battle.actor(5).unwrap().vitals.current.qi, 10);
+
+        // Case 915: random poison 1..=5 unless poison_immune.
+        let mut actors = std::array::from_fn(|_| None);
+        enemy.normal_attack = 915;
+        actors[0] = Some(hero);
+        actors[5] = Some(enemy);
+        let mut battle = BattleState::new(actors, Opening::Normal, 3, 0);
+        assert_eq!(
+            battle.resolve_physical(5, 0).unwrap().outcome,
+            AttackOutcome::Hit
+        );
+        assert!(battle.actor(0).unwrap().poison.active.iter().any(|&p| p));
     }
 
     #[test]

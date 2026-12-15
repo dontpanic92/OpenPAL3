@@ -226,11 +226,17 @@ impl BattleSetup {
                 // physical-only roster: procs, regeneration and special sets
                 // still require their native consumers and status lifecycle.
                 if slot == 5 {
-                    actor.unsupported_weapon_on_hit |= item
+                    for (index, (&flag, &amount)) in item
                         .weapon_condition_flags
                         .iter()
                         .zip(&item.conditions)
-                        .any(|(&flag, &amount)| flag && amount > 0);
+                        .take(actor.weapon_on_hit_chances.len())
+                        .enumerate()
+                    {
+                        if flag && amount > 0 {
+                            actor.weapon_on_hit_chances[index] = amount;
+                        }
+                    }
                 } else {
                     actor.unsupported_equipment |= item.conditions.iter().any(|&value| value != 0)
                         || matches!(item.use_kind, 20..=22 | 24)
@@ -756,10 +762,7 @@ mod tests {
             assert_eq!(enemies, case.result);
             assert_eq!((rng.state(), rng.draws()), (case.next_seed, case.draws));
         }
-        use super::super::{
-            battle::AttackError,
-            commands::{AttackMarkers, BattleCommands, CommandError},
-        };
+        use super::super::commands::{AttackMarkers, BattleCommands, CommandError};
         for role in 0..5 {
             let mut party = PartyState::default();
             party.set_in_team(0, false);
@@ -804,10 +807,7 @@ mod tests {
                     );
                 }
                 3 => {
-                    assert_eq!(
-                        commands.queue_attack(3, 5),
-                        Err(CommandError::Attack(AttackError::UnsupportedOnHitEffect))
-                    );
+                    assert!(commands.queue_attack(3, 5).is_ok());
                     assert!(commands.queue_defend(3).is_ok());
                 }
                 0 => assert!(

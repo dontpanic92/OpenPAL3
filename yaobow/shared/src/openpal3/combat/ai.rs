@@ -125,7 +125,7 @@ fn choose_action(
     if profile.uses_items {
         return Err(AiError::UnsupportedItems);
     }
-    if (901..=929).contains(&actor.normal_attack) && !(922..=925).contains(&actor.normal_attack) {
+    if actor.normal_attack == 914 {
         return Err(AiError::UnsupportedOnHitEffect);
     }
     if actor.unsupported_weapon_on_hit {
