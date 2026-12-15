@@ -15,7 +15,9 @@ use radiance::{
     components::billboard::BillboardComponent,
     components::mesh::{
         StaticMeshComponent,
-        skinned_mesh::{ArmatureComponent, HAnimBoneComponent, SkinnedMeshComponent},
+        skinned_mesh::{
+            ArmatureComponent, HAnimBoneComponent, IArmatureComponentExt, SkinnedMeshComponent,
+        },
     },
     math::{Mat44, Vec3},
     rendering::{
@@ -213,6 +215,7 @@ fn load_clump(
     config: &DffLoaderConfig,
 ) {
     let mut root_bone = None;
+    let mut root_bone_frame_idx: Option<usize> = None;
     let mut bone_id_map: HashMap<u32, ComRc<IEntity>> = HashMap::new();
     let entities: Vec<(ComRc<IEntity>, Option<ComRc<IEntity>>)> = chunk
         .frames
@@ -252,6 +255,7 @@ fn load_clump(
 
                 if root_bone.is_none() {
                     root_bone = Some((bone.clone(), hanim.bones.clone()));
+                    root_bone_frame_idx = Some(i);
                 }
 
                 Some(bone)
@@ -337,6 +341,19 @@ fn load_clump(
                 hanim_bone.bone_root.clone(),
                 hanim_bone.bones.clone(),
             ));
+            // Mirror animated detached bone local transforms back onto their
+            // corresponding scene-graph frame entities so rigid unskinned
+            // atomics hung off HAnim bone frames (e.g. held weapons) move with
+            // the skeleton.
+            let frame_mirrors: Vec<(ComRc<IEntity>, ComRc<IEntity>)> = entities
+                .iter()
+                .filter_map(|(frame_entity, bone_entity)| {
+                    bone_entity
+                        .as_ref()
+                        .map(|bone| (bone.clone(), frame_entity.clone()))
+                })
+                .collect();
+            armature.set_frame_mirrors(frame_mirrors);
             parent.add_component(
                 IArmatureComponent::uuid(),
                 armature.clone().query_interface::<IComponent>().unwrap(),
@@ -383,6 +400,18 @@ fn load_clump(
         (None, _) => None,
     };
 
+    // `ArmatureComponent` evaluates `root_bone.update_world_transform(&Transform::new())`,
+    // so skinned vertex output (`bone.world_transform * bond_pose * v`) is
+    // already expressed in `root_bone`'s parent space (the clump root). Attach
+    // skinned atomics there rather than under `entities[atomic.frame].0` so
+    // non-root `atomic.frame` transforms are not applied a second time.
+    let skin_root_entity = root_bone_frame_idx
+        .and_then(|idx| match frame_attachment(chunk.frames[idx].parent, idx) {
+            FrameAttachment::Child(parent_id) => Some(entities[parent_id].0.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| parent.clone());
+
     for atomic in &chunk.atomics {
         if config.keep_right_to_render_only && !atomic.contains_right_to_render() {
             continue;
@@ -405,7 +434,16 @@ fn load_clump(
             );
         }
 
-        let entity = entities[atomic.frame as usize].0.clone();
+        let geometry = &chunk.geometries[atomic.geometry as usize];
+        let is_skinned = geometry
+            .extensions
+            .iter()
+            .any(|e| matches!(e, Extension::SkinPlugin(_)));
+        let entity = if is_skinned && hanim_bone.is_some() {
+            skin_root_entity.clone()
+        } else {
+            entities[atomic.frame as usize].0.clone()
+        };
 
         // PAL5 foliage cards are single quads (render two-sided) and
         // wind-leaf clusters are flat footprint quads that must face the
@@ -414,8 +452,6 @@ fn load_clump(
         // DFFs are unaffected.
         let two_sided = is_foliage_frame(frame);
         let billboard = is_billboard_frame(frame);
-
-        let geometry = &chunk.geometries[atomic.geometry as usize];
 
         // Texture-less PAL5 wind-billboard leaves. Some trees (e.g.
         // `zw_shulin`, `zw_dongzhu`) ship `[w]/[W]` leaf quads whose

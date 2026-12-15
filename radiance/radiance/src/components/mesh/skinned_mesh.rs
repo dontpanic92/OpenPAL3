@@ -134,14 +134,9 @@ impl SkinnedMeshComponent {
     }
 
     fn update_vertex_buffer(&self, mut vertex_buffer: RefMut<VertexBuffer>) {
-        let use_bond_pose = self.armature.animation_state() == AnimationState::NoAnimation;
-
-        if use_bond_pose {
-            // No animation: copy the original mesh-space positions through
-            // unchanged. The geometry buffer already holds these on initial
-            // upload, but `on_updating` re-runs this function every tick, so
-            // restore them explicitly in case a prior animation left
-            // deformed positions in the buffer.
+        // When there are no bones (e.g. a degenerate/test armature), fall back
+        // to copying the raw mesh-space vertices through unchanged.
+        if self.bones.is_empty() {
             for i in 0..vertex_buffer.count() {
                 let v = *self.geometry.vertices.position(i).unwrap();
                 vertex_buffer.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| {
@@ -159,9 +154,11 @@ impl SkinnedMeshComponent {
             return;
         }
 
-        // Precompute `skin = bond_pose * world_transform` for each bone
+        // Precompute `skin = world_transform * bond_pose` for each bone
         // once per frame. This is the linear-blend-skinning matrix applied
-        // to mesh-space vertices.
+        // to mesh-space vertices. Even in `NoAnimation` bind pose, `root_bone`
+        // holds its authored rest transforms, so `world * bond_pose` maps
+        // frame-local vertices cleanly into clump/hierarchy-root space.
         let skin_mats: Vec<Mat44> = self
             .bond_poses
             .iter()
@@ -352,6 +349,10 @@ pub struct ArmatureComponent {
     /// props (doors, levers, tip markers). Default `false` is the
     /// skinned-actor path.
     frame_driven: bool,
+    /// Optional `(detached_bone, scene_frame)` pairs mirrored each tick so
+    /// rigid unskinned atomics attached to HAnim bone frames (e.g. weapons)
+    /// follow the animated skeleton.
+    frame_mirrors: RefCell<Vec<(ComRc<IEntity>, ComRc<IEntity>)>>,
     animation_tick: RefCell<f32>,
     event_manager: RefCell<AnimationEventManager>,
 }
@@ -364,6 +365,7 @@ impl ArmatureComponent {
         root_bone: ComRc<IEntity>,
         bones: Vec<ComRc<IEntity>>,
     ) -> Self {
+        root_bone.update_world_transform(&Transform::new());
         Self {
             entity,
             root_bone,
@@ -373,6 +375,7 @@ impl ArmatureComponent {
             animation_looping: RefCell::new(false),
             animation_hold_end: RefCell::new(false),
             frame_driven: false,
+            frame_mirrors: RefCell::new(Vec::new()),
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
         }
@@ -394,6 +397,7 @@ impl ArmatureComponent {
             animation_looping: RefCell::new(false),
             animation_hold_end: RefCell::new(false),
             frame_driven: true,
+            frame_mirrors: RefCell::new(Vec::new()),
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
         }
@@ -529,6 +533,10 @@ impl ArmatureComponent {
     pub fn bones(&self) -> Vec<ComRc<IEntity>> {
         self.bones.clone()
     }
+
+    pub fn set_frame_mirrors(&self, mirrors: Vec<(ComRc<IEntity>, ComRc<IEntity>)>) {
+        self.frame_mirrors.replace(mirrors);
+    }
 }
 
 /// Extension trait exposing `ArmatureComponent`'s formerly-IDL
@@ -538,6 +546,7 @@ pub trait IArmatureComponentExt {
     fn set_hold_end(&self, hold_end: bool);
     fn animation_state(&self) -> AnimationState;
     fn bones(&self) -> Vec<ComRc<IEntity>>;
+    fn set_frame_mirrors(&self, mirrors: Vec<(ComRc<IEntity>, ComRc<IEntity>)>);
 }
 
 impl IArmatureComponentExt for ComRc<crate::comdef::IArmatureComponent> {
@@ -553,6 +562,9 @@ impl IArmatureComponentExt for ComRc<crate::comdef::IArmatureComponent> {
     }
     fn bones(&self) -> Vec<ComRc<IEntity>> {
         self.inner::<ArmatureComponent>().bones()
+    }
+    fn set_frame_mirrors(&self, mirrors: Vec<(ComRc<IEntity>, ComRc<IEntity>)>) {
+        self.inner::<ArmatureComponent>().set_frame_mirrors(mirrors)
     }
 }
 
@@ -599,6 +611,10 @@ impl IComponentImpl for ArmatureComponent {
             if !self.frame_driven {
                 self.root_bone.update(delta_sec);
                 self.root_bone.update_world_transform(&Transform::new());
+                for (bone, frame) in self.frame_mirrors.borrow().iter() {
+                    let mat = bone.transform().borrow().matrix().clone();
+                    frame.transform().borrow_mut().set_matrix(mat);
+                }
                 self.event_manager.borrow_mut().tick(delta_sec);
             }
         }
@@ -897,5 +913,66 @@ mod tests {
         let (sf, sn, spct) = sample_frames(&short, t);
         assert_eq!((sf, sn), (1, 1));
         assert_eq!(spct, 0.0);
+    }
+
+    #[test]
+    fn armature_initializes_bind_pose_world_transforms_and_mirrors_frames() {
+        use crate::comdef::IComponent;
+        use crate::scene::CoreEntity;
+
+        let parent = CoreEntity::create("actor".to_string(), true);
+        let root_bone = CoreEntity::create("root_bone".to_string(), false);
+        let child_bone = CoreEntity::create("child_bone".to_string(), false);
+        let mirror_frame = CoreEntity::create("child_frame".to_string(), true);
+
+        let mut bind_mat = Mat44::new_identity();
+        bind_mat[1][3] = 24.0;
+        child_bone.transform().borrow_mut().set_matrix(bind_mat);
+        root_bone.attach(child_bone.clone());
+
+        for (id, bone) in [(1u32, root_bone.clone()), (2u32, child_bone.clone())] {
+            let comp = ComRc::<IComponent>::from_object(HAnimBoneComponent::new(bone.clone(), id));
+            bone.add_component(IHAnimBoneComponent::uuid(), comp);
+        }
+
+        let armature = ComRc::<IArmatureComponent>::from_object(ArmatureComponent::new(
+            parent,
+            root_bone.clone(),
+            vec![root_bone, child_bone.clone()],
+        ));
+
+        // Even before any animation plays (`NoAnimation`), `ArmatureComponent::new`
+        // must have computed bind-pose world transforms on the bone hierarchy.
+        let bind_world_y = child_bone.world_transform().matrix()[1][3];
+        assert!(
+            (bind_world_y - 24.0).abs() < 1e-5,
+            "expected bind world y=24.0, got {bind_world_y}"
+        );
+
+        // Mirror animated bone local transform onto the scene-graph frame entity.
+        armature.set_frame_mirrors(vec![(child_bone.clone(), mirror_frame.clone())]);
+        let root_track = vec![kf(0.0), kf(1.0)];
+        let child_track = vec![
+            AnimKeyFrame {
+                rotation: Quaternion::new(0., 0., 0., 1.),
+                position: Vec3::new(0., 24., 0.),
+                timestamp: 0.0,
+            },
+            AnimKeyFrame {
+                rotation: Quaternion::new(0., 0., 0., 1.),
+                position: Vec3::new(5., 30., -2.),
+                timestamp: 1.0,
+            },
+        ];
+        armature.set_animation(vec![root_track, child_track], vec![]);
+        armature
+            .query_interface::<IComponent>()
+            .unwrap()
+            .on_updating(0.5);
+
+        let mirrored = mirror_frame.transform().borrow().matrix().clone();
+        assert!((mirrored[0][3] - 2.5).abs() < 1e-4, "x={}", mirrored[0][3]);
+        assert!((mirrored[1][3] - 27.0).abs() < 1e-4, "y={}", mirrored[1][3]);
+        assert!((mirrored[2][3] - -1.0).abs() < 1e-4, "z={}", mirrored[2][3]);
     }
 }
