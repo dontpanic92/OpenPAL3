@@ -1,0 +1,557 @@
+use std::collections::BTreeMap;
+
+use crate::openpal4::gameplay::CharacterStats;
+use crate::openpal4::states::persistent_state::PLAYER_COUNT;
+
+use super::catalog::{MonsterDefinition, MonsterImmunities, PrizeCategory};
+use super::formulas::DamageActorView;
+
+pub type CombatantId = u32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CombatSide {
+    Player,
+    Enemy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BattleOutcome {
+    Ongoing,
+    Victory,
+    Defeat,
+    Fled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BattlePhase {
+    AtbRunning,
+    AwaitingPlayerCommand(CombatantId),
+    Ended(BattleOutcome),
+}
+
+/// Canonical PAL4 combat status effects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatusKind {
+    Bound,         // 定: cannot act or advance ATB
+    Seal,          // 封: cannot cast magic
+    Forbidden,     // 禁: cannot use stunts
+    Sleep,         // 眠: cannot act, wakes on physical hit
+    Mad,           // 狂: forced basic attack on random enemy
+    Disorder,      // 乱: forced basic attack on random combatant
+    WaterPoison,   // 水毒
+    FirePoison,    // 火毒
+    ThunderPoison, // 雷毒
+    AirPoison,     // 风毒
+    EarthPoison,   // 土毒
+    ImmunePhysical,
+    ImmuneMagic,
+    ReflectMagic,
+    StatMod,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveStatus {
+    pub skill_id: i32,
+    pub status_id: i32,
+    pub mutex_id: i32,
+    pub kind: StatusKind,
+    /// Remaining turns; `< 0` means permanent / passive for the entire battle.
+    pub remaining_turns: i32,
+    /// Optional stat modifiers applied while active.
+    pub stat_deltas: BTreeMap<String, f32>,
+    pub phys_atk_mult: f32,
+    pub magic_atk_mult: f32,
+    /// Per-turn HP delta (negative = poison/DoT, positive = HoT).
+    pub periodic_hp_delta: i32,
+    pub periodic_hp_ratio: f32,
+}
+
+impl Default for ActiveStatus {
+    fn default() -> Self {
+        Self {
+            skill_id: 0,
+            status_id: 0,
+            mutex_id: 0,
+            kind: StatusKind::StatMod,
+            remaining_turns: 1,
+            stat_deltas: BTreeMap::new(),
+            phys_atk_mult: 1.0,
+            magic_atk_mult: 1.0,
+            periodic_hp_delta: 0,
+            periodic_hp_ratio: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CombatantStats {
+    pub level: i32,
+    pub max_hp: i32,
+    pub max_mp: i32,
+    pub physical: i32,
+    pub toughness: i32,
+    pub speed: i32,
+    pub lucky: i32,
+    pub will: i32,
+    pub efe: [i32; 5],
+    pub add_phys: i32,
+    pub add_elem: [i32; 5],
+    pub extract: [f32; 6],
+    pub react: [f32; 6],
+    pub additional_critical: f32,
+    pub fend_off: f32,
+    pub additional_hitting: f32,
+    pub counterpunch_rate: f32,
+    pub pay_for_spare: f32,
+    pub race: i32,
+    pub immunities: MonsterImmunities,
+}
+
+impl Default for CombatantStats {
+    fn default() -> Self {
+        Self {
+            level: 1,
+            max_hp: 100,
+            max_mp: 50,
+            physical: 20,
+            toughness: 10,
+            speed: 50,
+            lucky: 10,
+            will: 20,
+            efe: [0; 5],
+            add_phys: 0,
+            add_elem: [0; 5],
+            extract: [0.0; 6],
+            react: [0.0; 6],
+            additional_critical: 0.0,
+            fend_off: 0.0,
+            additional_hitting: 0.0,
+            counterpunch_rate: 0.0,
+            pay_for_spare: 0.0,
+            race: 0,
+            immunities: MonsterImmunities::default(),
+        }
+    }
+}
+
+impl CombatantStats {
+    pub fn from_character_stats(
+        stats: &CharacterStats,
+        level: i32,
+        race: i32,
+        immunities: MonsterImmunities,
+    ) -> Self {
+        let rate = |k: &str| stats.rates.get(k).copied().unwrap_or(0.0);
+        Self {
+            level: level.max(1),
+            max_hp: stats.integer("CA_MAX_HP").max(1),
+            max_mp: stats.integer("CA_MAX_MP").max(0),
+            physical: stats.integer("CA_PHYSICAL"),
+            toughness: stats.integer("CA_TOUGHNESS"),
+            speed: stats.integer("CA_SPEED").max(1),
+            lucky: stats.integer("CA_LUCKY"),
+            will: stats.integer("CA_WILL"),
+            efe: [
+                stats.integer("EFE_WATER"),
+                stats.integer("EFE_FIRE"),
+                stats.integer("EFE_THUNDER"),
+                stats.integer("EFE_AIR"),
+                stats.integer("EFE_EARTH"),
+            ],
+            add_phys: stats.integer("CA_ATTACK_PHYSICAL_ADDITIONAL"),
+            add_elem: [
+                stats.integer("CA_ATTACK_WATER_ADDITIONAL"),
+                stats.integer("CA_ATTACK_FIRE_ADDITIONAL"),
+                stats.integer("CA_ATTACK_THUNDER_ADDITIONAL"),
+                stats.integer("CA_ATTACK_AIR_ADDITIONAL"),
+                stats.integer("CA_ATTACK_EARTH_ADDITIONAL"),
+            ],
+            extract: [
+                rate("CA_ATTACK_PHYSICAL_EXTRACT"),
+                rate("CA_ATTACK_WATER_EXTRACT"),
+                rate("CA_ATTACK_FIRE_EXTRACT"),
+                rate("CA_ATTACK_THUNDER_EXTRACT"),
+                rate("CA_ATTACK_AIR_EXTRACT"),
+                rate("CA_ATTACK_EARTH_EXTRACT"),
+            ],
+            react: [
+                rate("CA_ATTACK_PHYSICAL_REACT"),
+                rate("CA_ATTACK_WATER_REACT"),
+                rate("CA_ATTACK_FIRE_REACT"),
+                rate("CA_ATTACK_THUNDER_REACT"),
+                rate("CA_ATTACK_AIR_REACT"),
+                rate("CA_ATTACK_EARTH_REACT"),
+            ],
+            additional_critical: rate("CA_ADDITIONAL_CRITICAL"),
+            fend_off: rate("CA_FEND_OFF"),
+            additional_hitting: rate("CA_ADDITIONAL_HITTING"),
+            counterpunch_rate: rate("CA_COUNTERPUNCH_RATE"),
+            pay_for_spare: rate("CA_PAY_FOR_SPARE"),
+            race,
+            immunities,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Combatant {
+    pub id: CombatantId,
+    pub side: CombatSide,
+    /// Active formation slot (`0..3` for player, `0..6` for enemy).
+    pub slot: usize,
+    /// `0..4` for player party members (`1001..1004`), `None` for monsters.
+    pub role_slot: Option<usize>,
+    pub monster_id: Option<i32>,
+    pub name: String,
+    pub model: String,
+    pub is_boss: bool,
+    pub ai_type: i32,
+    pub stats: CombatantStats,
+    pub hp: i32,
+    pub mp: i32,
+    pub rage: i32,
+    pub atb_progress: f32,
+    pub defending: bool,
+    pub fled: bool,
+    pub statuses: Vec<ActiveStatus>,
+    pub magics: Vec<i32>,
+    pub stunts: Vec<i32>,
+    pub experience_reward: i32,
+    pub atk_added_rage: i32,
+    pub stealable_item_id: i32,
+    pub stealable_item_count: i32,
+    pub stealable_money: i32,
+    pub acted_count: u32,
+    pub took_damage: bool,
+}
+
+impl Combatant {
+    pub fn from_monster(
+        id: CombatantId,
+        slot: usize,
+        def: &MonsterDefinition,
+        initial_atb: f32,
+    ) -> Self {
+        let stats =
+            CombatantStats::from_character_stats(&def.stats, def.level, def.race, def.immunities);
+        let hp = stats.max_hp;
+        let mp = stats.max_mp;
+        let magics = def.magics.iter().copied().filter(|&m| m > 0).collect();
+        Self {
+            id,
+            side: CombatSide::Enemy,
+            slot,
+            role_slot: None,
+            monster_id: Some(def.id),
+            name: def.name.clone(),
+            model: def.model.clone(),
+            is_boss: def.is_boss,
+            ai_type: def.ai_type,
+            stats,
+            hp,
+            mp,
+            rage: def.initial_rage.clamp(0, 100),
+            atb_progress: initial_atb,
+            defending: false,
+            fled: false,
+            statuses: Vec::new(),
+            magics,
+            stunts: Vec::new(),
+            experience_reward: def.experience,
+            atk_added_rage: def.atk_added_rage,
+            stealable_item_id: def.stealable_item_id,
+            stealable_item_count: def.stealable_item_count,
+            stealable_money: def.stealable_money,
+            acted_count: 0,
+            took_damage: false,
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.hp > 0 && !self.fled
+    }
+
+    pub fn has_status(&self, kind: StatusKind) -> bool {
+        self.statuses.iter().any(|s| s.kind == kind)
+    }
+
+    pub fn can_fill_atb(&self) -> bool {
+        self.alive() && !self.has_status(StatusKind::Bound) && !self.has_status(StatusKind::Sleep)
+    }
+
+    pub fn effective_speed(&self) -> i32 {
+        let delta: f32 = self
+            .statuses
+            .iter()
+            .filter_map(|s| s.stat_deltas.get("CA_SPEED"))
+            .sum();
+        (self.stats.speed as f32 + delta).round().max(1.0) as i32
+    }
+
+    pub fn effective_physical(&self) -> i32 {
+        let delta: f32 = self
+            .statuses
+            .iter()
+            .filter_map(|s| s.stat_deltas.get("CA_PHYSICAL"))
+            .sum();
+        (self.stats.physical as f32 + delta).round().max(0.0) as i32
+    }
+
+    pub fn effective_toughness(&self) -> i32 {
+        let delta: f32 = self
+            .statuses
+            .iter()
+            .filter_map(|s| s.stat_deltas.get("CA_TOUGHNESS"))
+            .sum();
+        (self.stats.toughness as f32 + delta).round().max(0.0) as i32
+    }
+
+    pub fn effective_will(&self) -> i32 {
+        let delta: f32 = self
+            .statuses
+            .iter()
+            .filter_map(|s| s.stat_deltas.get("CA_WILL"))
+            .sum();
+        (self.stats.will as f32 + delta).round().max(0.0) as i32
+    }
+
+    pub fn effective_lucky(&self) -> i32 {
+        let delta: f32 = self
+            .statuses
+            .iter()
+            .filter_map(|s| s.stat_deltas.get("CA_LUCKY"))
+            .sum();
+        (self.stats.lucky as f32 + delta).round().max(0.0) as i32
+    }
+
+    pub fn phys_atk_mult(&self) -> f32 {
+        self.statuses
+            .iter()
+            .fold(1.0_f32, |acc, s| acc * s.phys_atk_mult)
+    }
+
+    pub fn magic_atk_mult(&self) -> f32 {
+        self.statuses
+            .iter()
+            .fold(1.0_f32, |acc, s| acc * s.magic_atk_mult)
+    }
+
+    pub fn damage_view(&self, race_atk_mult: f32) -> DamageActorView {
+        DamageActorView {
+            physical: self.effective_physical(),
+            toughness: self.effective_toughness(),
+            will: self.effective_will(),
+            efe: self.stats.efe,
+            add_phys: self.stats.add_phys,
+            add_elem: self.stats.add_elem,
+            extract: self.stats.extract,
+            react: self.stats.react,
+            phys_atk_mult: self.phys_atk_mult(),
+            magic_atk_mult: self.magic_atk_mult(),
+            race_atk_mult,
+            defending: self.defending,
+        }
+    }
+
+    pub fn add_rage(&mut self, delta: i32) {
+        self.rage = (self.rage + delta).clamp(0, 100);
+    }
+
+    pub fn apply_hp_delta(&mut self, delta: i32) -> i32 {
+        let before = self.hp;
+        self.hp = (self.hp + delta).clamp(0, self.stats.max_hp);
+        if delta < 0 && self.hp < before {
+            self.took_damage = true;
+        }
+        self.hp - before
+    }
+
+    pub fn apply_mp_delta(&mut self, delta: i32) -> i32 {
+        let before = self.mp;
+        self.mp = (self.mp + delta).clamp(0, self.stats.max_mp);
+        self.mp - before
+    }
+}
+
+/// Party member waiting in reserve (slot 4 in `battle_seq`), available for `Swap` (`换人`)
+/// and reserve EXP (`cfg[30] = 0.9`).
+#[derive(Debug, Clone)]
+pub struct ReserveMember {
+    pub role_slot: usize,
+    pub name: String,
+    pub model: String,
+    pub stats: CombatantStats,
+    pub hp: i32,
+    pub mp: i32,
+    pub rage: i32,
+    pub magics: Vec<i32>,
+    pub stunts: Vec<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombatTarget {
+    Single(CombatantId),
+    AllEnemies,
+    AllAllies,
+    SelfOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CombatCommand {
+    Attack {
+        target: CombatantId,
+    },
+    Magic {
+        magic_id: i32,
+        target: CombatTarget,
+    },
+    Stunt {
+        stunt_id: i32,
+        target: CombatTarget,
+    },
+    Item {
+        item_id: i32,
+        target: CombatTarget,
+    },
+    Defend,
+    Flee,
+    Swap {
+        reserve_role_slot: usize,
+    },
+}
+
+/// Encounter configuration populated by `giConfigCombat*` syscalls or world encounters.
+#[derive(Debug, Clone)]
+pub struct BattleConfig {
+    pub combat_scene: String,
+    pub bgm: Option<String>,
+    pub camera: Option<String>,
+    pub ground_camera: Option<String>,
+    pub vip_monster_id: Option<i32>,
+    pub auto_fight: bool,
+    pub scripted_skill_id: i32,
+    pub scripted_skill_percent: i32,
+    pub scripted_target_count: i32,
+    pub allow_flee: bool,
+    pub quick_combat: bool,
+    pub rng_seed: u64,
+    pub favor: [i32; PLAYER_COUNT],
+}
+
+impl Default for BattleConfig {
+    fn default() -> Self {
+        Self {
+            combat_scene: "M01".to_string(),
+            bgm: None,
+            camera: None,
+            ground_camera: None,
+            vip_monster_id: None,
+            auto_fight: false,
+            scripted_skill_id: 0,
+            scripted_skill_percent: 0,
+            scripted_target_count: 0,
+            allow_flee: true,
+            quick_combat: false,
+            rng_seed: 0x5041_4C34_0001,
+            favor: [0; PLAYER_COUNT],
+        }
+    }
+}
+
+/// Tracks combat evaluation events for `CombatPrize` grade computation (`S/特/一/二/三/四`).
+#[derive(Debug, Clone, Default)]
+pub struct PrizeTracker {
+    pub counts: BTreeMap<PrizeCategory, u32>,
+}
+
+impl PrizeTracker {
+    pub fn record(&mut self, category: PrizeCategory) {
+        *self.counts.entry(category).or_insert(0) += 1;
+    }
+}
+
+/// Structured simulation event stream consumed by presentation, VFX, audio, UI, and tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CombatEvent {
+    BattleStarted {
+        scene: String,
+        player_count: usize,
+        enemy_count: usize,
+    },
+    TurnReady {
+        actor: CombatantId,
+    },
+    AttackPerformed {
+        attacker: CombatantId,
+        target: CombatantId,
+        protected_by: Option<CombatantId>,
+        hit: bool,
+        blocked: bool,
+        crit: bool,
+        damage: i32,
+        reflect_damage: i32,
+    },
+    JointAttackTriggered {
+        leader: CombatantId,
+        partner: CombatantId,
+        target: CombatantId,
+        damage: i32,
+    },
+    CounterAttack {
+        attacker: CombatantId,
+        target: CombatantId,
+        damage: i32,
+    },
+    MagicCast {
+        caster: CombatantId,
+        magic_id: i32,
+        mp_cost: i32,
+    },
+    StuntUsed {
+        caster: CombatantId,
+        stunt_id: i32,
+        rage_cost: i32,
+    },
+    ItemUsed {
+        actor: CombatantId,
+        item_id: i32,
+    },
+    HpChanged {
+        target: CombatantId,
+        delta: i32,
+        new_hp: i32,
+    },
+    MpChanged {
+        target: CombatantId,
+        delta: i32,
+        new_mp: i32,
+    },
+    StatusApplied {
+        target: CombatantId,
+        kind: StatusKind,
+        duration: i32,
+    },
+    StatusExpired {
+        target: CombatantId,
+        kind: StatusKind,
+    },
+    DefendStarted {
+        actor: CombatantId,
+    },
+    FleeAttempt {
+        actor: CombatantId,
+        succeeded: bool,
+    },
+    MemberSwapped {
+        slot: usize,
+        out_role: usize,
+        in_role: usize,
+    },
+    CombatantDefeated {
+        id: CombatantId,
+        by: Option<CombatantId>,
+    },
+    BattleEnded {
+        outcome: BattleOutcome,
+    },
+}

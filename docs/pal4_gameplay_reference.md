@@ -7527,5 +7527,100 @@ cleanly. Live authenticated `M14/3` acceptance verified `ctrl_flat01`
 exhaustion (`HTTP 409` on re-interact), and zero error/panic log lines. Owned
 process, temporary save slot 98, and session artifacts were removed.
 
+## Combat system (native binary verification)
+
+Clean-room inspection of `Pal4db.db`, `combatDb.db`, and `pal4_dump.exe`
+establishes the native PAL4 combat data model, formula configuration, skill
+function dispatch table, and AngelScript syscall signatures:
+
+### Combat database tables (`database.cpk`)
+
+- **`CombatFormulaConfig` (32 rows, `ID` 1..32):** Loaded by `0x004cf160` into
+  a 32-float array (`[this + 0x00..0x7c]`) accessed via `0x004cf370(index)`
+  (0-based, `index = ID - 1`).
+- **`CombatPrize` (2 rows, `KEY` 0 = per-event delta, `KEY` 1 = per-category cap):**
+  26 `EST_*` scoring categories plus `BASE` (`0`), `PRIZE_S` (`230`),
+  `PRIZE_1` (`180`), `PRIZE_2` (`130`), `PRIZE_3` (`80`).
+- **`DropProperty` (6 rows):** Random grade-bonus item IDs (`3000..3005`).
+- **`CombatScene` (58 rows):** Maps `(WORLD, FLOOR)` to `COMBAT_SCENE` arena
+  pack name under `gamedata/PALWorld/CombatWorld/<scene>.cpk`.
+- **`Monster` (126 rows, 91 cols):** Base stats (`CA_*`, `EFE_*`), race,
+  `IS_BOSS`, `AI_TYPE`, 6 `MONSTER_MAGIC_1..6` IDs, elemental/physical
+  additional/extract/react rates, 13 status immunities, stealable item/money,
+  4 drop slots `(MDT_i_ID, MDT_i_RATE)`, money range, rage gain/initial values,
+  5 wounded sounds, death VFX, `ACTTYPE`, and `COUNT` (save-stat tracking).
+- **`Stunt` (218 rows, 32 cols):** Character & enemy stunts (`ID`, `NAME`,
+  `AI_CMD_TYPE`, `TARGET`, per-role level limits, `ATTACHED_SKILL`,
+  `CONSUMED_RAGE`, up to 5 consumed items, `CONSUMED_MONEY`, `NEED_PROP_ID`,
+  `SKILL_DEPENDED`, `ACTTYPE`, `HIT_EXTRA`, animation/VFX/weapon model).
+- **`Skill` (700 rows, 21 cols):** Effect rules (`TYPE`, `TRIGER`, `EXIST_TIME`,
+  `FUNCTION`, `SKILL_PARAM_1..9`, `ATTACHED_SKILL`, `MUTEX_ID`, `STATUS_ID`,
+  sustained/target VFX and bind hooks). Exactly **30 distinct `FUNCTION` IDs**
+  are used across all 700 rows, registered in `0x005890d0..0x005895d0`:
+  `9000` (`0x57eef0`), `9001` (`0x57ef60`), `9100` (`0x57f010`),
+  `9105` (`0x57f220`), `9106` (`0x57f260`), `9107` (`0x57f360`),
+  `9108` (`0x57f440`), `9109` (`0x57f500`), `9110` (`0x57f520`),
+  `9111` (`0x57f540`), `9114` (`0x57f6c0`), `9115` (`0x57f700`),
+  `9116` (`0x57f840`), `9117` (`0x57fa50`), `9118` (`0x57fbe0`),
+  `9119` (`0x57fd10`), `9123` (`0x57feb0`), `9124` (`0x57fee0`),
+  `9125` (`0x57ff30`), `9126` (`0x580090`), `9127` (`0x580220`),
+  `9130` (`0x580330`), `9131` (`0x580380`), `9132` (`0x5803c0`),
+  `9133` (`0x5803f0`), `9134` (`0x5804f0`), `9135` (`0x580560`),
+  `9136` (`0x5805a0`), plus map-only `9120`/`9121` (`0x4ee840` no-op in combat).
+- **`AiConfig` (31 rows) & `AiProperty` (992 rows):** Per-`AI_TYPE` HP/death/bout
+  thresholds and `(TEAM_STATE, ENEMY_STATE)` action/target probability rows.
+- **`combatDb.db` (`CombatTranslation`, 229 rows):** English-to-Chinese combat
+  enum and log-message translations.
+
+### Verified core formulas (`pal4_dump.exe`)
+
+- **Action-bar fill duration (`0x0057cd60`):**
+  `max(0.01, cfg[10] - speed * cfg[11])` = `max(0.01, 4500.0 - speed * 4.0)` ms.
+  Initial progress (`0x00527f6d..0x00528000`) is uniform in `[cfg[24], cfg[25]]`
+  (`0.35..0.90`).
+- **Element counter cycle (`0x0057c1e0`):** `counter(e) = (e + 1) % 5`
+  (`0` Water -> `1` Fire -> `2` Thunder -> `3` Wind -> `4` Earth -> `0` Water).
+- **Magic damage (`0x0057c790`, called by `fn 9116` at `0x0057f840`):**
+  `base = caster.will * power * cfg[5]` (`1.6`);
+  `elem = 1.0 + 0.01 * (caster.efe(e) + target.efe(counter(e)))`;
+  `dmg = max(0, base * elem * rand(cfg[6], cfg[7])) * caster.magic_atk_mult`;
+  `reflect = dmg * target.react(e + 1)`;
+  `dmg = dmg * (1.0 - target.extract(e + 1))`;
+  if `target.defending`, `dmg *= 0.5` (`0x0057cdd0`).
+- **Physical / stunt damage (`0x0057c1f0` / `0x0057c940`, `fn 9117` at `0x0057fa50`):**
+  `base = max(0, caster.physical * cfg[0] - target.toughness)`;
+  multiplied by random factor `[cfg[1], cfg[2]]` (`0.9..1.1`, basic attack) or
+  skill `power` (`fn 9117`), `caster.phys_atk_mult`, `caster.race_atk_mult(target.race)`,
+  target physical extract/react (`index 0`), defending `0.5`, and basic-attack
+  physical/elemental additional damage.
+- **Crit rate (`0x0057ca50`):**
+  `clamp(cfg[22] + (attacker.lucky - target.lucky) * cfg[4] + attacker.additional_critical, 0, 1)`
+  (`0.05 + 0.002 * delta_lucky + extra`).
+- **Hit rate (`0x0057cb40` / `0x0057cc00`):**
+  `clamp(cfg[19] + (attacker.level - target.level) * cfg[20] + (attacker.speed - target.speed) * cfg[21] + attacker.additional_hitting, 0, 1)`
+  (`0.9 + 0.02 * delta_lv + 0.003 * delta_spd + extra`); roll adds skill `HIT_EXTRA`.
+- **Block / fend-off (`0x0057cd00`):** `target.fend_off + 0.01`.
+- **Flee rate (`0x0057cc60`):** `min(1.0, cfg[9] * (party_avg_speed / enemy_avg_speed))` (`0.4 * ratio`).
+- **Protect / 援护 (`0x00538993..0x005389fe`):**
+  `favor / cfg[12] * cfg[13] + cfg[14] + (0.05 if target_is_female_or_role1 else 0.10)`.
+- **Joint attack / 合击 (`0x005578a2..0x005578ff`):**
+  Probability `cfg[15]` (`0.25`) when partner action bar `>= cfg[16]` (`0.75`).
+- **EXP settlement (`0x005723dc..0x00572493`):**
+  Reserve members multiply by `cfg[30]` (`0.9`); quick combat multiplies by
+  `cfg[31]` (`0.9`); last-hit actor multiplies by `1.0 + cfg[29]` (`1.01`);
+  dead members or level `>= 99` receive `0` EXP.
+
+### AngelScript combat syscalls (`pal4_dump.exe`)
+
+- `void giAddCombatMonster(int monster_id, int count_or_slot)`
+- `void giConfigCombatParam(bool is_auto_fight, int skill_id, int skill_percent, int target_count)`
+- `void giConfigCombatBgm(string &in bgm)`
+- `void giConfigCombatCamera(string &in camera)`
+- `void giConfigCombatGroundCamera(string &in camera)`
+- `void giConfigCombatVipMonster(int monster_id)`
+- `void giStartCombat(string &in combat_scene)`
+- `void giMonsterStopPursuit()`, `void giMonsterSetHide(string &in, bool)`, `void giMonsterSetVisible(string &in, bool)`
+
+
 
 

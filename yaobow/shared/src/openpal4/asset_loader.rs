@@ -39,6 +39,7 @@ use crate::{
 
 use super::{
     actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationController},
+    combat::catalog::CombatCatalog,
     comdef::IPal4ActorAnimationController,
     gameplay::GameplayCatalog,
     uv_anim::attach_uv_anim,
@@ -66,6 +67,7 @@ pub struct AssetLoader {
     texture_resolver: Pal4TextureResolver,
     portraits: HashMap<String, ImageSetImage>,
     gameplay_catalog: OnceCell<Rc<GameplayCatalog>>,
+    combat_catalog: OnceCell<Rc<CombatCatalog>>,
     dialog_artwork: OnceCell<Option<Rc<super::native_dialog::DialogArtwork>>>,
     actor_interaction_diameters: RefCell<HashMap<String, f32>>,
 }
@@ -107,6 +109,7 @@ impl AssetLoader {
             texture_resolver: Pal4TextureResolver {},
             portraits,
             gameplay_catalog: OnceCell::new(),
+            combat_catalog: OnceCell::new(),
             dialog_artwork: OnceCell::new(),
             actor_interaction_diameters: RefCell::new(HashMap::new()),
         })
@@ -141,6 +144,15 @@ impl AssetLoader {
         }
         let catalog = Rc::new(GameplayCatalog::load(&self.vfs)?);
         let _ = self.gameplay_catalog.set(catalog.clone());
+        Ok(catalog)
+    }
+
+    pub fn combat_catalog(&self) -> anyhow::Result<Rc<CombatCatalog>> {
+        if let Some(catalog) = self.combat_catalog.get() {
+            return Ok(catalog.clone());
+        }
+        let catalog = Rc::new(CombatCatalog::load(&self.vfs)?);
+        let _ = self.combat_catalog.set(catalog.clone());
         Ok(catalog)
     }
 

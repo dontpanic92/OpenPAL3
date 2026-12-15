@@ -18,6 +18,7 @@ pub mod actor;
 #[cfg(feature = "agent")]
 pub mod agent;
 mod camera_quake;
+pub mod combat;
 pub mod director;
 pub mod effect_cylinder;
 pub mod effect_dust_tasks;
