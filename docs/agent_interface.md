@@ -1998,6 +1998,18 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   updating `report.escaped` and flee banner in `presentation_host.rs`),
   `use_kind == 25` (`0x4f2390` 32-swap shuffle of party five-element positions
   `1..=6` with arena sync), and `use_kind == 24 | 30` (`0x4f22b7` native no-op).
+- Combined Actions (`合击`, IDs `501..=510`, command `0x10e`) are now wired end
+  to end: `CombinedActionDefinition` decodes `name` (`+0x00..0x20`),
+  `target_mode` (`+0x250`), and `amounts: [i16; 3]` (`+0x25e..0x264`).
+  `BattleCommands` redirects eligible Attack (`0x514034`), Spell (`0x5148b0`),
+  and Skill (`0x514db7`) starts to `CommandKind::Combined` /
+  `CommandEvent::CombinedReady`, resetting initiator progress without spending
+  spell/skill resources or redirecting already-started actions. `BattleState`
+  implements `0x4f0360` (`SelectCombinedTargets` modes `0..=3`, including
+  mode-2 boss/highest-HP enemy fallback) and `0x4ef16e`/`0x4f2800`
+  (`2 * sum(0x4ef7e0)` with ±10% variance and HP/Qi/MP sign flags), and
+  `presentation_host.rs` displays `rule.name` on the spell banner and runs
+  death presentations.
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

@@ -5,14 +5,19 @@ const ROLE_SIZE: usize = 852;
 const ITEM_SIZE: usize = 800;
 const MAGIC_SIZE: usize = 760;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct CombinedActionDefinition {
+    pub name: String,
     pub id: u32,
     pub action: u32,
     pub roles: [u32; 4],
     pub formations: [u8; 4],
     pub weapons: [u8; 4],
     pub conditions: [i32; 4],
+    /// Native `0x4f0360` (`+0x250`): 0 = single ally, 1 = all allies, 2 = single enemy, 3 = all enemies.
+    pub target_mode: u8,
+    /// Native `0x4ef16e` (`+0x25e..0x264`): HP/Qi/MP sign flags (`> 0` restore, `< 0` damage, `0` skip).
+    pub amounts: [i16; 3],
 }
 
 pub fn read_combined_actions(
@@ -35,23 +40,34 @@ pub fn read_combined_actions(
     if offset < 0xa0 {
         return Err(invalid());
     }
-    Ok(bytes
+    let text = |bytes: &[u8]| {
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        crate::utils::to_gbk_string(&bytes[..end]).map_err(|_| invalid())
+    };
+    bytes
         .get(offset..end)
         .ok_or_else(invalid)?
         .chunks_exact(stride)
-        .map(|record| CombinedActionDefinition {
-            id: u32::from_le_bytes(record[0x20..0x24].try_into().unwrap()),
-            action: u32::from_le_bytes(record[0x38..0x3c].try_into().unwrap()),
-            roles: std::array::from_fn(|i| {
-                u32::from_le_bytes(record[0x24 + i * 4..0x28 + i * 4].try_into().unwrap())
-            }),
-            formations: record[0x34..0x38].try_into().unwrap(),
-            weapons: record[0x3c..0x40].try_into().unwrap(),
-            conditions: std::array::from_fn(|i| {
-                i32::from_le_bytes(record[0x40 + i * 4..0x44 + i * 4].try_into().unwrap())
-            }),
+        .map(|record| {
+            Ok(CombinedActionDefinition {
+                name: text(&record[0x00..0x20])?,
+                id: u32::from_le_bytes(record[0x20..0x24].try_into().unwrap()),
+                action: u32::from_le_bytes(record[0x38..0x3c].try_into().unwrap()),
+                roles: std::array::from_fn(|i| {
+                    u32::from_le_bytes(record[0x24 + i * 4..0x28 + i * 4].try_into().unwrap())
+                }),
+                formations: record[0x34..0x38].try_into().unwrap(),
+                weapons: record[0x3c..0x40].try_into().unwrap(),
+                conditions: std::array::from_fn(|i| {
+                    i32::from_le_bytes(record[0x40 + i * 4..0x44 + i * 4].try_into().unwrap())
+                }),
+                target_mode: record[0x250],
+                amounts: std::array::from_fn(|i| {
+                    i16::from_le_bytes(record[0x25e + i * 2..0x260 + i * 2].try_into().unwrap())
+                }),
+            })
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Debug, Default, Clone)]
@@ -353,6 +369,7 @@ mod tests {
             bytes[0x9c..0xa0].copy_from_slice(&2u32.to_le_bytes());
             bytes[0xa0 + 0x38..0xa0 + 0x3c].copy_from_slice(&301u32.to_le_bytes());
             let record = &mut bytes[0xa0 + stride..];
+            record[0x00..0x07].copy_from_slice(b"Combo08");
             record[0x20..0x24].copy_from_slice(&508u32.to_le_bytes());
             for (i, role) in [101u32, 104, 106, 107].into_iter().enumerate() {
                 record[0x24 + i * 4..0x28 + i * 4].copy_from_slice(&role.to_le_bytes());
@@ -361,14 +378,21 @@ mod tests {
             }
             record[0x34..0x38].copy_from_slice(&[1, 2, 3, 4]);
             record[0x3c..0x40].copy_from_slice(&[2, 6, 5, 3]);
+            record[0x250] = 3;
+            record[0x25e..0x260].copy_from_slice(&(-1i16).to_le_bytes());
+            record[0x260..0x262].copy_from_slice(&0i16.to_le_bytes());
+            record[0x262..0x264].copy_from_slice(&1i16.to_le_bytes());
             let rules = read_combined_actions(&bytes, pal3a).unwrap();
             assert_eq!(rules.len(), 2);
             assert_eq!(rules[0].action, 301);
+            assert_eq!(rules[1].name, "Combo08");
             assert_eq!(rules[1].action, 0);
             assert_eq!(rules[1].roles, [101, 104, 106, 107]);
             assert_eq!(rules[1].formations, [1, 2, 3, 4]);
             assert_eq!(rules[1].weapons, [2, 6, 5, 3]);
             assert_eq!(rules[1].conditions, [-1, 26, 26, 26]);
+            assert_eq!(rules[1].target_mode, 3);
+            assert_eq!(rules[1].amounts, [-1, 0, 1]);
             assert!(read_combined_actions(&bytes[..bytes.len() - 1], pal3a).is_err());
             bytes[0x98..0x9c].copy_from_slice(&u32::MAX.to_le_bytes());
             assert!(read_combined_actions(&bytes, pal3a).is_err());

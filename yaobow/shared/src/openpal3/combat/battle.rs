@@ -43,6 +43,8 @@ pub struct PlayerAiStrategy {
 #[derive(Debug, Clone)]
 pub struct PhysicalActor {
     pub role_id: Option<u32>,
+    /// Native `0x4f0360`: boss flag used for single-enemy combined-action fallback targeting.
+    pub is_boss: bool,
     pub death_credit: Option<DeathCredit>,
     pub experience_bonus_percent: f32,
     pub money_bonus_percent: f32,
@@ -366,6 +368,7 @@ impl PhysicalActor {
     pub fn new(level: i32, attributes: Attributes, current: Resources) -> Self {
         Self {
             role_id: None,
+            is_boss: false,
             death_credit: None,
             experience_bonus_percent: 0.0,
             money_bonus_percent: 0.0,
@@ -442,6 +445,20 @@ pub struct ItemReport {
     pub flee_requested: bool,
     /// Native `0x4f1fa0(25)` (`0x4f2390`): item shuffled party five-element formation positions.
     pub formations_shuffled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CombinedTargetReport {
+    pub target: usize,
+    pub hp_change: i32,
+    pub qi_change: i32,
+    pub mp_change: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CombinedActionReport {
+    pub combined_id: u32,
+    pub targets: Vec<CombinedTargetReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -614,13 +631,21 @@ impl BattleState {
         self.unsupported_redirect_in_rules(source, action, *game, rules)
     }
 
-    pub(super) fn unsupported_spell_redirect(
-        &self,
-        source: usize,
-        spell: u32,
-        data: &crate::openpal3::loaders::stats::StatsData,
-    ) -> Option<u32> {
-        self.unsupported_redirect_in_rules(source, spell, data.game(), data.combined_actions())
+    fn combined_role_slot(game: crate::GameType, role: u32) -> Option<usize> {
+        if game == crate::GameType::PAL3A {
+            role.checked_sub(101)
+                .filter(|&slot| slot < 5)
+                .map(|slot| slot as usize)
+        } else {
+            match role {
+                101 => Some(0),
+                102 => Some(4),
+                104 => Some(1),
+                105 | 106 => Some(2),
+                107 => Some(3),
+                _ => None,
+            }
+        }
     }
 
     fn unsupported_redirect_in_rules(
@@ -633,22 +658,7 @@ impl BattleState {
         if source >= 5 {
             return None;
         }
-        let role_slot = |role: u32| {
-            if game == crate::GameType::PAL3A {
-                role.checked_sub(101)
-                    .filter(|&slot| slot < 5)
-                    .map(|slot| slot as usize)
-            } else {
-                match role {
-                    101 => Some(0),
-                    102 => Some(4),
-                    104 => Some(1),
-                    105 | 106 => Some(2),
-                    107 => Some(3),
-                    _ => None,
-                }
-            }
-        };
+        let role_slot = |role: u32| Self::combined_role_slot(game, role);
         rules.iter().find_map(|rule| {
             if rule.action != action
                 || role_slot(rule.roles[0]) != Some(source)
@@ -974,6 +984,204 @@ impl BattleState {
         )
     }
 
+    /// Native `0x4ef7e0(source, target, false)` physical damage calculation.
+    fn calc_physical_damage_4ef7e0(&mut self, source: usize, target: usize) -> i32 {
+        let Some(attacker) = self.actor(source).cloned() else {
+            return 0;
+        };
+        let Some(defender) = self.actor(target).cloned() else {
+            return 0;
+        };
+        if defender.vitals.invulnerable {
+            return 0;
+        }
+        let mut delta = physical_base_delta(
+            attacker.level,
+            attacker.effective_attack(),
+            defender.effective_defense(),
+            Some(&mut self.rng),
+        );
+        if attacker.reduced_pattern {
+            let offset = (self.rng.next_u15() % 5) as i32;
+            let percent = if self.rng.next_u15() % 1024 >= 512 {
+                100 + offset
+            } else {
+                100 - offset
+            };
+            delta = delta.wrapping_mul(percent - 45) / 100;
+        }
+        let adjustment = elemental_adjustment(&attacker.element_table, &defender.element_table);
+        delta = native_integer(
+            (f64::from(delta) * (1.0 - f64::from(0.05f32) * f64::from(adjustment))) as f32,
+        );
+        if source < 5 && attacker.hit_divisor > 1 {
+            delta /= attacker.hit_divisor;
+        }
+        if attacker.double_damage {
+            delta = delta.wrapping_mul(2);
+        }
+        if delta >= 0 {
+            delta = (self.rng.next_u15() % 5 + 1) as i32;
+        }
+        delta
+    }
+
+    /// Native `0x4f0360` (`SelectCombinedTargets`) + `0x4ef16e` (`ApplyResources` case `0x10e`)
+    /// + `0x4f2800` (`CalcCombinedDamage`).
+    pub fn resolve_combined_action(
+        &mut self,
+        source: usize,
+        combined_id: u32,
+        initial_target: Option<usize>,
+        visible: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<CombinedActionReport, SpellError> {
+        self.resolve_combined_action_with_notices(
+            source,
+            combined_id,
+            initial_target,
+            visible,
+            data,
+            &mut |_, _| true,
+        )
+    }
+
+    pub(super) fn resolve_combined_action_with_notices(
+        &mut self,
+        source: usize,
+        combined_id: u32,
+        initial_target: Option<usize>,
+        visible: [bool; ACTOR_SLOTS],
+        data: &crate::openpal3::loaders::stats::StatsData,
+        publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> Result<CombinedActionReport, SpellError> {
+        let (game, rule) = self
+            .combined_actions
+            .as_ref()
+            .and_then(|(g, rules)| {
+                rules
+                    .iter()
+                    .find(|r| r.id == combined_id)
+                    .map(|r| (*g, r.clone()))
+            })
+            .or_else(|| {
+                data.combined_actions()
+                    .iter()
+                    .find(|r| r.id == combined_id)
+                    .map(|r| (data.game(), r.clone()))
+            })
+            .ok_or(SpellError::UnknownSpell)?;
+
+        let is_alive = |slot: usize| {
+            self.actor(slot).is_some_and(|actor| {
+                actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+            })
+        };
+
+        // Native `0x4f0360` (`SelectCombinedTargets`):
+        // 0 = single ally, 1 = all living allies, 2 = single enemy (fallback boss/highest HP), 3 = all living enemies.
+        let targets: Vec<usize> = match rule.target_mode {
+            0 => initial_target
+                .filter(|&t| t < 5 && is_alive(t))
+                .into_iter()
+                .collect(),
+            1 => (0..5).filter(|&t| is_alive(t)).collect(),
+            2 => {
+                let picked =
+                    initial_target.filter(|&t| (5..ACTOR_SLOTS).contains(&t) && is_alive(t));
+                let target = picked.or_else(|| {
+                    (5..ACTOR_SLOTS).filter(|&t| is_alive(t)).max_by_key(|&t| {
+                        let actor = self.actor(t).unwrap();
+                        (i32::from(actor.is_boss), actor.vitals.current.hp)
+                    })
+                });
+                target.into_iter().collect()
+            }
+            3 => (5..ACTOR_SLOTS).filter(|&t| is_alive(t)).collect(),
+            _ => vec![],
+        };
+
+        let mut report_targets = Vec::with_capacity(targets.len());
+        for target in targets {
+            let calc_amount = |this: &mut Self| -> i32 {
+                let mut total: i32 = 0;
+                for &role in &rule.roles {
+                    if role == 0 {
+                        continue;
+                    }
+                    if let Some(slot) = Self::combined_role_slot(game, role) {
+                        total = total.wrapping_add(this.calc_physical_damage_4ef7e0(slot, target));
+                    }
+                }
+                total = total.wrapping_mul(2);
+                // Native `0x4f2861..0x4f28fb`: ±10% variance via `round_ties_even(total * 0.1)`.
+                let span = native_integer((total as f32) * 0.1f32).abs();
+                if span != 0 {
+                    let delta = (this.rng.next_u15() as i32) % span;
+                    let sign = this.rng.next_u15() & 0x3ff;
+                    if sign >= 512 {
+                        total = total.wrapping_add(delta);
+                    } else {
+                        total = total.wrapping_sub(delta);
+                    }
+                }
+                total.abs()
+            };
+
+            let hp_change = if rule.amounts[0] != 0 {
+                let mag = calc_amount(self);
+                let delta = if rule.amounts[0] > 0 {
+                    mag
+                } else {
+                    mag.wrapping_neg()
+                };
+                self.apply_hp_with_notices(target, delta, source as i32, visible[target], publish)
+            } else {
+                0
+            };
+            let qi_change = if rule.amounts[1] != 0 {
+                let mag = calc_amount(self);
+                let delta = if rule.amounts[1] > 0 {
+                    mag
+                } else {
+                    mag.wrapping_neg()
+                };
+                self.actors[target]
+                    .as_mut()
+                    .unwrap()
+                    .vitals
+                    .change_qi_with_notices(delta, visible[target], |n| publish(target, n))
+            } else {
+                0
+            };
+            let mp_change = if rule.amounts[2] != 0 {
+                let mag = calc_amount(self);
+                let delta = if rule.amounts[2] > 0 {
+                    mag
+                } else {
+                    mag.wrapping_neg()
+                };
+                self.actors[target]
+                    .as_mut()
+                    .unwrap()
+                    .vitals
+                    .change_mp_with_notices(delta, visible[target], |n| publish(target, n))
+            } else {
+                0
+            };
+            report_targets.push(CombinedTargetReport {
+                target,
+                hp_change,
+                qi_change,
+                mp_change,
+            });
+        }
+        Ok(CombinedActionReport {
+            combined_id,
+            targets: report_targets,
+        })
+    }
+
     fn resolve_physical_effect_with_notices(
         &mut self,
         source: usize,
@@ -1021,39 +1229,7 @@ impl BattleState {
             evaded = false;
         }
         report.evaded = evaded;
-        let mut delta = if defender.vitals.invulnerable {
-            0
-        } else {
-            let mut delta = physical_base_delta(
-                attacker.level,
-                attacker.effective_attack(),
-                defender.effective_defense(),
-                Some(&mut self.rng),
-            );
-            if attacker.reduced_pattern {
-                let offset = (self.rng.next_u15() % 5) as i32;
-                let percent = if self.rng.next_u15() % 1024 >= 512 {
-                    100 + offset
-                } else {
-                    100 - offset
-                };
-                delta = delta.wrapping_mul(percent - 45) / 100;
-            }
-            let adjustment = elemental_adjustment(&attacker.element_table, &defender.element_table);
-            delta = native_integer(
-                (f64::from(delta) * (1.0 - f64::from(0.05f32) * f64::from(adjustment))) as f32,
-            );
-            if source < 5 && attacker.hit_divisor > 1 {
-                delta /= attacker.hit_divisor;
-            }
-            if attacker.double_damage {
-                delta = delta.wrapping_mul(2);
-            }
-            if delta >= 0 {
-                delta = (self.rng.next_u15() % 5 + 1) as i32;
-            }
-            delta
-        };
+        let mut delta = self.calc_physical_damage_4ef7e0(source, target);
         if evaded || delta >= 0 {
             report.outcome = AttackOutcome::Miss;
             return Ok(report);
@@ -3008,6 +3184,7 @@ mod tests {
             formations: [6, 1, 2, 0],
             weapons: [5, 2, 6, 0],
             conditions: [0, 20, 21, -1],
+            ..Default::default()
         };
         for physical in [false, true] {
             for magical in [false, true] {
@@ -4836,5 +5013,122 @@ mod tests {
             .resolve_player_item(0, 6404, SpellTargets::Single(0), &mut inv, &data)
             .unwrap();
         assert_eq!(r4.targets[0].hp_change, 50);
+    }
+
+    #[test]
+    fn combined_action_resolves_targets_and_damage_like_native_4f2800() {
+        use fileformats::pal3::gdb::CombinedActionDefinition;
+        let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
+            crate::openpal3::loaders::stats::test_data(),
+            vec![
+                // target_mode 3 (all enemies), HP damage (-1)
+                CombinedActionDefinition {
+                    name: "AllEnemyDmg".into(),
+                    id: 501,
+                    action: 0,
+                    roles: [101, 104, 0, 0],
+                    target_mode: 3,
+                    amounts: [-1, 0, 0],
+                    ..Default::default()
+                },
+                // target_mode 2 (single enemy with fallback to boss/highest HP), HP damage (-1)
+                CombinedActionDefinition {
+                    name: "SingleEnemyBoss".into(),
+                    id: 502,
+                    action: 0,
+                    roles: [101, 0, 0, 0],
+                    target_mode: 2,
+                    amounts: [-1, 0, 0],
+                    ..Default::default()
+                },
+                // target_mode 1 (all allies), HP+MP heal (+1, 0, +1)
+                CombinedActionDefinition {
+                    name: "AllAllyHeal".into(),
+                    id: 503,
+                    action: 0,
+                    roles: [101, 104, 0, 0],
+                    target_mode: 1,
+                    amounts: [1, 0, 1],
+                    ..Default::default()
+                },
+                // target_mode 0 (single ally), Qi restore (0, +1, 0)
+                CombinedActionDefinition {
+                    name: "SingleAllyQi".into(),
+                    id: 504,
+                    action: 0,
+                    roles: [101, 0, 0, 0],
+                    target_mode: 0,
+                    amounts: [0, 1, 0],
+                    ..Default::default()
+                },
+            ],
+        );
+
+        let mut actors = std::array::from_fn(|_| None);
+        let mut a0 = actor();
+        a0.vitals.current.hp = 500;
+        a0.vitals.current.mp = 100;
+        a0.vitals.current.qi = 10;
+        a0.vitals.maximum.hp = 2000;
+        a0.vitals.maximum.mp = 1000;
+        a0.vitals.maximum.qi = 100;
+        let mut a1 = a0.clone();
+        a1.role_id = Some(104);
+        a0.role_id = Some(101);
+        let mut e5 = actor();
+        e5.vitals.current.hp = 3000;
+        e5.vitals.maximum.hp = 3000;
+        let mut e6 = actor();
+        e6.vitals.current.hp = 2500;
+        e6.vitals.maximum.hp = 2500;
+        e6.is_boss = true;
+        actors[0] = Some(a0);
+        actors[1] = Some(a1);
+        actors[5] = Some(e5);
+        actors[6] = Some(e6);
+
+        let mut battle =
+            BattleState::new(actors, Opening::PartyReady, 1, 0).with_combined_actions(&data);
+
+        // target_mode 3: hits both living enemies (5 and 6) for negative HP delta.
+        let r1 = battle
+            .resolve_combined_action(0, 501, Some(5), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(
+            r1.targets.iter().map(|t| t.target).collect::<Vec<_>>(),
+            vec![5, 6]
+        );
+        assert!(r1.targets.iter().all(|t| t.hp_change < 0));
+
+        // target_mode 2 with ally initial_target (0): native 0x4f0360 falls back to boss (slot 6).
+        let r2 = battle
+            .resolve_combined_action(0, 502, Some(0), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(r2.targets.len(), 1);
+        assert_eq!(r2.targets[0].target, 6);
+        assert!(r2.targets[0].hp_change < 0);
+
+        // target_mode 1: heals HP and MP on all living allies (0 and 1).
+        let r3 = battle
+            .resolve_combined_action(0, 503, None, [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(
+            r3.targets.iter().map(|t| t.target).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert!(
+            r3.targets
+                .iter()
+                .all(|t| t.hp_change > 0 && t.mp_change > 0 && t.qi_change == 0)
+        );
+
+        // target_mode 0: restores Qi on single ally (slot 1).
+        let r4 = battle
+            .resolve_combined_action(0, 504, Some(1), [true; ACTOR_SLOTS], &data)
+            .unwrap();
+        assert_eq!(r4.targets.len(), 1);
+        assert_eq!(r4.targets[0].target, 1);
+        assert!(r4.targets[0].qi_change > 0);
+        assert_eq!(r4.targets[0].hp_change, 0);
     }
 }

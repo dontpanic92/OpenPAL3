@@ -9299,18 +9299,11 @@ mod tests {
                     assert!(context.render().total_vtx_count > 0);
                     assert!(panel.pending.is_none());
                 }
-                let blocked = case["eligible"] == true;
-                assert_eq!(panel.spell, (!blocked).then_some(spell), "{case} {size:?}");
-                assert_eq!(panel.selecting_spell, blocked);
+                let eligible = case["eligible"] == true;
+                assert_eq!(panel.spell, Some(spell), "{case} {size:?}");
+                assert!(!panel.selecting_spell);
                 let queued = commands.queue_player_spell(0, spell, SpellTargets::Single(5), &data);
-                if blocked {
-                    assert_eq!(
-                        queued,
-                        Err(CommandError::UnsupportedCombinedAction(combined))
-                    );
-                } else {
-                    assert!(queued.is_ok());
-                }
+                let id = queued.unwrap();
                 let meter = commands.battle().timeline().meter(0).unwrap();
                 assert_eq!(
                     (meter.ready, meter.action, meter.preparing, meter.held()),
@@ -9318,6 +9311,23 @@ mod tests {
                 );
                 assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 1000);
                 assert_eq!(commands.battle().party_magic().unwrap(), &magic);
+                let events = commands.advance_to(0.).unwrap();
+                if eligible {
+                    assert_eq!(
+                        events,
+                        vec![super::super::commands::CommandEvent::CombinedReady {
+                            id,
+                            source: 0,
+                            combined_id: combined,
+                        }]
+                    );
+                } else {
+                    assert!(events.iter().any(|event| matches!(
+                        event,
+                        super::super::commands::CommandEvent::SpellPreparing { id: started, .. }
+                            if *started == id
+                    )));
+                }
             }
         }
     }

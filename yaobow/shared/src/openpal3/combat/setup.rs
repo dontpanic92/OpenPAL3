@@ -139,6 +139,7 @@ impl BattleSetup {
             );
             actor.normal_attack = definition.normal_attack;
             actor.role_id = Some(id);
+            actor.is_boss = definition.model.starts_with(['B', 'b']);
             actor.qi_gain = definition.qi_gain;
             actor.poison_immune =
                 definition.status_immune || definition.model.starts_with(['B', 'b']);
@@ -350,6 +351,7 @@ mod tests {
                 formations: [0; 4],
                 weapons: [0; 4],
                 conditions: [-1; 4],
+                ..Default::default()
             }],
         );
         let mut state = PersistentState::new("OpenPAL3".into());

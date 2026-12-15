@@ -4078,16 +4078,11 @@ mod tests {
                     assert!(host.ui.take_pending().is_none());
                 }
                 let eligible = case["eligible"] == true;
-                assert_eq!(host.ui.selecting_scene_target(), !eligible);
+                assert!(host.ui.selecting_scene_target());
                 let result = host
                     .commands
                     .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE);
-                if eligible {
-                    assert_eq!(result, Err(CommandError::UnsupportedCombinedAction(508)));
-                    assert!(host.commands.ready_actors().any(|slot| slot == 0));
-                } else {
-                    assert!(result.is_ok());
-                }
+                assert!(result.is_ok());
                 let meter = host.commands.battle().timeline().meter(0).unwrap();
                 assert_eq!((meter.ready, meter.action, meter.held()), (11500, 0, true));
                 assert!(host.melees.iter().all(Option::is_none));
@@ -4095,6 +4090,23 @@ mod tests {
                     host.commands.battle().actor(5).unwrap().vitals.current.hp,
                     10000
                 );
+                let id = result.unwrap();
+                let events = host.commands.advance_to(0.).unwrap();
+                if eligible {
+                    assert_eq!(
+                        events,
+                        vec![CommandEvent::CombinedReady {
+                            id,
+                            source: 0,
+                            combined_id: 508,
+                        }]
+                    );
+                } else {
+                    assert!(matches!(
+                        events.as_slice(),
+                        [CommandEvent::Started { id: started, .. }] if *started == id
+                    ));
+                }
             }
         }
     }
@@ -10043,6 +10055,51 @@ impl BattlePresentationHost {
                     if self.queued[source] == Some(id) =>
                 {
                     self.queued[source] = None;
+                }
+                CommandEvent::CombinedReady {
+                    id,
+                    source,
+                    combined_id,
+                } if self.queued[source] == Some(id) => {
+                    self.queued[source] = None;
+                    let data = self.ui.spell_data_ref().cloned().ok_or_else(|| {
+                        anyhow::anyhow!("Combined action resolution missing StatsData")
+                    })?;
+                    let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
+                    let groups = &mut self.groups;
+                    let feedbacks = &mut self.feedbacks;
+                    self.commands
+                        .resolve_combined_action_command_with_notices(
+                            id,
+                            &data,
+                            visible,
+                            |root, target, notice| {
+                                publish_feedback_group(groups, feedbacks, root, target, notice, now)
+                            },
+                        )
+                        .map_err(|error| {
+                            anyhow::anyhow!("Combined action resolution failed: {error:?}")
+                        })?;
+                    if let Some(rule) = data
+                        .combined_actions()
+                        .iter()
+                        .find(|rule| rule.id == combined_id && !rule.name.is_empty())
+                    {
+                        if let Some((prev_source, prev_text, prev_start, mut prev_banner)) =
+                            self.flee_banner.take()
+                        {
+                            let step = prev_banner.advance(now, prev_start, 3.0, true, false);
+                            self.ui.apply_banner_text(prev_source, &prev_text, step);
+                        }
+                        let caption = rule.name.clone();
+                        let mut banner = super::spell_name::SpellName::default();
+                        let step = banner.advance(now, now, 3.0, false, false);
+                        self.ui.apply_banner_text(source, &caption, step);
+                        if !step.finished {
+                            self.flee_banner = Some((source, caption, now, banner));
+                        }
+                    }
+                    self.apply_death_presentations()?;
                 }
                 _ => bail!("Unexpected command in physical presentation host"),
             }

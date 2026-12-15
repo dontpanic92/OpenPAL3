@@ -140,6 +140,11 @@ pub enum CommandEvent {
         id: ActionId,
         source: usize,
     },
+    CombinedReady {
+        id: ActionId,
+        source: usize,
+        combined_id: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,6 +200,13 @@ enum CommandKind {
     Item,
     Skill,
     MagicSword,
+    Combined,
+}
+
+#[derive(Clone, Copy)]
+struct PendingCombined {
+    combined_id: u32,
+    initial_target: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -250,6 +262,7 @@ struct PendingCommand {
     flee: Option<FleePhase>,
     item: Option<PendingItem>,
     skill: Option<PendingSkill>,
+    combined: Option<PendingCombined>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -535,9 +548,6 @@ impl BattleCommands {
         if !self.battle.actor(target).unwrap().vitals.enabled {
             return Err(CommandError::Attack(AttackError::InvalidTarget));
         }
-        if let Some(id) = self.battle.unsupported_attack_redirect(source) {
-            return Err(CommandError::UnsupportedCombinedAction(id));
-        }
         let actor = self.battle.actor(source).unwrap();
         if markers.is_none() && source < 5 && actor.hit_divisor > 1 {
             return Err(CommandError::UnsupportedMultiHit);
@@ -741,9 +751,57 @@ impl BattleCommands {
             }
         };
         let id = self.insert_command(source, target, CommandKind::Skill)?;
+        self.battle.bind_combined_actions(data);
         let slot = self.find(id)?;
         self.queue.command_mut(slot).skill = Some(PendingSkill { skill_id, targets });
         Ok(id)
+    }
+
+    pub fn resolve_combined_action_command(
+        &mut self,
+        id: ActionId,
+        data: &crate::openpal3::loaders::stats::StatsData,
+    ) -> Result<super::battle::CombinedActionReport, CommandError> {
+        self.resolve_combined_action_command_with_notices(
+            id,
+            data,
+            [true; ACTOR_SLOTS],
+            |_, _, _| false,
+        )
+    }
+
+    pub(super) fn resolve_combined_action_command_with_notices(
+        &mut self,
+        id: ActionId,
+        data: &crate::openpal3::loaders::stats::StatsData,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+    ) -> Result<super::battle::CombinedActionReport, CommandError> {
+        let slot = self.find(id)?;
+        let command = self.queue[slot].unwrap();
+        if command.kind != CommandKind::Combined {
+            return Err(CommandError::WrongCommand);
+        }
+        if !command.started {
+            return Err(CommandError::NotStarted);
+        }
+        let pending = command.combined.ok_or(CommandError::WrongCommand)?;
+        let queue = &mut self.queue;
+        let report = self
+            .battle
+            .resolve_combined_action_with_notices(
+                command.source,
+                pending.combined_id,
+                pending.initial_target,
+                visible,
+                data,
+                &mut |target, notice| publish(queue, target, notice),
+            )
+            .map_err(CommandError::Spell)?;
+        self.battle.timeline_mut().reset_progress(command.source);
+        self.battle.timeline_mut().hold_actor(command.source, false);
+        self.queue.set(slot, None);
+        Ok(report)
     }
 
     pub fn resolve_player_skill_command(
@@ -954,15 +1012,9 @@ impl BattleCommands {
     fn validate_player_spell_owner(
         &self,
         source: usize,
-        spell_id: u32,
-        data: &crate::openpal3::loaders::stats::StatsData,
+        _spell_id: u32,
+        _data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<(), CommandError> {
-        if let Some(id) = self
-            .battle
-            .unsupported_spell_redirect(source, spell_id, data)
-        {
-            return Err(CommandError::UnsupportedCombinedAction(id));
-        }
         if self.source_busy(source) {
             return Err(CommandError::Busy);
         }
@@ -1260,6 +1312,9 @@ impl BattleCommands {
                 }
                 continue;
             }
+            if command.kind == CommandKind::Combined {
+                continue;
+            }
             if command.kind == CommandKind::Skill {
                 if !command.started {
                     let can_use = self.battle.actor(command.source).is_some_and(|actor| {
@@ -1273,6 +1328,29 @@ impl BattleCommands {
                         items.push(RootScanItem::Event(CommandEvent::SkillCancelled {
                             id: command.id,
                             source: command.source,
+                        }));
+                    } else if let Some(combined_id) = command.skill.and_then(|skill| {
+                        self.battle
+                            .unsupported_action_redirect(command.source, skill.skill_id)
+                    }) {
+                        let initial_target = command.skill.and_then(|skill| match skill.targets {
+                            SpellTargets::Single(target) => Some(target),
+                            SpellTargets::Group(_) => None,
+                        });
+                        self.battle.timeline_mut().hold_actor(command.source, true);
+                        self.battle.timeline_mut().reset_progress(command.source);
+                        command.kind = CommandKind::Combined;
+                        command.skill = None;
+                        command.combined = Some(PendingCombined {
+                            combined_id,
+                            initial_target,
+                        });
+                        command.started = true;
+                        self.queue.set(slot, Some(command));
+                        items.push(RootScanItem::Event(CommandEvent::CombinedReady {
+                            id: command.id,
+                            source: command.source,
+                            combined_id,
                         }));
                     } else {
                         self.battle.timeline_mut().hold_actor(command.source, true);
@@ -1336,7 +1414,8 @@ impl BattleCommands {
                 | CommandKind::Flee
                 | CommandKind::Item
                 | CommandKind::Skill
-                | CommandKind::MagicSword => {
+                | CommandKind::MagicSword
+                | CommandKind::Combined => {
                     unreachable!()
                 }
             };
@@ -1350,8 +1429,23 @@ impl BattleCommands {
                 continue;
             }
             if command.kind == CommandKind::Attack {
-                if let Some(id) = self.battle.unsupported_attack_redirect(command.source) {
-                    return Err(CommandError::UnsupportedCombinedAction(id));
+                if let Some(combined_id) = self.battle.unsupported_attack_redirect(command.source) {
+                    self.battle.timeline_mut().hold_actor(command.source, true);
+                    self.battle.timeline_mut().reset_progress(command.source);
+                    command.kind = CommandKind::Combined;
+                    command.combined = Some(PendingCombined {
+                        combined_id,
+                        initial_target: Some(command.target),
+                    });
+                    command.started = true;
+                    command.captured_turn = self.processed_turns[command.source];
+                    self.queue.set(slot, Some(command));
+                    items.push(RootScanItem::Event(CommandEvent::CombinedReady {
+                        id: command.id,
+                        source: command.source,
+                        combined_id,
+                    }));
+                    continue;
                 }
             }
             self.battle
@@ -1380,7 +1474,8 @@ impl BattleCommands {
                 | CommandKind::Flee
                 | CommandKind::Item
                 | CommandKind::Skill
-                | CommandKind::MagicSword => {
+                | CommandKind::MagicSword
+                | CommandKind::Combined => {
                     unreachable!()
                 }
             }
@@ -1426,11 +1521,30 @@ impl BattleCommands {
             SpellPhase::Preparing => {}
         }
         if !command.started {
-            if let Some(id) = self
+            if let Some(combined_id) = self
                 .battle
                 .unsupported_action_redirect(command.source, spell.spell_id)
             {
-                return Err(CommandError::UnsupportedCombinedAction(id));
+                let initial_target = match spell.targets {
+                    SpellTargets::Single(target) => Some(target),
+                    SpellTargets::Group(_) => None,
+                };
+                self.battle.timeline_mut().hold_actor(command.source, true);
+                self.battle.timeline_mut().reset_progress(command.source);
+                command.kind = CommandKind::Combined;
+                command.spell = None;
+                command.combined = Some(PendingCombined {
+                    combined_id,
+                    initial_target,
+                });
+                command.started = true;
+                self.queue.set(slot, Some(command));
+                items.push(RootScanItem::Event(CommandEvent::CombinedReady {
+                    id: command.id,
+                    source: command.source,
+                    combined_id,
+                }));
+                return Ok(());
             }
             let meter = self.battle.timeline().meter(command.source).unwrap();
             if meter.ready < READY_THRESHOLD {
@@ -1619,6 +1733,10 @@ impl BattleCommands {
             CommandKind::Skill | CommandKind::MagicSword => match command.skill.unwrap().targets {
                 SpellTargets::Single(target) => std::array::from_fn(|slot| slot == target),
                 SpellTargets::Group(mask) => mask,
+            },
+            CommandKind::Combined => match command.combined.and_then(|c| c.initial_target) {
+                Some(target) => std::array::from_fn(|slot| slot == target),
+                None => [false; ACTOR_SLOTS],
             },
         })
     }
@@ -2267,6 +2385,7 @@ impl BattleCommands {
                 flee: None,
                 item: None,
                 skill: None,
+                combined: None,
             }),
         );
         Ok(id)
@@ -2461,12 +2580,15 @@ mod tests {
         let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
             crate::openpal3::loaders::stats::test_data(),
             vec![CombinedActionDefinition {
+                name: "Combo508".into(),
                 id: 508,
                 action: 0,
                 roles: [101, 104, 106, 107],
                 formations: [1, 2, 3, 4],
                 weapons: [2, 6, 5, 3],
                 conditions: [0, 26, 26, 26],
+                target_mode: 3,
+                amounts: [-1, 0, 0],
             }],
         );
         let original = battle();
@@ -2487,32 +2609,48 @@ mod tests {
             BattleState::new(actors, Opening::PartyReady, 1, 0).with_combined_actions(&data),
         );
         assert!(commands.set_selection_source(Some(0)));
-        let seed = commands.battle().rng().state();
-        assert_eq!(
-            commands.queue_attack(0, 5),
-            Err(CommandError::UnsupportedCombinedAction(508))
-        );
-        assert!(!commands.source_busy(0));
-        assert_eq!(commands.battle().rng().state(), seed);
-        assert_eq!(
-            commands.battle().timeline().meter(0).unwrap().ready,
-            READY_THRESHOLD
-        );
-        assert!(commands.battle().timeline().meter(0).unwrap().held());
-        assert!(super::super::ui::BattleUi::attack_targets(&commands, 0).is_empty());
-
-        assert!(commands.battle.set_poison(3, 0, false).unwrap());
+        assert_eq!(commands.battle().unsupported_attack_redirect(0), Some(508));
         let id = commands.queue_attack(0, 5).unwrap();
-        assert!(commands.battle.set_poison(3, 0, true).unwrap());
+        let events = commands.advance_to(0.).unwrap();
         assert_eq!(
-            commands.advance_to(0.),
-            Err(CommandError::UnsupportedCombinedAction(508))
+            events,
+            vec![CommandEvent::CombinedReady {
+                id,
+                source: 0,
+                combined_id: 508,
+            }]
         );
-        assert_eq!(
-            commands.battle().timeline().meter(0).unwrap().ready,
-            READY_THRESHOLD
+        let report = commands.resolve_combined_action_command(id, &data).unwrap();
+        assert_eq!(report.combined_id, 508);
+        assert_eq!(report.targets.len(), 1);
+        assert_eq!(report.targets[0].target, 5);
+        assert!(report.targets[0].hp_change < 0);
+        assert!(!commands.source_busy(0));
+
+        // Re-check when condition is toggled off before start: runs normal attack and does not redirect after start.
+        let mut commands = BattleCommands::new(
+            BattleState::new(
+                std::array::from_fn(|slot| {
+                    if slot < 4 || slot == 5 {
+                        let mut actor = original.actor(0).unwrap().clone();
+                        if slot < 4 {
+                            actor.formation = slot as i32 + 1;
+                            actor.weapon_subtype = [2, 6, 5, 3][slot];
+                            actor.poison.active[0] = slot > 0 && slot != 3;
+                        }
+                        Some(actor)
+                    } else {
+                        None
+                    }
+                }),
+                Opening::PartyReady,
+                1,
+                0,
+            )
+            .with_combined_actions(&data),
         );
-        assert!(commands.battle.set_poison(3, 0, false).unwrap());
+        assert!(commands.set_selection_source(Some(0)));
+        let id = commands.queue_attack(0, 5).unwrap();
         let events = commands.advance_to(0.).unwrap();
         assert!(
             matches!(events.as_slice(), [CommandEvent::Started { id: started, .. }] if *started == id)
@@ -2854,12 +2992,15 @@ mod tests {
         let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
             party_spell_data(),
             vec![CombinedActionDefinition {
+                name: "Combo501".into(),
                 id: 501,
                 action: 301,
                 roles: [101, 102, 0, 0],
                 formations: [0; 4],
                 weapons: [0; 4],
                 conditions: [-1, 26, -1, -1],
+                target_mode: 2,
+                amounts: [-1, 0, 0],
             }],
         );
         for rank in [0, 3] {
@@ -2868,33 +3009,42 @@ mod tests {
             actors[4] = actors[0].clone();
             actors[4].as_mut().unwrap().poison.active[0] = true;
             let mut commands = BattleCommands::new(
-                BattleState::new(actors, Opening::PartyReady, 6, 200)
-                    .with_party_magic(baseline.battle().party_magic().unwrap().clone()),
+                BattleState::new(actors.clone(), Opening::PartyReady, 6, 200)
+                    .with_party_magic(baseline.battle().party_magic().unwrap().clone())
+                    .with_combined_actions(&data),
             );
             commands.set_running(true);
             assert!(commands.set_selection_source(Some(0)));
-            let seed = commands.battle().rng().state();
+            let id = commands
+                .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+                .unwrap();
+            let events = commands.advance_to(0.).unwrap();
             assert_eq!(
-                commands.queue_player_spell(0, 301, SpellTargets::Single(5), &data),
-                Err(CommandError::UnsupportedCombinedAction(501))
+                events,
+                vec![CommandEvent::CombinedReady {
+                    id,
+                    source: 0,
+                    combined_id: 501,
+                }]
             );
-            assert!(!commands.source_busy(0));
-            assert_eq!(commands.battle().rng().state(), seed);
+            let report = commands.resolve_combined_action_command(id, &data).unwrap();
+            assert_eq!(report.combined_id, 501);
+            assert_eq!(report.targets.len(), 1);
+            assert!(report.targets[0].hp_change < 0);
+            assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, 100);
+
+            // Already-started cast is not redirected if partner meets condition mid-preparation.
+            let mut commands = BattleCommands::new(
+                BattleState::new(actors, Opening::PartyReady, 6, 200)
+                    .with_party_magic(baseline.battle().party_magic().unwrap().clone())
+                    .with_combined_actions(&data),
+            );
+            commands.set_running(true);
+            assert!(commands.set_selection_source(Some(0)));
             assert!(commands.battle.set_poison(4, 0, false).unwrap());
             let id = commands
                 .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
                 .unwrap();
-            assert!(commands.battle.set_poison(4, 0, true).unwrap());
-            assert_eq!(
-                commands.advance_to(0.),
-                Err(CommandError::UnsupportedCombinedAction(501))
-            );
-            let meter = commands.battle().timeline().meter(0).unwrap();
-            assert_eq!(
-                (meter.ready, meter.action, meter.preparing, meter.held()),
-                (READY_THRESHOLD, 0, false, true)
-            );
-            assert!(commands.battle.set_poison(4, 0, false).unwrap());
             assert!(
                 commands
                     .advance_to(0.)
@@ -5304,6 +5454,7 @@ mod tests {
                     flee: None,
                     item: None,
                     skill: None,
+                    combined: None,
                 }),
             );
             commands.advance_to(0.0).unwrap();
