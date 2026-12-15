@@ -2019,6 +2019,9 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
 - Enemy AI (`ai.rs`) now tolerates `vitals.removed` (escaped) actors and
   remaps enemy spell `7711` (`0x1e1f`) via native `0x4d9c7f -> 0x4fb6b0` to
   `[207, 215, 232, 224, 240]`, accepted by `validate_enemy_spell`.
+- Persistent party poisons now copy into battle on entry (`0x4ed3d8..0x4ed40e`,
+  removing `SetupError::UnsupportedConditions`) and write back to
+  `PersistentState` on settlement (`0x4ed800..0x4ed861`).
 Full live windowed/GPU acceptance and remaining encounter/movement ownership remain open.
 
 

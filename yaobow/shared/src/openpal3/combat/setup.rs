@@ -20,7 +20,6 @@ use crate::openpal3::{
 pub enum SetupError {
     UnknownRole(u32),
     UnknownEquipment(u32),
-    UnsupportedConditions,
     UnsupportedBoss,
 }
 
@@ -182,14 +181,15 @@ impl BattleSetup {
             if !party.contains(role as i32) {
                 continue;
             }
-            if character.poisons().iter().any(|&value| value != 0) {
-                return Err(SetupError::UnsupportedConditions);
-            }
             let mut actor = PhysicalActor::new(
                 character.level(),
                 stats.attributes(role as i32, data).unwrap(),
                 character.current(),
             );
+            // Native 0x4ed3d8..0x4ed40e: copy persistent party poisons directly into battle flags.
+            for (index, &value) in character.poisons().iter().enumerate() {
+                actor.poison.active[index] = value != 0;
+            }
             actor.reduced_pattern = reduced;
             actor.hit_divisor = weapon.hit_divisor.max(1);
             actor.weapon_subtype = weapon.subtype;
@@ -496,10 +496,10 @@ mod tests {
     }
 
     #[test]
-    fn setup_rejects_unknown_data_and_unsupported_poison_without_changing_world_stats() {
+    fn setup_rejects_unknown_data_without_changing_world_stats() {
         let data = crate::openpal3::loaders::stats::test_data();
         let party = PartyState::default();
-        let mut stats = StatsState::default();
+        let stats = StatsState::default();
         let build = |stats: &StatsState, enemies| {
             BattleSetup::new(
                 &party,
@@ -522,13 +522,35 @@ mod tests {
             build(&stats, [None; 6]),
             Err(SetupError::UnknownEquipment(82101))
         ));
+    }
+
+    #[test]
+    fn party_poisons_copy_into_battle_like_native_4ed3d8() {
+        let data = crate::openpal3::loaders::stats::test_data();
+        let party = PartyState::default();
+        let mut stats = StatsState::default();
+        for role in 0..5 {
+            for slot in 0..6 {
+                stats.set_equipment(role, slot, None, &data);
+            }
+        }
         stats.set_poison(0, 0, 1);
-        let before = stats.clone();
-        assert!(matches!(
-            build(&stats, [None; 6]),
-            Err(SetupError::UnsupportedConditions)
-        ));
-        assert_eq!(stats, before);
+        stats.set_poison(0, 3, 1);
+        let setup = BattleSetup::new(
+            &party,
+            &stats,
+            &MagicState::default(),
+            &data,
+            [None; 6],
+            Opening::Normal,
+            CombatRng::new(6),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            setup.battle.actor(0).unwrap().poison.active,
+            [true, false, false, true, false]
+        );
     }
 
     #[derive(Deserialize)]

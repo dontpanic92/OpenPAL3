@@ -356,6 +356,14 @@ impl BattleSettlement {
             // Native 0x4ed680 recomputes equipment maxima but retains the
             // copied current values, even after loot changes equipment.
             staged.stats_mut().set_battle_resources(role, resources);
+            // Native 0x4ed800..0x4ed861: write back battle poison flags to persistent party stats.
+            if let Some(actor) = battle.actor(role) {
+                for (index, &active) in actor.poison.active.iter().enumerate() {
+                    staged
+                        .stats_mut()
+                        .set_poison(role as i32, index, u8::from(active));
+                }
+            }
         }
         staged.set_battle_money(battle.money().wrapping_add(report.money_gained));
         Ok(Self {
@@ -581,6 +589,10 @@ mod tests {
         assert_eq!(ko.earned_experience, 0);
         let report = plan.commit(&mut state).unwrap();
         assert_eq!(report.result_cards[1].unwrap(), ko);
+        assert_eq!(
+            state.stats().character(0).unwrap().poisons(),
+            &[0, 0, 0, 1, 0]
+        );
         assert_eq!(state.stats().character(1).unwrap().current().hp, 1);
         assert_eq!(battle.actor(1).unwrap().vitals.current.hp, 0);
         for (outcome, available) in [
