@@ -233,8 +233,10 @@ pub fn build_snapshot(ctx: &Pal5DispatchCtx) -> StateSnapshot {
         if let Some(pos) = context.leader_position() {
             snap.leader_pos = pos;
         }
-        snap.script_running =
-            !context.is_finished() && (context.is_script_active() || context.is_movie_playing());
+        snap.script_running = !context.is_finished()
+            && (context.is_script_active()
+                || context.is_movie_playing()
+                || context.is_battle_active());
         snap.movie_playing = context.is_movie_playing();
         if let Some((speaker, text)) = context.dialog_text() {
             snap.dialog.open = true;

@@ -40,6 +40,16 @@ function ui.Dialog(a, b, c, d, e, f)
   end
 end
 
+function ui.Dialog_t(a, b, c, d, e, f)
+  return ui.Dialog(a, b, c, d, e, f)
+end
+
+local raw_battle_begin = battle.Begin
+function battle.Begin(map_id, team_id)
+  raw_battle_begin(map_id, team_id)
+  global.Wait(0)
+end
+
 function global.WaitForNpcPos(handle, x, z)
   while __pal5_npc_at(handle, x, 0, z) == 0 do global.Wait(0.05) end
 end
@@ -272,10 +282,11 @@ extern "C" fn pal5_player_get_weapon_model_id(state: *mut lua_State) -> i32 {
 
 extern "C" fn pal5_battle_begin(state: *mut lua_State) -> i32 {
     unsafe {
-        let battle_id = lua50_32_sys::lua_tonumber(state, 1) as i32;
-        let arg2 = lua50_32_sys::lua_tonumber(state, 2) as i32;
+        let context = borrow_ctx!(state);
+        let battle_map_id = lua50_32_sys::lua_tonumber(state, 1);
+        let team_id = lua50_32_sys::lua_tonumber(state, 2);
         lua50_32_sys::lua_settop(state, 0);
-        log::info!("PAL5: battle.Begin({battle_id}, {arg2}) [stubbed until combat bridge]");
+        context.borrow_mut().battle_begin(battle_map_id, team_id);
     }
     0
 }
@@ -389,6 +400,9 @@ pub fn create_lua_vm(
     cmd!(vm, "player", "Remove", player_remove, a: number);
     cmd!(vm, "player", "IsPlayerInTeam", player_is_in_team, a: number => num);
     cmd!(vm, "player", "GetItemCount", player_get_item_count, a: number => num);
+    cmd!(vm, "player", "AddItem", player_add_item, a: number, b: number);
+    cmd!(vm, "player", "AddMoney", player_add_money, a: number);
+    cmd!(vm, "player", "AddMagic", player_add_magic, a: number);
     vm.register_namespaced(
         "player",
         "GetWeaponModelID",
@@ -425,6 +439,8 @@ pub fn create_lua_vm(
         a: number, b: number, c: number, d: number, e: number, f: number);
     cmd!(vm, "camera", "ChangeCameraStaticEye", camera_change_static_eye,
         a: number, b: number, c: number, d: number, e: number, f: number);
+    cmd!(vm, "camera", "ChangeCameraStaticToNpc", camera_change_static_to_npc,
+        a: number, b: number, c: number, d: number, e: number, f: number, g: number);
     cmd!(vm, "camera", "ChangeCameraPath", camera_change_path, a: string, b: string);
     cmd!(vm, "camera", "ChangeCameraFixDegree", camera_change_fix_degree, a: number, b: number, c: number);
     cmd!(vm, "camera", "Save", camera_save);
@@ -443,6 +459,8 @@ pub fn create_lua_vm(
 
     // ---- ui ----
     cmd!(vm, "ui", "Dialog", ui_dialog,
+        a: number, b: number, c: number, d: number, e: number, f: number);
+    cmd!(vm, "ui", "Dialog_t", ui_dialog_t,
         a: number, b: number, c: number, d: number, e: number, f: number);
     cmd!(vm, "ui", "Message", ui_message, t: string);
     cmd!(vm, "ui", "CloseStartMenu", ui_close_start_menu);
@@ -473,11 +491,8 @@ const STUBS: &[(&str, &str)] = &[
     // global extras.
     ("global", "SetMotionSpeed"),
     // player grants / stats.
-    ("player", "AddItem"),
-    ("player", "AddMagic"),
     ("player", "AddEquip"),
     ("player", "AddFormula"),
-    ("player", "AddMoney"),
     ("player", "ChangeMP"),
     ("player", "ChangeHP"),
     // npc AI / collision / attachments.
@@ -492,13 +507,11 @@ const STUBS: &[(&str, &str)] = &[
     ("npc", "AddRefItem"),
     ("npc", "RemoveRefItem"),
     // camera extras.
-    ("camera", "ChangeCameraStaticToNpc"),
     ("camera", "Shake"),
     // map / effect / ui extras.
     ("map", "CreateNameSE"),
     ("effect", "SetFilterTexture"),
     ("ui", "MirrorPic"),
-    ("ui", "Dialog_t"),
     ("ui", "AddQuest"),
     ("ui", "FinishQuest"),
     ("ui", "PopoChoose"),

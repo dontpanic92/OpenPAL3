@@ -76,6 +76,17 @@ pub struct MapBlock {
     pub alp: Option<fileformats::pal5::alp::AlpFile>,
 }
 
+/// One encounter row from `/Config/Data/mstteam.xml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BattleTeam {
+    pub id: u32,
+    pub start_script: Option<u32>,
+    pub end_script: Option<u32>,
+    pub fail_script: Option<u32>,
+    pub monsters: Vec<u32>,
+    pub name: String,
+}
+
 pub struct AssetLoader {
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
@@ -84,6 +95,7 @@ pub struct AssetLoader {
     npc_names: HashMap<i32, String>,
     map_names: HashMap<i32, String>,
     map_scripts: HashMap<i32, u32>,
+    battle_teams: HashMap<u32, BattleTeam>,
     strings: HashMap<i32, String>,
     music_paths: HashMap<i32, String>,
     sound_paths: HashMap<i32, String>,
@@ -99,6 +111,7 @@ impl AssetLoader {
         let npc_models = load_npc_models(&vfs);
         let npc_names = load_npc_names(&vfs);
         let (map_names, map_scripts) = load_map_info(&vfs);
+        let battle_teams = load_battle_teams(&vfs);
         let strings = load_strings(&vfs);
         let music_paths = load_path_list(&vfs, "/Config/Data/music.lst");
         let sound_paths = load_path_list(&vfs, "/Config/Data/sound.lst");
@@ -111,6 +124,7 @@ impl AssetLoader {
             npc_names,
             map_names,
             map_scripts,
+            battle_teams,
             strings,
             music_paths,
             sound_paths,
@@ -330,6 +344,10 @@ impl AssetLoader {
 
     pub fn map_script_id(&self, map_id: i32) -> Option<u32> {
         self.map_scripts.get(&map_id).copied()
+    }
+
+    pub fn battle_team(&self, team_id: u32) -> Option<&BattleTeam> {
+        self.battle_teams.get(&team_id)
     }
 
     pub fn string(&self, string_id: i32) -> Option<&str> {
@@ -577,6 +595,47 @@ fn parse_map_info(text: &str) -> (HashMap<i32, String>, HashMap<i32, u32>) {
     (maps, scripts)
 }
 
+fn load_battle_teams(vfs: &MiniFs) -> HashMap<u32, BattleTeam> {
+    let Ok(raw) = vfs.read_to_end("/Config/Data/mstteam.xml") else {
+        return HashMap::new();
+    };
+    parse_mstteam_xml(&decode_gbk(raw))
+}
+
+fn parse_mstteam_xml(text: &str) -> HashMap<u32, BattleTeam> {
+    let mut teams = HashMap::new();
+    for line in text.lines() {
+        let Some(id) = xml_attr(line, "编号").and_then(|v| v.parse::<u32>().ok()) else {
+            continue;
+        };
+        let parse_opt_u32 = |attr: &str| {
+            xml_attr(line, attr)
+                .filter(|v| !v.is_empty())
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|&v| v > 0)
+        };
+        let mut monsters = Vec::new();
+        for key in ["怪物1", "怪物2", "怪物3", "怪物4", "怪物5"] {
+            if let Some(m) = parse_opt_u32(key) {
+                monsters.push(m);
+            }
+        }
+        let name = xml_attr(line, "组成").unwrap_or_default();
+        teams.insert(
+            id,
+            BattleTeam {
+                id,
+                start_script: parse_opt_u32("开始脚本"),
+                end_script: parse_opt_u32("结束脚本"),
+                fail_script: parse_opt_u32("失败脚本"),
+                monsters,
+                name,
+            },
+        );
+    }
+    teams
+}
+
 fn load_strings(vfs: &MiniFs) -> HashMap<i32, String> {
     let Ok(raw) = vfs.read_to_end("/Config/Data/str.xml") else {
         return HashMap::new();
@@ -815,5 +874,19 @@ scriptID=1118
         assert_eq!(maps.get(&24).map(String::as_str), Some("kuangfengzhai"));
         assert_eq!(scripts.get(&24), Some(&1118));
         assert!(!maps.contains_key(&12));
+    }
+
+    #[test]
+    fn parse_mstteam_xml_extracts_story_scripts_and_monsters() {
+        let xml = r#"<data>
+<row 编号="501" 开始脚本="16501" 结束脚本="7003" 失败脚本="7003" 怪物1="6101" 怪物2="6121" 怪物3="" 组成="猴子剧情" />
+</data>"#;
+        let teams = parse_mstteam_xml(xml);
+        let team = teams.get(&501).expect("team 501");
+        assert_eq!(team.start_script, Some(16501));
+        assert_eq!(team.end_script, Some(7003));
+        assert_eq!(team.fail_script, Some(7003));
+        assert_eq!(team.monsters, vec![6101, 6121]);
+        assert_eq!(team.name, "猴子剧情");
     }
 }

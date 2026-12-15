@@ -106,6 +106,16 @@ struct SavedCamera {
     mode: CameraMode,
 }
 
+#[derive(Clone, Debug)]
+struct ActiveBattle {
+    battle_map_id: i32,
+    team_id: u32,
+    team_name: String,
+    monsters: Vec<u32>,
+    end_script: Option<u32>,
+    fail_script: Option<u32>,
+}
+
 pub struct Pal5ScriptContext {
     asset_loader: Rc<AssetLoader>,
     script_index: Rc<ScriptIndex>,
@@ -120,6 +130,9 @@ pub struct Pal5ScriptContext {
     current_map_id: Option<i32>,
 
     flags: HashMap<i32, i32>,
+    inventory: HashMap<i32, i32>,
+    money: i32,
+    magics: Vec<i32>,
     npcs: HashMap<i32, Npc>,
     players: HashMap<i32, ComRc<IEntity>>,
     party: Vec<i32>,
@@ -132,6 +145,7 @@ pub struct Pal5ScriptContext {
 
     map_events: Vec<MapEvent>,
     interactables: Vec<Interactable>,
+    active_battle: Option<ActiveBattle>,
 
     cam_eye: Vec3,
     cam_look: Vec3,
@@ -191,6 +205,9 @@ impl Pal5ScriptContext {
             scene_loaded: false,
             current_map_id: None,
             flags: HashMap::new(),
+            inventory: HashMap::new(),
+            money: 0,
+            magics: Vec::new(),
             npcs: HashMap::new(),
             players: HashMap::new(),
             party: Vec::new(),
@@ -202,6 +219,7 @@ impl Pal5ScriptContext {
             player_anim: None,
             map_events: Vec::new(),
             interactables: Vec::new(),
+            active_battle: None,
             cam_eye: Vec3::new(0.0, 0.0, 0.0),
             cam_look: Vec3::new(0.0, 0.0, 1.0),
             cam_mode: CameraMode::Static,
@@ -344,6 +362,62 @@ impl Pal5ScriptContext {
         if let Some(target) = self.player_move_target.take() {
             self.apply_player_position(target);
         }
+        if self.active_battle.is_some() {
+            self.finish_battle(true);
+        }
+    }
+
+    pub fn is_battle_active(&self) -> bool {
+        self.active_battle.is_some()
+    }
+
+    pub fn battle_begin(&mut self, battle_map_id: f64, team_id: f64) {
+        let battle_map_id = battle_map_id as i32;
+        let team_id = team_id.max(0.0) as u32;
+        let team = self.asset_loader.battle_team(team_id).cloned();
+        let (team_name, monsters, end_script, fail_script) = match team {
+            Some(t) => (t.name, t.monsters, t.end_script, t.fail_script),
+            None => (format!("Team {team_id}"), Vec::new(), None, None),
+        };
+        log::info!(
+            "PAL5: battle.Begin(map={}, team={} '{}', monsters={:?}, end={:?}, fail={:?})",
+            battle_map_id,
+            team_id,
+            team_name,
+            monsters,
+            end_script,
+            fail_script
+        );
+        self.player_control = false;
+        self.active_battle = Some(ActiveBattle {
+            battle_map_id,
+            team_id,
+            team_name,
+            monsters,
+            end_script,
+            fail_script,
+        });
+    }
+
+    pub fn finish_battle(&mut self, won: bool) {
+        let Some(battle) = self.active_battle.take() else {
+            return;
+        };
+        let next_script = if won {
+            battle.end_script
+        } else {
+            battle.fail_script.or(battle.end_script)
+        };
+        log::info!(
+            "PAL5: battle {} (team {}) finished (won={}), next_script={:?}",
+            battle.team_name,
+            battle.team_id,
+            won,
+            next_script
+        );
+        if let Some(sid) = next_script {
+            self.queue_script(sid);
+        }
     }
 
     /// Per-frame update (runs every frame, even while sleeping).
@@ -361,6 +435,7 @@ impl Pal5ScriptContext {
         let free_roam = self.player_control
             && !self.script_active
             && self.dialog.is_none()
+            && self.active_battle.is_none()
             && !self.is_movie_playing();
         if free_roam {
             self.update_player_exploration(delta_sec);
@@ -387,6 +462,55 @@ impl Pal5ScriptContext {
         self.update_video();
         self.update_wide_screen();
         self.update_dialog();
+        self.update_battle();
+    }
+
+    fn update_battle(&mut self) {
+        let Some(battle) = self.active_battle.clone() else {
+            return;
+        };
+        let mut outcome: Option<bool> = None;
+        if self.anykey_latch {
+            outcome = Some(true);
+        }
+        let ui = self.ui.ui();
+        let [w, h] = ui.io().display_size;
+        ui.window("pal5_battle_bridge")
+            .position([w * 0.5, h * 0.5], imgui::Condition::Always)
+            .position_pivot([0.5, 0.5])
+            .always_auto_resize(true)
+            .movable(false)
+            .resizable(false)
+            .collapsible(false)
+            .title_bar(false)
+            .bg_alpha(0.92)
+            .build(|| {
+                let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
+                ui.text_colored([1.0, 0.85, 0.3, 1.0], "PAL5 Battle Encounter");
+                ui.separator();
+                let title = if battle.team_name.is_empty() {
+                    format!("Team #{}", battle.team_id)
+                } else {
+                    format!("{} (Team #{})", battle.team_name, battle.team_id)
+                };
+                ui.text(&title);
+                ui.text(format!(
+                    "Arena Map #{} | Enemies: {}",
+                    battle.battle_map_id,
+                    battle.monsters.len(),
+                ));
+                ui.spacing();
+                if ui.button("Win Battle [Space / Enter]") {
+                    outcome = Some(true);
+                }
+                ui.same_line();
+                if ui.button("Lose Battle") {
+                    outcome = Some(false);
+                }
+            });
+        if let Some(won) = outcome {
+            self.finish_battle(won);
+        }
     }
 
     pub fn is_movie_playing(&self) -> bool {
@@ -1123,8 +1247,26 @@ impl Pal5ScriptContext {
         self.party.contains(&(role_id as i32)) as i32 as f64
     }
 
-    pub fn player_get_item_count(&mut self, _item_id: f64) -> f64 {
-        0.0
+    pub fn player_get_item_count(&mut self, item_id: f64) -> f64 {
+        *self.inventory.get(&(item_id as i32)).unwrap_or(&0) as f64
+    }
+
+    pub fn player_add_item(&mut self, item_id: f64, count: f64) {
+        let id = item_id as i32;
+        let delta = count as i32;
+        let entry = self.inventory.entry(id).or_insert(0);
+        *entry = (*entry + delta).max(0);
+    }
+
+    pub fn player_add_money(&mut self, amount: f64) {
+        self.money = (self.money + amount as i32).max(0);
+    }
+
+    pub fn player_add_magic(&mut self, magic_id: f64) {
+        let id = magic_id as i32;
+        if !self.magics.contains(&id) {
+            self.magics.push(id);
+        }
     }
 
     // ---- command handlers: npc -----------------------------------
@@ -1482,6 +1624,31 @@ impl Pal5ScriptContext {
         self.camera_change_static(ex, ey, ez, lx, ly, lz);
     }
 
+    pub fn camera_change_static_to_npc(
+        &mut self,
+        handle: f64,
+        ex: f64,
+        ey: f64,
+        ez: f64,
+        ox: f64,
+        oy: f64,
+        oz: f64,
+    ) {
+        let target = self
+            .npcs
+            .get(&(handle as i32))
+            .map(|npc| npc.entity.transform().borrow().position())
+            .unwrap_or(self.player_pos);
+        self.camera_change_static(
+            ex,
+            ey,
+            ez,
+            target.x as f64 + ox,
+            target.y as f64 + oy,
+            target.z as f64 + oz,
+        );
+    }
+
     pub fn camera_reset_lerp(&mut self, ms: f64) {
         self.pending_lerp_ms = ms as f32;
     }
@@ -1566,6 +1733,18 @@ impl Pal5ScriptContext {
             side: DialogSide::Left,
             expression: 0,
         });
+    }
+
+    pub fn ui_dialog_t(
+        &mut self,
+        string_id: f64,
+        sound_id: f64,
+        side: f64,
+        speaker: f64,
+        expression: f64,
+        arg6: f64,
+    ) {
+        self.ui_dialog(string_id, sound_id, side, speaker, expression, arg6);
     }
 
     pub fn ui_set_dialog_font_size(&mut self, size: f64) {
