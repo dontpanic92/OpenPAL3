@@ -167,6 +167,14 @@ struct ActionPose {
     visuals: Vec<ActionVisualStage>,
 }
 
+/// Active Combined Action stage hold matching native `0x4ff3d0` (setup) and
+/// `0x4ff740` (restore), keeping the battle timeline paused until all
+/// participant action poses finish.
+struct CombinedLayoutHold {
+    participants: Vec<usize>,
+    hid_slot10: bool,
+}
+
 /// Native skill clip selection:
 /// - PAL3 (`0x50f0b2`): `4101` (`0x1005`) plays `skill2` (`z10`); all others play `skill1` (`z09`).
 /// - PAL3A (`0x502bc5`): `4106` (`0x100a`) plays `skill2` (`z18`), `4506` (`0x119a`) plays `z171`,
@@ -280,6 +288,7 @@ pub struct BattlePresentationHost {
     guards: [Option<GuardPresentation>; ACTOR_SLOTS],
     casts: [Option<CastingPresentation>; ACTOR_SLOTS],
     action_poses: [Option<ActionPose>; ACTOR_SLOTS],
+    combined_layout: Option<CombinedLayoutHold>,
     trial_casting: Option<(
         std::rc::Rc<crate::openpal3::loaders::stats::StatsData>,
         std::rc::Rc<fileformats::pal3::effect_link::EffectLinks>,
@@ -350,6 +359,7 @@ impl BattlePresentationHost {
             guards: std::array::from_fn(|_| None),
             casts: std::array::from_fn(|_| None),
             action_poses: std::array::from_fn(|_| None),
+            combined_layout: None,
             trial_casting: None,
             effects: None,
             actor_tasks: std::array::from_fn(|_| ActorTaskQueue::default()),
@@ -808,7 +818,8 @@ impl BattlePresentationHost {
         self.ui.draw_feedbacks(ui, &self.feedback_draws);
         self.sync_selection_hold();
         if source_cancelled {
-            self.commands.set_paused(self.round_limit_reached);
+            self.commands
+                .set_paused(self.round_limit_reached || self.combined_layout.is_some());
         }
         self.sync_selected_actor_highlights(self.ui.selected_scene_actors(&self.commands));
         for (slot, selected) in self
@@ -1534,8 +1545,9 @@ impl BattlePresentationHost {
         self.dispatch_pending_ui_command(&mut report);
         self.dispatch_ready_ai_turns();
         self.sync_selection_hold();
-        self.commands
-            .set_paused(self.ui.is_open() || self.round_limit_reached);
+        self.commands.set_paused(
+            self.ui.is_open() || self.round_limit_reached || self.combined_layout.is_some(),
+        );
         items.extend(
             self.commands
                 .expire_defends_for_mode(self.turns_allowed)
@@ -2286,6 +2298,11 @@ impl BattlePresentationHost {
         let clips = self.commands.battle().action_clips();
         let primary_target =
             (combined_report.targets.len() == 1).then(|| combined_report.targets[0].target);
+        let hid_slot10 = self.arena.apply_combined_action_layout(
+            self.commands.battle(),
+            combined_report.target_mode,
+            primary_target,
+        );
         self.start_action_pose(
             source,
             clips.magic,
@@ -2299,6 +2316,23 @@ impl BattlePresentationHost {
             if participant != source {
                 self.start_participant_action_pose(participant, clips.magic, Some(clips.skill1));
             }
+        }
+        let mut hold_slots = combined_report.participants.clone();
+        if !hold_slots.contains(&source) {
+            hold_slots.push(source);
+        }
+        if hold_slots
+            .iter()
+            .any(|&slot| self.action_poses[slot].is_some())
+        {
+            self.combined_layout = Some(CombinedLayoutHold {
+                participants: hold_slots,
+                hid_slot10,
+            });
+            self.commands.set_paused(true);
+        } else {
+            self.arena
+                .restore_combined_action_layout(self.commands.battle(), hid_slot10);
         }
         let damaged: Vec<usize> = combined_report
             .targets
@@ -2479,6 +2513,16 @@ impl BattlePresentationHost {
                 self.action_poses[slot] = None;
             }
         }
+        if let Some(layout) = &self.combined_layout
+            && layout
+                .participants
+                .iter()
+                .all(|&slot| self.action_poses[slot].is_none())
+        {
+            let layout = self.combined_layout.take().unwrap();
+            self.arena
+                .restore_combined_action_layout(self.commands.battle(), layout.hid_slot10);
+        }
         Ok(())
     }
 
@@ -2487,6 +2531,10 @@ impl BattlePresentationHost {
     }
 
     fn prepare_victory_cleanup(&mut self) -> Result<()> {
+        if let Some(layout) = self.combined_layout.take() {
+            self.arena
+                .restore_combined_action_layout(self.commands.battle(), layout.hid_slot10);
+        }
         if self.victory_opacity.is_some() {
             return Ok(());
         }

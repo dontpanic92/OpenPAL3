@@ -8442,10 +8442,13 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
     let mut enemy5 = party0.clone();
     enemy5.role_id = Some(enemy_role.id);
     enemy5.formation = 1;
+    let mut enemy10 = enemy5.clone();
+    enemy10.formation = 6;
     let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
     actors[0] = Some(party0);
     actors[1] = Some(party1);
     actors[5] = Some(enemy5);
+    actors[10] = Some(enemy10);
     let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
     // Use a 2-role attack-triggered combined action for party slots 0 (101) and 1 (104).
     let rule = fileformats::pal3::gdb::CombinedActionDefinition {
@@ -8469,6 +8472,7 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
     formation[0] = Some(1);
     formation[1] = Some(2);
     formation[5] = Some(1);
+    formation[10] = Some(6);
     let mut arena = BattleArena::load(
         &assets,
         &config,
@@ -8501,6 +8505,14 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
                 .unwrap(),
         )
         .unwrap();
+    arena
+        .add_actor(
+            10,
+            assets
+                .load_role(&enemy_role.model, "z03", "pal3_combo_enemy10".into(), true)
+                .unwrap(),
+        )
+        .unwrap();
     let entry = EntryCamera::load(&assets).unwrap();
     let mut host = BattlePresentationHost::new(arena, commands, entry).unwrap();
     host.arena.scene.load();
@@ -8518,10 +8530,19 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
     let _ = host.advance(1. / 60.).unwrap();
     host.arena.scene.update(1. / 60.);
 
+    let enemy5_rest = host.arena.rest_positions[5].unwrap();
+    let enemy_center = host.arena.center_enemy_position();
+    assert!(
+        (enemy5_rest.x - enemy_center.x).abs() > 1.0
+            || (enemy5_rest.z - enemy_center.z).abs() > 1.0
+    );
+    assert!(host.arena.actor(10).unwrap().visible());
+
     let combo_id = host.commands.queue_attack(0, 5).unwrap();
     host.queued[0] = Some(combo_id);
     let mut saw_primary = false;
     let mut saw_secondary = false;
+    let mut saw_relocated_and_paused = false;
     for _ in 0..600 {
         let _ = host.advance(1. / 60.).unwrap();
         let role0 = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
@@ -8532,8 +8553,22 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
         if role1.inner::<RoleController>().active_animation_name() == "z06" {
             saw_secondary = true;
         }
+        if host.combined_layout.is_some() {
+            let pos5 = host.arena.actor(5).unwrap().transform().borrow().position();
+            if (pos5.x - enemy_center.x).abs() < 1e-3
+                && (pos5.z - enemy_center.z).abs() < 1e-3
+                && !host.arena.actor(10).unwrap().visible()
+                && host.commands.battle().timeline().paused()
+            {
+                saw_relocated_and_paused = true;
+            }
+        }
         host.arena.scene.update(1. / 60.);
-        if saw_primary && saw_secondary && !host.has_pending_presentations() {
+        if saw_primary
+            && saw_secondary
+            && saw_relocated_and_paused
+            && !host.has_pending_presentations()
+        {
             break;
         }
     }
@@ -8541,6 +8576,21 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
     assert!(
         saw_secondary,
         "secondary combined-action participant must play z06"
+    );
+    assert!(
+        saw_relocated_and_paused,
+        "native 0x4ff3d0 must relocate single enemy target to center slot 10, hide slot 10, and pause timeline"
+    );
+    assert!(host.combined_layout.is_none());
+    let restored_pos5 = host.arena.actor(5).unwrap().transform().borrow().position();
+    assert!(
+        (restored_pos5.x - enemy5_rest.x).abs() < 1e-3
+            && (restored_pos5.z - enemy5_rest.z).abs() < 1e-3,
+        "native 0x4ff740 must restore enemy slot 5 to its rest position after combo"
+    );
+    assert!(
+        host.arena.actor(10).unwrap().visible(),
+        "native 0x4ff740 must unhide slot 10 after combo"
     );
     assert!(!host.has_pending_presentations());
     assert!(host.blocked().is_none());

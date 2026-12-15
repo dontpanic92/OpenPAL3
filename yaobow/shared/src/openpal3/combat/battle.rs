@@ -502,6 +502,7 @@ pub struct CombinedTargetReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CombinedActionReport {
     pub combined_id: u32,
+    pub target_mode: u8,
     pub participants: Vec<usize>,
     pub targets: Vec<CombinedTargetReport>,
 }
@@ -1311,6 +1312,7 @@ impl BattleState {
         }
         Ok(CombinedActionReport {
             combined_id,
+            target_mode: rule.target_mode,
             participants,
             targets: report_targets,
         })

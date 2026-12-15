@@ -325,6 +325,97 @@ impl BattleArena {
         }
     }
 
+    /// Native `0x4ff3d0` (Combined Action stage setup):
+    /// - Snaps every living party member (`0..5`) to its formation coordinate and rest yaw.
+    /// - For single-enemy Combined Actions (`target_mode == 2`) targeting an enemy slot other
+    ///   than center slot `10`, hides slot `10` (if valid and visible) and moves `target` to
+    ///   slot `10`'s center init position (`enemy_positions[5]`).
+    /// Returns `true` if slot `10` was hidden and must be restored on completion.
+    pub(super) fn apply_combined_action_layout(
+        &mut self,
+        battle: &super::battle::BattleState,
+        target_mode: u8,
+        primary_target: Option<usize>,
+    ) -> bool {
+        for slot in 0..5 {
+            let Some(actor) = battle.actor(slot) else {
+                continue;
+            };
+            if !actor.vitals.enabled
+                || actor.vitals.removed
+                || actor.vitals.current.hp <= 0
+                || !(1..=6).contains(&actor.formation)
+            {
+                continue;
+            }
+            let pos = self.party_positions[(actor.formation - 1) as usize];
+            if let Some(entity) = &self.actors[slot] {
+                let transform = entity.transform();
+                let mut transform = transform.borrow_mut();
+                transform.clear_rotation().set_position(&pos);
+                apply_heading(&mut transform, rest_yaw(slot));
+            }
+        }
+        let mut hid_slot10 = false;
+        if target_mode == 2
+            && let Some(target) = primary_target
+            && (5..ACTOR_SLOTS).contains(&target)
+            && target != 10
+        {
+            let center = self.enemy_positions[5];
+            if let Some(slot10_actor) = battle.actor(10)
+                && slot10_actor.vitals.enabled
+                && !slot10_actor.vitals.removed
+                && let Some(slot10_entity) = &self.actors[10]
+            {
+                slot10_entity.transform().borrow_mut().set_position(&center);
+                slot10_entity.set_visible(false);
+                hid_slot10 = true;
+            }
+            if let Some(target_entity) = &self.actors[target] {
+                target_entity.transform().borrow_mut().set_position(&center);
+            }
+        }
+        hid_slot10
+    }
+
+    /// Native `0x4ff740` (Combined Action stage restore):
+    /// - Restores every valid, non-removed actor (`0..11`) to its rest position and rest yaw.
+    /// - Unhides slot `10` if it was hidden during single-enemy target relocation.
+    pub(super) fn restore_combined_action_layout(
+        &mut self,
+        battle: &super::battle::BattleState,
+        unhide_slot10: bool,
+    ) {
+        for slot in 0..ACTOR_SLOTS {
+            let Some(actor) = battle.actor(slot) else {
+                continue;
+            };
+            if !actor.vitals.enabled || actor.vitals.removed {
+                continue;
+            }
+            if let (Some(pos), Some(entity)) = (self.rest_positions[slot], &self.actors[slot]) {
+                let transform = entity.transform();
+                let mut transform = transform.borrow_mut();
+                transform.clear_rotation().set_position(&pos);
+                apply_heading(&mut transform, rest_yaw(slot));
+            }
+        }
+        if unhide_slot10
+            && let Some(slot10_actor) = battle.actor(10)
+            && slot10_actor.vitals.enabled
+            && !slot10_actor.vitals.removed
+            && let Some(slot10_entity) = &self.actors[10]
+        {
+            slot10_entity.set_visible(true);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn center_enemy_position(&self) -> Vec3 {
+        self.enemy_positions[5]
+    }
+
     /// Install an ordinary-entry role in its real resting loop and native pose.
     pub fn add_actor(&mut self, slot: usize, entity: ComRc<IEntity>) -> Result<()> {
         let position = self
