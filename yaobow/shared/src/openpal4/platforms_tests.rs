@@ -350,7 +350,7 @@ fn original_m14_transport_buttons_use_real_meshes_and_physical_interaction_gates
             "running group"
         );
         for _ in 0..15 {
-            let events = program.borrow_mut().advance(&entity, 0.25);
+            let events = program.borrow_mut().advance(&entity, 0.25, false);
             if events.iter().any(|event| {
                 matches!(
                     event,

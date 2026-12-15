@@ -7486,4 +7486,46 @@ pose persistence with `effect_activations: {}` (nonstored `dust01..04`
 excluded), and zero `H_077`/error/panic log lines. Owned process, temporary
 save slot 98, and session artifacts were removed.
 
+### M14 Effect Walls (`H_187`) and `M14/3` Flat Controllers (`ctrl_flat01`/`ctrl_flat02`, `flat01`/`flat02`)
+
+`world_effect.rs` and `effect_particles.rs` now host stored `H_187` effect
+walls (`wallA..wallF` in `M14/3`), and `flat_motion.rs`, `mechanisms.rs`,
+`traversal_controller.rs`, `vm_context.rs`, and `director.rs` admit and execute
+the complete `M14/3` floating-platform controllers:
+
+- **`H_187` particle walls (`effect_particles.rs`, `world_effect.rs`):**
+  `ParticleSpec` supports cylinder emission (`EmitAreaKind::Cylinder`),
+  additive blending (`BlendMode::Additive`), XZ velocity axis (`axis_xz`),
+  vertical gravity (`gravity`), `emit_gap >= 0`, and optional rotation/color
+  keys. `WallHost` hosts the two continuous `H_187` emitters (`lz1`, `lz2`,
+  `HY\spark2.dds`, `STORE=1`, `EFFECT_TIMES=-1`) with pre-allocated billboard
+  buffers, `effect_activations` save/restore, and clean unload retirement.
+- **`flat01`/`flat02` 6-task motion (`flat_motion.rs`, `mechanisms.rs`):**
+  Admits the `[16, 0, 0, 15, 15, 15]` `FLOAT` program (`touch_type=0`,
+  `STORE=1`), running two timed `Task 0` rise legs with non-looping
+  `WE136` / `WJ048` (`move_sound_time=1`, verified at `pal4_dump.exe`
+  `0x0059521d..0x00595248`: `< 0` clamps to `0` infinite loop, `1` plays once)
+  followed by three `Task 15` deactivations (`wallA..wallC` / `wallD..wallF`),
+  with full cursor/pose save-restore.
+- **`ctrl_flat01`/`ctrl_flat02` 9-task controllers (`traversal_controller.rs`,
+  `vm_context.rs`, `director.rs`):** Admits `[13, 16, 0, 11, 17, 12, 15, 2, 14]`
+  (`TraversalKind::Flat`), supporting both `wait_mode=1` (`ctrl_flat01`) and
+  `wait_mode=2` (`ctrl_flat02`) `Task 17` (`touch_other_wait=1`), per-controller
+  sound looping (`WE016` `sound_time=1` vs `we016` `sound_time=-1`), `Task 15`
+  stored dummy-flag activation (`flag01`/`flag02`, persisted via
+  `flag_activations`), and `Task 2` `func7002` dispatch via
+  `vm.start_task_script`, with fail-closed preflight checking the linked
+  `FlatMotion`, all three wall targets, both flat sounds, camera, and script.
+
+Validation: `effect_particles` (5/5), `world_effect` (7/7),
+`traversal_controller` (4/4 including original `M14/3` GOB/CAM/CSB), and full
+`shared` (`--no-default-features --features pal4`) tests pass; `yaobow` builds
+cleanly. Live authenticated `M14/3` acceptance verified `ctrl_flat01`
+(`Y -51.95 -> -55.95`, `flat01` `Y -357.04 -> -316.04`, `wallA..C` disabled),
+`ctrl_flat02` (`Y -57.34 -> -59.34`, `flat02` `Y -362.04 -> -316.04`,
+`wallD..F` disabled), save/reload persistence of all 12 objects, single-use
+exhaustion (`HTTP 409` on re-interact), and zero error/panic log lines. Owned
+process, temporary save slot 98, and session artifacts were removed.
+
+
 

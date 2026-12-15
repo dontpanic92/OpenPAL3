@@ -153,6 +153,7 @@ pub struct Pal4VmContext {
     camera_run_generation: u64,
     object_camera: Option<ObjectCameraTask>,
     traversal_controller: Option<TraversalRun>,
+    pending_task_scripts: Vec<String>,
 
     /// Plot fast-forward toggle, driven by the PAL4 debug overlay.
     /// `Cell` so the `&self` script continuations (giWait / giTalk /
@@ -286,6 +287,7 @@ impl Pal4VmContext {
             camera_run_generation: 0,
             object_camera: None,
             traversal_controller: None,
+            pending_task_scripts: Vec::new(),
             scene,
             dialog_box: DialogBox::new(ui),
             fast_forward: Cell::new(false),
@@ -660,6 +662,7 @@ impl Pal4VmContext {
             self.persist_traversal_controller(&object);
             self.persist_static_activation(&object);
             self.persist_effect_activation(&object);
+            self.persist_flag_activation(&object);
             self.persist_model_activation(&object);
         }
     }
@@ -672,6 +675,7 @@ impl Pal4VmContext {
         self.persist_object_motion(&entity);
         self.persist_static_activation(&entity);
         self.persist_effect_activation(&entity);
+        self.persist_flag_activation(&entity);
         self.persist_model_activation(&entity);
         true
     }
@@ -1386,6 +1390,7 @@ impl Pal4VmContext {
         self.restore_fixed_platforms();
         self.restore_static_activations();
         self.restore_effect_activations();
+        self.restore_flag_activations();
         self.restore_item_callback_visibility();
         self.restore_traversal_controllers();
         self.script_music_active = false;
@@ -1499,6 +1504,10 @@ impl Pal4VmContext {
         self.start_camera_run(name);
     }
 
+    pub(crate) fn take_pending_task_scripts(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_task_scripts)
+    }
+
     fn prepare_traversal_controller(&self, entity: &ComRc<IEntity>) -> bool {
         use super::{object_component::Pal4ObjectComponent, scene::object_component};
         let Some(component) = object_component(entity) else {
@@ -1512,13 +1521,64 @@ impl Pal4VmContext {
         if !controller.render_ready || !component.platform.get() {
             return false;
         }
-        let target = self.scene.borrow().get_object(&controller.target_name);
+        let scene = self.scene.borrow();
+        let target = scene.get_object(&controller.target_name);
         if !target
             .as_ref()
             .is_some_and(super::mechanisms::activation_target)
         {
             return false;
         }
+        if let Some(linked_name) = controller.linked_name() {
+            let Some(linked) = scene.get_object(linked_name) else {
+                return false;
+            };
+            if !linked.enabled() {
+                return false;
+            }
+            let Some(linked_component) = object_component(&linked) else {
+                return false;
+            };
+            let linked_component = linked_component.inner::<Pal4ObjectComponent>();
+            let Some(motion) = linked_component.motion.as_ref() else {
+                return false;
+            };
+            let motion = motion.borrow();
+            let (Some(wall_targets), Some(flat_sounds)) =
+                (motion.flat_targets(), motion.flat_sounds())
+            else {
+                return false;
+            };
+            if !linked_component.platform.get()
+                || !linked_component.active.get()
+                || !motion.render_ready
+                || !wall_targets.iter().all(|name| {
+                    scene
+                        .get_object(name)
+                        .as_ref()
+                        .is_some_and(super::mechanisms::activation_target)
+                })
+                || !flat_sounds
+                    .into_iter()
+                    .all(|sound| self.loader.load_sound(sound, "wav").is_ok())
+            {
+                return false;
+            }
+        }
+        if let Some(script_name) = controller.script_name() {
+            let Some(module) = scene.module.as_ref() else {
+                return false;
+            };
+            if !module
+                .borrow()
+                .functions
+                .iter()
+                .any(|f| f.name == script_name && f.param_types.is_empty())
+            {
+                return false;
+            }
+        }
+        drop(scene);
         let session = self.session.borrow();
         let Ok(data) = self.loader.load_camera_data(
             &controller.camera_name,
@@ -1603,7 +1663,7 @@ impl Pal4VmContext {
             match self.play_sound_internal(
                 &controller.sound_name,
                 radiance::audio::Codec::Wav,
-                true,
+                controller.sound_looping,
             ) {
                 Ok(source) => controller.sound_source = Some(source),
                 Err(error) => log::warn!("PAL4 traversal sound: {error:#}"),
@@ -1634,7 +1694,13 @@ impl Pal4VmContext {
             self.persist_traversal_controller(&entity);
             return;
         }
-        let events = controller.borrow_mut().advance(&entity, delta);
+        let linked_running = controller
+            .borrow()
+            .linked_name()
+            .is_some_and(|name| self.object_motion_running(name));
+        let events = controller
+            .borrow_mut()
+            .advance(&entity, delta, linked_running);
         for event in events {
             match event {
                 TraversalEvent::Lock => {
@@ -1665,6 +1731,17 @@ impl Pal4VmContext {
                     }
                     self.persistent_state_mut().set_camera_target(Some(target));
                 }
+                TraversalEvent::TouchOther(linked_name) => {
+                    if !self.start_flat_motion(&linked_name) {
+                        self.cancel_traversal_controller();
+                        break;
+                    }
+                    log::debug!(
+                        "PAL4 traversal triggered linked platform: {} -> {}",
+                        entity.name(),
+                        linked_name
+                    );
+                }
                 TraversalEvent::Activate => {
                     let target = controller.borrow().target_name.clone();
                     if !self.activate_object(&target, true) {
@@ -1677,6 +1754,9 @@ impl Pal4VmContext {
                     let mode = self.persistent_state().camera_mode().unwrap_or(0);
                     self.persistent_state_mut().set_camera_mode(mode);
                     self.seek_camera_to(self.leader_pos());
+                }
+                TraversalEvent::Script(script_name) => {
+                    self.pending_task_scripts.push(script_name);
                 }
                 TraversalEvent::Unlock => {
                     self.persistent_state_mut().set_camera_auto_seek(true);

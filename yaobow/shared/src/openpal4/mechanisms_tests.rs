@@ -1408,6 +1408,7 @@ fn motion() -> ObjectMotion {
         linear: None,
         sequential: None,
         quake: None,
+        flat: None,
         progress: MotionProgress {
             active: true,
             visible: true,
@@ -1418,6 +1419,7 @@ fn motion() -> ObjectMotion {
             rollback: None,
             sequential: None,
             quake: None,
+            flat: None,
         },
     }
 }

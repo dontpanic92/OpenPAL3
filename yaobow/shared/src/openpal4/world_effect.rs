@@ -575,7 +575,9 @@ impl DustDefinition {
             let definition =
                 ParticleDefinition::from_node(node).context("unsupported H_077 particle")?;
             let (tex, _) = texture(&definition.texture_path)?;
-            let mat = ParticleDefinition::material(tex).context("unsupported effect renderer")?;
+            let mat = definition
+                .material(tex)
+                .context("unsupported effect renderer")?;
             particles.push(definition);
             particle_materials.push(mat);
         }
@@ -952,6 +954,263 @@ impl DustHost {
     }
 }
 
+fn metadata_h187(entry: &GobEntry, kind: u32) -> bool {
+    let int = |key| {
+        entry
+            .get_property(key)
+            .or_else(|| entry.get_parameter(key))
+            .and_then(GobProperty::value_i32)
+    };
+    kind == GobObjectType::EFFECT
+        && (entry.flags == [1, 1, 0] || entry.flags == [1, 0, 0])
+        && entry
+            .position
+            .iter()
+            .chain(&entry.rotation)
+            .all(|value| value.is_finite())
+        && entry
+            .get_parameter(Effect::NAME)
+            .and_then(GobProperty::value_string)
+            == Some("H_187")
+        && int(Effect::TIMES) == Some(-1)
+        && int(Effect::SAVER) == Some(0)
+        && int(Effect::DISTANCE_CLIP) == Some(1)
+        && int(Fixed::STORE) == Some(1)
+        && int(Fixed::HIDE) == Some(0)
+        && int(Fixed::CLIP) == Some(1)
+        && int(Fixed::CAMERA_COLLIDE) == Some(0)
+}
+
+struct WallDefinition {
+    particles: [ParticleDefinition; 3],
+    particle_materials: [MaterialDef; 3],
+}
+
+impl WallDefinition {
+    fn load(loader: &AssetLoader) -> anyhow::Result<Self> {
+        let file = EftFile::read(
+            &loader
+                .vfs()
+                .read_to_end("/gamedata/effect/script/H_187.eft")?,
+        )?;
+        Self::from_root(&file.root, |path| {
+            let image = image::load_from_memory(&loader.vfs().read_to_end(path)?)
+                .with_context(|| format!("decode effect texture {}", path.display()))?
+                .to_rgba8();
+            Ok(TextureStore::get_or_update_straight(
+                &path.to_string_lossy(),
+                || Some(image),
+            ))
+        })
+    }
+
+    fn from_root(
+        root: &Pal4Node,
+        mut texture: impl FnMut(&std::path::Path) -> anyhow::Result<Arc<TextureDef>>,
+    ) -> anyhow::Result<Self> {
+        if root.name != "Effect"
+            || root.children.len() != 5
+            || root.properties.len() != 2
+            || number(root, "CameraStart") != Some(1.)
+            || integer(root, "DistanceClip") != Some(0)
+        {
+            bail!("unsupported H_187 root properties");
+        }
+        let object_list = child(root, "ObjectList").context("missing H_187 ObjectList")?;
+        let task_list = child(root, "TaskList").context("missing H_187 TaskList")?;
+        let task_params = child(root, "TaskParamList").context("missing H_187 TaskParamList")?;
+        let definitions = child(root, "OxnList").context("missing H_187 OxnList")?;
+        let targets = child(root, "TargetList").context("missing H_187 TargetList")?;
+        if [object_list, task_list, task_params, definitions, targets]
+            .iter()
+            .any(|node| !node.properties.is_empty())
+            || object_list.children.len() != 3
+            || task_list.children.len() != 3
+            || task_params.children.len() != 3
+        {
+            bail!("unsupported H_187 list structure");
+        }
+
+        let mut labels = Vec::with_capacity(3);
+        for reference in &object_list.children {
+            if reference.name != "Object"
+                || !reference.children.is_empty()
+                || reference.properties.len() != 1
+            {
+                bail!("unsupported H_187 ObjectList entry");
+            }
+            let label = text(reference, "ObjectId").context("missing H_187 ObjectId")?;
+            if label.is_empty() || labels.contains(&label) {
+                bail!("invalid H_187 ObjectId '{label}'");
+            }
+            labels.push(label);
+        }
+
+        let mut seen = [false; 3];
+        for (index, (binding, param)) in task_list
+            .children
+            .iter()
+            .zip(&task_params.children)
+            .enumerate()
+        {
+            if binding.name != "TASK"
+                || !binding.children.is_empty()
+                || binding.properties.len() != 1
+            {
+                bail!("unsupported H_187 TASK binding at {index}");
+            }
+            let target = integer(binding, "TaskId").context("missing H_187 TaskId")?;
+            let slot = usize::try_from(target).ok().filter(|&id| id < 3);
+            let Some(slot) = slot else {
+                bail!("out-of-range H_187 TaskId {target}");
+            };
+            if seen[slot] {
+                bail!("duplicate H_187 ShowobjTask for slot {slot}");
+            }
+            seen[slot] = true;
+            if param.name != "ShowobjTask"
+                || !param.children.is_empty()
+                || param.properties.len() != 4
+                || text(param, "Attr_Class_Name") != Some("ShowobjTask")
+                || number(param, "Attr_Task_Expect_Time") != Some(-1.)
+                || integer(param, "Attr_Task_Wait_Mode") != Some(2)
+                || number(param, "Attr_Task_Wait_Time") != Some(0.)
+            {
+                bail!("unsupported H_187 ShowobjTask params at {index}");
+            }
+        }
+
+        let mut particles = Vec::with_capacity(3);
+        let mut particle_materials = Vec::with_capacity(3);
+        for label in &labels {
+            let mut matching = definitions
+                .children
+                .iter()
+                .filter(|candidate| text(candidate, "Attr_Label") == Some(*label));
+            let node = matching
+                .next()
+                .with_context(|| format!("missing H_187 definition '{label}'"))?;
+            if matching.next().is_some() {
+                bail!("duplicate H_187 definition '{label}'");
+            }
+            let definition =
+                ParticleDefinition::from_node(node).context("unsupported H_187 particle")?;
+            let tex = texture(&definition.texture_path)?;
+            let mat = definition
+                .material(tex)
+                .context("unsupported effect renderer")?;
+            particles.push(definition);
+            particle_materials.push(mat);
+        }
+
+        Ok(Self {
+            particles: particles.try_into().ok().unwrap(),
+            particle_materials: particle_materials.try_into().ok().unwrap(),
+        })
+    }
+}
+
+struct WallInstance {
+    particles: [ParticleSlot; 3],
+}
+
+impl WallInstance {
+    fn new(
+        definition: &WallDefinition,
+        factory: &Rc<dyn ComponentFactory>,
+        scene: &ComRc<IScene>,
+        name: &str,
+        seed_base: u32,
+    ) -> Self {
+        let particles = std::array::from_fn(|index| {
+            ParticleSlot::new(
+                format!("{name}:particle{index}"),
+                &definition.particles[index],
+                &definition.particle_materials[index],
+                factory,
+                scene,
+                seed_base.wrapping_add((index as u32 + 1).wrapping_mul(0x9e37_79b9)),
+            )
+        });
+        Self { particles }
+    }
+
+    fn restart(&mut self) {
+        for slot in &mut self.particles {
+            slot.runtime.reset();
+            slot.runtime.show();
+            slot.hide_entity();
+        }
+    }
+
+    fn hide(&mut self) {
+        for slot in &mut self.particles {
+            slot.runtime.hide();
+            slot.hide_entity();
+        }
+    }
+
+    fn advance(&mut self, delta: f32, owner: Mat44, camera_right: Vec3, camera_up: Vec3) {
+        for slot in &mut self.particles {
+            slot.runtime.update(delta, &owner);
+            slot.sync_mesh(camera_right, camera_up);
+        }
+    }
+}
+
+struct WallHost {
+    definition: Rc<WallDefinition>,
+    factory: Rc<dyn ComponentFactory>,
+    active: Option<WallInstance>,
+    idle: Vec<WallInstance>,
+    serial: usize,
+}
+
+impl Drop for WallHost {
+    fn drop(&mut self) {
+        for instance in self.active.iter_mut().chain(&mut self.idle) {
+            instance.hide();
+        }
+    }
+}
+
+impl WallHost {
+    fn set_active(&mut self, scene: &ComRc<IScene>, owner: &ComRc<IEntity>, active: bool) {
+        if let Some(mut instance) = self.active.take() {
+            instance.hide();
+            self.idle.push(instance);
+        }
+        if active {
+            let mut instance = self.idle.pop().unwrap_or_else(|| {
+                self.serial += 1;
+                WallInstance::new(
+                    &self.definition,
+                    &self.factory,
+                    scene,
+                    &format!("effect:{}:{}", owner.name(), self.serial),
+                    self.serial as u32,
+                )
+            });
+            instance.restart();
+            self.active = Some(instance);
+        }
+    }
+
+    fn advance(&mut self, delta: f32, owner: &ComRc<IEntity>, camera_right: Vec3, camera_up: Vec3) {
+        if !delta.is_finite() || delta < 0. {
+            return;
+        }
+        if let Some(instance) = &mut self.active {
+            instance.advance(
+                delta,
+                *owner.transform().borrow().matrix(),
+                camera_right,
+                camera_up,
+            );
+        }
+    }
+}
+
 struct StripHost {
     definition: Rc<Definition>,
     factory: Rc<dyn ComponentFactory>,
@@ -972,6 +1231,7 @@ impl Drop for StripHost {
 enum EffectKind {
     Strip(Box<StripHost>),
     Dust(Box<DustHost>),
+    Wall(Box<WallHost>),
 }
 
 pub(crate) struct ObjectEffect {
@@ -980,7 +1240,7 @@ pub(crate) struct ObjectEffect {
 
 impl ObjectEffect {
     pub(crate) fn is_stored(&self) -> bool {
-        matches!(self.kind, EffectKind::Strip(_))
+        matches!(self.kind, EffectKind::Strip(_) | EffectKind::Wall(_))
     }
 
     pub(crate) fn load(entry: &GobEntry, kind: u32, loader: &AssetLoader) -> Option<Self> {
@@ -1016,6 +1276,24 @@ impl ObjectEffect {
             };
             return Some(Self {
                 kind: EffectKind::Dust(Box::new(DustHost {
+                    definition: Rc::new(definition),
+                    factory: loader.component_factory(),
+                    active: None,
+                    idle: Vec::new(),
+                    serial: 0,
+                })),
+            });
+        }
+        if metadata_h187(entry, kind) {
+            let definition = match WallDefinition::load(loader) {
+                Ok(definition) => definition,
+                Err(error) => {
+                    log::warn!("PAL4 H_187 rejected: {error:#}");
+                    return None;
+                }
+            };
+            return Some(Self {
+                kind: EffectKind::Wall(Box::new(WallHost {
                     definition: Rc::new(definition),
                     factory: loader.component_factory(),
                     active: None,
@@ -1060,6 +1338,7 @@ impl ObjectEffect {
                 }
             }
             EffectKind::Dust(host) => host.set_active(scene, owner, active),
+            EffectKind::Wall(host) => host.set_active(scene, owner, active),
         }
     }
 
@@ -1096,6 +1375,7 @@ impl ObjectEffect {
                 }
             }
             EffectKind::Dust(host) => host.advance(delta, owner, camera_right, camera_up),
+            EffectKind::Wall(host) => host.advance(delta, owner, camera_right, camera_up),
         }
     }
 }
@@ -1217,21 +1497,28 @@ mod tests {
         fn strip(&self) -> &StripHost {
             match &self.kind {
                 EffectKind::Strip(host) => host,
-                EffectKind::Dust(_) => panic!("expected StripHost"),
+                _ => panic!("expected StripHost"),
             }
         }
 
         fn strip_mut(&mut self) -> &mut StripHost {
             match &mut self.kind {
                 EffectKind::Strip(host) => host,
-                EffectKind::Dust(_) => panic!("expected StripHost"),
+                _ => panic!("expected StripHost"),
             }
         }
 
         fn dust(&self) -> &DustHost {
             match &self.kind {
                 EffectKind::Dust(host) => host,
-                EffectKind::Strip(_) => panic!("expected DustHost"),
+                _ => panic!("expected DustHost"),
+            }
+        }
+
+        fn wall(&self) -> &WallHost {
+            match &self.kind {
+                EffectKind::Wall(host) => host,
+                _ => panic!("expected WallHost"),
             }
         }
     }
@@ -1667,5 +1954,129 @@ mod tests {
         effect.set_active(&scene, &owner, true);
         assert_eq!(factory.0.borrow().len(), 3);
         assert!(effect.dust().active.is_some());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_h187_m14_wall_host_is_stored_reuses_draws_and_fails_closed() {
+        use super::super::effect_particles::EmitterShape;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let bytes = vfs
+            .read_to_end("/gamedata/effect/script/H_187.eft")
+            .unwrap();
+        let file = EftFile::read(&bytes).unwrap();
+        let read_texture = |path: &std::path::Path| {
+            let image = image::load_from_memory(&vfs.read_to_end(path)?)
+                .unwrap()
+                .to_rgba8();
+            Ok(TextureStore::get_or_update_straight(
+                &path.to_string_lossy(),
+                || Some(image),
+            ))
+        };
+        let definition = WallDefinition::from_root(&file.root, read_texture).expect("H_187 def");
+        assert_eq!(definition.particles[0].label, "lz2");
+        assert_eq!(definition.particles[1].label, "lz2.1");
+        assert_eq!(definition.particles[2].label, "lz");
+        assert!(definition.particles.iter().all(|p| {
+            p.emitter_shape == EmitterShape::Cylinder && p.additive && p.emit_gap == 0.
+        }));
+        assert!(definition.particles[0].axis_xz);
+        assert!(definition.particles[1].axis_xz);
+        assert!(!definition.particles[2].axis_xz);
+        assert_eq!(definition.particles[0].gravity, -60.);
+        assert_eq!(definition.particles[1].gravity, -60.);
+        assert_eq!(definition.particles[2].gravity, -250.);
+
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M14/3/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let mut wall_count = 0;
+        for (entry, kind) in gob.entries.iter().zip(&gob.header.object_types) {
+            let name = entry.name.to_string().unwrap();
+            if name.starts_with("wall") && name.len() == 5 {
+                assert!(metadata_h187(entry, *kind), "{name}");
+                assert!(!metadata(entry, *kind) && !metadata_h077(entry, *kind));
+                wall_count += 1;
+            }
+        }
+        assert_eq!(wall_count, 6);
+
+        let factory = Rc::new(Factory::default());
+        let mut effect = ObjectEffect {
+            kind: EffectKind::Wall(Box::new(WallHost {
+                definition: Rc::new(definition),
+                factory: factory.clone(),
+                active: None,
+                idle: Vec::new(),
+                serial: 0,
+            })),
+        };
+        assert!(effect.is_stored());
+
+        let scene = CoreScene::create();
+        let owner = CoreEntity::create("wallA".into(), true);
+        effect.set_active(&scene, &owner, true);
+        assert!(effect.wall().active.is_some());
+        assert_eq!(factory.0.borrow().len(), 3);
+
+        effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
+        assert!(
+            effect
+                .wall()
+                .active
+                .as_ref()
+                .unwrap()
+                .particles
+                .iter()
+                .all(|slot| slot.entity.visible() && !slot.runtime.particles().is_empty())
+        );
+
+        // Deactivation immediately hides all 3 emitters and parks the instance for reuse.
+        effect.set_active(&scene, &owner, false);
+        assert!(effect.wall().active.is_none());
+        assert_eq!(effect.wall().idle.len(), 1);
+        assert!(
+            effect.wall().idle[0]
+                .particles
+                .iter()
+                .all(|slot| !slot.entity.visible() && !slot.entity.enabled())
+        );
+
+        // Re-enabling reuses the 3 GPU draws without allocating new ones.
+        effect.set_active(&scene, &owner, true);
+        assert_eq!(factory.0.borrow().len(), 3);
+        effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
+        let entities: Vec<_> = effect
+            .wall()
+            .active
+            .as_ref()
+            .unwrap()
+            .particles
+            .iter()
+            .map(|slot| slot.entity.clone())
+            .collect();
+        drop(effect);
+        assert!(entities.iter().all(|e| !e.visible() && !e.enabled()));
+
+        // Mutating a ShowobjTask parameter fails closed.
+        let mut mutated = EftFile::read(&bytes).unwrap().root;
+        let params = mutated
+            .children
+            .iter_mut()
+            .find(|node| node.name == "TaskParamList")
+            .unwrap();
+        if let fileformats::utils::Pal4NodeProperty::Float(prop) = params.children[0]
+            .properties
+            .iter_mut()
+            .find(|p| p.name().data() == b"Attr_Task_Expect_Time")
+            .unwrap()
+        {
+            prop.value = 1.0;
+        }
+        assert!(WallDefinition::from_root(&mutated, read_texture).is_err());
     }
 }

@@ -171,6 +171,8 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     effect_activations: HashMap<String, bool>,
     #[serde(default)]
+    flag_activations: HashMap<String, bool>,
+    #[serde(default)]
     model_activations: HashMap<String, bool>,
     #[serde(default)]
     recent_properties: Vec<i32>,
@@ -306,6 +308,7 @@ impl Pal4PersistentState {
             traversal_controllers: HashMap::new(),
             static_activations: HashMap::new(),
             effect_activations: HashMap::new(),
+            flag_activations: HashMap::new(),
             model_activations: HashMap::new(),
             recent_properties: Vec::new(),
             property_acquisition_order: Vec::new(),
@@ -585,6 +588,14 @@ impl Pal4PersistentState {
 
     pub(crate) fn set_effect_activation(&mut self, key: String, active: bool) {
         self.effect_activations.insert(key, active);
+    }
+
+    pub(crate) fn flag_activation(&self, key: &str) -> Option<bool> {
+        self.flag_activations.get(key).copied()
+    }
+
+    pub(crate) fn set_flag_activation(&mut self, key: String, active: bool) {
+        self.flag_activations.insert(key, active);
     }
 
     pub(crate) fn model_activation(&self, key: &str) -> Option<bool> {

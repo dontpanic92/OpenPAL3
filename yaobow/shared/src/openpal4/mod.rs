@@ -23,6 +23,7 @@ pub mod effect_cylinder;
 pub mod effect_dust_tasks;
 pub mod effect_particles;
 pub mod effect_tasks;
+mod flat_motion;
 pub mod game_context;
 pub mod gameplay;
 mod item_activation;

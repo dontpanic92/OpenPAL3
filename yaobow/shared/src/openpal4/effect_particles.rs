@@ -1,5 +1,5 @@
-//! Bounded non-star H_077 `RtkPrtStdAtomicObject` particle emitter. This does
-//! not admit a GOB effect.
+//! Bounded non-star `RtkPrtStdAtomicObject` particle emitter (`H_077` dust and
+//! `H_187` effect wall). This does not admit a GOB effect.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -15,12 +15,22 @@ use radiance::{
 use super::effect_tasks::{integer, number, property, text};
 
 const CUBOID_EMITTER_TYPE: &str = "长方体";
+const CYLINDER_EMITTER_TYPE: &str = "圆柱体";
 const MAX_PARTICLES_LIMIT: i32 = 4096;
 const GRAVITATE_EPS: f32 = 1e-4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmitterShape {
+    Cuboid,
+    Cylinder,
+}
 
 #[derive(Clone, Debug)]
 pub struct ParticleDefinition {
     pub label: String,
+    pub emitter_shape: EmitterShape,
+    pub additive: bool,
+    pub axis_xz: bool,
     pub position: Vec3,
     pub rotate_deg: [f32; 3],
     pub scale: [f32; 3],
@@ -36,6 +46,7 @@ pub struct ParticleDefinition {
     pub init_dir_bias: Vec3,
     pub init_vel: f32,
     pub init_vel_bias: f32,
+    pub gravity: f32,
     pub gravitate: f32,
     pub gravitate_pos: Vec3,
     pub rot2d: f32,
@@ -145,15 +156,41 @@ impl ParticleDefinition {
             "Attr_Prt_uv_v1",
             "Attr_Render_BeforeClump",
         ];
+        const OPTIONAL_KEYS: &[&str] = &[
+            "Attr_Prt_Strip",
+            "Attr_Prt_Strip_Twice",
+            "Attr_prt_Inherit_Frame",
+        ];
+        let optional_count = OPTIONAL_KEYS
+            .iter()
+            .filter(|key| property(node, key).is_some())
+            .count();
         if node.name != "RtkPrtStdAtomicObject"
             || !node.children.is_empty()
-            || node.properties.len() != KEYS.len()
+            || node.properties.len() != KEYS.len() + optional_count
             || KEYS.iter().any(|key| property(node, key).is_none())
             || text(node, "Attr_Class_Name")? != "RtkPrtStdAtomicObject"
-            || gbk_text(node, "Attr_Prt_EmitterType")? != CUBOID_EMITTER_TYPE
         {
             return None;
         }
+        if property(node, "Attr_Prt_Strip").is_some() && integer(node, "Attr_Prt_Strip")? != 0 {
+            return None;
+        }
+        if property(node, "Attr_Prt_Strip_Twice").is_some()
+            && !matches!(integer(node, "Attr_Prt_Strip_Twice")?, 0 | 1)
+        {
+            return None;
+        }
+        if property(node, "Attr_prt_Inherit_Frame").is_some()
+            && integer(node, "Attr_prt_Inherit_Frame")? != 0
+        {
+            return None;
+        }
+        let emitter_shape = match gbk_text(node, "Attr_Prt_EmitterType")?.as_str() {
+            CUBOID_EMITTER_TYPE => EmitterShape::Cuboid,
+            CYLINDER_EMITTER_TYPE => EmitterShape::Cylinder,
+            _ => return None,
+        };
         let label = text(node, "Attr_Label")?;
         if label.is_empty() {
             return None;
@@ -161,7 +198,6 @@ impl ParticleDefinition {
         for key in [
             "Attr_Prt_Is_Billboard",
             "Attr_Prt_Is_Point",
-            "Attr_Prt_Axis_XZ",
             "Attr_Prt_Axis_FacePoint",
             "Attr_Prt_Alpha_AutoGradual",
             "Attr_Render_BeforeClump",
@@ -178,10 +214,19 @@ impl ParticleDefinition {
                 return None;
             }
         }
+        let axis_xz = match integer(node, "Attr_Prt_Axis_XZ")? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
         // Native 0x644330 maps AlphaBlend_off > 0 to standard AlphaBlend
         // (SRC_ALPHA / INV_SRC_ALPHA) and <= 0 to additive (SRC_ALPHA / ONE).
-        if integer(node, "Attr_Prt_AlphaBlend_off")? != 1
-            || integer(node, "Attr_Prt_ColorGradual")? != 1
+        let additive = match integer(node, "Attr_Prt_AlphaBlend_off")? {
+            0 => true,
+            1 => false,
+            _ => return None,
+        };
+        if integer(node, "Attr_Prt_ColorGradual")? != 1
             || integer(node, "Attr_Prt_SizeGradual")? != 1
         {
             return None;
@@ -214,7 +259,6 @@ impl ParticleDefinition {
         for key in [
             "Attr_PreRender_Time",
             "Attr_Prt_EmitGap_Bias",
-            "Attr_Prt_Force_x",
             "Attr_Prt_Force_y",
             "Attr_Prt_Force_z",
             "Attr_Prt_StartSizeBias_x",
@@ -228,6 +272,9 @@ impl ParticleDefinition {
                 return None;
             }
         }
+        // Native 0x63ab98 stores Attr_Prt_Force_x as scalar gravity (+0xf0) and
+        // discards Force_y/Force_z; update (0x6451ee) subtracts gravity * dt from vel.y.
+        let gravity = number(node, "Attr_Prt_Force_x")?;
         if number(node, "Attr_Prt_uv_u1")? != 1. || number(node, "Attr_Prt_uv_v1")? != 1. {
             return None;
         }
@@ -240,8 +287,7 @@ impl ParticleDefinition {
         let emit_gap = number(node, "Attr_Prt_EmitGap")?;
         let prt_life = number(node, "Attr_Prt_PrtLife")?;
         let prt_life_bias = number(node, "Attr_Prt_PrtLife_Bias")?;
-        if emit_gap <= 0. || prt_life <= 0. || prt_life_bias < 0. || prt_life - prt_life_bias <= 0.
-        {
+        if emit_gap < 0. || prt_life <= 0. || prt_life_bias < 0. || prt_life - prt_life_bias <= 0. {
             return None;
         }
         let position = Vec3::new(
@@ -340,6 +386,9 @@ impl ParticleDefinition {
 
         Some(Self {
             label: label.into(),
+            emitter_shape,
+            additive,
+            axis_xz,
             position,
             rotate_deg,
             scale,
@@ -355,6 +404,7 @@ impl ParticleDefinition {
             init_dir_bias,
             init_vel,
             init_vel_bias,
+            gravity,
             gravitate,
             gravitate_pos,
             rot2d,
@@ -383,7 +433,7 @@ impl ParticleDefinition {
         *local.matrix()
     }
 
-    pub fn material(texture: Arc<TextureDef>) -> Option<MaterialDef> {
+    pub fn material(&self, texture: Arc<TextureDef>) -> Option<MaterialDef> {
         #[cfg(vita)]
         {
             let _ = texture;
@@ -391,15 +441,20 @@ impl ParticleDefinition {
         }
         #[cfg(not(vita))]
         {
+            let blend = if self.additive {
+                BlendMode::Additive
+            } else {
+                BlendMode::AlphaBlend
+            };
             Some(
                 MaterialDef::builder(radiance::rendering::ShaderProgram::Pal4Effect)
-                    .debug_name("PAL4 H_077 particles")
+                    .debug_name("PAL4 particles")
                     .textures(vec![texture])
                     .params(MaterialParams {
                         alpha_ref: -1.,
                         ..Default::default()
                     })
-                    .blend(BlendMode::AlphaBlend)
+                    .blend(blend)
                     .depth(DepthMode::TestOnly)
                     .cull(CullMode::None)
                     .build(),
@@ -532,6 +587,9 @@ impl ParticleRuntime {
                 ),
             );
             particle.pos = Vec3::add(&particle.pos, &step);
+            if self.definition.gravity != 0. {
+                particle.vel.y -= self.definition.gravity * dt;
+            }
             if has_gravitate {
                 let delta = Vec3::sub(&grav_world, &particle.pos);
                 let len_sq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
@@ -591,17 +649,29 @@ impl ParticleRuntime {
         } else {
             0
         };
+        let (base_right, base_up) = if self.definition.axis_xz {
+            let horiz = Vec3::new(camera_right.x, 0., camera_right.z);
+            let len = (horiz.x * horiz.x + horiz.z * horiz.z).sqrt();
+            let right = if len > 1e-4 {
+                Vec3::new(horiz.x / len, 0., horiz.z / len)
+            } else {
+                Vec3::EAST
+            };
+            (right, Vec3::UP)
+        } else {
+            (camera_right, camera_up)
+        };
         for (i, particle) in self.particles.iter().take(active).enumerate() {
             let (sin, cos) = particle.rot2d.sin_cos();
             let right = Vec3::new(
-                cos * camera_right.x + sin * camera_up.x,
-                cos * camera_right.y + sin * camera_up.y,
-                cos * camera_right.z + sin * camera_up.z,
+                cos * base_right.x + sin * base_up.x,
+                cos * base_right.y + sin * base_up.y,
+                cos * base_right.z + sin * base_up.z,
             );
             let up = Vec3::new(
-                -sin * camera_right.x + cos * camera_up.x,
-                -sin * camera_right.y + cos * camera_up.y,
-                -sin * camera_right.z + cos * camera_up.z,
+                -sin * base_right.x + cos * base_up.x,
+                -sin * base_right.y + cos * base_up.y,
+                -sin * base_right.z + cos * base_up.z,
             );
             let hw = particle.size[0] * 0.5;
             let hh = particle.size[1] * 0.5;
@@ -698,12 +768,30 @@ impl ParticleRuntime {
     }
 
     fn init_particle(&mut self, ltm: &Mat44) -> Particle {
-        // Native 0x646a63..0x646b3d maps Size_x -> X, Size_y -> Z, Size_z -> Y.
-        let local_pos = Vec3::new(
-            self.definition.box_size[0] * (self.rand01() - 0.5),
-            self.definition.box_size[2] * (self.rand01() - 0.5),
-            self.definition.box_size[1] * (self.rand01() - 0.5),
-        );
+        let local_pos = match self.definition.emitter_shape {
+            EmitterShape::Cuboid => {
+                // Native 0x646a63..0x646b3d maps Size_x -> X, Size_y -> Z, Size_z -> Y.
+                Vec3::new(
+                    self.definition.box_size[0] * (self.rand01() - 0.5),
+                    self.definition.box_size[2] * (self.rand01() - 0.5),
+                    self.definition.box_size[1] * (self.rand01() - 0.5),
+                )
+            }
+            EmitterShape::Cylinder => {
+                // Native 0x646b42..0x646c2b samples radius in [0.5*Size_x, 0.5*Size_y]
+                // on XZ with shared angle and vertical span [-0.5*Size_z, +0.5*Size_z].
+                let angle = self.rand01() * std::f32::consts::TAU;
+                let r_min = self.definition.box_size[0] * 0.5;
+                let r_max = self.definition.box_size[1] * 0.5;
+                let rx = r_min + (r_max - r_min) * self.rand01();
+                let rz = r_min + (r_max - r_min) * self.rand01();
+                Vec3::new(
+                    rx * angle.sin(),
+                    self.definition.box_size[2] * (self.rand01() - 0.5),
+                    rz * angle.cos(),
+                )
+            }
+        };
         let pos = transform_point(ltm, local_pos);
 
         let raw_dir = Vec3::new(
@@ -970,11 +1058,11 @@ mod tests {
         for (name, value) in [
             ("Attr_Prt_Is_Billboard", 1.),
             ("Attr_Prt_Is_Point", 1.),
-            ("Attr_Prt_Axis_XZ", 1.),
+            ("Attr_Prt_Axis_XZ", 2.),
             ("Attr_Prt_Axis_FacePoint", 1.),
             ("Attr_Prt_Alpha_AutoGradual", 1.),
             ("Attr_Render_BeforeClump", 1.),
-            ("Attr_Prt_AlphaBlend_off", 0.),
+            ("Attr_Prt_AlphaBlend_off", 2.),
             ("Attr_Prt_ColorGradual", 0.),
             ("Attr_Prt_SizeGradual", 0.),
             ("Attr_Prt_2DRotateGradual", 2.),
@@ -982,7 +1070,7 @@ mod tests {
             ("Attr_Prt_Force_y", -9.8),
             ("Attr_Prt_MaxPrt", 0.),
             ("Attr_Prt_MaxPrt", 5000.),
-            ("Attr_Prt_EmitGap", 0.),
+            ("Attr_Prt_EmitGap", -0.1),
             ("Attr_Prt_PrtLife", 0.),
             ("Attr_Prt_PrtLife_Bias", 2.),
             ("Attr_Prt_Atomic_Scale_x", 0.),
@@ -1109,6 +1197,79 @@ mod tests {
         let p3 = vb.position(3).unwrap();
         assert!((p0.x + 2.).abs() < 1e-5 && (p0.y - 3.).abs() < 1e-5);
         assert!((p3.x - 2.).abs() < 1e-5 && (p3.y + 3.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cylinder_emitter_gravity_axis_xz_and_zero_emit_gap_match_native() {
+        let mut node = fixture();
+        if let P::String(p) = node
+            .properties
+            .iter_mut()
+            .find(|p| *p.name() == "Attr_Prt_EmitterType")
+            .unwrap()
+        {
+            // GBK for "圆柱体"
+            p.value =
+                fileformats::utils::SizedString::from_bytes(b"\xd4\xb2\xd6\xf9\xcc\xe5".to_vec());
+        }
+        set_prop(&mut node, "Attr_Prt_AlphaBlend_off", 0.);
+        set_prop(&mut node, "Attr_Prt_Axis_XZ", 1.);
+        set_prop(&mut node, "Attr_Prt_EmitGap", 0.);
+        set_prop(&mut node, "Attr_Prt_Force_x", -250.);
+        set_prop(&mut node, "Attr_Prt_InitVel", 0.);
+        set_prop(&mut node, "Attr_Prt_Size_x", 120.);
+        set_prop(&mut node, "Attr_Prt_Size_y", 200.);
+        set_prop(&mut node, "Attr_Prt_Size_z", 20.);
+        set_prop(&mut node, "Attr_Prt_PrtEmit", 40.);
+        set_prop(&mut node, "Attr_Prt_Start2DRotate", 0.);
+        set_prop(&mut node, "Attr_Prt_End2DRotate", 0.);
+        set_prop(&mut node, "Attr_Prt_StartSize_x", 10.);
+        set_prop(&mut node, "Attr_Prt_StartSize_y", 20.);
+        for (name, value) in [
+            ("Attr_Prt_Strip", 0),
+            ("Attr_Prt_Strip_Twice", 1),
+            ("Attr_prt_Inherit_Frame", 0),
+        ] {
+            node.properties.push(P::Int(V {
+                name: name.into(),
+                value,
+            }));
+        }
+        node.property_count = node.properties.len() as u32;
+
+        let def = ParticleDefinition::from_node(&node).expect("cylinder H_187 particle");
+        assert_eq!(def.emitter_shape, EmitterShape::Cylinder);
+        assert!(def.additive && def.axis_xz);
+        assert_eq!(def.gravity, -250.);
+
+        let mut rt = ParticleRuntime::new(def, 42);
+        rt.show();
+        let identity = Mat44::new_identity();
+        rt.update(0.1, &identity);
+        assert_eq!(rt.particles().len(), 40);
+        // Cylinder annular spawn: radius in [60, 100], y in [-10, 10].
+        for p in rt.particles() {
+            let r = (p.pos.x * p.pos.x + p.pos.z * p.pos.z).sqrt();
+            assert!((59.9..=100.1).contains(&r), "r={r}");
+            assert!(p.pos.y.abs() <= 10.0 + 1e-4, "y={}", p.pos.y);
+        }
+        // Negative Force_x accelerates vel.y upward (vel.y -= force_x * dt) and
+        // emit_gap=0 emits again on the next frame.
+        rt.update(0.1, &identity);
+        assert_eq!(rt.particles().len(), 80);
+        assert!((rt.particles()[0].vel.y - 25.0).abs() < 1e-4);
+
+        // Axis_XZ locks billboard up to world +Y even when camera_up is pitched.
+        let pitched_up = Vec3::new(0., 0.6, 0.8);
+        let (vb, _) = rt.build_billboard_mesh(Vec3::new(1., 0., 0.), pitched_up);
+        let top_left = vb.position(0).unwrap();
+        let bottom_left = vb.position(1).unwrap();
+        assert!((top_left.z - bottom_left.z).abs() < 1e-5);
+        assert!((top_left.y - bottom_left.y) > 15.);
+
+        // Nonzero Attr_Prt_Strip fails closed.
+        set_prop(&mut node, "Attr_Prt_Strip", 1.);
+        assert!(ParticleDefinition::from_node(&node).is_none());
         rt.hide();
         let (hidden_vb, hidden_idx) =
             rt.build_billboard_mesh(Vec3::new(1., 0., 0.), Vec3::new(0., 1., 0.));

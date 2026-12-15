@@ -580,6 +580,7 @@ impl OpenPAL4Director {
             app.persist_traversal_controller(&entity);
             app.persist_static_activation(&entity);
             app.persist_effect_activation(&entity);
+            app.persist_flag_activation(&entity);
             app.persist_model_activation(&entity);
         }
         let position = Some(app.leader_pos());
@@ -987,6 +988,15 @@ impl IDirectorImpl for OpenPAL4Director {
             vm.tick_platform_scripts(motion_dt);
             vm.tick_timer_tasks(motion_dt);
             vm.tick_item_activations(motion_dt);
+            let pending_scripts = vm.vm_context_mut().take_pending_task_scripts();
+            if !pending_scripts.is_empty() {
+                let module = vm.vm_context().scene.borrow().module.clone();
+                if let Some(module) = module {
+                    for script in pending_scripts {
+                        vm.start_task_script(module.clone(), &script);
+                    }
+                }
+            }
             vm.vm_context_mut().tick_object_quakes(effective_dt);
             vm.execute(effective_dt);
             vm.execute_task_scripts(effective_dt);

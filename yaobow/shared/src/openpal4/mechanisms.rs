@@ -17,6 +17,7 @@ use radiance::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+    flat_motion::{FlatMotion, FlatMotionProgress},
     object_component::Pal4ObjectComponent,
     platform_motion::{SequentialMotion, SequentialProgress},
     quake_motion::{QuakeMotion, QuakeMotionProgress},
@@ -91,6 +92,8 @@ pub(crate) struct MotionProgress {
     sequential: Option<SequentialProgress>,
     #[serde(default)]
     quake: Option<QuakeMotionProgress>,
+    #[serde(default)]
+    flat: Option<FlatMotionProgress>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -356,6 +359,7 @@ pub(crate) struct ObjectMotion {
     linear: Option<LinearProgram>,
     sequential: Option<SequentialMotion>,
     quake: Option<QuakeMotion>,
+    flat: Option<FlatMotion>,
     pub progress: MotionProgress,
 }
 
@@ -371,7 +375,18 @@ impl ObjectMotion {
             .filter(|targets| !targets.is_empty())
     }
 
+    pub(crate) fn flat_targets(&self) -> Option<&[String; 3]> {
+        self.flat.as_ref().map(FlatMotion::targets)
+    }
+
+    pub(crate) fn flat_sounds(&self) -> Option<[&str; 2]> {
+        self.flat.as_ref().map(FlatMotion::sounds)
+    }
+
     pub fn from_entry(entry: &GobEntry, kind: u32) -> Option<RefCell<Self>> {
+        if let Some(flat) = FlatMotion::from_entry(entry, kind) {
+            return Some(RefCell::new(Self::from_flat(entry, flat)));
+        }
         if let Some(quake) = QuakeMotion::from_entry(entry, kind) {
             return Some(RefCell::new(Self::from_quake(entry, quake)));
         }
@@ -507,8 +522,27 @@ impl ObjectMotion {
             linear,
             sequential: None,
             quake: None,
+            flat: None,
             progress: initial_motion_progress(entry, remaining),
         }))
+    }
+
+    fn from_flat(entry: &GobEntry, flat: FlatMotion) -> Self {
+        Self {
+            initial_transform: flat.initial_transform,
+            render_ready: true,
+            target: flat.final_target(),
+            duration: flat.total_duration(),
+            stored: true,
+            sound: None,
+            sound_source: None,
+            rollback: None,
+            linear: None,
+            sequential: None,
+            quake: None,
+            flat: Some(flat),
+            progress: initial_motion_progress(entry, -1),
+        }
     }
 
     fn from_quake(entry: &GobEntry, quake: QuakeMotion) -> Self {
@@ -524,6 +558,7 @@ impl ObjectMotion {
             linear: None,
             sequential: None,
             quake: Some(quake),
+            flat: None,
             progress: initial_motion_progress(entry, -1),
         }
     }
@@ -541,6 +576,7 @@ impl ObjectMotion {
             linear: None,
             sequential: Some(sequential),
             quake: None,
+            flat: None,
             progress: initial_motion_progress(entry, -1),
         }
     }
@@ -554,7 +590,9 @@ impl ObjectMotion {
         }
         self.progress.elapsed = Some(0.);
         self.stop_sound();
-        if let Some(quake) = self.quake.as_mut() {
+        if let Some(flat) = self.flat.as_mut() {
+            flat.start();
+        } else if let Some(quake) = self.quake.as_mut() {
             quake.start();
         } else if let Some(sequential) = self.sequential.as_mut() {
             sequential.start();
@@ -597,6 +635,13 @@ impl ObjectMotion {
             }
         }
         if !entity.enabled() {
+            return;
+        }
+        if let Some(flat) = self.flat.as_mut() {
+            self.progress.elapsed = flat.advance(entity, delta_sec);
+            if !flat.running() {
+                self.stop_sound();
+            }
             return;
         }
         if let Some(quake) = self.quake.as_mut() {
@@ -876,6 +921,7 @@ impl ObjectMotion {
         progress.visible = entity.visible();
         progress.stopped_pose = (self.sequential.is_none()
             && self.quake.is_none()
+            && self.flat.is_none()
             && self.linear.is_none()
             && self.rollback.is_none()
             && progress.elapsed.is_none())
@@ -885,6 +931,7 @@ impl ObjectMotion {
             .as_ref()
             .map(|motion| motion.snapshot(entity));
         progress.quake = self.quake.as_ref().map(|motion| motion.snapshot(entity));
+        progress.flat = self.flat.as_ref().map(|motion| motion.snapshot(entity));
         progress.linear = self.linear.as_ref().map(|linear| LinearProgress {
             tasks: linear.group.as_ref().map(|group| group.tasks),
             start: linear.start,
@@ -928,6 +975,7 @@ impl ObjectMotion {
         if progress.stopped_pose.is_some_and(|pose| {
             self.sequential.is_some()
                 || self.quake.is_some()
+                || self.flat.is_some()
                 || self.linear.is_some()
                 || self.rollback.is_some()
                 || progress.elapsed.is_some()
@@ -938,6 +986,24 @@ impl ObjectMotion {
                     .any(|value| !value.is_finite())
         }) {
             return false;
+        }
+        if let Some(flat) = self.flat.as_mut() {
+            let Some(saved) = progress.flat.take() else {
+                return false;
+            };
+            if progress.remaining != -1
+                || progress.linear.is_some()
+                || progress.rollback.is_some()
+                || progress.sequential.is_some()
+                || progress.quake.is_some()
+                || progress.elapsed != saved.elapsed()
+                || !flat.restore(entity, saved)
+            {
+                return false;
+            }
+            self.stop_sound();
+            self.progress = progress;
+            return true;
         }
         if let Some(quake) = self.quake.as_mut() {
             let Some(saved) = progress.quake.take() else {
@@ -1116,6 +1182,9 @@ impl ObjectMotion {
 
     pub(crate) fn cancel(&mut self) {
         self.progress.elapsed = None;
+        if let Some(flat) = self.flat.as_mut() {
+            flat.cancel();
+        }
         if let Some(quake) = self.quake.as_mut() {
             quake.cancel();
         }
@@ -1153,6 +1222,9 @@ impl ObjectMotion {
     fn running(&self) -> bool {
         if !self.render_ready {
             return false;
+        }
+        if let Some(flat) = &self.flat {
+            return flat.running();
         }
         if let Some(quake) = &self.quake {
             return quake.running();
@@ -1426,12 +1498,25 @@ pub(crate) fn flag_activation_target(entity: &ComRc<IEntity>) -> bool {
             .research_function
             .to_string()
             .is_ok_and(|name| name.is_empty())
-        && integer(Fixed::STORE, 0) == 0
+        && matches!(integer(Fixed::STORE, 0), 0 | 1)
         && integer(Fixed::AUTO_DISAPPEAR, 0) == 0
         && integer(Fixed::RESEARCH_NUM, -1) == -1
         && integer(Fixed::MARKER, 0) == 0
         && integer(Fixed::VALIDFOR, -1) == -1
         && (!rendered(entity) || hidden_dummy)
+}
+
+pub(crate) fn stored_flag_activation_target(entity: &ComRc<IEntity>) -> bool {
+    flag_activation_target(entity)
+        && object_component(entity).is_some_and(|component| {
+            component
+                .inner::<Pal4ObjectComponent>()
+                .entry()
+                .get_property(Fixed::STORE)
+                .and_then(GobProperty::value_i32)
+                .unwrap_or(0)
+                == 1
+        })
 }
 
 pub(crate) struct ObjectTimer {
@@ -2016,6 +2101,72 @@ impl Pal4VmContext {
         started
     }
 
+    fn start_flat_motion_sound(&mut self, entity: &ComRc<IEntity>, sound: &str) {
+        let component = object_component(entity).unwrap();
+        let motion = component
+            .inner::<Pal4ObjectComponent>()
+            .motion
+            .as_ref()
+            .unwrap();
+        let mut motion = motion.borrow_mut();
+        motion.stop_sound();
+        if !entity.enabled() {
+            return;
+        }
+        match self.play_sound_internal(sound, Codec::Wav, false) {
+            Ok(source) => {
+                log::debug!(
+                    "PAL4 flat motion sound started: {} ({})",
+                    sound,
+                    entity.name()
+                );
+                motion.sound_source = Some(source);
+            }
+            Err(error) => log::warn!("PAL4 flat motion sound '{}': {error:#}", sound),
+        }
+    }
+
+    pub(crate) fn start_flat_motion(&mut self, name: &str) -> bool {
+        let Some(entity) = self.scene.borrow().get_object(name) else {
+            return false;
+        };
+        if !entity.enabled() {
+            return false;
+        }
+        let Some(component) = object_component(&entity) else {
+            return false;
+        };
+        let component = component.inner::<Pal4ObjectComponent>();
+        if !component.platform.get() || !component.active.get() {
+            return false;
+        }
+        let Some(motion) = component.motion.as_ref() else {
+            return false;
+        };
+        let started = {
+            let mut motion = motion.borrow_mut();
+            motion.flat.is_some() && motion.start(&entity)
+        };
+        if started {
+            self.persist_object_motion(&entity);
+            log::debug!("PAL4 flat motion started: {}", entity.name());
+        }
+        started
+    }
+
+    pub(crate) fn object_motion_running(&self, name: &str) -> bool {
+        let Some(entity) = self.scene.borrow().get_object(name) else {
+            return false;
+        };
+        object_component(&entity).is_some_and(|component| {
+            component
+                .inner::<Pal4ObjectComponent>()
+                .motion
+                .as_ref()
+                .is_some_and(|motion| motion.borrow().running())
+        })
+    }
+
     fn start_object_motion_sound(&mut self, entity: &ComRc<IEntity>) {
         let component = object_component(entity).unwrap();
         let motion = component
@@ -2083,17 +2234,23 @@ impl Pal4VmContext {
             let component = component.inner::<Pal4ObjectComponent>();
             if component.object_type() != GobObjectType::FLOAT || component.platform.get() {
                 if let Some(motion) = component.motion.as_ref() {
-                    let (start_sound, quake_action, activations) = {
+                    let (start_sound, flat_sound, quake_action, activations, deactivations) = {
                         let mut motion = motion.borrow_mut();
                         let was_ready = motion.sound_ready();
                         motion.advance(&entity, delta_sec);
                         (
                             !was_ready && motion.sound_ready(),
+                            motion.flat.as_mut().and_then(FlatMotion::take_sound),
                             motion.quake.as_mut().and_then(QuakeMotion::take_action),
                             motion
                                 .quake
                                 .as_mut()
                                 .map(QuakeMotion::take_activations)
+                                .unwrap_or_default(),
+                            motion
+                                .flat
+                                .as_mut()
+                                .map(FlatMotion::take_deactivations)
                                 .unwrap_or_default(),
                         )
                     };
@@ -2103,7 +2260,12 @@ impl Pal4VmContext {
                     for target in activations {
                         self.scene.borrow().enable_object(&target, true);
                     }
-                    if start_sound {
+                    for target in deactivations {
+                        self.activate_object(&target, false);
+                    }
+                    if let Some(sound) = flat_sound {
+                        self.start_flat_motion_sound(&entity, &sound);
+                    } else if start_sound {
                         self.start_object_motion_sound(&entity);
                     }
                     self.persist_object_motion(&entity);
@@ -2146,9 +2308,14 @@ impl Pal4VmContext {
             let mut motion = motion.borrow_mut();
             if let Some(restored) = restored.filter(|_| motion.stored) {
                 if motion.restore(&entity, restored) {
+                    let flat_sound = motion.flat.as_mut().and_then(FlatMotion::take_sound);
                     self.scene.borrow().clear_platform_rider_for(&entity);
                     drop(motion);
-                    self.start_object_motion_sound(&entity);
+                    if let Some(sound) = flat_sound {
+                        self.start_flat_motion_sound(&entity, &sound);
+                    } else {
+                        self.start_object_motion_sound(&entity);
+                    }
                     continue;
                 }
             }
@@ -2163,6 +2330,35 @@ impl Pal4VmContext {
                         .is_some_and(|linear| linear.automatic_pending))
             {
                 motion.start(&entity);
+            }
+        }
+    }
+
+    pub(crate) fn persist_flag_activation(&self, entity: &ComRc<IEntity>) {
+        if !stored_flag_activation_target(entity) {
+            return;
+        }
+        let Some(component) = object_component(entity) else {
+            return;
+        };
+        let active = component.inner::<Pal4ObjectComponent>().active.get();
+        let key = self.reward_key(entity);
+        self.session_mut()
+            .state_mut()
+            .set_flag_activation(key, active);
+    }
+
+    pub(crate) fn restore_flag_activations(&self) {
+        let scene = self.scene.borrow();
+        for entity in scene.object_entities() {
+            if !stored_flag_activation_target(&entity) {
+                continue;
+            }
+            if let Some(active) = self
+                .persistent_state()
+                .flag_activation(&self.reward_key(&entity))
+            {
+                scene.activate_object_flag(&entity.name(), active);
             }
         }
     }
@@ -2219,6 +2415,7 @@ fn initial_motion_progress(entry: &GobEntry, remaining: i32) -> MotionProgress {
         rollback: None,
         sequential: None,
         quake: None,
+        flat: None,
     }
 }
 

@@ -26,7 +26,7 @@ pub(crate) struct TraversalProgress {
     active: bool,
     visible: bool,
     pose: Mat44,
-    tasks: Option<[MotionTaskClock; 7]>,
+    tasks: Option<Vec<MotionTaskClock>>,
     movement_start: Option<Vec3>,
     camera: Option<CameraOrbit>,
 }
@@ -42,9 +42,23 @@ pub(super) enum TraversalEvent {
     Sound,
     Camera,
     CameraPose(Vec3, Vec3),
+    TouchOther(String),
     Activate,
     Seek,
+    Script(String),
     Unlock,
+}
+
+#[derive(Clone, Debug)]
+enum TraversalKind {
+    /// `[13, 16, 0, 11, 15, 12, 14]` (M14/3 `ctrl_trans02`/`ctrl_trans08`).
+    Direct,
+    /// `[13, 16, 0, 11, 17, 12, 15, 2, 14]` (M14/3 `ctrl_flat01`/`ctrl_flat02`).
+    Flat {
+        linked_name: String,
+        touch_wait_mode: i32,
+        script_name: String,
+    },
 }
 
 pub(crate) struct TraversalController {
@@ -52,12 +66,14 @@ pub(crate) struct TraversalController {
     pub camera_name: String,
     pub target_name: String,
     pub sound_name: String,
+    pub sound_looping: bool,
     pub input: Rc<Cell<bool>>,
     pub sound_source: Option<Box<dyn AudioMemorySource>>,
+    kind: TraversalKind,
     start: Mat44,
     target: Vec3,
     duration: f32,
-    waits: [f32; 7],
+    waits: Vec<f32>,
     camera_spec: Option<(CameraOrbitTarget, f32)>,
     progress: TraversalProgress,
 }
@@ -107,20 +123,60 @@ impl TraversalController {
             })
             .flatten()
             .collect();
-        if tasks.len() != 7 {
-            return None;
-        }
-        let mut waits = [0.; 7];
-        for (i, (task, kind)) in tasks.iter().zip([13, 16, 0, 11, 15, 12, 14]).enumerate() {
-            if task.get_property(Task::TYPE)?.value_i32()? != kind
-                || task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
+        let (expected_types, activate_index, traversal_kind): (&[i32], usize, TraversalKind) =
+            match tasks.len() {
+                7 => (&[13, 16, 0, 11, 15, 12, 14], 4, TraversalKind::Direct),
+                9 => {
+                    let touch_wait_mode = tasks[4].get_property(Task::WAIT_MODE)?.value_i32()?;
+                    if !matches!(touch_wait_mode, 1 | 2)
+                        || tasks[4].get_property(Task::TOUCH_OTHER_WAIT)?.value_i32()? != 1
+                        || tasks[7].get_property(Task::SCRIPT_WAIT)?.value_i32()? != 0
+                    {
+                        return None;
+                    }
+                    let linked_name = tasks[4]
+                        .get_property(Task::TOUCH_OTHER_NAME)?
+                        .value_string()?
+                        .to_string();
+                    let script_name = tasks[7]
+                        .get_property(Task::SCRIPT_FUNC)?
+                        .value_string()?
+                        .to_string();
+                    if [&linked_name, &script_name]
+                        .into_iter()
+                        .any(|name| name.is_empty() || name.contains(['/', '\\', '.', ':']))
+                    {
+                        return None;
+                    }
+                    (
+                        &[13, 16, 0, 11, 17, 12, 15, 2, 14],
+                        6,
+                        TraversalKind::Flat {
+                            linked_name,
+                            touch_wait_mode,
+                            script_name,
+                        },
+                    )
+                }
+                _ => return None,
+            };
+        let mut waits = Vec::with_capacity(tasks.len());
+        for (i, (task, expected)) in tasks.iter().zip(expected_types).enumerate() {
+            let expected_wait_mode = match &traversal_kind {
+                TraversalKind::Flat {
+                    touch_wait_mode, ..
+                } if i == 4 => *touch_wait_mode,
+                _ => 1,
+            };
+            if task.get_property(Task::TYPE)?.value_i32()? != *expected
+                || task.get_property(Task::WAIT_MODE)?.value_i32()? != expected_wait_mode
             {
                 return None;
             }
-            waits[i] = task.get_property(Task::WAIT_TIME)?.value_f32()?;
+            let wait = task.get_property(Task::WAIT_TIME)?.value_f32()?;
             let duration = task.get_property(Task::EXPT_TIME)?.value_f32()?;
-            if !waits[i].is_finite()
-                || waits[i] < 0.
+            if !wait.is_finite()
+                || wait < 0.
                 || !duration.is_finite()
                 || if i == 2 {
                     duration <= 0.
@@ -130,6 +186,7 @@ impl TraversalController {
             {
                 return None;
             }
+            waits.push(wait);
         }
         let vector = |task: usize, names: [&str; 3]| {
             let values: Option<Vec<f32>> = names
@@ -157,15 +214,20 @@ impl TraversalController {
         let scale = entry
             .get_property(Fixed::SCALE)
             .map_or(Some(1.), GobProperty::value_f32)?;
+        let sound_time = tasks[2].get_property(Task::MOVE_SOUND_TIME)?.value_i32()?;
+        let sound_valid = match traversal_kind {
+            TraversalKind::Direct => sound_time == -1,
+            TraversalKind::Flat { .. } => matches!(sound_time, -1 | 1),
+        };
         if !scale.is_finite()
             || scale <= 0.
+            || !sound_valid
             || tasks[2]
                 .get_property(Task::MOVE_EFFECT_NAME)?
                 .value_string()?
                 != ""
-            || tasks[2].get_property(Task::MOVE_SOUND_TIME)?.value_i32()? != -1
             || tasks[3].get_property(Task::CAMERA_AUTOSEEK)?.value_i32()? != 0
-            || tasks[4]
+            || tasks[activate_index]
                 .get_property(Task::ACTIVE_OBJECT_CTRL)?
                 .value_i32()?
                 != 1
@@ -180,7 +242,7 @@ impl TraversalController {
             .get_property(Task::CAMERA_FILENAME)?
             .value_string()?
             .to_string();
-        let target_name = tasks[4]
+        let target_name = tasks[activate_index]
             .get_property(Task::ACTIVE_OBJECT_NAME)?
             .value_string()?
             .to_string();
@@ -202,8 +264,10 @@ impl TraversalController {
             camera_name,
             target_name,
             sound_name,
+            sound_looping: sound_time == -1,
             input: Rc::new(Cell::new(false)),
             sound_source: None,
+            kind: traversal_kind,
             start: *start.matrix(),
             target,
             duration: tasks[2].get_property(Task::EXPT_TIME)?.value_f32()?,
@@ -219,6 +283,24 @@ impl TraversalController {
                 camera: None,
             },
         })
+    }
+
+    pub fn linked_name(&self) -> Option<&str> {
+        match &self.kind {
+            TraversalKind::Direct => None,
+            TraversalKind::Flat { linked_name, .. } => Some(linked_name.as_str()),
+        }
+    }
+
+    pub fn script_name(&self) -> Option<&str> {
+        match &self.kind {
+            TraversalKind::Direct => None,
+            TraversalKind::Flat { script_name, .. } => Some(script_name.as_str()),
+        }
+    }
+
+    fn task_count(&self) -> usize {
+        self.waits.len()
     }
 
     pub fn bind_camera(&mut self, spec: (CameraOrbitTarget, f32)) {
@@ -244,6 +326,7 @@ impl TraversalController {
     pub fn camera_running(&self) -> bool {
         self.progress
             .tasks
+            .as_ref()
             .is_some_and(|tasks| tasks[3].phase == TaskPhase::Running)
     }
 
@@ -252,7 +335,7 @@ impl TraversalController {
             return false;
         }
         self.progress.remaining -= 1;
-        self.progress.tasks = Some([MotionTaskClock::new(); 7]);
+        self.progress.tasks = Some(vec![MotionTaskClock::new(); self.task_count()]);
         self.progress.movement_start = None;
         self.progress.camera = None;
         true
@@ -263,9 +346,13 @@ impl TraversalController {
     }
 
     pub fn sound_ready(&self) -> bool {
-        self.progress
-            .tasks
-            .is_some_and(|tasks| tasks[2].phase != TaskPhase::Waiting)
+        self.progress.tasks.as_ref().is_some_and(|tasks| {
+            if self.sound_looping {
+                tasks[2].phase != TaskPhase::Waiting
+            } else {
+                tasks[2].phase == TaskPhase::Running
+            }
+        })
     }
 
     pub fn stop_sound(&mut self) {
@@ -286,12 +373,17 @@ impl TraversalController {
         self.progress.movement_start = None;
     }
 
-    pub(super) fn advance(&mut self, entity: &ComRc<IEntity>, delta: f32) -> Vec<TraversalEvent> {
+    pub(super) fn advance(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        delta: f32,
+        linked_running: bool,
+    ) -> Vec<TraversalEvent> {
         let mut events = Vec::new();
         if !delta.is_finite() || delta <= 0. || !entity.enabled() {
             return events;
         }
-        let Some(mut tasks) = self.progress.tasks else {
+        let Some(mut tasks) = self.progress.tasks.take() else {
             return events;
         };
         if let Some(source) = self.sound_source.as_mut() {
@@ -301,8 +393,38 @@ impl TraversalController {
             self.cancel();
             return events;
         }
-        for i in 0..7 {
+        for i in 0..tasks.len() {
             if tasks[i].phase == TaskPhase::Finished {
+                continue;
+            }
+            if let TraversalKind::Flat {
+                linked_name,
+                touch_wait_mode,
+                ..
+            } = &self.kind
+                && i == 4
+            {
+                match tasks[i].phase {
+                    TaskPhase::Waiting => {
+                        let predecessor = tasks[i - 1];
+                        let started = if *touch_wait_mode == 2 {
+                            tasks[i].advance_group_relative(i, delta, self.waits[i], None)
+                        } else {
+                            tasks[i].advance(i, Some(predecessor), delta, self.waits[i], None)
+                        };
+                        if matches!(started, Some(MotionTaskEvent::Started(4))) {
+                            events.push(TraversalEvent::TouchOther(linked_name.clone()));
+                        }
+                    }
+                    TaskPhase::Running => {
+                        tasks[i].clock += delta;
+                        if !linked_running {
+                            tasks[i].finished_at = tasks[i].clock;
+                            tasks[i].phase = TaskPhase::Finished;
+                        }
+                    }
+                    TaskPhase::Finished => {}
+                }
                 continue;
             }
             let duration = match i {
@@ -324,12 +446,27 @@ impl TraversalController {
                     events.push(TraversalEvent::Sound);
                 }
                 Some(MotionTaskEvent::Started(3)) => events.push(TraversalEvent::Camera),
-                Some(MotionTaskEvent::Started(4)) => events.push(TraversalEvent::Activate),
-                Some(MotionTaskEvent::Started(5)) => events.push(TraversalEvent::Seek),
-                Some(MotionTaskEvent::Started(6)) => {
-                    self.input.set(false);
-                    events.push(TraversalEvent::Unlock);
-                }
+                Some(MotionTaskEvent::Started(index)) => match &self.kind {
+                    TraversalKind::Direct => match index {
+                        4 => events.push(TraversalEvent::Activate),
+                        5 => events.push(TraversalEvent::Seek),
+                        6 => {
+                            self.input.set(false);
+                            events.push(TraversalEvent::Unlock);
+                        }
+                        _ => {}
+                    },
+                    TraversalKind::Flat { script_name, .. } => match index {
+                        5 => events.push(TraversalEvent::Seek),
+                        6 => events.push(TraversalEvent::Activate),
+                        7 => events.push(TraversalEvent::Script(script_name.clone())),
+                        8 => {
+                            self.input.set(false);
+                            events.push(TraversalEvent::Unlock);
+                        }
+                        _ => {}
+                    },
+                },
                 Some(MotionTaskEvent::Moved(elapsed)) if i == 2 => {
                     let start = self.progress.movement_start.unwrap();
                     let amount = elapsed / self.duration;
@@ -379,8 +516,17 @@ impl TraversalController {
         {
             return false;
         }
-        if let Some(tasks) = progress.tasks {
-            if progress.remaining != 0
+        let unlock_index = self.task_count() - 1;
+        let mode2_touch = matches!(
+            self.kind,
+            TraversalKind::Flat {
+                touch_wait_mode: 2,
+                ..
+            }
+        );
+        if let Some(tasks) = progress.tasks.as_ref() {
+            if tasks.len() != self.task_count()
+                || progress.remaining != 0
                 || !progress.active
                 || tasks.iter().enumerate().any(|(i, task)| {
                     let duration = match i {
@@ -388,6 +534,7 @@ impl TraversalController {
                         3 => self.camera_spec.unwrap().1,
                         _ => 0.,
                     };
+                    let mode2 = mode2_touch && i == 4;
                     ![task.clock, task.elapsed, task.finished_at]
                         .into_iter()
                         .all(|v| v.is_finite() && v >= 0.)
@@ -398,12 +545,17 @@ impl TraversalController {
                         || (task.phase == TaskPhase::Running && task.finished_at != 0.)
                         || (task.phase == TaskPhase::Finished && task.elapsed != duration)
                         || (task.phase == TaskPhase::Finished && task.finished_at != task.clock)
-                        || (i > 0
+                        || (!mode2
+                            && i > 0
                             && task.phase != TaskPhase::Waiting
                             && tasks[i - 1].phase != TaskPhase::Finished)
                         || (task.phase != TaskPhase::Waiting
-                            && task.clock - if i == 0 { 0. } else { tasks[i - 1].finished_at }
-                                <= self.waits[i])
+                            && if mode2 {
+                                task.clock < self.waits[i]
+                            } else {
+                                task.clock - if i == 0 { 0. } else { tasks[i - 1].finished_at }
+                                    <= self.waits[i]
+                            })
                 })
                 || (tasks[2].phase != TaskPhase::Waiting && progress.movement_start.is_none())
                 || (tasks[3].phase != TaskPhase::Waiting && progress.camera.is_none())
@@ -418,8 +570,8 @@ impl TraversalController {
         entity.transform().borrow_mut().set_matrix(progress.pose);
         entity.set_enabled(progress.active);
         entity.set_visible(progress.visible);
-        self.input.set(progress.tasks.is_some_and(|tasks| {
-            tasks[0].phase != TaskPhase::Waiting && tasks[6].phase == TaskPhase::Waiting
+        self.input.set(progress.tasks.as_ref().is_some_and(|tasks| {
+            tasks[0].phase != TaskPhase::Waiting && tasks[unlock_index].phase == TaskPhase::Waiting
         }));
         self.progress = progress;
         true
@@ -451,12 +603,14 @@ mod tests {
                 camera_name: "view".into(),
                 target_name: "transport".into(),
                 sound_name: "we016".into(),
+                sound_looping: true,
                 input: Rc::new(Cell::new(false)),
                 sound_source: None,
+                kind: TraversalKind::Direct,
                 start: Mat44::new_identity(),
                 target: Vec3::new(0., -4., 0.),
                 duration: 1.2,
-                waits: [0., 0., 0., 0., 0., 1.5, 0.],
+                waits: vec![0., 0., 0., 0., 0., 1.5, 0.],
                 camera_spec: Some((target, 3.)),
                 progress: TraversalProgress {
                     remaining: 1,
@@ -472,9 +626,13 @@ mod tests {
         )
     }
 
-    fn tick(controller: &mut TraversalController, entity: &ComRc<IEntity>) -> Vec<u8> {
+    fn tick_with(
+        controller: &mut TraversalController,
+        entity: &ComRc<IEntity>,
+        linked_running: bool,
+    ) -> Vec<u8> {
         controller
-            .advance(entity, 0.25)
+            .advance(entity, 0.25, linked_running)
             .into_iter()
             .map(|event| match event {
                 TraversalEvent::Lock => 0,
@@ -501,12 +659,21 @@ mod tests {
                 TraversalEvent::Activate => 4,
                 TraversalEvent::Seek => 5,
                 TraversalEvent::Unlock => 6,
+                TraversalEvent::TouchOther(_) => 8,
+                TraversalEvent::Script(_) => 9,
             })
             .collect()
     }
 
+    fn tick(controller: &mut TraversalController, entity: &ComRc<IEntity>) -> Vec<u8> {
+        tick_with(controller, entity, false)
+    }
+
     fn exercise(mut controller: TraversalController, entity: ComRc<IEntity>) {
         let original = *entity.transform().borrow().matrix();
+        let is_flat = matches!(controller.kind, TraversalKind::Flat { .. });
+        let seek_index = 5;
+        let seek_wait = controller.waits[seek_index];
         assert!(controller.start());
         assert!(!controller.start());
         assert_eq!(
@@ -515,17 +682,29 @@ mod tests {
         );
         let mut history = vec![controller.snapshot(&entity, true)];
         let mut events = Vec::new();
-        for _ in 0..80 {
-            let before = controller.progress.tasks;
-            let actual = tick(&mut controller, &entity);
-            if actual.contains(&5) {
-                let tasks = controller.progress.tasks.unwrap();
-                assert!(tasks[5].clock - tasks[4].finished_at > 1.5);
+        let mut linked_steps = Vec::new();
+        let mut linked_ticks_left = 0usize;
+        for _ in 0..120 {
+            let before = controller.progress.tasks.clone();
+            let linked_running = linked_ticks_left > 0;
+            linked_steps.push(linked_running);
+            let actual = tick_with(&mut controller, &entity, linked_running);
+            if actual.contains(&8) {
+                linked_ticks_left = 4;
+            } else if linked_ticks_left > 0 {
+                linked_ticks_left -= 1;
             }
-            if before.is_some_and(|tasks| tasks[1].phase == TaskPhase::Waiting)
+            if actual.contains(&5) {
+                let tasks = controller.progress.tasks.as_ref().unwrap();
+                assert!(tasks[seek_index].clock - tasks[4].finished_at > seek_wait);
+            }
+            if before
+                .as_ref()
+                .is_some_and(|tasks| tasks[1].phase == TaskPhase::Waiting)
                 && controller
                     .progress
                     .tasks
+                    .as_ref()
                     .is_some_and(|tasks| tasks[1].phase == TaskPhase::Running)
             {
                 assert_eq!(
@@ -542,23 +721,37 @@ mod tests {
         assert!(!controller.running());
         assert!(!controller.input.get());
         assert!(!controller.available());
-        assert_eq!(
-            events
-                .iter()
-                .flatten()
-                .copied()
-                .filter(|event| *event != 7)
-                .collect::<Vec<_>>(),
-            [0, 2, 3, 4, 5, 6]
-        );
+        let observed: Vec<u8> = events
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|event| *event != 7)
+            .collect();
+        match &controller.kind {
+            TraversalKind::Direct => assert_eq!(observed, [0, 2, 3, 4, 5, 6]),
+            TraversalKind::Flat {
+                touch_wait_mode: 1, ..
+            } => assert_eq!(observed, [0, 2, 3, 8, 5, 4, 9, 6]),
+            TraversalKind::Flat {
+                touch_wait_mode: 2, ..
+            } => {
+                // Mode 2 starts TouchOther (8) on tick 1 alongside Lock (0) without waiting for Camera (3).
+                assert!(events[0].contains(&0) && events[0].contains(&8));
+                assert_eq!(observed.len(), 8);
+                assert!(observed.ends_with(&[5, 4, 9, 6]));
+            }
+            TraversalKind::Flat { .. } => unreachable!(),
+        }
         let final_position = entity.transform().borrow().position();
         assert!((Vec3::sub(&final_position, &controller.target)).norm() < 0.001);
         for (split, saved) in history.iter().enumerate() {
             let (mut resumed, restored_entity) = fixture();
+            resumed.kind = controller.kind.clone();
+            resumed.sound_looping = controller.sound_looping;
             resumed.start = controller.start;
             resumed.target = controller.target;
             resumed.duration = controller.duration;
-            resumed.waits = controller.waits;
+            resumed.waits = controller.waits.clone();
             resumed.camera_spec = controller.camera_spec;
             let saved = serde_json::from_str(&serde_json::to_string(saved).unwrap()).unwrap();
             assert!(
@@ -567,7 +760,7 @@ mod tests {
             );
             for step in split..events.len() {
                 assert_eq!(
-                    tick(&mut resumed, &restored_entity),
+                    tick_with(&mut resumed, &restored_entity, linked_steps[step]),
                     events[step],
                     "replayed side effect at {split}/{step}"
                 );
@@ -587,7 +780,8 @@ mod tests {
         let valid = history
             .iter()
             .find(|saved| {
-                saved.camera.is_some() && saved.tasks.unwrap()[3].phase == TaskPhase::Running
+                saved.camera.is_some()
+                    && saved.tasks.as_ref().unwrap()[3].phase == TaskPhase::Running
             })
             .unwrap();
         for invalid in 0..6 {
@@ -597,7 +791,10 @@ mod tests {
                 1 => broken.tasks.as_mut().unwrap()[0].clock = f32::NAN,
                 2 => broken.movement_start = None,
                 3 => broken.camera = None,
-                4 => broken.tasks.as_mut().unwrap()[4].phase = TaskPhase::Running,
+                4 => {
+                    let check_idx = if is_flat { 6 } else { 4 };
+                    broken.tasks.as_mut().unwrap()[check_idx].phase = TaskPhase::Running;
+                }
                 _ => broken.pose[1][1] = f32::INFINITY,
             }
             let before = serde_json::to_value(controller.snapshot(&entity, true)).unwrap();
@@ -614,6 +811,21 @@ mod tests {
     fn complete_controller_resumes_every_cursor_without_replaying_actions() {
         let (controller, entity) = fixture();
         exercise(controller, entity);
+    }
+
+    #[test]
+    fn flat_controller_handles_wait_mode_1_and_2_and_resumes_every_cursor() {
+        for (wait_mode, sound_looping) in [(1, false), (2, true)] {
+            let (mut controller, entity) = fixture();
+            controller.sound_looping = sound_looping;
+            controller.kind = TraversalKind::Flat {
+                linked_name: "flat01".into(),
+                touch_wait_mode: wait_mode,
+                script_name: "func7002".into(),
+            };
+            controller.waits = vec![0., 0., 0., 0., 0., 1.0, 0., 0., 0.];
+            exercise(controller, entity);
+        }
     }
 
     #[test]
@@ -685,6 +897,9 @@ mod tests {
         ))
         .unwrap();
         let mut found = Vec::new();
+        let csb_bytes = vfs.read_to_end("/gamedata/script/M14.csb").unwrap();
+        let module =
+            crate::scripting::angelscript::ScriptModule::read_from_buffer(&csb_bytes).unwrap();
         for (entry, kind) in gob.entries.iter().zip(&gob.header.object_types) {
             let entity = CoreEntity::create(entry.name.to_string().unwrap(), true);
             entity
@@ -699,8 +914,26 @@ mod tests {
             else {
                 continue;
             };
+            assert!(
+                super::super::platforms::supported_platform(entry, *kind, true),
+                "controller {} failed supported_platform",
+                entity.name()
+            );
+            if let Some(script_name) = controller.script_name() {
+                assert!(
+                    module
+                        .functions
+                        .iter()
+                        .any(|f| f.name == script_name && f.param_types.is_empty()),
+                    "controller {} script {script_name} missing or has params",
+                    entity.name()
+                );
+            }
             found.push(entity.name());
-            assert!(["ctrl_trans02", "ctrl_trans08"].contains(&entity.name().as_str()));
+            assert!(
+                ["ctrl_flat01", "ctrl_flat02", "ctrl_trans02", "ctrl_trans08"]
+                    .contains(&entity.name().as_str())
+            );
             assert!(
                 !controller.start(),
                 "missing rendered mesh/camera dependencies"
@@ -736,6 +969,74 @@ mod tests {
             exercise(controller, entity);
         }
         found.sort();
-        assert_eq!(found, ["ctrl_trans02", "ctrl_trans08"]);
+        assert_eq!(
+            found,
+            ["ctrl_flat01", "ctrl_flat02", "ctrl_trans02", "ctrl_trans08"]
+        );
+
+        let mut flats = Vec::new();
+        for (entry, kind) in gob.entries.iter().zip(&gob.header.object_types) {
+            let name = entry.name.to_string().unwrap();
+            let Some(mut flat) = super::super::flat_motion::FlatMotion::from_entry(entry, *kind)
+            else {
+                continue;
+            };
+            assert!(
+                super::super::platforms::supported_platform(entry, *kind, true),
+                "flat {name} failed supported_platform"
+            );
+            let entity = CoreEntity::create(name.clone(), true);
+            assert_eq!(flat.sounds(), ["WE136", "WJ048"]);
+            if name == "flat01" {
+                assert_eq!(flat.targets(), &["wallA", "wallB", "wallC"]);
+            } else {
+                assert_eq!(name, "flat02");
+                assert_eq!(flat.targets(), &["wallD", "wallE", "wallF"]);
+            }
+            assert!(flat.start());
+            let mut sounds = Vec::new();
+            let mut deactivations = Vec::new();
+            for _ in 0..40 {
+                flat.advance(&entity, 0.2);
+                if let Some(sound) = flat.take_sound() {
+                    sounds.push(sound);
+                }
+                deactivations.extend(flat.take_deactivations());
+                if !flat.running() {
+                    break;
+                }
+            }
+            assert!(!flat.running());
+            assert_eq!(sounds, ["WE136", "WJ048"]);
+            assert_eq!(deactivations.as_slice(), flat.targets());
+            let final_pos = entity.transform().borrow().position();
+            assert!(Vec3::sub(&final_pos, &flat.final_target()).norm() < 0.001);
+            flats.push(name);
+        }
+        flats.sort();
+        for (entry, kind) in gob.entries.iter().zip(&gob.header.object_types) {
+            let name = entry.name.to_string().unwrap();
+            if name == "flag01" || name == "flag02" {
+                let entity = CoreEntity::create(name.clone(), true);
+                entity.set_visible(false);
+                let comp = super::super::object_component::Pal4ObjectComponent::create(
+                    entry.clone(),
+                    *kind,
+                    Mat44::new_identity(),
+                );
+                entity.add_component(
+                    super::super::comdef::IPal4ObjectComponent::uuid(),
+                    comp.query_interface().unwrap(),
+                );
+                assert!(
+                    super::super::mechanisms::flag_activation_target(&entity),
+                    "{name} failed flag_activation_target: props={:#?} flags={:?} params={:#?}",
+                    entry.properties,
+                    entry.flags,
+                    entry.parameters
+                );
+            }
+        }
+        assert_eq!(flats, ["flat01", "flat02"]);
     }
 }
