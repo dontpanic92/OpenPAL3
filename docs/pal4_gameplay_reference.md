@@ -7366,3 +7366,44 @@ verification in `Q01` confirming zero 1-frame flash on Settings entry, native
 default checkmarks, all 4 radio groups toggling immediately, aligned
 `StaticInfo1..12` table rows, and keyboard focus highlight/skip/slider return.
 
+### Normal-Category Equipment Oldest-First Grant/Bag Ordering
+
+Disassembly of owned `pal4_dump.exe` (`0x004c3fc0..0x004c4185` bag storage,
+`0x004c4052`/`0x004c5470` binary search by instance handle `[item + 0x190]`,
+`0x004c4150` `0..count` iteration, and `0x00450264..0x00450c75` 4-vector
+partition in `EquipmentWindow` builder `0x0044fea0`) confirmed:
+
+- Normal-category equipment bags are stored in ascending monotonically
+  increasing instance-handle order (**oldest-first original grant order**).
+- Equipping, swapping, or unequipping an item does not change its instance
+  handle or move it to the end of its category bag; its original grant position
+  is preserved until all copies (backpack and equipped) are removed.
+- `0x00450264..0x0045079f` partitions into `vec_equipped` (bag order),
+  `vec_eligible` (`limit <= role_level`, ascending `limit` via `0x00453660`,
+  preserving oldest-first ties), `vec_underleveled` (`limit > role_level`,
+  ascending `limit` via `0x00453660`), and `vec_incompat` (`limit == 0`,
+  unsorted oldest-first bag order).
+
+In `yaobow/shared/src/openpal4/states/persistent_state.rs` and
+`yaobow/shared/src/openpal4/menu_state.rs`:
+
+- Added persisted `Pal4PersistentState::equipment_acquisition_order: Vec<i32>`
+  and `equipment_inventory_ids()` returning oldest-first grant order filtered
+  to `equipment_count > 0` (with deterministic ascending fallback for untracked
+  IDs).
+- Updated `record_equipment_grant` and `change_equipment_count` so additional
+  copies, equips, swaps, and unequips preserve original grant order, removing
+  an ID only when both backpack count is 0 and no player has it equipped.
+- Updated `Pal4MenuState::inventory_ids(tab == 2, category >= 0)` to iterate
+  `session.state().equipment_inventory_ids()` instead of sorting by definition
+  ID.
+
+Validation: `equipment_acquisition_order_preserves_oldest_first_across_equip_unequip_and_reload`
+(24/24 `persistent_state` tests with `--features pal4`),
+`new_equipment_preserves_oldest_compatible_ties_and_newest_incompatible_rows`,
+`equipment_comparisons_use_native_signed_runs_and_retained_detail_lifecycle`,
+`equipment_equip_rebuilds_browsing_but_retains_equipped_details_until_hover_changes`,
+`equipped_name_unequip_restores_scroll_and_hover_index_without_retaining_selection`,
+`cargo fmt --all`, `cargo check -p shared --features pal4 --all-targets`, and
+`cargo build -p yaobow`.
+

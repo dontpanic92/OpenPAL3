@@ -5983,12 +5983,12 @@ fn new_equipment_preserves_oldest_compatible_ties_and_newest_incompatible_rows()
             (
                 0,
                 [3701, 3700, 3704, 3703, 3705, 3702],
-                [3700, 3701, 3703, 3704, 3702, 3705],
+                [3701, 3700, 3704, 3703, 3702, 3705],
             ),
             (
                 1,
                 [3702, 3701, 3704, 3705, 3700, 3703],
-                [3701, 3702, 3704, 3705, 3700, 3703],
+                [3702, 3701, 3704, 3705, 3703, 3700],
             ),
         ] {
             if role == 1 {
@@ -6005,7 +6005,7 @@ fn new_equipment_preserves_oldest_compatible_ties_and_newest_incompatible_rows()
                     .map(|row| h.bridge.equipment_item(role, 0, row))
                     .collect::<Vec<_>>(),
                 normal,
-                "normal-category tie policy is unchanged"
+                "normal category preserves oldest-first bag order for both compatible ties and incompatible rows"
             );
             recorder.calls.borrow_mut().clear();
             h.frame(ui.clone(), 0., 0., false);

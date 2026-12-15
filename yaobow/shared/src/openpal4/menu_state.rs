@@ -344,13 +344,7 @@ impl Pal4MenuState {
         let mut ids: Vec<_> = if tab == 1 {
             session.state().property_inventory_ids().collect()
         } else {
-            let mut ids: Vec<_> = session
-                .state()
-                .inventory_iter()
-                .filter_map(|(&id, &quantity)| (quantity > 0).then_some(id))
-                .collect();
-            ids.sort_unstable();
-            ids
+            session.state().equipment_inventory_ids()
         };
         ids.retain(|id| {
             let kind = if tab == 1 {

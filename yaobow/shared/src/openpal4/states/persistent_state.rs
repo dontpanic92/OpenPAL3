@@ -179,6 +179,8 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     property_use_cache: [i32; 5],
     #[serde(default)]
+    equipment_acquisition_order: Vec<i32>,
+    #[serde(default)]
     recent_equipment: Vec<RecentEquipment>,
     #[serde(default)]
     next_equipment_instance: u64,
@@ -308,6 +310,7 @@ impl Pal4PersistentState {
             recent_properties: Vec::new(),
             property_acquisition_order: Vec::new(),
             property_use_cache: [0; 5],
+            equipment_acquisition_order: Vec::new(),
             recent_equipment: Vec::new(),
             next_equipment_instance: 0,
             script_globals: Vec::new(),
@@ -1531,6 +1534,26 @@ impl Pal4PersistentState {
         self.property_acquisition_order.iter().rev().copied()
     }
 
+    /// Normal-category equipment bag order: oldest-first first-acquisition order
+    /// (matching native `0x004c4150` ascending handle order), with deterministic
+    /// fallback for any untracked inventory keys.
+    pub fn equipment_inventory_ids(&self) -> Vec<i32> {
+        let mut ids: Vec<i32> = self
+            .equipment_acquisition_order
+            .iter()
+            .copied()
+            .filter(|id| self.equipment_count(*id) > 0)
+            .collect();
+        let mut fallback: Vec<i32> = self
+            .inventory
+            .iter()
+            .filter_map(|(&id, &quantity)| (quantity > 0 && !ids.contains(&id)).then_some(id))
+            .collect();
+        fallback.sort_unstable();
+        ids.extend(fallback);
+        ids
+    }
+
     pub fn cached_property(&self, category: i32) -> i32 {
         self.property_use_cache
             .get(category as usize)
@@ -1588,6 +1611,9 @@ impl Pal4PersistentState {
 
     fn record_equipment_grant(&mut self, id: i32, count: i32) -> Option<u64> {
         let count = count.max(0) as u64;
+        if count > 0 && !self.equipment_acquisition_order.contains(&id) {
+            self.equipment_acquisition_order.push(id);
+        }
         let end = self.next_equipment_instance.saturating_add(count);
         for instance in end - count.min(6)..end {
             if self.recent_equipment.len() >= 6 {
@@ -1608,12 +1634,25 @@ impl Pal4PersistentState {
             .any(|player| player.equipment_instances.contains(&Some(instance)))
     }
 
+    fn any_player_equipped(&self, equip_id: i32) -> bool {
+        self.players
+            .values()
+            .any(|player| player.equipment.ids().any(|id| id == equip_id))
+    }
+
     fn change_equipment_count(&mut self, equip_id: i32, count: i32) {
+        let before = self.equipment_count(equip_id);
         let entry = self.inventory.entry(equip_id).or_insert(0);
         *entry = entry.saturating_add(count).max(0);
         if *entry == 0 {
             self.inventory.remove(&equip_id);
+            if !self.any_player_equipped(equip_id) {
+                self.equipment_acquisition_order
+                    .retain(|&item| item != equip_id);
+            }
             self.forget_property_stack(equip_id);
+        } else if before == 0 && !self.equipment_acquisition_order.contains(&equip_id) {
+            self.equipment_acquisition_order.push(equip_id);
         }
     }
 
@@ -3023,5 +3062,48 @@ mod tests {
                 .integer("CA_TOUGHNESS"),
             10
         );
+    }
+
+    #[test]
+    fn equipment_acquisition_order_preserves_oldest_first_across_equip_unequip_and_reload() {
+        let catalog = catalog();
+        let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+        state.initialize_players(&catalog).unwrap();
+
+        state.add_equipment(3502, 1);
+        state.add_equipment(3501, 1);
+        state.add_equipment(3671, 1);
+        assert_eq!(state.equipment_inventory_ids(), vec![3502, 3501, 3671]);
+
+        // Additional copies of an existing item do not move it in grant order.
+        state.add_equipment(3502, 2);
+        assert_eq!(state.equipment_inventory_ids(), vec![3502, 3501, 3671]);
+
+        // Equipping and swapping/unequipping preserves original grant order rather than appending.
+        state.equip_from_inventory(0, 3501, &catalog).unwrap();
+        assert_eq!(state.equipment_inventory_ids(), vec![3502, 3671]);
+        state.equip_from_inventory(0, 3502, &catalog).unwrap();
+        assert_eq!(state.equipment_inventory_ids(), vec![3502, 3501, 3671]);
+        state.equip_from_inventory(0, 3671, &catalog).unwrap();
+        assert_eq!(state.equipment_inventory_ids(), vec![3502, 3501]);
+        state.unequip_to_inventory(0, 4, &catalog).unwrap();
+        assert_eq!(state.equipment_inventory_ids(), vec![3502, 3501, 3671]);
+
+        // Save/load round-trip preserves oldest-first grant order.
+        let mut restored: Pal4PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(restored.equipment_inventory_ids(), vec![3502, 3501, 3671]);
+
+        // Removing all backpack copies while still equipped retains grant order.
+        restored.remove_equipment(3502, 2);
+        assert_eq!(restored.equipment_inventory_ids(), vec![3501, 3671]);
+        restored.equip_from_inventory(0, 3501, &catalog).unwrap();
+        assert_eq!(restored.equipment_inventory_ids(), vec![3502, 3671]);
+
+        // Removing all copies (and not equipped) clears position; reacquisition appends at end.
+        restored.remove_equipment(3502, 1);
+        assert_eq!(restored.equipment_inventory_ids(), vec![3671]);
+        restored.add_equipment(3502, 1);
+        assert_eq!(restored.equipment_inventory_ids(), vec![3671, 3502]);
     }
 }
