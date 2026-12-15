@@ -23,7 +23,10 @@ use radiance::{
 };
 
 use super::{asset_loader::AssetLoader, scene::Swd5Scene};
-use ui::{IntroPic, SelectMsg, StoryMsg, TalkMsg};
+use ui::{
+    BIG_MAP_AREA_COUNT, BIG_MAP_DEST_CANCEL, BIG_MAP_DEST_PENDING, BigMapState, IntroPic,
+    SelectMsg, StoryMsg, TalkMsg,
+};
 
 pub struct SWD5Context {
     asset_loader: Rc<AssetLoader>,
@@ -67,6 +70,8 @@ pub struct SWD5Context {
     mission_msg: Option<String>,
     select_msg: Option<SelectMsg>,
     last_select_answer: i32,
+    big_map: Option<BigMapState>,
+    big_map_dest: i32,
 
     movie_texture: Option<TextureId>,
     actdrop: ActDrop,
@@ -122,6 +127,8 @@ impl SWD5Context {
             mission_msg: None,
             select_msg: None,
             last_select_answer: 1,
+            big_map: None,
+            big_map_dest: BIG_MAP_DEST_PENDING,
             movie_texture: None,
             actdrop: ActDrop::new(),
             anykey_down: false,
@@ -202,6 +209,21 @@ impl SWD5Context {
             || self.talk_msg.is_some()
             || self.story_msg.is_some()
             || self.mission_msg.is_some()
+            || self.big_map.is_some()
+    }
+
+    pub fn is_world_map_open(&self) -> bool {
+        self.big_map.is_some()
+    }
+
+    /// Select a destination area (`"0"`..`"6"`) or cancel (`"cancel"` /
+    /// `"exit"` / `"-2"`) on an active `bigmap_open` world-map overlay.
+    pub fn choose_world_map(&mut self, scene: &str) -> Result<(), String> {
+        let Some(bm) = self.big_map.as_ref() else {
+            return Err("world map is not currently open".to_string());
+        };
+        self.big_map_dest = parse_bigmap_choice(&bm.slots, scene)?;
+        Ok(())
     }
 
     /// Free-roam player movement, third-person follow camera, NPC proximity
@@ -473,6 +495,8 @@ impl SWD5Context {
         "play_movie",
         "openstorypic",
         "closestorypic",
+        "bigmap_open",
+        "bigmap_close",
         "dark",
         "undark",
     ];
@@ -510,6 +534,19 @@ impl SWD5Context {
             "play_movie" => self.play_movie(arg(args, 0)),
             "openstorypic" => self.openstorypic(arg(args, 0)),
             "closestorypic" => self.closestorypic(),
+            "bigmap_open" => self.bigmap_open(
+                arg(args, 0),
+                [
+                    arg(args, 1),
+                    arg(args, 2),
+                    arg(args, 3),
+                    arg(args, 4),
+                    arg(args, 5),
+                    arg(args, 6),
+                    arg(args, 7),
+                ],
+            ),
+            "bigmap_close" => self.bigmap_close(),
             "dark" => self.dark(arg(args, 0)),
             "undark" => self.undark(arg(args, 0)),
             // Unreachable: the allow-list check above already filtered
@@ -563,6 +600,7 @@ impl SWD5Context {
         self.update_talkmsg();
         self.update_missionmsg();
         self.update_selectmsg();
+        self.update_bigmap();
         self.update_interact_prompt();
         self.update_video();
     }
@@ -575,4 +613,83 @@ pub(crate) fn eval_rejection_message(function: &str) -> String {
         "'{function}' is not in the SWD5 script_eval allow-list ({})",
         SWD5Context::EVAL_ALLOW_LIST.join(", ")
     )
+}
+
+pub(crate) fn normalize_bigmap_slots(
+    origin: i32,
+    raw_slots: [f64; BIG_MAP_AREA_COUNT],
+) -> [bool; BIG_MAP_AREA_COUNT] {
+    let mut slots = [false; BIG_MAP_AREA_COUNT];
+    for (dst, &v) in slots.iter_mut().zip(raw_slots.iter()) {
+        *dst = (v as i32) != 0;
+    }
+    if (0..BIG_MAP_AREA_COUNT as i32).contains(&origin) {
+        slots[origin as usize] = false;
+    }
+    slots
+}
+
+pub(crate) fn parse_bigmap_choice(
+    slots: &[bool; BIG_MAP_AREA_COUNT],
+    scene: &str,
+) -> Result<i32, String> {
+    let trimmed = scene.trim();
+    if trimmed.eq_ignore_ascii_case("cancel")
+        || trimmed.eq_ignore_ascii_case("exit")
+        || trimmed == "-2"
+    {
+        return Ok(BIG_MAP_DEST_CANCEL);
+    }
+    let idx = trimmed.parse::<usize>().map_err(|_| {
+        format!(
+            "invalid world-map destination {:?} (expected area index 0..{} or \"cancel\")",
+            scene,
+            BIG_MAP_AREA_COUNT - 1
+        )
+    })?;
+    if idx >= BIG_MAP_AREA_COUNT || !slots[idx] {
+        let enabled: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &on)| on.then_some(i))
+            .collect();
+        return Err(format!(
+            "world-map area {idx} is not enabled (available: {enabled:?})"
+        ));
+    }
+    Ok(idx as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bigmap_open_clears_origin_slot() {
+        let slots = normalize_bigmap_slots(2, [1., 1., 1., 0., 1., 0., 0.]);
+        assert_eq!(slots, [true, true, false, false, true, false, false]);
+    }
+
+    #[test]
+    fn bigmap_choice_accepts_enabled_area_and_cancel() {
+        let slots = normalize_bigmap_slots(1, [1., 1., 0., 1., 0., 0., 1.]);
+        assert_eq!(parse_bigmap_choice(&slots, "0"), Ok(0));
+        assert_eq!(parse_bigmap_choice(&slots, "3"), Ok(3));
+        assert_eq!(parse_bigmap_choice(&slots, "6"), Ok(6));
+        assert_eq!(
+            parse_bigmap_choice(&slots, "cancel"),
+            Ok(BIG_MAP_DEST_CANCEL)
+        );
+        assert_eq!(parse_bigmap_choice(&slots, "-2"), Ok(BIG_MAP_DEST_CANCEL));
+    }
+
+    #[test]
+    fn bigmap_choice_rejects_origin_disabled_and_invalid() {
+        let slots = normalize_bigmap_slots(1, [1., 1., 0., 0., 0., 0., 0.]);
+        // Origin slot (1) was cleared and must be rejected.
+        assert!(parse_bigmap_choice(&slots, "1").is_err());
+        assert!(parse_bigmap_choice(&slots, "2").is_err());
+        assert!(parse_bigmap_choice(&slots, "7").is_err());
+        assert!(parse_bigmap_choice(&slots, "bogus").is_err());
+    }
 }

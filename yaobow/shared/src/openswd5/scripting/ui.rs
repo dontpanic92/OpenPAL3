@@ -293,6 +293,142 @@ impl SWD5Context {
         style.pop();
     }
 
+    pub(super) fn update_bigmap(&mut self) {
+        if self.big_map.is_none() {
+            return;
+        }
+
+        let (prev_pressed, next_pressed, confirm_pressed, cancel_pressed) = {
+            let input = self.input_engine.borrow();
+            let prev =
+                input.get_key_state(Key::Left).pressed() || input.get_key_state(Key::Up).pressed();
+            let next = input.get_key_state(Key::Right).pressed()
+                || input.get_key_state(Key::Down).pressed();
+            let confirm = input.get_key_state(Key::Enter).pressed()
+                || input.get_key_state(Key::Space).pressed()
+                || input.get_key_state(Key::GamePadSouth).pressed();
+            let cancel = input.get_key_state(Key::Escape).pressed();
+            (prev, next, confirm, cancel)
+        };
+
+        let mut chosen: Option<i32> = None;
+
+        if cancel_pressed {
+            chosen = Some(BIG_MAP_DEST_CANCEL);
+        } else if let Some(bm) = self.big_map.as_mut() {
+            let enabled: Vec<usize> = bm
+                .slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &on)| on.then_some(i))
+                .collect();
+
+            if !enabled.is_empty() {
+                if !enabled.contains(&bm.selected) {
+                    bm.selected = enabled[0];
+                }
+                if prev_pressed {
+                    let pos = enabled.iter().position(|&i| i == bm.selected).unwrap_or(0);
+                    bm.selected = enabled[(pos + enabled.len() - 1) % enabled.len()];
+                } else if next_pressed {
+                    let pos = enabled.iter().position(|&i| i == bm.selected).unwrap_or(0);
+                    bm.selected = enabled[(pos + 1) % enabled.len()];
+                } else if confirm_pressed {
+                    chosen = Some(bm.selected as i32);
+                }
+            }
+        }
+
+        if let Some(bm) = self.big_map.as_ref() {
+            let ui = self.ui.ui();
+            let (origin, box_size) = calc_43_box(ui);
+            let sx = box_size[0] / 1024.0;
+            let sy = box_size[1] / 768.0;
+
+            let pad = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+            let bg_col = ui.push_style_color(imgui::StyleColor::WindowBg, [0.05, 0.06, 0.09, 0.92]);
+            ui.window("big_map")
+                .position(origin, imgui::Condition::Always)
+                .size(box_size, imgui::Condition::Always)
+                .movable(false)
+                .resizable(false)
+                .collapsible(false)
+                .title_bar(false)
+                .scroll_bar(false)
+                .build(|| {
+                    if let Some(bg) = bm.bg_sprite.as_ref() {
+                        ui.set_cursor_pos([0., 0.]);
+                        Image::new(bg.imgui_texture_id(), box_size).build(ui);
+                    }
+
+                    if let Some(flag) = bm.flag_sprite.as_ref() {
+                        if (0..BIG_MAP_AREA_COUNT as i32).contains(&bm.origin) {
+                            let r = BIG_MAP_AREA_RECTS[bm.origin as usize];
+                            let fw = 51.0 * sx;
+                            let fh = 51.0 * sy;
+                            ui.set_cursor_pos([
+                                (r[0] + r[2] * 0.5) * sx - fw * 0.5,
+                                (r[1] + r[3] * 0.5) * sy - fh * 0.5,
+                            ]);
+                            Image::new(flag.imgui_texture_id(), [fw, fh]).build(ui);
+                        }
+                    }
+
+                    for i in 0..BIG_MAP_AREA_COUNT {
+                        if !bm.slots[i] {
+                            continue;
+                        }
+                        let is_sel = i == bm.selected;
+                        let r = BIG_MAP_AREA_RECTS[i];
+                        let nr = BIG_MAP_NAME_RECTS[i];
+
+                        if let Some(sp) = bm.name_sprites[i].as_ref() {
+                            ui.set_cursor_pos([nr[0] * sx, nr[1] * sy]);
+                            Image::new(sp.imgui_texture_id(), [nr[2] * sx, nr[3] * sy]).build(ui);
+                        }
+
+                        let btn_color = if is_sel {
+                            [0.95, 0.78, 0.25, 0.42]
+                        } else {
+                            [0.25, 0.45, 0.75, 0.24]
+                        };
+                        let col = ui.push_style_color(imgui::StyleColor::Button, btn_color);
+                        let hov = ui.push_style_color(
+                            imgui::StyleColor::ButtonHovered,
+                            [1.0, 0.85, 0.30, 0.55],
+                        );
+                        ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
+                        let label = if bm.name_sprites[i].is_some() {
+                            format!("##bigmap_area_{i}")
+                        } else if is_sel {
+                            format!("> Area {i}##bigmap_area_{i}")
+                        } else {
+                            format!("Area {i}##bigmap_area_{i}")
+                        };
+                        if ui.button_with_size(label, [r[2] * sx, r[3] * sy]) {
+                            chosen = Some(i as i32);
+                        }
+                        hov.pop();
+                        col.pop();
+                    }
+
+                    ui.set_cursor_pos([BIG_MAP_EXIT_RECT[0] * sx, BIG_MAP_EXIT_RECT[1] * sy]);
+                    if ui.button_with_size(
+                        "Exit##bigmap_exit",
+                        [BIG_MAP_EXIT_RECT[2] * sx, BIG_MAP_EXIT_RECT[3] * sy],
+                    ) {
+                        chosen = Some(BIG_MAP_DEST_CANCEL);
+                    }
+                });
+            bg_col.pop();
+            pad.pop();
+        }
+
+        if let Some(dest) = chosen {
+            self.big_map_dest = dest;
+        }
+    }
+
     pub(super) fn update_video(&mut self) {
         if self.video_player.get_state() == radiance::video::VideoStreamState::Playing {
             if self
@@ -367,6 +503,44 @@ pub(super) struct TalkMsg {
 pub(super) struct SelectMsg {
     pub(super) prompt: String,
     pub(super) choices: Vec<(i32, String)>,
+    pub(super) selected: usize,
+}
+
+pub(super) const BIG_MAP_AREA_COUNT: usize = 7;
+pub(super) const BIG_MAP_DEST_PENDING: i32 = -1;
+pub(super) const BIG_MAP_DEST_CANCEL: i32 = -2;
+
+/// Native `GuiBigMap.txt` `btnArea0..6` rects in 1024×768 design space.
+const BIG_MAP_AREA_RECTS: [[f32; 4]; BIG_MAP_AREA_COUNT] = [
+    [234., 422., 113., 110.],
+    [632., 412., 98., 99.],
+    [436., 309., 112., 116.],
+    [346., 426., 149., 112.],
+    [694., 83., 157., 107.],
+    [482., 245., 128., 108.],
+    [314., 368., 111., 98.],
+];
+
+/// Native `GuiBigMap.txt` `picAreaName0..6` rects in 1024×768 design space.
+const BIG_MAP_NAME_RECTS: [[f32; 4]; BIG_MAP_AREA_COUNT] = [
+    [180., 445., 87., 41.],
+    [575., 425., 87., 41.],
+    [510., 335., 87., 41.],
+    [435., 495., 87., 41.],
+    [645., 90., 87., 41.],
+    [435., 255., 87., 41.],
+    [265., 375., 87., 41.],
+];
+
+/// Native `GuiBigMap.txt` `btnExit` rect in 1024×768 design space.
+const BIG_MAP_EXIT_RECT: [f32; 4] = [955., 15., 63., 56.];
+
+pub(super) struct BigMapState {
+    pub(super) origin: i32,
+    pub(super) slots: [bool; BIG_MAP_AREA_COUNT],
+    pub(super) bg_sprite: Option<Sprite>,
+    pub(super) flag_sprite: Option<Sprite>,
+    pub(super) name_sprites: [Option<Sprite>; BIG_MAP_AREA_COUNT],
     pub(super) selected: usize,
 }
 

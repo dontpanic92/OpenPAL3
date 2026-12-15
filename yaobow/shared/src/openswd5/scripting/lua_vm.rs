@@ -134,6 +134,9 @@ pub fn create_lua_vm(
     def_func!(vm, chang_camera_view, dx: number, dy: number, dis: number, time: number);
     def_func!(vm, chang_camera_rot, dx: number, dy: number, speed: number);
     def_func!(vm, set_role_face_motion, role: number, face_motion: number);
+    vm.register("bigmap_open", Some(bigmap_open_lua));
+    def_func!(vm, bigmap_close);
+    def_func!(vm, bigmap_getdest -> number);
 
     Ok(vm)
 }
@@ -225,6 +228,9 @@ pub const RESERVED_GLOBAL_NAMES: &[&str] = &[
     "chang_camera_view",
     "chang_camera_rot",
     "set_role_face_motion",
+    "bigmap_open",
+    "bigmap_close",
+    "bigmap_getdest",
     // Lua 5.0 stdlib (base / table / io / string / math / debug / loadlib).
     "_G",
     "_LOADED",
@@ -276,6 +282,27 @@ extern "C" fn sleep(state: *mut lua_State) -> i32 {
         lua50_32_sys::lua_pushnumber(state, delay);
         lua50_32_sys::lua_yield(state, 1)
     }
+}
+
+extern "C" fn bigmap_open_lua(state: *mut lua_State) -> i32 {
+    unsafe {
+        let v = lua50_32_sys::lua_touserdata(state, lua50_32_sys::LUA_GLOBALSINDEX - 1);
+        let context = &*(v as *const RefCell<SWD5Context>);
+        let nargs = lua50_32_sys::lua_gettop(state);
+        let arg = |idx: i32| {
+            if nargs >= idx {
+                lua50_32_sys::lua_tonumber(state, idx)
+            } else {
+                0.
+            }
+        };
+        let origin = arg(1);
+        let slots = [arg(2), arg(3), arg(4), arg(5), arg(6), arg(7), arg(8)];
+        lua50_32_sys::lua_settop(state, 0);
+        context.borrow_mut().bigmap_open(origin, slots);
+        log::warn!("bigmap_open({}, {:?})", origin, slots);
+    }
+    0
 }
 
 extern "C" fn get_rolename(state: *mut lua_State) -> i32 {

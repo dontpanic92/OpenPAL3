@@ -6,7 +6,10 @@ use radiance::{audio::Codec, math::Vec3, utils::interp_value::InterpValue};
 use super::super::asset_loader::strip_swd_tags;
 use super::super::scene::Swd5Scene;
 use super::SWD5Context;
-use super::ui::{IntroPic, SelectMsg, StoryMsg, TalkMsg, calc_43_box, decode_big5};
+use super::ui::{
+    BIG_MAP_AREA_COUNT, BIG_MAP_DEST_PENDING, BigMapState, IntroPic, SelectMsg, StoryMsg, TalkMsg,
+    calc_43_box, decode_big5,
+};
 
 impl SWD5Context {
     pub(super) fn isfon(&mut self, f: f64) -> i32 {
@@ -550,5 +553,34 @@ impl SWD5Context {
 
     pub(super) fn anykey(&mut self) -> i32 {
         (self.anykey_down || self.anykey_down()) as i32
+    }
+
+    pub(super) fn bigmap_open(&mut self, origin: f64, raw_slots: [f64; BIG_MAP_AREA_COUNT]) {
+        let origin = origin as i32;
+        let slots = super::normalize_bigmap_slots(origin, raw_slots);
+
+        let bg_sprite = self.asset_loader.load_story_pic(9751).ok();
+        let flag_sprite = self.asset_loader.load_story_pic(9753).ok();
+        let name_sprites =
+            std::array::from_fn(|i| self.asset_loader.load_story_pic(9765 + i as i32).ok());
+        let selected = slots.iter().position(|&on| on).unwrap_or(0);
+
+        self.big_map_dest = BIG_MAP_DEST_PENDING;
+        self.big_map = Some(BigMapState {
+            origin,
+            slots,
+            bg_sprite,
+            flag_sprite,
+            name_sprites,
+            selected,
+        });
+    }
+
+    pub(super) fn bigmap_close(&mut self) {
+        self.big_map = None;
+    }
+
+    pub(super) fn bigmap_getdest(&mut self) -> i32 {
+        self.big_map_dest
     }
 }

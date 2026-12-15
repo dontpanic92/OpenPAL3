@@ -133,9 +133,15 @@ pub fn dispatch_swd5_command(ctx: &Swd5DispatchCtx, command: AgentCommand) -> Ag
                 Err(msg) => AgentResponse::err(AgentError::bad_request(msg)),
             }
         }
-        C::ChooseWorldMap(_) => AgentResponse::err(AgentError::not_implemented(
-            "SWD5 family has no world-map prompt",
-        )),
+        C::ChooseWorldMap(p) => {
+            let Some(context) = ctx.context.as_ref() else {
+                return AgentResponse::err(no_context_err());
+            };
+            match context.borrow_mut().choose_world_map(&p.scene) {
+                Ok(()) => AgentResponse::Ok,
+                Err(msg) => AgentResponse::err(AgentError::bad_request(msg)),
+            }
+        }
         C::GetSceneTriggers => handle_scene_triggers(ctx),
         C::FireSceneTrigger(p) => {
             let Some(director) = ctx.director else {
@@ -414,6 +420,7 @@ pub fn build_snapshot(ctx: &Swd5DispatchCtx) -> StateSnapshot {
         // The VM is "running" whenever it isn't parked in a `sleep`.
         snap.script_running = !context.is_vm_finished() && !context.is_sleeping();
         snap.movie_playing = context.is_movie_playing();
+        snap.world_map_open = context.is_world_map_open();
 
         // Live message-box text. `script_running` is the VM-level
         // truth; `dialog.open` is the "waiting on the player" signal —

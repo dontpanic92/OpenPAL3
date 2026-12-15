@@ -325,7 +325,18 @@ impl AssetLoader {
                 anyhow::bail!("Unsupported data41 type in load_story_pic: {:?}", pic_id);
             }
             AtpEntryData4::Data5(d45) => {
-                let path = d45.unknown9.as_ref().unwrap().first().unwrap().path.clone();
+                let frame = d45.unknown3.as_ref().and_then(|v| v.first());
+                let tex_idx = frame.map(|f| f.dword[0] as usize).unwrap_or(0);
+                let paths = d45
+                    .unknown9
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("Pic {pic_id} has no texture path"))?;
+                let path = paths
+                    .get(tex_idx)
+                    .or_else(|| paths.first())
+                    .ok_or_else(|| anyhow::anyhow!("Pic {pic_id} has empty texture list"))?
+                    .path
+                    .clone();
                 let path = encoding::all::BIG5_2003
                     .decode(&path.data, DecoderTrap::Ignore)
                     .map_err(|_| anyhow::anyhow!("Cannot decode big5 string"))?;
@@ -337,10 +348,42 @@ impl AssetLoader {
                 let width = (&data[0..4]).read_u32_le().unwrap();
                 let height = (&data[4..8]).read_u32_le().unwrap();
                 let data = &data[8..];
-                let image = image::RgbaImage::from_raw(width, height, data.to_vec())
+                let mut image = image::RgbaImage::from_raw(width, height, data.to_vec())
                     .map(|img| image::DynamicImage::ImageRgba8(img))
                     .ok_or(anyhow::anyhow!("Cannot create image"))?
                     .to_rgba8();
+
+                if let Some(frame) = frame {
+                    let u0 = f32::from_bits(frame.dword[1]);
+                    let v0 = f32::from_bits(frame.dword[2]);
+                    let u1 = frame.float[0];
+                    let v1 = frame.float[1];
+                    if u0.is_finite()
+                        && v0.is_finite()
+                        && u1.is_finite()
+                        && v1.is_finite()
+                        && (0.0..1.0).contains(&u0)
+                        && (0.0..1.0).contains(&v0)
+                        && u1 > u0
+                        && u1 <= 1.0
+                        && v1 > v0
+                        && v1 <= 1.0
+                    {
+                        let x0 = (u0 * width as f32).round().clamp(0.0, width as f32) as u32;
+                        let y0 = (v0 * height as f32).round().clamp(0.0, height as f32) as u32;
+                        let x1 = (u1 * width as f32).round().clamp(0.0, width as f32) as u32;
+                        let y1 = (v1 * height as f32).round().clamp(0.0, height as f32) as u32;
+                        let crop_w = x1.saturating_sub(x0);
+                        let crop_h = y1.saturating_sub(y0);
+                        if crop_w > 0
+                            && crop_h > 0
+                            && (x0 > 0 || y0 > 0 || crop_w < width || crop_h < height)
+                        {
+                            image = image::imageops::crop_imm(&image, x0, y0, crop_w, crop_h)
+                                .to_image();
+                        }
+                    }
+                }
 
                 Ok(Sprite::load_from_image(
                     image,
