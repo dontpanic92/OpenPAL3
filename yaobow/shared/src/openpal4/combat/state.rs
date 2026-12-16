@@ -218,6 +218,8 @@ pub struct Combatant {
     pub stunts: Vec<i32>,
     /// Equipped weapon/armor `EA_SKILL_ID` (forged/注灵 procs) and innate character skills.
     pub equip_skills: Vec<i32>,
+    /// Equipped weapon `Equip.ID` (party members only) for 3D hand-bone attachment & ranged check.
+    pub equipped_weapon: Option<i32>,
     pub experience_reward: i32,
     pub atk_added_rage: i32,
     pub stealable_item_id: i32,
@@ -260,6 +262,7 @@ impl Combatant {
             magics,
             stunts: Vec::new(),
             equip_skills: Vec::new(),
+            equipped_weapon: None,
             experience_reward: def.experience,
             atk_added_rage: def.atk_added_rage,
             stealable_item_id: def.stealable_item_id,
@@ -390,6 +393,7 @@ pub struct ReserveMember {
     pub magics: Vec<i32>,
     pub stunts: Vec<i32>,
     pub equip_skills: Vec<i32>,
+    pub equipped_weapon: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -605,7 +605,11 @@ fn execute_single_skill(
             if skill.duration > 0 && skill.status > 0 {
                 let kind = status_kind_from_id(skill.status);
                 let ratio = if skill.trigger == ESTT_BOUT {
-                    if p[3] < 0.0 { p[3] } else { p[4] }
+                    if p[3] < 0.0 {
+                        p[3]
+                    } else {
+                        p[4]
+                    }
                 } else {
                     0.0
                 };
@@ -1103,6 +1107,7 @@ mod tests {
             magics: Vec::new(),
             stunts: Vec::new(),
             equip_skills: Vec::new(),
+            equipped_weapon: None,
             experience_reward: 50,
             atk_added_rage: 10,
             stealable_item_id: 3001,

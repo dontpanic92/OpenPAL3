@@ -1,8 +1,11 @@
 //! 3D combat arena presentation, actor animations, dynamic camera, and SFX/VFX.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, path::Path, rc::Rc};
 
+use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use fileformats::rwbs::read_dff;
+use mini_fs::MiniFs;
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, Codec},
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
@@ -16,10 +19,17 @@ use super::{
     eft_player::EftCombatPlayer,
     state::{CombatEvent, CombatSide, CombatantId, StatusKind},
 };
-use crate::openpal4::{
-    actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
-    asset_loader::AssetLoader,
-    comdef::IPal4ActorAnimationController,
+use crate::{
+    loaders::{
+        dff::{create_entity_from_dff_chunks, DffLoaderConfig},
+        Pal4TextureResolver, TextureResolver,
+    },
+    openpal4::{
+        actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
+        asset_loader::AssetLoader,
+        comdef::IPal4ActorAnimationController,
+        gameplay::EquipmentType,
+    },
 };
 
 /// Party formation home positions (3 active slots on +Z side facing -Z).
@@ -210,9 +220,11 @@ struct ActorVisual {
     home_pos: Vec3,
     facing_target: Vec3,
     lunge_target: Option<Vec3>,
+    lunge_scale: f32,
     lunge_timer: f32,
     lunge_duration: f32,
     action_recover_timer: f32,
+    ranged_weapon: bool,
     dead: bool,
 }
 
@@ -366,6 +378,26 @@ impl CombatPresentation {
                 .borrow_mut()
                 .set_position(&home_pos)
                 .look_at(&facing_target);
+
+            // Attach equipped weapon DFF model(s) to the actor's native RenderWare
+            // hand bone hooks (`hook_LHWeapon`, `hook_RHWeapon` — mirrored per-frame by
+            // `ArmatureComponent` in `loaders/dff.rs`).
+            let mut ranged_weapon = model_name == "105";
+            if let Some(weapon_id) = c.equipped_weapon {
+                if let Some(equip) = sim.gameplay.equipment.get(&weapon_id) {
+                    if equip.kind == EquipmentType::Zither {
+                        ranged_weapon = true;
+                    }
+                    attach_weapon_to_actor(
+                        &self.loader,
+                        &entity,
+                        equip.kind,
+                        &equip.model,
+                        &equip.texture,
+                    );
+                }
+            }
+
             self.scene.add_entity(entity.clone());
 
             let anim = entity
@@ -388,9 +420,11 @@ impl CombatPresentation {
                     home_pos,
                     facing_target,
                     lunge_target: None,
+                    lunge_scale: 0.55,
                     lunge_timer: 0.0,
                     lunge_duration: 0.45,
                     action_recover_timer: 0.0,
+                    ranged_weapon,
                     dead: !c.alive(),
                 },
             );
@@ -434,8 +468,27 @@ impl CombatPresentation {
                     ..
                 } => {
                     let effective_target = protected_by.unwrap_or(*target);
-                    self.trigger_lunge(*attacker, effective_target);
-                    self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
+                    if let Some(protector) = *protected_by {
+                        self.trigger_protect_dash(protector, *target);
+                        self.play_actor_clip(protector, "Z06", Pal4ActorAnimationConfig::OneTime);
+                        self.push_popup(protector, "援护!".to_string(), PopupKind::Status, sim);
+                    }
+                    let is_ranged = self.actors.get(attacker).is_some_and(|a| a.ranged_weapon);
+                    if is_ranged {
+                        // Ranged konghou / bow attack stays at formation position and launches a projectile.
+                        self.spawn_3d_effect_between(
+                            Effect3DKind::SpellOrb,
+                            *attacker,
+                            effective_target,
+                            40.0,
+                            24.0,
+                            0.38,
+                        );
+                    } else {
+                        self.trigger_lunge(*attacker, effective_target);
+                    }
+                    let atk_clip = if *crit { "Z07" } else { "Z03" };
+                    self.play_actor_clip(*attacker, atk_clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_camera_on(*attacker, Some(effective_target), 0.9);
                     self.play_sfx_first(&["WA01", "WA02", "WA03"]);
                     self.play_combatant_voice(*attacker, VoiceCue::Attack, sim);
@@ -548,7 +601,7 @@ impl CombatPresentation {
                         .get(magic_id)
                         .map(|m| m.animation.as_str())
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("Z07");
+                        .unwrap_or("Z05");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_cinematic_shot(CinematicShot::SpellCast, *caster, None, 1.1);
                     let elem = sim.gameplay.magics.get(magic_id).map(|m| m.element);
@@ -643,7 +696,18 @@ impl CombatPresentation {
                     self.cam_shake_intensity = 10.0;
                 }
                 CombatEvent::ItemUsed { actor, item_id } => {
-                    self.play_actor_clip(*actor, "Z09", Pal4ActorAnimationConfig::OneTime);
+                    // `Z09` = throw attackable item (`category == 1`), `Z08` = use cure/aux item.
+                    let item_clip = if sim
+                        .gameplay
+                        .properties
+                        .get(item_id)
+                        .is_some_and(|p| p.category == 1)
+                    {
+                        "Z09"
+                    } else {
+                        "Z08"
+                    };
+                    self.play_actor_clip(*actor, item_clip, Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA09", "WA10"]);
                     self.push_vfx(
                         *actor,
@@ -659,6 +723,17 @@ impl CombatPresentation {
                 }
                 CombatEvent::HpChanged { target, delta, .. } => {
                     if *delta > 0 {
+                        let revived = self.actors.get_mut(target).is_some_and(|a| {
+                            if a.dead {
+                                a.dead = false;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if revived {
+                            self.play_actor_clip(*target, "Z11", Pal4ActorAnimationConfig::OneTime);
+                        }
                         self.push_popup(*target, format!("+{}", delta), PopupKind::Heal, sim);
                         self.push_vfx(
                             *target,
@@ -724,7 +799,7 @@ impl CombatPresentation {
                     );
                 }
                 CombatEvent::DefendStarted { actor } => {
-                    self.play_actor_clip(*actor, "Z04", Pal4ActorAnimationConfig::OneTime);
+                    self.play_actor_clip(*actor, "Z06", Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA11", "WA09"]);
                     self.push_vfx(
                         *actor,
@@ -736,6 +811,7 @@ impl CombatPresentation {
                     self.push_popup(*actor, "防御".to_string(), PopupKind::Status, sim);
                 }
                 CombatEvent::FleeAttempt { actor, succeeded } => {
+                    self.play_actor_clip(*actor, "Z12", Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA12", "WA10"]);
                     let msg = if *succeeded {
                         "逃跑成功!"
@@ -836,11 +912,15 @@ impl CombatPresentation {
                         v.dead = true;
                         was_player = v.side == CombatSide::Player;
                         let dead_clip = match v.side {
-                            CombatSide::Player => "Z06",
+                            CombatSide::Player => "Z10",
                             CombatSide::Enemy => "Z04",
                         };
                         if let Some(ref ctrl) = v.anim {
-                            ctrl.play_action(dead_clip, Pal4ActorAnimationConfig::OneTime);
+                            if self.loader.load_animation(&v.model_name, dead_clip).is_ok() {
+                                ctrl.play_action(dead_clip, Pal4ActorAnimationConfig::OneTime);
+                            } else if self.loader.load_animation(&v.model_name, "Z04").is_ok() {
+                                ctrl.play_action("Z04", Pal4ActorAnimationConfig::OneTime);
+                            }
                         }
                     }
                     if was_player {
@@ -851,12 +931,35 @@ impl CombatPresentation {
                 }
                 CombatEvent::BattleEnded { outcome } => {
                     if *outcome == super::state::BattleOutcome::Victory {
-                        if let Some(hero) = sim
+                        let survivors: Vec<CombatantId> = sim
                             .combatants
                             .iter()
-                            .find(|c| c.side == CombatSide::Player && c.alive())
-                        {
-                            self.play_combatant_voice(hero.id, VoiceCue::Victory, sim);
+                            .filter(|c| c.side == CombatSide::Player && c.alive())
+                            .map(|c| c.id)
+                            .collect();
+                        if let Some(&hero_id) = survivors.first() {
+                            self.play_combatant_voice(hero_id, VoiceCue::Victory, sim);
+                        }
+                        // Play native Victory hold pose (`Z16`, fallback `Z14`) on surviving party members.
+                        for cid in survivors {
+                            if let Some(v) = self.actors.get_mut(&cid) {
+                                if let Some(ref ctrl) = v.anim {
+                                    let win_clip =
+                                        if self.loader.load_animation(&v.model_name, "Z16").is_ok()
+                                        {
+                                            "Z16"
+                                        } else {
+                                            "Z14"
+                                        };
+                                    if self.loader.load_animation(&v.model_name, win_clip).is_ok() {
+                                        ctrl.play_action(
+                                            win_clip,
+                                            Pal4ActorAnimationConfig::OneTime,
+                                        );
+                                        v.action_recover_timer = 0.0;
+                                    }
+                                }
+                            }
                         }
                     }
                     let banner = match outcome {
@@ -896,9 +999,9 @@ impl CombatPresentation {
                     1.0 - ((t - 0.35) / 0.65)
                 };
                 let pos = Vec3::new(
-                    actor.home_pos.x + (target_pos.x - actor.home_pos.x) * k * 0.55,
+                    actor.home_pos.x + (target_pos.x - actor.home_pos.x) * k * actor.lunge_scale,
                     actor.home_pos.y,
-                    actor.home_pos.z + (target_pos.z - actor.home_pos.z) * k * 0.55,
+                    actor.home_pos.z + (target_pos.z - actor.home_pos.z) * k * actor.lunge_scale,
                 );
                 actor
                     .entity
@@ -1077,16 +1180,30 @@ impl CombatPresentation {
         };
         if let Some(a) = self.actors.get_mut(&attacker) {
             a.lunge_target = Some(target_pos);
+            a.lunge_scale = 0.55;
             a.lunge_timer = 0.0;
             a.lunge_duration = 0.45;
         }
     }
 
-    fn hurt_clip_for(&self, id: CombatantId) -> &'static str {
-        match self.actors.get(&id).map(|a| a.side) {
-            Some(CombatSide::Player) => "Z05",
-            _ => "Z02",
+    /// Physical Protect dash: the intercepting ally sprints directly in front of the
+    /// protected ally (32 units toward the enemy side) to absorb the blow.
+    fn trigger_protect_dash(&mut self, protector: CombatantId, protected: CombatantId) {
+        let Some(protected_pos) = self.actors.get(&protected).map(|a| a.home_pos) else {
+            return;
+        };
+        let intercept_pos = Vec3::new(protected_pos.x, protected_pos.y, protected_pos.z - 32.0);
+        if let Some(a) = self.actors.get_mut(&protector) {
+            a.lunge_target = Some(intercept_pos);
+            a.lunge_scale = 1.0;
+            a.lunge_timer = 0.0;
+            a.lunge_duration = 0.65;
         }
+    }
+
+    fn hurt_clip_for(&self, _id: CombatantId) -> &'static str {
+        // Native PAL4 hurt clip is `Z02` (0.67s) on both party members and monsters.
+        "Z02"
     }
 
     fn play_actor_clip(&mut self, id: CombatantId, clip: &str, config: Pal4ActorAnimationConfig) {
@@ -1502,6 +1619,136 @@ fn normalize3(v: Vec3) -> Vec3 {
         Vec3::new(v.x / len, v.y / len, v.z / len)
     } else {
         Vec3::new(0.0, 0.0, -1.0)
+    }
+}
+
+/// Attaches the equipped weapon DFF model(s) to the actor's native RenderWare bone hooks
+/// (`hook_LHWeapon` for Swords on 101/102/106/107, `hook_RHWeapon` for Zither/Konghou on 105,
+/// and both `hook_LHWeapon` + `hook_RHWeapon` for DualSwords on 103/104).
+fn attach_weapon_to_actor(
+    loader: &AssetLoader,
+    actor: &ComRc<IEntity>,
+    weapon_kind: EquipmentType,
+    model: &str,
+    texture: &str,
+) {
+    if model.is_empty() {
+        return;
+    }
+    let hooks: &[&str] = match weapon_kind {
+        EquipmentType::DualSwords => &["hook_LHWeapon", "hook_RHWeapon"],
+        EquipmentType::Zither => &["hook_RHWeapon"],
+        _ => &["hook_LHWeapon", "hook_RHWeapon"],
+    };
+    let mut attached = false;
+    for &hook_name in hooks {
+        let Some(hook_entity) = find_named_child(actor, hook_name) else {
+            continue;
+        };
+        if let Some(weapon_entity) = load_weapon_entity(loader, model, texture, hook_name) {
+            hook_entity.attach(weapon_entity);
+            attached = true;
+            if weapon_kind != EquipmentType::DualSwords {
+                break;
+            }
+        }
+    }
+    if !attached {
+        log::debug!(
+            "CombatPresentation: no weapon hook matched for model '{}' (kind {:?})",
+            model,
+            weapon_kind
+        );
+    }
+}
+
+fn find_named_child(entity: &ComRc<IEntity>, target: &str) -> Option<ComRc<IEntity>> {
+    if entity.name().eq_ignore_ascii_case(target) {
+        return Some(entity.clone());
+    }
+    for child in entity.children() {
+        if let Some(found) = find_named_child(&child, target) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn load_weapon_entity(
+    loader: &AssetLoader,
+    model: &str,
+    texture: &str,
+    hook_name: &str,
+) -> Option<ComRc<IEntity>> {
+    let valid = |name: &str| {
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    if !valid(model) || !valid(texture) {
+        return None;
+    }
+    let vfs = loader.vfs();
+    let mut path = format!("/gamedata/PALWeapon/{model}/{model}.dff");
+    if !vfs.exists(&path) {
+        path = format!("/gamedata/PALObject/{model}/{model}.dff");
+        if !vfs.exists(&path) {
+            return None;
+        }
+    }
+    let bytes = vfs.read_to_end(&path).ok()?;
+    let mut chunks = read_dff(&bytes).ok()?;
+    for chunk in &mut chunks {
+        chunk.atomics.retain(|atomic| {
+            let helper = chunk
+                .frames
+                .get(atomic.frame as usize)
+                .and_then(|frame| frame.name())
+                .is_some_and(|name| name.to_ascii_lowercase().starts_with("hook_"));
+            let untextured =
+                chunk
+                    .geometries
+                    .get(atomic.geometry as usize)
+                    .is_some_and(|geometry| {
+                        geometry
+                            .materials
+                            .iter()
+                            .all(|material| material.texture.is_none())
+                    });
+            !(helper && untextured)
+        });
+    }
+    if !texture.is_empty() {
+        let key = format!("pal4-combat-wp:{path}#{texture}");
+        for chunk in &mut chunks {
+            for geometry in &mut chunk.geometries {
+                for material in &mut geometry.materials {
+                    if let Some(diffuse) = &mut material.texture {
+                        diffuse.name = key.clone();
+                    }
+                }
+            }
+        }
+    }
+    let factory = loader.component_factory();
+    let resolver = WeaponTextureResolver;
+    let config = DffLoaderConfig::new(&resolver);
+    Some(create_entity_from_dff_chunks(
+        &factory,
+        vfs,
+        Path::new(&path),
+        format!("combat-weapon-{model}-{hook_name}"),
+        true,
+        &config,
+        chunks,
+    ))
+}
+
+struct WeaponTextureResolver;
+
+impl TextureResolver for WeaponTextureResolver {
+    fn resolve_texture(&self, vfs: &MiniFs, path: &Path, name: &str) -> Option<Vec<u8>> {
+        let name = name.rsplit_once('#').map_or(name, |(_, name)| name);
+        Pal4TextureResolver.resolve_texture(vfs, path, name)
     }
 }
 

@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{bail, ensure, Result};
 
 use crate::openpal4::gameplay::GameplayCatalog;
-use crate::openpal4::states::persistent_state::{PLAYER_COUNT, Pal4PersistentState};
+use crate::openpal4::states::persistent_state::{Pal4PersistentState, PLAYER_COUNT};
 
 use super::catalog::{CombatCatalog, PrizeCategory};
 use super::formulas::{
@@ -180,6 +180,7 @@ impl BattleSimulation {
                     magics,
                     stunts,
                     equip_skills,
+                    equipped_weapon: member.equipment.weapon,
                     experience_reward: 0,
                     atk_added_rage: 10,
                     stealable_item_id: 0,
@@ -201,6 +202,7 @@ impl BattleSimulation {
                     magics,
                     stunts,
                     equip_skills,
+                    equipped_weapon: member.equipment.weapon,
                 });
             }
         }
@@ -1020,7 +1022,11 @@ impl BattleSimulation {
                     count += 1.0;
                 }
             }
-            if count > 0.0 { sum / count } else { 1.0 }
+            if count > 0.0 {
+                sum / count
+            } else {
+                1.0
+            }
         };
         let prob = flee_rate(
             &self.catalog.formulas,
@@ -1079,6 +1085,7 @@ impl BattleSimulation {
             magics: outgoing.magics.clone(),
             stunts: outgoing.stunts.clone(),
             equip_skills: outgoing.equip_skills.clone(),
+            equipped_weapon: outgoing.equipped_weapon,
         };
 
         outgoing.role_slot = Some(incoming.role_slot);
@@ -1091,6 +1098,7 @@ impl BattleSimulation {
         outgoing.magics = incoming.magics;
         outgoing.stunts = incoming.stunts;
         outgoing.equip_skills = incoming.equip_skills;
+        outgoing.equipped_weapon = incoming.equipped_weapon;
         outgoing.statuses.clear();
         outgoing.defending = false;
 
@@ -1545,6 +1553,7 @@ mod tests {
             magics: Vec::new(),
             stunts: Vec::new(),
             equip_skills: Vec::new(),
+            equipped_weapon: None,
             experience_reward: 50,
             atk_added_rage: 10,
             stealable_item_id: 0,
