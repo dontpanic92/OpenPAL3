@@ -787,6 +787,24 @@ impl GameplayCatalog {
             ("PAA_AIR_ADD", "CA_ATTACK_AIR_ADDITIONAL"),
             ("PAA_EARTH_ADD", "CA_ATTACK_EARTH_ADDITIONAL"),
         ];
+        const BONUS_RATE_COLS: [(&str, &str); 16] = [
+            ("PAA_PHYSICAL_EXTRACT", "CA_ATTACK_PHYSICAL_EXTRACT"),
+            ("PAA_WATER_EXTRACT", "CA_ATTACK_WATER_EXTRACT"),
+            ("PAA_FIRE_EXTRACT", "CA_ATTACK_FIRE_EXTRACT"),
+            ("PAA_THUNDER_EXTRACT", "CA_ATTACK_THUNDER_EXTRACT"),
+            ("PAA_AIR_EXTRACT", "CA_ATTACK_AIR_EXTRACT"),
+            ("PAA_EARTH_EXTRACT", "CA_ATTACK_EARTH_EXTRACT"),
+            ("PAA_PHYSICAL_REACT", "CA_ATTACK_PHYSICAL_REACT"),
+            ("PAA_WATER_REACT", "CA_ATTACK_WATER_REACT"),
+            ("PAA_FIRE_REACT", "CA_ATTACK_FIRE_REACT"),
+            ("PAA_THUNDER_REACT", "CA_ATTACK_THUNDER_REACT"),
+            ("PAA_AIR_REACT", "CA_ATTACK_AIR_REACT"),
+            ("PAA_EARTH_REACT", "CA_ATTACK_EARTH_REACT"),
+            ("PSA_ADDED_CRITICAL", "CA_ADDITIONAL_CRITICAL"),
+            ("PSA_FEND_OFF", "CA_FEND_OFF"),
+            ("PSA_ADDED_HITTING", "CA_ADDITIONAL_HITTING"),
+            ("PSA_PAY_FOR_SPARE", "CA_PAY_FOR_SPARE"),
+        ];
         let Some(table) = database.tables.iter().find(|t| t.name == "Prescription") else {
             return Ok(());
         };
@@ -798,6 +816,13 @@ impl GameplayCatalog {
                 if let Ok(v) = row.integer(src) {
                     if v != 0 {
                         bonus_stats.integers.insert(dst.to_string(), v);
+                    }
+                }
+            }
+            for &(src, dst) in &BONUS_RATE_COLS {
+                if let Ok(v) = row.float(src) {
+                    if v != 0.0 {
+                        bonus_stats.rates.insert(dst.to_string(), v);
                     }
                 }
             }
@@ -1040,6 +1065,13 @@ impl Row<'_> {
         match self.value(name)? {
             Value::Integer(value) => Ok(*value),
             _ => bail!("{}.{} is not an integer", self.table.name, name),
+        }
+    }
+
+    fn float(&self, name: &str) -> Result<f32> {
+        match self.value(name)? {
+            Value::Float(value) => Ok(*value),
+            _ => bail!("{}.{} is not a float", self.table.name, name),
         }
     }
 

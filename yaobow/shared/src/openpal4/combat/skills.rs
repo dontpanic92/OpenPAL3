@@ -70,23 +70,35 @@ pub fn status_kind_from_id(status_id: i32) -> StatusKind {
     }
 }
 
-/// Returns the target's immunity rate `[0, 1]` for a given `StatusKind`.
+/// Returns the target's immunity rate `[0, 1]` for a given `StatusKind`
+/// (base monster/role immunity + active `9100` `ESTT_EVER_LASTING` ZhuLing immunities `58..=68`).
 pub fn immunity_for_status(target: &Combatant, kind: StatusKind) -> f32 {
     let im = &target.stats.immunities;
-    match kind {
-        StatusKind::Bound => im.bondage,
-        StatusKind::Seal => im.seal,
-        StatusKind::Forbidden => im.forbidden,
-        StatusKind::Sleep => im.sleep,
-        StatusKind::Mad => im.mad,
-        StatusKind::Disorder => im.disorder,
-        StatusKind::WaterPoison => im.water,
-        StatusKind::FirePoison => im.fire,
-        StatusKind::ThunderPoison => im.thunder,
-        StatusKind::AirPoison => im.air,
-        StatusKind::EarthPoison => im.earth,
-        _ => 0.0,
-    }
+    let (base, code) = match kind {
+        StatusKind::WaterPoison => (im.water, Some(58)),
+        StatusKind::FirePoison => (im.fire, Some(59)),
+        StatusKind::ThunderPoison => (im.thunder, Some(60)),
+        StatusKind::AirPoison => (im.air, Some(61)),
+        StatusKind::EarthPoison => (im.earth, Some(62)),
+        StatusKind::Bound => (im.bondage, Some(63)),
+        StatusKind::Seal => (im.seal, Some(64)),
+        StatusKind::Forbidden => (im.forbidden, Some(65)),
+        StatusKind::Sleep => (im.sleep, Some(66)),
+        StatusKind::Mad => (im.mad, Some(67)),
+        StatusKind::Disorder => (im.disorder, Some(68)),
+        _ => (0.0, None),
+    };
+    let bonus: f32 = code
+        .map(|c| {
+            let key = format!("IMMUNE_STATUS_{c}");
+            target
+                .statuses
+                .iter()
+                .filter_map(|s| s.stat_deltas.get(&key))
+                .sum()
+        })
+        .unwrap_or(0.0);
+    (base + bonus).clamp(0.0, 1.0)
 }
 
 /// Executes a `Skill` chain (`ATTACHED_SKILL`) starting at `skill_id` for `caster_id`
@@ -216,25 +228,74 @@ fn execute_single_skill(
                 let mut stat_deltas = BTreeMap::new();
                 let mut phys_atk_mult = 1.0_f32;
                 let mut magic_atk_mult = 1.0_f32;
-                apply_stat_param(
-                    &tgt_snap,
-                    p[3] as i32,
-                    p[4],
-                    p[5] as i32,
-                    &mut stat_deltas,
-                    &mut phys_atk_mult,
-                    &mut magic_atk_mult,
-                );
-                if p[6] != 0.0 {
-                    apply_stat_param(
-                        &tgt_snap,
-                        p[6] as i32,
-                        p[7],
-                        p[8] as i32,
-                        &mut stat_deltas,
-                        &mut phys_atk_mult,
-                        &mut magic_atk_mult,
-                    );
+                let mut instant_applied = false;
+                for (code, amount, mode) in [
+                    (p[3] as i32, p[4], p[5] as i32),
+                    (p[6] as i32, p[7], p[8] as i32),
+                ] {
+                    if code == 0 {
+                        continue;
+                    }
+                    // Instant HP/Rage/MP resource deltas in `9100` (e.g. `7018` 怒气 +3 rage,
+                    // `17141` 集气 +10 rage, `7284..7287` HP, `7290..7293` MP).
+                    match code {
+                        2 => {
+                            let delta = if mode == 4 {
+                                (tgt_snap.stats.max_hp as f32 * amount).round() as i32
+                            } else {
+                                amount.round() as i32
+                            };
+                            if let Some(t) = sim.combatant_mut(tid) {
+                                let applied = t.apply_hp_delta(delta);
+                                events.push(CombatEvent::HpChanged {
+                                    target: tid,
+                                    delta: applied,
+                                    new_hp: t.hp,
+                                });
+                            }
+                            instant_applied = true;
+                        }
+                        3 => {
+                            let delta = amount.round() as i32;
+                            if let Some(t) = sim.combatant_mut(tid) {
+                                t.add_rage(delta);
+                            }
+                            instant_applied = true;
+                        }
+                        6 => {
+                            let delta = if mode == 4 {
+                                (tgt_snap.stats.max_mp as f32 * amount).round() as i32
+                            } else {
+                                amount.round() as i32
+                            };
+                            if let Some(t) = sim.combatant_mut(tid) {
+                                let applied = t.apply_mp_delta(delta);
+                                events.push(CombatEvent::MpChanged {
+                                    target: tid,
+                                    delta: applied,
+                                    new_mp: t.mp,
+                                });
+                            }
+                            instant_applied = true;
+                        }
+                        _ => apply_stat_param(
+                            &tgt_snap,
+                            code,
+                            amount,
+                            mode,
+                            &mut stat_deltas,
+                            &mut phys_atk_mult,
+                            &mut magic_atk_mult,
+                        ),
+                    }
+                }
+                if instant_applied
+                    && stat_deltas.is_empty()
+                    && (phys_atk_mult - 1.0).abs() < 1e-6
+                    && (magic_atk_mult - 1.0).abs() < 1e-6
+                    && skill.status == 0
+                {
+                    continue;
                 }
                 let status = ActiveStatus {
                     skill_id,
@@ -550,7 +611,7 @@ fn execute_single_skill(
                     &sim.catalog.formulas,
                     caster.stats.level,
                     caster.effective_speed(),
-                    caster.stats.additional_hitting,
+                    caster.effective_additional_hitting(),
                     tgt.stats.level,
                     tgt.effective_speed(),
                     hit_extra,
@@ -563,7 +624,7 @@ fn execute_single_skill(
                 }
                 let out = magic_damage(
                     &sim.catalog.formulas,
-                    &caster.damage_view(1.0),
+                    &caster.damage_view(caster.race_atk_mult_against(tgt.stats.race)),
                     &tgt.damage_view(1.0),
                     elem,
                     power,
@@ -617,7 +678,7 @@ fn execute_single_skill(
                 }
                 let out = skill_physical_damage(
                     &sim.catalog.formulas,
-                    &caster.damage_view(1.0),
+                    &caster.damage_view(caster.race_atk_mult_against(tgt.stats.race)),
                     &tgt.damage_view(1.0),
                     power,
                 );
@@ -1073,24 +1134,71 @@ fn apply_stat_param(
     phys_atk_mult: &mut f32,
     magic_atk_mult: &mut f32,
 ) {
-    let proportional = mode == 3 || mode == 4;
+    // Original `pal4_dump.exe` `0x005806f0` 5-way mode switch (`0x005807e0`):
+    // 0 = flat add, 1 = proportional to base stat (`target+0x154`), 2 = set,
+    // 3 = proportional to current stat (`target+0x4`), 4 = proportional to max HP/MP.
+    let proportional = mode == 1 || mode == 3 || mode == 4;
     let (key, base) = match stat_code {
         1 | 7 => ("CA_PHYSICAL", target.stats.physical as f32),
         8 => ("CA_TOUGHNESS", target.stats.toughness as f32),
         9 => ("CA_SPEED", target.stats.speed as f32),
         10 => ("CA_LUCKY", target.stats.lucky as f32),
         11 => ("CA_WILL", target.stats.will as f32),
-        53 => {
+        17 => ("CA_ADDITIONAL_CRITICAL", target.stats.additional_critical),
+        18 => ("CA_FEND_OFF", target.stats.fend_off),
+        19 => ("CA_ADDITIONAL_HITTING", target.stats.additional_hitting),
+        20 => ("CA_COUNTERPUNCH_RATE", target.stats.counterpunch_rate),
+        22 => ("CA_ATTACK_PHYSICAL_REACT", target.stats.react[0]),
+        23 => ("CA_ATTACK_WATER_ADDITIONAL", target.stats.add_elem[0] as f32),
+        24 => ("CA_ATTACK_FIRE_ADDITIONAL", target.stats.add_elem[1] as f32),
+        25 => ("CA_ATTACK_THUNDER_ADDITIONAL", target.stats.add_elem[2] as f32),
+        26 => ("CA_ATTACK_AIR_ADDITIONAL", target.stats.add_elem[3] as f32),
+        27 => ("CA_ATTACK_EARTH_ADDITIONAL", target.stats.add_elem[4] as f32),
+        28 => ("CA_ATTACK_WATER_EXTRACT", target.stats.extract[1]),
+        29 => ("CA_ATTACK_FIRE_EXTRACT", target.stats.extract[2]),
+        30 => ("CA_ATTACK_THUNDER_EXTRACT", target.stats.extract[3]),
+        31 => ("CA_ATTACK_AIR_EXTRACT", target.stats.extract[4]),
+        32 => ("CA_ATTACK_EARTH_EXTRACT", target.stats.extract[5]),
+        33 => ("CA_ATTACK_WATER_REACT", target.stats.react[1]),
+        34 => ("CA_ATTACK_FIRE_REACT", target.stats.react[2]),
+        35 => ("CA_ATTACK_THUNDER_REACT", target.stats.react[3]),
+        36 => ("CA_ATTACK_AIR_REACT", target.stats.react[4]),
+        37 => ("CA_ATTACK_EARTH_REACT", target.stats.react[5]),
+        // `7069` 武魂: physical damage +30% (`stat_code = 48`).
+        48 => {
             *phys_atk_mult *= 1.0 + amount;
             return;
         }
-        54 => {
+        // `7068` 灵梦: magic damage +30% (`stat_code = 49`).
+        49 => {
             *magic_atk_mult *= 1.0 + amount;
+            return;
+        }
+        // Race-specific damage multipliers (`50..=56` -> `Race` 0..=6; `53` = `7026` 镇魂 vs Ghost).
+        50..=56 => {
+            let race = stat_code - 50;
+            *stat_deltas
+                .entry(format!("RACE_ATK_MULT_{race}"))
+                .or_insert(0.0) += amount;
+            return;
+        }
+        // Status immunities (`58..=62` five-element poisons, `63..=68` 定/封/禁/眠/狂/乱免).
+        58..=68 => {
+            *stat_deltas
+                .entry(format!("IMMUNE_STATUS_{stat_code}"))
+                .or_insert(0.0) += amount;
             return;
         }
         _ => return,
     };
-    let delta = if proportional { base * amount } else { amount };
+    let delta = if proportional {
+        base * amount
+    } else if mode == 2 {
+        // `mode == 2` sets the attribute to `amount` (delta from base).
+        amount - base
+    } else {
+        amount
+    };
     *stat_deltas.entry(key.to_string()).or_insert(0.0) += delta;
 }
 
@@ -1336,5 +1444,81 @@ mod tests {
         // Spec6 (ImmunePoison): 9105 poison is blocked.
         execute_skill_chain(&mut sim, 0, 5002, None, 0.0, &[1], &mut events, 0);
         assert!(!sim.combatant(1).unwrap().has_status(StatusKind::WaterPoison));
+    }
+
+    #[test]
+    fn zhuling_9100_stat_codes_mode1_proportional_and_instant_rage_match_binary() {
+        let mut gp = GameplayCatalog::default();
+        let mut add_9100 = |id: i32, code: f32, amount: f32, mode: f32, status: i32| {
+            gp.skills.insert(
+                id,
+                SkillDefinition {
+                    kind: 0,
+                    trigger: ESTT_EVER_LASTING,
+                    duration: -1,
+                    function: 9100,
+                    parameters: [1.0, 0.0, 0.0, code, amount, mode, 0.0, 0.0, 0.0],
+                    attached: 0,
+                    mutex: 0,
+                    status,
+                },
+            );
+        };
+        // 7050 武降: mode=1 proportional -50% base physical (`0x5806f0`).
+        add_9100(7050, 7.0, -0.5, 1.0, 24);
+        // 17141 集气: instant +10 rage (`code=3`).
+        add_9100(17141, 3.0, 10.0, 0.0, 0);
+        // 7026 镇魂 (+50% vs Ghost race=3), 7069 武魂 (+30% phys), 7068 灵梦 (+30% magic),
+        // 7031 会心 (+20% crit), 7029 格挡 (+20% block), 7030 必中 (+20% hit),
+        // 7032 荆棘 (set 30% phys reflect), 7064 炙炎 (+50 fire add),
+        // 7066 烛龙之护 (+20% water absorb), 7033 定免 (Bound immunity).
+        add_9100(7026, 53.0, 0.5, 0.0, 0);
+        add_9100(7069, 48.0, 0.3, 0.0, 0);
+        add_9100(7068, 49.0, 0.3, 0.0, 0);
+        add_9100(7031, 17.0, 0.2, 0.0, 0);
+        add_9100(7029, 18.0, 0.2, 0.0, 0);
+        add_9100(7030, 19.0, 0.2, 0.0, 0);
+        add_9100(7032, 22.0, 0.3, 2.0, 0);
+        add_9100(7064, 24.0, 50.0, 0.0, 0);
+        add_9100(7066, 28.0, 0.2, 0.0, 0);
+        add_9100(7033, 63.0, 1.0, 2.0, 0);
+
+        let mut p0 = make_unit(0, CombatSide::Player, 300);
+        p0.stats.physical = 100;
+        p0.rage = 20;
+        let mut e0 = make_unit(1, CombatSide::Enemy, 300);
+        e0.stats.race = 3; // Ghost
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, e0],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        for sid in [7026, 7069, 7068, 7031, 7029, 7030, 7032, 7064, 7066, 7033] {
+            execute_skill_chain(&mut sim, 0, sid, None, 0.0, &[0], &mut events, 0);
+        }
+        // Instant rage (+10) must not attach a dummy status.
+        let status_count_before = sim.combatant(0).unwrap().statuses.len();
+        execute_skill_chain(&mut sim, 0, 17141, None, 0.0, &[0], &mut events, 0);
+        let u0 = sim.combatant(0).unwrap();
+        assert_eq!(u0.rage, 30);
+        assert_eq!(u0.statuses.len(), status_count_before);
+        assert!((u0.phys_atk_mult() - 1.3).abs() < 1e-4);
+        assert!((u0.magic_atk_mult() - 1.3).abs() < 1e-4);
+        assert!((u0.race_atk_mult_against(3) - 1.5).abs() < 1e-4);
+        assert!((u0.race_atk_mult_against(0) - 1.0).abs() < 1e-4);
+        assert!((u0.effective_additional_critical() - 0.2).abs() < 1e-4);
+        assert!((u0.effective_fend_off() - 0.2).abs() < 1e-4);
+        assert!((u0.effective_additional_hitting() - 0.2).abs() < 1e-4);
+        assert!((u0.effective_react()[0] - 0.3).abs() < 1e-4);
+        assert_eq!(u0.effective_add_elem()[1], 50);
+        assert!((u0.effective_extract()[1] - 0.2).abs() < 1e-4);
+        assert!((immunity_for_status(u0, StatusKind::Bound) - 1.0).abs() < 1e-4);
+
+        // Proportional mode=1 debuff (-50% of 100 physical -> 50).
+        execute_skill_chain(&mut sim, 1, 7050, None, 0.0, &[0], &mut events, 0);
+        assert_eq!(sim.combatant(0).unwrap().effective_physical(), 50);
     }
 }

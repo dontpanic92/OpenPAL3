@@ -855,7 +855,7 @@ impl BattleSimulation {
         let is_crit = self.rng.chance(crit_rate(
             &self.catalog.formulas,
             attacker.effective_lucky(),
-            attacker.stats.additional_critical,
+            attacker.effective_additional_critical(),
             target.effective_lucky(),
         ));
         if is_crit && attacker.side == CombatSide::Player {
@@ -865,8 +865,8 @@ impl BattleSimulation {
         if !is_crit {
             // 3. Block is rolled SECOND (`0x005570ea`): Bound/Sleep targets cannot block (`0x005570fc` / `0x00557432`).
             // On Block, target takes 1 HP (`0x0055743a`: `vtable[+0x54](7, -1)`).
-            let blocked =
-                !target.cannot_act() && self.rng.chance(block_rate(target.stats.fend_off));
+            let blocked = !target.cannot_act()
+                && self.rng.chance(block_rate(target.effective_fend_off()));
             if blocked {
                 let _ = self.apply_damage(effective_target_id, 1, Some(attacker_id), events);
                 if target.side == CombatSide::Player {
@@ -890,7 +890,7 @@ impl BattleSimulation {
                 &self.catalog.formulas,
                 attacker.stats.level,
                 attacker.effective_speed(),
-                attacker.stats.additional_hitting,
+                attacker.effective_additional_hitting(),
                 target.stats.level,
                 target.effective_speed(),
                 0.0,
@@ -916,7 +916,7 @@ impl BattleSimulation {
 
         let dmg_out = basic_physical_damage(
             &self.catalog.formulas,
-            &attacker.damage_view(1.0),
+            &attacker.damage_view(attacker.race_atk_mult_against(target.stats.race)),
             &target.damage_view(1.0),
             is_crit,
             &mut self.rng,
@@ -1001,13 +1001,11 @@ impl BattleSimulation {
         }
 
         // Counterpunch check if target survived.
-        if !target_died
-            && target.stats.counterpunch_rate > 0.0
-            && self.rng.chance(target.stats.counterpunch_rate)
-        {
+        let counter_rate = target.effective_counterpunch_rate();
+        if !target_died && counter_rate > 0.0 && self.rng.chance(counter_rate) {
             let counter_out = basic_physical_damage(
                 &self.catalog.formulas,
-                &target.damage_view(1.0),
+                &target.damage_view(target.race_atk_mult_against(attacker.stats.race)),
                 &attacker.damage_view(1.0),
                 false,
                 &mut self.rng,
@@ -1050,7 +1048,7 @@ impl BattleSimulation {
                     let partner = &eligible_partners[pick];
                     let joint_out = basic_physical_damage(
                         &self.catalog.formulas,
-                        &partner.damage_view(1.0),
+                        &partner.damage_view(partner.race_atk_mult_against(target.stats.race)),
                         &target.damage_view(1.0),
                         false,
                         &mut self.rng,

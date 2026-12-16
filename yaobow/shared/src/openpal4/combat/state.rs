@@ -394,6 +394,74 @@ impl Combatant {
         (self.stats.lucky as f32 + delta).round().max(0.0) as i32
     }
 
+    fn status_delta(&self, key: &str) -> f32 {
+        self.statuses
+            .iter()
+            .filter_map(|s| s.stat_deltas.get(key))
+            .sum()
+    }
+
+    pub fn effective_additional_critical(&self) -> f32 {
+        self.stats.additional_critical + self.status_delta("CA_ADDITIONAL_CRITICAL")
+    }
+
+    pub fn effective_fend_off(&self) -> f32 {
+        self.stats.fend_off + self.status_delta("CA_FEND_OFF")
+    }
+
+    pub fn effective_additional_hitting(&self) -> f32 {
+        self.stats.additional_hitting + self.status_delta("CA_ADDITIONAL_HITTING")
+    }
+
+    pub fn effective_counterpunch_rate(&self) -> f32 {
+        (self.stats.counterpunch_rate + self.status_delta("CA_COUNTERPUNCH_RATE")).max(0.0)
+    }
+
+    pub fn effective_add_elem(&self) -> [i32; 5] {
+        const KEYS: [&str; 5] = [
+            "CA_ATTACK_WATER_ADDITIONAL",
+            "CA_ATTACK_FIRE_ADDITIONAL",
+            "CA_ATTACK_THUNDER_ADDITIONAL",
+            "CA_ATTACK_AIR_ADDITIONAL",
+            "CA_ATTACK_EARTH_ADDITIONAL",
+        ];
+        std::array::from_fn(|i| {
+            self.stats.add_elem[i] + self.status_delta(KEYS[i]).round() as i32
+        })
+    }
+
+    pub fn effective_extract(&self) -> [f32; 6] {
+        const KEYS: [&str; 6] = [
+            "CA_ATTACK_PHYSICAL_EXTRACT",
+            "CA_ATTACK_WATER_EXTRACT",
+            "CA_ATTACK_FIRE_EXTRACT",
+            "CA_ATTACK_THUNDER_EXTRACT",
+            "CA_ATTACK_AIR_EXTRACT",
+            "CA_ATTACK_EARTH_EXTRACT",
+        ];
+        std::array::from_fn(|i| self.stats.extract[i] + self.status_delta(KEYS[i]))
+    }
+
+    pub fn effective_react(&self) -> [f32; 6] {
+        const KEYS: [&str; 6] = [
+            "CA_ATTACK_PHYSICAL_REACT",
+            "CA_ATTACK_WATER_REACT",
+            "CA_ATTACK_FIRE_REACT",
+            "CA_ATTACK_THUNDER_REACT",
+            "CA_ATTACK_AIR_REACT",
+            "CA_ATTACK_EARTH_REACT",
+        ];
+        std::array::from_fn(|i| (self.stats.react[i] + self.status_delta(KEYS[i])).max(0.0))
+    }
+
+    pub fn race_atk_mult_against(&self, target_race: i32) -> f32 {
+        if !(0..=6).contains(&target_race) {
+            return 1.0;
+        }
+        let key = format!("RACE_ATK_MULT_{target_race}");
+        (1.0 + self.status_delta(&key)).max(0.0)
+    }
+
     pub fn phys_atk_mult(&self) -> f32 {
         self.statuses
             .iter()
@@ -413,9 +481,9 @@ impl Combatant {
             will: self.effective_will(),
             efe: self.stats.efe,
             add_phys: self.stats.add_phys,
-            add_elem: self.stats.add_elem,
-            extract: self.stats.extract,
-            react: self.stats.react,
+            add_elem: self.effective_add_elem(),
+            extract: self.effective_extract(),
+            react: self.effective_react(),
             phys_atk_mult: self.phys_atk_mult(),
             magic_atk_mult: self.magic_atk_mult(),
             race_atk_mult,
