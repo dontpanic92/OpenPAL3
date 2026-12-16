@@ -410,12 +410,13 @@ impl CombatPresentation {
             // hand bone hooks (`hook_LHWeapon`, `hook_RHWeapon` — mirrored per-frame by
             // `ArmatureComponent` in `loaders/dff.rs`).
             let mut ranged_weapon = model_name == "105";
+            let mut weapon_entities = Vec::new();
             if let Some(weapon_id) = c.equipped_weapon {
                 if let Some(equip) = sim.gameplay.equipment.get(&weapon_id) {
                     if equip.kind == EquipmentType::Zither {
                         ranged_weapon = true;
                     }
-                    attach_weapon_to_actor(
+                    weapon_entities = attach_weapon_to_actor(
                         &self.loader,
                         &entity,
                         equip.kind,
@@ -425,12 +426,22 @@ impl CombatPresentation {
                 }
             }
 
+            // Ground every party member and monster on the arena floor with a soft
+            // radial `BlendMode::Multiply` contact shadow child entity.
+            let shadow_radius = if c.is_boss { 54.0 } else { 38.0 };
+            if let Some(shadow) = build_combat_shadow_entity(&self.loader, shadow_radius) {
+                entity.attach(shadow);
+            }
+
             self.scene.add_entity(entity.clone());
 
             let anim = entity
                 .get_component(IPal4ActorAnimationController::uuid())
                 .and_then(|c| c.query_interface::<IPal4ActorAnimationController>());
             if let Some(ref ctrl) = anim {
+                if !weapon_entities.is_empty() {
+                    ctrl.set_weapon_entities(weapon_entities);
+                }
                 if let Ok(idle) = self.loader.load_animation(&model_name, "Z01") {
                     ctrl.set_default(idle.keyframes, idle.events);
                     ctrl.play_default();
@@ -1908,35 +1919,36 @@ fn attach_weapon_to_actor(
     weapon_kind: EquipmentType,
     model: &str,
     texture: &str,
-) {
+) -> Vec<ComRc<IEntity>> {
+    let mut attached_entities = Vec::new();
     if model.is_empty() {
-        return;
+        return attached_entities;
     }
     let hooks: &[&str] = match weapon_kind {
         EquipmentType::DualSwords => &["hook_LHWeapon", "hook_RHWeapon"],
         EquipmentType::Zither => &["hook_RHWeapon"],
         _ => &["hook_LHWeapon", "hook_RHWeapon"],
     };
-    let mut attached = false;
     for &hook_name in hooks {
         let Some(hook_entity) = find_named_child(actor, hook_name) else {
             continue;
         };
         if let Some(weapon_entity) = load_weapon_entity(loader, model, texture, hook_name) {
-            hook_entity.attach(weapon_entity);
-            attached = true;
+            hook_entity.attach(weapon_entity.clone());
+            attached_entities.push(weapon_entity);
             if weapon_kind != EquipmentType::DualSwords {
                 break;
             }
         }
     }
-    if !attached {
+    if attached_entities.is_empty() {
         log::debug!(
             "CombatPresentation: no weapon hook matched for model '{}' (kind {:?})",
             model,
             weapon_kind
         );
     }
+    attached_entities
 }
 
 fn find_named_child(entity: &ComRc<IEntity>, target: &str) -> Option<ComRc<IEntity>> {
@@ -2018,6 +2030,88 @@ fn load_weapon_entity(
         &config,
         chunks,
     ))
+}
+
+/// Builds a soft radial `BlendMode::Multiply` ground shadow disc parented to a
+/// combat actor's root entity at feet height (`y = 1.2`).
+fn build_combat_shadow_entity(loader: &AssetLoader, radius: f32) -> Option<ComRc<IEntity>> {
+    #[cfg(vita)]
+    {
+        let _ = (loader, radius);
+        return None;
+    }
+    #[cfg(not(vita))]
+    {
+        let tex = TextureStore::get_or_update_straight("pal4-combat:actor_ground_shadow", || {
+            const SIZE: u32 = 64;
+            let mut img = image::RgbaImage::new(SIZE, SIZE);
+            let half = (SIZE as f32 - 1.0) * 0.5;
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let dx = (x as f32 - half) / half;
+                    let dy = (y as f32 - half) / half;
+                    let r2 = dx * dx + dy * dy;
+                    let falloff = if r2 >= 1.0 {
+                        0.0
+                    } else {
+                        let t = 1.0 - r2;
+                        t * t
+                    };
+                    // Multiply blend: 1.0 = no darkening, 0.44 = ~56% darkening at center.
+                    let shade = (1.0 - 0.56 * falloff).clamp(0.0, 1.0);
+                    let v = (shade * 255.0).round() as u8;
+                    img.put_pixel(x, y, image::Rgba([v, v, v, 255]));
+                }
+            }
+            Some(img)
+        });
+
+        let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
+            .debug_name("PAL4 Combat ActorShadow")
+            .textures(vec![tex])
+            .params(MaterialParams {
+                alpha_ref: -1.,
+                fog_exempt: true,
+                render_last: true,
+                ..Default::default()
+            })
+            .blend(BlendMode::Multiply)
+            .depth(DepthMode::TestOnly)
+            .cull(CullMode::None)
+            .build();
+
+        let y_bias = 1.2;
+        let mut vertices = VertexBuffer::new(
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+            4,
+        );
+        let corners = [
+            (Vec3::new(-radius, y_bias, -radius), Vec2::new(0.0, 0.0)),
+            (Vec3::new(radius, y_bias, -radius), Vec2::new(1.0, 0.0)),
+            (Vec3::new(radius, y_bias, radius), Vec2::new(1.0, 1.0)),
+            (Vec3::new(-radius, y_bias, radius), Vec2::new(0.0, 1.0)),
+        ];
+        for (i, (pos, uv)) in corners.iter().enumerate() {
+            vertices.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| {
+                *p = *pos;
+            });
+            vertices.set_component(i, VertexComponents::TEXCOORD, |t: &mut Vec2| {
+                *t = *uv;
+            });
+            vertices.set_component(i, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                *c = 0xFFFF_FFFF;
+            });
+        }
+        let indices = vec![0u32, 1, 2, 0, 2, 3];
+        let factory = loader.component_factory();
+        let object = factory.create_render_object(vertices, indices, &material, false);
+        let rendering = factory.create_rendering_component(vec![object]);
+        let entity = CoreEntity::create("combat-actor-shadow".to_string(), true);
+        entity.set_rendering_component(Some(Rc::new(rendering)));
+        Some(entity)
+    }
 }
 
 /// Builds a glowing golden 3D ground ring beneath the currently targeted combatant.

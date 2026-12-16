@@ -4,7 +4,7 @@ use crosscom::ComRc;
 use radiance::{
     comdef::{
         IAnimationEventObserver, IAnimationEventObserverImpl, IArmatureComponent,
-        IArmatureComponentExt, IComponentImpl,
+        IArmatureComponentExt, IComponentImpl, IEntity,
     },
     components::mesh::{
         event::AnimationEvent,
@@ -34,6 +34,7 @@ pub struct Pal4ActorAnimationController {
     current: RefCell<Pal4ActorAnimation>,
     default_keyframes: RefCell<Vec<Vec<AnimKeyFrame>>>,
     default_events: RefCell<Vec<AnimationEvent>>,
+    weapon_entities: RefCell<Vec<ComRc<IEntity>>>,
 }
 
 ComObject_Pal4ActorAnimationController!(super::Pal4ActorAnimationController);
@@ -52,6 +53,7 @@ impl Pal4ActorAnimationController {
             current: RefCell::new(Pal4ActorAnimation::Unknown),
             default_keyframes: RefCell::new(Vec::new()),
             default_events: RefCell::new(Vec::new()),
+            weapon_entities: RefCell::new(Vec::new()),
         });
 
         armature.add_animation_event_observer(
@@ -108,6 +110,7 @@ impl IPal4ActorAnimationControllerImpl for Pal4ActorAnimationController {
     }
 
     fn play_default(&self) {
+        self.set_weapons_visible(true);
         self.play_animation(
             self.default_keyframes.borrow().clone(),
             self.default_events.borrow().clone(),
@@ -174,6 +177,18 @@ impl Pal4ActorAnimationController {
         self.default_events.replace(events);
     }
 
+    /// Registers attached weapon entities so `.amf` `wphide`/`wpshow` events
+    /// (`pal4_dump.exe` `0x5565fe` / `0x55662e`) can toggle weapon visibility.
+    pub fn set_weapon_entities(&self, weapons: Vec<ComRc<IEntity>>) {
+        self.weapon_entities.replace(weapons);
+    }
+
+    pub fn set_weapons_visible(&self, visible: bool) {
+        for weapon in self.weapon_entities.borrow().iter() {
+            weapon.set_visible(visible);
+        }
+    }
+
     /// Inherent counterpart to the formerly-IDL `play`.
     pub fn play(&self, animation: Pal4ActorAnimation, config: Pal4ActorAnimationConfig) {
         let anim = match animation {
@@ -232,6 +247,8 @@ impl Pal4ActorAnimationController {
 /// accessors on a `ComRc<IPal4ActorAnimationController>` handle.
 pub trait IPal4ActorAnimationControllerExt {
     fn set_default(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>);
+    fn set_weapon_entities(&self, weapons: Vec<ComRc<IEntity>>);
+    fn set_weapons_visible(&self, visible: bool);
     fn play(&self, animation: Pal4ActorAnimation, config: Pal4ActorAnimationConfig);
     fn play_action(&self, act_name: &str, config: Pal4ActorAnimationConfig);
     fn current(&self) -> Pal4ActorAnimation;
@@ -248,6 +265,14 @@ impl IPal4ActorAnimationControllerExt for ComRc<IPal4ActorAnimationController> {
     fn set_default(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>) {
         self.inner::<Pal4ActorAnimationController>()
             .set_default(keyframes, events)
+    }
+    fn set_weapon_entities(&self, weapons: Vec<ComRc<IEntity>>) {
+        self.inner::<Pal4ActorAnimationController>()
+            .set_weapon_entities(weapons)
+    }
+    fn set_weapons_visible(&self, visible: bool) {
+        self.inner::<Pal4ActorAnimationController>()
+            .set_weapons_visible(visible)
     }
     fn play(&self, animation: Pal4ActorAnimation, config: Pal4ActorAnimationConfig) {
         self.inner::<Pal4ActorAnimationController>()
@@ -279,10 +304,17 @@ impl IPal4ActorAnimationControllerExt for ComRc<IPal4ActorAnimationController> {
 
 impl IAnimationEventObserverImpl for Pal4ActorAnimationController {
     fn on_animation_event(&self, event_name: &str) {
+        let lower = event_name.to_ascii_lowercase();
         if *self.animation_config.borrow() == Pal4ActorAnimationConfig::PauseOnHold
-            && event_name.to_lowercase().as_str() == "hold"
+            && lower == "hold"
         {
             self.armature.pause();
+        } else if lower == "wphide" {
+            // Original PAL4 `cbProcMsgTask` (`0x5565fe`): hide attached weapon models.
+            self.set_weapons_visible(false);
+        } else if lower == "wpshow" {
+            // Original PAL4 `cbProcMsgTask` (`0x55662e`): show attached weapon models.
+            self.set_weapons_visible(true);
         }
     }
 }
