@@ -25,8 +25,8 @@ use super::{
 };
 use crate::{
     loaders::{
-        dff::{create_entity_from_dff_chunks, DffLoaderConfig},
         Pal4TextureResolver, TextureResolver,
+        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
     },
     openpal4::{
         actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
@@ -147,6 +147,7 @@ pub enum PopupKind {
     Damage,
     Crit,
     Heal,
+    MpHeal,
     Miss,
     Status,
     Banner,
@@ -157,6 +158,8 @@ pub struct CombatPopup {
     pub text: String,
     pub kind: PopupKind,
     pub target_id: Option<CombatantId>,
+    /// True when the popup targets a player party member (selects `RoleHpDec` vs `MonsterHpDec`).
+    pub is_player_target: bool,
     /// Normalized screen anchor `(0..1, 0..1)` when not projected.
     pub norm_x: f32,
     pub norm_y: f32,
@@ -805,6 +808,11 @@ impl CombatPresentation {
                             }
                             self.spawn_3d_effect(Effect3DKind::ImpactRing, *target, 38.0, 0.58);
                         }
+                    }
+                }
+                CombatEvent::MpChanged { target, delta, .. } => {
+                    if *delta > 0 {
+                        self.push_popup(*target, format!("+{}", delta), PopupKind::MpHeal, sim);
                     }
                 }
                 CombatEvent::StatusApplied { target, kind, .. } => {
@@ -1473,11 +1481,15 @@ impl CombatPresentation {
         sim: &BattleSimulation,
     ) {
         let (norm_x, norm_y) = Self::screen_anchor_for(target, sim);
+        let is_player_target = sim
+            .combatant(target)
+            .is_some_and(|c| c.side == CombatSide::Player);
         let jitter = ((self.popups.len() as f32) * 0.018) % 0.06;
         self.popups.push(CombatPopup {
             text,
             kind,
             target_id: Some(target),
+            is_player_target,
             norm_x: norm_x + jitter - 0.02,
             norm_y: norm_y - jitter,
             age: 0.0,
@@ -1545,6 +1557,14 @@ impl CombatPresentation {
                 }
             }
         }
+    }
+
+    pub fn play_ui_confirm_sfx(&mut self) {
+        self.play_sfx_first(&["WA01", "WA02"]);
+    }
+
+    pub fn play_ui_cancel_sfx(&mut self) {
+        self.play_sfx_first(&["WA02", "WA03"]);
     }
 
     fn play_sfx_first(&mut self, names: &[&str]) {

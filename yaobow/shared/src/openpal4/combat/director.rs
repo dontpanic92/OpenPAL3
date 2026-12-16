@@ -31,10 +31,10 @@ use crate::openpal4::{
 };
 
 use super::{
-    presentation::CombatPresentation,
-    ui::{render_combat_hud, CombatHudState, CombatUiAction},
     BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
     CombatSide, CombatantId,
+    presentation::CombatPresentation,
+    ui::{CombatHudState, CombatUiAction, render_combat_hud},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -504,7 +504,8 @@ impl IUiLayerImpl for Pal4BattleDirector {
             let sess = self.session.borrow();
             let sett = self.settlement.borrow();
             let mut hud = self.hud.borrow_mut();
-            render_combat_hud(
+            let prev_submenu = hud.submenu;
+            let act = render_combat_hud(
                 &ui,
                 &sim,
                 pres,
@@ -512,7 +513,17 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 sett.as_ref(),
                 self.phase.get() == BattleDirectorPhase::Ending,
                 &mut hud,
-            )
+            );
+            if act.is_some() {
+                pres.play_ui_confirm_sfx();
+            } else if hud.submenu != prev_submenu {
+                if hud.submenu == super::ui::CommandSubmenu::Root {
+                    pres.play_ui_cancel_sfx();
+                } else {
+                    pres.play_ui_confirm_sfx();
+                }
+            }
+            act
         };
 
         if let Some(action) = ui_action {

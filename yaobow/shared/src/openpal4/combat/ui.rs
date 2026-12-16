@@ -7,13 +7,13 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use mini_fs::MiniFs;
 use radiance::comdef::IUiHost;
-use radiance_scripting::services::texture_cache::{next_handle_com_id, ImguiTextureCache};
+use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle_com_id};
 
 use super::{
     battle::BattleSimulation,
     cegui_layouts::{
-        draw_layout_filtered, draw_named_widget, find_window_rect, CeguiButtonState,
-        CombatCeguiLayouts,
+        CeguiButtonState, CombatCeguiLayouts, draw_layout_filtered, draw_named_widget,
+        find_window_rect,
     },
     presentation::{CombatPresentation, PopupKind, VfxKind},
     settlement::{BattleSettlement, CombatGrade},
@@ -273,6 +273,39 @@ impl CombatChromeAtlas {
         ui.image_rect(self.com_id as i32, x0, y0, x1, y1, u0, v0, u1, v1);
         true
     }
+
+    /// Render a numeric popup string (e.g. `"-98"`, `"+120"`, `"98"`) using native 19x25
+    /// PAL4 bitmap digit glyphs (`MonsterHpDec`, `RoleHpDec`, `HpInc`, `MpInc`).
+    /// Returns `true` if at least one bitmap digit glyph was drawn.
+    fn draw_bitmap_digits(
+        &self,
+        ui: &ComRc<IUiHost>,
+        digits: &str,
+        x: f32,
+        y: f32,
+        digit_h: f32,
+    ) -> bool {
+        let digit_w = digit_h * (19.0 / 25.0);
+        let step = digit_w * 0.88;
+        let mut cx = x;
+        let mut drew_any = false;
+        let mut key_buf = [0u8; 1];
+        for ch in digits.chars() {
+            if ch == '+' {
+                continue;
+            }
+            if !matches!(ch, '-' | '0'..='9') {
+                continue;
+            }
+            key_buf[0] = ch as u8;
+            let key = std::str::from_utf8(&key_buf).unwrap_or("");
+            if self.draw(ui, key, cx, y, cx + digit_w, y + digit_h) {
+                cx += step;
+                drew_any = true;
+            }
+        }
+        drew_any
+    }
 }
 
 #[derive(Debug, Default)]
@@ -287,6 +320,10 @@ pub struct CombatHudState {
     pub defeat_banner: Option<CombatChromeAtlas>,
     pub status_icons: Option<CombatChromeAtlas>,
     pub bust_portraits: Option<CombatChromeAtlas>,
+    pub monster_hp_dec: Option<CombatChromeAtlas>,
+    pub role_hp_dec: Option<CombatChromeAtlas>,
+    pub hp_inc: Option<CombatChromeAtlas>,
+    pub mp_inc: Option<CombatChromeAtlas>,
     pub layouts: Option<CombatCeguiLayouts>,
 }
 
@@ -315,6 +352,25 @@ impl CombatHudState {
         if self.bust_portraits.is_none() {
             self.bust_portraits =
                 CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/imagesets/gy_0.imageset");
+        }
+        if self.monster_hp_dec.is_none() {
+            self.monster_hp_dec = CombatChromeAtlas::load_path(
+                vfs,
+                cache,
+                "/gamedata/ui/fonts/MonsterHpDec.imageset",
+            );
+        }
+        if self.role_hp_dec.is_none() {
+            self.role_hp_dec =
+                CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/fonts/RoleHpDec.imageset");
+        }
+        if self.hp_inc.is_none() {
+            self.hp_inc =
+                CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/fonts/HpInc.imageset");
+        }
+        if self.mp_inc.is_none() {
+            self.mp_inc =
+                CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/fonts/MpInc.imageset");
         }
         if self.layouts.is_none() {
             let loaded = CombatCeguiLayouts::load(vfs, cache.clone());
@@ -553,30 +609,85 @@ pub fn render_combat_hud(
         ui.text_at_size(bx + 18.0, by + 8.0, 18.0, 1.0, 0.94, 0.72, 1.0, banner);
     }
 
-    // 4. Floating Damage / Heal / Status Popups
+    // 4. Floating Damage / Heal / Status Popups (native bitmap digit fonts + 3D anchor projection)
     for p in &pres.popups {
         let alpha = (1.0 - (p.age / p.lifetime).powi(2)).clamp(0.0, 1.0);
         let (r, g, b, size) = match p.kind {
-            PopupKind::Damage => (1.0, 0.35, 0.25, 20.0),
-            PopupKind::Crit => (1.0, 0.85, 0.15, 24.0),
-            PopupKind::Heal => (0.35, 1.0, 0.45, 20.0),
+            PopupKind::Damage => (1.0, 0.35, 0.25, 22.0),
+            PopupKind::Crit => (1.0, 0.85, 0.15, 28.0),
+            PopupKind::Heal => (0.35, 1.0, 0.45, 22.0),
+            PopupKind::MpHeal => (0.35, 0.72, 1.0, 22.0),
             PopupKind::Miss => (0.8, 0.82, 0.88, 18.0),
             PopupKind::Status => (0.55, 0.82, 1.0, 17.0),
             PopupKind::Banner => (1.0, 0.95, 0.75, 22.0),
         };
-        let px = (p.norm_x * w).clamp(20.0, w - 120.0);
-        let py = (p.norm_y * h).clamp(60.0, h - 160.0);
-        ui.text_at_size(
-            px + 1.0,
-            py + 1.0,
-            size,
-            0.0,
-            0.0,
-            0.0,
-            alpha * 0.85,
-            &p.text,
-        );
-        ui.text_at_size(px, py, size, r, g, b, alpha, &p.text);
+        let (base_x, base_y) = p
+            .target_id
+            .and_then(|tid| pres.actor_screen_pos(tid, 56.0, aspect))
+            .map(|(nx, ny)| (nx * w - 28.0, ny * h - p.age * 42.0))
+            .unwrap_or_else(|| (p.norm_x * w, p.norm_y * h - p.age * 32.0));
+        let px = base_x.clamp(20.0, w - 120.0);
+        let py = base_y.clamp(60.0, h - 160.0);
+
+        // Select native PAL4 bitmap digit font (`MonsterHpDec`, `RoleHpDec`, `HpInc`, `MpInc`).
+        let bitmap_atlas = match p.kind {
+            PopupKind::Damage | PopupKind::Crit => {
+                if p.is_player_target {
+                    hud.role_hp_dec.as_ref()
+                } else {
+                    hud.monster_hp_dec.as_ref()
+                }
+            }
+            PopupKind::Heal => hud.hp_inc.as_ref(),
+            PopupKind::MpHeal => hud.mp_inc.as_ref(),
+            _ => None,
+        };
+        let mut drew_bitmap = false;
+        if let Some(atlas) = bitmap_atlas {
+            // Split optional leading label (e.g. "暴击 -145", "合击 -210", "反击 -50")
+            // from the numeric tail so both the label and native bitmap digits render cleanly.
+            let num_start = p
+                .text
+                .find(|c: char| c.is_ascii_digit() || c == '-' || c == '+');
+            if let Some(idx) = num_start {
+                let prefix = p.text[..idx].trim();
+                let digits = p.text[idx..].trim();
+                let digit_h = if p.kind == PopupKind::Crit {
+                    32.0 * (h / 600.0).clamp(0.85, 1.4)
+                } else {
+                    25.0 * (h / 600.0).clamp(0.85, 1.4)
+                };
+                let mut dx = px;
+                if !prefix.is_empty() {
+                    ui.text_at_size(
+                        dx + 1.0,
+                        py + 1.0,
+                        18.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        alpha * 0.85,
+                        prefix,
+                    );
+                    ui.text_at_size(dx, py, 18.0, r, g, b, alpha, prefix);
+                    dx += (prefix.chars().count() as f32) * 18.0 + 4.0;
+                }
+                drew_bitmap = atlas.draw_bitmap_digits(ui, digits, dx, py, digit_h);
+            }
+        }
+        if !drew_bitmap {
+            ui.text_at_size(
+                px + 1.0,
+                py + 1.0,
+                size,
+                0.0,
+                0.0,
+                0.0,
+                alpha * 0.85,
+                &p.text,
+            );
+            ui.text_at_size(px, py, size, r, g, b, alpha, &p.text);
+        }
     }
 
     // 5. Bottom Party Status Cards (driven by CombatRoleState.xml when loaded)
@@ -586,6 +697,7 @@ pub fn render_combat_hud(
         sim,
         hud.portraits.as_ref(),
         hud.bust_portraits.as_ref(),
+        hud.defeat_banner.as_ref(),
         hud.status_icons.as_ref(),
         hud.layouts.as_ref(),
         w,
@@ -620,9 +732,10 @@ pub fn render_combat_hud(
                 action = render_command_panel(ui, sim, state, actor_id, w, h, mx, my, clicked, hud);
             }
         } else {
-            // Compact status pill showing Auto/Quick controls even while ATB ticks.
-            let px = 16.0;
-            let py = h - 156.0;
+            // Compact status pill showing Auto/Quick controls at top-left so it never
+            // overlaps `CombatRoleState.xml`'s bottom-left `mingzikuang1`.
+            let px = 12.0;
+            let py = 12.0;
             let auto_label = if sim.config.auto_fight {
                 "自动: 开 [A]"
             } else {
@@ -1072,6 +1185,7 @@ fn render_party_cards(
     sim: &BattleSimulation,
     portraits: Option<&CombatPortraitAtlas>,
     bust_portraits: Option<&CombatChromeAtlas>,
+    zi_atlas: Option<&CombatChromeAtlas>,
     status_icons: Option<&CombatChromeAtlas>,
     layouts: Option<&CombatCeguiLayouts>,
     w: f32,
@@ -1184,7 +1298,8 @@ fn render_party_cards(
                     );
                 }
             }
-            // Vertical jade name plaque (`mingzikuang1..3`).
+            // Vertical jade name plaque (`mingzikuang1..3`) + native 17x57 vertical calligraphy
+            // name sprite (`tianhezi`/`lingshazi`/`menlizi`/`murongzi` from `zi_0.imageset`).
             draw_named_widget(
                 ui,
                 role_layout,
@@ -1194,6 +1309,19 @@ fn render_party_cards(
                 CeguiButtonState::Normal,
                 1.0,
             );
+            let name_img = format!("ImgName{slot}");
+            if let Some(nr) = find_window_rect(role_layout, &name_img, w, h) {
+                let zi_name = match c.role_slot {
+                    Some(0) => Some("tianhezi"),
+                    Some(1) => Some("lingshazi"),
+                    Some(2) => Some("menlizi"),
+                    Some(3) => Some("murongzi"),
+                    _ => None,
+                };
+                if let (Some(spr), Some(atlas)) = (zi_name, zi_atlas) {
+                    atlas.draw(ui, spr, nr.x, nr.y, nr.x + nr.w, nr.y + nr.h);
+                }
+            }
             if let Some(hr) = hit_rect {
                 let hovered = hr.contains(mx, my);
                 if target_mode && hovered {
