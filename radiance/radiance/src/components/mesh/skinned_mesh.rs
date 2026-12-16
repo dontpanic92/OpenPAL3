@@ -12,9 +12,9 @@ use crate::{
     rendering::{ComponentFactory, VertexBuffer, VertexComponents},
 };
 
+use super::Geometry;
 pub use super::armature::{ArmatureComponent, IArmatureComponentExt};
 pub use super::hanim_bone::{HAnimBoneComponent, IHAnimBoneComponentExt};
-use super::Geometry;
 
 pub struct SkinnedMeshComponent {
     entity: ComRc<IEntity>,

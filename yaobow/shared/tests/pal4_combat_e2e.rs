@@ -10,8 +10,8 @@ use mini_fs::StoreExt;
 use packfs::init_virtual_fs;
 use shared::openpal4::{
     combat::{
-        catalog::CombatCatalog, BattleConfig, BattleOutcome, BattlePhase, BattleSettlement,
-        BattleSimulation, CombatCommand, CombatGrade, CombatSide,
+        BattleConfig, BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation,
+        CombatCommand, CombatGrade, CombatSide, catalog::CombatCatalog,
     },
     gameplay::GameplayCatalog,
     session::Pal4Session,

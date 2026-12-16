@@ -116,7 +116,8 @@ pub fn attack_contact_point_with_bonus(
         bail!("Invalid attack contact geometry");
     }
     let direction = normalize(Vec3::sub(&source, &target_rest));
-    let clearance = f64::from(source_radius) + f64::from(target_radius) + f64::from(extra_clearance);
+    let clearance =
+        f64::from(source_radius) + f64::from(target_radius) + f64::from(extra_clearance);
     let offset: [f32; 3] = [direction.x, direction.y, direction.z].map(|value| {
         let offset = (f64::from(value) * clearance) as f32;
         if doubled { offset + offset } else { offset }

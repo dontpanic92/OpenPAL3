@@ -292,14 +292,8 @@ impl SwapChain {
                 &[dub_manager.descriptor_set(), object.vk_descriptor_set()],
                 &[dub_manager.get_offset(object.dub_index()) as u32],
             );
-            self.device.cmd_draw_indexed(
-                command_buffer,
-                index_buffer.element_count(),
-                1,
-                0,
-                0,
-                0,
-            );
+            self.device
+                .cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
         }
 
         let _ = last_material_ptr;

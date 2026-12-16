@@ -261,12 +261,28 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             rotate: prop_vec3(node, "Attr_Prt_Atomic_Rotate", [0.0; 3]),
             scale: prop_vec3(node, "Attr_Prt_Atomic_Scale", [1.0; 3]),
             start_size: [
-                prop_f32(node, "Attr_Prt_StartSize_x", prop_f32(node, "Attr_PrtSize_x", 8.0)),
-                prop_f32(node, "Attr_Prt_StartSize_y", prop_f32(node, "Attr_PrtSize_y", 8.0)),
+                prop_f32(
+                    node,
+                    "Attr_Prt_StartSize_x",
+                    prop_f32(node, "Attr_PrtSize_x", 8.0),
+                ),
+                prop_f32(
+                    node,
+                    "Attr_Prt_StartSize_y",
+                    prop_f32(node, "Attr_PrtSize_y", 8.0),
+                ),
             ],
             end_size: [
-                prop_f32(node, "Attr_Prt_EndSize_x", prop_f32(node, "Attr_PrtSize_x", 8.0)),
-                prop_f32(node, "Attr_Prt_EndSize_y", prop_f32(node, "Attr_PrtSize_y", 8.0)),
+                prop_f32(
+                    node,
+                    "Attr_Prt_EndSize_x",
+                    prop_f32(node, "Attr_PrtSize_x", 8.0),
+                ),
+                prop_f32(
+                    node,
+                    "Attr_Prt_EndSize_y",
+                    prop_f32(node, "Attr_PrtSize_y", 8.0),
+                ),
             ],
             start_color: prop_rgba(node, "Attr_Prt_StartCol", [255, 255, 255, 255]),
             end_color: prop_rgba(node, "Attr_Prt_EndCol", [255, 255, 255, 0]),

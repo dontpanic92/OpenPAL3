@@ -112,7 +112,9 @@ impl CoreScene {
             self.mutations
                 .enqueue(ScenePendingChange::AddEntity(entity));
         } else {
-            entity.inner::<super::CoreEntity>().invalidate_world_transform();
+            entity
+                .inner::<super::CoreEntity>()
+                .invalidate_world_transform();
             if self.loaded.get() {
                 entity.load();
             }

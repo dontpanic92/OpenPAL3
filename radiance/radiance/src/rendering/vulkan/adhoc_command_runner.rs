@@ -117,7 +117,9 @@ impl AdhocCommandRunner {
     /// appended to the active batch command buffer and `staging` is retained
     /// until the batch flushes (avoiding per-upload `vkQueueWaitIdle` stalls).
     /// Outside a batch scope, executes as a synchronous one-shot submission.
-    pub fn run_commands_batched_with_staging<F: FnOnce(&Rc<Device>, &vk::CommandBuffer, &Buffer)>(
+    pub fn run_commands_batched_with_staging<
+        F: FnOnce(&Rc<Device>, &vk::CommandBuffer, &Buffer),
+    >(
         &self,
         staging: Buffer,
         record_command: F,

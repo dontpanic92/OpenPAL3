@@ -251,10 +251,9 @@ impl CoreEntity {
         let mut props = self.props_mut();
         let dirty = parent_dirty || props.last_local_version != local_version;
         if dirty {
-            props.world_transform.set_matrix(Mat44::multiplied(
-                parent_transform.matrix(),
-                local.matrix(),
-            ));
+            props
+                .world_transform
+                .set_matrix(Mat44::multiplied(parent_transform.matrix(), local.matrix()));
             props.last_local_version = local_version;
         }
         drop(local);
