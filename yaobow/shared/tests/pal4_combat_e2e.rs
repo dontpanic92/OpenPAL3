@@ -353,6 +353,7 @@ fn pal4_vip_monster_and_reserve_swap_lifecycle() {
                     actor_id,
                     CombatCommand::Swap {
                         reserve_role_slot: reserve_slot,
+                        out_actor: None,
                     },
                 )
                 .expect("swap command");

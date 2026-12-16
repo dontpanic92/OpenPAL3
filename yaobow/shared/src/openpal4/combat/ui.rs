@@ -7,13 +7,13 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use mini_fs::MiniFs;
 use radiance::comdef::IUiHost;
-use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle_com_id};
+use radiance_scripting::services::texture_cache::{next_handle_com_id, ImguiTextureCache};
 
 use super::{
     battle::BattleSimulation,
     cegui_layouts::{
-        CeguiButtonState, CombatCeguiLayouts, ScreenRect, draw_layout_filtered, draw_named_widget,
-        find_window_rect,
+        draw_layout_filtered, draw_named_widget, find_window_rect, CeguiButtonState,
+        CombatCeguiLayouts, ScreenRect,
     },
     presentation::{CombatPresentation, PopupKind, VfxKind},
     settlement::{BattleSettlement, CombatGrade},
@@ -800,10 +800,26 @@ pub fn render_combat_hud(
                     h: 114.0 * (h / 600.0),
                 });
             let drew_joint = hud.youshang.as_ref().is_some_and(|ys| {
-                ys.draw(ui, frame_spr, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h)
+                ys.draw(
+                    ui,
+                    frame_spr,
+                    rect.x,
+                    rect.y,
+                    rect.x + rect.w,
+                    rect.y + rect.h,
+                )
             });
             if !drew_joint {
-                ui.text_at_size(rect.x, rect.y + rect.h * 0.35, 28.0, 1.0, 0.85, 0.2, 1.0, "合击!");
+                ui.text_at_size(
+                    rect.x,
+                    rect.y + rect.h * 0.35,
+                    28.0,
+                    1.0,
+                    0.85,
+                    0.2,
+                    1.0,
+                    "合击!",
+                );
             }
         }
     }
@@ -891,7 +907,7 @@ pub fn render_combat_hud(
     }
 
     // 5. Bottom Party Status Cards (driven by CombatRoleState.xml when loaded)
-    let mut open_swap_from_bar = false;
+    let mut swap_out_from_bar: Option<CombatantId> = None;
     if !ending {
         if let Some(ally_id) = render_party_cards(
             ui,
@@ -908,7 +924,7 @@ pub fn render_combat_hud(
             clicked,
             waiting_actor,
             ally_pick_spec,
-            &mut open_swap_from_bar,
+            &mut swap_out_from_bar,
         ) {
             if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
                 (waiting_actor, hud.submenu)
@@ -922,8 +938,20 @@ pub fn render_combat_hud(
                 }
             }
         }
-        if open_swap_from_bar && waiting_actor.is_some() {
-            hud.set_submenu(CommandSubmenu::Swap);
+        if let (Some(actor_id), Some(out_id)) = (waiting_actor, swap_out_from_bar) {
+            let alive_reserves: Vec<_> = sim.reserve.iter().filter(|r| r.hp > 0).collect();
+            if alive_reserves.len() == 1 {
+                action = Some(CombatUiAction::SubmitCommand(
+                    actor_id,
+                    CombatCommand::Swap {
+                        reserve_role_slot: alive_reserves[0].role_slot,
+                        out_actor: Some(out_id),
+                    },
+                ));
+                hud.set_submenu(CommandSubmenu::Root);
+            } else if !alive_reserves.is_empty() {
+                hud.set_submenu(CommandSubmenu::Swap);
+            }
         }
     }
 
@@ -1071,8 +1099,9 @@ fn render_atb_bar(
         draw_named_widget(ui, mw, "X", w, h, CeguiButtonState::Normal, 1.0);
         if let Some(cr) = find_window_rect(mw, "guaishuliang", w, h) {
             let count_str = alive_enemies.to_string();
-            let drew_digits = role_hp_dec
-                .is_some_and(|atlas| atlas.draw_bitmap_digits(ui, &count_str, cr.x, cr.y, cr.h.min(28.0)));
+            let drew_digits = role_hp_dec.is_some_and(|atlas| {
+                atlas.draw_bitmap_digits(ui, &count_str, cr.x, cr.y, cr.h.min(28.0))
+            });
             if !drew_digits {
                 ui.text_at_size(cr.x, cr.y + 4.0, 18.0, 0.98, 0.95, 0.80, 1.0, &count_str);
             }
@@ -1427,7 +1456,7 @@ fn render_party_cards(
     clicked: bool,
     active_actor: Option<CombatantId>,
     ally_pick_spec: Option<TargetPickSpec>,
-    open_swap_out: &mut bool,
+    swap_out_actor: &mut Option<CombatantId>,
 ) -> Option<CombatantId> {
     let players: Vec<_> = sim
         .combatants
@@ -1471,7 +1500,6 @@ fn render_party_cards(
             let mp_txt_name = format!("StaticRoleMp{slot}");
             let sub_btn_name = format!("BtnSubstitution{slot}");
 
-            let is_active = active_actor == Some(c.id);
             let portrait_rect = find_window_rect(role_layout, &kuang_name, w, h)
                 .or_else(|| find_window_rect(role_layout, &frame_name, w, h));
             let hit_rect = find_window_rect(role_layout, &frame_name, w, h).or(portrait_rect);
@@ -1572,7 +1600,9 @@ fn render_party_cards(
             }
 
             // Native reserve substitution button (`BtnSubstitution1..3`).
-            if is_active && has_alive_reserve {
+            // Per `pal4_dump.exe` `0x57b930`, shown on all 3 active slots (alive or dead)
+            // whenever a player is selecting an action and an alive reserve member exists.
+            if active_actor.is_some() && has_alive_reserve {
                 if let Some(sr) = find_window_rect(role_layout, &sub_btn_name, w, h) {
                     let hov = sr.contains(mx, my);
                     let st = if hov && clicked {
@@ -1584,7 +1614,7 @@ fn render_party_cards(
                     };
                     draw_named_widget(ui, role_layout, &sub_btn_name, w, h, st, 1.0);
                     if hov && clicked {
-                        *open_swap_out = true;
+                        *swap_out_actor = Some(c.id);
                     }
                 }
             }
@@ -2563,6 +2593,7 @@ fn render_command_panel(
                             actor_id,
                             CombatCommand::Swap {
                                 reserve_role_slot: r.role_slot,
+                                out_actor: None,
                             },
                         ));
                     }

@@ -704,8 +704,12 @@ impl BattleSimulation {
             CombatCommand::Flee => {
                 self.resolve_flee(actor_id, &mut events);
             }
-            CombatCommand::Swap { reserve_role_slot } => {
-                self.resolve_swap(actor_id, reserve_role_slot, &mut events)?;
+            CombatCommand::Swap {
+                reserve_role_slot,
+                out_actor,
+            } => {
+                let target_out = out_actor.unwrap_or(actor_id);
+                self.resolve_swap(target_out, reserve_role_slot, &mut events)?;
             }
             CombatCommand::Magic { magic_id, target } => {
                 ensure!(
@@ -1396,6 +1400,10 @@ impl BattleSimulation {
         outgoing.physical_atk_range = incoming.physical_atk_range;
         outgoing.statuses.clear();
         outgoing.defending = false;
+        // Original `pal4_dump.exe` `0x52cce0` + `0x57b930`: incoming reserve member starts at
+        // ATB 0.0 and re-applies `ESTT_EVER_LASTING` skills (`0x5312e0`), while the acting
+        // player's ATB is also reset to 0.0 at turn end (`0x57ba27`).
+        outgoing.atb_progress = 0.0;
 
         self.reserve.push(moved_to_reserve);
         self.apply_everlasting_skills_for(actor_id, events);
@@ -3613,5 +3621,81 @@ mod tests {
             buff.remaining_turns, 3,
             "self-buff must keep full 3-turn duration on the turn it was applied"
         );
+    }
+
+    #[test]
+    fn party_swap_allows_swapping_other_or_dead_slot_and_resets_atb() {
+        let mut p0 = make_combatant(0, CombatSide::Player, 100, 1000, 50);
+        p0.slot = 0;
+        p0.role_slot = Some(0);
+        p0.atb_progress = 1.0;
+
+        let mut p1 = make_combatant(1, CombatSide::Player, 80, 1000, 50);
+        p1.slot = 1;
+        p1.role_slot = Some(1);
+        p1.hp = 0; // dead active teammate
+        p1.atb_progress = 0.0;
+
+        let mut enemy = make_combatant(2, CombatSide::Enemy, 10, 2000, 10);
+        enemy.slot = 0;
+        enemy.atb_progress = 0.0;
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, p1, enemy],
+            BattleConfig::default(),
+        );
+        sim.reserve.push(ReserveMember {
+            role_slot: 3,
+            name: "Reserve3".to_string(),
+            model: String::new(),
+            stats: CombatantStats {
+                max_hp: 900,
+                max_mp: 100,
+                speed: 90,
+                ..Default::default()
+            },
+            hp: 900,
+            mp: 100,
+            rage: 20,
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            physical_atk_range: 0,
+        });
+
+        let _ = sim.tick(0.01);
+        assert_eq!(sim.phase, BattlePhase::AwaitingPlayerCommand(0));
+
+        // Acting player 0 swaps out DEAD teammate 1 for reserve role 3 (`pal4_dump.exe` 0x57b930).
+        let events = sim
+            .submit_command(
+                0,
+                CombatCommand::Swap {
+                    reserve_role_slot: 3,
+                    out_actor: Some(1),
+                },
+            )
+            .unwrap();
+
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            CombatEvent::MemberSwapped {
+                slot: 1,
+                out_role: 1,
+                in_role: 3
+            }
+        )));
+        // Acting player 0's turn is consumed (ATB reset to 0.0, 0x57ba27).
+        assert_eq!(sim.combatant(0).unwrap().atb_progress, 0.0);
+        // Slot 1 now holds reserve role 3 with full HP and ATB 0.0 (`0x52cce0`).
+        let swapped = sim.combatant(1).unwrap();
+        assert_eq!(swapped.role_slot, Some(3));
+        assert_eq!(swapped.hp, 900);
+        assert_eq!(swapped.atb_progress, 0.0);
+        // Dead role 1 moved to reserve (hp == 0).
+        assert!(sim.reserve.iter().any(|r| r.role_slot == 1 && r.hp == 0));
     }
 }

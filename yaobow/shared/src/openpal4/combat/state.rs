@@ -633,13 +633,29 @@ pub enum CombatTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CombatCommand {
-    Attack { target: CombatantId },
-    Magic { magic_id: i32, target: CombatTarget },
-    Stunt { stunt_id: i32, target: CombatTarget },
-    Item { item_id: i32, target: CombatTarget },
+    Attack {
+        target: CombatantId,
+    },
+    Magic {
+        magic_id: i32,
+        target: CombatTarget,
+    },
+    Stunt {
+        stunt_id: i32,
+        target: CombatTarget,
+    },
+    Item {
+        item_id: i32,
+        target: CombatTarget,
+    },
     Defend,
     Flee,
-    Swap { reserve_role_slot: usize },
+    Swap {
+        reserve_role_slot: usize,
+        /// Active party combatant to swap out (`None` defaults to the acting player).
+        /// Per `pal4_dump.exe` `0x57b930`, any active slot 0..=2 (alive or dead) can be swapped out.
+        out_actor: Option<CombatantId>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
