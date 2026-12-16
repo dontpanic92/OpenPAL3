@@ -386,3 +386,103 @@ fn pal4_vip_monster_and_reserve_swap_lifecycle() {
         "defeating VIP monster must immediately win even with adds alive"
     );
 }
+
+#[test]
+fn pal4_forbidden_skill_and_midbattle_dialogue_hooks() {
+    use shared::openpal4::combat::{
+        CombatEvent, CombatTarget, MidBattleCondition, MidBattleTrigger,
+    };
+
+    let Some(root) = pal4_asset_root() else {
+        return;
+    };
+    let vfs = init_virtual_fs(&root, None);
+    let gameplay = Rc::new(GameplayCatalog::load(&vfs).expect("load GameplayCatalog"));
+    let combat = Rc::new(CombatCatalog::load(&vfs).expect("load CombatCatalog"));
+
+    let mut state = Pal4PersistentState::new("OpenPAL4".to_string());
+    state.set_in_team(0, true);
+    let magic_id = *gameplay
+        .magics
+        .keys()
+        .next()
+        .expect("at least one magic in Pal4db.db");
+    {
+        let p = state.player_mut(0);
+        p.level = 10;
+        p.hp = 600;
+        p.mp = 200;
+    }
+    // Simulate `giPlayerForbidenSkill(0, magic_id, true)`.
+    state.set_player_forbidden_skill(0, magic_id, true);
+    assert!(state.is_skill_forbidden(0, magic_id));
+
+    let monster_id = *combat
+        .monsters
+        .keys()
+        .next()
+        .expect("at least one monster in Pal4db.db");
+
+    let config = BattleConfig {
+        combat_scene: "m01".to_string(),
+        forbidden_skills: state.forbidden_skills().clone(),
+        mid_battle_triggers: vec![MidBattleTrigger {
+            condition: MidBattleCondition::BattleStart,
+            speaker: "云天河".to_string(),
+            text: "小心，这妖怪不简单！".to_string(),
+            fired: false,
+        }],
+        rng_seed: 0x1122_3344,
+        ..BattleConfig::default()
+    };
+
+    let mut sim =
+        BattleSimulation::from_party_and_monsters(gameplay, combat, &state, &[monster_id], config)
+            .expect("build battle with mid-battle hook");
+    sim.combatants[0].magics.push(magic_id);
+
+    // First tick fires BattleStart dialogue and pauses ATB.
+    let evs = sim.tick(100.0);
+    assert!(
+        evs.iter().any(|e| matches!(
+            e,
+            CombatEvent::MidBattleDialogue { speaker, .. } if speaker == "云天河"
+        )),
+        "expected MidBattleDialogue on BattleStart"
+    );
+    assert!(sim.active_dialogue.is_some());
+    let atb_before = sim.combatants[0].atb_progress;
+    let _ = sim.tick(500.0);
+    assert_eq!(
+        sim.combatants[0].atb_progress, atb_before,
+        "ATB must stay paused while mid-battle dialogue is active"
+    );
+
+    // Dismissing dialogue resumes ATB until player turn.
+    sim.dismiss_dialogue();
+    assert!(sim.active_dialogue.is_none());
+
+    let mut tested_forbidden = false;
+    for _ in 0..200 {
+        let _ = sim.tick(100.0);
+        if let BattlePhase::AwaitingPlayerCommand(actor_id) = sim.phase {
+            let res = sim.submit_command(
+                actor_id,
+                CombatCommand::Magic {
+                    magic_id,
+                    target: CombatTarget::AllEnemies,
+                },
+            );
+            assert!(
+                res.is_err(),
+                "forbidden magic must be rejected by submit_command"
+            );
+            tested_forbidden = true;
+            break;
+        }
+    }
+    assert!(
+        tested_forbidden,
+        "expected to test forbidden skill on player turn"
+    );
+}

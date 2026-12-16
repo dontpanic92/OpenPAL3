@@ -178,6 +178,7 @@ pub enum CombatUiAction {
     SubmitCommand(CombatantId, CombatCommand),
     ToggleAuto,
     RunQuickCombat,
+    DismissDialogue,
     DismissEnding,
 }
 
@@ -519,6 +520,23 @@ pub fn render_combat_hud(
             ) {
                 action = Some(CombatUiAction::RunQuickCombat);
             }
+        }
+    }
+
+    // 6.5 Mid-battle scripted dialogue overlay (pauses ATB until confirmed)
+    if let Some((ref speaker, ref text)) = sim.active_dialogue {
+        if render_mid_battle_dialogue(
+            ui,
+            hud.chrome.as_ref(),
+            speaker,
+            text,
+            w,
+            h,
+            mx,
+            my,
+            clicked,
+        ) {
+            action = Some(CombatUiAction::DismissDialogue);
         }
     }
 
@@ -1145,8 +1163,13 @@ fn render_command_panel(
             let sealed = actor.has_status(StatusKind::Forbidden);
             for &mid in actor.magics.iter().take(7) {
                 if let Some(m) = sim.gameplay.magics.get(&mid) {
-                    let can_cast = !sealed && actor.mp >= m.consumed_mp;
-                    let label = format!("{} (神:{})", m.name, m.consumed_mp);
+                    let forbidden = sim.is_skill_forbidden(actor_id, mid);
+                    let can_cast = !sealed && !forbidden && actor.mp >= m.consumed_mp;
+                    let label = if forbidden {
+                        format!("{} (封印)", m.name)
+                    } else {
+                        format!("{} (神:{})", m.name, m.consumed_mp)
+                    };
                     if draw_button(
                         ui,
                         x0 + 8.0,
@@ -1204,8 +1227,13 @@ fn render_command_panel(
             let sealed = actor.has_status(StatusKind::Seal);
             for &sid in actor.stunts.iter().take(6) {
                 if let Some(s) = sim.gameplay.stunts.get(&sid) {
-                    let can_use = !sealed && actor.rage >= s.consumed_rage;
-                    let label = format!("{} (气:{})", s.name, s.consumed_rage);
+                    let forbidden = sim.is_skill_forbidden(actor_id, sid);
+                    let can_use = !sealed && !forbidden && actor.rage >= s.consumed_rage;
+                    let label = if forbidden {
+                        format!("{} (封印)", s.name)
+                    } else {
+                        format!("{} (气:{})", s.name, s.consumed_rage)
+                    };
                     if draw_button(
                         ui,
                         x0 + 8.0,
@@ -1399,6 +1427,62 @@ fn render_command_panel(
             None
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_mid_battle_dialogue(
+    ui: &ComRc<IUiHost>,
+    chrome: Option<&CombatChromeAtlas>,
+    speaker: &str,
+    text: &str,
+    w: f32,
+    h: f32,
+    mx: f32,
+    my: f32,
+    clicked: bool,
+) -> bool {
+    let pw = 540.0_f32.min(w - 60.0);
+    let ph = 112.0;
+    let x0 = (w - pw) * 0.5;
+    let y0 = h - ph - 140.0;
+    let drew_chrome = chrome.is_some_and(|ch| {
+        ch.draw(
+            ui,
+            "zhangdoukuan",
+            x0 - 12.0,
+            y0 - 10.0,
+            x0 + pw + 12.0,
+            y0 + ph + 10.0,
+        )
+    });
+    ui.fill_rect(
+        x0 + 10.0,
+        y0 + 10.0,
+        x0 + pw - 10.0,
+        y0 + ph - 10.0,
+        0.04,
+        0.07,
+        0.13,
+        if drew_chrome { 0.82 } else { 0.92 },
+    );
+    let tx = x0 + 28.0;
+    if !speaker.is_empty() {
+        ui.text_at_size(tx, y0 + 18.0, 17.0, 1.0, 0.88, 0.48, 1.0, speaker);
+    }
+    ui.text_at_size(tx, y0 + 44.0, 15.0, 0.95, 0.96, 0.98, 1.0, text);
+    draw_button(
+        ui,
+        x0 + pw - 118.0,
+        y0 + ph - 36.0,
+        96.0,
+        24.0,
+        "继续 [Space]",
+        mx,
+        my,
+        clicked,
+        true,
+        false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

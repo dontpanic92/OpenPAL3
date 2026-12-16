@@ -807,6 +807,7 @@ impl Pal4Session {
             scripted_skill_id: staged.scripted_skill_id.unwrap_or(0),
             scripted_skill_percent: staged.scripted_skill_percent,
             scripted_target_count: staged.scripted_target_count,
+            forbidden_skills: self.state().forbidden_skills().clone(),
             ..BattleConfig::default()
         };
         self.request_battle(PendingBattleRequest {

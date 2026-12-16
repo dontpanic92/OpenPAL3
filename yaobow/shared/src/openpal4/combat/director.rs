@@ -293,6 +293,10 @@ impl Pal4BattleDirector {
                 }
             }
             BattleDirectorPhase::Fighting => {
+                if confirm && self.sim.borrow().active_dialogue.is_some() {
+                    self.sim.borrow_mut().dismiss_dialogue();
+                    return;
+                }
                 if auto_toggle {
                     let mut sim = self.sim.borrow_mut();
                     sim.config.auto_fight = !sim.config.auto_fight;
@@ -484,6 +488,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 }
                 CombatUiAction::ToggleAuto => self.toggle_auto_fight(),
                 CombatUiAction::RunQuickCombat => self.run_quick_combat(),
+                CombatUiAction::DismissDialogue => self.sim.borrow_mut().dismiss_dialogue(),
                 CombatUiAction::DismissEnding => self.dismiss_ending(),
             }
         }

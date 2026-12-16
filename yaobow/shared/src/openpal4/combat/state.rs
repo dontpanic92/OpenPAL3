@@ -444,6 +444,25 @@ pub struct BattleConfig {
     pub max_bouts: Option<u32>,
     /// Scripted forced-loss battles where Defeat advances the story instead of Game Over.
     pub allow_defeat_continue: bool,
+    /// Skills temporarily forbidden per `(role_slot, skill_id)` via `giPlayerForbidenSkill`.
+    pub forbidden_skills: std::collections::BTreeSet<(usize, i32)>,
+    /// Optional mid-battle scripted dialogue/event triggers (start/turn/boss HP thresholds).
+    pub mid_battle_triggers: Vec<MidBattleTrigger>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MidBattleCondition {
+    BattleStart,
+    TurnReached(u32),
+    BossHpBelowPercent(f32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MidBattleTrigger {
+    pub condition: MidBattleCondition,
+    pub speaker: String,
+    pub text: String,
+    pub fired: bool,
 }
 
 impl Default for BattleConfig {
@@ -466,6 +485,8 @@ impl Default for BattleConfig {
             chain_waves: Vec::new(),
             max_bouts: None,
             allow_defeat_continue: false,
+            forbidden_skills: std::collections::BTreeSet::new(),
+            mid_battle_triggers: Vec::new(),
         }
     }
 }
@@ -583,6 +604,10 @@ pub enum CombatEvent {
     CombatantDefeated {
         id: CombatantId,
         by: Option<CombatantId>,
+    },
+    MidBattleDialogue {
+        speaker: String,
+        text: String,
     },
     BattleEnded {
         outcome: BattleOutcome,

@@ -44,6 +44,8 @@ pub struct BattleSimulation {
     pub consumed_items: Vec<(i32, i32)>,
     pub consumed_money: i32,
     pub boss_phases_triggered: std::collections::HashSet<(CombatantId, u32)>,
+    /// Active mid-battle scripted dialogue pausing ATB until dismissed (`speaker`, `text`).
+    pub active_dialogue: Option<(String, String)>,
     pub rng: CombatRng,
 }
 
@@ -229,6 +231,7 @@ impl BattleSimulation {
             consumed_items: Vec::new(),
             consumed_money: 0,
             boss_phases_triggered: std::collections::HashSet::new(),
+            active_dialogue: None,
             rng,
         })
     }
@@ -265,8 +268,22 @@ impl BattleSimulation {
             consumed_items: Vec::new(),
             consumed_money: 0,
             boss_phases_triggered: std::collections::HashSet::new(),
+            active_dialogue: None,
             rng,
         }
+    }
+
+    pub fn dismiss_dialogue(&mut self) {
+        self.active_dialogue = None;
+    }
+
+    pub fn is_skill_forbidden(&self, actor_id: CombatantId, skill_id: i32) -> bool {
+        let Some(role_slot) = self.combatant(actor_id).and_then(|c| c.role_slot) else {
+            return false;
+        };
+        self.config
+            .forbidden_skills
+            .contains(&(role_slot, skill_id))
     }
 
     pub fn combatant(&self, id: CombatantId) -> Option<&Combatant> {
@@ -349,6 +366,12 @@ impl BattleSimulation {
             return events;
         }
 
+        // Evaluate scripted mid-battle triggers (BattleStart / TurnReached / BossHpBelowPercent).
+        self.check_mid_battle_triggers(&mut events);
+        if self.active_dialogue.is_some() {
+            return events;
+        }
+
         // Advance ATB for all alive, non-bound/non-sleeping combatants.
         for c in &mut self.combatants {
             if !c.can_fill_atb() {
@@ -424,6 +447,7 @@ impl BattleSimulation {
     pub fn run_quick_combat(&mut self, max_steps: usize) -> Vec<CombatEvent> {
         self.config.quick_combat = true;
         self.config.auto_fight = true;
+        self.active_dialogue = None;
         if let BattlePhase::AwaitingPlayerCommand(_) = self.phase {
             self.phase = BattlePhase::AtbRunning;
         }
@@ -500,9 +524,17 @@ impl BattleSimulation {
                 self.resolve_swap(actor_id, reserve_role_slot, &mut events)?;
             }
             CombatCommand::Magic { magic_id, target } => {
+                ensure!(
+                    !self.is_skill_forbidden(actor_id, magic_id),
+                    "magic {magic_id} is forbidden for combatant {actor_id}"
+                );
                 self.resolve_magic(actor_id, magic_id, target, &mut events)?;
             }
             CombatCommand::Stunt { stunt_id, target } => {
+                ensure!(
+                    !self.is_skill_forbidden(actor_id, stunt_id),
+                    "stunt {stunt_id} is forbidden for combatant {actor_id}"
+                );
                 self.resolve_stunt(actor_id, stunt_id, target, &mut events)?;
             }
             CombatCommand::Item { item_id, target } => {
@@ -560,6 +592,46 @@ impl BattleSimulation {
                 phase,
                 message,
             });
+        }
+    }
+
+    fn check_mid_battle_triggers(&mut self, events: &mut Vec<CombatEvent>) {
+        if self.active_dialogue.is_some() || self.config.mid_battle_triggers.is_empty() {
+            return;
+        }
+        let boss_hp_ratio = self
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Enemy && c.is_boss && c.stats.max_hp > 0)
+            .map(|c| (c.hp.max(0) as f32) / (c.stats.max_hp as f32))
+            .fold(None, |acc: Option<f32>, r| {
+                Some(acc.map_or(r, |prev| prev.min(r)))
+            });
+
+        let bout = self.bout_count;
+        let quick = self.config.quick_combat;
+        for trig in &mut self.config.mid_battle_triggers {
+            if trig.fired {
+                continue;
+            }
+            let matched = match trig.condition {
+                super::state::MidBattleCondition::BattleStart => true,
+                super::state::MidBattleCondition::TurnReached(t) => bout >= t,
+                super::state::MidBattleCondition::BossHpBelowPercent(pct) => {
+                    boss_hp_ratio.is_some_and(|r| r <= pct)
+                }
+            };
+            if matched {
+                trig.fired = true;
+                events.push(CombatEvent::MidBattleDialogue {
+                    speaker: trig.speaker.clone(),
+                    text: trig.text.clone(),
+                });
+                if !quick {
+                    self.active_dialogue = Some((trig.speaker.clone(), trig.text.clone()));
+                    break;
+                }
+            }
         }
     }
 

@@ -230,6 +230,8 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     battle_flees: i32,
     #[serde(default)]
+    forbidden_skills: std::collections::BTreeSet<(usize, i32)>,
+    #[serde(default)]
     battle_grades: [i32; 5],
     #[serde(default)]
     play_seconds: f64,
@@ -332,6 +334,7 @@ impl Pal4PersistentState {
             defeated_monsters: Vec::new(),
             battle_wins: 0,
             battle_flees: 0,
+            forbidden_skills: std::collections::BTreeSet::new(),
             battle_grades: [0; 5],
             play_seconds: 0.0,
             thumbnail_png: None,
@@ -720,6 +723,25 @@ impl Pal4PersistentState {
                 self.collected_properties.insert(pos, id);
             }
         }
+    }
+
+    pub fn set_player_forbidden_skill(&mut self, slot: usize, skill_id: i32, forbidden: bool) {
+        if slot >= PLAYER_COUNT || skill_id <= 0 {
+            return;
+        }
+        if forbidden {
+            self.forbidden_skills.insert((slot, skill_id));
+        } else {
+            self.forbidden_skills.remove(&(slot, skill_id));
+        }
+    }
+
+    pub fn is_skill_forbidden(&self, slot: usize, skill_id: i32) -> bool {
+        self.forbidden_skills.contains(&(slot, skill_id))
+    }
+
+    pub fn forbidden_skills(&self) -> &std::collections::BTreeSet<(usize, i32)> {
+        &self.forbidden_skills
     }
 
     pub fn collected_equipment_count(&self, catalog: &GameplayCatalog) -> usize {

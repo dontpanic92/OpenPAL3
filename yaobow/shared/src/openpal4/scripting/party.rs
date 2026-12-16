@@ -3,7 +3,7 @@ use crate::{
     scripting::angelscript::{ContinuationState, ScriptVm},
 };
 
-use super::{Pal4FunctionState, get_str, map_player_slot};
+use super::{get_str, map_player_slot, Pal4FunctionState};
 use crate::openpal4::{rewards, states, vm_context::Pal4VmContext};
 
 pub(super) fn add_combat_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -286,7 +286,11 @@ pub(super) fn player_forbiden_skill(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, _player_id: i32, _skill_id: i32, _forbiden_skill: i32);
+    as_params!(vm, player_id: i32, skill_id: i32, forbiden_skill: i32);
+    let slot = map_player_slot(vm, player_id);
+    vm.vm_context
+        .persistent_state_mut()
+        .set_player_forbidden_skill(slot, skill_id, forbiden_skill != 0);
     Pal4FunctionState::Completed
 }
 
