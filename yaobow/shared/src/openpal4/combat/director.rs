@@ -31,10 +31,10 @@ use crate::openpal4::{
 };
 
 use super::{
+    presentation::CombatPresentation,
+    ui::{render_combat_hud, CombatHudState, CombatUiAction},
     BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
     CombatSide, CombatantId,
-    presentation::CombatPresentation,
-    ui::{CombatHudState, CombatUiAction, render_combat_hud},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,8 +496,8 @@ impl IDirectorImpl for Pal4BattleDirector {
 impl IUiLayerImpl for Pal4BattleDirector {
     fn render(&self, ui: ComRc<IUiHost>, _dt: f32) {
         let ui_action = {
-            let pres_guard = self.presentation.borrow();
-            let Some(ref pres) = *pres_guard else {
+            let mut pres_guard = self.presentation.borrow_mut();
+            let Some(ref mut pres) = *pres_guard else {
                 return;
             };
             let sim = self.sim.borrow();

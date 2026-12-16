@@ -9,8 +9,12 @@ use mini_fs::MiniFs;
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, Codec},
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
-    math::{Transform, Vec3},
-    scene::CoreScene,
+    math::{Transform, Vec2, Vec3},
+    rendering::{
+        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram, TextureStore,
+        VertexBuffer, VertexComponents,
+    },
+    scene::{CoreEntity, CoreScene},
 };
 
 use super::{
@@ -234,6 +238,8 @@ pub struct CombatPresentation {
     audio_engine: Rc<dyn AudioEngine>,
     actors: HashMap<CombatantId, ActorVisual>,
     effects_3d: Vec<Active3DEffect>,
+    target_ring: Option<ComRc<IEntity>>,
+    highlighted_target: Option<CombatantId>,
     pub eft_player: EftCombatPlayer,
     overview_cam_pos: Vec3,
     overview_cam_target: Vec3,
@@ -293,6 +299,8 @@ impl CombatPresentation {
             audio_engine,
             actors: HashMap::new(),
             effects_3d: Vec::new(),
+            target_ring: None,
+            highlighted_target: None,
             eft_player: EftCombatPlayer::new(),
             overview_cam_pos: overview_pos,
             overview_cam_target: overview_target,
@@ -321,7 +329,24 @@ impl CombatPresentation {
         };
 
         pres.spawn_combatants(sim);
+        pres.init_target_ring();
         pres
+    }
+
+    pub fn set_highlighted_target(&mut self, target: Option<CombatantId>) {
+        self.highlighted_target = target;
+    }
+
+    pub fn highlighted_target(&self) -> Option<CombatantId> {
+        self.highlighted_target
+    }
+
+    fn init_target_ring(&mut self) {
+        if let Some(ring) = build_target_ring_entity(&self.loader) {
+            ring.set_visible(false);
+            self.scene.add_entity(ring.clone());
+            self.target_ring = Some(ring);
+        }
     }
 
     pub fn scene(&self) -> ComRc<IScene> {
@@ -1030,8 +1055,15 @@ impl CombatPresentation {
             }
         }
 
-        // Advance authored .eft timelines, drain 3D sound cues, and check .eft camera track.
-        self.eft_player.update(dt);
+        // Advance authored .eft timelines, 3D billboard quads, sound cues, camera track, and WobbleTask quake.
+        let cam_fwd = normalize3(Vec3::new(
+            self.cam_target.x - self.cam_pos.x,
+            self.cam_target.y - self.cam_pos.y,
+            self.cam_target.z - self.cam_pos.z,
+        ));
+        let cam_right = normalize3(cross3(cam_fwd, Vec3::UP));
+        let cam_up = cross3(cam_right, cam_fwd);
+        self.eft_player.update_with_camera(dt, cam_right, cam_up);
         let eft_sounds: Vec<String> = self.eft_player.pending_sounds.drain(..).collect();
         for wav in eft_sounds {
             let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");
@@ -1069,7 +1101,7 @@ impl CombatPresentation {
         self.cam_pos = lerp_vec3(self.cam_pos, self.cam_goal_pos, lerp_t);
         self.cam_target = lerp_vec3(self.cam_target, self.cam_goal_target, lerp_t);
 
-        let effective_cam_pos = if self.cam_shake_timer > 0.0 {
+        let mut effective_cam_pos = if self.cam_shake_timer > 0.0 {
             let amp = self.cam_shake_intensity * (self.cam_shake_timer / 0.3).clamp(0.0, 1.0);
             Vec3::new(
                 self.cam_pos.x + (self.elapsed * 55.0).sin() * amp,
@@ -1079,6 +1111,11 @@ impl CombatPresentation {
         } else {
             self.cam_pos
         };
+        if let Some((range, fps)) = self.eft_player.active_wobble {
+            let omega = fps * std::f32::consts::TAU;
+            effective_cam_pos.x += (self.elapsed * omega).sin() * range;
+            effective_cam_pos.y += (self.elapsed * omega * 1.31).cos() * range * 0.7;
+        }
 
         {
             let mut cam = self.scene.camera_mut();
@@ -1100,6 +1137,7 @@ impl CombatPresentation {
         self.vfx_bursts.retain(|v| v.age < v.lifetime);
 
         self.update_3d_effects(dt);
+        self.update_target_ring();
 
         if let Some((_, ref mut rem)) = self.action_banner {
             *rem -= dt;
@@ -1142,8 +1180,14 @@ impl CombatPresentation {
     }
 
     /// Projects a 3D world position through the active combat camera into
-    /// normalized screen coordinates `(0..1, 0..1)`.
+    /// normalized screen coordinates `(0..1, 0..1)` assuming a 4:3 viewport.
     pub fn project_world_to_norm(&self, world_pos: Vec3) -> Option<(f32, f32)> {
+        self.project_world_to_norm_aspect(world_pos, 4.0 / 3.0)
+    }
+
+    /// Projects a 3D world position through the active combat camera into
+    /// normalized screen coordinates `(0..1, 0..1)` for a given viewport aspect ratio.
+    pub fn project_world_to_norm_aspect(&self, world_pos: Vec3, aspect: f32) -> Option<(f32, f32)> {
         let eye = self.cam_pos;
         let forward = normalize3(Vec3::new(
             self.cam_target.x - eye.x,
@@ -1165,13 +1209,125 @@ impl CombatPresentation {
         let x = dot3(rel, right);
         let y = dot3(rel, up);
         let tan_half_fov = (45.0_f32 * 0.5).to_radians().tan();
-        let aspect = 4.0 / 3.0;
+        let aspect = aspect.max(0.1);
         let ndc_x = x / (z * tan_half_fov * aspect);
         let ndc_y = y / (z * tan_half_fov);
         if ndc_x.abs() > 1.2 || ndc_y.abs() > 1.2 {
             return None;
         }
         Some((0.5 + ndc_x * 0.5, 0.5 - ndc_y * 0.5))
+    }
+
+    /// Projects an actor's current world position (plus vertical `y_offset`)
+    /// into normalized screen coordinates `(0..1, 0..1)`.
+    pub fn actor_screen_pos(
+        &self,
+        id: CombatantId,
+        y_offset: f32,
+        aspect: f32,
+    ) -> Option<(f32, f32)> {
+        let actor = self.actors.get(&id)?;
+        let pos = actor.entity.transform().borrow().position();
+        self.project_world_to_norm_aspect(Vec3::new(pos.x, pos.y + y_offset, pos.z), aspect)
+    }
+
+    /// True 3D camera ray-cylinder picking against alive arena actors.
+    /// Returns the closest intersected actor along the ray matching `side_filter`.
+    pub fn pick_actor_at_screen(
+        &self,
+        norm_x: f32,
+        norm_y: f32,
+        aspect: f32,
+        side_filter: Option<CombatSide>,
+    ) -> Option<CombatantId> {
+        let eye = self.cam_pos;
+        let forward = normalize3(Vec3::new(
+            self.cam_target.x - eye.x,
+            self.cam_target.y - eye.y,
+            self.cam_target.z - eye.z,
+        ));
+        let right = normalize3(cross3(forward, Vec3::UP));
+        let up = cross3(right, forward);
+
+        let tan_half_fov = (45.0_f32 * 0.5).to_radians().tan();
+        let aspect = aspect.max(0.1);
+        let ndc_x = norm_x * 2.0 - 1.0;
+        let ndc_y = 1.0 - norm_y * 2.0;
+
+        let ray_dir = normalize3(Vec3::new(
+            forward.x + right.x * ndc_x * tan_half_fov * aspect + up.x * ndc_y * tan_half_fov,
+            forward.y + right.y * ndc_x * tan_half_fov * aspect + up.y * ndc_y * tan_half_fov,
+            forward.z + right.z * ndc_x * tan_half_fov * aspect + up.z * ndc_y * tan_half_fov,
+        ));
+
+        const PICK_RADIUS: f32 = 30.0;
+        const PICK_HEIGHT: f32 = 88.0;
+
+        let mut best: Option<(CombatantId, f32)> = None;
+        for (&id, actor) in &self.actors {
+            if actor.dead {
+                continue;
+            }
+            if let Some(side) = side_filter {
+                if actor.side != side {
+                    continue;
+                }
+            }
+            let pos = actor.entity.transform().borrow().position();
+            // Intersect ray with vertical cylinder centered at `(pos.x, pos.z)` with `y in [pos.y, pos.y + PICK_HEIGHT]`.
+            let oc_x = eye.x - pos.x;
+            let oc_z = eye.z - pos.z;
+            let a = ray_dir.x * ray_dir.x + ray_dir.z * ray_dir.z;
+            if a < 1e-6 {
+                continue;
+            }
+            let b = 2.0 * (oc_x * ray_dir.x + oc_z * ray_dir.z);
+            let c = oc_x * oc_x + oc_z * oc_z - PICK_RADIUS * PICK_RADIUS;
+            let disc = b * b - 4.0 * a * c;
+            if disc < 0.0 {
+                continue;
+            }
+            let sqrt_d = disc.sqrt();
+            let t0 = (-b - sqrt_d) / (2.0 * a);
+            let t1 = (-b + sqrt_d) / (2.0 * a);
+            let hit_t = if t0 > 1.0 {
+                t0
+            } else if t1 > 1.0 {
+                t1
+            } else {
+                continue;
+            };
+            let hit_y = eye.y + ray_dir.y * hit_t;
+            if hit_y < pos.y - 6.0 || hit_y > pos.y + PICK_HEIGHT {
+                continue;
+            }
+            if best.is_none_or(|(_, best_t)| hit_t < best_t) {
+                best = Some((id, hit_t));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    fn update_target_ring(&self) {
+        let Some(ref ring) = self.target_ring else {
+            return;
+        };
+        let Some(target_id) = self.highlighted_target else {
+            ring.set_visible(false);
+            return;
+        };
+        let Some(actor) = self.actors.get(&target_id).filter(|a| !a.dead) else {
+            ring.set_visible(false);
+            return;
+        };
+        let pos = actor.entity.transform().borrow().position();
+        let pulse = 1.0 + 0.14 * (self.elapsed * 6.0).sin();
+        let mut tf = Transform::new();
+        tf.set_position(&Vec3::new(pos.x, pos.y + 2.0, pos.z))
+            .rotate_axis_angle_local(&Vec3::UP, self.elapsed * 2.2)
+            .scale_local(&Vec3::new(pulse, 1.0, pulse));
+        *ring.transform().borrow_mut() = tf;
+        ring.set_visible(true);
     }
 
     fn trigger_lunge(&mut self, attacker: CombatantId, target: CombatantId) {
@@ -1741,6 +1897,92 @@ fn load_weapon_entity(
         &config,
         chunks,
     ))
+}
+
+/// Builds a glowing golden 3D ground ring beneath the currently targeted combatant.
+fn build_target_ring_entity(loader: &AssetLoader) -> Option<ComRc<IEntity>> {
+    #[cfg(vita)]
+    {
+        let _ = loader;
+        return None;
+    }
+    #[cfg(not(vita))]
+    {
+        let tex = TextureStore::get_or_update_straight("pal4-combat:target_ring_white", || {
+            Some(image::RgbaImage::from_pixel(
+                1,
+                1,
+                image::Rgba([255, 255, 255, 255]),
+            ))
+        });
+        let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
+            .debug_name("PAL4 Combat TargetRing")
+            .textures(vec![tex])
+            .params(MaterialParams {
+                alpha_ref: -1.,
+                fog_exempt: true,
+                render_last: true,
+                ..Default::default()
+            })
+            .blend(BlendMode::Additive)
+            .depth(DepthMode::TestOnly)
+            .cull(CullMode::None)
+            .build();
+
+        const SEGMENTS: usize = 24;
+        const INNER_R: f32 = 22.0;
+        const OUTER_R: f32 = 31.0;
+
+        let mut vertices = VertexBuffer::new(
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+            SEGMENTS * 2,
+        );
+        let inner_argb: u32 = (220u32 << 24) | (255u32 << 16) | (215u32 << 8) | 72u32;
+        let outer_argb: u32 = (70u32 << 24) | (255u32 << 16) | (165u32 << 8) | 32u32;
+        let mut indices: Vec<u32> = Vec::with_capacity(SEGMENTS * 6);
+        for i in 0..SEGMENTS {
+            let angle = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
+            let (sin_a, cos_a) = angle.sin_cos();
+            let v_inner = i * 2;
+            let v_outer = i * 2 + 1;
+            // Bright golden-amber inner edge fading softly to outer edge.
+            vertices.set_component(v_inner, VertexComponents::POSITION, |p: &mut Vec3| {
+                *p = Vec3::new(cos_a * INNER_R, 0.0, sin_a * INNER_R);
+            });
+            vertices.set_component(v_inner, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
+                *uv = Vec2::new(0.5, 0.5);
+            });
+            vertices.set_component(v_inner, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                *c = inner_argb;
+            });
+
+            vertices.set_component(v_outer, VertexComponents::POSITION, |p: &mut Vec3| {
+                *p = Vec3::new(cos_a * OUTER_R, 0.0, sin_a * OUTER_R);
+            });
+            vertices.set_component(v_outer, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
+                *uv = Vec2::new(0.5, 0.5);
+            });
+            vertices.set_component(v_outer, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                *c = outer_argb;
+            });
+
+            let next = (i + 1) % SEGMENTS;
+            let n_inner = (next * 2) as u32;
+            let n_outer = (next * 2 + 1) as u32;
+            let vi = v_inner as u32;
+            let vo = v_outer as u32;
+            indices.extend_from_slice(&[vi, vo, n_outer, vi, n_outer, n_inner]);
+        }
+
+        let factory = loader.component_factory();
+        let object = factory.create_render_object(vertices, indices, &material, false);
+        let rendering = factory.create_rendering_component(vec![object]);
+        let entity = CoreEntity::create("combat-target-ring".to_string(), false);
+        entity.set_rendering_component(Some(Rc::new(rendering)));
+        Some(entity)
+    }
 }
 
 struct WeaponTextureResolver;

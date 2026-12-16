@@ -7,13 +7,13 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use mini_fs::MiniFs;
 use radiance::comdef::IUiHost;
-use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle_com_id};
+use radiance_scripting::services::texture_cache::{next_handle_com_id, ImguiTextureCache};
 
 use super::{
     battle::BattleSimulation,
     cegui_layouts::{
-        CeguiButtonState, CombatCeguiLayouts, draw_layout_filtered, draw_named_widget,
-        find_window_rect,
+        draw_layout_filtered, draw_named_widget, find_window_rect, CeguiButtonState,
+        CombatCeguiLayouts,
     },
     presentation::{CombatPresentation, PopupKind, VfxKind},
     settlement::{BattleSettlement, CombatGrade},
@@ -342,7 +342,7 @@ impl CombatHudState {
 pub fn render_combat_hud(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
-    pres: &CombatPresentation,
+    pres: &mut CombatPresentation,
     state: &Pal4PersistentState,
     settlement: Option<&BattleSettlement>,
     ending: bool,
@@ -350,6 +350,7 @@ pub fn render_combat_hud(
 ) -> Option<CombatUiAction> {
     let w = (ui.display_size_x().max(640)) as f32;
     let h = (ui.display_size_y().max(480)) as f32;
+    let aspect = (w / h).max(0.5);
     let mx = ui.mouse_pos_x();
     let my = ui.mouse_pos_y();
     let clicked = ui.mouse_clicked(0);
@@ -422,7 +423,7 @@ pub fn render_combat_hud(
         ui.text_at_size(24.0, 20.0, 15.0, 1.0, 0.92, 0.65, 1.0, &badge);
     }
 
-    // 2. Top-Right Enemy Status Strip (clickable during target selection)
+    // 2. Top-Right Enemy Status Strip + World-Space 3D Floating Enemy Labels & Raycast Picking
     let selecting_enemy = matches!(
         hud.submenu,
         CommandSubmenu::SelectTarget(
@@ -432,6 +433,56 @@ pub fn render_combat_hud(
                 | PendingTargetAction::Item(_)
         )
     );
+    let mut hovered_target: Option<CombatantId> = None;
+    let mut picked_target: Option<CombatantId> = None;
+
+    // 3D arena raycast picking (only when cursor is in the 3D playfield, away from bottom HUD & right strip).
+    let in_playfield = !ending && my > 64.0 && my < h - 140.0 && mx < w - 260.0;
+    if in_playfield {
+        let side_filter = if selecting_enemy {
+            Some(CombatSide::Enemy)
+        } else if waiting_actor.is_some() {
+            Some(CombatSide::Enemy)
+        } else {
+            None
+        };
+        if let Some(ray_id) = pres.pick_actor_at_screen(mx / w, my / h, aspect, side_filter) {
+            hovered_target = Some(ray_id);
+            if clicked
+                && (selecting_enemy
+                    || (waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root))
+            {
+                picked_target = Some(ray_id);
+            }
+        }
+    }
+
+    // World-space floating enemy name / HP / status labels projected above each alive enemy's head.
+    if !ending {
+        let (label_hover, label_click) = render_world_enemy_labels(
+            ui,
+            sim,
+            pres,
+            hud.status_icons.as_ref(),
+            w,
+            h,
+            aspect,
+            mx,
+            my,
+            clicked,
+            selecting_enemy,
+            hovered_target,
+        );
+        if label_hover.is_some() {
+            hovered_target = label_hover;
+        }
+        if label_click.is_some()
+            && (selecting_enemy || (waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root))
+        {
+            picked_target = label_click;
+        }
+    }
+
     if let Some(target_id) = render_enemy_strip(
         ui,
         sim,
@@ -444,9 +495,27 @@ pub fn render_combat_hud(
         clicked,
         selecting_enemy,
     ) {
-        if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
-            (waiting_actor, hud.submenu)
-        {
+        picked_target = Some(target_id);
+    }
+
+    // Update 3D pulsing target highlight ring under hovered or default selected enemy.
+    let ring_target = if ending {
+        None
+    } else if hovered_target.is_some() {
+        hovered_target
+    } else if selecting_enemy {
+        sim.alive_ids(CombatSide::Enemy).into_iter().next()
+    } else {
+        None
+    };
+    pres.set_highlighted_target(ring_target);
+
+    if let Some(target_id) = picked_target {
+        if let Some(actor_id) = waiting_actor {
+            let pending = match hud.submenu {
+                CommandSubmenu::SelectTarget(p) => p,
+                _ => PendingTargetAction::Attack,
+            };
             action = Some(CombatUiAction::SubmitCommand(
                 actor_id,
                 build_targeted_command(pending, target_id),
@@ -759,6 +828,119 @@ fn render_atb_bar(
         }
     );
     ui.text_at_small(bar_x, bar_y + 32.0, 0.82, 0.86, 0.92, 0.95, &header);
+}
+
+/// Renders world-space floating name, HP bar, and native status icons projected
+/// directly above each alive enemy's head in the 3D arena. Returns `(hovered_id, clicked_id)`.
+#[allow(clippy::too_many_arguments)]
+fn render_world_enemy_labels(
+    ui: &ComRc<IUiHost>,
+    sim: &BattleSimulation,
+    pres: &CombatPresentation,
+    status_icons: Option<&CombatChromeAtlas>,
+    w: f32,
+    h: f32,
+    aspect: f32,
+    mx: f32,
+    my: f32,
+    clicked: bool,
+    target_mode: bool,
+    ray_hovered: Option<CombatantId>,
+) -> (Option<CombatantId>, Option<CombatantId>) {
+    let mut hovered_id = None;
+    let mut clicked_id = None;
+    let label_w = 116.0_f32;
+    let label_h = 30.0_f32;
+
+    for c in sim
+        .combatants
+        .iter()
+        .filter(|c| c.side == CombatSide::Enemy && c.alive())
+    {
+        let Some((nx, ny)) = pres.actor_screen_pos(c.id, 82.0, aspect) else {
+            continue;
+        };
+        let cx = nx * w;
+        let cy = ny * h;
+        // Skip if projected off-screen or into top/bottom HUD chrome.
+        if cx < 40.0 || cx > w - 250.0 || cy < 52.0 || cy > h - 145.0 {
+            continue;
+        }
+        let x0 = cx - label_w * 0.5;
+        let y0 = cy - label_h;
+        let x1 = x0 + label_w;
+        let y1 = cy;
+        let box_hover = mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
+        let is_highlighted = box_hover || ray_hovered == Some(c.id);
+        if box_hover {
+            hovered_id = Some(c.id);
+            if clicked {
+                clicked_id = Some(c.id);
+            }
+        }
+
+        // Translucent floating plate + golden border when targeted/hovered.
+        let bg_a = if is_highlighted { 0.84 } else { 0.62 };
+        ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, bg_a);
+        if is_highlighted || target_mode {
+            let (br, bg, bb, ba) = if is_highlighted {
+                (1.0, 0.84, 0.25, 0.98)
+            } else {
+                (0.75, 0.58, 0.22, 0.65)
+            };
+            ui.fill_rect(x0, y0, x1, y0 + 1.5, br, bg, bb, ba);
+            ui.fill_rect(x0, y1 - 1.5, x1, y1, br, bg, bb, ba);
+            if is_highlighted {
+                ui.text_at_size(cx - 6.0, y0 - 16.0, 14.0, 1.0, 0.88, 0.28, 1.0, "▼");
+            }
+        }
+
+        // Enemy name + boss star.
+        let title = if c.is_boss {
+            format!("★{}", c.name)
+        } else {
+            c.name.clone()
+        };
+        ui.text_at_small(x0 + 5.0, y0 + 3.0, 0.98, 0.92, 0.82, 1.0, &title);
+
+        // Compact HP bar.
+        let hp_pct = (c.hp as f32 / c.stats.max_hp.max(1) as f32).clamp(0.0, 1.0);
+        let bx0 = x0 + 5.0;
+        let bx1 = x1 - 5.0;
+        let by0 = y0 + 19.0;
+        let by1 = y0 + 25.0;
+        ui.fill_rect(bx0, by0, bx1, by1, 0.16, 0.06, 0.08, 0.95);
+        ui.fill_rect(
+            bx0,
+            by0,
+            bx0 + (bx1 - bx0) * hp_pct,
+            by1,
+            0.88,
+            0.22,
+            0.22,
+            0.98,
+        );
+
+        // Native status icons (`kuang_0.imageset`) floating just below the nameplate.
+        if !c.statuses.is_empty() {
+            let mut sx = x0 + 2.0;
+            let sy = y1 + 2.0;
+            for st in c.statuses.iter().take(5) {
+                let drawn =
+                    status_icons
+                        .zip(status_icon_sprite(st))
+                        .is_some_and(|(atlas, sprite)| {
+                            atlas.draw(ui, sprite, sx, sy, sx + 14.0, sy + 14.0)
+                        });
+                if !drawn {
+                    ui.fill_rect(sx, sy, sx + 14.0, sy + 14.0, 0.45, 0.25, 0.65, 0.85);
+                }
+                sx += 15.0;
+            }
+        }
+    }
+
+    (hovered_id, clicked_id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2389,41 +2571,43 @@ fn render_settlement_overlay(
 }
 
 fn render_vfx_bursts(ui: &ComRc<IUiHost>, pres: &CombatPresentation, w: f32, h: f32) {
-    // Render authored .eft particle & billboard sprites projected from 3D world space.
-    for s in pres.eft_player.collect_sprites() {
-        let alpha = s.rgba[3].clamp(0.0, 0.92);
-        if alpha <= 0.02 {
-            continue;
+    // 2D fallback only when 3D depth-tested textured EFT quads are unavailable (e.g. Vita).
+    if !pres.eft_player.renders_3d_quads() {
+        for s in pres.eft_player.collect_sprites() {
+            let alpha = s.rgba[3].clamp(0.0, 0.92);
+            if alpha <= 0.02 {
+                continue;
+            }
+            let Some((nx, ny)) = pres.project_world_to_norm(s.world_pos) else {
+                continue;
+            };
+            let cx = nx * w;
+            let cy = ny * h;
+            let half = (s.size * 0.45).clamp(2.5, 42.0);
+            let (r, g, b) = (s.rgba[0], s.rgba[1], s.rgba[2]);
+            // Outer soft halo + inner bright core for particle glow.
+            ui.fill_rect(
+                cx - half,
+                cy - half,
+                cx + half,
+                cy + half,
+                r,
+                g,
+                b,
+                alpha * 0.45,
+            );
+            let core = (half * 0.48).max(1.5);
+            ui.fill_rect(
+                cx - core,
+                cy - core,
+                cx + core,
+                cy + core,
+                (r + 0.25).min(1.0),
+                (g + 0.25).min(1.0),
+                (b + 0.25).min(1.0),
+                alpha * if s.additive { 0.90 } else { 0.72 },
+            );
         }
-        let Some((nx, ny)) = pres.project_world_to_norm(s.world_pos) else {
-            continue;
-        };
-        let cx = nx * w;
-        let cy = ny * h;
-        let half = (s.size * 0.45).clamp(2.5, 42.0);
-        let (r, g, b) = (s.rgba[0], s.rgba[1], s.rgba[2]);
-        // Outer soft halo + inner bright core for particle glow.
-        ui.fill_rect(
-            cx - half,
-            cy - half,
-            cx + half,
-            cy + half,
-            r,
-            g,
-            b,
-            alpha * 0.45,
-        );
-        let core = (half * 0.48).max(1.5);
-        ui.fill_rect(
-            cx - core,
-            cy - core,
-            cx + core,
-            cy + core,
-            (r + 0.25).min(1.0),
-            (g + 0.25).min(1.0),
-            (b + 0.25).min(1.0),
-            alpha * if s.additive { 0.90 } else { 0.72 },
-        );
     }
 
     for v in &pres.vfx_bursts {

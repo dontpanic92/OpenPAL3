@@ -4,13 +4,19 @@
 //! `BillBordObject` particle emitters, `Sound3DObject` SFX cues, and
 //! `CameraObject` cinematic camera tracks along the `.eft` `TaskList` timeline.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, path::Path, rc::Rc};
 
+use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal4::eft::{EftEffect, EftObjectKind, EftParticle, EftTaskKind};
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
-    math::{Transform, Vec3},
+    math::{Transform, Vec2, Vec3},
+    rendering::{
+        BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram, TextureStore,
+        VertexBuffer, VertexComponents,
+    },
+    scene::CoreEntity,
 };
 
 use crate::openpal4::asset_loader::AssetLoader;
@@ -47,6 +53,9 @@ struct EftObjectRuntime {
     visible: bool,
     entity: Option<ComRc<IEntity>>,
     clump_slot: Option<(String, usize)>,
+    /// Dynamic 3D billboard quad entity for Particle / Billboard emitters (depth-tested).
+    quad_entity: Option<ComRc<IEntity>>,
+    quad_capacity: usize,
     base_pos: Vec3,
     base_rot: Vec3,
     base_scale: Vec3,
@@ -79,6 +88,8 @@ pub struct EftCombatPlayer {
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     active: Vec<ActiveEftInstance>,
     pub active_camera: Option<EftCameraPose>,
+    /// Active `.eft` `WobbleTask` camera quake `(range, fps)`.
+    pub active_wobble: Option<(f32, f32)>,
     pub pending_sounds: Vec<String>,
 }
 
@@ -89,6 +100,7 @@ impl Default for EftCombatPlayer {
             clump_pool: HashMap::new(),
             active: Vec::new(),
             active_camera: None,
+            active_wobble: None,
             pending_sounds: Vec::new(),
         }
     }
@@ -226,10 +238,25 @@ impl EftCombatPlayer {
                 e.set_visible(false);
             }
 
+            let (quad_entity, quad_capacity) = match &obj.kind {
+                EftObjectKind::Particle(p) => {
+                    let cap = (p.max_prt as usize).clamp(1, 48);
+                    let ent = build_eft_quad_entity(loader, scene, &p.texture, p.additive, cap);
+                    (ent, cap)
+                }
+                EftObjectKind::Billboard(b) => {
+                    let ent = build_eft_quad_entity(loader, scene, &b.texture, b.alpha_blend, 1);
+                    (ent, 1)
+                }
+                _ => (None, 0),
+            };
+
             runtimes.push(EftObjectRuntime {
                 visible: false,
                 entity,
                 clump_slot,
+                quad_entity,
+                quad_capacity,
                 base_pos,
                 base_rot,
                 base_scale,
@@ -262,7 +289,12 @@ impl EftCombatPlayer {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.update_with_camera(dt, Vec3::EAST, Vec3::UP);
+    }
+
+    pub fn update_with_camera(&mut self, dt: f32, cam_right: Vec3, cam_up: Vec3) {
         self.active_camera = None;
+        self.active_wobble = None;
         let mut finished_indices = Vec::new();
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
@@ -403,6 +435,16 @@ impl EftCombatPlayer {
                             obj_rt.cam_cur_look_at.z + rel.x * s + rel.z * c,
                         );
                     }
+                    EftTaskKind::Wobble { fps, range } => {
+                        let active_window = st.end_time <= st.start_time || t <= st.end_time;
+                        if active_window && *range > 0.0 {
+                            let next = match self.active_wobble {
+                                Some((cur_r, cur_f)) if cur_r >= *range => (cur_r, cur_f),
+                                _ => (*range, *fps),
+                            };
+                            self.active_wobble = Some(next);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -431,6 +473,28 @@ impl EftCombatPlayer {
 
                 if let EftObjectKind::Particle(p) = &def.kind {
                     update_emitter(obj_rt, p, world_pos, inst.yaw_rad, dt);
+                    if let Some(ref qe) = obj_rt.quad_entity {
+                        update_particle_quad_mesh(
+                            qe,
+                            &obj_rt.particles,
+                            obj_rt.quad_capacity,
+                            cam_right,
+                            cam_up,
+                        );
+                    }
+                } else if let EftObjectKind::Billboard(b) = &def.kind {
+                    if let Some(ref qe) = obj_rt.quad_entity {
+                        update_billboard_quad_mesh(
+                            qe,
+                            obj_rt.visible,
+                            world_pos,
+                            (b.width * obj_rt.cur_scale.x).clamp(4.0, 140.0),
+                            (b.height * obj_rt.cur_scale.y).clamp(4.0, 140.0),
+                            b.color_rgba,
+                            cam_right,
+                            cam_up,
+                        );
+                    }
                 }
 
                 if obj_rt.camera_active {
@@ -498,6 +562,13 @@ impl EftCombatPlayer {
         out
     }
 
+    /// Returns true if `.eft` particles/billboards are rendered as 3D depth-tested quads.
+    pub fn renders_3d_quads(&self) -> bool {
+        self.active
+            .iter()
+            .any(|inst| inst.objects.iter().any(|o| o.quad_entity.is_some()))
+    }
+
     pub fn active_count(&self) -> usize {
         self.active.len()
     }
@@ -535,6 +606,9 @@ impl EftCombatPlayer {
             if let Some(ent) = obj.entity {
                 ent.set_visible(false);
             }
+            if let Some(qent) = obj.quad_entity {
+                qent.set_visible(false);
+            }
             if let Some((key, idx)) = obj.clump_slot {
                 if let Some(slot) = self.clump_pool.get_mut(&key).and_then(|p| p.get_mut(idx)) {
                     slot.1 = false;
@@ -542,6 +616,262 @@ impl EftCombatPlayer {
             }
         }
     }
+}
+
+/// Builds a depth-tested 3D textured quad-batch entity for an `.eft` particle emitter or billboard.
+fn build_eft_quad_entity(
+    loader: &AssetLoader,
+    scene: &ComRc<IScene>,
+    texture_rel: &str,
+    additive: bool,
+    quad_capacity: usize,
+) -> Option<ComRc<IEntity>> {
+    #[cfg(vita)]
+    {
+        let _ = (loader, scene, texture_rel, additive, quad_capacity);
+        return None;
+    }
+    #[cfg(not(vita))]
+    {
+        let tex = load_eft_texture(loader, texture_rel);
+        let blend = if additive {
+            BlendMode::Additive
+        } else {
+            BlendMode::AlphaBlend
+        };
+        let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
+            .debug_name("PAL4 Combat EFT Quad")
+            .textures(vec![tex])
+            .params(MaterialParams {
+                alpha_ref: -1.,
+                fog_exempt: true,
+                render_last: true,
+                ..Default::default()
+            })
+            .blend(blend)
+            .depth(DepthMode::TestOnly)
+            .cull(CullMode::None)
+            .build();
+
+        let cap = quad_capacity.max(1);
+        let mut vertices = VertexBuffer::new(
+            VertexComponents::POSITION
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+            cap * 4,
+        );
+        let mut indices = Vec::with_capacity(cap * 6);
+        for i in 0..cap {
+            let base = (i * 4) as u32;
+            for corner in 0..4 {
+                let idx = i * 4 + corner;
+                vertices.set_component(idx, VertexComponents::POSITION, |p: &mut Vec3| {
+                    *p = Vec3::new(0.0, 0.0, 0.0);
+                });
+                vertices.set_component(idx, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+                    *c = 0;
+                });
+                let uv = match corner {
+                    0 => Vec2::new(0.0, 0.0),
+                    1 => Vec2::new(1.0, 0.0),
+                    2 => Vec2::new(0.0, 1.0),
+                    _ => Vec2::new(1.0, 1.0),
+                };
+                vertices.set_component(idx, VertexComponents::TEXCOORD, |t: &mut Vec2| {
+                    *t = uv;
+                });
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+        }
+
+        let factory = loader.component_factory();
+        let object = factory.create_render_object(vertices, indices, &material, true);
+        let rendering = factory.create_rendering_component(vec![object]);
+        let entity = CoreEntity::create(format!("eft-quads-{texture_rel}"), false);
+        entity.set_rendering_component(Some(Rc::new(rendering)));
+        entity.set_visible(false);
+        scene.add_entity(entity.clone());
+        Some(entity)
+    }
+}
+
+fn load_eft_texture(
+    loader: &AssetLoader,
+    texture_rel: &str,
+) -> std::sync::Arc<radiance::rendering::TextureDef> {
+    let clean = texture_rel.trim().replace('\\', "/");
+    if !clean.is_empty() {
+        let base = Path::new("/gamedata/effect/tex").join(&clean);
+        let candidates = [
+            base.clone(),
+            base.with_extension("dds"),
+            base.with_extension("tga"),
+        ];
+        for cand in &candidates {
+            if loader.vfs().exists(cand) {
+                let key = cand.to_string_lossy().into_owned();
+                if let Ok(bytes) = loader.vfs().read_to_end(cand) {
+                    if let Ok(img) = image::load_from_memory(&bytes) {
+                        let rgba = img.to_rgba8();
+                        return TextureStore::get_or_update_straight(&key, || Some(rgba));
+                    }
+                }
+            }
+        }
+    }
+    // Soft radial glow fallback texture (32x32) when an .eft references a missing texture.
+    TextureStore::get_or_update_straight("pal4-combat:eft_radial_glow", || {
+        let mut img = image::RgbaImage::new(32, 32);
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let dx = (x as f32 + 0.5) / 16.0 - 1.0;
+                let dy = (y as f32 + 0.5) / 16.0 - 1.0;
+                let r = (dx * dx + dy * dy).sqrt().clamp(0.0, 1.0);
+                let a = ((1.0 - r).powi(2) * 255.0).round() as u8;
+                img.put_pixel(x, y, image::Rgba([255, 255, 255, a]));
+            }
+        }
+        Some(img)
+    })
+}
+
+fn pack_argb_f32(rgba: [f32; 4]) -> u32 {
+    let r = (rgba[0].clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (rgba[1].clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (rgba[2].clamp(0.0, 1.0) * 255.0).round() as u32;
+    let a = (rgba[3].clamp(0.0, 1.0) * 255.0).round() as u32;
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
+fn write_quad_vertices(
+    vb: &mut VertexBuffer,
+    quad_idx: usize,
+    center: Vec3,
+    half_w: f32,
+    half_h: f32,
+    argb: u32,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    let rx = cam_right.x * half_w;
+    let ry = cam_right.y * half_w;
+    let rz = cam_right.z * half_w;
+    let ux = cam_up.x * half_h;
+    let uy = cam_up.y * half_h;
+    let uz = cam_up.z * half_h;
+    let corners = [
+        Vec3::new(center.x - rx + ux, center.y - ry + uy, center.z - rz + uz),
+        Vec3::new(center.x + rx + ux, center.y + ry + uy, center.z + rz + uz),
+        Vec3::new(center.x - rx - ux, center.y - ry - uy, center.z - rz - uz),
+        Vec3::new(center.x + rx - ux, center.y + ry - uy, center.z + rz - uz),
+    ];
+    for (c, pos) in corners.into_iter().enumerate() {
+        let vi = quad_idx * 4 + c;
+        vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
+            *p = pos;
+        });
+        vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+            *col = argb;
+        });
+    }
+}
+
+fn clear_quad_vertices(vb: &mut VertexBuffer, quad_idx: usize) {
+    for c in 0..4 {
+        let vi = quad_idx * 4 + c;
+        vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
+            *p = Vec3::new(0.0, 0.0, 0.0);
+        });
+        vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+            *col = 0;
+        });
+    }
+}
+
+fn update_particle_quad_mesh(
+    entity: &ComRc<IEntity>,
+    particles: &[LiveParticle],
+    capacity: usize,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    if particles.is_empty() {
+        entity.set_visible(false);
+        return;
+    }
+    entity.set_visible(true);
+    let Some(rc) = entity.get_rendering_component() else {
+        return;
+    };
+    let Some(ro) = rc.render_objects().first() else {
+        return;
+    };
+    ro.as_dyn().update_vertices(&|mut vb| {
+        let n = particles.len().min(capacity);
+        for (i, p) in particles.iter().take(n).enumerate() {
+            let k = (p.age / p.life).clamp(0.0, 1.0);
+            let half = (p.start_size + (p.end_size - p.start_size) * k) * 0.5;
+            let rgba = [
+                p.start_rgba[0] + (p.end_rgba[0] - p.start_rgba[0]) * k,
+                p.start_rgba[1] + (p.end_rgba[1] - p.start_rgba[1]) * k,
+                p.start_rgba[2] + (p.end_rgba[2] - p.start_rgba[2]) * k,
+                (p.start_rgba[3] + (p.end_rgba[3] - p.start_rgba[3]) * k) * (1.0 - k * 0.4),
+            ];
+            write_quad_vertices(
+                &mut vb,
+                i,
+                p.pos,
+                half,
+                half,
+                pack_argb_f32(rgba),
+                cam_right,
+                cam_up,
+            );
+        }
+        for i in n..capacity {
+            clear_quad_vertices(&mut vb, i);
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_billboard_quad_mesh(
+    entity: &ComRc<IEntity>,
+    visible: bool,
+    world_pos: Vec3,
+    width: f32,
+    height: f32,
+    color_rgba: [u8; 4],
+    cam_right: Vec3,
+    cam_up: Vec3,
+) {
+    if !visible {
+        entity.set_visible(false);
+        return;
+    }
+    entity.set_visible(true);
+    let Some(rc) = entity.get_rendering_component() else {
+        return;
+    };
+    let Some(ro) = rc.render_objects().first() else {
+        return;
+    };
+    let argb = ((color_rgba[3] as u32) << 24)
+        | ((color_rgba[0] as u32) << 16)
+        | ((color_rgba[1] as u32) << 8)
+        | (color_rgba[2] as u32);
+    ro.as_dyn().update_vertices(&|mut vb| {
+        write_quad_vertices(
+            &mut vb,
+            0,
+            world_pos,
+            width * 0.5,
+            height * 0.5,
+            argb,
+            cam_right,
+            cam_up,
+        );
+    });
 }
 
 fn update_emitter(
@@ -736,6 +1066,16 @@ mod tests {
                     expect_time: 0.0,
                     kind: EftTaskKind::PlaySound3D { looping: false },
                 },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.2,
+                    expect_time: 0.6,
+                    kind: EftTaskKind::Wobble {
+                        fps: 25.0,
+                        range: 8.5,
+                    },
+                },
             ],
             targets: vec![],
         });
@@ -746,6 +1086,8 @@ mod tests {
                 visible: false,
                 entity: None,
                 clump_slot: None,
+                quad_entity: None,
+                quad_capacity: 0,
                 base_pos: Vec3::new(0.0, 30.0, 80.0),
                 base_rot: Vec3::new(0.0, 0.0, 0.0),
                 base_scale: Vec3::new(1.0, 1.0, 1.0),
@@ -765,6 +1107,8 @@ mod tests {
                 visible: false,
                 entity: None,
                 clump_slot: None,
+                quad_entity: None,
+                quad_capacity: 0,
                 base_pos: Vec3::new(0.0, 10.0, 0.0),
                 base_rot: Vec3::new(0.0, 0.0, 0.0),
                 base_scale: Vec3::new(1.0, 1.0, 1.0),
@@ -784,6 +1128,8 @@ mod tests {
                 visible: false,
                 entity: None,
                 clump_slot: None,
+                quad_entity: None,
+                quad_capacity: 0,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
                 base_rot: Vec3::new(0.0, 0.0, 0.0),
                 base_scale: Vec3::new(1.0, 1.0, 1.0),
@@ -811,16 +1157,18 @@ mod tests {
             objects: runtimes,
         });
 
-        // Halfway through: camera interpolated to (0, 40, 100), particles spawned, sound queued.
+        // Halfway through: camera interpolated to (0, 40, 100), WobbleTask active, particles spawned, sound queued.
         player.update(0.5);
         let cam = player.active_camera.expect("camera track should be active");
         assert!((cam.eye.y - 40.0).abs() < 1e-3);
         assert!((cam.eye.z - 100.0).abs() < 1e-3);
+        assert_eq!(player.active_wobble, Some((8.5, 25.0)));
         assert!(!player.collect_sprites().is_empty());
         assert_eq!(player.pending_sounds, vec!["WE221.wav".to_string()]);
 
-        // Past StopCameraTask (t = 1.05): camera released.
+        // Past StopCameraTask and WobbleTask (t = 1.05): camera and wobble released.
         player.update(0.55);
         assert!(player.active_camera.is_none());
+        assert!(player.active_wobble.is_none());
     }
 }

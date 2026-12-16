@@ -1,6 +1,6 @@
 //! Ordered effect-definition trees from PAL4's `Effect.cpk`.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
 
 use crate::utils::{Pal4Node, Pal4NodeProperty, Pal4NodePropertyValue, SizedString};
@@ -74,6 +74,8 @@ pub struct EftParticle {
     pub prt_life: f32,
     pub is_billboard: bool,
     pub alpha_blend: bool,
+    /// Native `0x644330`: `Attr_Prt_AlphaBlend_off <= 0` → Additive, `> 0` → AlphaBlend.
+    pub additive: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -182,6 +184,10 @@ pub enum EftTaskKind {
     },
     Message {
         what: String,
+    },
+    Wobble {
+        fps: f32,
+        range: f32,
     },
     Other(String),
 }
@@ -295,6 +301,11 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             prt_life: prop_f32(node, "Attr_Prt_PrtLife", 1.0).max(0.05),
             is_billboard: prop_i32(node, "Attr_Prt_Is_Billboard", 1) != 0,
             alpha_blend: prop_i32(node, "Attr_Prt_Use_AlphaBlend", 1) != 0,
+            additive: prop_f32(
+                node,
+                "Attr_Prt_AlphaBlend_off",
+                prop_i32(node, "Attr_Prt_AlphaBlend_off", 0) as f32,
+            ) <= 0.0,
         }),
         "BillBordObject" => EftObjectKind::Billboard(EftBillboard {
             texture: prop_str(node, "Attr_BillBord_Texture"),
@@ -398,6 +409,10 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         },
         "MessageTask" => EftTaskKind::Message {
             what: prop_str(node, "Attr_Task_Message_What"),
+        },
+        "WobbleTask" => EftTaskKind::Wobble {
+            fps: prop_f32(node, "Attr_Task_Wobble_Fps", 20.0).max(1.0),
+            range: prop_f32(node, "Attr_Task_Wobble_Range", 6.0).abs(),
         },
         _ => EftTaskKind::Other(class_name),
     };
@@ -759,13 +774,11 @@ mod tests {
         let mut invalid = valid.clone();
         invalid.push(0);
         assert!(EftFile::read(&invalid).is_err());
-        assert!(
-            EftFile::read(&encode(&[
-                node("Effect", vec![], vec![]),
-                node("Effect", vec![], vec![])
-            ]))
-            .is_err()
-        );
+        assert!(EftFile::read(&encode(&[
+            node("Effect", vec![], vec![]),
+            node("Effect", vec![], vec![])
+        ]))
+        .is_err());
         for (offset, value) in [
             (0, 2),
             (4, 2),
