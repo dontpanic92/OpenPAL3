@@ -3566,12 +3566,51 @@ fn auto_target_for_code(target_code: i32) -> Option<CombatTarget> {
     }
 }
 
+/// Exact 28-entry status icon table from `pal4_dump.exe` (`0x54ab80..0x54b600`,
+/// `ResetCombatIcon`), indexed by `Pal4db.db::Skill.STATUS_ID - 1` (`1..=28`).
+/// All sprites live in `kuang_0.imageset` (22×22). Note PAL4's native pinyin
+/// sprite names: `status_id 3` (Forbidden / 禁) is `jing` and `status_id 12`
+/// (ReflectMagic / 镜) is `jin`.
+const PAL4_STATUS_ICON_TABLE: [&str; 28] = [
+    "ding",  // 1: Bound (定)
+    "feng",  // 2: Seal (封)
+    "jing",  // 3: Forbidden (禁)
+    "mian",  // 4: Sleep (眠)
+    "luan",  // 5: Disorder (乱)
+    "kuang", // 6: Mad (狂)
+    "shui",  // 7: WaterPoison (水)
+    "huo",   // 8: FirePoison (火)
+    "lei",   // 9: ThunderPoison (雷)
+    "fen",   // 10: AirPoison (风)
+    "tu",    // 11: EarthPoison (土)
+    "jin",   // 12: ReflectMagic (镜)
+    "bi",    // 13: ImmunePhysical (壁)
+    "jie",   // 14: ImmuneMagic (界)
+    "ying",  // 15: Stealth / Conceal (隐)
+    "ning",  // 16: Calm / MP Regen (宁)
+    "bi2",   // 17: Shield (壁2)
+    "sheng", // 18: Life / HP Regen (圣)
+    "wu1",   // 19: CA_PHYSICAL +
+    "fang1", // 20: CA_TOUGHNESS +
+    "su1",   // 21: CA_SPEED +
+    "yun1",  // 22: CA_LUCKY +
+    "ling1", // 23: CA_WILL +
+    "wu2",   // 24: CA_PHYSICAL -
+    "fang2", // 25: CA_TOUGHNESS -
+    "su2",   // 26: CA_SPEED -
+    "yun2",  // 27: CA_LUCKY -
+    "ling2", // 28: CA_WILL -
+];
+
 /// Native PAL4 status icon sprite names in `kuang_0.imageset` (all 22×22).
 fn status_icon_sprite(status: &ActiveStatus) -> Option<&'static str> {
+    if (1..=28).contains(&status.status_id) {
+        return Some(PAL4_STATUS_ICON_TABLE[(status.status_id - 1) as usize]);
+    }
     match status.kind {
         StatusKind::Bound => Some("ding"),
         StatusKind::Seal => Some("feng"),
-        StatusKind::Forbidden => Some("jin"),
+        StatusKind::Forbidden => Some("jing"),
         StatusKind::Sleep => Some("mian"),
         StatusKind::Mad => Some("kuang"),
         StatusKind::Disorder => Some("luan"),
@@ -3582,7 +3621,7 @@ fn status_icon_sprite(status: &ActiveStatus) -> Option<&'static str> {
         StatusKind::EarthPoison => Some("tu"),
         StatusKind::ImmunePhysical => Some("bi"),
         StatusKind::ImmuneMagic => Some("jie"),
-        StatusKind::ReflectMagic => Some("jing"),
+        StatusKind::ReflectMagic => Some("jin"),
         StatusKind::StatMod => {
             if let Some((key, &val)) = status.stat_deltas.iter().next() {
                 let up = val >= 0.0;
@@ -3888,6 +3927,60 @@ mod tests {
                 side: CombatSide::Player,
                 alive_only: false
             }
+        );
+    }
+
+    #[test]
+    fn status_icon_sprite_matches_pal4_28_entry_table() {
+        // `pal4_dump.exe` (`0x54ab80..0x54b600`, `ResetCombatIcon`, lookup at `0x54c742`):
+        // 1-based `STATUS_ID` indexes directly into the 28 `kuang_0.imageset` icons.
+        let mk = |status_id: i32, kind: StatusKind| ActiveStatus {
+            status_id,
+            kind,
+            ..Default::default()
+        };
+        assert_eq!(status_icon_sprite(&mk(1, StatusKind::Bound)), Some("ding"));
+        assert_eq!(status_icon_sprite(&mk(2, StatusKind::Seal)), Some("feng"));
+        assert_eq!(
+            status_icon_sprite(&mk(3, StatusKind::Forbidden)),
+            Some("jing")
+        );
+        assert_eq!(
+            status_icon_sprite(&mk(12, StatusKind::ReflectMagic)),
+            Some("jin")
+        );
+        assert_eq!(
+            status_icon_sprite(&mk(15, StatusKind::StatMod)),
+            Some("ying")
+        );
+        assert_eq!(
+            status_icon_sprite(&mk(16, StatusKind::StatMod)),
+            Some("ning")
+        );
+        assert_eq!(
+            status_icon_sprite(&mk(17, StatusKind::StatMod)),
+            Some("bi2")
+        );
+        assert_eq!(
+            status_icon_sprite(&mk(18, StatusKind::StatMod)),
+            Some("sheng")
+        );
+        assert_eq!(
+            status_icon_sprite(&mk(19, StatusKind::StatMod)),
+            Some("wu1")
+        );
+        assert_eq!(
+            status_icon_sprite(&mk(28, StatusKind::StatMod)),
+            Some("ling2")
+        );
+        // Fallback when status_id == 0 matches the same Forbidden/ReflectMagic sprites.
+        assert_eq!(
+            status_icon_sprite(&mk(0, StatusKind::Forbidden)),
+            Some("jing")
+        );
+        assert_eq!(
+            status_icon_sprite(&mk(0, StatusKind::ReflectMagic)),
+            Some("jin")
         );
     }
 }
