@@ -3294,3 +3294,76 @@ fn original_auto_platform_can_restart_after_return_despite_authored_single_use_c
         }
     }
 }
+
+#[test]
+#[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+fn original_all_task_list_mechanisms_corpus_census() {
+    use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+    use std::path::PathBuf;
+
+    let root = PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap())
+        .join("gamedata")
+        .join("scenedata")
+        .join("scenedata");
+    let mut gob_files = Vec::new();
+    for scene in std::fs::read_dir(&root).unwrap().flatten() {
+        if !scene.path().is_dir() {
+            continue;
+        }
+        for block in std::fs::read_dir(scene.path()).unwrap().flatten() {
+            let gob_path = block.path().join("GameObjs.gob");
+            if gob_path.is_file() {
+                gob_files.push((
+                    scene.file_name().to_string_lossy().into_owned(),
+                    block.file_name().to_string_lossy().into_owned(),
+                    gob_path,
+                ));
+            }
+        }
+    }
+    gob_files.sort();
+
+    let mut total = 0usize;
+    let mut unadmitted = Vec::new();
+    for (scene, block, path) in gob_files {
+        let bytes = std::fs::read(&path).unwrap();
+        let gob = GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        for (i, entry) in gob.entries.iter().enumerate() {
+            let has_tasks = entry.parameters.iter().any(|p| {
+                matches!(p, GobProperty::GobPropertyObjectArray(a) if !a.0.is_empty())
+                    && p.name().starts_with(Machine::TASK_LIST_PREFIX)
+            });
+            if !has_tasks {
+                continue;
+            }
+            total += 1;
+            let kind = gob.header.object_types[i];
+            let component = Pal4ObjectComponent::create(entry.clone(), kind, Mat44::new_identity());
+            let inner = component.inner::<Pal4ObjectComponent>();
+            let admitted = inner.rewards.is_some()
+                || inner.continuous_rotation.is_some()
+                || inner.motion.is_some()
+                || inner.switch.is_some()
+                || inner.links.is_some()
+                || inner.timer.is_some()
+                || inner.camera.is_some()
+                || inner.quake.is_some()
+                || inner.item_activation.is_some()
+                || inner.traversal.is_some()
+                || inner.platform_script.is_some()
+                || inner.obstacle.is_some();
+            if !admitted {
+                unadmitted.push(format!(
+                    "{scene}/{block}/{} (type={kind})",
+                    entry.name.to_string().unwrap_or_default()
+                ));
+            }
+        }
+    }
+    assert!(
+        unadmitted.is_empty(),
+        "unadmitted task-list GOB mechanisms ({}/{total}): {unadmitted:#?}",
+        unadmitted.len()
+    );
+    assert!(total >= 440, "expected full PAL4 corpus, got {total}");
+}

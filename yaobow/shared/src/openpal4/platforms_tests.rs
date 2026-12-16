@@ -118,7 +118,7 @@ fn camera_clip_setting_switches_scene_cutoff_between_1200_and_1800() {
 #[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
 fn original_m17_item_controllers_require_all_rendered_targets_before_admission() {
-    use crate::loaders::dff::{create_entity_from_dff_model, DffLoaderConfig};
+    use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
     use crate::scripting::angelscript::ScriptModule;
     use common::store_ext::StoreExt2;
     use fileformats::{binrw::BinRead, pal4::gob::GobFile};
@@ -208,11 +208,13 @@ fn original_m17_item_controllers_require_all_rendered_targets_before_admission()
         .as_ref()
         .unwrap();
     assert!(!controller.borrow().available());
-    assert!(!object_component(&scene.get_object("blueBall01").unwrap())
-        .unwrap()
-        .inner::<Pal4ObjectComponent>()
-        .static_activation
-        .get());
+    assert!(
+        !object_component(&scene.get_object("blueBall01").unwrap())
+            .unwrap()
+            .inner::<Pal4ObjectComponent>()
+            .static_activation
+            .get()
+    );
     scene.scene.add_entity(missing.unwrap());
     module
         .functions
@@ -236,14 +238,16 @@ fn original_m17_item_controllers_require_all_rendered_targets_before_admission()
             .unwrap();
         assert!(!program.borrow().available());
         program.borrow_mut().ready = true;
-        assert!(object_component(&source)
-            .unwrap()
-            .inner::<Pal4ObjectComponent>()
-            .item_activation
-            .as_ref()
-            .unwrap()
-            .borrow()
-            .available());
+        assert!(
+            object_component(&source)
+                .unwrap()
+                .inner::<Pal4ObjectComponent>()
+                .item_activation
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .available()
+        );
         for index in 1..=3 {
             let name = format!("{color}Ball{index:02}");
             let target = scene.get_object(&name).unwrap();
@@ -286,7 +290,7 @@ fn original_m17_item_controllers_require_all_rendered_targets_before_admission()
 #[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
 fn original_m14_transport_buttons_use_real_meshes_and_physical_interaction_gates() {
-    use crate::loaders::dff::{create_entity_from_dff_model, DffLoaderConfig};
+    use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
     use common::store_ext::StoreExt2;
     use fileformats::{
         binrw::BinRead,
@@ -528,7 +532,7 @@ fn fixed_pitch_and_roll_do_not_tilt_or_rotate_a_translated_rider() {
 #[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
 fn original_q04_clip_registers_bind_pose_skins_but_keeps_floating_and_mixed_meshes_gated() {
-    use crate::loaders::dff::{create_entity_from_dff_model, DffLoaderConfig};
+    use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
     use radiance::{comdef::IStaticMeshComponent, components::mesh::StaticMeshComponent};
     let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
     let config = DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver);
@@ -557,7 +561,7 @@ fn original_q04_clip_registers_bind_pose_skins_but_keeps_floating_and_mixed_mesh
 #[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
 fn original_rendered_platform_reactivation_filters_collision_and_clears_the_rider() {
-    use crate::loaders::dff::{create_entity_from_dff_model, DffLoaderConfig};
+    use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
     use common::store_ext::StoreExt2;
     use fileformats::{binrw::BinRead, pal4::gob::GobFile};
     let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
@@ -633,10 +637,12 @@ fn original_rendered_platform_reactivation_filters_collision_and_clears_the_ride
             }
             assert!(scene.platform_rider.borrow().is_none());
             assert!(world.dynamic_floor_hit(&origin).is_none());
-            assert!(world
-                .floor_ray_caster()
-                .cast_aa_ny(origin.x, origin.y, origin.z)
-                .is_none());
+            assert!(
+                world
+                    .floor_ray_caster()
+                    .cast_aa_ny(origin.x, origin.y, origin.z)
+                    .is_none()
+            );
             if name == "trans02" {
                 scene.activate_object(name, true).unwrap();
             } else {
@@ -655,7 +661,7 @@ fn original_rendered_platform_reactivation_filters_collision_and_clears_the_ride
 #[test]
 #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
 fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
-    use crate::loaders::dff::{create_entity_from_dff_model, DffLoaderConfig};
+    use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
     use common::store_ext::StoreExt2;
     use fileformats::{binrw::BinRead, pal4::gob::GobFile};
     let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
@@ -687,11 +693,10 @@ fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
             assert!(supported_platform(entry, GobObjectType::FLOAT, false));
             let name = entry.name.to_string().unwrap();
             accepted.push(format!("{block}/{name}"));
-            assert!(super::super::mechanisms::ObjectMotion::from_entry(
-                entry,
-                GobObjectType::FLOAT
-            )
-            .is_none());
+            assert!(
+                super::super::mechanisms::ObjectMotion::from_entry(entry, GobObjectType::FLOAT)
+                    .is_none()
+            );
             assert!(ScriptPlatform::from_entry(entry, GobObjectType::FLOAT).is_none());
             let path = format!(
                 "/{}{}.dff",
@@ -796,7 +801,7 @@ fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
             scene.prepare_platform_rider(0);
             assert!(scene.platform_rider.borrow().is_some(), "{name} re-enable");
             if stored {
-                use super::super::states::persistent_state::{Pal4PersistentState, PAL4_APP_NAME};
+                use super::super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
                 stored_count += 1;
                 let current = *entity.transform().borrow().matrix();
                 for (active, visible) in
@@ -830,10 +835,12 @@ fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
                     entity.set_visible(!visible);
                     entity.set_enabled(!active);
                     component.inner::<Pal4ObjectComponent>().active.set(!active);
-                    assert!(restored
-                        .fixed_platform(&key)
-                        .unwrap()
-                        .restore(&entity, &scene));
+                    assert!(
+                        restored
+                            .fixed_platform(&key)
+                            .unwrap()
+                            .restore(&entity, &scene)
+                    );
                     assert!(
                         scene.platform_rider.borrow().is_none(),
                         "{name} stale rider"
@@ -1161,6 +1168,8 @@ fn original_linear_platforms_are_complete_and_other_task_families_stay_gated() {
     assert_eq!(
         accepted,
         [
+            "M14/3/flat01",
+            "M14/3/flat02",
             "M14/3/trans01",
             "M14/3/trans02",
             "M14/3/trans03",
