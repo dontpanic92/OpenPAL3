@@ -1974,3 +1974,71 @@ fn pal3a_imbibe_orb_homes_to_wheel_petal_and_battle_queues_enemy_death_events() 
     );
     assert!(pal3a.take_pending_imbibe_events().is_empty());
 }
+
+#[test]
+fn command_wheel_keyboard_navigation_matches_native_pal3a_tables() {
+    let all = [true; 9];
+    let mut controls = CommandButtons::default();
+
+    // Up (`0x50fec0`): 0(attack) -> 2(magic) -> 8(defence) -> 3(item) -> 7(protect) -> 4(lineup) -> 5(ai) -> 1(skill) -> 6(flee) -> 2(magic)
+    let expected_up = [2, 8, 3, 7, 4, 5, 1, 6, 2];
+    for &exp in &expected_up {
+        assert_eq!(controls.handle_key(all, CommandWheelKey::Up), None);
+        assert_eq!(controls.focused, Some(exp));
+    }
+
+    // Reset (Space, `0x50f414` -> `DefaultKey` `0x50f538`) returns focus to Attack (0).
+    assert_eq!(controls.handle_key(all, CommandWheelKey::Reset), None);
+    assert_eq!(controls.focused, Some(0));
+
+    // Down (`0x50fe9c`): 0 -> 4(lineup) -> 7(protect) -> 3(item) -> 8(defence) -> 2(magic) -> 6(flee) -> 1(skill) -> 5(ai) -> 4(lineup)
+    let expected_down = [4, 7, 3, 8, 2, 6, 1, 5, 4];
+    for &exp in &expected_down {
+        assert_eq!(controls.handle_key(all, CommandWheelKey::Down), None);
+        assert_eq!(controls.focused, Some(exp));
+    }
+
+    // Left (`0x50fe78`) from outer AI (5) jumps to middle Skill (1), then cycles 1 -> 3 -> 0 -> 1.
+    controls.focused = Some(5);
+    for exp in [1, 3, 0, 1] {
+        controls.handle_key(all, CommandWheelKey::Left);
+        assert_eq!(controls.focused, Some(exp));
+    }
+
+    // Right (`0x50fe54`) from Attack (0) cycles 0 -> 3 -> 1 -> 0; from Protect (7) jumps to Item (3).
+    controls.focused = Some(0);
+    for exp in [3, 1, 0] {
+        controls.handle_key(all, CommandWheelKey::Right);
+        assert_eq!(controls.focused, Some(exp));
+    }
+    controls.focused = Some(7);
+    controls.handle_key(all, CommandWheelKey::Right);
+    assert_eq!(controls.focused, Some(3));
+
+    // Skips disabled buttons cleanly.
+    let mut partial = [true; 9];
+    partial[2] = false; // Magic disabled
+    partial[8] = false; // Defence disabled
+    controls.focused = Some(0);
+    controls.handle_key(partial, CommandWheelKey::Up);
+    assert_eq!(controls.focused, Some(3)); // skips 2 & 8 -> lands on Item (3)
+
+    // Hovering highlight (`states[focused] = 1`) and mouse hover clearing keyboard focus.
+    let idle = super::super::spell_selection::SpellMouseInput::default();
+    controls.update(partial, [false; 9], idle, true);
+    assert_eq!(controls.states[3], 1);
+    let mut hovered = [false; 9];
+    hovered[1] = true;
+    controls.update(partial, hovered, idle, true);
+    assert_eq!(controls.focused, None);
+    assert_eq!(controls.states[1], 1);
+
+    // Confirm (Enter, `0x50f48b`) triggers focused enabled button with `wa001` click cue.
+    controls.focused = Some(3);
+    assert_eq!(
+        controls.handle_key(partial, CommandWheelKey::Confirm),
+        Some(3)
+    );
+    assert_eq!(controls.focused, None);
+    assert_eq!(controls.audio.last().unwrap().name, "wa001");
+}

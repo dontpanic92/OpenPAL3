@@ -2909,6 +2909,7 @@ impl BattleUi {
         let source = self.source.unwrap();
         if self.command_source != Some(source) {
             self.command_source = Some(source);
+            self.command_buttons.focused = None;
             self.audio.push(super::audio_playback::AudioCue {
                 name: "wa003".into(),
             });
@@ -2939,7 +2940,35 @@ impl BattleUi {
             )
             .build(|| {
                 let magic_sword_visible = Self::magic_sword_button_visible(commands, source);
-                let command = if skip_wheel_input {
+                let wheel_keys_active = !skip_wheel_input
+                    && !self.selecting_target
+                    && !self.selecting_spell
+                    && !self.selecting_skill
+                    && !self.selecting_item
+                    && !self.selecting_ai
+                    && !self.selecting_lineup
+                    && !self.selecting_protect;
+                let key_command = if wheel_keys_active {
+                    let key = if ui.is_key_pressed_no_repeat(imgui::Key::UpArrow) {
+                        Some(super::ui_skin::CommandWheelKey::Up)
+                    } else if ui.is_key_pressed_no_repeat(imgui::Key::DownArrow) {
+                        Some(super::ui_skin::CommandWheelKey::Down)
+                    } else if ui.is_key_pressed_no_repeat(imgui::Key::LeftArrow) {
+                        Some(super::ui_skin::CommandWheelKey::Left)
+                    } else if ui.is_key_pressed_no_repeat(imgui::Key::RightArrow) {
+                        Some(super::ui_skin::CommandWheelKey::Right)
+                    } else if ui.is_key_pressed_no_repeat(imgui::Key::Enter) {
+                        Some(super::ui_skin::CommandWheelKey::Confirm)
+                    } else if ui.is_key_pressed_no_repeat(imgui::Key::Space) {
+                        Some(super::ui_skin::CommandWheelKey::Reset)
+                    } else {
+                        None
+                    };
+                    key.and_then(|k| self.command_buttons.handle_key(enabled, k))
+                } else {
+                    None
+                };
+                let mouse_command = if skip_wheel_input {
                     None
                 } else {
                     skin.command_input(
@@ -2951,6 +2980,7 @@ impl BattleUi {
                         true,
                     )
                 };
+                let command = mouse_command.or(key_command);
                 let magic_sword_clicked = if skip_wheel_input || command.is_some() {
                     self.command_buttons.magic_sword_state = 0;
                     false

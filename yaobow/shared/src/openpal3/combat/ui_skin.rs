@@ -285,14 +285,121 @@ pub(super) const COMMANDS: [(&str, [f32; 4]); 9] = [
     ("defence", [111., 153., 157., 199.]),
 ];
 
+/// Native PAL3A `CCBControlWindow::HandleInput` (`0x50f405`) keyboard actions.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum CommandWheelKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    Confirm,
+    Reset,
+}
+
 #[derive(Default)]
 pub(super) struct CommandButtons {
     pub states: [usize; 9],
+    pub focused: Option<usize>,
     pub magic_sword_state: usize,
     pub audio: Vec<super::audio_playback::AudioCue>,
 }
 
 impl CommandButtons {
+    /// Native `CCBControlWindow::CanHandleMiddle` (`0x50f93e`): whether any middle
+    /// column button (`attack=0`, `skill=1`, `item=3`) is enabled.
+    fn can_handle_middle(enabled: [bool; 9]) -> bool {
+        enabled[0] || enabled[1] || enabled[3]
+    }
+
+    fn first_enabled_in(enabled: [bool; 9], order: &[usize]) -> Option<usize> {
+        order.iter().copied().find(|&idx| enabled[idx])
+    }
+
+    fn step_cycle(enabled: [bool; 9], start: usize, next: &[usize; 9]) -> Option<usize> {
+        let mut cur = next[start];
+        for _ in 0..9 {
+            if enabled[cur] {
+                return Some(cur);
+            }
+            cur = next[cur];
+        }
+        None
+    }
+
+    /// Native PAL3A `CCBControlWindow::HandleInput` (`0x50f405`), `KeyPressed` (`0x50f48b`),
+    /// `DefaultKey` (`0x50f538`), and `MoveButtons` (`0x50f96d..0x50fe51`).
+    pub(super) fn handle_key(&mut self, enabled: [bool; 9], key: CommandWheelKey) -> Option<usize> {
+        const UP_NEXT: [usize; 9] = [2, 6, 8, 7, 5, 1, 2, 4, 3];
+        const DOWN_NEXT: [usize; 9] = [4, 5, 6, 8, 7, 4, 1, 3, 2];
+
+        match key {
+            CommandWheelKey::Reset => {
+                self.focused = if enabled[0] {
+                    Some(0)
+                } else {
+                    Self::step_cycle(enabled, 0, &UP_NEXT)
+                };
+                None
+            }
+            CommandWheelKey::Confirm => {
+                let current = self.focused.unwrap_or(0);
+                if enabled[current] {
+                    self.focused = None;
+                    self.audio.push(super::audio_playback::AudioCue {
+                        name: "wa001".into(),
+                    });
+                    Some(current)
+                } else {
+                    None
+                }
+            }
+            CommandWheelKey::Up => {
+                let current = self.focused.unwrap_or(0);
+                self.focused = Self::step_cycle(enabled, current, &UP_NEXT);
+                None
+            }
+            CommandWheelKey::Down => {
+                let current = self.focused.unwrap_or(0);
+                self.focused = Self::step_cycle(enabled, current, &DOWN_NEXT);
+                None
+            }
+            CommandWheelKey::Left => {
+                let current = self.focused.unwrap_or(0);
+                if !Self::can_handle_middle(enabled) {
+                    if enabled[current] {
+                        self.focused = Some(current);
+                    }
+                    return None;
+                }
+                self.focused = match current {
+                    0 => Self::first_enabled_in(enabled, &[1, 3, 0]),
+                    1 => Self::first_enabled_in(enabled, &[3, 0, 1]),
+                    3 => Self::first_enabled_in(enabled, &[0, 1, 3]),
+                    5 | 6 => Self::first_enabled_in(enabled, &[1, 3, 0]),
+                    _ => Self::first_enabled_in(enabled, &[0, 1, 3]),
+                };
+                None
+            }
+            CommandWheelKey::Right => {
+                let current = self.focused.unwrap_or(0);
+                if !Self::can_handle_middle(enabled) {
+                    if enabled[current] {
+                        self.focused = Some(current);
+                    }
+                    return None;
+                }
+                self.focused = match current {
+                    0 => Self::first_enabled_in(enabled, &[3, 1, 0]),
+                    3 => Self::first_enabled_in(enabled, &[1, 0, 3]),
+                    1 => Self::first_enabled_in(enabled, &[0, 3, 1]),
+                    7 | 8 => Self::first_enabled_in(enabled, &[3, 1, 0]),
+                    _ => Self::first_enabled_in(enabled, &[0, 3, 1]),
+                };
+                None
+            }
+        }
+    }
+
     fn update_magic_sword(
         &mut self,
         visible: bool,
@@ -360,8 +467,16 @@ impl CommandButtons {
                     }
                 }
                 if hovered[index] {
+                    self.focused = None;
                     permitted = false;
                 }
+            }
+        }
+        if let Some(focused) = self.focused {
+            if enabled[focused] && self.states[focused] == 0 {
+                self.states[focused] = 1;
+            } else if !enabled[focused] {
+                self.focused = None;
             }
         }
         chosen

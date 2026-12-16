@@ -806,6 +806,7 @@ impl BattleArena {
             .animation_bounds(clip)
             .context("Missing battle rest collision bounds")?;
         contact_radius(slot, min, max)?;
+        crate::openpal3::scene::fit_battle_role_shadow(&entity, min, max);
         // Ordinary native 0x5096d0 captures this yaw before any reversed-entry
         // facing adjustment. Special entry modes are not implemented here.
         role.set_auto_play_idle(false);
@@ -849,6 +850,14 @@ impl BattleArena {
             old.set_visible(false);
         }
         if let Some(matrix) = preserved {
+            if let Some(controller) = RoleController::get_role_controller(entity.clone()) {
+                let role = controller.inner::<RoleController>();
+                if role.prepare_anim(self.action_clips.pre_attack)
+                    && let Some((min, max)) = role.animation_bounds(self.action_clips.pre_attack)
+                {
+                    crate::openpal3::scene::fit_battle_role_shadow(&entity, min, max);
+                }
+            }
             entity.transform().borrow_mut().set_matrix(matrix);
             self.scene.add_entity(entity.clone());
             self.actors[slot] = Some(entity);
