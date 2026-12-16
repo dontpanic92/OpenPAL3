@@ -876,10 +876,12 @@ impl Pal4Session {
         let prev_gen = self.transient.deferred_load_generation.get();
         let prev_combat_gen = self.transient.combat_generation.get();
         let menu_host = self.transient.menu_host_available.get();
+        let prev_texture_cache = self.transient.texture_cache.borrow().clone();
         self.transient = Pal4SessionTransient::default();
         self.transient.deferred_load_generation.set(prev_gen);
         self.transient.combat_generation.set(prev_combat_gen);
         self.transient.menu_host_available.set(menu_host);
+        *self.transient.texture_cache.borrow_mut() = prev_texture_cache;
     }
 
     /// Persist the current playthrough to `slot`. Scene / block /

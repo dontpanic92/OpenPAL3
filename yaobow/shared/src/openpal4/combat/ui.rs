@@ -49,8 +49,20 @@ impl Drop for CombatPortraitAtlas {
 impl CombatPortraitAtlas {
     fn load(vfs: &MiniFs, cache: &Rc<RefCell<ImguiTextureCache>>) -> Option<Self> {
         let path = "/gamedata/ui/imagesets/zhangdouxiaotouxiang_0.imageset";
-        let (imageset, png_bytes) = cegui_imageset::load_imageset_with_atlas(vfs, path).ok()?;
-        let img = image::load_from_memory(&png_bytes).ok()?.to_rgba8();
+        let (imageset, png_bytes) = match cegui_imageset::load_imageset_with_atlas(vfs, path) {
+            Ok(pair) => pair,
+            Err(e) => {
+                log::warn!("CombatPortraitAtlas: failed to load {}: {}", path, e);
+                return None;
+            }
+        };
+        let img = match image::load_from_memory(&png_bytes) {
+            Ok(i) => i.to_rgba8(),
+            Err(e) => {
+                log::warn!("CombatPortraitAtlas: failed to decode PNG {}: {}", path, e);
+                return None;
+            }
+        };
         let (tex_w, tex_h) = img.dimensions();
         if tex_w == 0 || tex_h == 0 {
             return None;
@@ -169,11 +181,98 @@ pub enum CombatUiAction {
     DismissEnding,
 }
 
+/// Uploaded PAL4 combat HUD chrome atlas (`duihuakuang_0.imageset`).
+///
+/// Supplies authentic PAL4 combat frames: `jingdutiao` (ATB timeline),
+/// `zhangdoukuan` (command/settlement frame), `skillusingblank` (skill banner),
+/// `wentikuanganniu*` (buttons), and `dihuawens`/`dihuawenx` (ornaments).
+pub struct CombatChromeAtlas {
+    com_id: i64,
+    uv_rects: HashMap<String, (f32, f32, f32, f32)>,
+    pending_forgets: Rc<RefCell<Vec<i64>>>,
+}
+
+impl std::fmt::Debug for CombatChromeAtlas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CombatChromeAtlas")
+            .field("com_id", &self.com_id)
+            .field("entries", &self.uv_rects.len())
+            .finish()
+    }
+}
+
+impl Drop for CombatChromeAtlas {
+    fn drop(&mut self) {
+        if self.com_id != 0 {
+            self.pending_forgets.borrow_mut().push(self.com_id);
+        }
+    }
+}
+
+impl CombatChromeAtlas {
+    fn load(vfs: &MiniFs, cache: &Rc<RefCell<ImguiTextureCache>>) -> Option<Self> {
+        let path = "/gamedata/ui/imagesets/duihuakuang_0.imageset";
+        let (imageset, png_bytes) = match cegui_imageset::load_imageset_with_atlas(vfs, path) {
+            Ok(pair) => pair,
+            Err(e) => {
+                log::warn!("CombatChromeAtlas: failed to load {}: {}", path, e);
+                return None;
+            }
+        };
+        let img = image::load_from_memory(&png_bytes).ok()?.to_rgba8();
+        let (tex_w, tex_h) = img.dimensions();
+        if tex_w == 0 || tex_h == 0 {
+            return None;
+        }
+        let com_id = next_handle_com_id();
+        let pending_forgets = {
+            let mut c = cache.borrow_mut();
+            c.upload_pixels(com_id, &img.into_raw(), tex_w, tex_h)?;
+            c.pending_forgets_sink()
+        };
+        let tw = tex_w as f32;
+        let th = tex_h as f32;
+        let mut uv_rects = HashMap::with_capacity(imageset.images.len());
+        for (name, rect) in &imageset.images {
+            uv_rects.insert(
+                name.to_ascii_lowercase(),
+                (
+                    rect.x as f32 / tw,
+                    rect.y as f32 / th,
+                    (rect.x + rect.width) as f32 / tw,
+                    (rect.y + rect.height) as f32 / th,
+                ),
+            );
+        }
+        log::info!(
+            "CombatChromeAtlas: uploaded duihuakuang0 ({}x{}, {} sprites) as com_id={}",
+            tex_w,
+            tex_h,
+            uv_rects.len(),
+            com_id
+        );
+        Some(Self {
+            com_id,
+            uv_rects,
+            pending_forgets,
+        })
+    }
+
+    fn draw(&self, ui: &ComRc<IUiHost>, name: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+        let Some(&(u0, v0, u1, v1)) = self.uv_rects.get(name) else {
+            return false;
+        };
+        ui.image_rect(self.com_id as i32, x0, y0, x1, y1, u0, v0, u1, v1);
+        true
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct CombatHudState {
     pub submenu: CommandSubmenu,
     pub last_turn_actor: Option<CombatantId>,
     pub portraits: Option<CombatPortraitAtlas>,
+    pub chrome: Option<CombatChromeAtlas>,
 }
 
 impl Default for CommandSubmenu {
@@ -186,6 +285,9 @@ impl CombatHudState {
     pub fn init_portraits(&mut self, vfs: &MiniFs, cache: &Rc<RefCell<ImguiTextureCache>>) {
         if self.portraits.is_none() {
             self.portraits = CombatPortraitAtlas::load(vfs, cache);
+        }
+        if self.chrome.is_none() {
+            self.chrome = CombatChromeAtlas::load(vfs, cache);
         }
     }
 
@@ -245,7 +347,7 @@ pub fn render_combat_hud(
     }
 
     // 1. Top ATB Timeline Bar
-    render_atb_bar(ui, sim, hud.portraits.as_ref(), w);
+    render_atb_bar(ui, sim, hud.portraits.as_ref(), hud.chrome.as_ref(), w);
 
     // 1b. Top-Left Encounter Status Badge (Chain Wave / Sneak / Ambush)
     if sim.total_waves > 1 || sim.config.advantage != super::state::EncounterAdvantage::Normal {
@@ -309,9 +411,15 @@ pub fn render_combat_hud(
         let bw = 280.0_f32.min(w * 0.45);
         let bx = (w - bw) * 0.5;
         let by = 68.0;
-        ui.fill_rect(bx, by, bx + bw, by + 34.0, 0.06, 0.08, 0.14, 0.85);
-        ui.fill_rect(bx, by, bx + bw, by + 2.0, 0.85, 0.72, 0.32, 0.95);
-        ui.text_at_size(bx + 16.0, by + 7.0, 18.0, 1.0, 0.94, 0.72, 1.0, banner);
+        let drew_chrome = hud
+            .chrome
+            .as_ref()
+            .is_some_and(|ch| ch.draw(ui, "skillusingblank", bx, by - 4.0, bx + bw, by + 40.0));
+        if !drew_chrome {
+            ui.fill_rect(bx, by, bx + bw, by + 34.0, 0.06, 0.08, 0.14, 0.85);
+            ui.fill_rect(bx, by, bx + bw, by + 2.0, 0.85, 0.72, 0.32, 0.95);
+        }
+        ui.text_at_size(bx + 18.0, by + 8.0, 18.0, 1.0, 0.94, 0.72, 1.0, banner);
     }
 
     // 4. Floating Damage / Heal / Status Popups
@@ -417,7 +525,8 @@ pub fn render_combat_hud(
     // 7. Settlement Overlay when battle ended
     if ending {
         if let Some(sett) = settlement {
-            if render_settlement_overlay(ui, sim, sett, w, h, mx, my, clicked) {
+            if render_settlement_overlay(ui, sim, sett, hud.chrome.as_ref(), w, h, mx, my, clicked)
+            {
                 action = Some(CombatUiAction::DismissEnding);
             }
         }
@@ -448,6 +557,7 @@ fn render_atb_bar(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     portraits: Option<&CombatPortraitAtlas>,
+    chrome: Option<&CombatChromeAtlas>,
     w: f32,
 ) {
     let bar_w = (w * 0.46).clamp(280.0, 560.0);
@@ -463,28 +573,40 @@ fn render_atb_bar(
         0.05,
         0.07,
         0.11,
-        0.84,
+        0.80,
     );
-    ui.fill_rect(
-        bar_x - 8.0,
-        bar_y - 4.0,
-        bar_x + bar_w + 8.0,
-        bar_y - 2.0,
-        0.82,
-        0.68,
-        0.30,
-        0.9,
-    );
-    ui.fill_rect(
-        bar_x,
-        bar_y + 12.0,
-        bar_x + bar_w,
-        bar_y + 18.0,
-        0.22,
-        0.26,
-        0.34,
-        0.9,
-    );
+    let drew_track = chrome.is_some_and(|ch| {
+        ch.draw(
+            ui,
+            "jingdutiao",
+            bar_x - 4.0,
+            bar_y + 5.0,
+            bar_x + bar_w + 4.0,
+            bar_y + 25.0,
+        )
+    });
+    if !drew_track {
+        ui.fill_rect(
+            bar_x - 8.0,
+            bar_y - 4.0,
+            bar_x + bar_w + 8.0,
+            bar_y - 2.0,
+            0.82,
+            0.68,
+            0.30,
+            0.9,
+        );
+        ui.fill_rect(
+            bar_x,
+            bar_y + 12.0,
+            bar_x + bar_w,
+            bar_y + 18.0,
+            0.22,
+            0.26,
+            0.34,
+            0.9,
+        );
+    }
     // Ready marker on the right end
     ui.fill_rect(
         bar_x + bar_w - 3.0,
@@ -816,8 +938,29 @@ fn render_command_panel(
         CommandSubmenu::Root => {
             let panel_h = 184.0;
             let y0 = h - panel_h - 14.0;
-            ui.fill_rect(x0, y0, x0 + panel_w, y0 + panel_h, 0.06, 0.08, 0.13, 0.90);
-            ui.fill_rect(x0, y0, x0 + panel_w, y0 + 2.0, 0.95, 0.78, 0.28, 1.0);
+            let drew_chrome = hud.chrome.as_ref().is_some_and(|ch| {
+                ch.draw(
+                    ui,
+                    "zhangdoukuan",
+                    x0 - 8.0,
+                    y0 - 8.0,
+                    x0 + panel_w + 8.0,
+                    y0 + panel_h + 8.0,
+                )
+            });
+            ui.fill_rect(
+                x0 + 4.0,
+                y0 + 4.0,
+                x0 + panel_w - 4.0,
+                y0 + panel_h - 4.0,
+                0.05,
+                0.08,
+                0.14,
+                if drew_chrome { 0.76 } else { 0.90 },
+            );
+            if !drew_chrome {
+                ui.fill_rect(x0, y0, x0 + panel_w, y0 + 2.0, 0.95, 0.78, 0.28, 1.0);
+            }
             ui.text_at_small(
                 x0 + 8.0,
                 y0 + 5.0,
@@ -1258,10 +1401,12 @@ fn render_command_panel(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_settlement_overlay(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     sett: &BattleSettlement,
+    chrome: Option<&CombatChromeAtlas>,
     w: f32,
     h: f32,
     mx: f32,
@@ -1274,9 +1419,53 @@ fn render_settlement_overlay(
     let y0 = (h - ph) * 0.5;
 
     ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.45);
-    ui.fill_rect(x0, y0, x0 + pw, y0 + ph, 0.06, 0.08, 0.13, 0.94);
-    ui.fill_rect(x0, y0, x0 + pw, y0 + 3.0, 1.0, 0.82, 0.28, 1.0);
+    let drew_chrome = chrome.is_some_and(|ch| {
+        let ok = ch.draw(
+            ui,
+            "zhangdoukuan",
+            x0 - 10.0,
+            y0 - 10.0,
+            x0 + pw + 10.0,
+            y0 + ph + 10.0,
+        );
+        let ow = 124.0;
+        let oh = 26.0;
+        ch.draw(
+            ui,
+            "dihuawens",
+            x0 + (pw - ow) * 0.5,
+            y0 - 20.0,
+            x0 + (pw + ow) * 0.5,
+            y0 + oh - 20.0,
+        );
+        ch.draw(
+            ui,
+            "dihuawenx",
+            x0 + (pw - ow) * 0.5,
+            y0 + ph - 6.0,
+            x0 + (pw + ow) * 0.5,
+            y0 + ph + oh - 6.0,
+        );
+        ok
+    });
+    if !drew_chrome {
+        ui.fill_rect(x0, y0, x0 + pw, y0 + ph, 0.06, 0.08, 0.13, 0.94);
+        ui.fill_rect(x0, y0, x0 + pw, y0 + 3.0, 1.0, 0.82, 0.28, 1.0);
+    } else {
+        // Semi-transparent dark backing inside the ornate jade frame for crisp text contrast.
+        ui.fill_rect(
+            x0 + 18.0,
+            y0 + 18.0,
+            x0 + pw - 18.0,
+            y0 + ph - 18.0,
+            0.04,
+            0.07,
+            0.13,
+            0.80,
+        );
+    }
 
+    let tx = if drew_chrome { x0 + 32.0 } else { x0 + 20.0 };
     let title = match sett.outcome {
         BattleOutcome::Victory => format!("战斗胜利  评价: {}", sett.grade.label()),
         BattleOutcome::Defeat if sim.config.allow_defeat_continue => {
@@ -1286,15 +1475,16 @@ fn render_settlement_overlay(
         BattleOutcome::Fled => "撤退成功".to_string(),
         BattleOutcome::Ongoing => "战斗结算".to_string(),
     };
-    ui.text_at_size(x0 + 20.0, y0 + 16.0, 22.0, 1.0, 0.92, 0.62, 1.0, &title);
+    ui.text_at_size(tx, y0 + 24.0, 20.0, 1.0, 0.92, 0.62, 1.0, &title);
 
-    let mut y = y0 + 54.0;
-    ui.text_at(
-        x0 + 20.0,
+    let mut y = y0 + 58.0;
+    ui.text_at_size(
+        tx,
         y,
-        0.9,
+        16.0,
         0.92,
-        0.96,
+        0.95,
+        0.98,
         1.0,
         &format!(
             "评价分数: {}   获得金钱: +{} 文",
