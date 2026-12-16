@@ -85,6 +85,56 @@ impl Player {
     }
 }
 
+/// Field monster AI state (`[soMonster + 0x6e0]` in `pal4_dump.exe`):
+/// - `Idle` (`0`): standing or patrolling around `home_position`
+/// - `Chasing` (`1`): actively pursuing the party leader (eligible for chain battles, `0x43406f`)
+/// - `Returning` (`2`): walking back to `home_position` after losing leash/sight (`0x433bff`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldMonsterAiState {
+    Idle,
+    Chasing,
+    Returning,
+}
+
+/// Checks whether a nearby field monster joins a triggered encounter's chain
+/// battle (`连战`), matching `pal4_dump.exe` `0x434020..0x4341e0`:
+/// - must be visible, alive, non-scripted (`has_script_func == false`),
+///   un-suppressed, off flee cooldown, and have at least one combat monster ID;
+/// - must currently be in `FieldMonsterAiState::Chasing` (`[soMonster + 0x6e0] == 1`
+///   at `0x43406f..0x434078`; idle and returning monsters are excluded);
+/// - must be within `FIELD_MONSTER_HEIGHT_TOLERANCE` vertically and within
+///   `chain_radius` horizontally of `primary_pos`.
+#[allow(clippy::too_many_arguments)]
+pub fn can_join_chain_battle(
+    ai_state: FieldMonsterAiState,
+    visible: bool,
+    defeated: bool,
+    pursuit_suppressed: bool,
+    has_script_func: bool,
+    flee_cooldown_sec: f32,
+    has_monsters: bool,
+    primary_pos: Vec3,
+    other_pos: Vec3,
+    chain_radius: f32,
+) -> bool {
+    if ai_state != FieldMonsterAiState::Chasing
+        || !visible
+        || defeated
+        || pursuit_suppressed
+        || has_script_func
+        || flee_cooldown_sec > 0.0
+        || !has_monsters
+    {
+        return false;
+    }
+    if (other_pos.y - primary_pos.y).abs() > FIELD_MONSTER_HEIGHT_TOLERANCE {
+        return false;
+    }
+    let dx = other_pos.x - primary_pos.x;
+    let dz = other_pos.z - primary_pos.z;
+    (dx * dx + dz * dz).sqrt() <= chain_radius
+}
+
 /// Runtime state for one PAL4 field monster spawned from `mstInfo.mst`.
 pub struct FieldMonster {
     pub name: String,
@@ -106,7 +156,7 @@ pub struct FieldMonster {
     pub patrol_target: Option<Vec3>,
     pub patrol_pause_sec: f32,
     pub patrol_rng: u32,
-    pub pursuing: bool,
+    pub ai_state: FieldMonsterAiState,
     pub pursuit_suppressed: bool,
     pub defeated: bool,
     pub flee_cooldown_sec: f32,
@@ -960,7 +1010,7 @@ impl Pal4SceneLoader {
                     patrol_target: None,
                     patrol_pause_sec: 1.5,
                     patrol_rng: seed,
-                    pursuing: false,
+                    ai_state: FieldMonsterAiState::Idle,
                     pursuit_suppressed: false,
                     defeated: false,
                     flee_cooldown_sec: 0.0,
@@ -1487,7 +1537,7 @@ impl Pal4Scene {
             m.entity.set_visible(visible);
             m.entity.set_enabled(visible);
             if !visible {
-                m.pursuing = false;
+                m.ai_state = FieldMonsterAiState::Idle;
             }
             return;
         }
@@ -1499,7 +1549,7 @@ impl Pal4Scene {
 
     pub fn stop_monster_pursuit(&mut self) {
         for m in &mut self.field_monsters {
-            m.pursuing = false;
+            m.ai_state = FieldMonsterAiState::Idle;
             m.pursuit_suppressed = true;
         }
     }
@@ -1516,7 +1566,7 @@ impl Pal4Scene {
         else {
             return;
         };
-        m.pursuing = false;
+        m.ai_state = FieldMonsterAiState::Idle;
         match outcome {
             super::combat::BattleOutcome::Victory => {
                 m.defeated = true;
@@ -1582,7 +1632,7 @@ impl Pal4Scene {
                         cur_pos,
                         m.facing_rad,
                     );
-                    m.pursuing = false;
+                    m.ai_state = FieldMonsterAiState::Idle;
                     triggered_idx = Some(idx);
                 }
                 continue;
@@ -1596,7 +1646,7 @@ impl Pal4Scene {
             // Forward sight cone (~195°) + close 360° awareness ring.
             let in_sight = dist <= m.alert_radius * 0.45
                 || (dist <= m.alert_radius && monster_dot >= -0.15)
-                || (m.pursuing && dist <= m.alert_radius * 1.15);
+                || (m.ai_state == FieldMonsterAiState::Chasing && dist <= m.alert_radius * 1.15);
 
             if !m.pursuit_suppressed
                 && can_trigger_encounter
@@ -1604,7 +1654,7 @@ impl Pal4Scene {
                 && in_sight
                 && dist_from_home <= leash
             {
-                m.pursuing = true;
+                m.ai_state = FieldMonsterAiState::Chasing;
                 m.patrol_target = None;
                 let step = (m.max_pursuit_speed * delta_sec).min(dist);
                 if dist > 1e-3 {
@@ -1620,7 +1670,14 @@ impl Pal4Scene {
                         .set_position(&next)
                         .look_at(&Vec3::new(leader_pos.x, cur_pos.y, leader_pos.z));
                 }
-            } else if m.pursuing {
+            } else if matches!(
+                m.ai_state,
+                FieldMonsterAiState::Chasing | FieldMonsterAiState::Returning
+            ) {
+                // Lost sight or exceeded leash: transition to `Returning` (`state == 2` in
+                // `pal4_dump.exe` `0x433bff`) so it no longer joins chain battles while walking
+                // back to `home_position`.
+                m.ai_state = FieldMonsterAiState::Returning;
                 let rdx = m.home_position.x - cur_pos.x;
                 let rdz = m.home_position.z - cur_pos.z;
                 let rdist = (rdx * rdx + rdz * rdz).sqrt();
@@ -1629,7 +1686,7 @@ impl Pal4Scene {
                         .transform()
                         .borrow_mut()
                         .set_position(&m.home_position);
-                    m.pursuing = false;
+                    m.ai_state = FieldMonsterAiState::Idle;
                 } else {
                     let step = (m.max_pursuit_speed * 0.7 * delta_sec).min(rdist);
                     let nx = rdx / rdist;
@@ -1702,30 +1759,28 @@ impl Pal4Scene {
         let mut source_monster_names = vec![self.field_monsters[primary_idx].name.clone()];
         let mut chain_waves: Vec<Vec<i32>> = Vec::new();
 
-        // Pull nearby active non-scripted field monster groups within
+        // Pull nearby chasing non-scripted field monster groups within
         // `primary.chain_radius` (`mstInfo.mst` `+0x3c`, `pal4_dump.exe`
-        // `0x434020..0x434216`) into sequential chain-battle waves (`连战`).
+        // `0x434020..0x434216`, requiring `[other + 0x6e0] == 1` chasing)
+        // into sequential chain-battle waves (`连战`).
         for (idx, other) in self.field_monsters.iter_mut().enumerate() {
-            if idx == primary_idx
-                || chain_waves.len() >= 3
-                || other.defeated
-                || !other.entity.visible()
-                || other.pursuit_suppressed
-                || other.has_script_func
-                || other.flee_cooldown_sec > 0.0
-                || other.monster_ids.is_empty()
-            {
+            if idx == primary_idx || chain_waves.len() >= 3 {
                 continue;
             }
             let pos = other.entity.transform().borrow().position();
-            if (pos.y - primary_pos.y).abs() > FIELD_MONSTER_HEIGHT_TOLERANCE {
-                continue;
-            }
-            let cdx = pos.x - primary_pos.x;
-            let cdz = pos.z - primary_pos.z;
-            let cdist = (cdx * cdx + cdz * cdz).sqrt();
-            if cdist <= chain_radius {
-                other.pursuing = false;
+            if can_join_chain_battle(
+                other.ai_state,
+                other.entity.visible(),
+                other.defeated,
+                other.pursuit_suppressed,
+                other.has_script_func,
+                other.flee_cooldown_sec,
+                !other.monster_ids.is_empty(),
+                primary_pos,
+                pos,
+                chain_radius,
+            ) {
+                other.ai_state = FieldMonsterAiState::Idle;
                 source_monster_names.push(other.name.clone());
                 chain_waves.push(other.monster_ids.iter().copied().take(6).collect());
             }
@@ -2445,6 +2500,89 @@ mod tests {
         let assigned2 =
             assign_monster_formation_slots(&[2501, 2502, 2503], &[None, Some(4), Some(99)]);
         assert_eq!(assigned2, vec![(2502, 4), (2501, 0), (2503, 1)]);
+    }
+
+    #[test]
+    fn chain_battle_requires_chasing_state_and_bounds() {
+        let primary = Vec3::new(0.0, 0.0, 0.0);
+        let near = Vec3::new(100.0, 0.0, 0.0);
+
+        // Native `0x43406f..0x434078`: only Chasing (1) monsters join; Idle (0)
+        // and Returning (2) are excluded even inside `chain_radius`.
+        assert!(can_join_chain_battle(
+            FieldMonsterAiState::Chasing,
+            true,
+            false,
+            false,
+            false,
+            0.0,
+            true,
+            primary,
+            near,
+            200.0,
+        ));
+        assert!(!can_join_chain_battle(
+            FieldMonsterAiState::Idle,
+            true,
+            false,
+            false,
+            false,
+            0.0,
+            true,
+            primary,
+            near,
+            200.0,
+        ));
+        assert!(!can_join_chain_battle(
+            FieldMonsterAiState::Returning,
+            true,
+            false,
+            false,
+            false,
+            0.0,
+            true,
+            primary,
+            near,
+            200.0,
+        ));
+        // Scripted monsters (`0x43408f`), vertical elevation gap (>160), and
+        // monsters outside `chain_radius` are also excluded.
+        assert!(!can_join_chain_battle(
+            FieldMonsterAiState::Chasing,
+            true,
+            false,
+            false,
+            true,
+            0.0,
+            true,
+            primary,
+            near,
+            200.0,
+        ));
+        assert!(!can_join_chain_battle(
+            FieldMonsterAiState::Chasing,
+            true,
+            false,
+            false,
+            false,
+            0.0,
+            true,
+            primary,
+            Vec3::new(100.0, 200.0, 0.0),
+            200.0,
+        ));
+        assert!(!can_join_chain_battle(
+            FieldMonsterAiState::Chasing,
+            true,
+            false,
+            false,
+            false,
+            0.0,
+            true,
+            primary,
+            Vec3::new(250.0, 0.0, 0.0),
+            200.0,
+        ));
     }
 
     /// A minimal placeholder `GobEntry` for tests that only exercise
