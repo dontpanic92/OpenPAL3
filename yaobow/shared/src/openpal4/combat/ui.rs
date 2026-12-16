@@ -13,7 +13,7 @@ use super::{
     battle::BattleSimulation,
     cegui_layouts::{
         draw_layout_filtered, draw_named_widget, find_window_rect, CeguiButtonState,
-        CombatCeguiLayouts,
+        CombatCeguiLayouts, ScreenRect,
     },
     presentation::{CombatPresentation, PopupKind, VfxKind},
     settlement::{BattleSettlement, CombatGrade},
@@ -640,7 +640,9 @@ pub fn render_combat_hud(
                 ui.fill_rect(bx, by, bx + bw, by + 34.0, 0.06, 0.08, 0.14, 0.85);
                 ui.fill_rect(bx, by, bx + bw, by + 2.0, 0.85, 0.72, 0.32, 0.95);
             }
-            ui.text_at_size(bx + 18.0, by + 8.0, 18.0, 1.0, 0.94, 0.72, 1.0, banner);
+            let est_w = (banner.chars().count() as f32 * 16.0).min(bw - 24.0);
+            let tx = bx + ((bw - est_w) * 0.5).max(12.0);
+            ui.text_at_size(tx, by + 9.0, 18.0, 1.0, 0.94, 0.72, 1.0, banner);
         }
     }
 
@@ -1883,7 +1885,7 @@ fn render_command_panel(
         }
         CommandSubmenu::Magic => {
             let magic_layout = hud.layouts.as_ref().and_then(|l| l.magic_select.as_ref());
-            let (sx, sy, sw, sh, desc_rect) = if let Some(ml) = magic_layout {
+            let (list_rect, desc_rect, using_cegui) = if let Some(ml) = magic_layout {
                 draw_layout_filtered(ui, ml, w, h, |n| {
                     n.starts_with("Edit")
                         || n == "List"
@@ -1892,6 +1894,12 @@ fn render_command_panel(
                             "BtnWater" | "BtnFire" | "BtnThunder" | "BtnAir" | "BtnEarth"
                         )
                 });
+                if let Some(badge) = find_window_rect(ml, "anniu-shu", w, h) {
+                    if badge.contains(mx, my) && clicked {
+                        hud.set_submenu(CommandSubmenu::Root);
+                        return None;
+                    }
+                }
                 // Native 5-element filter tabs (`BtnWater`..`BtnEarth`).
                 let elem_btns = [
                     ("BtnWater", 0usize),
@@ -1918,41 +1926,42 @@ fn render_command_panel(
                     }
                 }
                 let r = find_window_rect(ml, "List", w, h)
-                    .or_else(|| find_window_rect(ml, "WinSelect1", w, h));
+                    .or_else(|| find_window_rect(ml, "WinSelect1", w, h))
+                    .unwrap_or(ScreenRect {
+                        x: x0 + 8.0,
+                        y: h - 206.0,
+                        w: 234.0,
+                        h: 186.0,
+                    });
                 let dr = find_window_rect(ml, "EditDescription", w, h);
-                let (x, y, rw, rh) = r
-                    .map(|r| (r.x, r.y - 26.0, r.w.max(250.0), (r.h + 26.0).max(200.0)))
-                    .unwrap_or((x0, h - 234.0, 250.0, 220.0));
-                (x, y, rw, rh, dr)
+                (r, dr, true)
             } else {
-                (x0, h - 234.0, 250.0, 220.0, None)
+                let r = ScreenRect {
+                    x: x0 + 8.0,
+                    y: h - 206.0,
+                    w: 234.0,
+                    h: 186.0,
+                };
+                ui.fill_rect(x0, h - 234.0, x0 + 250.0, h - 14.0, 0.05, 0.08, 0.14, 0.86);
+                ui.text_at_small(x0 + 8.0, h - 228.0, 0.65, 0.88, 1.0, 1.0, "选择仙术");
+                if draw_button(
+                    ui,
+                    x0 + 188.0,
+                    h - 230.0,
+                    54.0,
+                    20.0,
+                    "返回",
+                    mx,
+                    my,
+                    clicked,
+                    true,
+                    false,
+                ) {
+                    hud.set_submenu(CommandSubmenu::Root);
+                    return None;
+                }
+                (r, None, false)
             };
-            ui.fill_rect(sx, sy, sx + sw, sy + sh, 0.05, 0.08, 0.14, 0.86);
-            let title = match hud.magic_element_filter {
-                Some(0) => "选择仙术 · 水",
-                Some(1) => "选择仙术 · 火",
-                Some(2) => "选择仙术 · 雷",
-                Some(3) => "选择仙术 · 风",
-                Some(4) => "选择仙术 · 土",
-                _ => "选择仙术 · 全部",
-            };
-            ui.text_at_small(sx + 8.0, sy + 6.0, 0.65, 0.88, 1.0, 1.0, title);
-            if draw_button(
-                ui,
-                sx + sw - 62.0,
-                sy + 4.0,
-                54.0,
-                20.0,
-                "返回",
-                mx,
-                my,
-                clicked,
-                true,
-                false,
-            ) {
-                hud.set_submenu(CommandSubmenu::Root);
-                return None;
-            }
             let sealed = actor.has_status(StatusKind::Seal);
             let entries: Vec<(i32, String, bool, i32, String)> = actor
                 .magics
@@ -1978,10 +1987,10 @@ fn render_command_panel(
                 .collect();
             let (picked_idx, hovered_idx) = render_scrollable_list(
                 ui,
-                sx + 8.0,
-                sy + 28.0,
-                sw - 16.0,
-                (sh - 34.0).max(56.0),
+                list_rect.x,
+                list_rect.y,
+                list_rect.w,
+                list_rect.h.max(56.0),
                 &row_labels,
                 &mut hud.submenu_scroll,
                 mx,
@@ -1992,7 +2001,9 @@ fn render_command_panel(
             if let (Some(dr), Some(hi)) = (desc_rect, hovered_idx) {
                 let desc = &entries[hi].4;
                 if !desc.is_empty() {
-                    ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.07, 0.12, 0.82);
+                    if !using_cegui {
+                        ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.07, 0.12, 0.82);
+                    }
                     ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.90, 0.94, 0.98, 1.0, desc);
                 }
             }
@@ -2017,36 +2028,51 @@ fn render_command_panel(
         }
         CommandSubmenu::Stunt => {
             let stunt_layout = hud.layouts.as_ref().and_then(|l| l.stunt_select.as_ref());
-            let (sx, sy, sw, sh, desc_rect) = if let Some(sl) = stunt_layout {
+            let (list_rect, desc_rect, using_cegui) = if let Some(sl) = stunt_layout {
                 draw_layout_filtered(ui, sl, w, h, |n| n.starts_with("Edit") || n == "List");
+                if let Some(badge) = find_window_rect(sl, "anniu-shu", w, h) {
+                    if badge.contains(mx, my) && clicked {
+                        hud.set_submenu(CommandSubmenu::Root);
+                        return None;
+                    }
+                }
                 let r = find_window_rect(sl, "List", w, h)
-                    .or_else(|| find_window_rect(sl, "WinSelect", w, h));
+                    .or_else(|| find_window_rect(sl, "WinSelect", w, h))
+                    .unwrap_or(ScreenRect {
+                        x: x0 + 8.0,
+                        y: h - 186.0,
+                        w: 234.0,
+                        h: 166.0,
+                    });
                 let dr = find_window_rect(sl, "EditDescription", w, h);
-                let (x, y, rw, rh) = r
-                    .map(|r| (r.x, r.y - 26.0, r.w.max(250.0), (r.h + 26.0).max(200.0)))
-                    .unwrap_or((x0, h - 214.0, 250.0, 200.0));
-                (x, y, rw, rh, dr)
+                (r, dr, true)
             } else {
-                (x0, h - 214.0, 250.0, 200.0, None)
+                let r = ScreenRect {
+                    x: x0 + 8.0,
+                    y: h - 186.0,
+                    w: 234.0,
+                    h: 166.0,
+                };
+                ui.fill_rect(x0, h - 214.0, x0 + 250.0, h - 14.0, 0.08, 0.07, 0.12, 0.86);
+                ui.text_at_small(x0 + 8.0, h - 208.0, 1.0, 0.80, 0.45, 1.0, "选择特技");
+                if draw_button(
+                    ui,
+                    x0 + 188.0,
+                    h - 210.0,
+                    54.0,
+                    20.0,
+                    "返回",
+                    mx,
+                    my,
+                    clicked,
+                    true,
+                    false,
+                ) {
+                    hud.set_submenu(CommandSubmenu::Root);
+                    return None;
+                }
+                (r, None, false)
             };
-            ui.fill_rect(sx, sy, sx + sw, sy + sh, 0.08, 0.07, 0.12, 0.86);
-            ui.text_at_small(sx + 8.0, sy + 6.0, 1.0, 0.80, 0.45, 1.0, "选择特技");
-            if draw_button(
-                ui,
-                sx + sw - 62.0,
-                sy + 4.0,
-                54.0,
-                20.0,
-                "返回",
-                mx,
-                my,
-                clicked,
-                true,
-                false,
-            ) {
-                hud.set_submenu(CommandSubmenu::Root);
-                return None;
-            }
             let forbidden_status = actor.has_status(StatusKind::Forbidden);
             let entries: Vec<(i32, String, bool, i32, String)> = actor
                 .stunts
@@ -2069,10 +2095,10 @@ fn render_command_panel(
                 .collect();
             let (picked_idx, hovered_idx) = render_scrollable_list(
                 ui,
-                sx + 8.0,
-                sy + 28.0,
-                sw - 16.0,
-                (sh - 34.0).max(56.0),
+                list_rect.x,
+                list_rect.y,
+                list_rect.w,
+                list_rect.h.max(56.0),
                 &row_labels,
                 &mut hud.submenu_scroll,
                 mx,
@@ -2083,7 +2109,9 @@ fn render_command_panel(
             if let (Some(dr), Some(hi)) = (desc_rect, hovered_idx) {
                 let desc = &entries[hi].4;
                 if !desc.is_empty() {
-                    ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.06, 0.05, 0.10, 0.82);
+                    if !using_cegui {
+                        ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.06, 0.05, 0.10, 0.82);
+                    }
                     ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.96, 0.92, 0.86, 1.0, desc);
                 }
             }
@@ -2111,12 +2139,18 @@ fn render_command_panel(
                 .layouts
                 .as_ref()
                 .and_then(|l| l.property_select.as_ref());
-            let (sx, sy, sw, sh, desc_rect) = if let Some(pl) = prop_layout {
+            let (list_rect, desc_rect, using_cegui) = if let Some(pl) = prop_layout {
                 draw_layout_filtered(ui, pl, w, h, |n| {
                     n.starts_with("Edit")
                         || n == "List"
                         || matches!(n, "BtnCure" | "BtnAuxiliary" | "BtnAttackable")
                 });
+                if let Some(badge) = find_window_rect(pl, "anniu-shu", w, h) {
+                    if badge.contains(mx, my) && clicked {
+                        hud.set_submenu(CommandSubmenu::Root);
+                        return None;
+                    }
+                }
                 // Native 3-category filter tabs (`BtnCure`, `BtnAuxiliary`, `BtnAttackable`).
                 let cat_btns = [("BtnCure", 0i32), ("BtnAuxiliary", 2), ("BtnAttackable", 1)];
                 for (btn_name, cat) in cat_btns {
@@ -2137,39 +2171,42 @@ fn render_command_panel(
                     }
                 }
                 let r = find_window_rect(pl, "List", w, h)
-                    .or_else(|| find_window_rect(pl, "WinSelect2", w, h));
+                    .or_else(|| find_window_rect(pl, "WinSelect2", w, h))
+                    .unwrap_or(ScreenRect {
+                        x: x0 + 8.0,
+                        y: h - 206.0,
+                        w: 234.0,
+                        h: 186.0,
+                    });
                 let dr = find_window_rect(pl, "EditDescription", w, h);
-                let (x, y, rw, rh) = r
-                    .map(|r| (r.x, r.y - 26.0, r.w.max(250.0), (r.h + 26.0).max(220.0)))
-                    .unwrap_or((x0, h - 234.0, 250.0, 220.0));
-                (x, y, rw, rh, dr)
+                (r, dr, true)
             } else {
-                (x0, h - 234.0, 250.0, 220.0, None)
+                let r = ScreenRect {
+                    x: x0 + 8.0,
+                    y: h - 206.0,
+                    w: 234.0,
+                    h: 186.0,
+                };
+                ui.fill_rect(x0, h - 234.0, x0 + 250.0, h - 14.0, 0.06, 0.09, 0.10, 0.86);
+                ui.text_at_small(x0 + 8.0, h - 228.0, 0.65, 0.95, 0.72, 1.0, "选择物品");
+                if draw_button(
+                    ui,
+                    x0 + 188.0,
+                    h - 230.0,
+                    54.0,
+                    20.0,
+                    "返回",
+                    mx,
+                    my,
+                    clicked,
+                    true,
+                    false,
+                ) {
+                    hud.set_submenu(CommandSubmenu::Root);
+                    return None;
+                }
+                (r, None, false)
             };
-            ui.fill_rect(sx, sy, sx + sw, sy + sh, 0.06, 0.09, 0.10, 0.86);
-            let title = match hud.item_category_filter {
-                Some(0) => "选择物品 · 恢复",
-                Some(1) => "选择物品 · 攻击",
-                Some(2) => "选择物品 · 辅助",
-                _ => "选择物品 · 全部",
-            };
-            ui.text_at_small(sx + 8.0, sy + 6.0, 0.65, 0.95, 0.72, 1.0, title);
-            if draw_button(
-                ui,
-                sx + sw - 62.0,
-                sy + 4.0,
-                54.0,
-                20.0,
-                "返回",
-                mx,
-                my,
-                clicked,
-                true,
-                false,
-            ) {
-                hud.set_submenu(CommandSubmenu::Root);
-                return None;
-            }
             let role_slot = actor.role_slot.unwrap_or(0);
             let entries: Vec<(i32, String, bool, i32, String)> = sim
                 .gameplay
@@ -2205,10 +2242,10 @@ fn render_command_panel(
                 .collect();
             let (picked_idx, hovered_idx) = render_scrollable_list(
                 ui,
-                sx + 8.0,
-                sy + 28.0,
-                sw - 16.0,
-                (sh - 34.0).max(56.0),
+                list_rect.x,
+                list_rect.y,
+                list_rect.w,
+                list_rect.h.max(56.0),
                 &row_labels,
                 &mut hud.submenu_scroll,
                 mx,
@@ -2219,7 +2256,9 @@ fn render_command_panel(
             if let (Some(dr), Some(hi)) = (desc_rect, hovered_idx) {
                 let desc = &entries[hi].4;
                 if !desc.is_empty() {
-                    ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.08, 0.09, 0.82);
+                    if !using_cegui {
+                        ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.08, 0.09, 0.82);
+                    }
                     ui.text_at_small(dr.x + 6.0, dr.y + 4.0, 0.88, 0.96, 0.90, 1.0, desc);
                 }
             }
@@ -2245,8 +2284,12 @@ fn render_command_panel(
         CommandSubmenu::Swap => {
             let panel_h = 170.0;
             let y0 = h - panel_h - 14.0;
-            ui.fill_rect(x0, y0, x0 + 250.0, y0 + panel_h, 0.05, 0.08, 0.14, 0.94);
-            ui.text_at_small(x0 + 8.0, y0 + 6.0, 0.72, 0.92, 1.0, 1.0, "选择替补角色");
+            if let Some(ch) = hud.chrome.as_ref() {
+                ch.draw_nine_slice(ui, x0, y0, x0 + 250.0, y0 + panel_h, "zhandoukuang", 45.0, 17.0);
+            } else {
+                ui.fill_rect(x0, y0, x0 + 250.0, y0 + panel_h, 0.05, 0.08, 0.14, 0.94);
+            }
+            ui.text_at_small(x0 + 14.0, y0 + 10.0, 0.72, 0.92, 1.0, 1.0, "选择替补角色");
             if draw_button(
                 ui,
                 x0 + 188.0,
@@ -2297,11 +2340,24 @@ fn render_command_panel(
         CommandSubmenu::SelectTarget(_) => {
             let panel_h = 74.0;
             let y0 = h - panel_h - 14.0;
-            ui.fill_rect(x0, y0, x0 + 230.0, y0 + panel_h, 0.12, 0.10, 0.06, 0.92);
-            ui.fill_rect(x0, y0, x0 + 230.0, y0 + 2.0, 1.0, 0.82, 0.25, 1.0);
+            if let Some(ch) = hud.chrome.as_ref() {
+                ch.draw_nine_slice(
+                    ui,
+                    x0,
+                    y0,
+                    x0 + 230.0,
+                    y0 + panel_h,
+                    "zhandoukuanggold",
+                    45.0,
+                    25.0,
+                );
+            } else {
+                ui.fill_rect(x0, y0, x0 + 230.0, y0 + panel_h, 0.12, 0.10, 0.06, 0.92);
+                ui.fill_rect(x0, y0, x0 + 230.0, y0 + 2.0, 1.0, 0.82, 0.25, 1.0);
+            }
             ui.text_at_small(
-                x0 + 10.0,
-                y0 + 10.0,
+                x0 + 16.0,
+                y0 + 14.0,
                 1.0,
                 0.92,
                 0.65,
