@@ -346,9 +346,14 @@ fn execute_single_skill(
             }
         }
 
-        // 9105: Elemental poison / periodic status (`status_id` 7..11, `mutex=39`).
+        // 9105: Water/Wind/Earth poison (`pal4_dump.exe` `0x0057f220`):
+        // `p[1] == 1` (`7045`, `17006` WaterPoison) sets HP recovery multiplier (`vtable[+0x38](2, p[0])`,
+        // `0.0` = blocks HP healing); `p[1] == 3` (`7048` WindPoison, `17010` EarthPoison) sets MP
+        // recovery multiplier (`vtable[+0x38](3, p[0])`, `0.0` = blocks MP recovery). No periodic DoT.
         9105 => {
             let kind = status_kind_from_id(skill.status);
+            let mode = p[1] as i32;
+            let mult = p[0];
             for &tid in targets {
                 let Some(tgt_snap) = sim.combatant(tid).cloned() else {
                     continue;
@@ -363,6 +368,12 @@ fn execute_single_skill(
                 if !sim.rng.chance(eff_prob) {
                     continue;
                 }
+                let mut stat_deltas = BTreeMap::new();
+                if mode == 1 {
+                    stat_deltas.insert("HEAL_HP_MULT".to_string(), mult);
+                } else if mode == 3 {
+                    stat_deltas.insert("HEAL_MP_MULT".to_string(), mult);
+                }
                 let status = ActiveStatus {
                     skill_id,
                     status_id: skill.status,
@@ -373,7 +384,8 @@ fn execute_single_skill(
                     } else {
                         skill.duration
                     },
-                    periodic_hp_ratio: -0.10,
+                    stat_deltas,
+                    periodic_hp_ratio: 0.0,
                     ..Default::default()
                 };
                 attach_status(sim, tid, status, events);
@@ -620,14 +632,20 @@ fn execute_single_skill(
             }
         }
 
-        // 9115: Summon monsters (`p[1], p[2]`, `p[3], p[4]`, ... = `(monster_id, count)`).
+        // 9115: Summon monsters (`pal4_dump.exe` `0x0057f700`):
+        // counts alive allies on caster's side; only summons when `(alive_allies as f32) <= p[0]`,
+        // then spawns all 4 `(monster_id, count)` pairs `(p[1], p[2]) .. (p[7], p[8])`.
         9115 => {
-            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
-            if !sim.rng.chance(prob) {
+            let alive_allies = sim
+                .combatants
+                .iter()
+                .filter(|c| c.side == caster.side && c.alive())
+                .count();
+            if (alive_allies as f32) > p[0] {
                 return;
             }
             let mut spawned_ids = Vec::new();
-            for pair in [(1, 2), (3, 4), (5, 6)] {
+            for pair in [(1, 2), (3, 4), (5, 6), (7, 8)] {
                 let monster_id = p[pair.0] as i32;
                 let count = p[pair.1] as usize;
                 if monster_id <= 0 || count == 0 {
@@ -1185,7 +1203,8 @@ fn check_transform_condition(
     }
 }
 
-/// Directly executes a `9118` skill's HP/MP/Rage delta without re-attaching a timed status.
+/// Directly executes a `9118` skill's HP/MP/Rage delta without re-attaching a timed status
+/// (`pal4_dump.exe` `0x0057fbe0` + `0x005806f0` + `0x0057c190`).
 /// Used both for instant `9118` skills and when a timed triggered status (`ESTT_ON_ATTACK`,
 /// `ESTT_HITTED_BY_*`) fires its effect.
 pub(super) fn apply_9118_direct(
@@ -1203,8 +1222,8 @@ pub(super) fn apply_9118_direct(
         for start in [3, 6] {
             let stat_code = p[start] as i32;
             let amount = p[start + 1];
-            let proportional = p[start + 2] == 4.0;
-            if stat_code == 0 || amount == 0.0 {
+            let mode = p[start + 2] as i32;
+            if stat_code == 0 || (amount == 0.0 && mode != 2) {
                 continue;
             }
             if let Some(tgt) = sim.combatant_mut(tid) {
@@ -1213,14 +1232,17 @@ pub(super) fn apply_9118_direct(
                     if was_dead && amount <= 0.0 {
                         continue;
                     }
-                    let delta = if proportional {
-                        (tgt.stats.max_hp as f32 * amount).round() as i32
-                    } else {
-                        amount.round() as i32
+                    let raw_delta = match mode {
+                        1 => tgt.hp as f32 * amount,
+                        2 => amount - tgt.hp as f32,
+                        3 | 4 => tgt.effective_max_hp() as f32 * amount,
+                        _ => amount,
                     };
+                    let scaled = raw_delta * tgt.heal_hp_mult();
+                    let delta = scaled.round() as i32;
                     if delta < 0 {
                         sim.apply_damage(tid, -delta, None, events);
-                    } else {
+                    } else if delta > 0 {
                         let applied = tgt.apply_hp_delta(delta);
                         let new_hp = tgt.hp;
                         let is_player = tgt.side == CombatSide::Player;
@@ -1234,17 +1256,22 @@ pub(super) fn apply_9118_direct(
                         }
                     }
                 } else if stat_code == 6 && tgt.alive() {
-                    let delta = if proportional {
-                        (tgt.stats.max_mp as f32 * amount).round() as i32
-                    } else {
-                        amount.round() as i32
+                    let raw_delta = match mode {
+                        1 => tgt.mp as f32 * amount,
+                        2 => amount - tgt.mp as f32,
+                        3 | 4 => tgt.effective_max_mp() as f32 * amount,
+                        _ => amount,
                     };
-                    let applied = tgt.apply_mp_delta(delta);
-                    events.push(CombatEvent::MpChanged {
-                        target: tid,
-                        delta: applied,
-                        new_mp: tgt.mp,
-                    });
+                    let scaled = raw_delta * tgt.heal_mp_mult();
+                    let delta = scaled.round() as i32;
+                    if delta != 0 {
+                        let applied = tgt.apply_mp_delta(delta);
+                        events.push(CombatEvent::MpChanged {
+                            target: tid,
+                            delta: applied,
+                            new_mp: tgt.mp,
+                        });
+                    }
                 } else if stat_code == 4 && tgt.alive() {
                     let delta = amount.round() as i32;
                     tgt.add_rage(delta);
@@ -2335,5 +2362,125 @@ mod tests {
         execute_skill_chain(&mut sim, 0, 7625, None, 0.0, &[3], &mut events, 0);
         assert!(!sim.combatant(3).unwrap().alive());
         assert_eq!(sim.combatant(0).unwrap().hp, caster_hp_before);
+    }
+
+    #[test]
+    fn skill_9105_heal_block_and_9115_ally_threshold_match_binary() {
+        let mut gp = GameplayCatalog::default();
+        // 7045 WaterPoison: 9105 p=[0.0, 1.0] -> blocks HP healing (heal_hp_mult=0.0).
+        gp.skills.insert(
+            7045,
+            SkillDefinition {
+                kind: 0,
+                function: 9105,
+                trigger: 1,
+                duration: 4,
+                parameters: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 39,
+                status: 7,
+            },
+        );
+        // 7048 WindPoison: 9105 p=[0.0, 3.0] -> blocks MP recovery (heal_mp_mult=0.0).
+        gp.skills.insert(
+            7048,
+            SkillDefinition {
+                kind: 0,
+                function: 9105,
+                trigger: 1,
+                duration: 4,
+                parameters: [0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 39,
+                status: 10,
+            },
+        );
+        // 7200: 9118 heal +300 HP, +50 MP.
+        gp.skills.insert(
+            7200,
+            SkillDefinition {
+                kind: 0,
+                function: 9118,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 0.0, 0.0, 2.0, 300.0, 0.0, 6.0, 50.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 7681: 9115 summon when alive_allies <= 1.0 (p[7]=9901, p[8]=1 tests 4th pair).
+        gp.skills.insert(
+            7681,
+            SkillDefinition {
+                kind: 0,
+                function: 9115,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9901.0, 1.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            9901,
+            crate::openpal4::combat::catalog::MonsterDefinition {
+                id: 9901,
+                name: "Summoned".to_string(),
+                ..Default::default()
+            },
+        );
+
+        let mut p0 = make_unit(0, CombatSide::Player, 1000);
+        p0.hp = 400;
+        p0.mp = 20;
+        let e0 = make_unit(1, CombatSide::Enemy, 500);
+        let e1 = make_unit(2, CombatSide::Enemy, 500);
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(catalog),
+            vec![p0, e0, e1],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+
+        // WaterPoison (7045) blocks HP healing from 7200 while still allowing MP recovery.
+        execute_skill_chain(&mut sim, 1, 7045, None, 0.0, &[0], &mut events, 0);
+        execute_skill_chain(&mut sim, 0, 7200, None, 0.0, &[0], &mut events, 0);
+        assert_eq!(sim.combatant(0).unwrap().hp, 400);
+        assert_eq!(sim.combatant(0).unwrap().mp, 70);
+
+        // AirPoison (7048, same mutex 39) replaces WaterPoison -> blocks MP (stays 70),
+        // restores heal_hp_mult=1.0, and AirPoison's 0x56b2a0 decorator reverses +300 heal into -300 (400 -> 100).
+        execute_skill_chain(&mut sim, 1, 7048, None, 0.0, &[0], &mut events, 0);
+        execute_skill_chain(&mut sim, 0, 7200, None, 0.0, &[0], &mut events, 0);
+        assert_eq!(sim.combatant(0).unwrap().hp, 100);
+        assert_eq!(sim.combatant(0).unwrap().mp, 70);
+
+        // 9115 with p[0]=1.0 must NOT summon when 2 enemies are alive.
+        execute_skill_chain(&mut sim, 1, 7681, None, 0.0, &[1], &mut events, 0);
+        assert_eq!(
+            sim.combatants
+                .iter()
+                .filter(|c| c.side == CombatSide::Enemy && c.alive())
+                .count(),
+            2
+        );
+
+        // Kill e1 -> alive_allies == 1 <= p[0]=1.0 -> summons from 4th pair (p[7], p[8]).
+        sim.combatant_mut(2).unwrap().hp = 0;
+        execute_skill_chain(&mut sim, 1, 7681, None, 0.0, &[1], &mut events, 0);
+        assert_eq!(
+            sim.combatants
+                .iter()
+                .filter(|c| c.side == CombatSide::Enemy && c.alive())
+                .count(),
+            2
+        );
+        assert!(sim.combatants.iter().any(|c| c.monster_id == Some(9901)));
     }
 }

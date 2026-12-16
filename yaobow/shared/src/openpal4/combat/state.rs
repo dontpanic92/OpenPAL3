@@ -32,17 +32,17 @@ pub enum BattlePhase {
 /// Canonical PAL4 combat status effects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StatusKind {
-    Bound,         // 定: cannot act or advance ATB
-    Seal,          // 封: cannot cast magic
-    Forbidden,     // 禁: cannot use stunts
-    Sleep,         // 眠: cannot act, wakes on physical hit
-    Mad,           // 狂: forced basic attack on random enemy
-    Disorder,      // 乱: forced basic attack on random combatant
-    WaterPoison,   // 水毒
-    FirePoison,    // 火毒
-    ThunderPoison, // 雷毒
-    AirPoison,     // 风毒
-    EarthPoison,   // 土毒
+    Bound,          // 定: cannot act or advance ATB
+    Seal,           // 封: cannot cast magic
+    Forbidden,      // 禁: cannot use stunts
+    Sleep,          // 眠: cannot act, wakes on physical hit
+    Mad,            // 狂: forced basic attack on random enemy
+    Disorder,       // 乱: forced basic attack on random combatant
+    WaterPoison,    // 水毒
+    FirePoison,     // 火毒
+    ThunderPoison,  // 雷毒
+    AirPoison,      // 风毒
+    EarthPoison,    // 土毒
     ImmunePhysical, // 壁: immune to physical damage
     ImmuneMagic,    // 界: immune to magic damage
     ReflectMagic,   // 镜: reflects magic damage back to caster
@@ -412,6 +412,26 @@ impl Combatant {
         (self.stats.max_mp + self.status_delta("CA_MAX_MP").round() as i32).max(0)
     }
 
+    /// HP recovery multiplier (`cbActor::vtable[+0x28](2)`): defaults to `1.0`,
+    /// overridden to `0.0` by WaterPoison (`9105` with `p[1] == 1`).
+    pub fn heal_hp_mult(&self) -> f32 {
+        self.statuses
+            .iter()
+            .rev()
+            .find_map(|s| s.stat_deltas.get("HEAL_HP_MULT").copied())
+            .unwrap_or(1.0)
+    }
+
+    /// MP recovery multiplier (`cbActor::vtable[+0x28](3)`): defaults to `1.0`,
+    /// overridden to `0.0` by Wind/EarthPoison (`9105` with `p[1] == 3`).
+    pub fn heal_mp_mult(&self) -> f32 {
+        self.statuses
+            .iter()
+            .rev()
+            .find_map(|s| s.stat_deltas.get("HEAL_MP_MULT").copied())
+            .unwrap_or(1.0)
+    }
+
     pub fn effective_additional_rage(&self) -> i32 {
         (self.atk_added_rage + self.status_delta("CA_ADDITIONAL_RAGE").round() as i32).max(0)
     }
@@ -459,9 +479,7 @@ impl Combatant {
             "CA_ATTACK_AIR_ADDITIONAL",
             "CA_ATTACK_EARTH_ADDITIONAL",
         ];
-        std::array::from_fn(|i| {
-            self.stats.add_elem[i] + self.status_delta(KEYS[i]).round() as i32
-        })
+        std::array::from_fn(|i| self.stats.add_elem[i] + self.status_delta(KEYS[i]).round() as i32)
     }
 
     pub fn effective_extract(&self) -> [f32; 6] {
