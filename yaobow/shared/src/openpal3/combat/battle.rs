@@ -609,6 +609,11 @@ pub struct BattleState {
     favor_deltas: [i32; 5],
     /// Native `0xbfdb71..=0xbfdb77`: per-bead charges for `6119..=6125` (initialized to 3 at `0x40be1d`).
     spirit_bead_charges: [u8; 7],
+    /// Native PAL3A `CBStageScene + 0x3ec / + 0x3f0` (`0x504429`, `0x4f378d`):
+    /// active Five-Spirit Arena Element (`0=None, 1=Water, 2=Fire, 3=Wind, 4=Thunder, 5=Earth`)
+    /// and owner force (`0=None, 1=Ally, 2=Enemy`).
+    five_lineup_element: u8,
+    five_lineup_owner: u8,
     combined_actions: Option<(
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
@@ -647,6 +652,8 @@ impl BattleState {
             protect_target: None,
             favor_deltas: [0; 5],
             spirit_bead_charges: [3; 7],
+            five_lineup_element: 0,
+            five_lineup_owner: 0,
             combined_actions: None,
             game: crate::GameType::PAL3,
         }
@@ -654,6 +661,61 @@ impl BattleState {
 
     pub(crate) fn game(&self) -> crate::GameType {
         self.game
+    }
+
+    pub fn five_lineup_element(&self) -> u8 {
+        self.five_lineup_element
+    }
+
+    pub fn five_lineup_owner(&self) -> u8 {
+        self.five_lineup_owner
+    }
+
+    /// Native PAL3A `0x504429` / `0x4f378d`: set the active Five-Spirit Arena Element (`0..=5`)
+    /// and owning side (`0=None, 1=Ally, 2=Enemy`).
+    pub fn set_five_lineup(&mut self, element: u8, owner: u8) {
+        self.five_lineup_element = if element <= 5 { element } else { 0 };
+        self.five_lineup_owner = if self.five_lineup_element == 0 {
+            0
+        } else {
+            owner.min(2)
+        };
+    }
+
+    /// Native PAL3A `0x504440`: element countered by the active Five-Spirit Arena Element
+    /// (`1 Water -> 5 Earth`, `2 Fire -> 1 Water`, `3 Wind -> 4 Thunder`,
+    /// `4 Thunder -> 2 Fire`, `5 Earth -> 3 Wind`).
+    pub fn five_lineup_counter_element(element: u8) -> u8 {
+        match element {
+            1 => 5,
+            2 => 1,
+            3 => 4,
+            4 => 2,
+            5 => 3,
+            _ => 0,
+        }
+    }
+
+    /// Native PAL3A `0x4d09ad..0x4d0a39` & `0x5115b8`: when an enemy-owned Five-Spirit Field
+    /// is active (`owner == 2`), the matching single-element tab in `CBMagicWindow` is disabled.
+    pub fn disabled_spell_tab(&self) -> Option<usize> {
+        if self.game != crate::GameType::PAL3A || self.five_lineup_owner != 2 {
+            return None;
+        }
+        match self.five_lineup_element {
+            1 => Some(0), // water
+            2 => Some(1), // fire
+            3 => Some(3), // wind
+            4 => Some(2), // thunder
+            5 => Some(4), // earth
+            _ => None,
+        }
+    }
+
+    /// Native PAL3A `0x4d09f1..0x4d0a39`: next single-element tab when the remembered tab
+    /// is disabled by an enemy-owned Five-Spirit Field (`0->1, 1->2, 2->3, 3->4, 4->0`).
+    pub fn next_enabled_spell_tab(disabled_tab: usize) -> usize {
+        (disabled_tab + 1) % 5
     }
 
     pub(crate) fn set_game(&mut self, game: crate::GameType) {
@@ -2754,6 +2816,17 @@ impl BattleState {
         publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
     ) -> SpellReport {
         let spell = data.magic(spell_id).unwrap();
+        // Native PAL3A `0x4f2a20..0x4f2a7f` -> `0x4f378d`: single-element spell cast updates
+        // the active Five-Spirit Arena Element and owner (`1=Ally`, `2=Enemy`).
+        if self.game == crate::GameType::PAL3A {
+            let elem_count = spell.elements.iter().filter(|&&e| e).count();
+            if elem_count == 1
+                && let Some(idx) = spell.elements.iter().position(|&e| e)
+            {
+                let owner = if source < 5 { 1 } else { 2 };
+                self.set_five_lineup(idx as u8 + 1, owner);
+            }
+        }
         let level = self.actor(source).unwrap().level;
         let formation = self.actor(source).unwrap().formation;
         let mut report = SpellReport {
@@ -2857,13 +2930,23 @@ impl BattleState {
                 } else {
                     enemy_spell_delta(level, spell.resource_amounts[0], &mut self.rng)
                 };
-                let delta = match spell.resource_modes[0] {
+                let mut delta = match spell.resource_modes[0] {
                     1 => {
                         let max_hp = self.actors[target].as_ref().unwrap().vitals.maximum.hp;
                         ((i64::from(max_hp) * i64::from(raw_delta)) / 100) as i32
                     }
                     _ => raw_delta,
                 };
+                // Native PAL3A `0x4eaf86..0x4eafde`: spell element countered by the active
+                // Five-Spirit Arena Element halves its delta (`edi += edi / -2`).
+                if self.game == crate::GameType::PAL3A && self.five_lineup_element != 0 {
+                    let counter = Self::five_lineup_counter_element(self.five_lineup_element);
+                    for (idx, &present) in spell.elements.iter().enumerate() {
+                        if present && (idx as u8 + 1) == counter {
+                            delta += delta / -2;
+                        }
+                    }
+                }
                 self.apply_hp_with_notices(target, delta, source as i32, visible[target], publish)
             } else {
                 0

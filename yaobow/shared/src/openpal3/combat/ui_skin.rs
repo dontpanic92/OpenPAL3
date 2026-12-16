@@ -47,11 +47,16 @@ struct TimelineArtwork {
     markers: HashMap<String, ComRc<ISprite>>,
 }
 
+/// Native PAL3A `0x5ebeb4..0x5ebec4` (`0x50cad0..0x50cb14`):
+/// Five-Spirit Arena Element badge rect `(x=744, y=81, w=45, h=60)`.
+pub(super) const FIVE_LINEUP_BADGE_RECT: [f32; 4] = [744., 81., 789., 141.];
+
 struct SpellArtwork {
     panel: ComRc<ISprite>,
     skill_panel: ComRc<ISprite>,
     item_panel: ComRc<ISprite>,
     tabs: [[ComRc<ISprite>; 2]; 6],
+    disabled_tabs: [Option<ComRc<ISprite>>; 5],
     item_tabs: [[ComRc<ISprite>; 2]; 3],
     scroll: [ComRc<ISprite>; 10],
     selection: ComRc<ISprite>,
@@ -267,6 +272,7 @@ pub(crate) struct BattleUiSkin {
     background: ComRc<ISprite>,
     buttons: [[ComRc<ISprite>; 4]; 9],
     magic_sword: Option<[ComRc<ISprite>; 3]>,
+    five_lineup_badges: Option<[[ComRc<ISprite>; 5]; 2]>,
     portraits: [ComRc<ISprite>; 5],
     hud: HudArtwork,
     timeline: TimelineArtwork,
@@ -354,6 +360,28 @@ impl BattleUiSkin {
                 load("control/mj2")?,
             ]),
             GameType::PAL3A => None,
+            _ => unreachable!(),
+        };
+        // Native PAL3A `0x55e9cc..0x55e9f4`: element 1..=5 (Water, Fire, Wind, Thunder, Earth)
+        // maps to `{w,e}_sx{0,1,3,2,4}.tga`.
+        let five_lineup_badges = match game {
+            GameType::PAL3A => Some([
+                ["w_sx0", "w_sx1", "w_sx3", "w_sx2", "w_sx4"]
+                    .into_iter()
+                    .map(|name| load(&format!("control/{name}")))
+                    .collect::<Result<Vec<_>>>()?
+                    .try_into()
+                    .ok()
+                    .unwrap(),
+                ["e_sx0", "e_sx1", "e_sx3", "e_sx2", "e_sx4"]
+                    .into_iter()
+                    .map(|name| load(&format!("control/{name}")))
+                    .collect::<Result<Vec<_>>>()?
+                    .try_into()
+                    .ok()
+                    .unwrap(),
+            ]),
+            GameType::PAL3 => None,
             _ => unreachable!(),
         };
         let mut markers = HashMap::new();
@@ -507,6 +535,17 @@ impl BattleUiSkin {
                     .try_into()
                     .ok()
                     .unwrap(),
+                disabled_tabs: match game {
+                    GameType::PAL3A => super::spell_selection::TABS[..5]
+                        .iter()
+                        .map(|name| Ok(Some(load(&format!("control/MagicList/un{name}0"))?)))
+                        .collect::<Result<Vec<_>>>()?
+                        .try_into()
+                        .ok()
+                        .unwrap(),
+                    GameType::PAL3 => std::array::from_fn(|_| None),
+                    _ => unreachable!(),
+                },
                 item_tabs: super::spell_selection::ITEM_TABS
                     .iter()
                     .map(|name| {
@@ -545,6 +584,7 @@ impl BattleUiSkin {
             background: load("control/back")?,
             buttons: buttons.try_into().ok().unwrap(),
             magic_sword,
+            five_lineup_badges,
             portraits: portraits.try_into().ok().unwrap(),
             textures,
         })
@@ -642,17 +682,42 @@ impl BattleUiSkin {
             });
     }
 
+    pub(super) fn five_lineup_badge(&self, ui: &imgui::Ui, element: u8, owner: u8) {
+        let Some(badges) = &self.five_lineup_badges else {
+            return;
+        };
+        if !(1..=5).contains(&element) || !(1..=2).contains(&owner) {
+            return;
+        }
+        let sprite = &badges[(owner - 1) as usize][(element - 1) as usize];
+        let [w, h] = ui.io().display_size;
+        let sx = w / 800.;
+        let sy = h / 600.;
+        let [l, t, r, b] = FIVE_LINEUP_BADGE_RECT;
+        self.image(
+            ui,
+            sprite,
+            [l * sx, t * sy, r * sx, b * sy],
+            [r - l, b - t],
+            u32::MAX,
+        );
+    }
+
     pub(super) fn spell_tabs_input(
         &self,
         ui: &imgui::Ui,
         scale: f32,
         logical_click: bool,
+        disabled_tab: Option<usize>,
     ) -> Option<usize> {
         let mut clicked = None;
         for (tab, name) in super::spell_selection::TABS.iter().enumerate() {
             let x = 40. + tab as f32 * 32.;
             ui.set_cursor_pos([x * scale, 27. * scale]);
             ui.invisible_button(format!("##spell-tab-{name}"), [32. * scale; 2]);
+            if disabled_tab == Some(tab) {
+                continue;
+            }
             if logical_click
                 && ui.is_item_hovered_with_flags(
                     imgui::ItemHoveredFlags::ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM
@@ -669,7 +734,13 @@ impl BattleUiSkin {
         clicked
     }
 
-    pub(super) fn spell_panel(&self, ui: &imgui::Ui, scale: f32, selected: usize) {
+    pub(super) fn spell_panel(
+        &self,
+        ui: &imgui::Ui,
+        scale: f32,
+        selected: usize,
+        disabled_tab: Option<usize>,
+    ) {
         let origin = ui.window_pos();
         self.image(
             ui,
@@ -685,9 +756,16 @@ impl BattleUiSkin {
         );
         for tab in 0..super::spell_selection::TABS.len() {
             let x = 40. + tab as f32 * 32.;
+            let sprite = if disabled_tab == Some(tab)
+                && let Some(Some(disabled)) = self.spells.disabled_tabs.get(tab)
+            {
+                disabled
+            } else {
+                &self.spells.tabs[tab][usize::from(tab == selected)]
+            };
             self.image(
                 ui,
-                &self.spells.tabs[tab][usize::from(tab == selected)],
+                sprite,
                 [
                     origin[0] + x * scale,
                     origin[1] + 27. * scale,

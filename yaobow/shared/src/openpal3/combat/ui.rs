@@ -1185,6 +1185,11 @@ impl BattleUi {
             std::array::from_fn(|tab| super::spell_scroll::SpellScroll::new(groups[tab].len(), 0));
         self.spell_first = Default::default();
         self.spell_hover = Default::default();
+        if let Some(disabled) = commands.battle().disabled_spell_tab()
+            && self.spell_tabs[source] == disabled
+        {
+            self.spell_tabs[source] = super::battle::BattleState::next_enabled_spell_tab(disabled);
+        }
         true
     }
 
@@ -2258,6 +2263,11 @@ impl BattleUi {
             let selected = self.selected_scene_labels(commands);
             let markers = self.timeline.markers(commands.battle(), selected, self.now);
             skin.timeline(ui, &self.models, &markers);
+            skin.five_lineup_badge(
+                ui,
+                commands.battle().five_lineup_element(),
+                commands.battle().five_lineup_owner(),
+            );
         }
         cancelling && self.source.is_none()
     }
@@ -4046,9 +4056,12 @@ impl BattleUi {
                 Condition::Always,
             )
             .build(|| {
+                let disabled_tab = commands.battle().disabled_spell_tab();
                 if let Some(input) = input {
                     if let Some(skin) = &self.skin {
-                        if let Some(tab) = skin.spell_tabs_input(ui, scale, input.clicked) {
+                        if let Some(tab) =
+                            skin.spell_tabs_input(ui, scale, input.clicked, disabled_tab)
+                        {
                             self.audio.push(super::audio_playback::AudioCue {
                                 name: "wa001".into(),
                             });
@@ -4063,8 +4076,10 @@ impl BattleUi {
                         for (tab, label) in ["水", "火", "雷", "风", "土", "双"].iter().enumerate()
                         {
                             ui.set_cursor_pos([(40. + tab as f32 * 32.) * scale, 27. * scale]);
+                            let _disabled = ui.begin_disabled(disabled_tab == Some(tab));
                             ui.button(label);
-                            if input.clicked
+                            if disabled_tab != Some(tab)
+                                && input.clicked
                                 && ui.is_item_hovered_with_flags(
                                     imgui::ItemHoveredFlags::ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM
                                         | if ui.io().want_capture_mouse {
@@ -4108,7 +4123,7 @@ impl BattleUi {
                     if canceled || !self.selecting_spell {
                         return;
                     }
-                    skin.spell_panel(ui, scale, tab);
+                    skin.spell_panel(ui, scale, tab, disabled_tab);
                 }
                 self.render_spell_menu_rows(ui, commands, tab, rows, root, list, mouse, scale);
             });

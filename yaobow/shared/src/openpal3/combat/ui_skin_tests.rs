@@ -220,8 +220,9 @@ fn shipped_spell_tabs_paint_the_new_selection_on_the_activation_frame() {
                                 ui,
                                 scale,
                                 logical_click && step["enabled"] == true,
+                                None,
                             );
-                            skin.spell_panel(ui, scale, clicked.unwrap_or(selected));
+                            skin.spell_panel(ui, scale, clicked.unwrap_or(selected), None);
                         }
                     });
                 if let Some(tab) = clicked {
@@ -1368,7 +1369,7 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
         .position([280.0, 225.0], imgui::Condition::Always)
         .size([249.0, 206.0], imgui::Condition::Always)
         .build(|| {
-            skin.spell_panel(ui, 1.0, 0);
+            skin.spell_panel(ui, 1.0, 1, Some(0));
         });
     ui.window("PAL3A skills check")
         .position([535.0, 237.0], imgui::Condition::Always)
@@ -1445,6 +1446,8 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
         _ => String::new(),
     });
     skin.timeline(ui, &models, &[]);
+    skin.five_lineup_badge(ui, 1, 1);
+    skin.five_lineup_badge(ui, 3, 2);
     skin.enemy_statuses(ui, battle.actor(0).unwrap(), [400, 220]);
     skin.dialog_bubble(ui, [400.0, 200.0], 0, "测试对话", 255);
     skin.spell_names(ui, [Some(301), None]);
@@ -1566,4 +1569,45 @@ fn pal3_vs_pal3a_lineup_protect_and_magic_sword_layout_parity() {
     pal3a_battle.set_game(GameType::PAL3A);
     let pal3a_commands = BattleCommands::new(pal3a_battle);
     assert!(!BattleUi::magic_sword_button_visible(&pal3a_commands, 0));
+}
+
+#[test]
+fn pal3a_five_lineup_element_counter_and_disabled_spell_tab_parity() {
+    use crate::openpal3::combat::{battle::BattleState, timeline::Opening};
+
+    // Native PAL3A `0x504440`: Water->Earth, Fire->Water, Wind->Thunder, Thunder->Fire, Earth->Wind.
+    assert_eq!(BattleState::five_lineup_counter_element(0), 0);
+    assert_eq!(BattleState::five_lineup_counter_element(1), 5);
+    assert_eq!(BattleState::five_lineup_counter_element(2), 1);
+    assert_eq!(BattleState::five_lineup_counter_element(3), 4);
+    assert_eq!(BattleState::five_lineup_counter_element(4), 2);
+    assert_eq!(BattleState::five_lineup_counter_element(5), 3);
+
+    let mut battle = BattleState::new(std::array::from_fn(|_| None), Opening::Normal, 1, 0);
+    battle.set_five_lineup(1, 2);
+    // PAL3 never disables spell tabs for Five-Spirit Field.
+    assert_eq!(battle.disabled_spell_tab(), None);
+
+    battle.set_game(GameType::PAL3A);
+    // Enemy-owned Five-Spirit Field (`owner == 2`) disables matching tab (`0x5115b8`).
+    for (element, expected_tab, expected_next) in [
+        (1, 0, 1), // Water -> Fire
+        (2, 1, 2), // Fire -> Thunder
+        (3, 3, 4), // Wind -> Earth
+        (4, 2, 3), // Thunder -> Wind
+        (5, 4, 0), // Earth -> Water
+    ] {
+        battle.set_five_lineup(element, 2);
+        assert_eq!(battle.disabled_spell_tab(), Some(expected_tab));
+        assert_eq!(
+            BattleState::next_enabled_spell_tab(expected_tab),
+            expected_next
+        );
+        // Ally-owned Five-Spirit Field (`owner == 1`) does not disable player spell tabs.
+        battle.set_five_lineup(element, 1);
+        assert_eq!(battle.disabled_spell_tab(), None);
+    }
+
+    // Native PAL3A `0x5ebeb4..0x5ebec4` badge rect.
+    assert_eq!(FIVE_LINEUP_BADGE_RECT, [744., 81., 789., 141.]);
 }
