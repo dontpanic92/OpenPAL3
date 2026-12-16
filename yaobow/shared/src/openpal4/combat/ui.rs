@@ -3622,6 +3622,9 @@ fn status_icon_sprite(status: &ActiveStatus) -> Option<&'static str> {
         StatusKind::ImmunePhysical => Some("bi"),
         StatusKind::ImmuneMagic => Some("jie"),
         StatusKind::ReflectMagic => Some("jin"),
+        StatusKind::Conceal => Some("ying"),
+        StatusKind::MagicAbsorb => Some("ning"),
+        StatusKind::ImmunePoison => Some("bi2"),
         StatusKind::StatMod => {
             if let Some((key, &val)) = status.stat_deltas.iter().next() {
                 let up = val >= 0.0;
@@ -3802,6 +3805,9 @@ fn short_status(kind: StatusKind) -> &'static str {
         StatusKind::ImmunePhysical => "[物免]",
         StatusKind::ImmuneMagic => "[法免]",
         StatusKind::ReflectMagic => "[反弹]",
+        StatusKind::Conceal => "[隐]",
+        StatusKind::MagicAbsorb => "[宁]",
+        StatusKind::ImmunePoison => "[辟]",
         StatusKind::StatMod => "[增减]",
     }
 }

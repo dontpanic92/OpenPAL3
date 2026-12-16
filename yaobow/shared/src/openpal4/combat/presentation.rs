@@ -2280,6 +2280,9 @@ fn status_label(kind: StatusKind) -> &'static str {
         StatusKind::ImmunePhysical => "物免",
         StatusKind::ImmuneMagic => "法免",
         StatusKind::ReflectMagic => "反弹",
+        StatusKind::Conceal => "隐身",
+        StatusKind::MagicAbsorb => "法吸",
+        StatusKind::ImmunePoison => "辟毒",
         StatusKind::StatMod => "状态变化",
     }
 }

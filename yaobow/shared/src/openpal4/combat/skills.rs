@@ -43,22 +43,29 @@ pub fn hitted_by_element_trigger(element: usize) -> Option<i32> {
 }
 
 /// Maps `Pal4db.db::Skill.STATUS_ID` to a canonical `StatusKind`.
+///
+/// Matches the 1-based `STATUS_ID` table in `pal4_dump.exe` (`ResetCombatIcon`
+/// `0x54ab80..0x54b600`, `getStatusIconId` `0x588090`, and the status decorator
+/// factory `0x56d120..0x56d6a0`).
 pub fn status_kind_from_id(status_id: i32) -> StatusKind {
     match status_id {
-        1 => StatusKind::Bound,
-        2 => StatusKind::Seal,
-        3 => StatusKind::Forbidden,
-        4 => StatusKind::Sleep,
-        5 => StatusKind::Mad,
-        6 => StatusKind::Disorder,
-        7 => StatusKind::WaterPoison,
-        8 => StatusKind::FirePoison,
-        9 => StatusKind::ThunderPoison,
-        10 => StatusKind::AirPoison,
-        11 => StatusKind::EarthPoison,
-        12 => StatusKind::ImmunePhysical,
-        13 => StatusKind::ImmuneMagic,
-        14 => StatusKind::ReflectMagic,
+        1 => StatusKind::Bound,          // ding (定)
+        2 => StatusKind::Seal,           // feng (封)
+        3 => StatusKind::Forbidden,      // jing (禁)
+        4 => StatusKind::Sleep,          // mian (眠)
+        5 => StatusKind::Disorder,       // luan (乱)
+        6 => StatusKind::Mad,            // kuang (狂)
+        7 => StatusKind::WaterPoison,    // shui (水毒)
+        8 => StatusKind::FirePoison,     // huo (火毒)
+        9 => StatusKind::ThunderPoison,  // lei (雷毒)
+        10 => StatusKind::AirPoison,     // fen (风毒)
+        11 => StatusKind::EarthPoison,   // tu (土毒)
+        12 => StatusKind::ReflectMagic,  // jin (镜)
+        13 => StatusKind::ImmunePhysical,// bi (壁)
+        14 => StatusKind::ImmuneMagic,   // jie (界)
+        15 => StatusKind::Conceal,       // ying (隐)
+        16 => StatusKind::MagicAbsorb,   // ning (宁)
+        17 => StatusKind::ImmunePoison,  // bi2 (辟)
         _ => StatusKind::StatMod,
     }
 }
@@ -198,6 +205,9 @@ fn execute_single_skill(
                 if !tgt_snap.alive() {
                     continue;
                 }
+                if kind.is_poison() && tgt_snap.has_status(StatusKind::ImmunePoison) {
+                    continue;
+                }
                 let eff_prob =
                     (prob * (1.0 - immunity_for_status(&tgt_snap, kind))).clamp(0.0, 1.0);
                 if !sim.rng.chance(eff_prob) {
@@ -254,6 +264,9 @@ fn execute_single_skill(
                     continue;
                 };
                 if !tgt_snap.alive() {
+                    continue;
+                }
+                if kind.is_poison() && tgt_snap.has_status(StatusKind::ImmunePoison) {
                     continue;
                 }
                 let eff_prob = (1.0 - immunity_for_status(&tgt_snap, kind)).clamp(0.0, 1.0);
@@ -432,12 +445,17 @@ fn execute_single_skill(
             }
         }
 
-        // 9111: Temporary physical/magic immunity shield.
+        // 9111: Temporary physical/magic immunity or special shield (`pal4_dump.exe` `0x57f540`).
         9111 => {
             let dur = if skill.duration > 0 {
                 skill.duration
             } else {
                 3
+            };
+            let kind = if skill.status > 0 {
+                status_kind_from_id(skill.status)
+            } else {
+                StatusKind::ImmunePhysical
             };
             for &tid in targets {
                 if !sim.combatant(tid).is_some_and(Combatant::alive) {
@@ -447,7 +465,7 @@ fn execute_single_skill(
                     skill_id,
                     status_id: skill.status,
                     mutex_id: skill.mutex,
-                    kind: StatusKind::ImmunePhysical,
+                    kind,
                     remaining_turns: dur,
                     ..Default::default()
                 };
@@ -551,7 +569,21 @@ fn execute_single_skill(
                     power,
                     &mut sim.rng,
                 );
-                if tgt.has_status(StatusKind::ReflectMagic) {
+                if tgt.has_status(StatusKind::MagicAbsorb) {
+                    // `Spec5` (`0x8476a8`, `0x56d030..0x56d090`): when struck by skill function
+                    // `9116`, HP loss is inverted into HP recovery (`cur_hp + |dmg|`).
+                    let heal = out.target_damage.max(0);
+                    if heal > 0 {
+                        if let Some(t) = sim.combatant_mut(tid) {
+                            let applied = t.apply_hp_delta(heal);
+                            events.push(CombatEvent::HpChanged {
+                                target: tid,
+                                delta: applied,
+                                new_hp: t.hp,
+                            });
+                        }
+                    }
+                } else if tgt.has_status(StatusKind::ReflectMagic) {
                     let died = sim.apply_damage(caster_id, out.target_damage, Some(tid), events);
                     if depth == 0 && !died && out.target_damage > 0 {
                         sim.fire_magic_hit_triggers(tid, caster_id, elem, events);
@@ -605,11 +637,7 @@ fn execute_single_skill(
             if skill.duration > 0 && skill.status > 0 {
                 let kind = status_kind_from_id(skill.status);
                 let ratio = if skill.trigger == ESTT_BOUT {
-                    if p[3] < 0.0 {
-                        p[3]
-                    } else {
-                        p[4]
-                    }
+                    if p[3] < 0.0 { p[3] } else { p[4] }
                 } else {
                     0.0
                 };
@@ -1229,5 +1257,84 @@ mod tests {
         // Second use: unpoisoned -> instant death!
         execute_skill_chain(&mut sim, 0, 7242, None, 0.0, &[0], &mut events, 0);
         assert!(!sim.combatant(0).unwrap().alive());
+    }
+
+    #[test]
+    fn status_id_mapping_and_special_decorators_15_16_17_match_pal4() {
+        assert_eq!(status_kind_from_id(5), StatusKind::Disorder);
+        assert_eq!(status_kind_from_id(6), StatusKind::Mad);
+        assert_eq!(status_kind_from_id(12), StatusKind::ReflectMagic);
+        assert_eq!(status_kind_from_id(13), StatusKind::ImmunePhysical);
+        assert_eq!(status_kind_from_id(14), StatusKind::ImmuneMagic);
+        assert_eq!(status_kind_from_id(15), StatusKind::Conceal);
+        assert_eq!(status_kind_from_id(16), StatusKind::MagicAbsorb);
+        assert_eq!(status_kind_from_id(17), StatusKind::ImmunePoison);
+
+        let mut gp = GameplayCatalog::default();
+        // 9116 magic nuke
+        gp.skills.insert(
+            5001,
+            SkillDefinition {
+                kind: 0,
+                trigger: 2,
+                duration: 0,
+                function: 9116,
+                parameters: [1.0, 0.0, 0.0, 50.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9105 water poison
+        gp.skills.insert(
+            5002,
+            SkillDefinition {
+                kind: 0,
+                trigger: 2,
+                duration: 3,
+                function: 9105,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 39,
+                status: 7,
+            },
+        );
+
+        let mut target = make_unit(1, CombatSide::Enemy, 200);
+        target.hp = 100;
+        target.statuses.push(ActiveStatus {
+            status_id: 16,
+            kind: StatusKind::MagicAbsorb,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+        target.statuses.push(ActiveStatus {
+            status_id: 17,
+            kind: StatusKind::ImmunePoison,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+        let mut concealed = make_unit(2, CombatSide::Enemy, 200);
+        concealed.statuses.push(ActiveStatus {
+            status_id: 15,
+            kind: StatusKind::Conceal,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+        assert!(!concealed.is_targetable());
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![make_unit(0, CombatSide::Player, 200), target, concealed],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        // Spec5 (MagicAbsorb): 9116 heals instead of damaging.
+        execute_skill_chain(&mut sim, 0, 5001, Some(1), 1.0, &[1], &mut events, 0);
+        assert!(sim.combatant(1).unwrap().hp > 100);
+        // Spec6 (ImmunePoison): 9105 poison is blocked.
+        execute_skill_chain(&mut sim, 0, 5002, None, 0.0, &[1], &mut events, 0);
+        assert!(!sim.combatant(1).unwrap().has_status(StatusKind::WaterPoison));
     }
 }

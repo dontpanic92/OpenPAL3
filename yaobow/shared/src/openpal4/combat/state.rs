@@ -43,10 +43,26 @@ pub enum StatusKind {
     ThunderPoison, // 雷毒
     AirPoison,     // 风毒
     EarthPoison,   // 土毒
-    ImmunePhysical,
-    ImmuneMagic,
-    ReflectMagic,
+    ImmunePhysical, // 壁: immune to physical damage
+    ImmuneMagic,    // 界: immune to magic damage
+    ReflectMagic,   // 镜: reflects magic damage back to caster
+    Conceal,        // 隐: untargetable (`Spec4` `0x847ee8` canBeTargeted -> false)
+    MagicAbsorb,    // 宁: 9116 magic damage heals HP instead (`Spec5` `0x8476a8`)
+    ImmunePoison,   // 辟: blocks 0x27 elemental poisons (`Spec6` `0x847d88`)
     StatMod,
+}
+
+impl StatusKind {
+    pub fn is_poison(self) -> bool {
+        matches!(
+            self,
+            Self::WaterPoison
+                | Self::FirePoison
+                | Self::ThunderPoison
+                | Self::AirPoison
+                | Self::EarthPoison
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -278,6 +294,12 @@ impl Combatant {
 
     pub fn alive(&self) -> bool {
         self.hp > 0 && !self.fled
+    }
+
+    /// Whether this actor can be targeted (`Spec4` / `Conceal` `0x847ee8` overrides
+    /// `canBeTargeted` at `0x56d000` to return `false`).
+    pub fn is_targetable(&self) -> bool {
+        self.alive() && !self.has_status(StatusKind::Conceal)
     }
 
     pub fn has_status(&self, kind: StatusKind) -> bool {

@@ -558,7 +558,7 @@ impl BattleSimulation {
         let candidates: Vec<CombatantId> = if disordered {
             self.combatants
                 .iter()
-                .filter(|c| c.alive() && c.id != actor_id)
+                .filter(|c| c.is_targetable() && c.id != actor_id)
                 .map(|c| c.id)
                 .collect()
         } else {
@@ -566,7 +566,11 @@ impl BattleSimulation {
                 CombatSide::Player => CombatSide::Enemy,
                 CombatSide::Enemy => CombatSide::Player,
             };
-            self.alive_ids(opp)
+            self.combatants
+                .iter()
+                .filter(|c| c.side == opp && c.is_targetable())
+                .map(|c| c.id)
+                .collect()
         };
         if candidates.is_empty() {
             return CombatCommand::Defend;
