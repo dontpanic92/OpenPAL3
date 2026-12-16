@@ -1607,6 +1607,10 @@ impl Pal4VmContext {
         std::mem::take(&mut self.pending_task_scripts)
     }
 
+    pub(crate) fn queue_task_script(&mut self, script: String) {
+        self.pending_task_scripts.push(script);
+    }
+
     fn prepare_traversal_controller(&self, entity: &ComRc<IEntity>) -> bool {
         use super::{object_component::Pal4ObjectComponent, scene::object_component};
         let Some(component) = object_component(entity) else {

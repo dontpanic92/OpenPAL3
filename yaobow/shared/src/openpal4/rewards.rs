@@ -141,6 +141,7 @@ impl Reward {
 pub(crate) enum RewardTask {
     Animation(String),
     Grant(Reward),
+    Script(String),
 }
 
 #[derive(Debug, Clone)]
@@ -236,6 +237,15 @@ impl ObjectRewards {
                                     return None;
                                 }
                                 tasks.push(match int(GobGomTaskProperty::TYPE, -1) {
+                                    2 if int(GobGomTaskProperty::SCRIPT_WAIT, 0) == 0 => {
+                                        let func = task
+                                            .get_property(GobGomTaskProperty::SCRIPT_FUNC)?
+                                            .value_string()?;
+                                        if func.is_empty() {
+                                            return None;
+                                        }
+                                        RewardTask::Script(func.to_owned())
+                                    }
                                     3 if int(GobGomTaskProperty::ACTION_TIME, 1) == 1 => {
                                         RewardTask::Animation(
                                             task.get_property(GobGomTaskProperty::ACTION_NAME)?
@@ -263,10 +273,17 @@ impl ObjectRewards {
                         }
                     }
                 }
-                if !tasks
+                let has_grant = tasks
                     .iter()
-                    .any(|task| matches!(task, RewardTask::Grant(_)))
-                {
+                    .any(|task| matches!(task, RewardTask::Grant(_)));
+                let is_script_chest = integer(GobFixedProperty::MARKER, 0) == 4
+                    && tasks
+                        .iter()
+                        .any(|task| matches!(task, RewardTask::Animation(_)))
+                    && tasks
+                        .iter()
+                        .any(|task| matches!(task, RewardTask::Script(_)));
+                if !has_grant && !is_script_chest {
                     return None;
                 }
             }
@@ -1083,6 +1100,89 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    #[ignore = "requires local PAL4 assets via PAL4_ASSET_ROOT"]
+    fn original_m14_script_chest_admits_animation_then_script_callback() {
+        use crate::scripting::angelscript::{AsInst, ScriptModule, disasm};
+        use fileformats::binrw::BinRead;
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let bytes = vfs
+            .read_to_end("/gamedata/scenedata/M14/1/GameObjs.gob")
+            .unwrap();
+        let gob = fileformats::pal4::gob::GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let index = gob
+            .entries
+            .iter()
+            .position(|entry| entry.name.to_string().unwrap() == "item209")
+            .unwrap();
+        let rewards =
+            ObjectRewards::from_entry(&gob.entries[index], gob.header.object_types[index]).unwrap();
+        let rewards = rewards.borrow();
+        assert!(rewards.plan.chest && rewards.plan.stored && !rewards.plan.disappear);
+        assert!(rewards.plan.opening_sound);
+        assert_eq!(rewards.progress.remaining, 1);
+        assert_eq!(rewards.plan.tasks.len(), 2);
+        assert!(
+            matches!(&rewards.plan.tasks[0], RewardTask::Animation(action) if action == "OM07")
+        );
+        assert!(matches!(&rewards.plan.tasks[1], RewardTask::Script(func) if func == "func7001"));
+
+        let module =
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/M14.csb").unwrap())
+                .unwrap();
+        let func = module
+            .functions
+            .iter()
+            .find(|f| f.name == "func7001")
+            .expect("M14.csb::func7001 must exist");
+        let global = super::super::scripting::create_context();
+        let calls: Vec<String> = disasm(func)
+            .iter()
+            .filter_map(|ins| match ins.inst {
+                AsInst::CallSys { function_index } => {
+                    let idx = function_index.checked_neg()?.checked_sub(1)? as usize;
+                    Some(global.functions()[idx].name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            vec!["string@", "giMSTBlendIn", "string@", "giMSTBlendIn"]
+        );
+
+        let mut waiting = gob.entries[index].clone();
+        for prop in &mut waiting.parameters {
+            if prop
+                .name()
+                .starts_with(GobMachineProperty::TASK_LIST_PREFIX)
+                && let GobProperty::GobPropertyObjectArray(array) = prop
+            {
+                for task in &mut array.0 {
+                    for tp in &mut task.properties {
+                        if let GobProperty::GobPropertyI32(p) = tp
+                            && p.name == GobGomTaskProperty::SCRIPT_WAIT
+                        {
+                            p.value = 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(ObjectRewards::from_entry(&waiting, gob.header.object_types[index]).is_none());
+
+        let mut non_chest = gob.entries[index].clone();
+        for prop in &mut non_chest.properties {
+            if let GobProperty::GobPropertyI32(p) = prop
+                && p.name == GobFixedProperty::MARKER
+            {
+                p.value = 0;
+            }
+        }
+        assert!(ObjectRewards::from_entry(&non_chest, gob.header.object_types[index]).is_none());
+    }
 }
 impl Pal4VmContext {
     pub(crate) fn start_object_reward(&mut self, entity: ComRc<IEntity>) -> bool {
@@ -1317,6 +1417,10 @@ impl Pal4VmContext {
                 if !rewards.plan.chest {
                     rewards.progress.next_task = None;
                 }
+            }
+            Some(RewardTask::Script(func)) => {
+                rewards.progress.next_task = Some(index + 1);
+                self.queue_task_script(func);
             }
             None => rewards.progress.next_task = None,
         }

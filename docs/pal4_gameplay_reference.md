@@ -7666,6 +7666,25 @@ cleanly. Live authenticated `M14/3` acceptance verified `ctrl_flat01`
 exhaustion (`HTTP 409` on re-interact), and zero error/panic log lines. Owned
 process, temporary save slot 98, and session artifacts were removed.
 
+### Clipped stored silent rollback (`Q04/Q04CY/MO003`) & script ambush chest (`M14/1/item209`)
+
+- **`Q04/Q04CY/MO003` (`[16, 0, 6]`):** Admitted in `mechanisms.rs` as a silent
+  non-floating rollback with `CLIP=1`, `STORE=1`, and `AUTO_DISAPPEAR=1` paired
+  with `RESEARCH_NUM=-1`. Native `GameObjectMachine::Update`
+  (`0x0059f0cb..0x0059f0f1`) only triggers disappearance when `research_num`
+  reaches `0`, so unlimited `RESEARCH_NUM=-1` never disappears. `CLIP=1`
+  non-floating motions start with `render_ready = false` until `scene.rs`
+  enables camera-clipping on the loaded mesh.
+- **`M14/1/item209` (`[3, 2]`):** Admitted in `rewards.rs` as a stored
+  (`STORE=1`, `RESEARCH_NUM=1`, `MARKER=4`) chest running `OM07` opening
+  animation followed by non-waiting `Task 2` (`script_wait=0`) callback
+  `M14.csb::func7001` via `Pal4VmContext::queue_task_script`.
+- **`giMSTBlendIn` (`0x5e6b10`) & `giMSTBlendOut` (`0x5e6920`):** Implemented
+  in `scripting/world.rs` matching `giNPCBlendIn`/`giNPCBlendOut`: `giMSTBlendIn`
+  immediately shows/enables the named field monster (`set_monster_visible`) and
+  optionally yields for `duration` when `sync != 0`; `giMSTBlendOut` yields for
+  `duration` (when `sync != 0`) and hides/disables the field monster.
+
 ## Combat system (native binary verification)
 
 Clean-room inspection of `Pal4db.db`, `combatDb.db`, and `pal4_dump.exe`

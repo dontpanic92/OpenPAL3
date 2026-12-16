@@ -21,7 +21,7 @@ use super::{
     object_component::Pal4ObjectComponent,
     platform_motion::{SequentialMotion, SequentialProgress},
     quake_motion::{QuakeMotion, QuakeMotionProgress},
-    scene::{object_armature, object_component, play_object_animation, TAG_OBJECT},
+    scene::{TAG_OBJECT, object_armature, object_component, play_object_animation},
     vm_context::Pal4VmContext,
 };
 
@@ -514,7 +514,7 @@ impl ObjectMotion {
         };
         Some(RefCell::new(Self {
             initial_transform,
-            render_ready: true,
+            render_ready: floating || entry_integer(entry, Fixed::CLIP, 0) == 0,
             target: if rotating {
                 position
             } else {
@@ -1060,9 +1060,12 @@ impl ObjectMotion {
                 && saved.return_start.is_none_or(finite)
                 && saved.outbound_rotation.is_none_or(finite)
                 && saved.return_rotation.is_none_or(finite)
-                && (rollback.yaw.is_none()
-                    || (saved.outbound_start.is_some() == saved.outbound_rotation.is_some()
-                        && saved.return_start.is_some() == saved.return_rotation.is_some()))
+                && if rollback.yaw.is_some() {
+                    saved.outbound_start.is_some() == saved.outbound_rotation.is_some()
+                        && saved.return_start.is_some() == saved.return_rotation.is_some()
+                } else {
+                    saved.outbound_rotation.is_none() && saved.return_rotation.is_none()
+                }
                 && (saved.return_start.is_none() || saved.outbound_start.is_some());
             let clocks_valid = |tasks: &[MotionTaskClock; 3], movement: usize| {
                 tasks.iter().enumerate().all(|(index, task)| {
@@ -1681,7 +1684,7 @@ impl ObjectTimer {
         module: &crate::scripting::angelscript::ScriptModule,
         scene: &ComRc<radiance::comdef::IScene>,
     ) -> bool {
-        use crate::scripting::angelscript::{disasm, AsInst};
+        use crate::scripting::angelscript::{AsInst, disasm};
         let global = super::scripting::create_context();
         self.tasks.iter().all(|task| match &task.kind {
             TimerTaskKind::Wait { .. } => true,
@@ -2573,16 +2576,18 @@ fn supports_simple_motion_entry(entry: &GobEntry, kind: u32, floating: bool) -> 
     let Ok(research_fn) = entry.research_function.to_string() else {
         return false;
     };
+    let research_num = entry_integer(entry, Fixed::RESEARCH_NUM, -1);
+    let auto_disappear = entry_integer(entry, Fixed::AUTO_DISAPPEAR, 0);
     !((!floating && kind != GobObjectType::MACHINE)
         || !research_fn.is_empty()
         || (!floating
-            && entry
-                .parameters
-                .iter()
-                .any(|p| p.name().starts_with("PAL4_GAMEOBJECT_float")))
+            && entry.parameters.iter().any(|p| {
+                p.name().starts_with("PAL4_GAMEOBJECT_float")
+                    || p.name() == "PAL4_GameObject-obstacle"
+            }))
         || (floating && !super::platforms::supported_metadata(entry))
-        || (!floating && entry_integer(entry, Fixed::CLIP, 0) != 0)
-        || (!floating && entry_integer(entry, Fixed::AUTO_DISAPPEAR, 0) != 0)
+        || (!floating && !matches!(entry_integer(entry, Fixed::CLIP, 0), 0 | 1))
+        || (!floating && auto_disappear != 0 && !(auto_disappear == 1 && research_num == -1))
         || entry_integer(entry, Fixed::VALIDFOR, -1) != -1
         || entry_integer(entry, Fixed::MARKER, 0) != 0)
 }
@@ -2675,7 +2680,7 @@ fn build_rollback_program(
         != Some(6)
         || task_scalar(task, Task::EXPT_TIME) != Some(0.)
         || !sound.is_empty()
-        || (entry_integer(entry, Fixed::STORE, 0) != 0 && !(floating && combined))
+        || !matches!(entry_integer(entry, Fixed::STORE, 0), 0 | 1)
         || (floating && !combined && (entry.rotation[0] != 0. || entry.rotation[2] != 0.))
         || (combined && entry.rotation.iter().any(|angle| !angle.is_finite()))
     {

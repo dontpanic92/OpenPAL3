@@ -576,13 +576,51 @@ fn obj_blend(vm: &mut ScriptVm<Pal4VmContext>, out: bool) -> Pal4FunctionState {
 }
 
 pub(super) fn mst_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_mst_file_str:i32,_blend_out_time:f32,_blend_out :i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, mst_file_str: i32, blend_out_time: f32, sync: i32);
+    let name = get_str(vm, mst_file_str as usize).unwrap_or_default();
+    if sync != 0 {
+        let mut time = blend_out_time;
+        Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
+            if time <= 0.0 || vm.vm_context().fast_forward() {
+                vm.vm_context
+                    .scene
+                    .borrow_mut()
+                    .set_monster_visible(&name, false);
+                ContinuationState::Completed
+            } else {
+                time -= delta_sec;
+                ContinuationState::Loop
+            }
+        }))
+    } else {
+        vm.vm_context
+            .scene
+            .borrow_mut()
+            .set_monster_visible(&name, false);
+        Pal4FunctionState::Completed
+    }
 }
 
 pub(super) fn mst_blend_in(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_mst_file_str:i32,_blend_in_time:f32,_blend_in :i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, mst_file_str: i32, blend_in_time: f32, sync: i32);
+    let name = get_str(vm, mst_file_str as usize).unwrap_or_default();
+    vm.vm_context
+        .scene
+        .borrow_mut()
+        .set_monster_visible(&name, true);
+    if sync != 0 {
+        let mut time = blend_in_time;
+        Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
+            if time <= 0.0 || vm.vm_context().fast_forward() {
+                ContinuationState::Completed
+            } else {
+                time -= delta_sec;
+                ContinuationState::Loop
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
 }
 
 pub(super) fn gob_movment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

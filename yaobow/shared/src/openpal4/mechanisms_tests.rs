@@ -209,15 +209,17 @@ fn original_rotation_doors_capture_yaw_preserve_placement_and_restore_every_tick
         assert!(!completed.running());
         assert!(!completed.start(&reloaded));
         motion.cancel();
-        assert!(motion
-            .linear
-            .as_ref()
-            .unwrap()
-            .yaw
-            .as_ref()
-            .unwrap()
-            .start
-            .is_none());
+        assert!(
+            motion
+                .linear
+                .as_ref()
+                .unwrap()
+                .yaw
+                .as_ref()
+                .unwrap()
+                .start
+                .is_none()
+        );
         let pose = *entity.transform().borrow().matrix();
         motion.advance(&entity, 100.);
         assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
@@ -869,11 +871,13 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
                 .position(|entry| entry.name.to_string().unwrap() == *target)
                 .unwrap();
             let entry = &gob.entries[index];
-            assert!(super::super::scene::continuous_rotation_speed(
-                entry,
-                gob.header.object_types[index],
-            )
-            .is_some());
+            assert!(
+                super::super::scene::continuous_rotation_speed(
+                    entry,
+                    gob.header.object_types[index],
+                )
+                .is_some()
+            );
             let entity = CoreEntity::create(target.clone(), true);
             let component = Pal4ObjectComponent::create(
                 entry.clone(),
@@ -1133,7 +1137,7 @@ fn original_forward_sequence_is_manual_reaches_both_waypoints_and_never_rolls_ba
 use super::super::{
     comdef::IPal4ObjectComponent,
     scene::Pal4Scene,
-    states::persistent_state::{Pal4PersistentState, PAL4_APP_NAME},
+    states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState},
 };
 use super::*;
 use radiance::{
@@ -1359,11 +1363,10 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
                 .iter()
                 .position(|entry| entry.name.to_string().unwrap() == switch.borrow().target)
                 .unwrap();
-            assert!(ObjectMotion::from_entry(
-                &gob.entries[target],
-                gob.header.object_types[target]
-            )
-            .is_some());
+            assert!(
+                ObjectMotion::from_entry(&gob.entries[target], gob.header.object_types[target])
+                    .is_some()
+            );
             let animation = format!(
                 "/{}{}.anm",
                 entry.folder.to_string().unwrap(),
@@ -1424,12 +1427,14 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
             assert!(scene.test_interaction(input(), 0).is_none());
             assert!(scene.reset_object(&entity.name()));
             for _ in 0..2 {
-                assert!(!component
-                    .switch
-                    .as_ref()
-                    .unwrap()
-                    .borrow_mut()
-                    .advance(1., false, false));
+                assert!(
+                    !component
+                        .switch
+                        .as_ref()
+                        .unwrap()
+                        .borrow_mut()
+                        .advance(1., false, false)
+                );
             }
         }
     }
@@ -2494,34 +2499,92 @@ fn original_silent_rollback_programs_return_linearly_and_reject_partial_variants
             motion.advance(&entity, 100.);
             assert!(!motion.running());
             found += 1;
-            for property_name in [Fixed::STORE, Fixed::CLIP] {
-                let mut unsupported = entry.clone();
-                for property in &mut unsupported.properties {
-                    if let GobProperty::GobPropertyI32(p) = property {
-                        if p.name == property_name {
-                            p.value = 1;
-                        }
+            let mut unsupported = entry.clone();
+            for property in &mut unsupported.properties {
+                if let GobProperty::GobPropertyI32(p) = property {
+                    if p.name == Fixed::AUTO_DISAPPEAR || p.name == Fixed::RESEARCH_NUM {
+                        p.value = 1;
                     }
                 }
-                assert!(
-                    ObjectMotion::from_entry(&unsupported, gob.header.object_types[index])
-                        .is_none()
-                );
             }
+            assert!(
+                ObjectMotion::from_entry(&unsupported, gob.header.object_types[index]).is_none()
+            );
         }
     }
     assert_eq!(found, 10);
-    for (scene_name, block, name) in [("M14", "3", "ctrl_flat01"), ("Q04", "Q04CY", "MO003")] {
+    // Q04/Q04CY/MO003 is the stored, clipped silent non-floating rollback with unlimited research.
+    {
         let bytes = vfs
-            .read_to_end(&format!(
-                "/gamedata/scenedata/{scene_name}/{block}/GameObjs.gob"
-            ))
+            .read_to_end("/gamedata/scenedata/Q04/Q04CY/GameObjs.gob")
             .unwrap();
         let gob = GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
         let index = gob
             .entries
             .iter()
-            .position(|e| e.name.to_string().unwrap() == name)
+            .position(|e| e.name.to_string().unwrap() == "MO003")
+            .unwrap();
+        let entry = &gob.entries[index];
+        let kind = gob.header.object_types[index];
+        let mut motion = ObjectMotion::from_entry(entry, kind).unwrap().into_inner();
+        assert!(motion.stored);
+        assert!(
+            !motion.render_ready,
+            "CLIP=1 starts gated until mesh clip succeeds"
+        );
+        let entity = CoreEntity::create("MO003".into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_matrix(motion.initial_transform);
+        assert!(!motion.start(&entity));
+        motion.render_ready = true;
+        assert!(motion.start(&entity));
+        let duration = motion.duration;
+        motion.advance(&entity, 0.01);
+        motion.advance(&entity, duration / 2.);
+        let mid_snap = motion.snapshot(&entity);
+        let mut restored = ObjectMotion::from_entry(entry, kind).unwrap().into_inner();
+        let restored_entity = CoreEntity::create("MO003".into(), true);
+        assert!(!restored.restore(&restored_entity, mid_snap.clone()));
+        restored.render_ready = true;
+        assert!(restored.restore(&restored_entity, mid_snap));
+        assert_eq!(
+            restored_entity.transform().borrow().matrix().floats(),
+            entity.transform().borrow().matrix().floats()
+        );
+        restored.advance(&restored_entity, duration / 2.);
+        for _ in 0..40 {
+            restored.advance(&restored_entity, 0.1);
+            if !restored.running() {
+                break;
+            }
+        }
+        assert!(!restored.running());
+        assert_eq!(
+            restored_entity.transform().borrow().matrix().floats(),
+            restored.initial_transform.floats()
+        );
+        let mut finite_disappear = entry.clone();
+        for property in &mut finite_disappear.properties {
+            if let GobProperty::GobPropertyI32(p) = property {
+                if p.name == Fixed::RESEARCH_NUM {
+                    p.value = 1;
+                }
+            }
+        }
+        assert!(ObjectMotion::from_entry(&finite_disappear, kind).is_none());
+    }
+    // M14/3/ctrl_flat01 is handled by TraversalController, not ObjectMotion.
+    {
+        let bytes = vfs
+            .read_to_end("/gamedata/scenedata/M14/3/GameObjs.gob")
+            .unwrap();
+        let gob = GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let index = gob
+            .entries
+            .iter()
+            .position(|e| e.name.to_string().unwrap() == "ctrl_flat01")
             .unwrap();
         assert!(
             ObjectMotion::from_entry(&gob.entries[index], gob.header.object_types[index]).is_none()
@@ -2625,9 +2688,10 @@ fn original_motion_metadata_reset_sound_and_unsupported_platforms() {
         assert_eq!(parsed.borrow().stored, stored);
         assert_eq!(parsed.borrow().sound.as_deref(), sound);
         if let Some(sound) = sound {
-            assert!(vfs
-                .read_to_end(&format!("/gamedata/PALSound/{sound}.wav"))
-                .is_ok());
+            assert!(
+                vfs.read_to_end(&format!("/gamedata/PALSound/{sound}.wav"))
+                    .is_ok()
+            );
             let mut unsupported = entry.clone();
             for property in &mut unsupported.parameters {
                 if let GobProperty::GobPropertyObjectArray(array) = property {
@@ -2782,9 +2846,10 @@ fn original_linear_platforms_restore_tasks_and_tilted_poses_and_reach_their_targ
         assert_eq!(original.sound.as_deref(), sound);
         assert_eq!(original.progress.remaining, -1);
         if let Some(sound) = sound {
-            assert!(vfs
-                .read_to_end(&format!("/gamedata/PALSound/{sound}.wav"))
-                .is_ok());
+            assert!(
+                vfs.read_to_end(&format!("/gamedata/PALSound/{sound}.wav"))
+                    .is_ok()
+            );
         }
         let entity = CoreEntity::create(name.into(), true);
         entity
