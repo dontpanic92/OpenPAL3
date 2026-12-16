@@ -38,8 +38,32 @@ pub enum SystemSubPanel {
 pub enum SystemUiAction {
     None,
     StartNewGame,
+    PlayMovie(u32),
     ReturnToTitle,
     ExitApp,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StartMenuConfig {
+    /// Selected option index for each of the 7 radio rows in `plnConfig`:
+    /// 0: Screen mode (2), 1: Resolution (3), 2: Shadow (2),
+    /// 3: Antialias/Effect (3), 4: Depth/Water (2),
+    /// 5: Control mode (2), 6: Camera speed (3).
+    radio: [usize; 7],
+    texture_quality: f32,
+    music_volume: f32,
+    sound_volume: f32,
+}
+
+impl Default for StartMenuConfig {
+    fn default() -> Self {
+        Self {
+            radio: [0, 1, 0, 1, 0, 0, 1],
+            texture_quality: 1.0,
+            music_volume: 0.85,
+            sound_volume: 0.85,
+        }
+    }
 }
 
 pub struct Swd5SystemUi {
@@ -53,8 +77,14 @@ pub struct Swd5SystemUi {
 
     start_selected: usize,
     start_panel: StartSubPanel,
+    start_intro_time: f32,
     cloud_scroll: f32,
     anim_time: f32,
+
+    load_scroll: usize,
+    load_selected: usize,
+    movie_scroll: usize,
+    movie_selected: usize,
 
     minimap_open: bool,
     minimap_translucent: bool,
@@ -64,8 +94,8 @@ pub struct Swd5SystemUi {
     system_panel: SystemSubPanel,
     system_selected: usize,
 
-    music_volume: f32,
-    sound_volume: f32,
+    config: StartMenuConfig,
+    config_snapshot: Option<StartMenuConfig>,
     status_toast: Option<(String, f32)>,
 }
 
@@ -75,6 +105,13 @@ const START_BUTTONS: [&str; 5] = [
     "btnFunction2",
     "btnFunction3",
     "btnFunction4",
+];
+
+const START_DIVIDERS: [&str; 4] = [
+    "picFunction0",
+    "picFunction1",
+    "picFunction2",
+    "picFunction3",
 ];
 
 const MAIN_BUTTONS: [&str; 7] = [
@@ -95,30 +132,75 @@ const SYSTEM_BUTTONS: [&str; 5] = [
     "btnFunction4",
 ];
 
-const START_CLOUDS: [&str; 8] = [
+/// Background clouds (`order = 4`) behind `picRootMask` (`order = 6`).
+const START_BG_CLOUDS: [&str; 5] = [
     "picCloud0",
     "picCloud1",
     "picCloud2",
-    "picCloud3",
-    "picCloud4",
     "picCloud5",
-    "picCloud6",
     "picCloud7",
 ];
 
-const START_TITLE_PARTS: [&str; 11] = [
-    "picMainTitle_S0",
-    "picMainTitle_S1",
-    "picMainTitle_S2",
-    "picMainTitle0",
-    "picMainTitle1",
-    "picMainTitle2",
-    "picSubTitle0",
-    "picSubTitle1",
-    "picSubTitle2",
-    "picSubTitle3",
-    "picSubTitle4",
+/// Foreground clouds (`order = 7`) in front of `picRootMask` (`order = 6`).
+const START_FG_CLOUDS: [&str; 3] = ["picCloud3", "picCloud4", "picCloud6"];
+
+const START_BIRDS: [&str; 10] = [
+    "picBird0", "picBird1", "picBird2", "picBird3", "picBird4", "picBird5", "picBird6", "picBird7",
+    "picBird8", "picBird9",
 ];
+
+const START_FLOWERS: [&str; 10] = [
+    "picFlower0",
+    "picFlower1",
+    "picFlower2",
+    "picFlower3",
+    "picFlower4",
+    "picFlower5",
+    "picFlower6",
+    "picFlower7",
+    "picFlower8",
+    "picFlower9",
+];
+
+/// `(widget_name, reveal_delay_sec)` for staggered ink-calligraphy entrance.
+const START_TITLE_PARTS: [(&str, f32); 11] = [
+    ("picMainTitle_S0", 0.10),
+    ("picMainTitle_S1", 0.28),
+    ("picMainTitle_S2", 0.46),
+    ("picMainTitle0", 0.10),
+    ("picMainTitle1", 0.28),
+    ("picMainTitle2", 0.46),
+    ("picSubTitle0", 0.65),
+    ("picSubTitle1", 0.77),
+    ("picSubTitle2", 0.89),
+    ("picSubTitle3", 1.01),
+    ("picSubTitle4", 1.13),
+];
+
+/// Option counts for each of the 7 button rows in `plnConfig`.
+const CONFIG_ROW_COUNTS: [usize; 7] = [2, 3, 2, 3, 2, 2, 3];
+
+/// SWDHC Movie Gallery entries (`movie00.bik`..`movie15.bik`, titles from `Script/Maps.dat`).
+const SWDHC_MOVIES: [(u32, &str); 16] = [
+    (0, "楔子 漢旗舞兮羽飛揚"),
+    (1, "第一回 流馬淵白衣現蹤"),
+    (2, "第二回 木門道張郃歸天"),
+    (3, "第三回 美天仙翩然舞洛水"),
+    (4, "第四回 耶亞希拼生復弟仇"),
+    (5, "第五回 葫蘆谷 仲達絕處逢生"),
+    (6, "第六回 絕命巖 彊梧大義滅友"),
+    (7, "第七回 萬仞淵夷娃救焉逢 上"),
+    (8, "第八回 萬仞淵夷娃救焉逢 下"),
+    (9, "第九回 五丈原飛羽刺孔明"),
+    (10, "第十回 兄弟死鬥 銅雀力戰飛羽 上"),
+    (11, "十一回 兄弟死鬥 銅雀力戰飛羽 下"),
+    (12, "十二回 姊妹情深 橫艾苦阻赤衣"),
+    (13, "尾聲 直到永恆"),
+    (14, "幕落──蒼蒼青史濤無盡"),
+    (15, "特別收錄"),
+];
+
+const LOAD_SLOT_COUNT: usize = 10;
 
 /// Party member portrait ATP IDs (`GuiMain_picMember0..`) fallback when
 /// role-specific portraits are not yet mapped.
@@ -148,16 +230,21 @@ impl Swd5SystemUi {
             sprites: HashMap::new(),
             start_selected: 1,
             start_panel: StartSubPanel::None,
+            start_intro_time: 0.0,
             cloud_scroll: 0.0,
             anim_time: 0.0,
+            load_scroll: 0,
+            load_selected: 0,
+            movie_scroll: 0,
+            movie_selected: 0,
             minimap_open: true,
             minimap_translucent: false,
             main_tab: MainMenuTab::Overview,
             main_selected: 0,
             system_panel: SystemSubPanel::Save,
             system_selected: 0,
-            music_volume: 1.0,
-            sound_volume: 1.0,
+            config: StartMenuConfig::default(),
+            config_snapshot: None,
             status_toast: None,
         }
     }
@@ -166,11 +253,20 @@ impl Swd5SystemUi {
         self.mode
     }
 
+    pub fn music_volume(&self) -> f32 {
+        self.config.music_volume
+    }
+
+    pub fn sound_volume(&self) -> f32 {
+        self.config.sound_volume
+    }
+
     pub fn set_mode(&mut self, mode: SystemUiMode) {
         self.mode = mode;
         if mode == SystemUiMode::StartMenu {
             self.start_panel = StartSubPanel::None;
             self.start_selected = 1;
+            self.start_intro_time = 0.0;
         } else if mode == SystemUiMode::MainMenu {
             self.main_tab = MainMenuTab::Overview;
             self.main_selected = 0;
@@ -195,7 +291,10 @@ impl Swd5SystemUi {
 
     pub fn tick(&mut self, delta_sec: f32) {
         self.anim_time += delta_sec;
-        self.cloud_scroll = (self.cloud_scroll + delta_sec * 14.0) % 1400.0;
+        if self.mode == SystemUiMode::StartMenu {
+            self.start_intro_time += delta_sec;
+        }
+        self.cloud_scroll = (self.cloud_scroll + delta_sec * 16.0) % 10000.0;
         if let Some((_, ttl)) = self.status_toast.as_mut() {
             *ttl -= delta_sec;
             if *ttl <= 0.0 {
@@ -237,6 +336,9 @@ impl Swd5SystemUi {
             input.get_key_state(Key::Left).pressed() || input.get_key_state(Key::A).pressed();
         let right =
             input.get_key_state(Key::Right).pressed() || input.get_key_state(Key::D).pressed();
+        let up = input.get_key_state(Key::Up).pressed() || input.get_key_state(Key::W).pressed();
+        let down =
+            input.get_key_state(Key::Down).pressed() || input.get_key_state(Key::S).pressed();
         let confirm = input.get_key_state(Key::Enter).pressed()
             || input.get_key_state(Key::Space).pressed()
             || input.get_key_state(Key::GamePadSouth).pressed();
@@ -244,16 +346,55 @@ impl Swd5SystemUi {
 
         let mut action = SystemUiAction::None;
 
-        if self.start_panel != StartSubPanel::None {
-            if cancel {
-                self.start_panel = StartSubPanel::None;
+        match self.start_panel {
+            StartSubPanel::None => {
+                if left {
+                    self.start_selected =
+                        (self.start_selected + START_BUTTONS.len() - 1) % START_BUTTONS.len();
+                } else if right {
+                    self.start_selected = (self.start_selected + 1) % START_BUTTONS.len();
+                }
             }
-        } else {
-            if left {
-                self.start_selected =
-                    (self.start_selected + START_BUTTONS.len() - 1) % START_BUTTONS.len();
-            } else if right {
-                self.start_selected = (self.start_selected + 1) % START_BUTTONS.len();
+            StartSubPanel::Load => {
+                if cancel {
+                    self.start_panel = StartSubPanel::None;
+                } else if up && self.load_selected > 0 {
+                    self.load_selected -= 1;
+                    if self.load_selected < self.load_scroll {
+                        self.load_scroll = self.load_selected;
+                    }
+                } else if down && self.load_selected + 1 < LOAD_SLOT_COUNT {
+                    self.load_selected += 1;
+                    if self.load_selected >= self.load_scroll + 3 {
+                        self.load_scroll = self.load_selected - 2;
+                    }
+                }
+            }
+            StartSubPanel::Config => {
+                if cancel {
+                    if let Some(snap) = self.config_snapshot.take() {
+                        self.config = snap;
+                    }
+                    self.start_panel = StartSubPanel::None;
+                }
+            }
+            StartSubPanel::Movie => {
+                if cancel {
+                    self.start_panel = StartSubPanel::None;
+                } else if up && self.movie_selected > 0 {
+                    self.movie_selected -= 1;
+                    if self.movie_selected < self.movie_scroll {
+                        self.movie_scroll = self.movie_selected;
+                    }
+                } else if down && self.movie_selected + 1 < SWDHC_MOVIES.len() {
+                    self.movie_selected += 1;
+                    if self.movie_selected >= self.movie_scroll + 3 {
+                        self.movie_scroll = self.movie_selected - 2;
+                    }
+                } else if confirm {
+                    let (movie_id, _) = SWDHC_MOVIES[self.movie_selected];
+                    return SystemUiAction::PlayMovie(movie_id);
+                }
             }
         }
 
@@ -267,6 +408,9 @@ impl Swd5SystemUi {
 
         let mut clicked_btn: Option<usize> = None;
         let mut close_subpanel = false;
+        let mut revert_config = false;
+        let mut play_movie_id: Option<u32> = None;
+        let mut toast_msg: Option<String> = None;
 
         ui.window("swdhc_start_menu")
             .position(origin, imgui::Condition::Always)
@@ -276,8 +420,9 @@ impl Swd5SystemUi {
             .collapsible(false)
             .title_bar(false)
             .scroll_bar(false)
+            .scrollable(false)
             .build(|| {
-                // 1. Background sky/mountain painting
+                // order 0: Background sky/mountain ink-wash painting (9700)
                 draw_plane(
                     ui,
                     &mut self.sprites,
@@ -290,10 +435,36 @@ impl Swd5SystemUi {
                     [0.0, 0.0],
                 );
 
-                // 2. Drifting ink-wash clouds
-                for (idx, cloud_name) in START_CLOUDS.iter().enumerate() {
-                    let speed = 0.55 + (idx % 3) as f32 * 0.28;
-                    let drift = ((self.cloud_scroll * speed) % 1360.0) - 240.0;
+                // order 3: Drifting bird flocks across the distant horizon (picBird0..9)
+                for (idx, bird_name) in START_BIRDS.iter().enumerate() {
+                    let speed = 22.0 + (idx % 4) as f32 * 5.0;
+                    let span = 1480.0;
+                    let raw_dx = (self.anim_time * speed) % span;
+                    let base_x = layout.abs_rect(bird_name).map_or(600.0, |r| r[0]);
+                    let mut x = base_x - raw_dx;
+                    if x < -80.0 {
+                        x += span;
+                    }
+                    let dy = -raw_dx * 0.14 + (self.anim_time * 3.2 + idx as f32 * 1.1).sin() * 4.0;
+                    draw_plane(
+                        ui,
+                        &mut self.sprites,
+                        asset_loader,
+                        &layout,
+                        bird_name,
+                        sx,
+                        sy,
+                        0.82,
+                        [x - base_x, dy],
+                    );
+                }
+
+                // order 4: Background clouds behind picRootMask
+                for (idx, cloud_name) in START_BG_CLOUDS.iter().enumerate() {
+                    let speed = 0.55 + (idx % 3) as f32 * 0.25;
+                    let base_x = layout.abs_rect(cloud_name).map_or(0.0, |r| r[0]);
+                    let span = 1560.0;
+                    let x = ((base_x + self.cloud_scroll * speed + 360.0) % span) - 360.0;
                     draw_plane(
                         ui,
                         &mut self.sprites,
@@ -303,11 +474,11 @@ impl Swd5SystemUi {
                         sx,
                         sy,
                         0.88,
-                        [drift * 0.35, 0.0],
+                        [x - base_x, 0.0],
                     );
                 }
 
-                // 3. Foreground mountain/frame mask
+                // order 6: Foreground mountain/frame mask (9701)
                 draw_plane(
                     ui,
                     &mut self.sprites,
@@ -320,156 +491,200 @@ impl Swd5SystemUi {
                     [0.0, 0.0],
                 );
 
-                // 4. Title calligraphy (漢之雲 + 軒轅劍外傳)
-                for title_part in START_TITLE_PARTS {
+                // order 7: Foreground clouds drifting in front of picRootMask
+                for (idx, cloud_name) in START_FG_CLOUDS.iter().enumerate() {
+                    let speed = 0.85 + (idx % 3) as f32 * 0.30;
+                    let base_x = layout.abs_rect(cloud_name).map_or(0.0, |r| r[0]);
+                    let span = 1560.0;
+                    let x = ((base_x + self.cloud_scroll * speed + 360.0) % span) - 360.0;
                     draw_plane(
                         ui,
                         &mut self.sprites,
                         asset_loader,
                         &layout,
-                        title_part,
+                        cloud_name,
+                        sx,
+                        sy,
+                        0.85,
+                        [x - base_x, 0.0],
+                    );
+                }
+
+                if self.start_panel == StartSubPanel::None {
+                    // order 8: 4 decorative vertical dividers + 5 vertical function buttons
+                    let btn_alpha = ((self.start_intro_time - 0.35) / 0.55).clamp(0.0, 1.0);
+                    for div_name in START_DIVIDERS {
+                        draw_plane(
+                            ui,
+                            &mut self.sprites,
+                            asset_loader,
+                            &layout,
+                            div_name,
+                            sx,
+                            sy,
+                            btn_alpha,
+                            [0.0, 0.0],
+                        );
+                    }
+                    for (idx, btn_name) in START_BUTTONS.iter().enumerate() {
+                        let selected = self.start_selected == idx;
+                        let (clicked, hovered) = draw_sprite_button(
+                            ui,
+                            &mut self.sprites,
+                            asset_loader,
+                            &layout,
+                            btn_name,
+                            sx,
+                            sy,
+                            selected,
+                        );
+                        if hovered {
+                            self.start_selected = idx;
+                        }
+                        if clicked {
+                            clicked_btn = Some(idx);
+                        }
+                    }
+
+                    // order 9/10: Staggered ink-calligraphy title reveal (漢之雲 + 軒轅劍外傳)
+                    for (title_part, delay) in START_TITLE_PARTS {
+                        let alpha = ((self.start_intro_time - delay) / 0.45).clamp(0.0, 1.0);
+                        if alpha > 0.0 {
+                            let slide_y = (1.0 - alpha) * -8.0;
+                            draw_plane(
+                                ui,
+                                &mut self.sprites,
+                                asset_loader,
+                                &layout,
+                                title_part,
+                                sx,
+                                sy,
+                                alpha,
+                                [0.0, slide_y],
+                            );
+                        }
+                    }
+                } else {
+                    // order 9/10: Sub-panel header banner (picTitleBg + picTitle)
+                    draw_plane(
+                        ui,
+                        &mut self.sprites,
+                        asset_loader,
+                        &layout,
+                        "picTitleBg",
                         sx,
                         sy,
                         1.0,
                         [0.0, 0.0],
                     );
-                }
-
-                // 5. Five vertical function buttons
-                for (idx, btn_name) in START_BUTTONS.iter().enumerate() {
-                    let selected =
-                        self.start_panel == StartSubPanel::None && self.start_selected == idx;
-                    let (clicked, hovered) = draw_sprite_button(
+                    let title_sprite_id = match self.start_panel {
+                        StartSubPanel::Load => 8042,
+                        StartSubPanel::Config => 8043,
+                        StartSubPanel::Movie => 8044,
+                        StartSubPanel::None => 8042,
+                    };
+                    draw_plane_with_override_forced(
                         ui,
                         &mut self.sprites,
                         asset_loader,
                         &layout,
-                        btn_name,
+                        "picTitle",
+                        title_sprite_id,
                         sx,
                         sy,
-                        selected,
                     );
-                    if hovered && self.start_panel == StartSubPanel::None {
-                        self.start_selected = idx;
-                    }
-                    if clicked && self.start_panel == StartSubPanel::None {
-                        clicked_btn = Some(idx);
+
+                    // order 15: Active native sub-panel (Load / Config / Movie)
+                    match self.start_panel {
+                        StartSubPanel::None => {}
+                        StartSubPanel::Load => {
+                            let (closed, msg) = draw_native_load_panel(
+                                ui,
+                                &mut self.sprites,
+                                asset_loader,
+                                &layout,
+                                sx,
+                                sy,
+                                &mut self.load_scroll,
+                                &mut self.load_selected,
+                            );
+                            if closed {
+                                close_subpanel = true;
+                            }
+                            if msg.is_some() {
+                                toast_msg = msg;
+                            }
+                        }
+                        StartSubPanel::Config => {
+                            let (done, cancelled) = draw_native_config_panel(
+                                ui,
+                                &mut self.sprites,
+                                asset_loader,
+                                &layout,
+                                sx,
+                                sy,
+                                &mut self.config,
+                                true,
+                            );
+                            self.minimap_open = self.config.radio[5] == 0;
+                            if done {
+                                self.config_snapshot = None;
+                                close_subpanel = true;
+                            } else if cancelled {
+                                revert_config = true;
+                                close_subpanel = true;
+                            }
+                        }
+                        StartSubPanel::Movie => {
+                            let (closed, chosen_movie) = draw_native_movie_panel(
+                                ui,
+                                &mut self.sprites,
+                                asset_loader,
+                                &layout,
+                                sx,
+                                sy,
+                                &mut self.movie_scroll,
+                                &mut self.movie_selected,
+                            );
+                            if closed {
+                                close_subpanel = true;
+                            }
+                            if chosen_movie.is_some() {
+                                play_movie_id = chosen_movie;
+                            }
+                        }
                     }
                 }
 
-                // 6. Optional modal sub-panel (Load / Config / Movie)
-                match self.start_panel {
-                    StartSubPanel::None => {}
-                    StartSubPanel::Load => {
-                        draw_plane(
-                            ui,
-                            &mut self.sprites,
-                            asset_loader,
-                            &layout,
-                            "plnLoad",
-                            sx,
-                            sy,
-                            1.0,
-                            [0.0, 0.0],
-                        );
-                        if let Some(r) = layout.abs_rect("plnLoad") {
-                            ui.set_cursor_pos([(r[0] + 40.0) * sx, (r[1] + 40.0) * sy]);
-                            ui.text("Load Game — No save files available yet.");
-                        }
-                        if draw_sprite_button(
-                            ui,
-                            &mut self.sprites,
-                            asset_loader,
-                            &layout,
-                            "btnLoad_ButtonCancel",
-                            sx,
-                            sy,
-                            false,
-                        )
-                        .0
-                        {
-                            close_subpanel = true;
-                        }
-                    }
-                    StartSubPanel::Config => {
-                        draw_plane(
-                            ui,
-                            &mut self.sprites,
-                            asset_loader,
-                            &layout,
-                            "plnConfig",
-                            sx,
-                            sy,
-                            1.0,
-                            [0.0, 0.0],
-                        );
-                        if let Some(r) = layout.abs_rect("plnConfig") {
-                            ui.set_cursor_pos([(r[0] + 60.0) * sx, (r[1] + 80.0) * sy]);
-                            ui.text("System Configuration");
-                            ui.set_cursor_pos([(r[0] + 60.0) * sx, (r[1] + 130.0) * sy]);
-                            ui.set_next_item_width(260.0 * sx);
-                            ui.slider("Music Volume", 0.0, 1.0, &mut self.music_volume);
-                            ui.set_cursor_pos([(r[0] + 60.0) * sx, (r[1] + 175.0) * sy]);
-                            ui.set_next_item_width(260.0 * sx);
-                            ui.slider("Sound Volume", 0.0, 1.0, &mut self.sound_volume);
-                        }
-                        let done = draw_sprite_button(
-                            ui,
-                            &mut self.sprites,
-                            asset_loader,
-                            &layout,
-                            "btnConfig_ButtonDone",
-                            sx,
-                            sy,
-                            false,
-                        )
-                        .0;
-                        let cancel_btn = draw_sprite_button(
-                            ui,
-                            &mut self.sprites,
-                            asset_loader,
-                            &layout,
-                            "btnConfig_ButtonCancel",
-                            sx,
-                            sy,
-                            false,
-                        )
-                        .0;
-                        if done || cancel_btn {
-                            close_subpanel = true;
-                        }
-                    }
-                    StartSubPanel::Movie => {
-                        draw_plane(
-                            ui,
-                            &mut self.sprites,
-                            asset_loader,
-                            &layout,
-                            "plnAnimation",
-                            sx,
-                            sy,
-                            1.0,
-                            [0.0, 0.0],
-                        );
-                        if let Some(r) = layout.abs_rect("plnAnimation") {
-                            ui.set_cursor_pos([(r[0] + 40.0) * sx, (r[1] + 40.0) * sy]);
-                            ui.text("Movie Gallery — Unlock movies by progressing the story.");
-                        }
-                        if draw_sprite_button(
-                            ui,
-                            &mut self.sprites,
-                            asset_loader,
-                            &layout,
-                            "btnAnimation_ButtonCancel",
-                            sx,
-                            sy,
-                            false,
-                        )
-                        .0
-                        {
-                            close_subpanel = true;
-                        }
-                    }
+                // order 20: Foreground falling flower petals (picFlower0..9)
+                for (idx, flower_name) in START_FLOWERS.iter().enumerate() {
+                    let fall_speed = 34.0 + (idx % 4) as f32 * 9.0;
+                    let drift_speed = 26.0 + (idx % 3) as f32 * 8.0;
+                    let Some(r) = layout.abs_rect(flower_name) else {
+                        continue;
+                    };
+                    let t = self.anim_time + idx as f32 * 1.7;
+                    let y = ((r[1] + t * fall_speed + 160.0) % 980.0) - 160.0;
+                    let sway = (t * 1.8 + idx as f32).sin() * 14.0;
+                    let x = ((r[0] - t * drift_speed + sway + 1200.0) % 1200.0) - 80.0;
+                    draw_plane(
+                        ui,
+                        &mut self.sprites,
+                        asset_loader,
+                        &layout,
+                        flower_name,
+                        sx,
+                        sy,
+                        0.85,
+                        [x - r[0], y - r[1]],
+                    );
+                }
+
+                if let Some((ref msg, _)) = self.status_toast {
+                    ui.set_cursor_pos([280.0 * sx, 720.0 * sy]);
+                    let col = ui.push_style_color(imgui::StyleColor::Text, [1.0, 0.90, 0.45, 1.0]);
+                    ui.text(msg.as_str());
+                    col.pop();
                 }
             });
 
@@ -477,8 +692,19 @@ impl Swd5SystemUi {
         border.pop();
         pad.pop();
 
+        if let Some(msg) = toast_msg {
+            self.show_toast(msg);
+        }
+        if revert_config {
+            if let Some(snap) = self.config_snapshot.take() {
+                self.config = snap;
+            }
+        }
         if close_subpanel {
             self.start_panel = StartSubPanel::None;
+        }
+        if let Some(movie_id) = play_movie_id {
+            return SystemUiAction::PlayMovie(movie_id);
         }
 
         if self.start_panel == StartSubPanel::None && confirm && clicked_btn.is_none() {
@@ -495,7 +721,10 @@ impl Swd5SystemUi {
                     action = SystemUiAction::StartNewGame;
                 }
                 2 => self.start_panel = StartSubPanel::Movie,
-                3 => self.start_panel = StartSubPanel::Config,
+                3 => {
+                    self.config_snapshot = Some(self.config);
+                    self.start_panel = StartSubPanel::Config;
+                }
                 4 => action = SystemUiAction::ExitApp,
                 _ => {}
             }
@@ -535,6 +764,7 @@ impl Swd5SystemUi {
             .title_bar(false)
             .draw_background(false)
             .scroll_bar(false)
+            .scrollable(false)
             .nav_focus(false)
             .focused(false)
             .build(|| {
@@ -727,6 +957,7 @@ impl Swd5SystemUi {
             .title_bar(false)
             .draw_background(false)
             .scroll_bar(false)
+            .scrollable(false)
             .build(|| {
                 if let Some(w) = layout.get("plnMainTalk") {
                     if let Some(sp) =
@@ -814,6 +1045,7 @@ impl Swd5SystemUi {
             .title_bar(false)
             .draw_background(false)
             .scroll_bar(false)
+            .scrollable(false)
             .build(|| {
                 // 3-slice vertical frame: top (8234), stretched center (8236), bottom (8235)
                 let top_h = layout.get("picTopBorder").map_or(25.0, |w| w.height);
@@ -945,6 +1177,7 @@ impl Swd5SystemUi {
             .collapsible(false)
             .title_bar(false)
             .scroll_bar(false)
+            .scrollable(false)
             .build(|| {
                 // Shared MainUIBackground.txt (backdrop + gold display)
                 if let Some(ref bg) = bg_layout {
@@ -1205,36 +1438,16 @@ impl Swd5SystemUi {
                                     }
                                 }
                                 SystemSubPanel::Config => {
-                                    draw_plane(
+                                    let _ = draw_native_config_panel(
                                         ui,
                                         &mut self.sprites,
                                         asset_loader,
                                         layout,
-                                        "plnConfig",
                                         sx,
                                         sy,
-                                        1.0,
-                                        [0.0, 0.0],
+                                        &mut self.config,
+                                        false,
                                     );
-                                    if let Some(r) = layout.abs_rect("plnConfig") {
-                                        ui.set_cursor_pos([
-                                            (r[0] + 60.0) * sx,
-                                            (r[1] + 80.0) * sy,
-                                        ]);
-                                        ui.text("System Configuration");
-                                        ui.set_cursor_pos([
-                                            (r[0] + 60.0) * sx,
-                                            (r[1] + 130.0) * sy,
-                                        ]);
-                                        ui.set_next_item_width(260.0 * sx);
-                                        ui.slider("Music Volume", 0.0, 1.0, &mut self.music_volume);
-                                        ui.set_cursor_pos([
-                                            (r[0] + 60.0) * sx,
-                                            (r[1] + 175.0) * sy,
-                                        ]);
-                                        ui.set_next_item_width(260.0 * sx);
-                                        ui.slider("Sound Volume", 0.0, 1.0, &mut self.sound_volume);
-                                    }
                                 }
                             }
 
@@ -1289,6 +1502,458 @@ impl Swd5SystemUi {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_native_load_panel(
+    ui: &Ui,
+    sprites: &mut HashMap<i32, Option<Sprite>>,
+    asset_loader: &AssetLoader,
+    layout: &GuiLayout,
+    sx: f32,
+    sy: f32,
+    scroll: &mut usize,
+    selected: &mut usize,
+) -> (bool, Option<String>) {
+    draw_plane(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "plnLoad",
+        sx,
+        sy,
+        1.0,
+        [0.0, 0.0],
+    );
+    draw_plane(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "scroLoad",
+        sx,
+        sy,
+        1.0,
+        [0.0, 0.0],
+    );
+
+    let wheel = ui.io().mouse_wheel;
+    if wheel > 0.0 && *scroll > 0 {
+        *scroll -= 1;
+    } else if wheel < 0.0 && *scroll + 3 < LOAD_SLOT_COUNT {
+        *scroll += 1;
+    }
+
+    let mut toast: Option<String> = None;
+
+    for row in 0..3 {
+        let slot_idx = *scroll + row;
+        if slot_idx >= LOAD_SLOT_COUNT {
+            break;
+        }
+        let slot_name = format!("plnLoad_Slot{row}");
+        let cap_frame = format!("picLoad_ScreenCapture{row}_");
+        let is_selected = *selected == slot_idx;
+
+        draw_plane(
+            ui,
+            sprites,
+            asset_loader,
+            layout,
+            &slot_name,
+            sx,
+            sy,
+            1.0,
+            [0.0, 0.0],
+        );
+        draw_plane(
+            ui,
+            sprites,
+            asset_loader,
+            layout,
+            &cap_frame,
+            sx,
+            sy,
+            1.0,
+            [0.0, 0.0],
+        );
+
+        if let Some(r) = layout.abs_rect(&slot_name) {
+            if is_selected {
+                if let Some(hl_w) = layout.get("btnLoad_RowBg") {
+                    if let Some(sp) =
+                        Swd5SystemUi::get_sprite(sprites, asset_loader, hl_w.image_hover)
+                    {
+                        ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
+                        Image::new(sp.imgui_texture_id(), [r[2] * sx, r[3] * sy])
+                            .tint_col([1.0, 1.0, 1.0, 0.35])
+                            .build(ui);
+                    }
+                }
+            }
+
+            // Slot number
+            ui.set_cursor_pos([(r[0] + 28.0) * sx, (r[1] + 64.0) * sy]);
+            let num_col = ui.push_style_color(imgui::StyleColor::Text, [0.95, 0.85, 0.55, 1.0]);
+            ui.text(format!("{:02}", slot_idx + 1));
+            num_col.pop();
+
+            // Empty slot status text
+            ui.set_cursor_pos([(r[0] + 240.0) * sx, (r[1] + 72.0) * sy]);
+            let empty_col = ui.push_style_color(imgui::StyleColor::Text, [0.78, 0.76, 0.70, 0.90]);
+            ui.text(format!("存檔 {:02} — 尚無紀錄", slot_idx + 1));
+            empty_col.pop();
+
+            // Clickable row overlay
+            ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
+            let clicked =
+                ui.invisible_button(format!("##start_load_slot_{row}"), [r[2] * sx, r[3] * sy]);
+            if ui.is_item_hovered() {
+                *selected = slot_idx;
+            }
+            if clicked {
+                *selected = slot_idx;
+                toast = Some(format!("存檔 {:02} 尚無紀錄", slot_idx + 1));
+            }
+        }
+    }
+
+    let closed = draw_sprite_button(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "btnLoad_ButtonCancel",
+        sx,
+        sy,
+        false,
+    )
+    .0;
+
+    (closed, toast)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_native_config_panel(
+    ui: &Ui,
+    sprites: &mut HashMap<i32, Option<Sprite>>,
+    asset_loader: &AssetLoader,
+    layout: &GuiLayout,
+    sx: f32,
+    sy: f32,
+    config: &mut StartMenuConfig,
+    show_footer_buttons: bool,
+) -> (bool, bool) {
+    draw_plane(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "plnConfig",
+        sx,
+        sy,
+        1.0,
+        [0.0, 0.0],
+    );
+
+    for name in [
+        "picConfig_Title0",
+        "picConfig_Title1",
+        "picConfig_Title2",
+        "picConfig_Plane0_Text",
+        "picConfig_Plane1_Text",
+        "picConfig_Plane2_Text",
+        "picConfig_1610Text",
+    ] {
+        draw_plane(
+            ui,
+            sprites,
+            asset_loader,
+            layout,
+            name,
+            sx,
+            sy,
+            1.0,
+            [0.0, 0.0],
+        );
+    }
+
+    // 7 native radio-button rows (picConfig_Button{row}_{col} + btnConfig_Button{row}_{col})
+    for (row, &count) in CONFIG_ROW_COUNTS.iter().enumerate() {
+        for col in 0..count {
+            let bg_name = format!("picConfig_Button{row}_{col}");
+            let btn_name = format!("btnConfig_Button{row}_{col}");
+            draw_plane(
+                ui,
+                sprites,
+                asset_loader,
+                layout,
+                &bg_name,
+                sx,
+                sy,
+                1.0,
+                [0.0, 0.0],
+            );
+            let is_active = config.radio[row] == col;
+            let (clicked, _) = draw_sprite_button(
+                ui,
+                sprites,
+                asset_loader,
+                layout,
+                &btn_name,
+                sx,
+                sy,
+                is_active,
+            );
+            if clicked {
+                config.radio[row] = col;
+            }
+        }
+    }
+
+    // 3 native slider bars: Texture quality, Music volume, Sound volume
+    draw_native_config_slider(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "plnConfig_Texture",
+        "progConfig_Texture",
+        sx,
+        sy,
+        &mut config.texture_quality,
+    );
+    draw_native_config_slider(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "plnConfig_Music",
+        "progConfig_Music",
+        sx,
+        sy,
+        &mut config.music_volume,
+    );
+    draw_native_config_slider(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "plnConfig_Sound",
+        "progConfig_Sound",
+        sx,
+        sy,
+        &mut config.sound_volume,
+    );
+
+    if show_footer_buttons {
+        let done = draw_sprite_button(
+            ui,
+            sprites,
+            asset_loader,
+            layout,
+            "btnConfig_ButtonDone",
+            sx,
+            sy,
+            false,
+        )
+        .0;
+        let cancel = draw_sprite_button(
+            ui,
+            sprites,
+            asset_loader,
+            layout,
+            "btnConfig_ButtonCancel",
+            sx,
+            sy,
+            false,
+        )
+        .0;
+        (done, cancel)
+    } else {
+        (false, false)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_native_config_slider(
+    ui: &Ui,
+    sprites: &mut HashMap<i32, Option<Sprite>>,
+    asset_loader: &AssetLoader,
+    layout: &GuiLayout,
+    track_widget: &str,
+    prog_widget: &str,
+    sx: f32,
+    sy: f32,
+    value: &mut f32,
+) {
+    draw_plane(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        track_widget,
+        sx,
+        sy,
+        1.0,
+        [0.0, 0.0],
+    );
+    draw_progress(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        prog_widget,
+        sx,
+        sy,
+        *value,
+    );
+
+    if let Some(r) = layout.abs_rect(prog_widget) {
+        let w = (r[2] * sx).max(1.0);
+        let h = (r[3] * sy).max(1.0);
+        ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
+        let screen_pos = ui.cursor_screen_pos();
+        let _ = ui.invisible_button(format!("##slider_{prog_widget}"), [w, h]);
+        if ui.is_item_active()
+            || (ui.is_item_hovered() && ui.is_mouse_clicked(imgui::MouseButton::Left))
+        {
+            let mouse_x = ui.io().mouse_pos[0];
+            *value = ((mouse_x - screen_pos[0]) / w).clamp(0.0, 1.0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_native_movie_panel(
+    ui: &Ui,
+    sprites: &mut HashMap<i32, Option<Sprite>>,
+    asset_loader: &AssetLoader,
+    layout: &GuiLayout,
+    sx: f32,
+    sy: f32,
+    scroll: &mut usize,
+    selected: &mut usize,
+) -> (bool, Option<u32>) {
+    draw_plane(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "plnAnimation",
+        sx,
+        sy,
+        1.0,
+        [0.0, 0.0],
+    );
+    draw_plane(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "scroAnimation",
+        sx,
+        sy,
+        1.0,
+        [0.0, 0.0],
+    );
+
+    let wheel = ui.io().mouse_wheel;
+    if wheel > 0.0 && *scroll > 0 {
+        *scroll -= 1;
+    } else if wheel < 0.0 && *scroll + 3 < SWDHC_MOVIES.len() {
+        *scroll += 1;
+    }
+
+    let mut chosen_movie: Option<u32> = None;
+
+    for row in 0..3 {
+        let movie_idx = *scroll + row;
+        let Some(&(movie_id, title)) = SWDHC_MOVIES.get(movie_idx) else {
+            break;
+        };
+        let slot_name = format!("plnAnimation_Slot{row}");
+        let is_selected = *selected == movie_idx;
+
+        draw_plane(
+            ui,
+            sprites,
+            asset_loader,
+            layout,
+            &slot_name,
+            sx,
+            sy,
+            1.0,
+            [0.0, 0.0],
+        );
+
+        if let Some(r) = layout.abs_rect(&slot_name) {
+            if is_selected {
+                if let Some(hl_w) = layout.get("btnAnimation_RowBg") {
+                    if let Some(sp) =
+                        Swd5SystemUi::get_sprite(sprites, asset_loader, hl_w.image_hover)
+                    {
+                        ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
+                        Image::new(sp.imgui_texture_id(), [r[2] * sx, r[3] * sy])
+                            .tint_col([1.0, 1.0, 1.0, 0.35])
+                            .build(ui);
+                    }
+                }
+            }
+
+            // Movie index
+            ui.set_cursor_pos([(r[0] + 28.0) * sx, (r[1] + 80.0) * sy]);
+            let num_col = ui.push_style_color(imgui::StyleColor::Text, [0.95, 0.85, 0.55, 1.0]);
+            ui.text(format!("{:02}", movie_idx + 1));
+            num_col.pop();
+
+            // Movie filename badge inside thumbnail box
+            ui.set_cursor_pos([(r[0] + 150.0) * sx, (r[1] + 82.0) * sy]);
+            let tag_col = ui.push_style_color(imgui::StyleColor::Text, [0.75, 0.82, 0.90, 0.85]);
+            ui.text(format!("movie{:02}.bik", movie_id));
+            tag_col.pop();
+
+            // Movie title at lblAnimation_Name{row}
+            ui.set_cursor_pos([(r[0] + 330.0) * sx, (r[1] + 140.0) * sy]);
+            let title_col = ui.push_style_color(
+                imgui::StyleColor::Text,
+                if is_selected {
+                    [1.0, 0.96, 0.72, 1.0]
+                } else {
+                    [0.92, 0.90, 0.84, 1.0]
+                },
+            );
+            ui.text(title);
+            title_col.pop();
+
+            // Clickable row overlay
+            ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
+            let clicked =
+                ui.invisible_button(format!("##start_movie_slot_{row}"), [r[2] * sx, r[3] * sy]);
+            if ui.is_item_hovered() {
+                *selected = movie_idx;
+            }
+            if clicked {
+                *selected = movie_idx;
+                chosen_movie = Some(movie_id);
+            }
+        }
+    }
+
+    let closed = draw_sprite_button(
+        ui,
+        sprites,
+        asset_loader,
+        layout,
+        "btnAnimation_ButtonCancel",
+        sx,
+        sy,
+        false,
+    )
+    .0;
+
+    (closed, chosen_movie)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_plane(
     ui: &Ui,
     sprites: &mut HashMap<i32, Option<Sprite>>,
@@ -1316,6 +1981,32 @@ fn draw_plane(
     ui.set_cursor_pos([(r[0] + offset[0]) * sx, (r[1] + offset[1]) * sy]);
     Image::new(sp.imgui_texture_id(), [r[2] * sx, r[3] * sy])
         .tint_col(tint)
+        .build(ui);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_plane_with_override_forced(
+    ui: &Ui,
+    sprites: &mut HashMap<i32, Option<Sprite>>,
+    asset_loader: &AssetLoader,
+    layout: &GuiLayout,
+    widget_name: &str,
+    sprite_id: i32,
+    sx: f32,
+    sy: f32,
+) {
+    let Some(w) = layout.get(widget_name) else {
+        return;
+    };
+    let Some(r) = layout.abs_rect(widget_name) else {
+        return;
+    };
+    let Some(sp) = Swd5SystemUi::get_sprite(sprites, asset_loader, sprite_id) else {
+        return;
+    };
+    ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
+    Image::new(sp.imgui_texture_id(), [r[2] * sx, r[3] * sy])
+        .tint_col(w.color)
         .build(ui);
 }
 

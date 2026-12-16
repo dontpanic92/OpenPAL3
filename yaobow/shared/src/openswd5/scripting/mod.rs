@@ -87,6 +87,7 @@ pub struct SWD5Context {
     active_trigger: Option<String>,
     interact_prompt: Option<(i32, String)>,
     system_ui: Swd5SystemUi,
+    start_menu_bgm_started: bool,
     gold: i32,
 }
 
@@ -145,6 +146,7 @@ impl SWD5Context {
             active_trigger: None,
             interact_prompt: None,
             system_ui,
+            start_menu_bgm_started: false,
             gold: 0,
         }
     }
@@ -154,6 +156,8 @@ impl SWD5Context {
     }
 
     pub fn enter_new_game(&mut self) {
+        self.bgm_source.stop();
+        self.start_menu_bgm_started = false;
         self.system_ui.set_mode(SystemUiMode::InGame);
     }
 
@@ -189,6 +193,7 @@ impl SWD5Context {
         self.interact_prompt = None;
         self.sleep_sec = 0.;
         self.bgm_source.stop();
+        self.start_menu_bgm_started = false;
         if self.video_player.get_state() == radiance::video::VideoStreamState::Playing {
             self.video_player.stop();
         }
@@ -672,10 +677,32 @@ impl SWD5Context {
 
         match self.system_ui.mode() {
             SystemUiMode::StartMenu => {
-                let input = self.input_engine.borrow();
-                return self
-                    .system_ui
-                    .draw_start_menu(self.ui.ui(), &self.asset_loader, &*input);
+                if self.is_movie_playing() {
+                    self.update_video();
+                    return SystemUiAction::None;
+                }
+                if !self.start_menu_bgm_started {
+                    self.start_menu_bgm_started = true;
+                    self.story_music(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                }
+                let action = {
+                    let input = self.input_engine.borrow();
+                    self.system_ui
+                        .draw_start_menu(self.ui.ui(), &self.asset_loader, &*input)
+                };
+                match action {
+                    SystemUiAction::PlayMovie(movie_id) => {
+                        self.bgm_source.stop();
+                        self.start_menu_bgm_started = false;
+                        self.play_movie(movie_id as f64);
+                    }
+                    SystemUiAction::StartNewGame => {
+                        self.bgm_source.stop();
+                        self.start_menu_bgm_started = false;
+                    }
+                    _ => {}
+                }
+                return action;
             }
             SystemUiMode::MainMenu => {
                 let input = self.input_engine.borrow();

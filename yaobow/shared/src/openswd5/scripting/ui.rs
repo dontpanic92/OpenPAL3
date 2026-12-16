@@ -221,8 +221,10 @@ impl SWD5Context {
     }
 
     pub(super) fn update_audio(&mut self) {
+        let sfx_vol = self.system_ui.sound_volume();
         for sound in self.sound_sources.values() {
             let mut sound = sound.borrow_mut();
+            sound.set_gain(sfx_vol);
             sound.update();
         }
 
@@ -231,6 +233,7 @@ impl SWD5Context {
             sound.state() != AudioSourceState::Stopped
         });
 
+        self.bgm_source.set_gain(self.system_ui.music_volume());
         self.bgm_source.update();
     }
 

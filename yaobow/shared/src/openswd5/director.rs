@@ -152,8 +152,7 @@ impl IDirectorImpl for OpenSWD5Director {
 
         let ui_action = self.context.borrow_mut().update(effective_dt);
         match ui_action {
-            SystemUiAction::None => {}
-            SystemUiAction::StartNewGame => {}
+            SystemUiAction::None | SystemUiAction::StartNewGame | SystemUiAction::PlayMovie(_) => {}
             SystemUiAction::ReturnToTitle => {
                 self.reset_to_title();
                 return None;
