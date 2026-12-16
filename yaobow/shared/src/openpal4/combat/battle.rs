@@ -14,7 +14,8 @@ use super::rng::CombatRng;
 use super::skills::execute_skill_chain;
 use super::state::{
     BattleConfig, BattleOutcome, BattlePhase, CombatCommand, CombatEvent, CombatSide, CombatTarget,
-    Combatant, CombatantId, CombatantStats, PrizeTracker, ReserveMember, StatusKind,
+    Combatant, CombatantId, CombatantStats, EncounterAdvantage, PrizeTracker, ReserveMember,
+    StatusKind,
 };
 
 pub const MAX_ACTIVE_PLAYERS: usize = 3;
@@ -27,6 +28,12 @@ pub struct BattleSimulation {
     pub config: BattleConfig,
     pub phase: BattlePhase,
     pub bout_count: u32,
+    pub current_wave: usize,
+    pub total_waves: usize,
+    pending_waves: Vec<Vec<i32>>,
+    next_combatant_id: CombatantId,
+    /// Enemies defeated in earlier chain-battle waves (included in settlement).
+    pub defeated_monsters: Vec<Combatant>,
     pub combatants: Vec<Combatant>,
     pub reserve: Vec<ReserveMember>,
     pub prize_tracker: PrizeTracker,
@@ -112,7 +119,11 @@ impl BattleSimulation {
                 .collect();
 
             if idx < MAX_ACTIVE_PLAYERS {
-                let init_atb = initial_atb_progress(&catalog.formulas, &mut rng);
+                let init_atb = match config.advantage {
+                    EncounterAdvantage::PlayerSneak => (0.98 - idx as f32 * 0.04).clamp(0.85, 0.99),
+                    EncounterAdvantage::EnemyAmbush => 0.0,
+                    EncounterAdvantage::Normal => initial_atb_progress(&catalog.formulas, &mut rng),
+                };
                 combatants.push(Combatant {
                     id: next_id,
                     side: CombatSide::Player,
@@ -166,7 +177,11 @@ impl BattleSimulation {
             if def.is_boss {
                 any_boss = true;
             }
-            let init_atb = initial_atb_progress(&catalog.formulas, &mut rng);
+            let init_atb = match config.advantage {
+                EncounterAdvantage::PlayerSneak => 0.0,
+                EncounterAdvantage::EnemyAmbush => (0.98 - slot as f32 * 0.03).clamp(0.80, 0.99),
+                EncounterAdvantage::Normal => initial_atb_progress(&catalog.formulas, &mut rng),
+            };
             combatants.push(Combatant::from_monster(next_id, slot, def, init_atb));
             next_id += 1;
         }
@@ -175,6 +190,8 @@ impl BattleSimulation {
         if any_boss {
             cfg.allow_flee = false;
         }
+        let pending_waves = cfg.chain_waves.clone();
+        let total_waves = 1 + pending_waves.len();
 
         Ok(Self {
             gameplay,
@@ -182,6 +199,11 @@ impl BattleSimulation {
             config: cfg,
             phase: BattlePhase::AtbRunning,
             bout_count: 1,
+            current_wave: 1,
+            total_waves,
+            pending_waves,
+            next_combatant_id: next_id,
+            defeated_monsters: Vec::new(),
             combatants,
             reserve,
             prize_tracker: PrizeTracker::default(),
@@ -202,6 +224,9 @@ impl BattleSimulation {
         combatants: Vec<Combatant>,
         config: BattleConfig,
     ) -> Self {
+        let next_combatant_id = combatants.iter().map(|c| c.id).max().map_or(0, |m| m + 1);
+        let pending_waves = config.chain_waves.clone();
+        let total_waves = 1 + pending_waves.len();
         let rng = CombatRng::new(config.rng_seed);
         Self {
             gameplay,
@@ -209,6 +234,11 @@ impl BattleSimulation {
             config,
             phase: BattlePhase::AtbRunning,
             bout_count: 1,
+            current_wave: 1,
+            total_waves,
+            pending_waves,
+            next_combatant_id,
+            defeated_monsters: Vec::new(),
             combatants,
             reserve: Vec::new(),
             prize_tracker: PrizeTracker::default(),
@@ -436,7 +466,13 @@ impl BattleSimulation {
         self.tick_actor_statuses(actor_id, &mut events);
 
         let outcome = self.outcome();
-        if outcome != BattleOutcome::Ongoing {
+        if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
+            self.advance_chain_wave(&mut events);
+            self.phase = BattlePhase::AtbRunning;
+            if actor_side == CombatSide::Player {
+                self.bout_count += 1;
+            }
+        } else if outcome != BattleOutcome::Ongoing {
             self.phase = BattlePhase::Ended(outcome);
             events.push(CombatEvent::BattleEnded { outcome });
         } else {
@@ -447,6 +483,49 @@ impl BattleSimulation {
         }
 
         Ok(events)
+    }
+
+    fn advance_chain_wave(&mut self, events: &mut Vec<CombatEvent>) {
+        if self.pending_waves.is_empty() {
+            return;
+        }
+        let next_wave_ids = self.pending_waves.remove(0);
+
+        // Archive defeated enemies from the completed wave for settlement.
+        let mut retained = Vec::with_capacity(self.combatants.len());
+        for c in std::mem::take(&mut self.combatants) {
+            if c.side == CombatSide::Enemy {
+                if !c.alive() && !c.fled {
+                    self.defeated_monsters.push(c);
+                }
+            } else {
+                retained.push(c);
+            }
+        }
+        self.combatants = retained;
+
+        let mut spawned = 0usize;
+        for (slot, monster_id) in next_wave_ids.into_iter().take(MAX_ENEMIES).enumerate() {
+            let Some(def) = self.catalog.monsters.get(&monster_id) else {
+                continue;
+            };
+            if def.is_boss {
+                self.config.allow_flee = false;
+            }
+            let init_atb = initial_atb_progress(&self.catalog.formulas, &mut self.rng);
+            let id = self.next_combatant_id;
+            self.next_combatant_id += 1;
+            self.combatants
+                .push(Combatant::from_monster(id, slot, def, init_atb));
+            spawned += 1;
+        }
+
+        self.current_wave += 1;
+        events.push(CombatEvent::WaveStarted {
+            wave_index: self.current_wave,
+            total_waves: self.total_waves,
+            enemy_count: spawned,
+        });
     }
 
     fn resolve_basic_attack(

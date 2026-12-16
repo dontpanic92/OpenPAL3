@@ -51,7 +51,7 @@ pub struct Pal4BattleDirector {
     audio: Rc<dyn AudioEngine>,
     session: Rc<RefCell<Pal4Session>>,
     return_director: ComRc<IDirector>,
-    source_monster_name: Option<String>,
+    source_monster_names: Vec<String>,
     bgm_name: Option<String>,
 
     sim: RefCell<BattleSimulation>,
@@ -120,7 +120,7 @@ impl Pal4BattleDirector {
             audio,
             session,
             return_director,
-            source_monster_name: request.source_monster_name,
+            source_monster_names: request.source_monster_names,
             bgm_name,
             sim: RefCell::new(sim),
             settlement: RefCell::new(None),
@@ -322,7 +322,7 @@ impl Pal4BattleDirector {
             .unwrap_or_else(|| BattleSettlement::compute(&mut self.sim.borrow_mut()));
         self.session
             .borrow()
-            .finish_battle(outcome, settlement, self.source_monster_name.clone());
+            .finish_battle(outcome, settlement, self.source_monster_names.clone());
     }
 }
 

@@ -407,6 +407,16 @@ pub enum CombatCommand {
     Swap { reserve_role_slot: usize },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum EncounterAdvantage {
+    #[default]
+    Normal,
+    /// Player contacted the field monster from behind (`偷袭`).
+    PlayerSneak,
+    /// Field monster ambushed the player from behind (`被偷袭`).
+    EnemyAmbush,
+}
+
 /// Encounter configuration populated by `giConfigCombat*` syscalls or world encounters.
 #[derive(Debug, Clone)]
 pub struct BattleConfig {
@@ -423,6 +433,9 @@ pub struct BattleConfig {
     pub quick_combat: bool,
     pub rng_seed: u64,
     pub favor: [i32; PLAYER_COUNT],
+    pub advantage: EncounterAdvantage,
+    /// Optional sequential monster waves for multi-group chain battles (`连战`).
+    pub chain_waves: Vec<Vec<i32>>,
 }
 
 impl Default for BattleConfig {
@@ -441,6 +454,8 @@ impl Default for BattleConfig {
             quick_combat: false,
             rng_seed: 0x5041_4C34_0001,
             favor: [0; PLAYER_COUNT],
+            advantage: EncounterAdvantage::Normal,
+            chain_waves: Vec::new(),
         }
     }
 }
@@ -463,6 +478,11 @@ pub enum CombatEvent {
     BattleStarted {
         scene: String,
         player_count: usize,
+        enemy_count: usize,
+    },
+    WaveStarted {
+        wave_index: usize,
+        total_waves: usize,
         enemy_count: usize,
     },
     TurnReady {

@@ -633,7 +633,7 @@ impl Pal4Service {
                 self.session.borrow().request_battle(PendingBattleRequest {
                     config,
                     monsters,
-                    source_monster_name: None,
+                    source_monster_names: Vec::new(),
                     seed: params.seed,
                 });
                 AgentResponse::Ok

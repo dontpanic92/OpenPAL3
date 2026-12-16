@@ -24,7 +24,7 @@ use radiance::math::{Transform, Vec3};
 
 use super::combat::{BattleConfig, BattleOutcome, BattleSettlement};
 use super::gameplay::GameplayCatalog;
-use super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
+use super::states::persistent_state::{Pal4PersistentState, PAL4_APP_NAME};
 
 /// Staged combat parameters accumulated by `giAddCombatMonster` and
 /// `giConfigCombat*` syscalls prior to `giStartCombat(combat_scene)`.
@@ -49,9 +49,10 @@ pub struct PendingBattleRequest {
     pub config: BattleConfig,
     /// `(monster_id, slot_0_to_5)` pairs to spawn into the battle.
     pub monsters: Vec<(i32, usize)>,
-    /// Optional world monster entity name that triggered this encounter,
-    /// so Story mode can hide/disable it on Victory or apply cooldown on Flee.
-    pub source_monster_name: Option<String>,
+    /// World monster entity names involved in this encounter (1 for normal
+    /// encounters, >1 for chain battles), so Story mode can hide them on
+    /// Victory or apply cooldown on Flee.
+    pub source_monster_names: Vec<String>,
     /// Optional deterministic RNG seed (used by tests / agent API).
     pub seed: Option<u64>,
 }
@@ -189,9 +190,10 @@ pub struct Pal4SessionTransient {
     last_battle_outcome: Cell<Option<BattleOutcome>>,
     /// Full settlement of the most recently completed battle.
     last_battle_settlement: RefCell<Option<BattleSettlement>>,
-    /// Name of the world monster that triggered the most recent battle,
-    /// consumed by Story mode on reactivation to hide/cooldown it.
-    completed_encounter_monster: RefCell<Option<(String, BattleOutcome)>>,
+    /// Names of the world monsters that participated in the most recent
+    /// battle (including chained groups), consumed by Story mode on
+    /// reactivation to hide/cooldown them.
+    completed_encounter_monsters: RefCell<Option<(Vec<String>, BattleOutcome)>>,
 }
 
 /// One active PAL4 playthrough. Owns the serializable game progress and
@@ -798,7 +800,7 @@ impl Pal4Session {
         self.request_battle(PendingBattleRequest {
             config,
             monsters: staged.monsters,
-            source_monster_name: None,
+            source_monster_names: Vec::new(),
             seed: None,
         });
     }
@@ -823,12 +825,13 @@ impl Pal4Session {
         &self,
         outcome: BattleOutcome,
         settlement: BattleSettlement,
-        source_monster_name: Option<String>,
+        source_monster_names: Vec<String>,
     ) {
         self.transient.last_battle_outcome.set(Some(outcome));
         *self.transient.last_battle_settlement.borrow_mut() = Some(settlement);
-        if let Some(name) = source_monster_name {
-            *self.transient.completed_encounter_monster.borrow_mut() = Some((name, outcome));
+        if !source_monster_names.is_empty() {
+            *self.transient.completed_encounter_monsters.borrow_mut() =
+                Some((source_monster_names, outcome));
         }
         let prev = self.transient.combat_generation.get();
         self.transient.combat_generation.set(prev.wrapping_add(1));
@@ -842,9 +845,9 @@ impl Pal4Session {
         self.transient.last_battle_settlement.borrow().clone()
     }
 
-    pub fn take_completed_encounter_monster(&self) -> Option<(String, BattleOutcome)> {
+    pub fn take_completed_encounter_monsters(&self) -> Option<(Vec<String>, BattleOutcome)> {
         self.transient
-            .completed_encounter_monster
+            .completed_encounter_monsters
             .borrow_mut()
             .take()
     }

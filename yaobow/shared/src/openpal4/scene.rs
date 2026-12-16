@@ -12,12 +12,12 @@ use radiance::{
         IArmatureComponent, IArmatureComponentExt, IAudioSourceComponent, IComponent, IEntity,
         IEntityExt, IScene, ISceneExt, IStaticMeshComponent,
     },
-    components::audio::{AudioNodeConfig, AudioSourceComponent, PlaybackMode, sanitise_interval},
+    components::audio::{sanitise_interval, AudioNodeConfig, AudioSourceComponent, PlaybackMode},
     components::collision::{CollisionWorldComponent, TriggerVolumeComponent},
     input::InputEngine,
     math::{Mat44, Vec3},
     rendering::GradientYMaterialDef,
-    scene::{CoreEntity, CoreScene, wrap_scene_camera},
+    scene::{wrap_scene_camera, CoreEntity, CoreScene},
 };
 use radiance_scripting::services::InputService;
 
@@ -91,6 +91,10 @@ pub struct FieldMonster {
     pub touch_radius: f32,
     pub max_pursuit_speed: f32,
     pub monster_ids: Vec<i32>,
+    pub facing_rad: f32,
+    pub patrol_target: Option<Vec3>,
+    pub patrol_pause_sec: f32,
+    pub patrol_rng: u32,
     pub pursuing: bool,
     pub pursuit_suppressed: bool,
     pub defeated: bool,
@@ -824,6 +828,10 @@ impl Pal4SceneLoader {
                     .rotate_axis_angle_local(&Vec3::EAST, mst.rotation[0].to_radians())
                     .set_position(&home);
                 scene.add_entity(entity.clone());
+                let init_yaw = mst.rotation[1].to_radians();
+                let seed = mst_name.bytes().fold(0x9E37_79B9u32, |acc, b| {
+                    acc.wrapping_mul(31).wrapping_add(b as u32)
+                });
                 self.field_monsters.push(FieldMonster {
                     name: mst_name,
                     entity,
@@ -833,6 +841,10 @@ impl Pal4SceneLoader {
                     touch_radius: mst.touch_radius.max(25.0),
                     max_pursuit_speed: mst.max_pursuit_speed().unwrap_or(150.0).max(40.0),
                     monster_ids: mst.monster_ids.clone(),
+                    facing_rad: init_yaw,
+                    patrol_target: None,
+                    patrol_pause_sec: 1.5,
+                    patrol_rng: seed,
                     pursuing: false,
                     pursuit_suppressed: false,
                     defeated: false,
@@ -1380,12 +1392,15 @@ impl Pal4Scene {
         }
     }
 
-    /// Advances field monster pursuit/return-home AI and checks contact
-    /// encounter triggers against the active party leader's position.
+    /// Advances field monster patrol, sight-cone detection, pursuit/return-home
+    /// AI, and checks contact encounter triggers (including PAL4 sneak-attack
+    /// `偷袭` / ambush `被偷袭` classification and nearby-group chain battles
+    /// `连战`) against the active party leader's position & facing.
     pub fn update_field_monsters(
         &mut self,
         delta_sec: f32,
         leader_pos: Vec3,
+        leader_facing_rad: Option<f32>,
         can_trigger_encounter: bool,
         combat_catalog: Option<&super::combat::catalog::CombatCatalog>,
     ) -> Option<super::session::PendingBattleRequest> {
@@ -1393,9 +1408,10 @@ impl Pal4Scene {
             return None;
         }
 
-        let mut triggered: Option<super::session::PendingBattleRequest> = None;
+        let mut triggered_idx: Option<usize> = None;
+        let mut triggered_advantage = super::combat::EncounterAdvantage::Normal;
 
-        for m in &mut self.field_monsters {
+        for (idx, m) in self.field_monsters.iter_mut().enumerate() {
             if m.defeated || !m.entity.visible() {
                 continue;
             }
@@ -1408,32 +1424,37 @@ impl Pal4Scene {
             let dx = leader_pos.x - cur_pos.x;
             let dz = leader_pos.z - cur_pos.z;
             let dist = (dx * dx + dz * dz).sqrt();
+            let (to_leader_x, to_leader_z) = if dist > 1e-3 {
+                (dx / dist, dz / dist)
+            } else {
+                (0.0, 1.0)
+            };
+            let monster_fwd_x = m.facing_rad.sin();
+            let monster_fwd_z = m.facing_rad.cos();
+            let monster_dot = monster_fwd_x * to_leader_x + monster_fwd_z * to_leader_z;
 
             if !m.pursuit_suppressed && dist <= m.touch_radius {
-                if can_trigger_encounter && triggered.is_none() && !m.monster_ids.is_empty() {
-                    let scene_upper = self.scene_name.to_uppercase();
-                    let combat_scene = combat_catalog
-                        .and_then(|c| c.combat_scenes.get(&(scene_upper.clone(), 0)))
-                        .cloned()
-                        .unwrap_or_else(|| self.scene_name.clone());
-                    let monsters: Vec<(i32, usize)> = m
-                        .monster_ids
-                        .iter()
-                        .take(6)
-                        .enumerate()
-                        .map(|(slot, &id)| (id, slot))
-                        .collect();
-                    let config = super::combat::BattleConfig {
-                        combat_scene,
-                        ..super::combat::BattleConfig::default()
+                if can_trigger_encounter && triggered_idx.is_none() && !m.monster_ids.is_empty() {
+                    // Classify PAL4 sneak-attack (`偷袭`) vs ambush (`被偷袭`):
+                    // contacting an unaware monster from behind yields PlayerSneak;
+                    // being hit from behind by a monster yields EnemyAmbush.
+                    triggered_advantage = if !m.pursuing && monster_dot < -0.35 {
+                        super::combat::EncounterAdvantage::PlayerSneak
+                    } else if let Some(l_yaw) = leader_facing_rad {
+                        let l_fwd_x = l_yaw.sin();
+                        let l_fwd_z = l_yaw.cos();
+                        // Vector from leader to monster is `-to_leader`.
+                        let leader_dot = l_fwd_x * (-to_leader_x) + l_fwd_z * (-to_leader_z);
+                        if leader_dot < -0.35 {
+                            super::combat::EncounterAdvantage::EnemyAmbush
+                        } else {
+                            super::combat::EncounterAdvantage::Normal
+                        }
+                    } else {
+                        super::combat::EncounterAdvantage::Normal
                     };
                     m.pursuing = false;
-                    triggered = Some(super::session::PendingBattleRequest {
-                        config,
-                        monsters,
-                        source_monster_name: Some(m.name.clone()),
-                        seed: None,
-                    });
+                    triggered_idx = Some(idx);
                 }
                 continue;
             }
@@ -1443,19 +1464,32 @@ impl Pal4Scene {
             let home_dz = cur_pos.z - m.home_position.z;
             let dist_from_home = (home_dx * home_dx + home_dz * home_dz).sqrt();
 
+            // Forward sight cone (~195°) + close 360° awareness ring.
+            let in_sight = dist <= m.alert_radius * 0.45
+                || (dist <= m.alert_radius && monster_dot >= -0.15)
+                || (m.pursuing && dist <= m.alert_radius * 1.15);
+
             if !m.pursuit_suppressed
                 && can_trigger_encounter
                 && m.alert_radius > 0.0
-                && dist <= m.alert_radius
+                && in_sight
                 && dist_from_home <= leash
             {
                 m.pursuing = true;
+                m.patrol_target = None;
                 let step = (m.max_pursuit_speed * delta_sec).min(dist);
                 if dist > 1e-3 {
-                    let nx = dx / dist;
-                    let nz = dz / dist;
-                    let next = Vec3::new(cur_pos.x + nx * step, cur_pos.y, cur_pos.z + nz * step);
-                    m.entity.transform().borrow_mut().set_position(&next);
+                    let next = Vec3::new(
+                        cur_pos.x + to_leader_x * step,
+                        cur_pos.y,
+                        cur_pos.z + to_leader_z * step,
+                    );
+                    m.facing_rad = to_leader_x.atan2(to_leader_z);
+                    m.entity
+                        .transform()
+                        .borrow_mut()
+                        .set_position(&next)
+                        .look_at(&Vec3::new(leader_pos.x, cur_pos.y, leader_pos.z));
                 }
             } else if m.pursuing {
                 let rdx = m.home_position.x - cur_pos.x;
@@ -1469,17 +1503,126 @@ impl Pal4Scene {
                     m.pursuing = false;
                 } else {
                     let step = (m.max_pursuit_speed * 0.7 * delta_sec).min(rdist);
-                    let next = Vec3::new(
-                        cur_pos.x + (rdx / rdist) * step,
-                        cur_pos.y,
-                        cur_pos.z + (rdz / rdist) * step,
-                    );
-                    m.entity.transform().borrow_mut().set_position(&next);
+                    let nx = rdx / rdist;
+                    let nz = rdz / rdist;
+                    let next = Vec3::new(cur_pos.x + nx * step, cur_pos.y, cur_pos.z + nz * step);
+                    m.facing_rad = nx.atan2(nz);
+                    m.entity
+                        .transform()
+                        .borrow_mut()
+                        .set_position(&next)
+                        .look_at(&Vec3::new(m.home_position.x, cur_pos.y, m.home_position.z));
+                }
+            } else if !m.pursuit_suppressed && m.patrol_radius > 5.0 {
+                // Wandering patrol within `patrol_radius` around `home_position`.
+                if m.patrol_pause_sec > 0.0 {
+                    m.patrol_pause_sec = (m.patrol_pause_sec - delta_sec).max(0.0);
+                } else {
+                    let target = match m.patrol_target {
+                        Some(t) => t,
+                        None => {
+                            // Deterministic xorshift32 for patrol waypoint selection.
+                            let mut x = m.patrol_rng.max(1);
+                            x ^= x << 13;
+                            x ^= x >> 17;
+                            x ^= x << 5;
+                            m.patrol_rng = x;
+                            let angle = (x & 0xFFFF) as f32 / 65535.0 * std::f32::consts::TAU;
+                            let r_frac = ((x >> 16) & 0xFFFF) as f32 / 65535.0;
+                            let r = m.patrol_radius * (0.25 + 0.75 * r_frac.sqrt());
+                            let t = Vec3::new(
+                                m.home_position.x + angle.sin() * r,
+                                m.home_position.y,
+                                m.home_position.z + angle.cos() * r,
+                            );
+                            m.patrol_target = Some(t);
+                            t
+                        }
+                    };
+                    let pdx = target.x - cur_pos.x;
+                    let pdz = target.z - cur_pos.z;
+                    let pdist = (pdx * pdx + pdz * pdz).sqrt();
+                    if pdist <= 4.0 {
+                        m.patrol_target = None;
+                        m.patrol_pause_sec = 1.5 + (m.patrol_rng % 200) as f32 * 0.01;
+                    } else {
+                        let step = (m.max_pursuit_speed * 0.35 * delta_sec).min(pdist);
+                        let nx = pdx / pdist;
+                        let nz = pdz / pdist;
+                        let next =
+                            Vec3::new(cur_pos.x + nx * step, cur_pos.y, cur_pos.z + nz * step);
+                        m.facing_rad = nx.atan2(nz);
+                        m.entity
+                            .transform()
+                            .borrow_mut()
+                            .set_position(&next)
+                            .look_at(&Vec3::new(target.x, cur_pos.y, target.z));
+                    }
                 }
             }
         }
 
-        triggered
+        let primary_idx = triggered_idx?;
+        let primary_pos = self.field_monsters[primary_idx]
+            .entity
+            .transform()
+            .borrow()
+            .position();
+        let chain_radius = self.field_monsters[primary_idx].alert_radius.max(200.0);
+
+        let mut source_monster_names = vec![self.field_monsters[primary_idx].name.clone()];
+        let mut chain_waves: Vec<Vec<i32>> = Vec::new();
+
+        // Pull nearby active or pursuing field monster groups into sequential
+        // chain-battle waves (`连战`, up to 4 total waves).
+        for (idx, other) in self.field_monsters.iter_mut().enumerate() {
+            if idx == primary_idx
+                || chain_waves.len() >= 3
+                || other.defeated
+                || !other.entity.visible()
+                || other.pursuit_suppressed
+                || other.flee_cooldown_sec > 0.0
+                || other.monster_ids.is_empty()
+            {
+                continue;
+            }
+            let pos = other.entity.transform().borrow().position();
+            let cdx = pos.x - primary_pos.x;
+            let cdz = pos.z - primary_pos.z;
+            let cdist = (cdx * cdx + cdz * cdz).sqrt();
+            if other.pursuing || cdist <= chain_radius {
+                other.pursuing = false;
+                source_monster_names.push(other.name.clone());
+                chain_waves.push(other.monster_ids.iter().copied().take(6).collect());
+            }
+        }
+
+        let primary = &self.field_monsters[primary_idx];
+        let scene_upper = self.scene_name.to_uppercase();
+        let combat_scene = combat_catalog
+            .and_then(|c| c.combat_scenes.get(&(scene_upper.clone(), 0)))
+            .cloned()
+            .unwrap_or_else(|| self.scene_name.clone());
+        let monsters: Vec<(i32, usize)> = primary
+            .monster_ids
+            .iter()
+            .take(6)
+            .enumerate()
+            .map(|(slot, &id)| (id, slot))
+            .collect();
+        let config = super::combat::BattleConfig {
+            combat_scene,
+            advantage: triggered_advantage,
+            chain_waves,
+            ..super::combat::BattleConfig::default()
+        };
+
+        Some(super::session::PendingBattleRequest {
+            config,
+            monsters,
+            source_monster_names,
+            seed: None,
+        })
     }
 
     /// Talk handler for an NPC, as authored in `npcInfo.npc`. `None`

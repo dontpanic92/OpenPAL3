@@ -73,16 +73,16 @@ fn pal4_session_combat_staging_and_generation_lifecycle() {
     session.finish_battle(
         BattleOutcome::Victory,
         dummy_settlement,
-        Some("mst_01".to_string()),
+        vec!["mst_01".to_string()],
     );
 
     assert_eq!(session.combat_generation(), 1);
     assert_eq!(session.last_battle_outcome(), Some(BattleOutcome::Victory));
     assert_eq!(
-        session.take_completed_encounter_monster(),
-        Some(("mst_01".to_string(), BattleOutcome::Victory))
+        session.take_completed_encounter_monsters(),
+        Some((vec!["mst_01".to_string()], BattleOutcome::Victory))
     );
-    assert!(session.take_completed_encounter_monster().is_none());
+    assert!(session.take_completed_encounter_monsters().is_none());
 }
 
 #[test]
@@ -172,4 +172,115 @@ fn pal4_real_assets_mst_encounter_through_settlement() {
     let p0_after = state.player(0).unwrap();
     assert!(p0_after.experience > exp_before || p0_after.level > 15);
     assert!(!settlement.defeated_monster_ids.is_empty());
+}
+
+#[test]
+fn pal4_sneak_attack_and_chain_wave_lifecycle() {
+    let Some(root) = pal4_asset_root() else {
+        return;
+    };
+    let vfs = init_virtual_fs(&root, None);
+    let gameplay = Rc::new(GameplayCatalog::load(&vfs).expect("load GameplayCatalog"));
+    let combat = Rc::new(CombatCatalog::load(&vfs).expect("load CombatCatalog"));
+
+    let mut state = Pal4PersistentState::new("OpenPAL4".to_string());
+    state.set_in_team(0, true);
+    {
+        let p0 = state.player_mut(0);
+        p0.level = 20;
+        p0.hp = 1200;
+        p0.mp = 200;
+    }
+
+    // Pick a real low-level monster ID from CombatCatalog.
+    let mid = *combat
+        .monsters
+        .iter()
+        .find(|(_, m)| !m.is_boss && m.level > 0 && m.level <= 5)
+        .expect("low-level monster")
+        .0;
+
+    let config = BattleConfig {
+        combat_scene: "m01".to_string(),
+        advantage: shared::openpal4::combat::EncounterAdvantage::PlayerSneak,
+        chain_waves: vec![vec![mid]],
+        rng_seed: 0x1122_3344,
+        ..BattleConfig::default()
+    };
+
+    let mut sim = BattleSimulation::from_party_and_monsters(
+        gameplay.clone(),
+        combat.clone(),
+        &state,
+        &[mid],
+        config,
+    )
+    .expect("build chain battle");
+
+    // PlayerSneak: party starts near-ready, enemies start at 0.0 ATB.
+    let p_atb = sim
+        .combatants
+        .iter()
+        .find(|c| c.side == CombatSide::Player)
+        .unwrap()
+        .atb_progress;
+    let e_atb = sim
+        .combatants
+        .iter()
+        .find(|c| c.side == CombatSide::Enemy)
+        .unwrap()
+        .atb_progress;
+    assert!(
+        p_atb >= 0.85,
+        "expected sneak player ATB >= 0.85, got {p_atb}"
+    );
+    assert_eq!(e_atb, 0.0, "expected sneak enemy ATB == 0.0");
+    assert_eq!(sim.total_waves, 2);
+    assert_eq!(sim.current_wave, 1);
+
+    let mut saw_wave2 = false;
+    let mut steps = 0;
+    while sim.outcome() == BattleOutcome::Ongoing && steps < 400 {
+        steps += 1;
+        let evs = sim.tick(100.0);
+        if evs.iter().any(|e| {
+            matches!(
+                e,
+                shared::openpal4::combat::CombatEvent::WaveStarted { wave_index: 2, .. }
+            )
+        }) {
+            saw_wave2 = true;
+        }
+        if let BattlePhase::AwaitingPlayerCommand(actor_id) = sim.phase {
+            if let Some(target) = sim.alive_ids(CombatSide::Enemy).into_iter().next() {
+                if let Ok(cmd_evs) = sim.submit_command(actor_id, CombatCommand::Attack { target })
+                {
+                    if cmd_evs.iter().any(|e| {
+                        matches!(
+                            e,
+                            shared::openpal4::combat::CombatEvent::WaveStarted {
+                                wave_index: 2,
+                                ..
+                            }
+                        )
+                    }) {
+                        saw_wave2 = true;
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(
+        saw_wave2,
+        "expected chain battle to emit WaveStarted for wave 2"
+    );
+    assert_eq!(sim.current_wave, 2);
+    assert_eq!(sim.outcome(), BattleOutcome::Victory);
+    let settlement = BattleSettlement::compute(&mut sim);
+    assert_eq!(
+        settlement.defeated_monster_ids.len(),
+        2,
+        "settlement should include defeated monsters from both waves"
+    );
 }

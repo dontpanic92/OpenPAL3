@@ -181,7 +181,15 @@ impl CombatPresentation {
             elapsed: 0.0,
             sfx_ring: Vec::new(),
             popups: Vec::new(),
-            action_banner: None,
+            action_banner: match sim.config.advantage {
+                super::state::EncounterAdvantage::PlayerSneak => {
+                    Some(("偷袭! 我方先攻".to_string(), 2.2))
+                }
+                super::state::EncounterAdvantage::EnemyAmbush => {
+                    Some(("被偷袭! 敌方先攻".to_string(), 2.2))
+                }
+                super::state::EncounterAdvantage::Normal => None,
+            },
             screen_flash: None,
         };
 
@@ -194,9 +202,17 @@ impl CombatPresentation {
     }
 
     fn spawn_combatants(&mut self, sim: &BattleSimulation) {
+        self.spawn_side_actors(sim, CombatSide::Player);
+        self.spawn_side_actors(sim, CombatSide::Enemy);
+    }
+
+    fn spawn_side_actors(&mut self, sim: &BattleSimulation, side_filter: CombatSide) {
         const FALLBACK_ROLE_MODELS: [&str; 4] = ["101", "103", "106", "105"];
 
         for c in &sim.combatants {
+            if c.side != side_filter {
+                continue;
+            }
             let (home_pos, facing_target) = match c.side {
                 CombatSide::Player => (
                     PARTY_SLOTS[c.slot.min(PARTY_SLOTS.len() - 1)],
@@ -274,6 +290,23 @@ impl CombatPresentation {
     ) {
         for ev in events {
             match ev {
+                CombatEvent::WaveStarted {
+                    wave_index,
+                    total_waves,
+                    ..
+                } => {
+                    // Hide defeated enemies from the previous wave and spawn the new wave's actors.
+                    for actor in self.actors.values_mut() {
+                        if actor.side == CombatSide::Enemy {
+                            actor.entity.set_visible(false);
+                        }
+                    }
+                    self.actors.retain(|_, a| a.side != CombatSide::Enemy);
+                    self.spawn_side_actors(sim, CombatSide::Enemy);
+                    self.action_banner =
+                        Some((format!("连战 Wave {}/{}", wave_index, total_waves), 2.0));
+                    self.cam_focus_timer = 0.0;
+                }
                 CombatEvent::AttackPerformed {
                     attacker,
                     target,

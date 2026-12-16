@@ -99,6 +99,7 @@ impl BattleSettlement {
         let no_monster_acted = sim
             .combatants
             .iter()
+            .chain(sim.defeated_monsters.iter())
             .filter(|c| c.side == CombatSide::Enemy)
             .all(|c| c.acted_count == 0);
         if no_monster_acted {
@@ -140,9 +141,13 @@ impl BattleSettlement {
         let mut defeated_monster_ids = Vec::new();
 
         let enemy_ids: Vec<(i32, i32)> = sim
-            .combatants
+            .defeated_monsters
             .iter()
-            .filter(|c| c.side == CombatSide::Enemy && !c.alive() && !c.fled)
+            .chain(
+                sim.combatants
+                    .iter()
+                    .filter(|c| c.side == CombatSide::Enemy && !c.alive() && !c.fled),
+            )
             .filter_map(|c| c.monster_id.map(|mid| (mid, c.experience_reward)))
             .collect();
 

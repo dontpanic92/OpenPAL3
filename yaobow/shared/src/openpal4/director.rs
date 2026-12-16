@@ -24,14 +24,14 @@ use crate::scripting::angelscript::ScriptVm;
 use super::agent::{Pal4AgentBridge, PendingFire};
 use super::{
     asset_loader::AssetLoader,
-    comdef::IPal4LoadingOverlay,
     comdef::pal4_debug::{IPal4DebugContext, IPal4DebugOverlay},
+    comdef::IPal4LoadingOverlay,
     pal4_debug::Pal4DebugState,
     scene::Pal4Scene,
     scripting::create_script_vm,
     session::{Pal4Session, RuntimeSnapshot},
     vm_context::{
-        ActorId, MOTION_FAST_FORWARD_SCALE, MovingEntity, Pal4VmContext, RotatingEntity, wrap_deg,
+        wrap_deg, ActorId, MovingEntity, Pal4VmContext, RotatingEntity, MOTION_FAST_FORWARD_SCALE,
     },
 };
 use std::collections::HashMap;
@@ -773,17 +773,18 @@ impl IDirectorImpl for OpenPAL4Director {
         self.transition_handoff.set(false);
 
         // Apply post-battle field monster hide / flee-cooldown when
-        // returning from a field monster encounter.
-        let completed_monster = self
+        // returning from a field monster encounter (including chained groups).
+        let completed_monsters = self
             .vm
             .borrow()
             .vm_context
             .session()
-            .take_completed_encounter_monster();
-        if let Some((monster_name, outcome)) = completed_monster {
-            self.scene
-                .borrow_mut()
-                .apply_encounter_result(&monster_name, outcome);
+            .take_completed_encounter_monsters();
+        if let Some((monster_names, outcome)) = completed_monsters {
+            let mut scene = self.scene.borrow_mut();
+            for name in &monster_names {
+                scene.apply_encounter_result(name, outcome);
+            }
         }
 
         // Idempotent: only push the placeholder Core scene if the
@@ -1051,7 +1052,7 @@ impl IDirectorImpl for OpenPAL4Director {
 
         // Tick field monster pursuit & contact encounters when exploring freely.
         if advance {
-            let (can_trigger, leader_pos, catalog) = {
+            let (can_trigger, leader_pos, leader_facing, catalog) = {
                 let vm = self.vm.borrow();
                 let ctx = &vm.vm_context;
                 let session = ctx.session();
@@ -1061,19 +1062,19 @@ impl IDirectorImpl for OpenPAL4Director {
                     && !session.has_pending_scene_load()
                     && !session.has_pending_battle();
                 let leader = session.state().leader();
-                let leader_pos = self
-                    .scene
-                    .borrow()
-                    .get_player(leader)
-                    .transform()
-                    .borrow()
-                    .position();
+                let leader_tf = self.scene.borrow().get_player(leader).transform();
+                let leader_tf_ref = leader_tf.borrow();
+                let leader_pos = leader_tf_ref.position();
+                let leader_mat = leader_tf_ref.matrix();
+                // Extract leader forward yaw on XZ from column 2 of the transform matrix.
+                let leader_facing = Some(leader_mat[0][2].atan2(leader_mat[2][2]));
                 let catalog = ctx.loader.combat_catalog().ok();
-                (can_trigger, leader_pos, catalog)
+                (can_trigger, leader_pos, leader_facing, catalog)
             };
             if let Some(req) = self.scene.borrow_mut().update_field_monsters(
                 effective_dt,
                 leader_pos,
+                leader_facing,
                 can_trigger,
                 catalog.as_deref(),
             ) {

@@ -94,6 +94,32 @@ pub fn render_combat_hud(
     // 1. Top ATB Timeline Bar
     render_atb_bar(ui, sim, w);
 
+    // 1b. Top-Left Encounter Status Badge (Chain Wave / Sneak / Ambush)
+    if sim.total_waves > 1 || sim.config.advantage != super::state::EncounterAdvantage::Normal {
+        let mut badge = String::new();
+        if sim.total_waves > 1 {
+            badge.push_str(&format!("连战 {}/{}", sim.current_wave, sim.total_waves));
+        }
+        match sim.config.advantage {
+            super::state::EncounterAdvantage::PlayerSneak => {
+                if !badge.is_empty() {
+                    badge.push_str("  ");
+                }
+                badge.push_str("偷袭");
+            }
+            super::state::EncounterAdvantage::EnemyAmbush => {
+                if !badge.is_empty() {
+                    badge.push_str("  ");
+                }
+                badge.push_str("被偷袭");
+            }
+            super::state::EncounterAdvantage::Normal => {}
+        }
+        ui.fill_rect(14.0, 14.0, 178.0, 42.0, 0.06, 0.08, 0.14, 0.84);
+        ui.fill_rect(14.0, 14.0, 178.0, 16.0, 0.88, 0.68, 0.24, 0.95);
+        ui.text_at_size(24.0, 20.0, 15.0, 1.0, 0.92, 0.65, 1.0, &badge);
+    }
+
     // 2. Top-Right Enemy Status Strip (clickable during target selection)
     let selecting_enemy = matches!(
         hud.submenu,
