@@ -7,13 +7,13 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use mini_fs::MiniFs;
 use radiance::comdef::IUiHost;
-use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle_com_id};
+use radiance_scripting::services::texture_cache::{next_handle_com_id, ImguiTextureCache};
 
 use super::{
     battle::BattleSimulation,
     cegui_layouts::{
-        CeguiButtonState, CombatCeguiLayouts, draw_layout_filtered, draw_named_widget,
-        find_window_rect,
+        draw_layout_filtered, draw_named_widget, find_window_rect, CeguiButtonState,
+        CombatCeguiLayouts,
     },
     presentation::{CombatPresentation, PopupKind, VfxKind},
     settlement::{BattleSettlement, CombatGrade},
@@ -601,7 +601,7 @@ pub fn render_combat_hud(
         if let Some((ref banner, _)) = pres.action_banner {
             let bw = 280.0_f32.min(w * 0.45);
             let bx = (w - bw) * 0.5;
-            let by = 68.0;
+            let by = 78.0;
             let drew_chrome = hud
                 .chrome
                 .as_ref()
@@ -614,8 +614,9 @@ pub fn render_combat_hud(
         }
     }
 
-    // 4. Floating Damage / Heal / Status Popups (native bitmap digit fonts + 3D anchor projection)
-    for p in &pres.popups {
+    // 4. Floating Damage / Heal / Status Popups (native bitmap digit fonts + 3D anchor projection;
+    //    hidden once `CombatEndingWindow` takes over so stale `-32` popups don't bleed onto settlement)
+    for p in if ending { &[][..] } else { &pres.popups[..] } {
         let alpha = (1.0 - (p.age / p.lifetime).powi(2)).clamp(0.0, 1.0);
         let (r, g, b, size) = match p.kind {
             PopupKind::Damage => (1.0, 0.35, 0.25, 22.0),
@@ -2706,7 +2707,12 @@ fn render_settlement_overlay(
                 if let Some(nr) = find_window_rect(ew, &name_w, w, h) {
                     ui.text_at_small(nr.x, nr.y, 0.10, 0.14, 0.22, 1.0, &lvl_text);
                 }
-                if let Some(c) = combatant {
+                let vitals = combatant
+                    .map(|c| (c.hp, c.stats.max_hp, c.rage, c.mp, c.stats.max_mp))
+                    .or_else(|| {
+                        reserve.map(|r| (r.hp, r.stats.max_hp, r.rage, r.mp, r.stats.max_mp))
+                    });
+                if let Some((hp, max_hp, rage, mp, max_mp)) = vitals {
                     if let Some(hr) = find_window_rect(ew, &hp_w, w, h) {
                         ui.text_at_small(
                             hr.x,
@@ -2715,11 +2721,11 @@ fn render_settlement_overlay(
                             0.16,
                             0.24,
                             1.0,
-                            &format!("{}/{}", c.hp, c.stats.max_hp),
+                            &format!("{hp}/{max_hp}"),
                         );
                     }
                     if let Some(rr) = find_window_rect(ew, &rage_w, w, h) {
-                        ui.text_at_small(rr.x, rr.y, 0.12, 0.16, 0.24, 1.0, &format!("{}", c.rage));
+                        ui.text_at_small(rr.x, rr.y, 0.12, 0.16, 0.24, 1.0, &format!("{rage}"));
                     }
                     if let Some(mr) = find_window_rect(ew, &mp_w, w, h) {
                         ui.text_at_small(
@@ -2729,7 +2735,7 @@ fn render_settlement_overlay(
                             0.16,
                             0.24,
                             1.0,
-                            &format!("{}/{}", c.mp, c.stats.max_mp),
+                            &format!("{mp}/{max_mp}"),
                         );
                     }
                 }

@@ -534,6 +534,20 @@ impl BattleSimulation {
         }
         if actor_side == CombatSide::Player {
             self.prize_tracker.record(PrizeCategory::TakeAction);
+            // Matches `pal4_dump.exe` 0x573b30..0x573b95 (`EST_HP_IN_DANGER`):
+            // check active party members in danger HP state (<= 25% max HP while alive).
+            let danger_count = self
+                .combatants
+                .iter()
+                .filter(|c| {
+                    c.side == CombatSide::Player
+                        && c.alive()
+                        && c.stats.max_hp > 0
+                        && c.hp * 4 <= c.stats.max_hp
+                })
+                .count() as u32;
+            self.prize_tracker
+                .record_n(PrizeCategory::HpInDanger, danger_count);
         }
 
         match command {

@@ -76,7 +76,7 @@ impl BattleSettlement {
             };
         }
 
-        // Record end-of-battle evaluation bonuses.
+        // Record end-of-battle evaluation bonuses (matches `pal4_dump.exe` 0x573be0..0x573d65).
         let all_players_alive = sim
             .combatants
             .iter()
@@ -85,14 +85,35 @@ impl BattleSettlement {
         if all_players_alive {
             sim.prize_tracker.record(PrizeCategory::AllSurvive);
         }
-        let any_player_damaged = sim
+        // `0x573bfd..0x573c1c`: loops all 4 role slots (`[edi+0x248 + i*4] == 0`) and records
+        // `EST_UNATTACKED` once per unattacked slot.
+        let mut damaged_slots = [false; 4];
+        for c in sim
             .combatants
             .iter()
             .filter(|c| c.side == CombatSide::Player)
-            .any(|c| c.took_damage);
-        if !any_player_damaged {
-            sim.prize_tracker.record(PrizeCategory::Unattacked);
+        {
+            if c.took_damage {
+                if let Some(slot) = c.role_slot {
+                    if slot < 4 {
+                        damaged_slots[slot] = true;
+                    }
+                }
+            }
         }
+        let unattacked_slots = damaged_slots.iter().filter(|&&d| !d).count() as u32;
+        sim.prize_tracker
+            .record_n(PrizeCategory::Unattacked, unattacked_slots);
+
+        // `0x573c52..0x573c70`: `EST_HP_IN_MAX` for each active player ending at full HP.
+        let full_hp_players = sim
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Player && c.alive() && c.hp >= c.stats.max_hp)
+            .count() as u32;
+        sim.prize_tracker
+            .record_n(PrizeCategory::HpInMax, full_hp_players);
+
         if sim.bout_count <= 1 {
             sim.prize_tracker.record(PrizeCategory::WinAtFirstBout);
         }
@@ -109,6 +130,32 @@ impl BattleSettlement {
             let first = sim.killer_actors[0];
             if sim.killer_actors.iter().all(|&k| k == first) {
                 sim.prize_tracker.record(PrizeCategory::KoByOneRole);
+            }
+        }
+
+        // `0x573d2f..0x573d65`: compare integer average level of active players vs monsters
+        // (`0x5334b0`) and record `EST_LEVEL_UPPER` (party > monster) or `EST_LEVEL_LOWER`
+        // (party < monster) with the absolute level delta.
+        let (p_lv_sum, p_count) = sim
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Player)
+            .fold((0i32, 0i32), |(s, n), c| (s + c.stats.level, n + 1));
+        let (m_lv_sum, m_count) = sim
+            .combatants
+            .iter()
+            .chain(sim.defeated_monsters.iter())
+            .filter(|c| c.side == CombatSide::Enemy)
+            .fold((0i32, 0i32), |(s, n), c| (s + c.stats.level, n + 1));
+        if p_count > 0 && m_count > 0 {
+            let p_avg = p_lv_sum / p_count;
+            let m_avg = m_lv_sum / m_count;
+            if p_avg > m_avg {
+                sim.prize_tracker
+                    .record_n(PrizeCategory::LevelUpper, (p_avg - m_avg) as u32);
+            } else if m_avg > p_avg {
+                sim.prize_tracker
+                    .record_n(PrizeCategory::LevelLower, (m_avg - p_avg) as u32);
             }
         }
 
@@ -642,5 +689,174 @@ mod tests {
         let settlement2 = BattleSettlement::compute(&mut sim2);
         assert_eq!(settlement2.score, 135);
         assert_eq!(settlement2.grade, CombatGrade::Second);
+    }
+
+    #[test]
+    fn end_of_battle_records_hp_in_max_unattacked_slots_and_level_delta() {
+        let mut catalog = CombatCatalog::default();
+        catalog.prize = CombatPrizeConfig {
+            deltas: [
+                (PrizeCategory::Unattacked, 10),
+                (PrizeCategory::HpInMax, 15),
+                (PrizeCategory::LevelUpper, -2),
+                (PrizeCategory::LevelLower, 5),
+                (PrizeCategory::HpInDanger, 7),
+            ]
+            .into_iter()
+            .collect(),
+            caps: [
+                (PrizeCategory::Unattacked, 40),
+                (PrizeCategory::HpInMax, 60),
+                (PrizeCategory::LevelUpper, -50),
+                (PrizeCategory::LevelLower, 50),
+                (PrizeCategory::HpInDanger, 50),
+            ]
+            .into_iter()
+            .collect(),
+            base_score: 0,
+            threshold_s: 230,
+            threshold_1: 180,
+            threshold_2: 130,
+            threshold_3: 80,
+        };
+        let gameplay = Rc::new(GameplayCatalog::default());
+
+        let p0 = Combatant {
+            id: 0,
+            side: CombatSide::Player,
+            slot: 0,
+            role_slot: Some(0),
+            monster_id: None,
+            name: "云天河".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                level: 10,
+                max_hp: 400,
+                max_mp: 100,
+                physical: 200,
+                toughness: 10,
+                speed: 200,
+                lucky: 10,
+                will: 40,
+                ..Default::default()
+            },
+            hp: 400,
+            mp: 100,
+            rage: 0,
+            atb_progress: 1.0,
+            defending: false,
+            fled: false,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            experience_reward: 0,
+            atk_added_rage: 0,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+        let e0 = Combatant {
+            id: 1,
+            side: CombatSide::Enemy,
+            slot: 0,
+            role_slot: None,
+            monster_id: Some(2501),
+            name: "朱蛤".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            stats: CombatantStats {
+                level: 4,
+                max_hp: 10,
+                max_mp: 0,
+                physical: 1,
+                toughness: 0,
+                speed: 10,
+                lucky: 0,
+                will: 0,
+                ..Default::default()
+            },
+            hp: 10,
+            mp: 0,
+            rage: 0,
+            atb_progress: 0.0,
+            defending: false,
+            fled: false,
+            statuses: Vec::new(),
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            experience_reward: 50,
+            atk_added_rage: 0,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+
+        // Case 1: Lv10 player at full HP beats Lv4 monster -> 4 unattacked slots (40) + 1 HpInMax (15) + LevelUpper*6 (-12) = 43.
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            Rc::new(catalog.clone()),
+            vec![p0.clone(), e0.clone()],
+            BattleConfig::default(),
+        );
+        sim.tick(10.0);
+        sim.submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        let s1 = BattleSettlement::compute(&mut sim);
+        assert_eq!(
+            sim.prize_tracker.counts.get(&PrizeCategory::Unattacked),
+            Some(&4)
+        );
+        assert_eq!(
+            sim.prize_tracker.counts.get(&PrizeCategory::HpInMax),
+            Some(&1)
+        );
+        assert_eq!(
+            sim.prize_tracker.counts.get(&PrizeCategory::LevelUpper),
+            Some(&6)
+        );
+        assert_eq!(s1.score, 43);
+
+        // Case 2: Lv4 player in danger HP (<= 25%) beats Lv10 monster -> 3 unattacked slots (30) + 1 HpInDanger (7) + LevelLower*6 (30) = 67.
+        let mut p_low = p0;
+        p_low.stats.level = 4;
+        p_low.hp = 80; // 80/400 = 20% <= 25%
+        p_low.took_damage = true;
+        let mut e_high = e0;
+        e_high.stats.level = 10;
+        let mut sim2 = BattleSimulation::from_combatants(
+            gameplay,
+            Rc::new(catalog),
+            vec![p_low, e_high],
+            BattleConfig::default(),
+        );
+        sim2.tick(10.0);
+        sim2.submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        let s2 = BattleSettlement::compute(&mut sim2);
+        assert_eq!(
+            sim2.prize_tracker.counts.get(&PrizeCategory::Unattacked),
+            Some(&3)
+        );
+        assert_eq!(sim2.prize_tracker.counts.get(&PrizeCategory::HpInMax), None);
+        assert_eq!(
+            sim2.prize_tracker.counts.get(&PrizeCategory::HpInDanger),
+            Some(&1)
+        );
+        assert_eq!(
+            sim2.prize_tracker.counts.get(&PrizeCategory::LevelLower),
+            Some(&6)
+        );
+        assert_eq!(s2.score, 67);
     }
 }

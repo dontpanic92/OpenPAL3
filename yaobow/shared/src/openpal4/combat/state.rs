@@ -503,7 +503,13 @@ pub struct PrizeTracker {
 
 impl PrizeTracker {
     pub fn record(&mut self, category: PrizeCategory) {
-        *self.counts.entry(category).or_insert(0) += 1;
+        self.record_n(category, 1);
+    }
+
+    pub fn record_n(&mut self, category: PrizeCategory, count: u32) {
+        if count > 0 {
+            *self.counts.entry(category).or_insert(0) += count;
+        }
     }
 }
 
