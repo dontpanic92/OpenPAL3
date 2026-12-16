@@ -1407,20 +1407,20 @@ fn render_party_cards(
                 }
             }
 
-            // Numeric labels & actor name / fallback status badges.
+            // Numeric HP / Rage / MP labels aligned cleanly to the right of the 精/气/神 orbs.
             if let Some(r) = find_window_rect(role_layout, &hp_txt_name, w, h).or(hp_rect) {
                 ui.text_at_small(
-                    r.x,
+                    r.x + 6.0,
                     r.y,
                     1.0,
                     0.95,
                     0.90,
                     1.0,
-                    &format!("{}  {}/{}", c.name, c.hp, c.stats.max_hp),
+                    &format!("{}/{}", c.hp, c.stats.max_hp),
                 );
             }
             if let Some(r) = find_window_rect(role_layout, &rage_txt_name, w, h).or(rage_rect) {
-                ui.text_at_small(r.x, r.y, 1.0, 0.88, 0.55, 1.0, &format!("气 {}", c.rage));
+                ui.text_at_small(r.x + 6.0, r.y, 1.0, 0.88, 0.55, 1.0, &format!("{}", c.rage));
             }
             if let Some(r) = find_window_rect(role_layout, &mp_txt_name, w, h).or(mp_rect) {
                 let mut line = format!("{}/{}", c.mp, c.stats.max_mp);
@@ -1435,7 +1435,7 @@ fn render_party_cards(
                     line.push_str("  ");
                     line.push_str(&badges);
                 }
-                ui.text_at_small(r.x, r.y, 0.78, 0.90, 1.0, 1.0, &line);
+                ui.text_at_small(r.x + 6.0, r.y, 0.78, 0.90, 1.0, 1.0, &line);
             }
         }
         return picked;

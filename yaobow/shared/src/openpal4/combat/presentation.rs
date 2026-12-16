@@ -233,6 +233,8 @@ struct ActorVisual {
     action_recover_timer: f32,
     ranged_weapon: bool,
     dead: bool,
+    /// Countdown (seconds) before hiding a defeated enemy corpse after its `Z04` death clip.
+    death_hide_timer: f32,
 }
 
 pub struct CombatPresentation {
@@ -454,6 +456,7 @@ impl CombatPresentation {
                     action_recover_timer: 0.0,
                     ranged_weapon,
                     dead: !c.alive(),
+                    death_hide_timer: 0.0,
                 },
             );
         }
@@ -754,6 +757,8 @@ impl CombatPresentation {
                         let revived = self.actors.get_mut(target).is_some_and(|a| {
                             if a.dead {
                                 a.dead = false;
+                                a.death_hide_timer = 0.0;
+                                a.entity.set_visible(true);
                                 true
                             } else {
                                 false
@@ -944,6 +949,9 @@ impl CombatPresentation {
                     if let Some(v) = self.actors.get_mut(id) {
                         v.dead = true;
                         was_player = v.side == CombatSide::Player;
+                        if !was_player {
+                            v.death_hide_timer = 0.95;
+                        }
                         let dead_clip = match v.side {
                             CombatSide::Player => "Z10",
                             CombatSide::Enemy => "Z04",
@@ -1059,6 +1067,13 @@ impl CombatPresentation {
                     if let Some(ref ctrl) = actor.anim {
                         ctrl.play_default();
                     }
+                }
+            }
+
+            if actor.death_hide_timer > 0.0 {
+                actor.death_hide_timer -= dt;
+                if actor.death_hide_timer <= 0.0 && actor.dead && actor.side == CombatSide::Enemy {
+                    actor.entity.set_visible(false);
                 }
             }
         }
