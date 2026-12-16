@@ -1188,15 +1188,30 @@ impl BattleSimulation {
         );
 
         // Apply damage and cross-side rage gain (`pal4_dump.exe` `0x0052b9c0` skips same-side hits):
+        // - `Dec3_Mirror` (`0x847288`, 镜, `+0x24` `0x56cec0` + `+0xa8` `0x56ced0`): on Basic Attack
+        //   hit, redirects the HP loss to `attacker` and target takes 0 damage.
         // - Attacker gains `(int)(vtable[+0x1b0]() * rage_factor)` = `CA_ADDITIONAL_RAGE * factor`.
         // - Target gains `(int)(vtable[+0x1ac]() * rage_factor)`: `0` when attacker is `cbRole`
         //   (`0x00562120`), `MA_ATK_ADDED_RAGE` (`3`) when attacker is `cbMonster` (`0x00531b60`).
-        let target_died = self.apply_damage(
-            effective_target_id,
-            dmg_out.target_damage,
-            Some(attacker_id),
-            events,
-        );
+        let mirrored = target.has_status(StatusKind::ReflectMagic);
+        let target_died = if mirrored {
+            if dmg_out.target_damage > 0 {
+                self.apply_damage(
+                    attacker_id,
+                    dmg_out.target_damage,
+                    Some(effective_target_id),
+                    events,
+                );
+            }
+            false
+        } else {
+            self.apply_damage(
+                effective_target_id,
+                dmg_out.target_damage,
+                Some(attacker_id),
+                events,
+            )
+        };
         if attacker.side != target.side {
             let target_rage_gain = ((attacker.atk_added_rage as f32) * rage_factor) as i32;
             if let Some(a) = self.combatant_mut(attacker_id) {
@@ -1252,6 +1267,9 @@ impl BattleSimulation {
         );
         // Trigger equipped/innate `ESTT_HITTED` (3) on self and
         // `ESTT_HITTED_AND_REACT` (12) retaliating against attacker if target survived.
+        if !target_died {
+            self.trigger_thunder_poison_on_hit(attacker_id, effective_target_id, events);
+        }
         if !target_died && dmg_out.target_damage > 0 {
             self.fire_triggers_for(
                 effective_target_id,
@@ -1744,6 +1762,7 @@ impl BattleSimulation {
                     continue;
                 }
                 self.wake_sleep_if_enemy(caster_id, tid);
+                self.trigger_thunder_poison_on_hit(caster_id, tid, events);
                 self.apply_skill_chain(
                     caster_id,
                     meta.attached_skill,
@@ -1805,6 +1824,7 @@ impl BattleSimulation {
                 continue;
             }
             self.wake_sleep_if_enemy(actor_id, tid);
+            self.trigger_thunder_poison_on_hit(actor_id, tid, events);
             self.apply_skill_chain(actor_id, prop.skill_id, None, 0.0, &[tid], events);
         }
         Ok(())
@@ -1902,6 +1922,45 @@ impl BattleSimulation {
     }
 
     fn tick_actor_statuses(&mut self, actor_id: CombatantId, events: &mut Vec<CombatEvent>) {
+        // Original `pal4_dump.exe` `0x0052b60a` -> `0x0056d790` (decorator `+0x158` chain,
+        // runs at turn start right before `ESTT_BOUT` trigger `6` at `0x0052b612`):
+        // - `FirePoison` (`0x0056b1b0`): drains `5% max_mp`, clamping to `MP = 1` if `cur_mp < drain`.
+        // - `AirPoison` (`0x0056b250`): drains `5% max_hp`, clamping to `HP = 1` if `cur_hp < dmg`.
+        if let Some(c) = self.combatant_mut(actor_id) {
+            if c.alive() {
+                if c.has_status(StatusKind::FirePoison) {
+                    let drain = (c.effective_max_mp() as f32 * 0.05) as i32;
+                    if drain > 0 && c.mp > 0 {
+                        let target_mp = if c.mp < drain { 1 } else { c.mp - drain };
+                        let applied = target_mp - c.mp;
+                        c.mp = target_mp;
+                        if applied != 0 {
+                            events.push(CombatEvent::MpChanged {
+                                target: actor_id,
+                                delta: applied,
+                                new_mp: c.mp,
+                            });
+                        }
+                    }
+                }
+                if c.has_status(StatusKind::AirPoison) {
+                    let dmg = (c.effective_max_hp() as f32 * 0.05) as i32;
+                    if dmg > 0 {
+                        let target_hp = if c.hp < dmg { 1 } else { c.hp - dmg };
+                        let applied = target_hp - c.hp;
+                        c.hp = target_hp;
+                        if applied != 0 {
+                            events.push(CombatEvent::HpChanged {
+                                target: actor_id,
+                                delta: applied,
+                                new_hp: c.hp,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         // Fire per-bout (`ESTT_BOUT` == 6) equipment/innate skills (e.g. `7067` +10% HP/turn,
         // boss conditional transform `9125` / minion dismissal `9126`).
         let bout_skills: Vec<i32> = self
@@ -2062,6 +2121,7 @@ impl BattleSimulation {
         offensive: bool,
         events: &mut Vec<CombatEvent>,
     ) {
+        self.trigger_thunder_poison_on_hit(caster_id, target_id, events);
         self.fire_triggers_for(
             target_id,
             super::skills::ESTT_HITTED_BY_MAGIC,
@@ -2077,6 +2137,36 @@ impl BattleSimulation {
                 super::skills::ESTT_HITTED_AND_REACT,
                 caster_id,
                 events,
+            );
+        }
+    }
+
+    /// `pal4_dump.exe` `0x0056b220` (`ThunderPoison` decorator `+0x024..+0x030`):
+    /// when struck by a non-ally (`!isAlly(self, attacker)` at `0x52ccc0`),
+    /// executes skill `7312` (`0x1c90`) on `self`.
+    pub(super) fn trigger_thunder_poison_on_hit(
+        &mut self,
+        attacker_id: CombatantId,
+        target_id: CombatantId,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        const THUNDER_POISON_HIT_SKILL: i32 = 7312;
+        let should_trigger = self
+            .combatant(attacker_id)
+            .zip(self.combatant(target_id))
+            .is_some_and(|(atk, tgt)| {
+                atk.side != tgt.side && tgt.alive() && tgt.has_status(StatusKind::ThunderPoison)
+            });
+        if should_trigger && self.gameplay.skills.contains_key(&THUNDER_POISON_HIT_SKILL) {
+            execute_skill_chain(
+                self,
+                target_id,
+                THUNDER_POISON_HIT_SKILL,
+                None,
+                0.0,
+                &[target_id],
+                events,
+                1,
             );
         }
     }
@@ -3354,6 +3444,221 @@ mod tests {
             sim.combatant(0).unwrap().hp,
             470,
             "-15 HP from ESTT_HITTED_AND_REACT on offensive stunt"
+        );
+    }
+
+    #[test]
+    fn decorator_parity_fire_air_thunder_poisons_and_mirror_reflect() {
+        use crate::openpal4::combat::catalog::{CombatMagicMeta, CombatStuntMeta};
+        use crate::openpal4::combat::skills::ESTT_USE;
+        use crate::openpal4::combat::state::ActiveStatus;
+        use crate::openpal4::gameplay::{MagicDefinition, StuntDefinition};
+
+        let mut gameplay = GameplayCatalog::default();
+        // Skill 7312 (ThunderPoison on-hit trigger): -25 HP to self (`9118` stat_code 2 = HP).
+        gameplay.skills.insert(
+            7312,
+            make_skill(
+                ESTT_USE,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -25.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // Magic 910 (9116 elemental magic damage)
+        gameplay.skills.insert(
+            9100,
+            make_skill(
+                ESTT_USE,
+                9116,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        gameplay.magics.insert(
+            910,
+            MagicDefinition {
+                id: 910,
+                name: "TestFireMagic".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 1,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 9100,
+                consumed_mp: 0,
+                target: 2,
+                ai_cmd_type: 0,
+            },
+        );
+        // Stunt 960 (9117 physical stunt damage)
+        gameplay.skills.insert(
+            9600,
+            make_skill(
+                ESTT_USE,
+                9117,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        gameplay.stunts.insert(
+            960,
+            StuntDefinition {
+                id: 960,
+                name: "TestPhysStunt".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [0; 4],
+                consumed_rage: 0,
+                ai_cmd_type: 0,
+                target: 2,
+            },
+        );
+
+        let mut catalog = CombatCatalog::default();
+        catalog.magic_meta.insert(
+            910,
+            CombatMagicMeta {
+                hit_extra: 10.0,
+                ..Default::default()
+            },
+        );
+        catalog.stunt_meta.insert(
+            960,
+            CombatStuntMeta {
+                attached_skill: 9600,
+                ..Default::default()
+            },
+        );
+
+        let make = |id: CombatantId, side: CombatSide| -> Combatant {
+            let mut c = make_combatant(id, side, 50, 1000, 120);
+            c.stats.max_mp = 200;
+            c.mp = 200;
+            c.magics = vec![910];
+            c.stunts = vec![960];
+            c
+        };
+
+        let mut p0 = make(0, CombatSide::Player);
+        p0.statuses.push(ActiveStatus {
+            kind: StatusKind::FirePoison,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+        p0.statuses.push(ActiveStatus {
+            kind: StatusKind::AirPoison,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+
+        let mut e1 = make(1, CombatSide::Enemy);
+        e1.statuses.push(ActiveStatus {
+            kind: StatusKind::ThunderPoison,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+
+        let mut e2 = make(2, CombatSide::Enemy);
+        e2.statuses.push(ActiveStatus {
+            kind: StatusKind::ReflectMagic,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(catalog),
+            vec![p0, e1, e2],
+            BattleConfig::default(),
+        );
+
+        let mut events = Vec::new();
+        // 1) Turn-start FirePoison (-5% max_mp = -10) & AirPoison (-5% max_hp = -50).
+        sim.tick_actor_statuses(0, &mut events);
+        assert_eq!(
+            sim.combatant(0).unwrap().mp,
+            190,
+            "FirePoison 5% max_mp drain"
+        );
+        assert_eq!(
+            sim.combatant(0).unwrap().hp,
+            950,
+            "AirPoison 5% max_hp drain"
+        );
+
+        // Clamping to 1 when below 5% drain:
+        sim.combatant_mut(0).unwrap().mp = 5;
+        sim.combatant_mut(0).unwrap().hp = 20;
+        sim.tick_actor_statuses(0, &mut events);
+        assert_eq!(sim.combatant(0).unwrap().mp, 1, "FirePoison clamps MP to 1");
+        assert_eq!(sim.combatant(0).unwrap().hp, 1, "AirPoison clamps HP to 1");
+
+        // Restore p0 HP/MP for hit tests
+        sim.combatant_mut(0).unwrap().hp = 1000;
+        sim.combatant_mut(0).unwrap().mp = 200;
+
+        // 2) ThunderPoison on e1: enemy hit (p0 -> e1) triggers 7312 (-25 HP on e1);
+        //    ally hit (e2 -> e1) does NOT trigger 7312.
+        let e1_before = sim.combatant(1).unwrap().hp;
+        sim.trigger_thunder_poison_on_hit(2, 1, &mut events);
+        assert_eq!(
+            sim.combatant(1).unwrap().hp,
+            e1_before,
+            "ally hit skips 7312"
+        );
+        sim.trigger_thunder_poison_on_hit(0, 1, &mut events);
+        assert_eq!(
+            sim.combatant(1).unwrap().hp,
+            e1_before - 25,
+            "enemy hit fires ThunderPoison 7312"
+        );
+
+        // 3) Dec3_Mirror (ReflectMagic, 镜) on e2:
+        //    - Basic Attack reflects damage to p0, e2 takes 0
+        let p0_before = sim.combatant(0).unwrap().hp;
+        let e2_before = sim.combatant(2).unwrap().hp;
+        sim.resolve_basic_attack(0, 2, &mut events).unwrap();
+        assert_eq!(
+            sim.combatant(2).unwrap().hp,
+            e2_before,
+            "Mirror blocks Basic Attack"
+        );
+        assert!(
+            sim.combatant(0).unwrap().hp < p0_before,
+            "Mirror reflects Basic Attack to attacker"
+        );
+
+        //    - Stunt (9117) reflects damage to p0, e2 takes 0
+        let p0_before = sim.combatant(0).unwrap().hp;
+        sim.resolve_stunt(0, 960, CombatTarget::Single(2), &mut events)
+            .unwrap();
+        assert_eq!(
+            sim.combatant(2).unwrap().hp,
+            e2_before,
+            "Mirror blocks Stunt"
+        );
+        assert!(
+            sim.combatant(0).unwrap().hp < p0_before,
+            "Mirror reflects Stunt to caster"
+        );
+
+        //    - Magic (9116) is NOT reflected by Mirror (hits e2 normally)
+        let p0_before = sim.combatant(0).unwrap().hp;
+        sim.resolve_magic(0, 910, CombatTarget::Single(2), &mut events)
+            .unwrap();
+        assert!(
+            sim.combatant(2).unwrap().hp < e2_before,
+            "Mirror does NOT reflect Magic"
+        );
+        assert_eq!(
+            sim.combatant(0).unwrap().hp,
+            p0_before,
+            "Caster takes no Magic reflect from Mirror"
         );
     }
 

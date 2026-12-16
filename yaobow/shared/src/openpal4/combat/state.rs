@@ -45,10 +45,10 @@ pub enum StatusKind {
     EarthPoison,    // 土毒
     ImmunePhysical, // 壁: immune to physical damage
     ImmuneMagic,    // 界: immune to magic damage
-    ReflectMagic,   // 镜: reflects magic damage back to caster
-    Conceal,        // 隐: untargetable (`Spec4` `0x847ee8` canBeTargeted -> false)
-    MagicAbsorb,    // 宁: 9116 magic damage heals HP instead (`Spec5` `0x8476a8`)
-    ImmunePoison,   // 辟: blocks 0x27 elemental poisons (`Spec6` `0x847d88`)
+    ReflectMagic, // 镜 (`Dec3`, `0x847288`): reflects Basic Attack (`+0x24`) & Stunt (`+0x2c`) damage back to attacker
+    Conceal,      // 隐: untargetable (`Spec4` `0x847ee8` canBeTargeted -> false)
+    MagicAbsorb,  // 宁: 9116 magic damage heals HP instead (`Spec5` `0x8476a8`)
+    ImmunePoison, // 辟: blocks 0x27 elemental poisons (`Spec6` `0x847d88`)
     StatMod,
 }
 

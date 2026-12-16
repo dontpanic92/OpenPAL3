@@ -754,8 +754,6 @@ fn execute_single_skill(
                             });
                         }
                     }
-                } else if tgt.has_status(StatusKind::ReflectMagic) {
-                    sim.apply_damage(caster_id, out.target_damage, Some(tid), events);
                 } else {
                     sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
                     total_reflect = total_reflect.saturating_add(out.reflect_damage);
@@ -814,10 +812,18 @@ fn execute_single_skill(
                     &tgt.damage_view(1.0),
                     power,
                 );
-                let died = sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
-                // `0x57fad4..0x57faf1`: reflected damage applies only if target survived (`hp > 0`).
-                if !died && out.reflect_damage > 0 {
-                    sim.apply_damage(caster_id, out.reflect_damage, Some(tid), events);
+                // `Dec3_Mirror` (`0x847288`, 镜, `+0x2c` `0x56cec0` + `+0xa8` `0x56ced0`):
+                // on Stunt hit, redirects the HP loss to `caster` and target takes 0 damage.
+                if tgt.has_status(StatusKind::ReflectMagic) {
+                    if out.target_damage > 0 {
+                        sim.apply_damage(caster_id, out.target_damage, Some(tid), events);
+                    }
+                } else {
+                    let died = sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
+                    // `0x57fad4..0x57faf1`: reflected damage applies only if target survived (`hp > 0`).
+                    if !died && out.reflect_damage > 0 {
+                        sim.apply_damage(caster_id, out.reflect_damage, Some(tid), events);
+                    }
                 }
 
                 // Splash to horizontal formation neighbors (`pal4_dump.exe` `0x57faff..0x57fbb6`).
