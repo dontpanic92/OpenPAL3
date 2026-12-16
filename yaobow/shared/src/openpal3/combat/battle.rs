@@ -2867,6 +2867,13 @@ impl BattleState {
             }
             16 => {
                 report.consumed_item_id = Some(0x17e1);
+                publish(
+                    source,
+                    ResourceNotice {
+                        kind: super::resource_feedback::FeedbackKind::Witch { amount: 1 },
+                        duration: 3.5,
+                    },
+                );
             }
             _ => {}
         }

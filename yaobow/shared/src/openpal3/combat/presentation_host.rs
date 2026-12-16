@@ -411,7 +411,7 @@ fn publish_feedback_group(
 ) -> bool {
     let kind = match notice.kind {
         FeedbackKind::Number { .. } => 6,
-        FeedbackKind::Money { .. } => 8,
+        FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => 8,
     };
     let mut packet = [0u32; 11];
     packet[0] = 0x103;
@@ -445,6 +445,90 @@ fn publish_feedback_group(
 /// Actual arena/animation driver for supported ordinary presentations.
 /// It neither owns the adventure scene stack nor publishes a battle outcome.
 /// Casting without cosmetic VFX is available only through explicit trial admission.
+/// Native `ProcShowFiveLineup` (`0x4fce70`), `ProcShowEnemyFiveLineup` (`0x4fcfb0`),
+/// `ProcFadeInFiveLineup` (`0x4fd0b0`), and `ProcFadeOutFiveLineup` (`0x4fd1a0`)
+/// ground-array alpha curves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FiveLineupPulse {
+    /// 75% linear rise (`0 -> 255`), 25% linear fall (`255 -> 0`) over `duration`
+    /// (4.0s at battle entry, `0x513efb` / `0x513f25`).
+    Show { elapsed: f32, duration: f32 },
+    /// Linear `0 -> 255` over `duration` (0.5s on Lineup window open, `0x4ddda8`).
+    FadeIn { elapsed: f32, duration: f32 },
+    /// Linear `255 -> 0` over `duration` (0.5s on Lineup window close, `0x4ddf1e`).
+    FadeOut { elapsed: f32, duration: f32 },
+}
+
+impl FiveLineupPulse {
+    pub(crate) const BATTLE_ENTRY_DURATION: f32 = 4.0;
+    pub(crate) const LINEUP_FADE_DURATION: f32 = 0.5;
+
+    pub(crate) fn show(duration: f32) -> Self {
+        Self::Show {
+            elapsed: 0.0,
+            duration,
+        }
+    }
+
+    pub(crate) fn fade_in(duration: f32) -> Self {
+        Self::FadeIn {
+            elapsed: 0.0,
+            duration,
+        }
+    }
+
+    pub(crate) fn fade_out(duration: f32) -> Self {
+        Self::FadeOut {
+            elapsed: 0.0,
+            duration,
+        }
+    }
+
+    pub(crate) fn advance(&mut self, delta: f32) -> bool {
+        let delta = delta.max(0.0);
+        match self {
+            Self::Show { elapsed, duration }
+            | Self::FadeIn { elapsed, duration }
+            | Self::FadeOut { elapsed, duration } => {
+                *elapsed += delta;
+                *elapsed < *duration
+            }
+        }
+    }
+
+    pub(crate) fn alpha(&self) -> u8 {
+        match *self {
+            Self::Show { elapsed, duration } => {
+                if duration <= 0.0 || elapsed <= 0.0 || elapsed >= duration {
+                    return 0;
+                }
+                let dur_out = duration * 0.25;
+                let dur_in = dur_out * 3.0;
+                let value = if elapsed < dur_in {
+                    (elapsed / dur_in) * 255.0
+                } else {
+                    (1.0 - (elapsed - dur_in) / dur_out) * 255.0
+                };
+                value.round().clamp(0.0, 255.0) as u8
+            }
+            Self::FadeIn { elapsed, duration } => {
+                if duration <= 0.0 || elapsed >= duration {
+                    return 255;
+                }
+                ((elapsed / duration) * 255.0).round().clamp(0.0, 255.0) as u8
+            }
+            Self::FadeOut { elapsed, duration } => {
+                if duration <= 0.0 || elapsed >= duration {
+                    return 0;
+                }
+                ((1.0 - elapsed / duration) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            }
+        }
+    }
+}
+
 pub struct BattlePresentationHost {
     arena: BattleArena,
     commands: BattleCommands,
@@ -455,6 +539,7 @@ pub struct BattlePresentationHost {
     feedback_draws: Vec<FloatingFeedback>,
     feedback_viewport: [u32; 2],
     money_suffix: String,
+    witch_label: String,
     entry: EntryCamera,
     entry_finished: bool,
     time: f32,
@@ -494,6 +579,9 @@ pub struct BattlePresentationHost {
     pending_cleanup_audio: Vec<AudioCue>,
     last_combat_dialog_time: f32,
     last_selected_source: Option<usize>,
+    party_lineup_pulse: Option<FiveLineupPulse>,
+    enemy_lineup_pulse: Option<FiveLineupPulse>,
+    lineup_window_open: bool,
 }
 
 impl BattlePresentationHost {
@@ -532,6 +620,7 @@ impl BattlePresentationHost {
             feedback_draws: Vec::new(),
             feedback_viewport: [800, 600],
             money_suffix: "文".to_string(),
+            witch_label: "蛊".to_string(),
             entry,
             entry_finished: false,
             time,
@@ -568,6 +657,13 @@ impl BattlePresentationHost {
             pending_cleanup_audio: Vec::new(),
             last_combat_dialog_time: 0.0,
             last_selected_source: None,
+            party_lineup_pulse: Some(FiveLineupPulse::show(
+                FiveLineupPulse::BATTLE_ENTRY_DURATION,
+            )),
+            enemy_lineup_pulse: Some(FiveLineupPulse::show(
+                FiveLineupPulse::BATTLE_ENTRY_DURATION,
+            )),
+            lineup_window_open: false,
         })
     }
 
@@ -753,6 +849,12 @@ impl BattlePresentationHost {
                 super::ending_rewards::notice_label(&text, "FleeFail"),
             ) {
                 self.flee_labels = (success, fail);
+            }
+            if let Ok(money) = super::ending_rewards::notice_label(&text, "Money") {
+                self.money_suffix = money;
+            }
+            if let Ok(witch) = super::ending_rewards::notice_label(&text, "Witch") {
+                self.witch_label = witch;
             }
         }
     }
@@ -1019,8 +1121,51 @@ impl BattlePresentationHost {
             self.ui.cancel();
             self.commands.set_selection_source(None);
         }
-        self.arena
-            .set_five_lineup_visible(self.ui.native_selected_source().is_some());
+        let lineup_open = self.ui.is_selecting_lineup();
+        if lineup_open != self.lineup_window_open {
+            self.lineup_window_open = lineup_open;
+            self.party_lineup_pulse = Some(if lineup_open {
+                FiveLineupPulse::fade_in(FiveLineupPulse::LINEUP_FADE_DURATION)
+            } else {
+                FiveLineupPulse::fade_out(FiveLineupPulse::LINEUP_FADE_DURATION)
+            });
+        }
+        self.sync_five_lineup_alphas();
+    }
+
+    fn advance_five_lineup_pulses(&mut self, delta: f32) {
+        if let Some(pulse) = &mut self.party_lineup_pulse
+            && !pulse.advance(delta)
+        {
+            self.party_lineup_pulse = None;
+        }
+        if let Some(pulse) = &mut self.enemy_lineup_pulse
+            && !pulse.advance(delta)
+        {
+            self.enemy_lineup_pulse = None;
+        }
+        self.sync_five_lineup_alphas();
+    }
+
+    fn sync_five_lineup_alphas(&self) {
+        let base_party = if self.lineup_window_open {
+            if self.party_lineup_pulse.is_some() {
+                0
+            } else {
+                255
+            }
+        } else if self.ui.native_selected_source().is_some() {
+            super::arena::FIVE_LINEUP_STAGE_ALPHA
+        } else {
+            0
+        };
+        let party_alpha = self
+            .party_lineup_pulse
+            .map_or(0, |pulse| pulse.alpha())
+            .max(base_party);
+        let enemy_alpha = self.enemy_lineup_pulse.map_or(0, |pulse| pulse.alpha());
+        self.arena.set_five_lineup_alpha(party_alpha);
+        self.arena.set_enemy_five_lineup_alpha(enemy_alpha);
     }
 
     pub(crate) fn set_ui_skin(
@@ -1942,6 +2087,7 @@ impl BattlePresentationHost {
         }
         self.validate_frame_owners()?;
         self.time = now;
+        self.advance_five_lineup_pulses(delta_sec as f32);
         let mut report = PresentationHostStep::default();
         if self.ending.is_some() {
             return self.advance_ending_frame(now, delta_sec, input, manage_music, report);
@@ -3446,11 +3592,13 @@ impl BattlePresentationHost {
                 .actor(slot)
                 .map(|entity| entity.transform().borrow().position())
                 .or(self.arena.rest_positions[slot]),
-            FeedbackKind::Money { .. } => self.arena.rest_positions[slot].or_else(|| {
-                self.arena
-                    .actor(slot)
-                    .map(|entity| entity.transform().borrow().position())
-            }),
+            FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => {
+                self.arena.rest_positions[slot].or_else(|| {
+                    self.arena
+                        .actor(slot)
+                        .map(|entity| entity.transform().borrow().position())
+                })
+            }
         };
         if let Some(pos) = anchor {
             let camera = self.arena.scene.camera();
@@ -3464,7 +3612,7 @@ impl BattlePresentationHost {
             ) {
                 self.feedback_draws.push(FloatingFeedback {
                     slot,
-                    text: kind.text(&self.money_suffix),
+                    text: kind.text(&self.money_suffix, &self.witch_label),
                     position: draw.position,
                     color: draw.color,
                 });

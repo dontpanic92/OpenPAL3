@@ -41,7 +41,7 @@ impl VulkanMaterial {
             ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap
         ) && matches!(
             key.blend,
-            BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend
+            BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend | BlendMode::Additive
         ) && params.tint[3] == 1.
     }
 

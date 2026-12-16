@@ -646,10 +646,28 @@ fn special_skills_and_prerequisites_match_native_hooks() {
         Err(SpellError::InsufficientMp)
     );
     inv.add_stack(0x17e1, 1);
+    let mut notices = Vec::new();
     let rep = battle
-        .resolve_player_skill(0, 0x10f0, SpellTargets::Single(5), Some(&inv), &data)
+        .resolve_player_skill_with_notices(
+            0,
+            0x10f0,
+            SpellTargets::Single(5),
+            Some(&inv),
+            &data,
+            [true; ACTOR_SLOTS],
+            |slot, notice| {
+                notices.push((slot, notice));
+                true
+            },
+        )
         .unwrap();
     assert_eq!(rep.consumed_item_id, Some(0x17e1));
+    assert!(notices.iter().any(|&(slot, notice)| {
+        slot == 0
+            && notice.kind
+                == crate::openpal3::combat::resource_feedback::FeedbackKind::Witch { amount: 1 }
+            && (notice.duration - 3.5).abs() < 1e-6
+    }));
 }
 
 #[test]

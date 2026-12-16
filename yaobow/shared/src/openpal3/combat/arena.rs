@@ -77,6 +77,9 @@ pub struct ArenaConfig {
     party_lineup: [f32; 3],
     party_lineup_radius: f32,
     party_lineup_roll: f32,
+    enemy_lineup: [f32; 3],
+    enemy_lineup_radius: f32,
+    enemy_lineup_roll: f32,
 }
 
 pub struct ArenaSelection {
@@ -172,12 +175,46 @@ impl ArenaConfig {
             bail!("Negative [FiveLineup] radius");
         }
         let party_lineup_roll = parse_optional_f32("roll")?;
+        let mut enemy_lineup = [0.; 3];
+        let mut enemy_lineup_radius = 0.;
+        let mut enemy_lineup_roll = 0.;
+        if let Some(enemy_section) = ini.section(Some("EnemyFiveLineup")) {
+            let parse_enemy_f32 = |key: &str| -> Result<f32> {
+                let Some(raw) = enemy_section.get(key) else {
+                    return Ok(0.);
+                };
+                let value: f32 = raw
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("Invalid [EnemyFiveLineup] {key}"))?;
+                if !value.is_finite() {
+                    bail!("Nonfinite [EnemyFiveLineup] {key}");
+                }
+                Ok(value)
+            };
+            enemy_lineup = [
+                parse_enemy_f32("x")?,
+                parse_enemy_f32("y")?,
+                parse_enemy_f32("z")?,
+            ];
+            enemy_lineup_radius = parse_enemy_f32("radius")?;
+            if enemy_lineup_radius < 0. {
+                bail!("Negative [EnemyFiveLineup] radius");
+            }
+            enemy_lineup_roll = parse_enemy_f32("roll")?;
+        }
         Ok(Self {
             mappings: SceneNames::parse(mapping),
             positions,
             party_lineup,
             party_lineup_radius,
             party_lineup_roll,
+            enemy_lineup,
+            enemy_lineup_radius,
+            enemy_lineup_roll,
         })
     }
 
@@ -247,7 +284,7 @@ pub(crate) const TARGET_POINTER_MODEL_PATH: &str =
 pub(crate) const FIVE_LINEUP_TEXTURE_PATH: &str = "/basedata/basedata/cbScene/fivelineup.tga";
 pub(crate) const FIVE_LINEUP_CENTER_TEXTURE_PATH: &str =
     "/basedata/basedata/cbScene/fivelineup_center.tga";
-const FIVE_LINEUP_STAGE_ALPHA: f32 = 60.0 / 255.0;
+pub(super) const FIVE_LINEUP_STAGE_ALPHA: u8 = 0x3c;
 
 /// Native `CCBScene::UpdateFiveLineup` (`PAL3 0x5107c0..0x510a63`) outer & center
 /// ground-quad vertices in OpenPAL3's X/Z-reflected arena coordinates.
@@ -289,7 +326,7 @@ fn build_five_lineup_quad(
     entity_name: &str,
     material_name: &str,
     verts: [Vec3; 4],
-) -> Option<ComRc<IEntity>> {
+) -> Option<(ComRc<IEntity>, ComRc<IStaticMeshComponent>)> {
     use std::io::Read;
     let tga_path = std::path::Path::new(texture_path);
     let dds_path = tga_path.with_extension("dds");
@@ -305,10 +342,10 @@ fn build_five_lineup_quad(
         .ok()?
         .flipv()
         .to_rgba8();
-    // Radiance `BlendMode::Additive` uses (ONE, ONE); premultiply RGB by
-    // (pixel_alpha / 255) * (0x3c / 255) to match native D3D9 (SRC_ALPHA, ONE) at alpha 0x3c.
+    // Radiance `BlendMode::Additive` uses (ONE, ONE); premultiply RGB by pixel_alpha / 255
+    // once at load time, then modulate per-frame intensity via `color_override = [a, a, a, 255]`.
     for px in image.pixels_mut() {
-        let scale = (f32::from(px[3]) / 255.0) * FIVE_LINEUP_STAGE_ALPHA;
+        let scale = f32::from(px[3]) / 255.0;
         px[0] = (f32::from(px[0]) * scale).round().clamp(0.0, 255.0) as u8;
         px[1] = (f32::from(px[1]) * scale).round().clamp(0.0, 255.0) as u8;
         px[2] = (f32::from(px[2]) * scale).round().clamp(0.0, 255.0) as u8;
@@ -334,10 +371,25 @@ fn build_five_lineup_quad(
         material,
     );
     let entity = CoreEntity::create(entity_name.to_string(), true);
-    let mesh = StaticMeshComponent::new(entity.clone(), vec![geometry], assets.component_factory());
-    entity.add_component(IStaticMeshComponent::uuid(), ComRc::from_object(mesh));
+    let mesh = ComRc::<IStaticMeshComponent>::from_object(StaticMeshComponent::new(
+        entity.clone(),
+        vec![geometry],
+        assets.component_factory(),
+    ));
+    mesh.inner::<StaticMeshComponent>()
+        .set_color_override(Some([
+            FIVE_LINEUP_STAGE_ALPHA,
+            FIVE_LINEUP_STAGE_ALPHA,
+            FIVE_LINEUP_STAGE_ALPHA,
+            255,
+        ]));
+    entity.add_component(
+        IStaticMeshComponent::uuid(),
+        mesh.query_interface::<radiance::comdef::IComponent>()
+            .unwrap(),
+    );
     entity.set_visible(false);
-    Some(entity)
+    Some((entity, mesh))
 }
 
 /// Native `CBStage::Render` (`PAL3 0x4fc4a4..0x4fc57e`, `PAL3A 0x4ed8e3..0x4ed995`
@@ -364,7 +416,8 @@ pub struct BattleArena {
     action_clips: super::action_clips::CombatActionClips,
     actors: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
     target_pointers: [Option<ComRc<IEntity>>; ACTOR_SLOTS],
-    five_lineup_quads: [Option<ComRc<IEntity>>; 2],
+    five_lineup_quads: [Option<(ComRc<IEntity>, ComRc<IStaticMeshComponent>)>; 2],
+    enemy_five_lineup_quad: Option<(ComRc<IEntity>, ComRc<IStaticMeshComponent>)>,
 }
 
 impl BattleArena {
@@ -390,6 +443,7 @@ impl BattleArena {
             actors: std::array::from_fn(|_| None),
             target_pointers: std::array::from_fn(|_| None),
             five_lineup_quads: [None, None],
+            enemy_five_lineup_quad: None,
         }
     }
 
@@ -496,12 +550,34 @@ impl BattleArena {
                 "battle_five_lineup_center",
                 center_verts,
             );
-            for entity in [&outer, &center].into_iter().flatten() {
+            for (entity, _) in [&outer, &center].into_iter().flatten() {
                 scene.add_entity(entity.clone());
             }
             [outer, center]
         } else {
             [None, None]
+        };
+        // Native `RenderEnemyFiveLineup` (`PAL3 0x5110b0`) renders only the outer
+        // `fivelineup` quad (no center quad) at `[EnemyFiveLineup]`.
+        let enemy_five_lineup_quad = if config.enemy_lineup_radius > 0.0 {
+            let (outer_verts, _) = five_lineup_quad_vertices(
+                config.enemy_lineup,
+                config.enemy_lineup_radius,
+                config.enemy_lineup_roll,
+            );
+            let outer = build_five_lineup_quad(
+                assets,
+                FIVE_LINEUP_TEXTURE_PATH,
+                "battle-enemy-five-lineup",
+                "battle_enemy_five_lineup",
+                outer_verts,
+            );
+            if let Some((entity, _)) = &outer {
+                scene.add_entity(entity.clone());
+            }
+            outer
+        } else {
+            None
         };
         Ok(Self {
             scene,
@@ -514,22 +590,52 @@ impl BattleArena {
             actors: std::array::from_fn(|_| None),
             target_pointers,
             five_lineup_quads,
+            enemy_five_lineup_quad,
         })
     }
 
-    /// Shows or hides the native Five-Element Lineup ground array (`fivelineup.tga` +
-    /// `fivelineup_center.tga`) during player command/lineup stages (`PAL3 0x4fc634..0x4fc66e`).
-    pub(super) fn set_five_lineup_visible(&self, visible: bool) {
-        for quad in self.five_lineup_quads.iter().flatten() {
+    /// Modulates and shows/hides the native party Five-Element Lineup ground array
+    /// (`fivelineup` + `fivelineup_center`, `PAL3 0x511030`).
+    pub(super) fn set_five_lineup_alpha(&self, alpha: u8) {
+        let visible = alpha > 0;
+        for (quad, mesh) in self.five_lineup_quads.iter().flatten() {
+            if visible {
+                mesh.inner::<StaticMeshComponent>()
+                    .set_color_override(Some([alpha, alpha, alpha, 255]));
+            }
             if quad.visible() != visible {
                 quad.set_visible(visible);
             }
         }
     }
 
+    /// Modulates and shows/hides the native enemy Five-Element Lineup ground array
+    /// (`fivelineup` outer quad only, `PAL3 0x5110b0`).
+    pub(super) fn set_enemy_five_lineup_alpha(&self, alpha: u8) {
+        let Some((quad, mesh)) = &self.enemy_five_lineup_quad else {
+            return;
+        };
+        let visible = alpha > 0;
+        if visible {
+            mesh.inner::<StaticMeshComponent>()
+                .set_color_override(Some([alpha, alpha, alpha, 255]));
+        }
+        if quad.visible() != visible {
+            quad.set_visible(visible);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn five_lineup_quads(&self) -> [Option<ComRc<IEntity>>; 2] {
-        self.five_lineup_quads.clone()
+        [
+            self.five_lineup_quads[0].as_ref().map(|(e, _)| e.clone()),
+            self.five_lineup_quads[1].as_ref().map(|(e, _)| e.clone()),
+        ]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enemy_five_lineup_quad(&self) -> Option<ComRc<IEntity>> {
+        self.enemy_five_lineup_quad.as_ref().map(|(e, _)| e.clone())
     }
 
     /// Shows or hides the native 3D target-picking pointer (`pointer.cvd`) for `slot`.
@@ -977,13 +1083,45 @@ mod tests {
 
     #[test]
     fn five_lineup_quad_geometry_matches_native_rotation_and_config_parsing() {
-        let with_radius = format!("{}radius=120.0 ; native\nroll=1.5707964\n", combat());
+        let with_radius = format!(
+            "{}radius=120.0 ; native\nroll=1.5707964\n[EnemyFiveLineup]\nx=-40.0\ny=0.0\nz=80.0\nradius=95.0 ; enemy\nroll=0.5\n",
+            combat()
+        );
         let config = ArenaConfig::parse("", &with_radius).unwrap();
         assert!((config.party_lineup_radius - 120.0).abs() < 1e-5);
         assert!((config.party_lineup_roll - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert_eq!(config.enemy_lineup, [-40.0, 0.0, 80.0]);
+        assert!((config.enemy_lineup_radius - 95.0).abs() < 1e-5);
+        assert!((config.enemy_lineup_roll - 0.5).abs() < 1e-5);
 
         let neg = format!("{}radius=-5.0\n", combat());
         assert!(ArenaConfig::parse("", &neg).is_err());
+        let neg_enemy = format!("{}[EnemyFiveLineup]\nradius=-1.0\n", combat());
+        assert!(ArenaConfig::parse("", &neg_enemy).is_err());
+
+        // Native 0x4fce70 / 0x4fcfb0 (75% rise, 25% fall over 4.0s) and 0x4fd0b0 / 0x4fd1a0.
+        let mut pulse = super::super::presentation_host::FiveLineupPulse::show(4.0);
+        assert_eq!(pulse.alpha(), 0);
+        assert!(pulse.advance(1.5));
+        assert_eq!(pulse.alpha(), 128);
+        assert!(pulse.advance(1.5));
+        assert_eq!(pulse.alpha(), 255);
+        assert!(pulse.advance(0.5));
+        assert_eq!(pulse.alpha(), 128);
+        assert!(!pulse.advance(0.5));
+        assert_eq!(pulse.alpha(), 0);
+
+        let mut fade_in = super::super::presentation_host::FiveLineupPulse::fade_in(0.5);
+        assert!(fade_in.advance(0.25));
+        assert_eq!(fade_in.alpha(), 128);
+        assert!(!fade_in.advance(0.25));
+        assert_eq!(fade_in.alpha(), 255);
+
+        let mut fade_out = super::super::presentation_host::FiveLineupPulse::fade_out(0.5);
+        assert!(fade_out.advance(0.25));
+        assert_eq!(fade_out.alpha(), 128);
+        assert!(!fade_out.advance(0.25));
+        assert_eq!(fade_out.alpha(), 0);
 
         // Native 0x5107c0..0x510a63: outer rotated by roll, center unrotated at half radius.
         let (outer, center) = five_lineup_quad_vertices([10.0, 0.0, -30.0], 100.0, 0.0);

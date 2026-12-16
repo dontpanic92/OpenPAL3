@@ -1882,12 +1882,24 @@ fn shipped_pal3a_loads_native_3d_target_pointer_cvd() {
         !center.visible(),
         "five lineup center quad must start hidden"
     );
-    arena.set_five_lineup_visible(true);
+    arena.set_five_lineup_alpha(0x3c);
     assert!(outer.visible());
     assert!(center.visible());
-    arena.set_five_lineup_visible(false);
+    arena.set_five_lineup_alpha(0);
     assert!(!outer.visible());
     assert!(!center.visible());
+
+    let enemy_outer = arena
+        .enemy_five_lineup_quad()
+        .expect("shipped PAL3A [EnemyFiveLineup] quad should load");
+    assert!(
+        !enemy_outer.visible(),
+        "enemy five lineup quad must start hidden"
+    );
+    arena.set_enemy_five_lineup_alpha(200);
+    assert!(enemy_outer.visible());
+    arena.set_enemy_five_lineup_alpha(0);
+    assert!(!enemy_outer.visible());
 }
 
 #[test]

@@ -822,7 +822,7 @@ mod tests {
                                     [800, 600],
                                 )
                                 .unwrap();
-                            texts.push(kind.text("<Money>"));
+                            texts.push(kind.text("<Money>", "<Witch>"));
                             if number.finished() {
                                 pool.finish(call, 0);
                             }

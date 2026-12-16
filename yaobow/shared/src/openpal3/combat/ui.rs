@@ -478,6 +478,10 @@ impl BattleUi {
         self.skin.as_ref().and(self.source)
     }
 
+    pub(super) fn is_selecting_lineup(&self) -> bool {
+        self.selecting_lineup
+    }
+
     pub(super) fn cancel_unavailable_source(
         &mut self,
         commands: &BattleCommands,

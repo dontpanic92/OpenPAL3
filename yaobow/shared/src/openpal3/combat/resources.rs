@@ -426,6 +426,7 @@ mod tests {
                         (6, "0x4fdb10", amount, [amount, slot, color as i32])
                     }
                     FeedbackKind::Money { amount } => (8, "0x4fdfc0", amount, [2, slot, amount]),
+                    FeedbackKind::Witch { amount } => (8, "0x4fdfc0", amount, [1, slot, amount]),
                 };
                 allocations.push(group);
                 if !input["allocate"].as_bool().unwrap() {

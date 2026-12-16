@@ -2,15 +2,26 @@ use super::{CombatRng, native_integer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedbackKind {
-    Number { amount: i32, color: u32 },
-    Money { amount: i32 },
+    Number {
+        amount: i32,
+        color: u32,
+    },
+    Money {
+        amount: i32,
+    },
+    /// Native `0x4fdfc0` case 1 (`0x4f2ab8..0x4f2b62`): `%s -%d` with `Lang["Witch"]`
+    /// when prerequisite-16 skills consume item `0x17e1`.
+    Witch {
+        amount: i32,
+    },
 }
 
 impl FeedbackKind {
-    pub fn text(self, money_suffix: &str) -> String {
+    pub fn text(self, money_suffix: &str, witch_label: &str) -> String {
         match self {
             Self::Number { amount, .. } => amount.to_string(),
             Self::Money { amount } => format!("{amount}{money_suffix}"),
+            Self::Witch { amount } => format!("{witch_label} -{amount}"),
         }
     }
 
@@ -18,7 +29,7 @@ impl FeedbackKind {
         match self {
             Self::Number { color: 0, .. } => 0x3232ff,
             Self::Number { color, .. } => color & 0xffffff,
-            Self::Money { .. } => 0x32ffff,
+            Self::Money { .. } | Self::Witch { .. } => 0x32ffff,
         }
     }
 }
@@ -103,7 +114,7 @@ impl ResourceFeedback {
         let y = ((1. - f64::from(projected[1])) * height * -0.5) as i64 as i32;
         let left = match self.kind {
             FeedbackKind::Number { .. } => 16,
-            FeedbackKind::Money { .. } => 32,
+            FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => 32,
         };
         let x = origin.jitter.wrapping_sub(x).wrapping_sub(left);
         let y = origin.offset.wrapping_sub(y).wrapping_sub(rise);
@@ -266,7 +277,7 @@ mod tests {
                     }
                     let key = match feedback.kind {
                         FeedbackKind::Number { .. } => "number",
-                        FeedbackKind::Money { .. } => "money",
+                        FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => "money",
                     };
                     let anchor = floats(&frame["anchors"][*source][key]);
                     let draw = feedback
@@ -282,7 +293,7 @@ mod tests {
                             viewport,
                         )
                         .unwrap();
-                    draws.push((feedback.kind.text("<Money>"), draw));
+                    draws.push((feedback.kind.text("<Money>", "<Witch>"), draw));
                 }
                 let expected_draws: Vec<_> = frame["draws"]
                     .as_array()
@@ -321,7 +332,7 @@ mod tests {
                                 "index": index,
                                 "kind": match feedback.kind {
                                     FeedbackKind::Number { .. } => 6,
-                                    FeedbackKind::Money { .. } => 8,
+                                    FeedbackKind::Money { .. } | FeedbackKind::Witch { .. } => 8,
                                 },
                                 "state": 3,
                                 "callback": if feedback.finished() { 4 } else { 3 },
@@ -339,5 +350,27 @@ mod tests {
             decay_offsets(&mut offsets, case["delta"].as_f64().unwrap());
             assert_eq!(offsets[0], case["result"].as_f64().unwrap() as f32);
         }
+    }
+
+    #[test]
+    fn witch_feedback_matches_native_4fdfc0_case_1() {
+        let kind = FeedbackKind::Witch { amount: 1 };
+        assert_eq!(kind.text("文", "蛊"), "蛊 -1");
+        assert_eq!(kind.color(), 0x32ffff);
+        let mut feedback = ResourceFeedback::new(kind, 1.0, 3.5);
+        let mut stack = 0.0;
+        let mut rng = CombatRng::new(7);
+        let draw = feedback
+            .advance(
+                1.0,
+                [0.0, 0.0, 0.0],
+                &mut stack,
+                &mut rng,
+                |_| [0.0, 0.0],
+                [800, 600],
+            )
+            .unwrap();
+        assert_eq!(draw.color & 0xffffff, 0x32ffff);
+        assert!(!feedback.finished());
     }
 }
