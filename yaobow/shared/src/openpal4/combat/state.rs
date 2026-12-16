@@ -284,8 +284,16 @@ impl Combatant {
         self.statuses.iter().any(|s| s.kind == kind)
     }
 
+    /// Whether this actor advances along `cbActionSequence` (`pal4_dump.exe` `0x00527c40`).
+    /// `Bound` and `Sleep` actors still fill ATB and skip their turn on `takeAction` (`0x0052b658`)
+    /// so their status durations tick down normally instead of soft-locking.
     pub fn can_fill_atb(&self) -> bool {
-        self.alive() && !self.has_status(StatusKind::Bound) && !self.has_status(StatusKind::Sleep)
+        self.alive()
+    }
+
+    /// Whether this actor cannot act when its turn arrives (`cbCombatActor::takeAction` `0x0052b658`).
+    pub fn cannot_act(&self) -> bool {
+        self.has_status(StatusKind::Bound) || self.has_status(StatusKind::Sleep)
     }
 
     pub fn effective_speed(&self) -> i32 {
@@ -371,6 +379,11 @@ impl Combatant {
         self.hp = (self.hp + delta).clamp(0, self.stats.max_hp);
         if delta < 0 && self.hp < before {
             self.took_damage = true;
+        }
+        // `cbActionSequence::onActionTakerDead` (`0x00527e30`) /
+        // `cbActionSequence::onActionTakerAlive` (`0x00527da0`): reset ATB on death and revive.
+        if (before > 0 && self.hp == 0) || (before == 0 && self.hp > 0) {
+            self.atb_progress = 0.0;
         }
         self.hp - before
     }

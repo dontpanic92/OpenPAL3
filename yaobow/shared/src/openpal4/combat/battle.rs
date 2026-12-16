@@ -403,7 +403,7 @@ impl BattleSimulation {
             return events;
         }
 
-        // Advance ATB for all alive, non-bound/non-sleeping combatants.
+        // Advance ATB for all alive combatants (`cbActionSequence::advanceActor`, `0x00527c40`).
         for c in &mut self.combatants {
             if !c.can_fill_atb() {
                 continue;
@@ -412,7 +412,8 @@ impl BattleSimulation {
             c.atb_progress = (c.atb_progress + delta_ms / dur).min(1.0);
         }
 
-        // Find the ready combatant with the highest ATB (tie-break: higher speed, lower id).
+        // Find the ready combatant with the highest ATB (tie-break: higher speed, lower id),
+        // matching `cbActionSequence::takeActionForMaxSpeed` (`0x00527cb0`).
         while matches!(self.phase, BattlePhase::AtbRunning) {
             let next_ready = self
                 .combatants
@@ -428,12 +429,13 @@ impl BattleSimulation {
                     (
                         c.id,
                         c.side,
+                        c.cannot_act(),
                         c.has_status(StatusKind::Mad),
                         c.has_status(StatusKind::Disorder),
                     )
                 });
 
-            let Some((actor_id, side, is_mad, is_disordered)) = next_ready else {
+            let Some((actor_id, side, cannot_act, is_mad, is_disordered)) = next_ready else {
                 break;
             };
 
@@ -442,6 +444,24 @@ impl BattleSimulation {
                 c.action_count += 1;
             }
             events.push(CombatEvent::TurnReady { actor: actor_id });
+
+            // `cbCombatActor::takeAction` (`0x0052b5e0..0x0052b69c`):
+            // Bound / Sleep actors still tick `ESTT_BOUT` + statuses, reset ATB, and skip acting.
+            if cannot_act {
+                if let Some(c) = self.combatant_mut(actor_id) {
+                    c.atb_progress = 0.0;
+                }
+                self.tick_actor_statuses(actor_id, &mut events);
+                self.check_boss_phase_shifts(&mut events);
+                let outcome = self.outcome();
+                if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
+                    self.advance_chain_wave(&mut events);
+                } else if outcome != BattleOutcome::Ongoing {
+                    self.phase = BattlePhase::Ended(outcome);
+                    events.push(CombatEvent::BattleEnded { outcome });
+                }
+                continue;
+            }
 
             if side == CombatSide::Player && !self.config.auto_fight && !is_mad && !is_disordered {
                 self.phase = BattlePhase::AwaitingPlayerCommand(actor_id);
@@ -1918,5 +1938,67 @@ mod tests {
         // 9133 picks child skill from p[2] (17161) and deals -77 HP to player.
         sim.apply_skill_chain(1, 7061, None, 0.0, &[0], &mut events);
         assert_eq!(sim.combatant(0).unwrap().hp, 423);
+    }
+
+    #[test]
+    fn bound_and_sleep_fill_atb_skip_turn_and_expire_without_softlock() {
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let catalog = Rc::new(CombatCatalog::default());
+        let mut player = make_combatant(0, CombatSide::Player, 100, 300, 50);
+        player.atb_progress = 0.9;
+        player
+            .statuses
+            .push(crate::openpal4::combat::state::ActiveStatus {
+                skill_id: 1,
+                status_id: 1,
+                mutex_id: 0,
+                kind: StatusKind::Bound,
+                remaining_turns: 1,
+                stat_deltas: std::collections::BTreeMap::new(),
+                phys_atk_mult: 1.0,
+                magic_atk_mult: 1.0,
+                periodic_hp_delta: 0,
+                periodic_hp_ratio: 0.0,
+            });
+        let mut enemy = make_combatant(1, CombatSide::Enemy, 10, 500, 10);
+        enemy.atb_progress = 0.0;
+
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![player, enemy],
+            BattleConfig::default(),
+        );
+
+        // First tick: player fills ATB, skips action due to Bound, ticks Bound down to 0 and expires it,
+        // and does NOT enter AwaitingPlayerCommand.
+        let events = sim.tick(1000.0);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, CombatEvent::TurnReady { actor: 0 })));
+        assert_eq!(sim.phase, BattlePhase::AtbRunning);
+        assert!(!sim.combatant(0).unwrap().has_status(StatusKind::Bound));
+        assert_eq!(sim.combatant(0).unwrap().atb_progress, 0.0);
+
+        // Next full fill (`atb_duration_ms` at speed 100 is 5000ms): player is no longer Bound
+        // and now awaits manual player input.
+        sim.tick(6000.0);
+        assert_eq!(sim.phase, BattlePhase::AwaitingPlayerCommand(0));
+    }
+
+    #[test]
+    fn death_and_revive_reset_atb_to_zero() {
+        let mut c = make_combatant(0, CombatSide::Player, 50, 200, 30);
+        c.atb_progress = 0.85;
+        // Death resets ATB to 0.0 (`cbActionSequence::onActionTakerDead`, `0x527e30`).
+        c.apply_hp_delta(-200);
+        assert_eq!(c.hp, 0);
+        assert_eq!(c.atb_progress, 0.0);
+
+        // Even if ATB had any stale value while dead, revive resets ATB to 0.0 (`onActionTakerAlive`, `0x527da0`).
+        c.atb_progress = 0.5;
+        c.apply_hp_delta(100);
+        assert_eq!(c.hp, 100);
+        assert_eq!(c.atb_progress, 0.0);
     }
 }
