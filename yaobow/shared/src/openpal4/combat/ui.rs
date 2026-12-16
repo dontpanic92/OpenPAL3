@@ -2482,9 +2482,57 @@ fn render_settlement_overlay(
 
     ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.45);
     let ending_layout = layouts.and_then(|l| l.ending_window.as_ref());
+    // In `CombatEndingWindow.xml`, PanelRole0..3 map to:
+    //   0 -> role 0 (云天河), 1 -> role 3 (慕容紫英), 2 -> role 1 (韩菱纱), 3 -> role 2 (柳梦璃).
+    let role_for_panel = |panel_idx: usize| -> usize {
+        match panel_idx {
+            0 => 0,
+            1 => 3,
+            2 => 1,
+            3 => 2,
+            _ => panel_idx,
+        }
+    };
+    let panel_for_role = |role_slot: usize| -> Option<usize> {
+        match role_slot {
+            0 => Some(0),
+            3 => Some(1),
+            1 => Some(2),
+            2 => Some(3),
+            _ => None,
+        }
+    };
+    let panel_active = |panel_idx: usize| -> bool {
+        let r = role_for_panel(panel_idx);
+        sett.exp_per_role.contains_key(&r)
+            || sim
+                .combatants
+                .iter()
+                .any(|c| c.side == CombatSide::Player && c.role_slot == Some(r))
+            || sim.reserve.iter().any(|res| res.role_slot == r)
+    };
+    let has_bonus_prize = sett.grade_bonus_item.is_some();
     let drew_cegui = ending_layout.is_some_and(|ew| {
         draw_layout_filtered(ui, ew, w, h, |name| {
-            name.starts_with("Static") || name.starts_with("Edit")
+            if name.starts_with("Static") || name.starts_with("Edit") || name == "ImgScoreLv" {
+                return true;
+            }
+            if name == "PanelPrize" && !has_bonus_prize {
+                return true;
+            }
+            // Hide role cards (and their child widgets) for heroes not in the current party.
+            let panel_idx = match name {
+                "PanelRole0" | "ImgRole0" | "ImgName0" | "ImgHp0" | "ImgRage0" | "ImgMp0"
+                | "ZI" | "zi2" => Some(0),
+                "PanelRole1" | "ImgRole1" | "ImgName1" | "ImgHp1" | "ImgRage1" | "ImgMp1"
+                | "ZI1" | "zi21" => Some(1),
+                "PanelRole2" | "ImgRole2" | "ImgName2" | "ImgHp2" | "ImgRage2" | "ImgMp2"
+                | "ZI2" | "zi25" => Some(2),
+                "PanelRole3" | "ImgRole3" | "ImgName3" | "ImgHp3" | "ImgRage3" | "ImgMp3"
+                | "ZI3" | "zi26" => Some(3),
+                _ => None,
+            };
+            panel_idx.is_some_and(|idx| !panel_active(idx))
         });
         true
     });
@@ -2503,6 +2551,34 @@ fn render_settlement_overlay(
                     }
                 }
             }
+            // Frame PanelMoney and PanelProp with subtle jade borders around the 9-slice fill.
+            for frame_name in ["PanelMoney", "PanelProp"] {
+                if let Some(fr) = find_window_rect(ew, frame_name, w, h) {
+                    let b = 1.5;
+                    ui.fill_rect(fr.x, fr.y, fr.x + fr.w, fr.y + b, 0.42, 0.76, 0.84, 0.85);
+                    ui.fill_rect(
+                        fr.x,
+                        fr.y + fr.h - b,
+                        fr.x + fr.w,
+                        fr.y + fr.h,
+                        0.42,
+                        0.76,
+                        0.84,
+                        0.85,
+                    );
+                    ui.fill_rect(fr.x, fr.y, fr.x + b, fr.y + fr.h, 0.42, 0.76, 0.84, 0.85);
+                    ui.fill_rect(
+                        fr.x + fr.w - b,
+                        fr.y,
+                        fr.x + fr.w,
+                        fr.y + fr.h,
+                        0.42,
+                        0.76,
+                        0.84,
+                        0.85,
+                    );
+                }
+            }
             if let Some(sr) = find_window_rect(ew, "StaticScoreMark", w, h) {
                 ui.text_at_size(
                     sr.x,
@@ -2512,7 +2588,7 @@ fn render_settlement_overlay(
                     0.92,
                     0.62,
                     1.0,
-                    &format!("{}", sett.score),
+                    &format!("评分 {}", sett.score),
                 );
             }
             if let Some(mr) = find_window_rect(ew, "StaticMoney", w, h) {
@@ -2524,7 +2600,7 @@ fn render_settlement_overlay(
                     0.88,
                     0.48,
                     1.0,
-                    &format!("+{} 文", sett.money_gained),
+                    &format!("获得金钱  +{} 文", sett.money_gained),
                 );
             }
         }
@@ -2591,27 +2667,103 @@ fn render_settlement_overlay(
 
     if drew_cegui && sett.outcome == BattleOutcome::Victory {
         if let Some(ew) = ending_layout {
-            // Populate per-role EXP & level-up panels (`PanelRole0..3`).
-            for (panel_idx, (&role_slot, &exp)) in sett.exp_per_role.iter().take(4).enumerate() {
-                let name = sim
-                    .gameplay
-                    .roles
-                    .get(&role_slot)
-                    .map(|r| r.name.as_str())
-                    .unwrap_or("队员");
-                let lvl_up = sett
-                    .level_ups
+            // Populate per-role EXP, level, HP/Rage/MP, and next-level EXP inside each
+            // hero's exact `CombatEndingWindow.xml` card (`PanelRole0..3`).
+            for (&role_slot, &exp) in &sett.exp_per_role {
+                let Some(panel_idx) = panel_for_role(role_slot) else {
+                    continue;
+                };
+                let combatant = sim
+                    .combatants
                     .iter()
-                    .find(|lu| lu.0 == role_slot)
-                    .map(|lu| format!(" 升Lv.{}", lu.2))
-                    .unwrap_or_default();
+                    .find(|c| c.side == CombatSide::Player && c.role_slot == Some(role_slot));
+                let reserve = sim.reserve.iter().find(|r| r.role_slot == role_slot);
+                let cur_lvl = combatant
+                    .map(|c| c.stats.level)
+                    .or_else(|| reserve.map(|r| r.stats.level))
+                    .unwrap_or(1)
+                    .max(1);
+                let lvl_up = sett.level_ups.iter().find(|lu| lu.0 == role_slot);
+                let display_lvl = lvl_up.map(|lu| lu.2).unwrap_or(cur_lvl);
+                let lvl_text = if let Some(lu) = lvl_up {
+                    format!("{}→{}", lu.1, lu.2)
+                } else {
+                    format!("{display_lvl}")
+                };
                 let name_w = format!("StaticName{panel_idx}");
+                let hp_w = format!("StaticHp{panel_idx}");
+                let rage_w = format!("StaticRage{panel_idx}");
+                let mp_w = format!("StaticMp{panel_idx}");
                 let exp_w = format!("StaticExp{panel_idx}");
+                let need_w = format!("StaticNeedExp{panel_idx}");
                 if let Some(nr) = find_window_rect(ew, &name_w, w, h) {
-                    ui.text_at_small(nr.x, nr.y, 1.0, 0.94, 0.78, 1.0, &format!("{name}{lvl_up}"));
+                    ui.text_at_small(nr.x, nr.y, 0.10, 0.14, 0.22, 1.0, &lvl_text);
+                }
+                if let Some(c) = combatant {
+                    if let Some(hr) = find_window_rect(ew, &hp_w, w, h) {
+                        ui.text_at_small(
+                            hr.x,
+                            hr.y,
+                            0.12,
+                            0.16,
+                            0.24,
+                            1.0,
+                            &format!("{}/{}", c.hp, c.stats.max_hp),
+                        );
+                    }
+                    if let Some(rr) = find_window_rect(ew, &rage_w, w, h) {
+                        ui.text_at_small(rr.x, rr.y, 0.12, 0.16, 0.24, 1.0, &format!("{}", c.rage));
+                    }
+                    if let Some(mr) = find_window_rect(ew, &mp_w, w, h) {
+                        ui.text_at_small(
+                            mr.x,
+                            mr.y,
+                            0.12,
+                            0.16,
+                            0.24,
+                            1.0,
+                            &format!("{}/{}", c.mp, c.stats.max_mp),
+                        );
+                    }
                 }
                 if let Some(er) = find_window_rect(ew, &exp_w, w, h) {
-                    ui.text_at_small(er.x, er.y, 0.85, 0.96, 0.82, 1.0, &format!("+{exp}"));
+                    ui.text_at_small(er.x, er.y, 0.08, 0.22, 0.42, 1.0, &format!("+{exp}"));
+                }
+                if let Some(ndr) = find_window_rect(ew, &need_w, w, h) {
+                    let next_req = sim
+                        .gameplay
+                        .levels
+                        .get(&(role_slot, display_lvl + 1))
+                        .map(|r| r.experience)
+                        .unwrap_or(0);
+                    let cur_base = sim
+                        .gameplay
+                        .levels
+                        .get(&(role_slot, display_lvl))
+                        .map(|r| r.experience)
+                        .unwrap_or(0);
+                    let need_exp = (next_req - cur_base - exp).max(0);
+                    ui.text_at_small(ndr.x, ndr.y, 0.12, 0.20, 0.34, 1.0, &format!("{need_exp}"));
+                }
+            }
+            // Populate grade bonus prize when awarded (`PanelPrize`).
+            if let Some(bonus_id) = sett.grade_bonus_item {
+                let bonus_name = sim
+                    .gameplay
+                    .properties
+                    .get(&bonus_id)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("特等奖励");
+                if let Some(pr) = find_window_rect(ew, "EditPrizeLeft", w, h) {
+                    ui.text_at_small(
+                        pr.x + 4.0,
+                        pr.y + 4.0,
+                        1.0,
+                        0.92,
+                        0.55,
+                        1.0,
+                        &format!("特等奖励: {bonus_name} x1"),
+                    );
                 }
             }
             // Populate item drops (`EditPropLeft` / `EditPropRight`).
