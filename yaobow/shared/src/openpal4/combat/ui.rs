@@ -416,9 +416,13 @@ pub fn render_combat_hud(
     let my = ui.mouse_pos_y();
     let clicked = ui.mouse_clicked(0);
 
-    let waiting_actor = match sim.phase {
-        BattlePhase::AwaitingPlayerCommand(id) => Some(id),
-        _ => None,
+    let waiting_actor = if pres.is_action_busy() {
+        None
+    } else {
+        match sim.phase {
+            BattlePhase::AwaitingPlayerCommand(id) => Some(id),
+            _ => None,
+        }
     };
     hud.reset_for_actor(waiting_actor);
 
@@ -962,7 +966,9 @@ fn render_atb_bar(
             ""
         }
     );
-    ui.text_at_small(bar_x, bar_y + 32.0, 0.82, 0.86, 0.92, 0.95, &header);
+    let header_est_w = header.chars().count() as f32 * 9.5;
+    let header_x = (bar_x + bar_w - header_est_w).max(bar_x + bar_w * 0.42);
+    ui.text_at_small(header_x, bar_y + 32.0, 0.82, 0.86, 0.92, 0.95, &header);
 }
 
 /// Renders world-space floating name, HP bar, and native status icons projected

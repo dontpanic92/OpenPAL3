@@ -31,10 +31,10 @@ use crate::openpal4::{
 };
 
 use super::{
+    presentation::CombatPresentation,
+    ui::{render_combat_hud, CombatHudState, CombatUiAction},
     BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
     CombatSide, CombatantId,
-    presentation::CombatPresentation,
-    ui::{CombatHudState, CombatUiAction, render_combat_hud},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,9 +338,20 @@ impl Pal4BattleDirector {
                     self.push_events(events);
                     return;
                 }
-                let waiting = match self.sim.borrow().phase {
-                    BattlePhase::AwaitingPlayerCommand(id) => Some(id),
-                    _ => None,
+                let action_busy = !self.sim.borrow().config.quick_combat
+                    && self
+                        .presentation
+                        .borrow()
+                        .as_ref()
+                        .map(|p| p.is_action_busy())
+                        .unwrap_or(false);
+                let waiting = if action_busy {
+                    None
+                } else {
+                    match self.sim.borrow().phase {
+                        BattlePhase::AwaitingPlayerCommand(id) => Some(id),
+                        _ => None,
+                    }
                 };
                 if let Some(actor_id) = waiting {
                     if confirm {
@@ -371,6 +382,17 @@ impl Pal4BattleDirector {
         {
             let mut session = self.session.borrow_mut();
             settlement.apply_to_persistent_state(&sim, session.state_mut(), &gameplay);
+        }
+        if !settlement.level_ups.is_empty() {
+            if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+                for &(role_slot, _, _) in &settlement.level_ups {
+                    if let Some(c) = sim.combatants.iter().find(|c| {
+                        c.side == CombatSide::Player && c.role_slot == Some(role_slot) && c.alive()
+                    }) {
+                        pres.play_level_up_effect(c.id);
+                    }
+                }
+            }
         }
         log::info!(
             "PAL4 battle ended: outcome={:?} grade={} exp={:?} money=+{} items={}",
@@ -441,10 +463,28 @@ impl IDirectorImpl for Pal4BattleDirector {
 
         match self.phase.get() {
             BattleDirectorPhase::Fighting => {
-                let events = self.sim.borrow_mut().tick(delta_sec * 1000.0);
-                self.push_events(events);
+                // Original PAL4 (`cbActionSequence::updateActionState` 0x528200) pauses ATB
+                // whenever any actor is still playing an action/dying clip or an `.eft` VFX
+                // is active, resuming only once all actors return to `Prepare`/`Dead`/`Fleeed`.
+                let quick_mode = self.sim.borrow().config.quick_combat;
+                let action_busy = !quick_mode
+                    && self
+                        .presentation
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.is_action_busy());
+                if !action_busy {
+                    let events = self.sim.borrow_mut().tick(delta_sec * 1000.0);
+                    self.push_events(events);
+                }
                 let outcome = self.sim.borrow().outcome();
-                if outcome != BattleOutcome::Ongoing {
+                let still_busy = !quick_mode
+                    && self
+                        .presentation
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.is_action_busy());
+                if outcome != BattleOutcome::Ongoing && !still_busy {
                     self.finalize_battle_settlement();
                     if outcome == BattleOutcome::Fled {
                         self.phase.set(BattleDirectorPhase::Done);

@@ -25,8 +25,8 @@ use super::{
 };
 use crate::{
     loaders::{
+        dff::{create_entity_from_dff_chunks, DffLoaderConfig},
         Pal4TextureResolver, TextureResolver,
-        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
     },
     openpal4::{
         actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
@@ -728,25 +728,26 @@ impl CombatPresentation {
                 }
                 CombatEvent::ItemUsed { actor, item_id } => {
                     // `Z09` = throw attackable item (`category == 1`), `Z08` = use cure/aux item.
-                    let item_clip = if sim
+                    // Original PAL4 plays `EFF15.eft` for thrown/offensive items (`CastPropertyActionTask`
+                    // 0x55e257) and `EFF14.eft` on the caster for cure/aux items (`UsePropertyTask` 0x55c6b1).
+                    let is_throw = sim
                         .gameplay
                         .properties
                         .get(item_id)
-                        .is_some_and(|p| p.category == 1)
-                    {
-                        "Z09"
-                    } else {
-                        "Z08"
-                    };
+                        .is_some_and(|p| p.category == 1);
+                    let item_clip = if is_throw { "Z09" } else { "Z08" };
                     self.play_actor_clip(*actor, item_clip, Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA09", "WA10"]);
-                    self.push_vfx(
-                        *actor,
-                        VfxKind::HealPillar,
-                        [0.35, 0.95, 0.62, 0.85],
-                        0.60,
-                        sim,
-                    );
+                    let eft_name = if is_throw { "EFF15" } else { "EFF14" };
+                    if !self.play_authored_eft(eft_name, *actor, None) {
+                        self.push_vfx(
+                            *actor,
+                            VfxKind::HealPillar,
+                            [0.35, 0.95, 0.62, 0.85],
+                            0.60,
+                            sim,
+                        );
+                    }
                     self.spawn_3d_effect(Effect3DKind::HealDome, *actor, 4.0, 0.90);
                     if let Some(p) = sim.gameplay.properties.get(item_id) {
                         self.action_banner = Some((p.name.clone(), 1.0));
@@ -967,6 +968,8 @@ impl CombatPresentation {
                     if was_player {
                         self.play_combatant_voice(*id, VoiceCue::Defeated, sim);
                     } else {
+                        // Original PAL4 `DeadEffectTask` (`0x55a7a7`) plays `EFF6.eft` on defeated enemies.
+                        self.play_authored_eft("EFF6", *id, Some(*id));
                         self.play_sfx_first(&["WD01", "WD02", "WA14"]);
                     }
                 }
@@ -1016,6 +1019,29 @@ impl CombatPresentation {
                 _ => {}
             }
         }
+    }
+
+    /// Plays the original PAL4 level-up celebration (`EFF17.eft` + `WA17.wav`,
+    /// `pal4_dump.exe` `0x542828`) on a surviving active party member.
+    pub fn play_level_up_effect(&mut self, actor_id: CombatantId) {
+        self.play_authored_eft("EFF17", actor_id, Some(actor_id));
+        self.play_sfx_first(&["WA17", "WA18"]);
+    }
+
+    /// Matches original PAL4 `cbActionSequence::updateActionState` (`0x528200`) /
+    /// `cbCombatActor::checkMoveInActionSequence` (`0x52b4b0`): ATB remains paused
+    /// while the battle entry curtain, any actor's lunge/action/dying clip, or
+    /// an active `.eft`/3D skill VFX is still playing.
+    pub fn is_action_busy(&self) -> bool {
+        if self.entry_fade > 0.05 || self.eft_player.active_count() > 0 {
+            return true;
+        }
+        if self.effects_3d.iter().any(|e| e.active) {
+            return true;
+        }
+        self.actors.values().any(|a| {
+            a.lunge_target.is_some() || a.action_recover_timer > 0.0 || a.death_hide_timer > 0.0
+        })
     }
 
     pub fn update(&mut self, delta_sec: f32, ending: bool) {
