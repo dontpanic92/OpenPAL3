@@ -91,6 +91,34 @@ const OVERVIEW_CAM_TARGET: Vec3 = Vec3 {
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VfxKind {
+    SlashImpact,
+    ElementalRing,
+    HealPillar,
+    StatusPulse,
+}
+
+#[derive(Debug, Clone)]
+pub struct CombatVfxBurst {
+    pub kind: VfxKind,
+    pub norm_x: f32,
+    pub norm_y: f32,
+    pub rgba: [f32; 4],
+    pub age: f32,
+    pub lifetime: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VoiceCue {
+    Attack,
+    Magic,
+    Stunt,
+    Hurt,
+    Defeated,
+    Victory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupKind {
     Damage,
     Crit,
@@ -141,6 +169,7 @@ pub struct CombatPresentation {
     elapsed: f32,
     sfx_ring: Vec<Box<dyn AudioMemorySource>>,
     pub popups: Vec<CombatPopup>,
+    pub vfx_bursts: Vec<CombatVfxBurst>,
     pub action_banner: Option<(String, f32)>,
     pub screen_flash: Option<([f32; 4], f32)>,
     /// Black fade-in curtain (`1.0 -> 0.0`) on battle entry.
@@ -187,6 +216,7 @@ impl CombatPresentation {
             elapsed: 0.0,
             sfx_ring: Vec::new(),
             popups: Vec::new(),
+            vfx_bursts: Vec::new(),
             action_banner: match sim.config.advantage {
                 super::state::EncounterAdvantage::PlayerSneak => {
                     Some(("偷袭! 我方先攻".to_string(), 2.2))
@@ -329,6 +359,7 @@ impl CombatPresentation {
                     self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
                     self.focus_camera_on(*attacker, Some(effective_target), 0.9);
                     self.play_sfx_first(&["WA01", "WA02", "WA03"]);
+                    self.play_combatant_voice(*attacker, VoiceCue::Attack, sim);
 
                     if !hit {
                         self.push_popup(effective_target, "MISS".to_string(), PopupKind::Miss, sim);
@@ -340,6 +371,18 @@ impl CombatPresentation {
                             Pal4ActorAnimationConfig::OneTime,
                         );
                         self.play_wounded_sfx(effective_target, sim, catalog);
+                        let slash_rgba = if *crit {
+                            [1.0, 0.85, 0.25, 0.95]
+                        } else {
+                            [1.0, 0.95, 0.85, 0.85]
+                        };
+                        self.push_vfx(
+                            effective_target,
+                            VfxKind::SlashImpact,
+                            slash_rgba,
+                            0.38,
+                            sim,
+                        );
                         let label = if *crit {
                             format!("暴击 -{}", damage)
                         } else if *blocked {
@@ -372,6 +415,15 @@ impl CombatPresentation {
                     self.trigger_lunge(*partner, *target);
                     self.play_actor_clip(*leader, "Z03", Pal4ActorAnimationConfig::OneTime);
                     self.play_actor_clip(*partner, "Z03", Pal4ActorAnimationConfig::OneTime);
+                    self.play_sfx_first(&["WE060", "WB015", "WA07", "WA01"]);
+                    self.play_combatant_voice(*leader, VoiceCue::Stunt, sim);
+                    self.push_vfx(
+                        *target,
+                        VfxKind::ElementalRing,
+                        [1.0, 0.78, 0.24, 0.95],
+                        0.65,
+                        sim,
+                    );
                     self.action_banner = Some(("合击!".to_string(), 1.2));
                     self.push_popup(*target, format!("合击 -{}", damage), PopupKind::Crit, sim);
                     self.screen_flash = Some(([1.0, 0.75, 0.25, 0.25], 0.2));
@@ -385,6 +437,14 @@ impl CombatPresentation {
                 } => {
                     self.trigger_lunge(*attacker, *target);
                     self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
+                    self.play_sfx_first(&["WA02", "WA01"]);
+                    self.push_vfx(
+                        *target,
+                        VfxKind::SlashImpact,
+                        [1.0, 0.82, 0.45, 0.88],
+                        0.38,
+                        sim,
+                    );
                     self.push_popup(*target, format!("反击 -{}", damage), PopupKind::Damage, sim);
                 }
                 CombatEvent::MagicCast {
@@ -398,8 +458,18 @@ impl CombatPresentation {
                         .unwrap_or("Z07");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_camera_on(*caster, None, 1.0);
-                    self.play_sfx_first(&["WA05", "WA06", "WA04"]);
-                    let flash_rgba = match sim.gameplay.magics.get(magic_id).map(|m| m.element) {
+                    let elem = sim.gameplay.magics.get(magic_id).map(|m| m.element);
+                    let elem_sfx: &[&str] = match elem {
+                        Some(0) => &["WE001", "WB005", "WA05"],
+                        Some(1) => &["WE010", "WB006", "WA05"],
+                        Some(2) => &["WE020", "WB007", "WA06"],
+                        Some(3) => &["WE030", "WB008", "WA05"],
+                        Some(4) => &["WE040", "WB009", "WA06"],
+                        _ => &["WA05", "WA06", "WA04"],
+                    };
+                    self.play_sfx_first(elem_sfx);
+                    self.play_combatant_voice(*caster, VoiceCue::Magic, sim);
+                    let flash_rgba = match elem {
                         Some(0) => [0.22, 0.72, 1.0, 0.22],  // Water
                         Some(1) => [1.0, 0.36, 0.16, 0.24],  // Fire
                         Some(2) => [0.78, 0.42, 1.0, 0.24],  // Thunder
@@ -407,6 +477,7 @@ impl CombatPresentation {
                         Some(4) => [0.92, 0.72, 0.28, 0.22], // Earth
                         _ => [0.35, 0.65, 1.0, 0.18],
                     };
+                    self.push_vfx(*caster, VfxKind::ElementalRing, flash_rgba, 0.65, sim);
                     if let Some(m) = sim.gameplay.magics.get(magic_id) {
                         self.action_banner = Some((m.name.clone(), 1.2));
                     }
@@ -425,7 +496,15 @@ impl CombatPresentation {
                         .unwrap_or("Z08");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_camera_on(*caster, None, 1.2);
-                    self.play_sfx_first(&["WA07", "WA08", "WA04"]);
+                    self.play_sfx_first(&["WE050", "WB012", "WA07", "WA08", "WA04"]);
+                    self.play_combatant_voice(*caster, VoiceCue::Stunt, sim);
+                    self.push_vfx(
+                        *caster,
+                        VfxKind::ElementalRing,
+                        [1.0, 0.62, 0.22, 0.90],
+                        0.75,
+                        sim,
+                    );
                     if let Some(s) = sim.gameplay.stunts.get(stunt_id) {
                         self.action_banner = Some((s.name.clone(), 1.4));
                     }
@@ -436,6 +515,13 @@ impl CombatPresentation {
                 CombatEvent::ItemUsed { actor, item_id } => {
                     self.play_actor_clip(*actor, "Z09", Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA09", "WA10"]);
+                    self.push_vfx(
+                        *actor,
+                        VfxKind::HealPillar,
+                        [0.35, 0.95, 0.62, 0.85],
+                        0.60,
+                        sim,
+                    );
                     if let Some(p) = sim.gameplay.properties.get(item_id) {
                         self.action_banner = Some((p.name.clone(), 1.0));
                     }
@@ -443,6 +529,13 @@ impl CombatPresentation {
                 CombatEvent::HpChanged { target, delta, .. } => {
                     if *delta > 0 {
                         self.push_popup(*target, format!("+{}", delta), PopupKind::Heal, sim);
+                        self.push_vfx(
+                            *target,
+                            VfxKind::HealPillar,
+                            [0.32, 0.96, 0.48, 0.88],
+                            0.65,
+                            sim,
+                        );
                     } else if *delta < 0 {
                         // Damage from AttackPerformed already spawned a popup; only add
                         // here for non-physical skill/poison ticks when no popup exists
@@ -459,10 +552,25 @@ impl CombatPresentation {
                                 Pal4ActorAnimationConfig::OneTime,
                             );
                             self.push_popup(*target, format!("{}", delta), PopupKind::Damage, sim);
+                            self.push_vfx(
+                                *target,
+                                VfxKind::SlashImpact,
+                                [1.0, 0.38, 0.28, 0.85],
+                                0.42,
+                                sim,
+                            );
                         }
                     }
                 }
                 CombatEvent::StatusApplied { target, kind, .. } => {
+                    self.play_sfx_first(&["WA13", "WA06"]);
+                    self.push_vfx(
+                        *target,
+                        VfxKind::StatusPulse,
+                        [0.82, 0.46, 1.0, 0.85],
+                        0.55,
+                        sim,
+                    );
                     self.push_popup(
                         *target,
                         status_label(*kind).to_string(),
@@ -472,9 +580,18 @@ impl CombatPresentation {
                 }
                 CombatEvent::DefendStarted { actor } => {
                     self.play_actor_clip(*actor, "Z04", Pal4ActorAnimationConfig::OneTime);
+                    self.play_sfx_first(&["WA11", "WA09"]);
+                    self.push_vfx(
+                        *actor,
+                        VfxKind::HealPillar,
+                        [0.42, 0.78, 1.0, 0.75],
+                        0.45,
+                        sim,
+                    );
                     self.push_popup(*actor, "防御".to_string(), PopupKind::Status, sim);
                 }
                 CombatEvent::FleeAttempt { actor, succeeded } => {
+                    self.play_sfx_first(&["WA12", "WA10"]);
                     let msg = if *succeeded {
                         "逃跑成功!"
                     } else {
@@ -531,8 +648,10 @@ impl CombatPresentation {
                     self.push_popup(*target, msg, PopupKind::Status, sim);
                 }
                 CombatEvent::CombatantDefeated { id, .. } => {
+                    let mut was_player = false;
                     if let Some(v) = self.actors.get_mut(id) {
                         v.dead = true;
+                        was_player = v.side == CombatSide::Player;
                         let dead_clip = match v.side {
                             CombatSide::Player => "Z06",
                             CombatSide::Enemy => "Z04",
@@ -541,8 +660,22 @@ impl CombatPresentation {
                             ctrl.play_action(dead_clip, Pal4ActorAnimationConfig::OneTime);
                         }
                     }
+                    if was_player {
+                        self.play_combatant_voice(*id, VoiceCue::Defeated, sim);
+                    } else {
+                        self.play_sfx_first(&["WD01", "WD02", "WA14"]);
+                    }
                 }
                 CombatEvent::BattleEnded { outcome } => {
+                    if *outcome == super::state::BattleOutcome::Victory {
+                        if let Some(hero) = sim
+                            .combatants
+                            .iter()
+                            .find(|c| c.side == CombatSide::Player && c.alive())
+                        {
+                            self.play_combatant_voice(hero.id, VoiceCue::Victory, sim);
+                        }
+                    }
                     let banner = match outcome {
                         super::state::BattleOutcome::Victory => "战斗胜利!",
                         super::state::BattleOutcome::Defeat => "全军覆没...",
@@ -655,12 +788,17 @@ impl CombatPresentation {
                 .look_at(&self.cam_target);
         }
 
-        // Advance floating popups, banner, and screen flash.
+        // Advance floating popups, VFX bursts, banner, and screen flash.
         for p in &mut self.popups {
             p.age += dt;
             p.norm_y -= dt * 0.055;
         }
         self.popups.retain(|p| p.age < p.lifetime);
+
+        for v in &mut self.vfx_bursts {
+            v.age += dt;
+        }
+        self.vfx_bursts.retain(|v| v.age < v.lifetime);
 
         if let Some((_, ref mut rem)) = self.action_banner {
             *rem -= dt;
@@ -730,15 +868,8 @@ impl CombatPresentation {
         self.cam_focus_timer = duration;
     }
 
-    fn push_popup(
-        &mut self,
-        target: CombatantId,
-        text: String,
-        kind: PopupKind,
-        sim: &BattleSimulation,
-    ) {
-        let (norm_x, norm_y) = sim
-            .combatant(target)
+    fn screen_anchor_for(target: CombatantId, sim: &BattleSimulation) -> (f32, f32) {
+        sim.combatant(target)
             .map(|c| match c.side {
                 CombatSide::Player => (0.28 + (c.slot as f32) * 0.16, 0.62),
                 CombatSide::Enemy => (
@@ -746,7 +877,39 @@ impl CombatPresentation {
                     if c.slot < 3 { 0.38 } else { 0.28 },
                 ),
             })
-            .unwrap_or((0.5, 0.45));
+            .unwrap_or((0.5, 0.45))
+    }
+
+    fn push_vfx(
+        &mut self,
+        target: CombatantId,
+        kind: VfxKind,
+        rgba: [f32; 4],
+        lifetime: f32,
+        sim: &BattleSimulation,
+    ) {
+        let (norm_x, norm_y) = Self::screen_anchor_for(target, sim);
+        if self.vfx_bursts.len() >= 24 {
+            self.vfx_bursts.remove(0);
+        }
+        self.vfx_bursts.push(CombatVfxBurst {
+            kind,
+            norm_x,
+            norm_y,
+            rgba,
+            age: 0.0,
+            lifetime,
+        });
+    }
+
+    fn push_popup(
+        &mut self,
+        target: CombatantId,
+        text: String,
+        kind: PopupKind,
+        sim: &BattleSimulation,
+    ) {
+        let (norm_x, norm_y) = Self::screen_anchor_for(target, sim);
         let jitter = ((self.popups.len() as f32) * 0.018) % 0.06;
         self.popups.push(CombatPopup {
             text,
@@ -759,6 +922,40 @@ impl CombatPresentation {
         });
     }
 
+    fn play_combatant_voice(&mut self, actor: CombatantId, cue: VoiceCue, sim: &BattleSimulation) {
+        let Some(role_slot) = sim.combatant(actor).and_then(|c| c.role_slot) else {
+            return;
+        };
+        // PAL4 character combat voice banks (`PALSound/WF001..WF055`).
+        let candidates: &[&str] = match (role_slot, cue) {
+            (0, VoiceCue::Attack) => &["WF001", "WF002"],
+            (0, VoiceCue::Magic) => &["WF003", "WF004"],
+            (0, VoiceCue::Stunt) => &["WF005", "WF006"],
+            (0, VoiceCue::Hurt) => &["WF007", "WF008"],
+            (0, VoiceCue::Defeated) => &["WF009", "WF010"],
+            (0, VoiceCue::Victory) => &["WF011", "WF012"],
+            (1, VoiceCue::Attack) => &["WF015", "WF016"],
+            (1, VoiceCue::Magic) => &["WF017", "WF018"],
+            (1, VoiceCue::Stunt) => &["WF019", "WF020"],
+            (1, VoiceCue::Hurt) => &["WF021", "WF022"],
+            (1, VoiceCue::Defeated) => &["WF023", "WF024"],
+            (1, VoiceCue::Victory) => &["WF025", "WF026"],
+            (2, VoiceCue::Attack) => &["WF029", "WF030"],
+            (2, VoiceCue::Magic) => &["WF031", "WF032"],
+            (2, VoiceCue::Stunt) => &["WF033", "WF034"],
+            (2, VoiceCue::Hurt) => &["WF035", "WF036"],
+            (2, VoiceCue::Defeated) => &["WF037", "WF038"],
+            (2, VoiceCue::Victory) => &["WF039", "WF040"],
+            (_, VoiceCue::Attack) => &["WF043", "WF044"],
+            (_, VoiceCue::Magic) => &["WF045", "WF046"],
+            (_, VoiceCue::Stunt) => &["WF047", "WF048"],
+            (_, VoiceCue::Hurt) => &["WF049", "WF050"],
+            (_, VoiceCue::Defeated) => &["WF051", "WF052"],
+            (_, VoiceCue::Victory) => &["WF053", "WF054"],
+        };
+        self.play_sfx_first(candidates);
+    }
+
     fn play_wounded_sfx(
         &mut self,
         target: CombatantId,
@@ -766,6 +963,10 @@ impl CombatPresentation {
         catalog: &CombatCatalog,
     ) {
         if let Some(c) = sim.combatant(target) {
+            if c.role_slot.is_some() {
+                self.play_combatant_voice(target, VoiceCue::Hurt, sim);
+                return;
+            }
             if let Some(mid) = c.monster_id {
                 if let Some(def) = catalog.monsters.get(&mid) {
                     let candidates: Vec<&str> = def
@@ -793,7 +994,7 @@ impl CombatPresentation {
                 let mut src = self.audio_engine.create_source();
                 src.set_data(data, Codec::Wav);
                 src.play(false);
-                if self.sfx_ring.len() >= 6 {
+                if self.sfx_ring.len() >= 12 {
                     self.sfx_ring.remove(0);
                 }
                 self.sfx_ring.push(src);
