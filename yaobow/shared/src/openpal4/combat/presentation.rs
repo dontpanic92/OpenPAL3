@@ -496,6 +496,7 @@ impl CombatPresentation {
         catalog: &CombatCatalog,
     ) {
         let mut last_spell_caster: Option<CombatantId> = None;
+        let mut last_spell_target_ef: Option<String> = None;
         let mut last_cure_item_used = false;
         for ev in events {
             match ev {
@@ -703,15 +704,29 @@ impl CombatPresentation {
                     };
                     self.push_vfx(*caster, VfxKind::ElementalRing, flash_rgba, 0.65, sim);
                     let mut played_eft = false;
+                    last_spell_target_ef = None;
                     if let Some(meta) = catalog.magic_meta.get(magic_id) {
                         if !meta.effect.is_empty() {
                             played_eft = self.play_authored_eft(&meta.effect, *caster, None);
                         }
+                        if !meta.target_ef.is_empty() {
+                            last_spell_target_ef = Some(meta.target_ef.clone());
+                        }
                     }
-                    if !played_eft {
-                        if let Some(vfx) = catalog.skill_vfx.get(magic_id) {
-                            if !vfx.ef.is_empty() {
+                    if let Some(skill_id) = sim
+                        .gameplay
+                        .magics
+                        .get(magic_id)
+                        .map(|m| m.attached_skill)
+                        .filter(|&id| id > 0)
+                    {
+                        if let Some(vfx) = catalog.skill_vfx.get(&skill_id) {
+                            if !played_eft && !vfx.ef.is_empty() {
                                 played_eft = self.play_authored_eft(&vfx.ef, *caster, None);
+                            }
+                            if !vfx.ef1.is_empty() {
+                                // Secondary attached cast effect (`cbAttachCast` `0x556320`).
+                                let _ = self.play_authored_eft(&vfx.ef1, *caster, None);
                             }
                         }
                     }
@@ -747,18 +762,25 @@ impl CombatPresentation {
                         sim,
                     );
                     let mut played_eft = false;
+                    last_spell_target_ef = None;
+                    let mut stunt_skill_id = 0;
                     if let Some(meta) = catalog.stunt_meta.get(stunt_id) {
+                        stunt_skill_id = meta.attached_skill;
                         if !meta.effect.is_empty() {
                             played_eft = self.play_authored_eft(&meta.effect, *caster, None);
                         }
                         if !meta.target_ef.is_empty() {
-                            let _ = self.play_authored_eft(&meta.target_ef, *caster, None);
+                            last_spell_target_ef = Some(meta.target_ef.clone());
                         }
                     }
-                    if !played_eft {
-                        if let Some(vfx) = catalog.skill_vfx.get(stunt_id) {
-                            if !vfx.ef.is_empty() {
+                    if stunt_skill_id > 0 {
+                        if let Some(vfx) = catalog.skill_vfx.get(&stunt_skill_id) {
+                            if !played_eft && !vfx.ef.is_empty() {
                                 played_eft = self.play_authored_eft(&vfx.ef, *caster, None);
+                            }
+                            if !vfx.ef1.is_empty() {
+                                // Secondary attached cast effect (`cbAttachCast` `0x556320`).
+                                let _ = self.play_authored_eft(&vfx.ef1, *caster, None);
                             }
                         }
                     }
@@ -803,6 +825,11 @@ impl CombatPresentation {
                     }
                 }
                 CombatEvent::HpChanged { target, delta, .. } => {
+                    if let (Some(caster), Some(target_ef)) =
+                        (last_spell_caster, &last_spell_target_ef)
+                    {
+                        let _ = self.play_authored_eft(target_ef, caster, Some(*target));
+                    }
                     if *delta > 0 {
                         let revived = self.actors.get_mut(target).is_some_and(|a| {
                             if a.dead {
@@ -991,6 +1018,7 @@ impl CombatPresentation {
                     } else {
                         "偷窃成功!".to_string()
                     };
+                    self.hint_toast = Some((msg.clone(), 1.6));
                     self.push_popup(*target, msg, PopupKind::Status, sim);
                 }
                 CombatEvent::CombatantDefeated { id, .. } => {
