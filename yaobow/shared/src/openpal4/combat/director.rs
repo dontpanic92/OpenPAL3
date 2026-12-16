@@ -41,10 +41,13 @@ use super::{
 pub enum BattleDirectorPhase {
     Fighting,
     Ending,
+    GameOverScreen,
     Done,
 }
 
 const QUICK_COMBAT_OVERLAY_DURATION: f32 = 0.85;
+/// Native `CombatOver` state (`pal4_dump.exe` `0x58a4df`: `mov eax, 0x40a00000` = `5.0f`).
+const GAME_OVER_SCREEN_DURATION: f32 = 5.0;
 
 pub struct Pal4BattleDirector {
     loader: Rc<AssetLoader>,
@@ -61,6 +64,7 @@ pub struct Pal4BattleDirector {
     phase: Cell<BattleDirectorPhase>,
     ending_timer: Cell<f32>,
     ending_sfx_stage: Cell<u8>,
+    game_over_timer: Cell<f32>,
     quick_combat_overlay_timer: Cell<f32>,
     pushed_scene: Cell<bool>,
     finished_notified: Cell<bool>,
@@ -131,6 +135,7 @@ impl Pal4BattleDirector {
             phase: Cell::new(BattleDirectorPhase::Fighting),
             ending_timer: Cell::new(0.0),
             ending_sfx_stage: Cell::new(0),
+            game_over_timer: Cell::new(0.0),
             quick_combat_overlay_timer: Cell::new(0.0),
             pushed_scene: Cell::new(false),
             finished_notified: Cell::new(false),
@@ -170,8 +175,23 @@ impl Pal4BattleDirector {
     }
 
     pub fn dismiss_ending(&self) {
-        if self.phase.get() == BattleDirectorPhase::Ending {
-            self.phase.set(BattleDirectorPhase::Done);
+        match self.phase.get() {
+            BattleDirectorPhase::Ending => {
+                let is_game_over = {
+                    let sim = self.sim.borrow();
+                    sim.outcome() == BattleOutcome::Defeat && !sim.config.allow_defeat_continue
+                };
+                if is_game_over {
+                    self.game_over_timer.set(GAME_OVER_SCREEN_DURATION);
+                    self.phase.set(BattleDirectorPhase::GameOverScreen);
+                } else {
+                    self.phase.set(BattleDirectorPhase::Done);
+                }
+            }
+            BattleDirectorPhase::GameOverScreen => {
+                self.phase.set(BattleDirectorPhase::Done);
+            }
+            _ => {}
         }
     }
 
@@ -344,9 +364,9 @@ impl Pal4BattleDirector {
         drop(input);
 
         match self.phase.get() {
-            BattleDirectorPhase::Ending => {
+            BattleDirectorPhase::Ending | BattleDirectorPhase::GameOverScreen => {
                 if confirm {
-                    self.phase.set(BattleDirectorPhase::Done);
+                    self.dismiss_ending();
                 }
             }
             BattleDirectorPhase::Fighting => {
@@ -585,6 +605,14 @@ impl IDirectorImpl for Pal4BattleDirector {
                     sim.config.auto_fight || sim.config.quick_combat
                 };
                 if auto_close && elapsed >= 2.5 {
+                    self.dismiss_ending();
+                }
+                None
+            }
+            BattleDirectorPhase::GameOverScreen => {
+                let rem = (self.game_over_timer.get() - delta_sec.max(0.0)).max(0.0);
+                self.game_over_timer.set(rem);
+                if rem <= 0.0 {
                     self.phase.set(BattleDirectorPhase::Done);
                 }
                 None
@@ -630,6 +658,11 @@ impl IUiLayerImpl for Pal4BattleDirector {
             } else {
                 None
             };
+            let game_over_alpha = if self.phase.get() == BattleDirectorPhase::GameOverScreen {
+                Some((self.game_over_timer.get() / GAME_OVER_SCREEN_DURATION).clamp(0.0, 1.0))
+            } else {
+                None
+            };
             let act = render_combat_hud(
                 &ui,
                 &sim,
@@ -639,6 +672,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 self.phase.get() == BattleDirectorPhase::Ending,
                 self.ending_timer.get(),
                 quick_combat_elapsed,
+                game_over_alpha,
                 &mut hud,
             );
             if act.is_some() {

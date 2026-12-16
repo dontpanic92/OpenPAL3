@@ -273,6 +273,35 @@ impl CombatChromeAtlas {
         })
     }
 
+    fn load_single_image(
+        vfs: &MiniFs,
+        cache: &Rc<RefCell<ImguiTextureCache>>,
+        path: &str,
+        key: &str,
+    ) -> Option<Self> {
+        let mut f = mini_fs::StoreExt::open(vfs, path).ok()?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut bytes).ok()?;
+        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        let (tex_w, tex_h) = img.dimensions();
+        if tex_w == 0 || tex_h == 0 {
+            return None;
+        }
+        let com_id = next_handle_com_id();
+        let pending_forgets = {
+            let mut c = cache.borrow_mut();
+            c.upload_pixels(com_id, &img.into_raw(), tex_w, tex_h)?;
+            c.pending_forgets_sink()
+        };
+        let mut uv_rects = HashMap::with_capacity(1);
+        uv_rects.insert(key.to_string(), (0.0, 0.0, 1.0, 1.0));
+        Some(Self {
+            com_id,
+            uv_rects,
+            pending_forgets,
+        })
+    }
+
     fn draw(&self, ui: &ComRc<IUiHost>, name: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
         let Some(&(u0, v0, u1, v1)) = self.uv_rects.get(name) else {
             return false;
@@ -377,6 +406,7 @@ pub struct CombatHudState {
     pub hp_inc: Option<CombatChromeAtlas>,
     pub mp_inc: Option<CombatChromeAtlas>,
     pub youshang: Option<CombatChromeAtlas>,
+    pub combat_over: Option<CombatChromeAtlas>,
     pub layouts: Option<CombatCeguiLayouts>,
 }
 
@@ -432,6 +462,14 @@ impl CombatHudState {
                 "/gamedata/ui/imagesets/youshang_0.imageset",
             );
         }
+        if self.combat_over.is_none() {
+            self.combat_over = CombatChromeAtlas::load_single_image(
+                vfs,
+                cache,
+                "/gamedata/ui/CombatOver.PNG",
+                "full",
+            );
+        }
         if self.layouts.is_none() {
             let loaded = CombatCeguiLayouts::load(vfs, cache.clone());
             if loaded.has_any() {
@@ -470,6 +508,7 @@ pub fn render_combat_hud(
     ending: bool,
     ending_elapsed: f32,
     quick_combat_elapsed: Option<f32>,
+    game_over_alpha: Option<f32>,
     hud: &mut CombatHudState,
 ) -> Option<CombatUiAction> {
     let w = (ui.display_size_x().max(640)) as f32;
@@ -478,6 +517,24 @@ pub fn render_combat_hud(
     let mx = ui.mouse_pos_x();
     let my = ui.mouse_pos_y();
     let clicked = ui.mouse_clicked(0);
+
+    // Native `CombatOver` Game Over screen (`pal4_dump.exe` `0x58a4d0..0x58a5be`):
+    // full-screen `gamedata/UI/CombatOver.PNG` fading from opaque to black over 5.0s.
+    if let Some(alpha) = game_over_alpha {
+        let a = alpha.clamp(0.0, 1.0);
+        ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0);
+        if let Some(co) = hud.combat_over.as_ref() {
+            co.draw(ui, "full", 0.0, 0.0, w, h);
+        }
+        if a < 0.999 {
+            ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0 - a);
+        }
+        return if clicked {
+            Some(CombatUiAction::DismissEnding)
+        } else {
+            None
+        };
+    }
 
     let waiting_actor = if pres.is_action_busy() {
         None
