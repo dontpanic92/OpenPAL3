@@ -383,6 +383,11 @@ impl Pal4BattleDirector {
             let mut session = self.session.borrow_mut();
             settlement.apply_to_persistent_state(&sim, session.state_mut(), &gameplay);
         }
+        if settlement.outcome == BattleOutcome::Victory {
+            if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+                pres.play_settlement_open_sfx();
+            }
+        }
         if !settlement.level_ups.is_empty() {
             if let Some(ref mut pres) = *self.presentation.borrow_mut() {
                 for &(role_slot, _, _) in &settlement.level_ups {

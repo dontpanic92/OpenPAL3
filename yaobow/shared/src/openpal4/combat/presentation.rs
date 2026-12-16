@@ -133,16 +133,6 @@ enum CinematicShot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VoiceCue {
-    Attack,
-    Magic,
-    Stunt,
-    Hurt,
-    Defeated,
-    Victory,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupKind {
     Damage,
     Crit,
@@ -548,7 +538,6 @@ impl CombatPresentation {
                     self.play_actor_clip(*attacker, atk_clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_camera_on(*attacker, Some(effective_target), 0.9);
                     self.play_sfx_first(&["WA01", "WA02", "WA03"]);
-                    self.play_combatant_voice(*attacker, VoiceCue::Attack, sim);
 
                     if !hit {
                         self.push_popup(effective_target, "MISS".to_string(), PopupKind::Miss, sim);
@@ -624,7 +613,6 @@ impl CombatPresentation {
                     self.play_actor_clip(*leader, "Z03", Pal4ActorAnimationConfig::OneTime);
                     self.play_actor_clip(*partner, "Z03", Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WE060", "WB015", "WA07", "WA01"]);
-                    self.play_combatant_voice(*leader, VoiceCue::Stunt, sim);
                     self.push_vfx(
                         *target,
                         VfxKind::ElementalRing,
@@ -683,8 +671,6 @@ impl CombatPresentation {
                         Some(4) => &["WE040", "WB009", "WA06"],
                         _ => &["WA05", "WA06", "WA04"],
                     };
-                    self.play_sfx_first(elem_sfx);
-                    self.play_combatant_voice(*caster, VoiceCue::Magic, sim);
                     let flash_rgba = match elem {
                         Some(0) => [0.22, 0.72, 1.0, 0.22],  // Water
                         Some(1) => [1.0, 0.36, 0.16, 0.24],  // Fire
@@ -708,6 +694,8 @@ impl CombatPresentation {
                         }
                     }
                     if !played_eft {
+                        // Only play fallback SFX when no authored `.eft` SoundTask was queued.
+                        self.play_sfx_first(elem_sfx);
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.15);
                     }
                     last_spell_caster = Some(*caster);
@@ -729,8 +717,6 @@ impl CombatPresentation {
                         .unwrap_or("Z08");
                     self.play_actor_clip(*caster, clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_cinematic_shot(CinematicShot::StuntDramatic, *caster, None, 1.35);
-                    self.play_sfx_first(&["WE050", "WB012", "WA07", "WA08", "WA04"]);
-                    self.play_combatant_voice(*caster, VoiceCue::Stunt, sim);
                     self.push_vfx(
                         *caster,
                         VfxKind::ElementalRing,
@@ -755,6 +741,7 @@ impl CombatPresentation {
                         }
                     }
                     if !played_eft {
+                        self.play_sfx_first(&["WE050", "WB012", "WA07", "WA08", "WA04"]);
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.25);
                     }
                     last_spell_caster = Some(*caster);
@@ -1005,9 +992,7 @@ impl CombatPresentation {
                             }
                         }
                     }
-                    if was_player {
-                        self.play_combatant_voice(*id, VoiceCue::Defeated, sim);
-                    } else {
+                    if !was_player {
                         // Original PAL4 `FinalHitPipeline` (`0x56a837..0x56a8c8`) runs
                         // `cbFinalHitTask` with the monster's `EFF_FINAL_HIT` script bound to `T1`
                         // before `DeadEffectTask` (`EFF6.eft`, `0x55a7a7`).
@@ -1032,9 +1017,6 @@ impl CombatPresentation {
                             .filter(|c| c.side == CombatSide::Player && c.alive())
                             .map(|c| c.id)
                             .collect();
-                        if let Some(&hero_id) = survivors.first() {
-                            self.play_combatant_voice(hero_id, VoiceCue::Victory, sim);
-                        }
                         // Original PAL4 `WinAction::build` (`0x5655e0..0x565850`) rolls 50/50
                         // between `Z14` and `Z15` for each surviving party member.
                         for (idx, cid) in survivors.into_iter().enumerate() {
@@ -1601,40 +1583,6 @@ impl CombatPresentation {
         });
     }
 
-    fn play_combatant_voice(&mut self, actor: CombatantId, cue: VoiceCue, sim: &BattleSimulation) {
-        let Some(role_slot) = sim.combatant(actor).and_then(|c| c.role_slot) else {
-            return;
-        };
-        // PAL4 character combat voice banks (`PALSound/WF001..WF055`).
-        let candidates: &[&str] = match (role_slot, cue) {
-            (0, VoiceCue::Attack) => &["WF001", "WF002"],
-            (0, VoiceCue::Magic) => &["WF003", "WF004"],
-            (0, VoiceCue::Stunt) => &["WF005", "WF006"],
-            (0, VoiceCue::Hurt) => &["WF007", "WF008"],
-            (0, VoiceCue::Defeated) => &["WF009", "WF010"],
-            (0, VoiceCue::Victory) => &["WF011", "WF012"],
-            (1, VoiceCue::Attack) => &["WF015", "WF016"],
-            (1, VoiceCue::Magic) => &["WF017", "WF018"],
-            (1, VoiceCue::Stunt) => &["WF019", "WF020"],
-            (1, VoiceCue::Hurt) => &["WF021", "WF022"],
-            (1, VoiceCue::Defeated) => &["WF023", "WF024"],
-            (1, VoiceCue::Victory) => &["WF025", "WF026"],
-            (2, VoiceCue::Attack) => &["WF029", "WF030"],
-            (2, VoiceCue::Magic) => &["WF031", "WF032"],
-            (2, VoiceCue::Stunt) => &["WF033", "WF034"],
-            (2, VoiceCue::Hurt) => &["WF035", "WF036"],
-            (2, VoiceCue::Defeated) => &["WF037", "WF038"],
-            (2, VoiceCue::Victory) => &["WF039", "WF040"],
-            (_, VoiceCue::Attack) => &["WF043", "WF044"],
-            (_, VoiceCue::Magic) => &["WF045", "WF046"],
-            (_, VoiceCue::Stunt) => &["WF047", "WF048"],
-            (_, VoiceCue::Hurt) => &["WF049", "WF050"],
-            (_, VoiceCue::Defeated) => &["WF051", "WF052"],
-            (_, VoiceCue::Victory) => &["WF053", "WF054"],
-        };
-        self.play_sfx_first(candidates);
-    }
-
     fn play_wounded_sfx(
         &mut self,
         target: CombatantId,
@@ -1642,10 +1590,6 @@ impl CombatPresentation {
         catalog: &CombatCatalog,
     ) {
         if let Some(c) = sim.combatant(target) {
-            if c.role_slot.is_some() {
-                self.play_combatant_voice(target, VoiceCue::Hurt, sim);
-                return;
-            }
             if let Some(mid) = c.monster_id {
                 if let Some(def) = catalog.monsters.get(&mid) {
                     let candidates: Vec<&str> = def
@@ -1663,12 +1607,18 @@ impl CombatPresentation {
         }
     }
 
+    /// Plays original PAL4 settlement window open sound (`WA18.wav`, `pal4_dump.exe` `0x005426fd`).
+    pub fn play_settlement_open_sfx(&mut self) {
+        self.play_sfx_first(&["WA18", "WA44"]);
+    }
+
+    /// Original PAL4 combat UI click sound (`WA06.WAV`, `pal4_dump.exe` `0x0054004d`, `0x005401ce`).
     pub fn play_ui_confirm_sfx(&mut self) {
-        self.play_sfx_first(&["WA01", "WA02"]);
+        self.play_sfx_first(&["WA06", "WA01"]);
     }
 
     pub fn play_ui_cancel_sfx(&mut self) {
-        self.play_sfx_first(&["WA02", "WA03"]);
+        self.play_sfx_first(&["WA02", "WA06"]);
     }
 
     fn play_sfx_first(&mut self, names: &[&str]) {
