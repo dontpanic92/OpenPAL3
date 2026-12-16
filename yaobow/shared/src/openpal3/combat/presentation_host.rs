@@ -798,9 +798,11 @@ impl BattlePresentationHost {
     pub fn install_summoned_enemy(
         &mut self,
         slot: usize,
+        model: String,
         entity: crosscom::ComRc<radiance::comdef::IEntity>,
     ) -> Result<()> {
         self.arena.replace_enemy_actor(slot, entity)?;
+        self.ui.set_slot_model(slot, model);
         self.effect_action_starts[slot] = None;
         self.queued[slot] = None;
         self.melees[slot] = None;
@@ -830,7 +832,11 @@ impl BattlePresentationHost {
             .battle_mut()
             .apply_boss_transform(slot, role_id, data)
             .ok_or_else(|| anyhow::anyhow!("Cannot transform boss slot {slot} into {role_id}"))?;
-        self.install_summoned_enemy(slot, entity)
+        let model = data
+            .combat_role(role_id)
+            .map(|role| role.model.clone())
+            .unwrap_or_default();
+        self.install_summoned_enemy(slot, model, entity)
     }
 
     /// Native PAL3A `0x4f3463` / `0x4f34db`: replaces a party slot's 3D entity in place

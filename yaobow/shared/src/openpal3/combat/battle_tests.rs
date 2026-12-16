@@ -2189,6 +2189,32 @@ fn enemy_turn_escape_and_7372_attack_up_match_native_4ecd10_4ece88() {
     assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(false));
     battle.process_poison_turn(6).unwrap();
     assert_eq!(battle.actor(6).unwrap().native_condition(6), Some(true));
+    assert_eq!(battle.actor(6).unwrap().native_condition(8), Some(false));
+    assert_eq!(battle.actor(6).unwrap().native_condition(12), Some(false));
+
+    // Native PAL3A `0x4def26..0x4def4b`: enemy 7372 gains Attack Up (6), Speed Up (12), and Defense Up (8).
+    let mut pal3a_actors = std::array::from_fn(|_| None);
+    pal3a_actors[0] = Some(actor());
+    let mut pal3a_berserker = actor();
+    pal3a_berserker.role_id = Some(7372);
+    pal3a_actors[5] = Some(pal3a_berserker);
+    let mut pal3a_battle = BattleState::new(pal3a_actors, Opening::PartyReady, 1, 0);
+    pal3a_battle.set_game(crate::GameType::PAL3A);
+    pal3a_battle.process_poison_turn(5).unwrap();
+    pal3a_battle.process_poison_turn(5).unwrap();
+    pal3a_battle.process_poison_turn(5).unwrap();
+    assert_eq!(
+        pal3a_battle.actor(5).unwrap().native_condition(6),
+        Some(true)
+    );
+    assert_eq!(
+        pal3a_battle.actor(5).unwrap().native_condition(8),
+        Some(true)
+    );
+    assert_eq!(
+        pal3a_battle.actor(5).unwrap().native_condition(12),
+        Some(true)
+    );
 }
 
 #[test]
@@ -2532,4 +2558,285 @@ fn pal3a_skills_4301_hp_drain_and_4504_mp_drain_parity() {
     assert!(dealt2 > 0);
     assert_eq!(r2.source_mp_change, dealt2);
     assert_eq!(battle.actor(4).unwrap().vitals.current.mp, 20 + dealt2);
+}
+
+#[test]
+fn pal3a_money_skills_4106_and_4206_match_native_cost_and_heal() {
+    let mut skill_4106 = fileformats::pal3::gdb::MagicDefinition::default();
+    skill_4106.id = 0x100a;
+    skill_4106.name = "4106".to_owned();
+    skill_4106.kind = 0;
+    skill_4106.target_mode = 2;
+    skill_4106.qi_cost = 10;
+    skill_4106.prerequisite = 10;
+    skill_4106.prerequisite_value = 0;
+    skill_4106.usable_by[0] = true;
+
+    let mut skill_4206 = fileformats::pal3::gdb::MagicDefinition::default();
+    skill_4206.id = 0x106e;
+    skill_4206.name = "4206".to_owned();
+    skill_4206.kind = 0;
+    skill_4206.target_mode = 3;
+    skill_4206.qi_cost = 10;
+    skill_4206.prerequisite = 10;
+    skill_4206.prerequisite_value = 500;
+    skill_4206.resource_amounts[0] = -120;
+    skill_4206.usable_by[1] = true;
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[],
+        &[skill_4106, skill_4206],
+        &[],
+    );
+
+    let make_battle = |money: i32| {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut leader = actor();
+        leader.level = 15;
+        leader.vitals.maximum.hp = 500;
+        leader.vitals.current.hp = 200;
+        leader.vitals.current.qi = 50;
+        actors[0] = Some(leader);
+
+        let mut ally = actor();
+        ally.vitals.maximum.hp = 500;
+        ally.vitals.current.hp = 150;
+        ally.vitals.current.qi = 50;
+        actors[1] = Some(ally);
+
+        let mut enemy = actor();
+        enemy.vitals.maximum.hp = 500;
+        enemy.vitals.current.hp = 500;
+        actors[5] = Some(enemy);
+
+        let mut magic = crate::openpal3::states::magic::MagicState::default();
+        magic.learn(0, 0x100a, &data);
+        magic.learn(1, 0x106e, &data);
+
+        let mut battle =
+            BattleState::new(actors, Opening::PartyReady, 1, money).with_party_magic(magic);
+        battle.set_game(crate::GameType::PAL3A);
+        battle
+    };
+
+    // Native PAL3A `0x4e8445`: required = (slot0.level + 20) * alive_party * 2 = 35 * 2 * 2 = 140.
+    let all_allies = SpellTargets::Group([
+        true, true, false, false, false, false, false, false, false, false, false,
+    ]);
+    let mut poor_4106 = make_battle(139);
+    assert_eq!(
+        poor_4106
+            .resolve_player_skill(0, 0x100a, all_allies, None, &data)
+            .unwrap_err(),
+        SpellError::InsufficientMp
+    );
+
+    let mut rich_4106 = make_battle(140);
+    let report = rich_4106
+        .resolve_player_skill(0, 0x100a, all_allies, None, &data)
+        .expect("PAL3A 0x100a should resolve with >= 140 money");
+    // Native PAL3A `0x4e0d0e`: heal = slot0.level * 2 + 40 = 70 per target.
+    assert_eq!(report.targets.len(), 2);
+    assert!(report.targets.iter().all(|t| t.hp_change == 70));
+    // Native PAL3A `0x4e3ec5`: deducts last_hp_delta (70).
+    assert_eq!(report.money_change, -70);
+    assert_eq!(rich_4106.money(), 70);
+
+    // Native PAL3A `0x4e8432`: 0x106e requires money >= 3000 even when prerequisite_value is 500.
+    let mut poor_4206 = make_battle(2999);
+    assert_eq!(
+        poor_4206
+            .resolve_player_skill(1, 0x106e, SpellTargets::Single(5), None, &data)
+            .unwrap_err(),
+        SpellError::InsufficientMp
+    );
+
+    let mut rich_4206 = make_battle(3000);
+    let report_4206 = rich_4206
+        .resolve_player_skill(1, 0x106e, SpellTargets::Single(5), None, &data)
+        .expect("PAL3A 0x106e should resolve with >= 3000 money");
+    assert_eq!(report_4206.money_change, -500);
+    assert_eq!(rich_4206.money(), 2500);
+}
+
+#[test]
+fn pal3a_enemy_spell_specials_7345_free_cast_7312_suicide_and_7811_quad_buff() {
+    let mut spell_308 = fileformats::pal3::gdb::MagicDefinition::default();
+    spell_308.id = 308;
+    spell_308.name = "308".to_owned();
+    spell_308.kind = 2;
+    spell_308.target_mode = 3;
+    spell_308.mp_cost = 25;
+    spell_308.qi_cost = 10;
+    spell_308.prerequisite = -1;
+    spell_308.resource_amounts[0] = -40;
+    spell_308.elements = [false, false, true, false, false];
+    spell_308.usable_by[0] = true;
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[],
+        &[spell_308],
+        &[],
+    );
+
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = actor();
+    hero.vitals.maximum.hp = 500;
+    hero.vitals.current.hp = 500;
+    hero.vitals.current.mp = 100;
+    hero.vitals.current.qi = 100;
+    actors[0] = Some(hero);
+
+    let mut e7345 = actor();
+    e7345.role_id = Some(7345);
+    e7345.vitals.maximum.hp = 500;
+    e7345.vitals.current.hp = 500;
+    e7345.vitals.current.mp = 100;
+    e7345.vitals.current.qi = 100;
+    actors[5] = Some(e7345);
+
+    let mut e7312 = actor();
+    e7312.role_id = Some(7312);
+    e7312.vitals.maximum.hp = 500;
+    e7312.vitals.current.hp = 500;
+    e7312.vitals.current.mp = 100;
+    e7312.vitals.current.qi = 100;
+    actors[6] = Some(e7312);
+
+    let mut e7811 = actor();
+    e7811.role_id = Some(7811);
+    e7811.vitals.maximum.hp = 500;
+    e7811.vitals.current.hp = 500;
+    actors[7] = Some(e7811);
+
+    let mut magic = crate::openpal3::states::magic::MagicState::default();
+    magic.learn(0, 308, &data);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
+    battle.set_game(crate::GameType::PAL3A);
+
+    // 1. Enemy 7345 (`0x1cb1`) casts spell 308 with zero MP/Qi cost (`0x4e2b1c`).
+    let profile_7345 = EnemyAiProfile::from_role(&fileformats::pal3::gdb::RoleDefinition {
+        id: 7345,
+        spells: [308, 0, 0, 0],
+        ..Default::default()
+    });
+    let r_7345 = battle
+        .resolve_enemy_spell(
+            5,
+            &profile_7345,
+            308,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .expect("7345 spell should resolve");
+    assert_eq!(r_7345.mp_change, 0);
+    assert_eq!(r_7345.qi_change, 0);
+    assert_eq!(battle.actor(5).unwrap().vitals.current.mp, 100);
+    assert_eq!(battle.actor(5).unwrap().vitals.current.qi, 100);
+
+    // 2. Enemy 7312 (`0x1c90`) casting spell 308 (`0x134`) pays cost and self-destructs (`0x4ea12e`).
+    let profile_7312 = EnemyAiProfile::from_role(&fileformats::pal3::gdb::RoleDefinition {
+        id: 7312,
+        spells: [308, 0, 0, 0],
+        ..Default::default()
+    });
+    let r_7312 = battle
+        .resolve_enemy_spell(
+            6,
+            &profile_7312,
+            308,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .expect("7312 spell 308 should resolve");
+    assert_eq!(r_7312.mp_change, -25);
+    assert_eq!(battle.actor(6).unwrap().vitals.current.hp, 0);
+
+    // 3. Enemy 7811 (`0x1e83`) hit by pure `elements[2]` spell gains states 6, 8, 10, 12 (`0x4e2a22`).
+    battle
+        .resolve_player_spell(0, 308, SpellTargets::Single(7), [true; ACTOR_SLOTS], &data)
+        .expect("player spell 308 on 7811 should resolve");
+    let target_7811 = battle.actor(7).unwrap();
+    for state_id in [6, 8, 10, 12] {
+        assert_eq!(
+            target_7811.native_condition(state_id),
+            Some(true),
+            "7811 should gain native state {state_id}"
+        );
+    }
+}
+
+#[test]
+fn pal3_enemy_7312_self_destructs_on_spell_210_not_308() {
+    let mut spell_210 = fileformats::pal3::gdb::MagicDefinition::default();
+    spell_210.id = 210;
+    spell_210.name = "210".to_owned();
+    spell_210.kind = 2;
+    spell_210.target_mode = 3;
+    spell_210.mp_cost = 10;
+    spell_210.prerequisite = -1;
+    spell_210.resource_amounts[0] = -40;
+
+    let mut spell_308 = spell_210.clone();
+    spell_308.id = 308;
+    spell_308.name = "308".to_owned();
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3,
+        &[],
+        &[spell_210, spell_308],
+        &[],
+    );
+
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = actor();
+    hero.vitals.maximum.hp = 500;
+    hero.vitals.current.hp = 500;
+    actors[0] = Some(hero);
+
+    let mut e7312 = actor();
+    e7312.role_id = Some(7312);
+    e7312.vitals.maximum.hp = 500;
+    e7312.vitals.current.hp = 500;
+    e7312.vitals.current.mp = 100;
+    actors[5] = Some(e7312);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    battle.set_game(crate::GameType::PAL3);
+    let profile = EnemyAiProfile::from_role(&fileformats::pal3::gdb::RoleDefinition {
+        id: 7312,
+        spells: [210, 308, 0, 0],
+        ..Default::default()
+    });
+
+    // Spell 308 is PAL3A's suicide spell and must NOT kill 7312 in PAL3.
+    battle
+        .resolve_enemy_spell(
+            5,
+            &profile,
+            308,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .expect("7312 spell 308 should resolve");
+    assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 500);
+
+    // Spell 210 (`0xd2`) triggers native PAL3 `0x4f13e1` -> `0x4f90f0` (`HandleSuicide`).
+    battle
+        .resolve_enemy_spell(
+            5,
+            &profile,
+            210,
+            SpellTargets::Single(0),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .expect("7312 spell 210 should resolve");
+    assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 0);
 }

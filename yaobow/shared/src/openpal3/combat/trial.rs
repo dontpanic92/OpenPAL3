@@ -299,6 +299,9 @@ impl ActiveTrial {
         host.enable_trial_casting(&assets)?;
         host.set_inventory(state.persistent_state().inventory().clone());
         host.set_max_rounds(request.settings.max_rounds);
+        // Scripted `CombatBoss` battles (`ordinary_approach == None`) forbid fleeing
+        // (including flee items via `0x4f1fdf`), whereas ordinary encounters allow it.
+        host.set_no_flee(request.ordinary_approach.is_none());
         Ok(Self {
             id: request.id,
             host,
@@ -447,7 +450,8 @@ impl ActiveTrial {
                         .map_err(|error| {
                             anyhow::anyhow!("Cannot load summoned actor {model}: {error:?}")
                         })?;
-                        self.host.install_summoned_enemy(slot, entity)?;
+                        self.host
+                            .install_summoned_enemy(slot, model.clone(), entity)?;
                         self.names[slot] = model;
                     }
                 }

@@ -813,6 +813,7 @@ fn skill_and_item_row_enablement_matches_native_checks() {
             mp: 25,
         },
     ));
+    actors[1] = actors[0].clone();
     actors[5] = Some(PhysicalActor::new(
         10,
         Attributes {
@@ -827,7 +828,7 @@ fn skill_and_item_row_enablement_matches_native_checks() {
     ));
     actors[6] = actors[5].clone();
 
-    // 0x1006 requires (leader_level + 20) * alive_enemies * 2 = (10 + 20) * 2 * 2 = 120.
+    // 0x1006 requires (leader_level + 20) * alive_party * 2 = (10 + 20) * 2 * 2 = 120.
     let battle_low_money = BattleState::new(actors.clone(), Opening::Normal, 0, 100);
     let battle_ok_money = BattleState::new(actors, Opening::Normal, 0, 1000);
 
@@ -8222,5 +8223,66 @@ fn target_selection_tab_cycles_descending_wrapping_eligible_slots() {
             source: 0,
             target: 9,
         })
+    );
+}
+
+#[test]
+fn set_slot_model_updates_summoned_enemy_and_boss_concealment() {
+    let mut ui = BattleUi::default();
+    assert_eq!(ui.models[6], "");
+    // Summoning an enemy into slot 6 populates its model tag for timeline markers & target labels.
+    ui.set_slot_model(6, "M01".to_owned());
+    assert_eq!(ui.models[6], "M01");
+    // Boss transform swaps slot 5 into a boss model (`B...`), enabling boss HP concealment.
+    ui.set_slot_model(5, "B09".to_owned());
+    assert_eq!(ui.models[5], "B09");
+    // Out-of-bounds slot is ignored safely.
+    ui.set_slot_model(ACTOR_SLOTS + 3, "X99".to_owned());
+}
+
+#[test]
+fn five_wheel_transform_and_petal_close_open_submenus() {
+    let attrs = Attributes {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+        attack: 50,
+        defense: 30,
+        speed: 20,
+        luck: 10,
+        elements: [0; 5],
+    };
+    let res = Resources {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+    };
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(PhysicalActor::new(10, attrs, res));
+    actors[5] = Some(PhysicalActor::new(10, attrs, res));
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    battle.set_game(crate::GameType::PAL3A);
+    battle.set_five_wheel_charges([9; 5]);
+    let commands = BattleCommands::new(battle);
+
+    let mut ui = BattleUi::default();
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.begin_attack(&commands));
+    assert!(ui.selecting_target);
+    assert!(ui.choose_five_wheel_petal(&commands, 0));
+    assert!(!ui.selecting_target);
+    assert_eq!(
+        ui.take_pending(),
+        Some(BattleUiCommand::FiveWheelPetal { source: 0, slot: 0 })
+    );
+
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.open_ai(&commands));
+    assert!(ui.selecting_ai());
+    assert!(ui.choose_five_wheel_transform(&commands));
+    assert!(!ui.selecting_ai());
+    assert_eq!(
+        ui.take_pending(),
+        Some(BattleUiCommand::FiveWheelTransform { source: 0 })
     );
 }

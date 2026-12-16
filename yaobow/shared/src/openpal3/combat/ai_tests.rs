@@ -2083,3 +2083,157 @@ fn pal3a_enemy_ai_casts_bfa_spell_and_boosted_elemental_attack_and_battle_resolv
         Err(SpellError::UnsupportedKind)
     );
 }
+
+#[test]
+fn player_ai_selects_kind3_heal_revive_spells_and_pal3a_4106_heal_skill() {
+    use crate::openpal3::{
+        combat::{
+            ai::{PlayerAiAction, choose_player_ai_action},
+            battle::PlayerAiStrategy,
+        },
+        loaders::stats::test_data_with_magic,
+        states::magic::MagicState,
+    };
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    let mut heal_spell = MagicDefinition {
+        id: 211,
+        kind: 3, // Recovery magic (恢复仙术)
+        target_mode: 1,
+        mp_cost: 10,
+        prerequisite: -1,
+        usable_by: [true; 5],
+        elements: [true, false, false, false, false],
+        name: "暖雾".into(),
+        ..Default::default()
+    };
+    heal_spell.resource_amounts[0] = 60;
+
+    let mut revive_spell = MagicDefinition {
+        id: 212,
+        kind: 3, // Recovery magic (恢复仙术)
+        target_mode: 1,
+        mp_cost: 15,
+        prerequisite: -1,
+        usable_by: [true; 5],
+        elements: [true, false, false, false, false],
+        name: "烟水还魂".into(),
+        ..Default::default()
+    };
+    revive_spell.conditions[24] = 2;
+
+    let pal3a_money_heal = MagicDefinition {
+        id: 0x100a,
+        kind: 0,
+        target_mode: 2,
+        qi_cost: 10,
+        prerequisite: -1,
+        usable_by: [true, false, false, false, false],
+        name: "承天载物".into(),
+        ..Default::default()
+    };
+
+    let data = test_data_with_magic(&[heal_spell, revive_spell, pal3a_money_heal]);
+    let mut magic = MagicState::default();
+    assert!(magic.learn(0, 211, &data));
+    assert!(magic.learn(0, 212, &data));
+    assert!(magic.learn(0, 0x100a, &data));
+
+    let attrs = Attributes {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+        attack: 30,
+        defense: 10,
+        speed: 10,
+        ..Default::default()
+    };
+    let mut actors = std::array::from_fn(|_| None);
+    let mut caster = PhysicalActor::new(
+        10,
+        attrs,
+        Resources {
+            hp: 200,
+            qi: 50,
+            mp: 100,
+        },
+    );
+    caster.ai = PlayerAiStrategy {
+        enabled: true,
+        negative: true,
+        magic: true,
+        skill: false,
+        item: false,
+        attack: true,
+    };
+    actors[0] = Some(caster);
+    actors[1] = Some(PhysicalActor::new(
+        10,
+        attrs,
+        Resources {
+            hp: 50,
+            qi: 0,
+            mp: 50,
+        },
+    ));
+    actors[5] = Some(PhysicalActor::new(
+        10,
+        attrs,
+        Resources {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+        },
+    ));
+
+    // 1. Injured ally (<50% HP) triggers kind == 3 heal spell 211.
+    let mut battle = BattleState::new(
+        actors.clone(),
+        crate::openpal3::combat::timeline::Opening::Normal,
+        1,
+        500,
+    )
+    .with_party_magic(magic);
+    assert_eq!(
+        choose_player_ai_action(&battle, 0, None, Some(&data)),
+        Some(PlayerAiAction::Spell {
+            spell_id: 211,
+            targets: SpellTargets::Single(1),
+        })
+    );
+
+    // 2. Dead ally triggers kind == 3 revive spell 212.
+    {
+        let ally = battle.actor_mut_for_test(1).unwrap();
+        ally.vitals.current.hp = 0;
+        ally.vitals.enabled = false;
+    }
+    assert_eq!(
+        choose_player_ai_action(&battle, 0, None, Some(&data)),
+        Some(PlayerAiAction::Spell {
+            spell_id: 212,
+            targets: SpellTargets::Single(1),
+        })
+    );
+
+    // 3. PAL3A defensive skill AI selects 0x100a money-heal for injured ally when money >= (10+20)*2*2 = 120.
+    {
+        let ally = battle.actor_mut_for_test(1).unwrap();
+        ally.vitals.current.hp = 50;
+        ally.vitals.enabled = true;
+        let caster = battle.actor_mut_for_test(0).unwrap();
+        caster.ai.magic = false;
+        caster.ai.skill = true;
+    }
+    battle.set_game(crate::GameType::PAL3A);
+    let mut expected_party = [false; ACTOR_SLOTS];
+    expected_party[0] = true;
+    expected_party[1] = true;
+    assert_eq!(
+        choose_player_ai_action(&battle, 0, None, Some(&data)),
+        Some(PlayerAiAction::Skill {
+            skill_id: 0x100a,
+            targets: SpellTargets::Group(expected_party),
+        })
+    );
+}

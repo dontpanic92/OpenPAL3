@@ -2485,7 +2485,9 @@ impl BattleState {
                 if self.money < def.prerequisite_value {
                     return Err(SpellError::InsufficientMp);
                 }
-                if def.id == 0x1006 {
+                let is_money_heal = (self.game != crate::GameType::PAL3A && def.id == 0x1006)
+                    || (self.game == crate::GameType::PAL3A && def.id == 0x100a);
+                if is_money_heal {
                     let alive_party = (0..5)
                         .filter(|&slot| {
                             self.actor(slot).is_some_and(|a| {
@@ -2498,7 +2500,16 @@ impl BattleState {
                     if self.money < required {
                         return Err(SpellError::InsufficientMp);
                     }
-                } else if def.id == 0x10d1 && self.money < 1000 {
+                } else if self.game != crate::GameType::PAL3A
+                    && def.id == 0x10d1
+                    && self.money < 1000
+                {
+                    return Err(SpellError::InsufficientMp);
+                } else if self.game == crate::GameType::PAL3A
+                    && def.id == 0x106e
+                    && self.money < 3000
+                {
+                    // Native PAL3A `0x4e8432..0x4e8443`: skill `4206` (`0x106e`) requires >= 3000 money.
                     return Err(SpellError::InsufficientMp);
                 }
             }
@@ -2521,7 +2532,7 @@ impl BattleState {
         let has_condition =
             def.conditions[..24].iter().any(|&v| v != 0) || can_revive || can_instant_kill;
         let has_resource = def.resource_amounts[..3].iter().any(|&v| v != 0);
-        let has_special_effect = matches!(def.id, 0x1005 | 0x1006 | 0x10d4 | 0x1132);
+        let has_special_effect = matches!(def.id, 0x1005 | 0x1006 | 0x100a | 0x10d4 | 0x1132);
         if def.resource_amounts[3..].iter().any(|&v| v != 0)
             || (!has_resource && !has_condition && !has_special_effect)
         {
@@ -2822,8 +2833,11 @@ impl BattleState {
                     }
                 };
 
-            let hp_change = if def.id == 0x1006 {
-                // Native 0x4ef0f6: heals each target by slot0.level * 2 + 40.
+            let is_money_heal = (self.game != crate::GameType::PAL3A && def.id == 0x1006)
+                || (self.game == crate::GameType::PAL3A && def.id == 0x100a);
+            let hp_change = if is_money_heal {
+                // Native PAL3 `0x4ef0f6` (`0x1006`) / PAL3A `0x4e0d0e` (`0x100a`):
+                // heals each target by `slot0.level * 2 + 40`.
                 let delta = self.actor(0).map_or(0, |a| a.level) * 2 + 40;
                 self.apply_hp_with_notices(
                     target,
@@ -2965,7 +2979,9 @@ impl BattleState {
         }
         match def.prerequisite {
             10 => {
-                let cost = if def.id == 0x1006 {
+                let is_money_heal = (self.game != crate::GameType::PAL3A && def.id == 0x1006)
+                    || (self.game == crate::GameType::PAL3A && def.id == 0x100a);
+                let cost = if is_money_heal {
                     last_hp_delta
                 } else {
                     def.prerequisite_value
@@ -3238,6 +3254,19 @@ impl BattleState {
             } else {
                 0
             };
+            // Native PAL3A `0x4e2a22..0x4e2a81`: enemy `7811` (`0x1e83`) hit by a pure
+            // `elements[2]` spell gains Attack Up (6), Defense Up (8), Speed Up (12), Luck Up (10).
+            if self.game == crate::GameType::PAL3A
+                && spell.elements == [false, false, true, false, false]
+                && self.actors[target]
+                    .as_ref()
+                    .is_some_and(|actor| actor.role_id == Some(7811) && actor.vitals.current.hp > 0)
+            {
+                self.apply_native_state(target, 6);
+                self.apply_native_state(target, 8);
+                self.apply_native_state(target, 12);
+                self.apply_native_state(target, 10);
+            }
             if hp_change < 0
                 && self
                     .timeline
@@ -3255,15 +3284,42 @@ impl BattleState {
                 poison_changed,
             });
         }
-        let caster = self.actors[source].as_mut().unwrap();
-        let before = caster.vitals.current;
-        caster.vitals.change_qi(spell.qi_cost.wrapping_neg());
-        // Native PAL3A `0x4e4b09..0x4e4b1b`: slot 2 ignores MP drain while transformed.
-        if !(source == 2 && caster.transformed) {
-            caster.vitals.change_mp(spell.mp_cost.wrapping_neg());
+        let (caster_role_id, caster_hp, caster_escaped) = {
+            let caster = self.actors[source].as_mut().unwrap();
+            // Native PAL3A `0x4e2b1c`: enemy `7345` (`0x1cb1`) skips `FightSkillCost`.
+            if !(self.game == crate::GameType::PAL3A && caster.role_id == Some(7345)) {
+                let before = caster.vitals.current;
+                caster.vitals.change_qi(spell.qi_cost.wrapping_neg());
+                // Native PAL3A `0x4e4b09..0x4e4b1b`: slot 2 ignores MP drain while transformed.
+                if !(source == 2 && caster.transformed) {
+                    caster.vitals.change_mp(spell.mp_cost.wrapping_neg());
+                }
+                report.qi_change = caster.vitals.current.qi.wrapping_sub(before.qi);
+                report.mp_change = caster.vitals.current.mp.wrapping_sub(before.mp);
+            }
+            (caster.role_id, caster.vitals.current.hp, caster.escaped)
+        };
+        // Native PAL3 `0x4f13e1..0x4f1402` -> `0x4f90f0` (`HandleSuicide`, spell `210` / `0xd2`)
+        // and PAL3A `0x4e2b95..0x4e2bb6` -> `0x4ea12e` (`HandleSuicide`, spell `308` / `0x134`):
+        // enemy `7312` (`0x1c90`) casting its self-destruct spell immediately dies (`ChangeHP(-hp)`).
+        let suicide_spell = if self.game == crate::GameType::PAL3A {
+            308
+        } else {
+            210
+        };
+        if caster_role_id == Some(7312)
+            && spell_id == suicide_spell
+            && !caster_escaped
+            && caster_hp > 0
+        {
+            self.apply_hp_with_notices(
+                source,
+                caster_hp.wrapping_neg(),
+                source as i32,
+                visible[source],
+                publish,
+            );
         }
-        report.qi_change = caster.vitals.current.qi.wrapping_sub(before.qi);
-        report.mp_change = caster.vitals.current.mp.wrapping_sub(before.mp);
         report
     }
 
@@ -3479,6 +3535,11 @@ impl BattleState {
             self.timeline.reset_progress(slot);
         } else if alive && role_id == Some(7372) && accepted_turns == 3 {
             self.apply_native_state(slot, 6);
+            if self.game == crate::GameType::PAL3A {
+                // Native PAL3A `0x4def26..0x4def4b`: turn 3 also grants Speed Up (12) and Defense Up (8).
+                self.apply_native_state(slot, 12);
+                self.apply_native_state(slot, 8);
+            }
         }
         // Native 0x4eceab..0x4ed001: enemy 7378 (`0x1cd2`, turn >= 3, 5% = 51/1024 into
         // first empty or dead enemy slot 5..11) and enemy 7395 (`0x1ce3`, turn == 2,
@@ -3782,9 +3843,10 @@ impl BattleState {
                 self.revert_wolf_transform(slot);
                 return 1_i32.wrapping_sub(before);
             }
-            // Native `0x4f2e1f`: boss `738` (`0x2e2`) does not die at HP <= 0;
+            // Native PAL3 `0x4f2e1f`: boss `738` (`0x2e2`) does not die at HP <= 0;
             // it runs `0x5136d0` cleanup and transforms in-place into `739` (`0x2e3`).
-            if slot >= 5 && actor.role_id == Some(738) {
+            // PAL3A `0x4e4240..0x4e4388` has no `738 -> 739` transform.
+            if self.game != crate::GameType::PAL3A && slot >= 5 && actor.role_id == Some(738) {
                 self.pending_boss_transforms[slot] = Some(739);
             } else {
                 self.pending_deaths[slot] = true;

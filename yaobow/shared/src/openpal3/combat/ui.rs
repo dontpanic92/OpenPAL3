@@ -453,6 +453,14 @@ impl BattleUi {
         Ok(())
     }
 
+    /// Updates a combatant's model tag used for timeline markers and boss-label
+    /// concealment after runtime enemy summons (`7378`/`7395`) or boss transforms (`738 -> 739`).
+    pub(super) fn set_slot_model(&mut self, slot: usize, model: String) {
+        if let Some(entry) = self.models.get_mut(slot) {
+            *entry = model;
+        }
+    }
+
     pub(super) fn advance_party(
         &mut self,
         commands: &BattleCommands,
@@ -673,12 +681,15 @@ impl BattleUi {
                 };
                 let can_revive =
                     matches!(definition.target_mode, 1 | 2) && definition.conditions[24] == 2;
+                let allow_invulnerable =
+                    spell_selection::allows_invulnerable_target(commands.battle(), skill);
                 return match self.target.and_then(|anchor| {
-                    spell_selection::targets_with_revive(
+                    spell_selection::targets_with_options(
                         commands.battle(),
                         definition.target_mode,
                         anchor,
                         can_revive,
+                        allow_invulnerable,
                     )
                 }) {
                     Some(SpellTargets::Single(target)) => {
@@ -749,11 +760,14 @@ impl BattleUi {
         } else if let Some(skill) = self.skill {
             let def = self.spell_data.as_ref()?.magic(skill)?;
             let can_revive = matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2;
-            match spell_selection::targets_with_revive(
+            let allow_invulnerable =
+                spell_selection::allows_invulnerable_target(commands.battle(), skill);
+            match spell_selection::targets_with_options(
                 commands.battle(),
                 def.target_mode,
                 anchor,
                 can_revive,
+                allow_invulnerable,
             ) {
                 Some(SpellTargets::Single(target)) => target,
                 _ => return None,
@@ -1090,10 +1104,13 @@ impl BattleUi {
                 return Vec::new();
             };
             let can_revive = matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2;
-            spell_selection::eligible_for_mode_with_revive(
+            let allow_invulnerable =
+                spell_selection::allows_invulnerable_target(commands.battle(), skill);
+            spell_selection::eligible_for_mode_with_options(
                 commands.battle(),
                 def.target_mode,
                 can_revive,
+                allow_invulnerable,
             )
             .into_iter()
             .enumerate()
@@ -1173,6 +1190,8 @@ impl BattleUi {
             }
         } else if let Some(skill) = self.skill {
             let def = self.spell_data.as_ref()?.magic(skill)?;
+            let allow_invulnerable =
+                spell_selection::allows_invulnerable_target(commands.battle(), skill);
             if matches!(def.target_mode, 1 | 2) {
                 let single = def.target_mode == 1;
                 let can_revive = def.conditions[24] == 2;
@@ -1180,10 +1199,11 @@ impl BattleUi {
                 super::target_selection::ally_default_with_revive(
                     commands.battle(),
                     if single {
-                        spell_selection::eligible_for_mode_with_revive(
+                        spell_selection::eligible_for_mode_with_options(
                             commands.battle(),
                             def.target_mode,
                             can_revive,
+                            allow_invulnerable,
                         )
                     } else {
                         [true; ACTOR_SLOTS]
@@ -1196,7 +1216,12 @@ impl BattleUi {
                 super::target_selection::opponent_default(
                     commands.battle(),
                     if single {
-                        spell_selection::eligible(commands.battle())
+                        spell_selection::eligible_for_mode_with_options(
+                            commands.battle(),
+                            def.target_mode,
+                            false,
+                            allow_invulnerable,
+                        )
                     } else {
                         [true; ACTOR_SLOTS]
                     },
@@ -1232,11 +1257,14 @@ impl BattleUi {
             .is_some()
         } else if let Some(skill) = self.skill {
             let def = self.spell_data.as_ref().unwrap().magic(skill).unwrap();
-            spell_selection::targets_with_revive(
+            let allow_invulnerable =
+                spell_selection::allows_invulnerable_target(commands.battle(), skill);
+            spell_selection::targets_with_options(
                 commands.battle(),
                 def.target_mode,
                 target,
                 matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2,
+                allow_invulnerable,
             )
             .is_some()
         } else {
@@ -1455,19 +1483,23 @@ impl BattleUi {
             .magic(skill)
             .ok_or(CommandError::Spell(SpellError::UnknownSpell))?;
         let can_revive = matches!(definition.target_mode, 1 | 2) && definition.conditions[24] == 2;
-        let anchor = spell_selection::eligible_for_mode_with_revive(
+        let allow_invulnerable =
+            spell_selection::allows_invulnerable_target(commands.battle(), skill);
+        let anchor = spell_selection::eligible_for_mode_with_options(
             commands.battle(),
             definition.target_mode,
             can_revive,
+            allow_invulnerable,
         )
         .into_iter()
         .position(|eligible| eligible)
         .ok_or(CommandError::Spell(SpellError::InvalidTarget))?;
-        let targets = spell_selection::targets_with_revive(
+        let targets = spell_selection::targets_with_options(
             commands.battle(),
             definition.target_mode,
             anchor,
             can_revive,
+            allow_invulnerable,
         )
         .ok_or(CommandError::Spell(SpellError::UnsupportedKind))?;
         commands
@@ -1683,11 +1715,14 @@ impl BattleUi {
             let Some(def) = data.magic(skill) else {
                 return false;
             };
-            let Some(targets) = spell_selection::targets_with_revive(
+            let allow_invulnerable =
+                spell_selection::allows_invulnerable_target(commands.battle(), skill);
+            let Some(targets) = spell_selection::targets_with_options(
                 commands.battle(),
                 def.target_mode,
                 target,
                 matches!(def.target_mode, 1 | 2) && def.conditions[24] == 2,
+                allow_invulnerable,
             ) else {
                 return false;
             };
@@ -1754,6 +1789,29 @@ impl BattleUi {
         true
     }
 
+    fn clear_open_submenus(&mut self) {
+        self.selecting_target = false;
+        self.target = None;
+        self.selecting_spell = false;
+        self.selecting_ai = false;
+        self.ai_ok_pressed = false;
+        self.selecting_lineup = false;
+        self.lineup_drag_role = None;
+        self.lineup_selected_role = None;
+        self.selecting_protect = false;
+        self.protect_ok_pressed = false;
+        self.selecting_skill = false;
+        self.skill_hover = None;
+        self.skill_description.clear();
+        self.selecting_item = false;
+        self.item_hover = [None; 3];
+        self.item_description.clear();
+        self.spell = None;
+        self.item = None;
+        self.skill = None;
+        self.spell_description.clear();
+    }
+
     /// Native PAL3A `0x507bfd` (`0x220..=0x224`): spend a full Five-Spirit Wheel petal
     /// (`stage == 3`) for untransformed Nan Gonghuang (`slot 0`).
     pub fn choose_five_wheel_petal(&mut self, commands: &BattleCommands, slot: usize) -> bool {
@@ -1767,6 +1825,7 @@ impl BattleUi {
         {
             return false;
         }
+        self.clear_open_submenus();
         self.target_frame = NativeTargetFrame::Detached;
         self.pending = Some(BattleUiCommand::FiveWheelPetal { source, slot });
         true
@@ -1785,6 +1844,7 @@ impl BattleUi {
         {
             return false;
         }
+        self.clear_open_submenus();
         self.target_frame = NativeTargetFrame::Detached;
         self.pending = Some(BattleUiCommand::FiveWheelTransform { source });
         true

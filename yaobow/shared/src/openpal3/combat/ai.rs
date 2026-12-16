@@ -1118,7 +1118,7 @@ fn pick_player_revive_spell(
     for group in spell_selection::rows(data, magic, source) {
         for row in group {
             let def = row.definition;
-            if def.kind != 1 || def.conditions[24] != 2 {
+            if !matches!(def.kind, 1 | 3) || def.conditions[24] != 2 {
                 continue;
             }
             let targets = match def.target_mode {
@@ -1186,7 +1186,11 @@ fn pick_player_heal_skill(
             continue;
         }
         let def = row.definition;
-        let is_heal = def.id == 0x1006 || def.resource_amounts[0] > 0;
+        let is_money_heal = match battle.game() {
+            crate::GameType::PAL3A => def.id == 0x100a,
+            _ => def.id == 0x1006,
+        };
+        let is_heal = is_money_heal || def.resource_amounts[0] > 0;
         if !is_heal {
             continue;
         }
@@ -1219,7 +1223,7 @@ fn pick_player_heal_spell(
     for group in spell_selection::rows(data, magic, source) {
         for row in group {
             let def = row.definition;
-            if def.kind != 1 || def.resource_amounts[0] <= 0 {
+            if !matches!(def.kind, 1 | 3) || def.resource_amounts[0] <= 0 {
                 continue;
             }
             let targets = match def.target_mode {

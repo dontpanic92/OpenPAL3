@@ -439,18 +439,35 @@ pub(super) fn skill_row_enabled(
             if money < def.prerequisite_value {
                 return false;
             }
+            let is_pal3a = battle.game() == crate::GameType::PAL3A;
             match def.id {
-                0x10d1 => money >= 1000,
-                0x1006 => {
-                    let alive_enemies = (5..ACTOR_SLOTS)
+                0x10d1 if !is_pal3a => money >= 1000,
+                0x106e if is_pal3a => money >= 3000,
+                0x1006 if !is_pal3a => {
+                    let alive_party = (0..5)
                         .filter(|&slot| {
-                            battle
-                                .actor(slot)
-                                .is_some_and(|enemy| enemy.vitals.enabled && !enemy.vitals.removed)
+                            battle.actor(slot).is_some_and(|ally| {
+                                ally.vitals.enabled
+                                    && !ally.vitals.removed
+                                    && ally.vitals.current.hp > 0
+                            })
                         })
                         .count() as i32;
                     let party_leader_level = battle.actor(0).map_or(actor.level, |a| a.level);
-                    money >= (party_leader_level + 20) * alive_enemies * 2
+                    money >= (party_leader_level + 20) * alive_party * 2
+                }
+                0x100a if is_pal3a => {
+                    let alive_party = (0..5)
+                        .filter(|&slot| {
+                            battle.actor(slot).is_some_and(|ally| {
+                                ally.vitals.enabled
+                                    && !ally.vitals.removed
+                                    && ally.vitals.current.hp > 0
+                            })
+                        })
+                        .count() as i32;
+                    let party_leader_level = battle.actor(0).map_or(actor.level, |a| a.level);
+                    money >= (party_leader_level + 20) * alive_party * 2
                 }
                 _ => true,
             }
@@ -512,6 +529,12 @@ pub(super) fn eligible_for_mode(battle: &BattleState, target_mode: u8) -> [bool;
     eligible_for_mode_with_revive(battle, target_mode, false)
 }
 
+/// Native PAL3 `0x4eed16..0x4eed34` (`CCBRoleState::CanBeSelect`): skill `4401` (`0x1131`)
+/// is the only action allowed to select a Hermit (`invulnerable`, condition 23) actor in PAL3.
+pub(super) fn allows_invulnerable_target(battle: &BattleState, action_id: u32) -> bool {
+    battle.game() != crate::GameType::PAL3A && action_id == 4401
+}
+
 /// Native `0x4fd61a..0x4fd653`: when `CanRevive` (`0x4f6cd0`, `conditions[24] == 2`)
 /// holds, dead enabled party slots (`0..5`) remain selectable alongside living allies.
 /// Native PAL3A `0x4f6cd1..0x4f6cf9`: transformed `slot 0` (Wolf) and `slot 2` (Peach-Beast)
@@ -521,6 +544,15 @@ pub(super) fn eligible_for_mode_with_revive(
     target_mode: u8,
     can_revive: bool,
 ) -> [bool; ACTOR_SLOTS] {
+    eligible_for_mode_with_options(battle, target_mode, can_revive, false)
+}
+
+pub(super) fn eligible_for_mode_with_options(
+    battle: &BattleState,
+    target_mode: u8,
+    can_revive: bool,
+    allow_invulnerable: bool,
+) -> [bool; ACTOR_SLOTS] {
     match target_mode {
         1 | 2 => std::array::from_fn(|slot| {
             slot < 5
@@ -529,11 +561,18 @@ pub(super) fn eligible_for_mode_with_revive(
                         && matches!(slot, 0 | 2)
                         && actor.transformed)
                         && !actor.vitals.removed
-                        && !actor.vitals.invulnerable
+                        && (allow_invulnerable || !actor.vitals.invulnerable)
                         && (can_revive || (actor.vitals.enabled && actor.vitals.current.hp > 0))
                 })
         }),
-        3 | 4 => eligible(battle),
+        3 | 4 => std::array::from_fn(|slot| {
+            slot >= 5
+                && battle.actor(slot).is_some_and(|actor| {
+                    actor.vitals.enabled
+                        && !actor.vitals.removed
+                        && (allow_invulnerable || !actor.vitals.invulnerable)
+                })
+        }),
         _ => [false; ACTOR_SLOTS],
     }
 }
@@ -553,7 +592,17 @@ pub(super) fn targets_with_revive(
     anchor: usize,
     can_revive: bool,
 ) -> Option<SpellTargets> {
-    let mask = eligible_for_mode_with_revive(battle, target_mode, can_revive);
+    targets_with_options(battle, target_mode, anchor, can_revive, false)
+}
+
+pub(super) fn targets_with_options(
+    battle: &BattleState,
+    target_mode: u8,
+    anchor: usize,
+    can_revive: bool,
+    allow_invulnerable: bool,
+) -> Option<SpellTargets> {
+    let mask = eligible_for_mode_with_options(battle, target_mode, can_revive, allow_invulnerable);
     match target_mode {
         1 if mask.get(anchor).copied().unwrap_or(false) => Some(SpellTargets::Single(anchor)),
         2 if anchor < 5 && battle.actor(anchor).is_some() && mask.contains(&true) => {
@@ -926,5 +975,158 @@ mod tests {
         def.qi_cost = 25;
         assert_eq!(skill_required_qi(low_qi.actor(2).unwrap(), &def), 25);
         assert!(skill_row_enabled(&low_qi, 2, &def, None));
+    }
+
+    #[test]
+    fn money_heal_and_pal3a_4206_skill_row_enabled_count_alive_party_and_gate_money() {
+        let make_actor = |level: i32, hp: i32| {
+            PhysicalActor::new(
+                level,
+                Attributes {
+                    hp: 500,
+                    qi: 100,
+                    mp: 200,
+                    speed: 5,
+                    ..Default::default()
+                },
+                Resources {
+                    hp,
+                    qi: 100,
+                    mp: 200,
+                },
+            )
+        };
+        let make_battle = |game: crate::GameType, money: i32| {
+            let mut actors = std::array::from_fn(|_| None);
+            // 2 alive party members (slot 0 level 10, slot 1 alive, slot 2 dead),
+            // and 4 alive enemies to ensure alive_party (2) is counted, not alive_enemies (4).
+            actors[0] = Some(make_actor(10, 200));
+            actors[1] = Some(make_actor(10, 200));
+            let mut dead = make_actor(10, 0);
+            dead.vitals.enabled = false;
+            actors[2] = Some(dead);
+            for slot in 5..9 {
+                actors[slot] = Some(make_actor(10, 200));
+            }
+            let mut battle = BattleState::new(actors, Opening::Normal, 1, money);
+            battle.set_game(game);
+            battle
+        };
+
+        // Required for 2 alive party with slot0 level 10: (10 + 20) * 2 * 2 = 120.
+        // (Old enemy-count bug would have required (10 + 20) * 4 * 2 = 240.)
+        let pal3_heal = MagicDefinition {
+            id: 0x1006,
+            kind: 0,
+            prerequisite: 10,
+            prerequisite_value: 0,
+            ..Default::default()
+        };
+        assert!(!skill_row_enabled(
+            &make_battle(crate::GameType::PAL3, 119),
+            0,
+            &pal3_heal,
+            None
+        ));
+        assert!(skill_row_enabled(
+            &make_battle(crate::GameType::PAL3, 120),
+            0,
+            &pal3_heal,
+            None
+        ));
+
+        let pal3a_heal = MagicDefinition {
+            id: 0x100a,
+            kind: 0,
+            prerequisite: 10,
+            prerequisite_value: 0,
+            ..Default::default()
+        };
+        assert!(!skill_row_enabled(
+            &make_battle(crate::GameType::PAL3A, 119),
+            0,
+            &pal3a_heal,
+            None
+        ));
+        assert!(skill_row_enabled(
+            &make_battle(crate::GameType::PAL3A, 120),
+            0,
+            &pal3a_heal,
+            None
+        ));
+
+        let pal3a_4206 = MagicDefinition {
+            id: 0x106e,
+            kind: 0,
+            prerequisite: 10,
+            prerequisite_value: 500,
+            ..Default::default()
+        };
+        assert!(!skill_row_enabled(
+            &make_battle(crate::GameType::PAL3A, 2999),
+            0,
+            &pal3a_4206,
+            None
+        ));
+        assert!(skill_row_enabled(
+            &make_battle(crate::GameType::PAL3A, 3000),
+            0,
+            &pal3a_4206,
+            None
+        ));
+    }
+
+    #[test]
+    fn pal3_skill_4401_can_target_invulnerable_hermit_actors() {
+        let make_actor = |invulnerable: bool| {
+            let mut actor = PhysicalActor::new(
+                10,
+                Attributes {
+                    hp: 500,
+                    speed: 5,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: 500,
+                    qi: 0,
+                    mp: 0,
+                },
+            );
+            actor.vitals.invulnerable = invulnerable;
+            actor
+        };
+        let make_battle = |game: crate::GameType| {
+            let mut actors = std::array::from_fn(|_| None);
+            actors[0] = Some(make_actor(true));
+            actors[5] = Some(make_actor(true));
+            let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+            battle.set_game(game);
+            battle
+        };
+
+        let pal3 = make_battle(crate::GameType::PAL3);
+        assert!(allows_invulnerable_target(&pal3, 4401));
+        assert!(!allows_invulnerable_target(&pal3, 4402));
+        assert!(
+            eligible_for_mode_with_options(
+                &pal3,
+                1,
+                false,
+                allows_invulnerable_target(&pal3, 4401)
+            )[0]
+        );
+        assert!(
+            eligible_for_mode_with_options(
+                &pal3,
+                3,
+                false,
+                allows_invulnerable_target(&pal3, 4401)
+            )[5]
+        );
+        assert!(!eligible_for_mode_with_options(&pal3, 1, false, false)[0]);
+        assert!(!eligible_for_mode_with_options(&pal3, 3, false, false)[5]);
+
+        let pal3a = make_battle(crate::GameType::PAL3A);
+        assert!(!allows_invulnerable_target(&pal3a, 4401));
     }
 }

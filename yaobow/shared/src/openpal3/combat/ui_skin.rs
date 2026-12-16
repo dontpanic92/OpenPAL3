@@ -671,9 +671,10 @@ impl BattleUiSkin {
                 .context("Missing native timeline background")?,
             markers,
         };
+        // Native PAL3A `0x55e8a8..0x55e8b8`: slot 0..4 maps to `w6, w2, w3, w4, w5`.
         let ai_name_files = match game {
             GameType::PAL3 => ["jingtian", "xuejian", "longkui", "zixuan", "changqing"],
-            GameType::PAL3A => ["w2", "w3", "w4", "w5", "w6"],
+            GameType::PAL3A => ["w6", "w2", "w3", "w4", "w5"],
             _ => unreachable!(),
         };
         let ai_window = AiWindowArtwork {

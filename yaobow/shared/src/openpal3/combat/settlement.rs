@@ -212,9 +212,17 @@ fn repair_missing_weapons(
     Ok(())
 }
 
+/// Native PAL3 `0x4f34e0` (`ChangeLove`) excludes `role == 4` (Changqing);
+/// native PAL3A `0x4e4254..0x4e426a` excludes both `role == 3` (Xing Xuan) and `role == 4` (Lei Yuange).
+fn ko_favor_eligible(battle: &BattleState, role: usize) -> bool {
+    battle.actor(0).is_some()
+        && role != 4
+        && !(battle.game() == crate::GameType::PAL3A && role == 3)
+}
+
 /// Native 0x4f7f97 -> 0x4ed870: flee writes back party HP (reviving KO members to 1 with
-/// the native -2 favor penalty via 0x4f34e0) plus in-battle magic/money/favor mutations,
-/// without 0x4ed680 Qi/MP/poison copyback or victory EXP/money/item rewards.
+/// the native -2 favor penalty via 0x4f34e0 / PAL3A 0x4e4254) plus in-battle magic/money/favor
+/// mutations, without 0x4ed680 Qi/MP/poison copyback or victory EXP/money/item rewards.
 fn apply_flee_copyback(battle: &BattleState, before: &BattleFields, staged: &mut PersistentState) {
     if let Some(magic) = battle.party_magic() {
         *staged.magic_mut() = magic.clone();
@@ -230,7 +238,7 @@ fn apply_flee_copyback(battle: &BattleState, before: &BattleFields, staged: &mut
         let mut favor_changed = delta != 0;
         if settled_current.hp <= 0 {
             resources.hp = 1;
-            if battle.actor(0).is_some() && role != 4 {
+            if ko_favor_eligible(battle, role) {
                 favor = favor.wrapping_sub(2).clamp(0, 999);
                 favor_changed = true;
             }
@@ -500,7 +508,7 @@ fn write_back_victory_resources(
         let mut favor_changed = delta != 0;
         if resources.hp <= 0 {
             resources.hp = 1;
-            if battle.actor(0).is_some() && role != 4 {
+            if ko_favor_eligible(battle, role) {
                 favor = favor.wrapping_sub(2).clamp(0, 999);
                 favor_changed = true;
             }
@@ -1357,6 +1365,90 @@ mod tests {
                 .unwrap();
         flee.commit(&mut flee_state).unwrap();
         assert_eq!(flee_state.stats().character(2).unwrap().current().hp, 520);
+    }
+
+    #[test]
+    fn pal3a_ko_favor_penalty_skips_slot3_and_slot4() {
+        let data = test_data_with_combat_items(
+            &[RoleDefinition {
+                id: 7301,
+                experience: 0,
+                money: 0,
+                ..Default::default()
+            }],
+            &[],
+            &[],
+        );
+        let mut state = PersistentState::new("OpenPAL3A".into());
+        for role in 0..5 {
+            state.party_mut().set_in_team(role as i32, true);
+            state.set_battle_favor(role, 50);
+        }
+        let mut actors = std::array::from_fn(|_| None);
+        for slot in 0..5 {
+            let ch = state.stats().character(slot as i32).unwrap();
+            let mut res = ch.current();
+            if slot != 0 {
+                res.hp = 0;
+            }
+            let mut a = PhysicalActor::new(
+                ch.level(),
+                state.stats().attributes(slot as i32, &data).unwrap(),
+                res,
+            );
+            if slot != 0 {
+                a.vitals.enabled = false;
+            }
+            actors[slot] = Some(a);
+        }
+        let mut defeated = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 0,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        defeated.role_id = Some(7301);
+        defeated.vitals.enabled = false;
+        actors[5] = Some(defeated);
+
+        // PAL3: slots 1, 2, 3 lose -2 favor on KO; slot 4 (Changqing) does not.
+        let pal3_battle = BattleState::new(actors.clone(), Opening::PartyReady, 1, 0);
+        let mut pal3_victory = state.clone();
+        BattleSettlement::prepare(
+            &pal3_battle,
+            &pal3_victory,
+            &data,
+            BattleOutcome::Victory,
+            true,
+        )
+        .unwrap()
+        .commit(&mut pal3_victory)
+        .unwrap();
+        assert_eq!(pal3_victory.battle_fields().favor[1], 48);
+        assert_eq!(pal3_victory.battle_fields().favor[2], 48);
+        assert_eq!(pal3_victory.battle_fields().favor[3], 48);
+        assert_eq!(pal3_victory.battle_fields().favor[4], 50);
+
+        // PAL3A (`0x4e4254..0x4e426a`): slots 1, 2 lose -2 favor on KO; slots 3 (Xing Xuan) & 4 (Lei Yuange) do not.
+        let mut pal3a_battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        pal3a_battle.set_game(crate::GameType::PAL3A);
+        for outcome in [BattleOutcome::Victory, BattleOutcome::Other] {
+            let mut pal3a_state = state.clone();
+            BattleSettlement::prepare(&pal3a_battle, &pal3a_state, &data, outcome, true)
+                .unwrap()
+                .commit(&mut pal3a_state)
+                .unwrap();
+            assert_eq!(pal3a_state.battle_fields().favor[1], 48, "{outcome:?}");
+            assert_eq!(pal3a_state.battle_fields().favor[2], 48, "{outcome:?}");
+            assert_eq!(pal3a_state.battle_fields().favor[3], 50, "{outcome:?}");
+            assert_eq!(pal3a_state.battle_fields().favor[4], 50, "{outcome:?}");
+        }
     }
 
     fn resources(value: &serde_json::Value) -> Resources {
