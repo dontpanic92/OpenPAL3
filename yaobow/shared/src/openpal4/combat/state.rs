@@ -213,6 +213,8 @@ pub struct Combatant {
     pub atb_progress: f32,
     pub defending: bool,
     pub fled: bool,
+    /// Number of actions this combatant has taken in the current battle (1-based on first action).
+    pub action_count: i32,
     pub statuses: Vec<ActiveStatus>,
     pub magics: Vec<i32>,
     pub stunts: Vec<i32>,
@@ -258,6 +260,7 @@ impl Combatant {
             atb_progress: initial_atb,
             defending: false,
             fled: false,
+            action_count: 0,
             statuses: Vec::new(),
             magics,
             stunts: Vec::new(),

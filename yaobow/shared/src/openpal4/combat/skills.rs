@@ -1103,6 +1103,7 @@ mod tests {
             atb_progress: 0.5,
             defending: false,
             fled: false,
+            action_count: 0,
             statuses: Vec::new(),
             magics: Vec::new(),
             stunts: Vec::new(),

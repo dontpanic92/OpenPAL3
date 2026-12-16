@@ -176,6 +176,7 @@ impl BattleSimulation {
                     atb_progress: init_atb,
                     defending: false,
                     fled: false,
+                    action_count: 0,
                     statuses: Vec::new(),
                     magics,
                     stunts,
@@ -438,6 +439,7 @@ impl BattleSimulation {
 
             if let Some(c) = self.combatant_mut(actor_id) {
                 c.defending = false;
+                c.action_count += 1;
             }
             events.push(CombatEvent::TurnReady { actor: actor_id });
 
@@ -1563,6 +1565,7 @@ mod tests {
             atb_progress: 0.5,
             defending: false,
             fled: false,
+            action_count: 0,
             statuses: Vec::new(),
             magics: Vec::new(),
             stunts: Vec::new(),
