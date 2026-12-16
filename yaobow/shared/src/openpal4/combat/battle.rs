@@ -2659,12 +2659,31 @@ mod tests {
 
     #[test]
     fn death_and_revive_reset_atb_to_zero() {
+        use crate::openpal4::combat::state::ActiveStatus;
         let mut c = make_combatant(0, CombatSide::Player, 50, 200, 30);
         c.atb_progress = 0.85;
-        // Death resets ATB to 0.0 (`cbActionSequence::onActionTakerDead`, `0x527e30`).
+        c.defending = true;
+        c.rage = 45;
+        c.statuses.push(ActiveStatus {
+            kind: StatusKind::FirePoison,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+        c.statuses.push(ActiveStatus {
+            kind: StatusKind::StatMod,
+            remaining_turns: -1, // everlasting equipment passive
+            ..Default::default()
+        });
+        // Death resets ATB to 0.0 (`0x527e30`), clears timed statuses and defending
+        // (`cbActor::onDie`, `0x52db50`), and preserves everlasting passives and rage.
         c.apply_hp_delta(-200);
         assert_eq!(c.hp, 0);
         assert_eq!(c.atb_progress, 0.0);
+        assert!(!c.defending);
+        assert_eq!(c.rage, 45);
+        assert!(!c.has_status(StatusKind::FirePoison));
+        assert_eq!(c.statuses.len(), 1);
+        assert_eq!(c.statuses[0].remaining_turns, -1);
 
         // Even if ATB had any stale value while dead, revive resets ATB to 0.0 (`onActionTakerAlive`, `0x527da0`).
         c.atb_progress = 0.5;
