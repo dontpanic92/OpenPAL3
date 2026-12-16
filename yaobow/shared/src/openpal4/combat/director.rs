@@ -31,10 +31,10 @@ use crate::openpal4::{
 };
 
 use super::{
-    presentation::CombatPresentation,
-    ui::{render_combat_hud, CombatHudState, CombatUiAction},
     BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
     CombatSide, CombatantId,
+    presentation::CombatPresentation,
+    ui::{CombatHudState, CombatUiAction, render_combat_hud},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,7 @@ pub struct Pal4BattleDirector {
     settlement: RefCell<Option<BattleSettlement>>,
     phase: Cell<BattleDirectorPhase>,
     ending_timer: Cell<f32>,
+    ending_sfx_stage: Cell<u8>,
     pushed_scene: Cell<bool>,
     finished_notified: Cell<bool>,
     bgm_source: RefCell<Option<Box<dyn AudioMemorySource>>>,
@@ -126,6 +127,7 @@ impl Pal4BattleDirector {
             settlement: RefCell::new(None),
             phase: Cell::new(BattleDirectorPhase::Fighting),
             ending_timer: Cell::new(0.0),
+            ending_sfx_stage: Cell::new(0),
             pushed_scene: Cell::new(false),
             finished_notified: Cell::new(false),
             bgm_source: RefCell::new(None),
@@ -496,6 +498,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                     } else {
                         self.play_ending_music(outcome);
                         self.ending_timer.set(0.0);
+                        self.ending_sfx_stage.set(0);
                         self.phase.set(BattleDirectorPhase::Ending);
                     }
                 }
@@ -504,6 +507,39 @@ impl IDirectorImpl for Pal4BattleDirector {
             BattleDirectorPhase::Ending => {
                 let elapsed = self.ending_timer.get() + delta_sec.max(0.0);
                 self.ending_timer.set(elapsed);
+                // Staged native `CombatEndingWindow` SFX sequence (`pal4_dump.exe` `0x00547b32`..`0x005488d8`):
+                // WA46 (score/panel) -> WA44 (grade stamp) -> WA45 (prize/loot) -> WA47 (level-up hint).
+                if let Some(sett) = self.settlement.borrow().as_ref() {
+                    if sett.outcome == BattleOutcome::Victory {
+                        let mut stage = self.ending_sfx_stage.get();
+                        if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+                            if stage == 0 && elapsed >= 0.15 {
+                                pres.play_settlement_score_sfx();
+                                stage = 1;
+                            }
+                            if stage == 1 && elapsed >= 0.45 {
+                                pres.play_settlement_grade_sfx();
+                                stage = 2;
+                            }
+                            if stage == 2 && elapsed >= 0.75 {
+                                if sett.money_gained > 0
+                                    || !sett.items_gained.is_empty()
+                                    || sett.grade_bonus_item.is_some()
+                                {
+                                    pres.play_settlement_prize_sfx();
+                                }
+                                stage = 3;
+                            }
+                            if stage == 3 && elapsed >= 1.05 {
+                                if !sett.level_ups.is_empty() {
+                                    pres.play_settlement_levelup_hint_sfx();
+                                }
+                                stage = 4;
+                            }
+                        }
+                        self.ending_sfx_stage.set(stage);
+                    }
+                }
                 // Auto-dismiss after 2.5s in quick/auto mode so scripted
                 // auto-battles don't stall waiting for a keypress.
                 let auto_close = {

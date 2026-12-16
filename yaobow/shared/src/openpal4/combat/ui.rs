@@ -376,6 +376,7 @@ pub struct CombatHudState {
     pub role_hp_dec: Option<CombatChromeAtlas>,
     pub hp_inc: Option<CombatChromeAtlas>,
     pub mp_inc: Option<CombatChromeAtlas>,
+    pub youshang: Option<CombatChromeAtlas>,
     pub layouts: Option<CombatCeguiLayouts>,
 }
 
@@ -423,6 +424,13 @@ impl CombatHudState {
         if self.mp_inc.is_none() {
             self.mp_inc =
                 CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/fonts/MpInc.imageset");
+        }
+        if self.youshang.is_none() {
+            self.youshang = CombatChromeAtlas::load_path(
+                vfs,
+                cache,
+                "/gamedata/ui/imagesets/youshang_0.imageset",
+            );
         }
         if self.layouts.is_none() {
             let loaded = CombatCeguiLayouts::load(vfs, cache.clone());
@@ -655,7 +663,9 @@ pub fn render_combat_hud(
         }
     }
 
-    // 3. Action Banner (skill / stunt / battle end announcement; hidden during settlement modal)
+    // 3. Action Banner (`Combathint2Window.xml` `skillusingblank` for skill/stunt/item cast),
+    //    Hint Toast (`CombathintWindow.xml` `zhandoukuanggold` 9-slice for sneak/flee/swap/summon),
+    //    and Joint Attack Splash (`CombatMainWindow/ImgJointAttackHint` `combathit1..2`).
     if !ending {
         if let Some((ref banner, _)) = pres.action_banner {
             let bw = 280.0_f32.min(w * 0.45);
@@ -671,7 +681,65 @@ pub fn render_combat_hud(
             }
             let est_w = (banner.chars().count() as f32 * 16.0).min(bw - 24.0);
             let tx = bx + ((bw - est_w) * 0.5).max(12.0);
-            ui.text_at_size(tx, by + 9.0, 18.0, 1.0, 0.94, 0.72, 1.0, banner);
+            ui.text_at_size(tx, by + 9.0, 18.0, 0.984, 1.0, 0.847, 1.0, banner);
+        }
+        if let Some((ref toast, _)) = pres.hint_toast {
+            // Native `CombathintWindow.xml` (`ImgFrame`: `310..490, 100..156` in 800x600).
+            let sx = w / 800.0;
+            let sy = h / 600.0;
+            let est_w = (toast.chars().count() as f32 * 17.0).max(140.0);
+            let tw = (180.0 * sx).max(est_w + 56.0).min(w * 0.55);
+            let th = (56.0 * sy).max(46.0);
+            let tx0 = (w - tw) * 0.5;
+            let ty0 = if pres.action_banner.is_some() {
+                126.0 * sy
+            } else {
+                100.0 * sy
+            };
+            if let Some(ch) = hud.chrome.as_ref() {
+                ch.draw_nine_slice(
+                    ui,
+                    tx0,
+                    ty0,
+                    tx0 + tw,
+                    ty0 + th,
+                    "zhandoukuanggold",
+                    45.0,
+                    25.0,
+                );
+            } else {
+                ui.fill_rect(tx0, ty0, tx0 + tw, ty0 + th, 0.08, 0.07, 0.04, 0.88);
+                ui.fill_rect(tx0, ty0, tx0 + tw, ty0 + 2.0, 0.95, 0.80, 0.32, 0.95);
+            }
+            let text_x = tx0 + ((tw - est_w) * 0.5).max(16.0);
+            let text_y = ty0 + (th - 18.0) * 0.5;
+            ui.text_at_size(text_x, text_y, 18.0, 0.984, 1.0, 0.847, 1.0, toast);
+        }
+        if pres.joint_attack_hint_timer > 0.0 {
+            // Native `CombatMainWindow.xml` `ImgJointAttackHint` (`355..445, 250..364`),
+            // `StaticSequence` alternating `youshang0:combathit1` and `combathit2`.
+            let frame_spr = if ((pres.joint_attack_hint_timer * 10.0) as i32) % 2 == 0 {
+                "combathit1"
+            } else {
+                "combathit2"
+            };
+            let rect = hud
+                .layouts
+                .as_ref()
+                .and_then(|l| l.main_window.as_ref())
+                .and_then(|ml| find_window_rect(ml, "ImgJointAttackHint", w, h))
+                .unwrap_or(ScreenRect {
+                    x: 355.0 * (w / 800.0),
+                    y: 250.0 * (h / 600.0),
+                    w: 90.0 * (w / 800.0),
+                    h: 114.0 * (h / 600.0),
+                });
+            let drew_joint = hud.youshang.as_ref().is_some_and(|ys| {
+                ys.draw(ui, frame_spr, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h)
+            });
+            if !drew_joint {
+                ui.text_at_size(rect.x, rect.y + rect.h * 0.35, 28.0, 1.0, 0.85, 0.2, 1.0, "合击!");
+            }
         }
     }
 

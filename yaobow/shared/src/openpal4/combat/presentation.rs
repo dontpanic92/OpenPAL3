@@ -249,7 +249,12 @@ pub struct CombatPresentation {
     sfx_ring: Vec<Box<dyn AudioMemorySource>>,
     pub popups: Vec<CombatPopup>,
     pub vfx_bursts: Vec<CombatVfxBurst>,
+    /// Skill/stunt/item name banner (`Combathint2Window.xml` -> `skillusingblank`).
     pub action_banner: Option<(String, f32)>,
+    /// Gold 9-slice combat hint toast (`CombathintWindow.xml` -> `zhandoukuanggold1..9`).
+    pub hint_toast: Option<(String, f32)>,
+    /// Center-screen Joint Attack (`合击`) animated splash (`ImgJointAttackHint` -> `combathit1..2`).
+    pub joint_attack_hint_timer: f32,
     pub screen_flash: Option<([f32; 4], f32)>,
     /// Black fade-in curtain (`1.0 -> 0.0`) on battle entry.
     pub entry_fade: f32,
@@ -310,7 +315,8 @@ impl CombatPresentation {
             sfx_ring: Vec::new(),
             popups: Vec::new(),
             vfx_bursts: Vec::new(),
-            action_banner: match sim.config.advantage {
+            action_banner: None,
+            hint_toast: match sim.config.advantage {
                 super::state::EncounterAdvantage::PlayerSneak => {
                     Some(("偷袭! 我方先攻".to_string(), 2.2))
                 }
@@ -319,6 +325,7 @@ impl CombatPresentation {
                 }
                 super::state::EncounterAdvantage::Normal => None,
             },
+            joint_attack_hint_timer: 0.0,
             screen_flash: None,
             entry_fade: 1.0,
         };
@@ -628,7 +635,7 @@ impl CombatPresentation {
                         Some(*target),
                         1.1,
                     );
-                    self.action_banner = Some(("合击!".to_string(), 1.2));
+                    self.joint_attack_hint_timer = 1.2;
                     self.push_popup(*target, format!("合击 -{}", damage), PopupKind::Crit, sim);
                     self.screen_flash = Some(([1.0, 0.75, 0.25, 0.25], 0.2));
                     self.cam_shake_timer = 0.28;
@@ -900,6 +907,7 @@ impl CombatPresentation {
                     } else {
                         "逃跑失败"
                     };
+                    self.hint_toast = Some((msg.to_string(), 1.4));
                     self.push_popup(*actor, msg.to_string(), PopupKind::Status, sim);
                 }
                 CombatEvent::MemberSwapped { slot, .. } => {
@@ -917,7 +925,7 @@ impl CombatPresentation {
                         self.actors.remove(&id);
                     }
                     self.spawn_side_actors(sim, CombatSide::Player);
-                    self.action_banner = Some(("换人!".to_string(), 1.2));
+                    self.hint_toast = Some(("换人!".to_string(), 1.2));
                     self.play_sfx_first(&["WA09", "WA10"]);
                 }
                 CombatEvent::MonsterSummoned {
@@ -943,7 +951,7 @@ impl CombatPresentation {
                         );
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, sid, 2.0, 1.0);
                     }
-                    self.action_banner = Some(("召唤!".to_string(), 1.4));
+                    self.hint_toast = Some(("召唤!".to_string(), 1.4));
                     self.play_sfx_first(&["WE050", "WA05", "WA06"]);
                 }
                 CombatEvent::StealResult {
@@ -1238,6 +1246,15 @@ impl CombatPresentation {
             if *rem <= 0.0 {
                 self.action_banner = None;
             }
+        }
+        if let Some((_, ref mut rem)) = self.hint_toast {
+            *rem -= dt;
+            if *rem <= 0.0 {
+                self.hint_toast = None;
+            }
+        }
+        if self.joint_attack_hint_timer > 0.0 {
+            self.joint_attack_hint_timer = (self.joint_attack_hint_timer - dt).max(0.0);
         }
         if let Some((_, ref mut rem)) = self.screen_flash {
             *rem -= dt;
@@ -1610,6 +1627,26 @@ impl CombatPresentation {
     /// Plays original PAL4 settlement window open sound (`WA18.wav`, `pal4_dump.exe` `0x005426fd`).
     pub fn play_settlement_open_sfx(&mut self) {
         self.play_sfx_first(&["WA18", "WA44"]);
+    }
+
+    /// Plays original PAL4 settlement score/panel reveal sound (`WA46.wav`, `pal4_dump.exe` `0x00547ef6`, `0x005488d8`).
+    pub fn play_settlement_score_sfx(&mut self) {
+        self.play_sfx_first(&["WA46"]);
+    }
+
+    /// Plays original PAL4 settlement grade stamp sound (`WA44.wav`, `pal4_dump.exe` `0x00547b32`).
+    pub fn play_settlement_grade_sfx(&mut self) {
+        self.play_sfx_first(&["WA44"]);
+    }
+
+    /// Plays original PAL4 settlement loot/prize reveal sound (`WA45.wav`, `pal4_dump.exe` `0x00548034`).
+    pub fn play_settlement_prize_sfx(&mut self) {
+        self.play_sfx_first(&["WA45"]);
+    }
+
+    /// Plays original PAL4 settlement level-up hint reveal sound (`WA47.wav`, `pal4_dump.exe` `0x005481e8`).
+    pub fn play_settlement_levelup_hint_sfx(&mut self) {
+        self.play_sfx_first(&["WA47"]);
     }
 
     /// Original PAL4 combat UI click sound (`WA06.WAV`, `pal4_dump.exe` `0x0054004d`, `0x005401ce`).
