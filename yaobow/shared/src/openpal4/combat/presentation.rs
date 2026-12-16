@@ -13,6 +13,7 @@ use radiance::{
 use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
+    eft_player::EftCombatPlayer,
     state::{CombatEvent, CombatSide, CombatantId, StatusKind},
 };
 use crate::openpal4::{
@@ -221,6 +222,7 @@ pub struct CombatPresentation {
     audio_engine: Rc<dyn AudioEngine>,
     actors: HashMap<CombatantId, ActorVisual>,
     effects_3d: Vec<Active3DEffect>,
+    pub eft_player: EftCombatPlayer,
     overview_cam_pos: Vec3,
     overview_cam_target: Vec3,
     cam_pos: Vec3,
@@ -258,6 +260,8 @@ impl CombatPresentation {
             });
 
         let (overview_pos, overview_target) = resolve_overview_camera(
+            &loader,
+            &sim.config.combat_scene,
             sim.config.camera.as_deref(),
             sim.config.ground_camera.as_deref(),
             sim.combatants.iter().any(|c| c.is_boss),
@@ -277,6 +281,7 @@ impl CombatPresentation {
             audio_engine,
             actors: HashMap::new(),
             effects_3d: Vec::new(),
+            eft_player: EftCombatPlayer::new(),
             overview_cam_pos: overview_pos,
             overview_cam_target: overview_target,
             cam_pos: overview_pos,
@@ -566,7 +571,22 @@ impl CombatPresentation {
                         _ => [0.35, 0.65, 1.0, 0.18],
                     };
                     self.push_vfx(*caster, VfxKind::ElementalRing, flash_rgba, 0.65, sim);
-                    self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.15);
+                    let mut played_eft = false;
+                    if let Some(meta) = catalog.magic_meta.get(magic_id) {
+                        if !meta.effect.is_empty() {
+                            played_eft = self.play_authored_eft(&meta.effect, *caster, None);
+                        }
+                    }
+                    if !played_eft {
+                        if let Some(vfx) = catalog.skill_vfx.get(magic_id) {
+                            if !vfx.ef.is_empty() {
+                                played_eft = self.play_authored_eft(&vfx.ef, *caster, None);
+                            }
+                        }
+                    }
+                    if !played_eft {
+                        self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.15);
+                    }
                     last_spell_caster = Some(*caster);
                     if let Some(m) = sim.gameplay.magics.get(magic_id) {
                         self.action_banner = Some((m.name.clone(), 1.2));
@@ -595,7 +615,25 @@ impl CombatPresentation {
                         0.75,
                         sim,
                     );
-                    self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.25);
+                    let mut played_eft = false;
+                    if let Some(meta) = catalog.stunt_meta.get(stunt_id) {
+                        if !meta.effect.is_empty() {
+                            played_eft = self.play_authored_eft(&meta.effect, *caster, None);
+                        }
+                        if !meta.target_ef.is_empty() {
+                            let _ = self.play_authored_eft(&meta.target_ef, *caster, None);
+                        }
+                    }
+                    if !played_eft {
+                        if let Some(vfx) = catalog.skill_vfx.get(stunt_id) {
+                            if !vfx.ef.is_empty() {
+                                played_eft = self.play_authored_eft(&vfx.ef, *caster, None);
+                            }
+                        }
+                    }
+                    if !played_eft {
+                        self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.25);
+                    }
                     last_spell_caster = Some(*caster);
                     if let Some(s) = sim.gameplay.stunts.get(stunt_id) {
                         self.action_banner = Some((s.name.clone(), 1.4));
@@ -889,11 +927,27 @@ impl CombatPresentation {
             }
         }
 
-        // Camera interpolation.
+        // Advance authored .eft timelines, drain 3D sound cues, and check .eft camera track.
+        self.eft_player.update(dt);
+        let eft_sounds: Vec<String> = self.eft_player.pending_sounds.drain(..).collect();
+        for wav in eft_sounds {
+            let stem = wav
+                .trim()
+                .trim_end_matches(".wav")
+                .trim_end_matches(".WAV");
+            if !stem.is_empty() {
+                self.play_sfx_first(&[stem]);
+            }
+        }
+
+        // Camera interpolation (authored .eft CameraObject track takes priority during skill cinematics).
         if ending {
             let angle = self.elapsed * 0.35;
             self.cam_goal_pos = Vec3::new(angle.sin() * 240.0, 125.0, 120.0 + angle.cos() * 180.0);
             self.cam_goal_target = Vec3::new(0.0, 40.0, 120.0);
+        } else if let Some(pose) = self.eft_player.active_camera {
+            self.cam_goal_pos = pose.eye;
+            self.cam_goal_target = pose.look_at;
         } else if self.cam_focus_timer > 0.0 {
             self.cam_focus_timer -= dt;
             if self.cam_focus_timer <= 0.0 {
@@ -959,6 +1013,60 @@ impl CombatPresentation {
                 self.screen_flash = None;
             }
         }
+    }
+
+    fn play_authored_eft(
+        &mut self,
+        effect_name: &str,
+        caster: CombatantId,
+        target: Option<CombatantId>,
+    ) -> bool {
+        let Some(anchor_pos) = self.actors.get(&caster).map(|a| a.home_pos) else {
+            return false;
+        };
+        let target_pos = target
+            .and_then(|t| self.actors.get(&t).map(|a| a.home_pos))
+            .unwrap_or_else(|| {
+                self.actors
+                    .get(&caster)
+                    .map(|a| a.facing_target)
+                    .unwrap_or(Vec3::new(0.0, 0.0, 0.0))
+            });
+        self.eft_player
+            .play(effect_name, anchor_pos, target_pos, &self.scene, &self.loader)
+    }
+
+    /// Projects a 3D world position through the active combat camera into
+    /// normalized screen coordinates `(0..1, 0..1)`.
+    pub fn project_world_to_norm(&self, world_pos: Vec3) -> Option<(f32, f32)> {
+        let eye = self.cam_pos;
+        let forward = normalize3(Vec3::new(
+            self.cam_target.x - eye.x,
+            self.cam_target.y - eye.y,
+            self.cam_target.z - eye.z,
+        ));
+        let right = normalize3(cross3(forward, Vec3::UP));
+        let up = cross3(right, forward);
+
+        let rel = Vec3::new(
+            world_pos.x - eye.x,
+            world_pos.y - eye.y,
+            world_pos.z - eye.z,
+        );
+        let z = dot3(rel, forward);
+        if z <= 1.0 {
+            return None;
+        }
+        let x = dot3(rel, right);
+        let y = dot3(rel, up);
+        let tan_half_fov = (45.0_f32 * 0.5).to_radians().tan();
+        let aspect = 4.0 / 3.0;
+        let ndc_x = x / (z * tan_half_fov * aspect);
+        let ndc_y = y / (z * tan_half_fov);
+        if ndc_x.abs() > 1.2 || ndc_y.abs() > 1.2 {
+            return None;
+        }
+        Some((0.5 + ndc_x * 0.5, 0.5 - ndc_y * 0.5))
     }
 
     fn trigger_lunge(&mut self, attacker: CombatantId, target: CombatantId) {
@@ -1318,10 +1426,38 @@ impl CombatPresentation {
 }
 
 fn resolve_overview_camera(
+    loader: &AssetLoader,
+    combat_scene: &str,
     camera: Option<&str>,
     ground_camera: Option<&str>,
     has_boss: bool,
 ) -> (Vec3, Vec3) {
+    // Try loading an authored PAL4 .cam entry when configured by giConfigCombatCamera /
+    // giConfigCombatGroundCamera before falling back to heuristic presets.
+    for raw in [camera, ground_camera].into_iter().flatten() {
+        let name = raw.trim().trim_end_matches(".cam").trim_end_matches(".CAM");
+        if name.is_empty() {
+            continue;
+        }
+        if let Ok(cam_file) = loader.load_camera_data(name, combat_scene, combat_scene) {
+            if let Some(entry) = cam_file
+                .get_camera_data(name)
+                .or_else(|| cam_file.entries().first())
+            {
+                let pos = entry.keyframes().first().copied();
+                let look = entry.get_look_at();
+                if let Some(p) = pos {
+                    if p.iter().all(|v| v.is_finite()) && look.iter().all(|v| v.is_finite()) {
+                        return (
+                            Vec3::new(p[0], p[1], p[2]),
+                            Vec3::new(look[0], look[1], look[2]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     let hint = camera
         .or(ground_camera)
         .unwrap_or_default()
@@ -1344,6 +1480,27 @@ fn lerp_vec3(a: Vec3, b: Vec3, t: f32) -> Vec3 {
         a.y + (b.y - a.y) * t,
         a.z + (b.z - a.z) * t,
     )
+}
+
+fn dot3(a: Vec3, b: Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn cross3(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    )
+}
+
+fn normalize3(v: Vec3) -> Vec3 {
+    let len = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+    if len > 1e-5 {
+        Vec3::new(v.x / len, v.y / len, v.z / len)
+    } else {
+        Vec3::new(0.0, 0.0, -1.0)
+    }
 }
 
 fn status_label(kind: StatusKind) -> &'static str {

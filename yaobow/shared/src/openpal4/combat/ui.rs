@@ -1645,6 +1645,43 @@ fn render_settlement_overlay(
 }
 
 fn render_vfx_bursts(ui: &ComRc<IUiHost>, pres: &CombatPresentation, w: f32, h: f32) {
+    // Render authored .eft particle & billboard sprites projected from 3D world space.
+    for s in pres.eft_player.collect_sprites() {
+        let alpha = s.rgba[3].clamp(0.0, 0.92);
+        if alpha <= 0.02 {
+            continue;
+        }
+        let Some((nx, ny)) = pres.project_world_to_norm(s.world_pos) else {
+            continue;
+        };
+        let cx = nx * w;
+        let cy = ny * h;
+        let half = (s.size * 0.45).clamp(2.5, 42.0);
+        let (r, g, b) = (s.rgba[0], s.rgba[1], s.rgba[2]);
+        // Outer soft halo + inner bright core for particle glow.
+        ui.fill_rect(
+            cx - half,
+            cy - half,
+            cx + half,
+            cy + half,
+            r,
+            g,
+            b,
+            alpha * 0.45,
+        );
+        let core = (half * 0.48).max(1.5);
+        ui.fill_rect(
+            cx - core,
+            cy - core,
+            cx + core,
+            cy + core,
+            (r + 0.25).min(1.0),
+            (g + 0.25).min(1.0),
+            (b + 0.25).min(1.0),
+            alpha * if s.additive { 0.90 } else { 0.72 },
+        );
+    }
+
     for v in &pres.vfx_bursts {
         let t = (v.age / v.lifetime.max(0.01)).clamp(0.0, 1.0);
         let alpha = ((1.0 - t) * v.rgba[3]).clamp(0.0, 0.9);

@@ -2,6 +2,7 @@ pub mod ai;
 pub mod battle;
 pub mod catalog;
 pub mod director;
+pub mod eft_player;
 pub mod formulas;
 pub mod presentation;
 pub mod rng;

@@ -10,6 +10,390 @@ pub struct EftFile {
     pub root: Pal4Node,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftEffect {
+    pub camera_start: f32,
+    pub distance_clip: f32,
+    pub objects: Vec<EftObject>,
+    pub tasks: Vec<EftTask>,
+    pub targets: Vec<EftTarget>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EftTarget {
+    pub name: String,
+    pub position: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EftObject {
+    pub label: String,
+    pub kind: EftObjectKind,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub enum EftObjectKind {
+    Clump(EftClump),
+    Particle(EftParticle),
+    Billboard(EftBillboard),
+    Cylinder(EftCylinder),
+    Camera(EftCamera),
+    Sound3D(EftSound3D),
+    SubEffect(EftSubEffect),
+    Other {
+        class_name: String,
+        position: [f32; 3],
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftClump {
+    pub file_name: String,
+    pub position: [f32; 3],
+    pub rotate: [f32; 3],
+    pub scale: [f32; 3],
+    pub color_rgba: [u8; 4],
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftParticle {
+    pub texture: String,
+    pub position: [f32; 3],
+    pub rotate: [f32; 3],
+    pub scale: [f32; 3],
+    pub start_size: [f32; 2],
+    pub end_size: [f32; 2],
+    pub start_color: [u8; 4],
+    pub end_color: [u8; 4],
+    pub init_vel: f32,
+    pub init_dir: [f32; 3],
+    pub force: [f32; 3],
+    pub emit_gap: f32,
+    pub prt_emit: i32,
+    pub max_prt: i32,
+    pub prt_life: f32,
+    pub is_billboard: bool,
+    pub alpha_blend: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftBillboard {
+    pub texture: String,
+    pub position: [f32; 3],
+    pub rotate: [f32; 3],
+    pub width: f32,
+    pub height: f32,
+    pub scale_width: f32,
+    pub scale_height: f32,
+    pub color_rgba: [u8; 4],
+    pub alpha_blend: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftCylinder {
+    pub texture: String,
+    pub position: [f32; 3],
+    pub rotate: [f32; 3],
+    pub scale: [f32; 3],
+    pub bottom_radius: f32,
+    pub height: f32,
+    pub shrink_size: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftCamera {
+    pub position: [f32; 3],
+    pub look_at: [f32; 3],
+    pub lock_look_at: bool,
+    pub pitch: f32,
+    pub yaw: f32,
+    pub roll: f32,
+    pub inherit_current: bool,
+    pub target_mode: i32,
+    pub target_name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftSound3D {
+    pub sound_file: String,
+    pub is_2d: bool,
+    pub position: [f32; 3],
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EftSubEffect {
+    pub position: [f32; 3],
+    pub rotate: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EftTask {
+    pub object_index: usize,
+    pub wait_mode: i32,
+    pub wait_time: f32,
+    pub expect_time: f32,
+    pub kind: EftTaskKind,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub enum EftTaskKind {
+    ShowObj,
+    HideObj,
+    Position {
+        target: [f32; 3],
+        face_target: bool,
+        rollback: bool,
+        result_relative: bool,
+    },
+    Rotate {
+        angle: [f32; 3],
+        locked_look_at: bool,
+        rollback: bool,
+    },
+    Scale {
+        scale: [f32; 3],
+        rollback: bool,
+    },
+    ChangeColor {
+        end_rgba: [u8; 4],
+        rollback: bool,
+    },
+    Revolute {
+        angle: [f32; 3],
+        camera_target: bool,
+    },
+    StartCamera,
+    StopCamera,
+    PlaySound3D {
+        looping: bool,
+    },
+    PlayEffect {
+        looping: bool,
+    },
+    StopEffect {
+        smooth: bool,
+    },
+    PauseEffect,
+    Decress {
+        decress: bool,
+        incress: bool,
+        time: f32,
+    },
+    Message {
+        what: String,
+    },
+    Other(String),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ScheduledEftTask<'a> {
+    pub start_time: f32,
+    pub end_time: f32,
+    pub task: &'a EftTask,
+}
+
+fn prop_i32(node: &Pal4Node, name: &str, default: i32) -> i32 {
+    node.get_property_by_name(name)
+        .and_then(|p| p.i32())
+        .unwrap_or(default)
+}
+
+fn prop_f32(node: &Pal4Node, name: &str, default: f32) -> f32 {
+    node.get_property_by_name(name)
+        .and_then(|p| p.f32())
+        .filter(|v| v.is_finite())
+        .unwrap_or(default)
+}
+
+fn prop_str(node: &Pal4Node, name: &str) -> String {
+    node.get_property_by_name(name)
+        .and_then(|p| p.string())
+        .map(|s| s.into_owned())
+        .unwrap_or_default()
+}
+
+fn prop_vec3(node: &Pal4Node, prefix: &str, default: [f32; 3]) -> [f32; 3] {
+    let x = prop_f32(
+        node,
+        &format!("{prefix}_x"),
+        prop_f32(node, &format!("{prefix}_X"), default[0]),
+    );
+    let y = prop_f32(
+        node,
+        &format!("{prefix}_y"),
+        prop_f32(node, &format!("{prefix}_Y"), default[1]),
+    );
+    let z = prop_f32(
+        node,
+        &format!("{prefix}_z"),
+        prop_f32(node, &format!("{prefix}_Z"), default[2]),
+    );
+    [x, y, z]
+}
+
+fn prop_rgba(node: &Pal4Node, prefix: &str, default: [u8; 4]) -> [u8; 4] {
+    [
+        prop_i32(node, &format!("{prefix}_Red"), default[0] as i32).clamp(0, 255) as u8,
+        prop_i32(node, &format!("{prefix}_Green"), default[1] as i32).clamp(0, 255) as u8,
+        prop_i32(node, &format!("{prefix}_Blue"), default[2] as i32).clamp(0, 255) as u8,
+        prop_i32(node, &format!("{prefix}_Alpha"), default[3] as i32).clamp(0, 255) as u8,
+    ]
+}
+
+fn decode_oxn_object(node: &Pal4Node) -> EftObject {
+    let class_name = node
+        .name
+        .to_string()
+        .unwrap_or_else(|_| prop_str(node, "Attr_Class_Name"));
+    let label = prop_str(node, "Attr_Label");
+    let kind = match class_name.as_str() {
+        "ClumpObject" => EftObjectKind::Clump(EftClump {
+            file_name: prop_str(node, "Attr_Clump_FileName"),
+            position: prop_vec3(node, "Attr_Clump_Position", [0.0; 3]),
+            rotate: prop_vec3(node, "Attr_Clump_Rotate", [0.0; 3]),
+            scale: prop_vec3(node, "Attr_Clump_Scale", [1.0; 3]),
+            color_rgba: prop_rgba(node, "Attr_Clump_Color", [255, 255, 255, 255]),
+        }),
+        "RtkPrtStdAtomicObject" => EftObjectKind::Particle(EftParticle {
+            texture: prop_str(node, "Attr_Prt_Texture"),
+            position: prop_vec3(node, "Attr_Prt_Atomic_Position", [0.0; 3]),
+            rotate: prop_vec3(node, "Attr_Prt_Atomic_Rotate", [0.0; 3]),
+            scale: prop_vec3(node, "Attr_Prt_Atomic_Scale", [1.0; 3]),
+            start_size: [
+                prop_f32(node, "Attr_Prt_StartSize_x", prop_f32(node, "Attr_PrtSize_x", 8.0)),
+                prop_f32(node, "Attr_Prt_StartSize_y", prop_f32(node, "Attr_PrtSize_y", 8.0)),
+            ],
+            end_size: [
+                prop_f32(node, "Attr_Prt_EndSize_x", prop_f32(node, "Attr_PrtSize_x", 8.0)),
+                prop_f32(node, "Attr_Prt_EndSize_y", prop_f32(node, "Attr_PrtSize_y", 8.0)),
+            ],
+            start_color: prop_rgba(node, "Attr_Prt_StartCol", [255, 255, 255, 255]),
+            end_color: prop_rgba(node, "Attr_Prt_EndCol", [255, 255, 255, 0]),
+            init_vel: prop_f32(node, "Attr_Prt_InitVel", 0.0),
+            init_dir: prop_vec3(node, "Attr_Prt_InitDir", [0.0, 1.0, 0.0]),
+            force: prop_vec3(node, "Attr_Prt_Force", [0.0; 3]),
+            emit_gap: prop_f32(node, "Attr_Prt_EmitGap", 0.05).max(0.01),
+            prt_emit: prop_i32(node, "Attr_Prt_PrtEmit", 1).max(1),
+            max_prt: prop_i32(node, "Attr_Prt_MaxPrt", 16).clamp(1, 128),
+            prt_life: prop_f32(node, "Attr_Prt_PrtLife", 1.0).max(0.05),
+            is_billboard: prop_i32(node, "Attr_Prt_Is_Billboard", 1) != 0,
+            alpha_blend: prop_i32(node, "Attr_Prt_Use_AlphaBlend", 1) != 0,
+        }),
+        "BillBordObject" => EftObjectKind::Billboard(EftBillboard {
+            texture: prop_str(node, "Attr_BillBord_Texture"),
+            position: prop_vec3(node, "Attr_BillBord_Position", [0.0; 3]),
+            rotate: prop_vec3(node, "Attr_BillBord_Rotate", [0.0; 3]),
+            width: prop_f32(node, "Attr_BillBord_Width", 16.0),
+            height: prop_f32(node, "Attr_BillBord_Height", 16.0),
+            scale_width: prop_f32(node, "Attr_BillBord_Scale_Width", 1.0),
+            scale_height: prop_f32(node, "Attr_BillBord_Scale_Height", 1.0),
+            color_rgba: prop_rgba(node, "Attr_BillBord_Color", [255, 255, 255, 255]),
+            alpha_blend: prop_i32(node, "Attr_Auto_AlphaBlend", 1) != 0,
+        }),
+        "CylinderObject" => EftObjectKind::Cylinder(EftCylinder {
+            texture: prop_str(node, "Attr_Cylinder_Texture"),
+            position: prop_vec3(node, "Attr_Cylinder_Position", [0.0; 3]),
+            rotate: prop_vec3(node, "Attr_Cylinder_Rotate", [0.0; 3]),
+            scale: prop_vec3(node, "Attr_Cylinder_Scale", [1.0; 3]),
+            bottom_radius: prop_f32(node, "Attr_Cylinder_Bottom_Raidus", 3.0),
+            height: prop_f32(node, "Attr_Cylinder_Height", 20.0),
+            shrink_size: prop_f32(node, "Attr_Cylinder_Shrink_Size", 1.0),
+        }),
+        "CameraObject" => EftObjectKind::Camera(EftCamera {
+            position: prop_vec3(node, "Attr_Camera_Position", [0.0, 30.0, 80.0]),
+            look_at: prop_vec3(node, "Attr_Camera_LookAt", [0.0, 20.0, 0.0]),
+            lock_look_at: prop_i32(node, "Attr_Camera_Lock_LookAt", 1) != 0,
+            pitch: prop_f32(node, "Attr_Camera_Pitch", 0.0),
+            yaw: prop_f32(node, "Attr_Camera_Yaw", 0.0),
+            roll: prop_f32(node, "Attr_Camera_Roll", 0.0),
+            inherit_current: prop_f32(node, "Attr_Camera_Inherit_Current", 0.0) != 0.0,
+            target_mode: prop_i32(node, "Attr_Camera_Target_Mode", 0),
+            target_name: prop_str(node, "Attr_Camera_Target_Name"),
+        }),
+        "Sound3DObject" => EftObjectKind::Sound3D(EftSound3D {
+            sound_file: prop_str(node, "Attr_Sound3D_SoundFile"),
+            is_2d: prop_i32(node, "Attr_Sound3D_2D", 0) != 0,
+            position: prop_vec3(node, "Attr_Sound3D_SoundPos", [0.0; 3]),
+        }),
+        "EffectObject" => EftObjectKind::SubEffect(EftSubEffect {
+            position: prop_vec3(node, "Attr_EffectObject_Position", [0.0; 3]),
+            rotate: prop_vec3(node, "Attr_EffectObject_Rotate", [0.0; 3]),
+            scale: prop_vec3(node, "Attr_EffectObject_Scale", [1.0; 3]),
+        }),
+        _ => EftObjectKind::Other {
+            class_name,
+            position: [0.0; 3],
+        },
+    };
+    EftObject { label, kind }
+}
+
+fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
+    let class_name = node
+        .name
+        .to_string()
+        .unwrap_or_else(|_| prop_str(node, "Attr_Class_Name"));
+    let wait_mode = prop_i32(node, "Attr_Task_Wait_Mode", 2);
+    let wait_time = prop_f32(node, "Attr_Task_Wait_Time", 0.0).max(0.0);
+    let expect_time = prop_f32(node, "Attr_Task_Expect_Time", 0.0);
+    let kind = match class_name.as_str() {
+        "ShowobjTask" => EftTaskKind::ShowObj,
+        "HideobjTask" => EftTaskKind::HideObj,
+        "PositionTask" => EftTaskKind::Position {
+            target: prop_vec3(node, "Attr_Task_Position", [0.0; 3]),
+            face_target: prop_i32(node, "Attr_Task_Position_Face_Target", 0) != 0,
+            rollback: prop_i32(node, "Attr_Task_Position_Rollback", 0) != 0,
+            result_relative: prop_i32(node, "Attr_Task_Position_Result", 0) != 0,
+        },
+        "RotateTask" => EftTaskKind::Rotate {
+            angle: prop_vec3(node, "Attr_Task_Rotate", [0.0; 3]),
+            locked_look_at: prop_i32(node, "Attr_Task_Rotate_LockedLookAt", 0) != 0,
+            rollback: prop_i32(node, "Attr_Task_Rotate_Rollback", 0) != 0,
+        },
+        "ScaleTask" => EftTaskKind::Scale {
+            scale: prop_vec3(node, "Attr_Task_Scale", [1.0; 3]),
+            rollback: prop_i32(node, "Attr_Task_Scale_Rollback", 0) != 0,
+        },
+        "ChangeColorTask" => EftTaskKind::ChangeColor {
+            end_rgba: prop_rgba(node, "Attr_Task_ChangeColor_End", [255, 255, 255, 255]),
+            rollback: prop_i32(node, "Attr_Task_ChangeColor_Rollback", 0) != 0,
+        },
+        "RevoluteTask" => EftTaskKind::Revolute {
+            angle: prop_vec3(node, "Attr_Task_Revolute_Angle", [0.0; 3]),
+            camera_target: prop_i32(node, "Attr_Task_Revolute_Camera_Target", 0) != 0,
+        },
+        "StartCameraTask" => EftTaskKind::StartCamera,
+        "StopCameraTask" => EftTaskKind::StopCamera,
+        "PlaySound3DTask" => EftTaskKind::PlaySound3D {
+            looping: prop_i32(node, "Attr_Task_PlaySound3D_Loop", 0) != 0,
+        },
+        "PlayEffectTask" => EftTaskKind::PlayEffect {
+            looping: prop_i32(node, "Attr_Task_PlayEffect_Loop", 0) != 0,
+        },
+        "StopEffectTask" => EftTaskKind::StopEffect {
+            smooth: prop_i32(node, "Attr_Task_StopEffect_Smooth", 0) != 0,
+        },
+        "PauseEffectTask" => EftTaskKind::PauseEffect,
+        "DecressTask" => EftTaskKind::Decress {
+            decress: prop_i32(node, "Attr_Task_Decress_Decress", 0) != 0,
+            incress: prop_i32(node, "Attr_Task_Decress_Incress", 0) != 0,
+            time: prop_f32(node, "Attr_Task_Decress_Time", 0.0).max(0.0),
+        },
+        "MessageTask" => EftTaskKind::Message {
+            what: prop_str(node, "Attr_Task_Message_What"),
+        },
+        _ => EftTaskKind::Other(class_name),
+    };
+    EftTask {
+        object_index,
+        wait_mode,
+        wait_time,
+        expect_time,
+        kind,
+    }
+}
+
 impl EftFile {
     pub fn read(bytes: &[u8]) -> Result<Self> {
         let mut reader = Reader { bytes, offset: 0 };
@@ -27,6 +411,130 @@ impl EftFile {
             reader.offset
         );
         Ok(Self { root })
+    }
+
+    /// Decodes the raw `Pal4Node` effect tree into a typed `EftEffect` with
+    /// resolved `ObjectList`/`OxnList` bindings and parallel `TaskList`/`TaskParamList`.
+    pub fn decode(&self) -> EftEffect {
+        let root = &self.root;
+        let camera_start = prop_f32(root, "CameraStart", 0.0);
+        let distance_clip = prop_f32(root, "DistanceClip", 0.0);
+
+        let oxn_objects: Vec<EftObject> = root
+            .get_child_by_name("OxnList")
+            .map(|list| list.children.iter().map(|n| decode_oxn_object(n)).collect())
+            .unwrap_or_default();
+
+        // Bind ObjectList entries to OxnList by label (fallback to index).
+        let objects: Vec<EftObject> = if let Some(obj_list) = root.get_child_by_name("ObjectList") {
+            obj_list
+                .children
+                .iter()
+                .enumerate()
+                .map(|(idx, entry)| {
+                    let obj_id = prop_str(entry, "ObjectId");
+                    oxn_objects
+                        .iter()
+                        .find(|o| !obj_id.is_empty() && o.label.eq_ignore_ascii_case(&obj_id))
+                        .or_else(|| oxn_objects.get(idx))
+                        .cloned()
+                        .unwrap_or(EftObject {
+                            label: obj_id,
+                            kind: EftObjectKind::Other {
+                                class_name: "Unknown".to_string(),
+                                position: [0.0; 3],
+                            },
+                        })
+                })
+                .collect()
+        } else {
+            oxn_objects
+        };
+
+        let mut tasks = Vec::new();
+        if let (Some(task_list), Some(param_list)) = (
+            root.get_child_by_name("TaskList"),
+            root.get_child_by_name("TaskParamList"),
+        ) {
+            for (t_node, p_node) in task_list.children.iter().zip(param_list.children.iter()) {
+                let obj_idx = prop_i32(t_node, "TaskId", 0).max(0) as usize;
+                tasks.push(decode_task(obj_idx, p_node));
+            }
+        }
+
+        let targets = root
+            .get_child_by_name("TargetList")
+            .map(|list| {
+                list.children
+                    .iter()
+                    .map(|n| EftTarget {
+                        name: prop_str(n, "TargetName"),
+                        position: [
+                            prop_f32(n, "TargetPosX", 0.0),
+                            prop_f32(n, "TargetPosY", 0.0),
+                            prop_f32(n, "TargetPosZ", 0.0),
+                        ],
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        EftEffect {
+            camera_start,
+            distance_clip,
+            objects,
+            tasks,
+            targets,
+        }
+    }
+}
+
+impl EftEffect {
+    /// Computes `(start_time, end_time)` for every task using PAL4's task
+    /// scheduling rules (`wait_mode == 1` waits after predecessor completion on
+    /// the same object; `wait_mode == 2` waits from effect start).
+    pub fn scheduled_tasks(&self) -> Vec<ScheduledEftTask<'_>> {
+        let mut last_end_by_obj = vec![0.0_f32; self.objects.len().max(1)];
+        let mut result = Vec::with_capacity(self.tasks.len());
+        for task in &self.tasks {
+            let slot = task.object_index.min(last_end_by_obj.len() - 1);
+            let start = if task.wait_mode == 1 {
+                last_end_by_obj[slot] + task.wait_time
+            } else {
+                task.wait_time
+            };
+            let dur = if task.expect_time > 0.0 {
+                task.expect_time
+            } else {
+                0.0
+            };
+            let end = start + dur;
+            if end > last_end_by_obj[slot] {
+                last_end_by_obj[slot] = end;
+            }
+            result.push(ScheduledEftTask {
+                start_time: start,
+                end_time: end,
+                task,
+            });
+        }
+        result
+    }
+
+    /// Finite visual duration of the effect (clamped to `[0.5, 12.0]` seconds).
+    pub fn total_duration(&self) -> f32 {
+        let max_t = self
+            .scheduled_tasks()
+            .into_iter()
+            .map(|s| s.end_time.max(s.start_time + 0.35))
+            .fold(0.0_f32, f32::max);
+        max_t.clamp(0.5, 12.0)
+    }
+
+    pub fn has_camera(&self) -> bool {
+        self.objects
+            .iter()
+            .any(|o| matches!(o.kind, EftObjectKind::Camera(_)))
     }
 }
 
@@ -331,5 +839,127 @@ mod tests {
         assert_eq!(objects[0].name, "ClumpObject");
         assert_eq!(objects[1].name, "StripObject");
         assert_eq!(objects[2].name, "StripObject");
+
+        let decoded = h168.decode();
+        assert_eq!(decoded.objects.len(), 2);
+        assert_eq!(decoded.tasks.len(), 6);
+        assert!(decoded.total_duration() >= 0.5);
+    }
+
+    #[test]
+    fn decode_extracts_objects_and_schedules_wait_modes() {
+        fn float_prop(name: &str, value: f32) -> Pal4NodeProperty {
+            Pal4NodeProperty::Float(Pal4NodePropertyValue {
+                name: name.into(),
+                value,
+            })
+        }
+        fn str_prop(name: &str, value: &str) -> Pal4NodeProperty {
+            Pal4NodeProperty::String(Pal4NodePropertyValue {
+                name: name.into(),
+                value: value.into(),
+            })
+        }
+
+        let raw = encode(&[node(
+            "Effect",
+            vec![float_prop("CameraStart", 1.0)],
+            vec![
+                node(
+                    "ObjectList",
+                    vec![],
+                    vec![
+                        node("Object", vec![str_prop("ObjectId", "cam")], vec![]),
+                        node("Object", vec![str_prop("ObjectId", "mesh")], vec![]),
+                    ],
+                ),
+                node(
+                    "TaskList",
+                    vec![],
+                    vec![
+                        node("TASK", vec![integer("TaskId", 0)], vec![]),
+                        node("TASK", vec![integer("TaskId", 0)], vec![]),
+                        node("TASK", vec![integer("TaskId", 1)], vec![]),
+                    ],
+                ),
+                node(
+                    "TaskParamList",
+                    vec![],
+                    vec![
+                        node(
+                            "PositionTask",
+                            vec![
+                                integer("Attr_Task_Wait_Mode", 2),
+                                float_prop("Attr_Task_Wait_Time", 0.5),
+                                float_prop("Attr_Task_Expect_Time", 2.0),
+                                float_prop("Attr_Task_Position_x", 10.0),
+                                float_prop("Attr_Task_Position_y", 20.0),
+                                float_prop("Attr_Task_Position_z", 30.0),
+                            ],
+                            vec![],
+                        ),
+                        node(
+                            "StopCameraTask",
+                            vec![
+                                integer("Attr_Task_Wait_Mode", 1),
+                                float_prop("Attr_Task_Wait_Time", 0.25),
+                                float_prop("Attr_Task_Expect_Time", 0.0),
+                            ],
+                            vec![],
+                        ),
+                        node(
+                            "ShowobjTask",
+                            vec![
+                                integer("Attr_Task_Wait_Mode", 2),
+                                float_prop("Attr_Task_Wait_Time", 0.0),
+                                float_prop("Attr_Task_Expect_Time", -1.0),
+                            ],
+                            vec![],
+                        ),
+                    ],
+                ),
+                node(
+                    "OxnList",
+                    vec![],
+                    vec![
+                        node(
+                            "CameraObject",
+                            vec![
+                                str_prop("Attr_Label", "cam"),
+                                float_prop("Attr_Camera_Position_X", 1.0),
+                                float_prop("Attr_Camera_Position_Y", 2.0),
+                                float_prop("Attr_Camera_Position_Z", 3.0),
+                                float_prop("Attr_Camera_LookAt_x", 4.0),
+                                float_prop("Attr_Camera_LookAt_y", 5.0),
+                                float_prop("Attr_Camera_LookAt_z", 6.0),
+                            ],
+                            vec![],
+                        ),
+                        node(
+                            "ClumpObject",
+                            vec![
+                                str_prop("Attr_Label", "mesh"),
+                                str_prop("Attr_Clump_FileName", "HY\\fazhen\\fazhen"),
+                            ],
+                            vec![],
+                        ),
+                    ],
+                ),
+            ],
+        )]);
+
+        let eft = EftFile::read(&raw).unwrap().decode();
+        assert!(eft.has_camera());
+        assert_eq!(eft.objects.len(), 2);
+        assert!(matches!(eft.objects[0].kind, EftObjectKind::Camera(_)));
+        assert!(matches!(eft.objects[1].kind, EftObjectKind::Clump(_)));
+
+        let sched = eft.scheduled_tasks();
+        assert_eq!(sched.len(), 3);
+        assert!((sched[0].start_time - 0.5).abs() < 1e-5);
+        assert!((sched[0].end_time - 2.5).abs() < 1e-5);
+        // wait_mode == 1 waits 0.25s after predecessor (end=2.5) -> start=2.75
+        assert!((sched[1].start_time - 2.75).abs() < 1e-5);
+        assert!((sched[2].start_time - 0.0).abs() < 1e-5);
     }
 }

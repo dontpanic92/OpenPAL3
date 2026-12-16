@@ -809,6 +809,58 @@ impl AssetLoader {
         None
     }
 
+    /// Loads an effect DFF clump from an `.eft` `Attr_Clump_FileName` relative
+    /// path such as `"HY\\404\\404"` or `"HY\\fazhen\\fazhen"`.
+    pub fn load_effect_clump_rel(&self, rel_path: &str) -> Option<ComRc<IEntity>> {
+        let normalized = rel_path.trim().replace('\\', "/");
+        let trimmed = normalized
+            .trim_start_matches('/')
+            .trim_end_matches(".dff")
+            .trim_end_matches(".DFF");
+        if trimmed.is_empty() {
+            return None;
+        }
+        for ext in ["dff", "DFF"] {
+            let path = format!("/gamedata/effect/Effect/clump/{trimmed}.{ext}");
+            if self.vfs.exists(&path) {
+                let tag = trimmed.rsplit('/').next().unwrap_or(trimmed);
+                if let Some(entity) = self.try_load_dff(path, format!("eft_{tag}")) {
+                    return Some(entity);
+                }
+            }
+        }
+        let leaf = trimmed.rsplit('/').next().unwrap_or(trimmed);
+        self.load_effect_clump(leaf)
+    }
+
+    /// Loads and decodes a PAL4 `.eft` effect script from
+    /// `/gamedata/effect/Effect/script/<name>.eft`.
+    pub fn load_effect_script(&self, effect_name: &str) -> Option<fileformats::pal4::eft::EftEffect> {
+        let normalized = effect_name.trim().replace('\\', "/");
+        let leaf = normalized.rsplit('/').next().unwrap_or(&normalized);
+        let stem = leaf
+            .trim_end_matches(".eft")
+            .trim_end_matches(".EFT")
+            .trim();
+        if stem.is_empty() {
+            return None;
+        }
+        let candidates = [
+            format!("/gamedata/effect/Effect/script/{stem}.eft"),
+            format!("/gamedata/effect/Effect/script/{}.eft", stem.to_ascii_uppercase()),
+            format!("/gamedata/effect/Effect/script/{}.eft", stem.to_ascii_lowercase()),
+            format!("/gamedata/effect/Effect/script/{stem}.EFT"),
+        ];
+        for path in candidates {
+            if let Ok(bytes) = self.vfs.read_to_end(&path) {
+                if let Ok(eft) = fileformats::pal4::eft::EftFile::read(&bytes) {
+                    return Some(eft.decode());
+                }
+            }
+        }
+        None
+    }
+
     /// Try to load the optional `<block>_ltMap.cfg` — a 16-byte
     /// per-scene lightmap modulation config (RGB tint + scalar
     /// intensity) consumed by the BSP `TexturedLightmap` material path.
