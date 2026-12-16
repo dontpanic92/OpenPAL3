@@ -1202,6 +1202,10 @@ pub(crate) fn create_geometry_internal(
                 if fog_exempt {
                     let mut p = *md.params();
                     p.fog_exempt = true;
+                    // Fog-exempt models (skybox domes, menu previews, world
+                    // effects) must never cast directional shadows onto the
+                    // scene.
+                    p.casts_shadow = false;
                     md = md.with_params(p);
                 }
 

@@ -86,7 +86,12 @@ float sunVisibility(vec3 worldPos) {
 }
 
 vec3 tangentSpaceNormal(vec3 normalSample, vec3 geometricNormal, vec3 tangentInput) {
-    vec3 tangent = normalize(tangentInput - geometricNormal * dot(tangentInput, geometricNormal));
+    vec3 ortho = tangentInput - geometricNormal * dot(tangentInput, geometricNormal);
+    float lenSq = dot(ortho, ortho);
+    if (lenSq < 1e-8) {
+        return geometricNormal;
+    }
+    vec3 tangent = ortho * inversesqrt(lenSq);
     vec3 bitangent = normalize(cross(tangent, geometricNormal));
     vec3 mapped = normalSample * 2.0 - 1.0;
     return normalize(tangent * mapped.x + bitangent * mapped.y + geometricNormal * mapped.z);
@@ -102,33 +107,50 @@ void main() {
     vec3 normal = tangentSpaceNormal(
         texture(texSampler[1], fragTexCoord).rgb,
         geomNormal,
-        normalize(fragTangent)
+        fragTangent
     );
 
     // PAL5 `normalmap.psh` / `normalmap_sm4p.psh` (verified against RenderDoc):
-    //   c1 = ambient, c3 = 0.6 * sunColor, c4 = (specScale = 0.7, specPow = 32)
+    //   c1 = ambient (shadowed base when CSM enabled), c3 = 0.6 * sunColor,
+    //   c4 = (specScale = 0.7, specPow = 32), c12 = sunlit ambient lift.
     //   Specular is gated on BOTH `dot(geomNormal, L) > 0` AND
     //   `dot(mappedNormal, L) > 0` so back-facing silhouettes never glint.
-    vec3 lit = perFrameUbo.ambient.rgb * mat.reflectance.x;
+    vec3 baseAmbient = perFrameUbo.ambient.rgb * mat.reflectance.x;
+    vec3 lit = baseAmbient;
     vec3 specular = vec3(0.0);
     if (perFrameUbo.sunDir.w > 0.5) {
         vec3 lightDir = normalize(perFrameUbo.sunDir.xyz);
         float geomNdl = dot(geomNormal, lightDir);
         float mapNdl = dot(normal, lightDir);
-        float visS = sunVisibility(fragWorldPos);
         vec3 sunDiff = perFrameUbo.sunColor.rgb * 0.6;
-        lit += sunDiff * mat.reflectance.y * max(mapNdl, 0.0) * visS;
+        if (geomNdl > 0.0) {
+            float visS = sunVisibility(fragWorldPos);
+            float posMapNdl = max(mapNdl, 0.0);
+            if (perFrameUbo.shadowParams.x > 0.5) {
+                vec3 shadowAmbient = baseAmbient * 0.62;
+                vec3 litLift = baseAmbient * 0.38 * clamp(posMapNdl * 4.0, 0.0, 1.0);
+                lit = shadowAmbient + visS * (litLift + sunDiff * mat.reflectance.y * posMapNdl);
+            } else {
+                lit += sunDiff * mat.reflectance.y * posMapNdl * visS;
+            }
 
-        if (geomNdl > 0.0 && mapNdl > 0.0 && visS > 0.0) {
-            vec3 viewPosition = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
-            vec3 viewDir = normalize(-viewPosition);
-            vec3 viewLightDir = normalize((vec4(lightDir, 0.0) * perFrameUbo.view).xyz);
-            vec3 viewNormal = normalize((vec4(normal, 0.0) * perFrameUbo.view).xyz);
-            vec3 reflected = reflect(-viewLightDir, viewNormal);
-            float specScale = mat.reflectance.z > 0.0 ? mat.reflectance.z : 0.7;
-            float shininess = mat.reflectance.w > 0.0 ? mat.reflectance.w : 32.0;
-            float spec = pow(max(dot(reflected, viewDir), 0.0), shininess) * specScale;
-            specular = sunDiff * spec * visS;
+            if (mapNdl > 0.0 && visS > 0.0) {
+                vec3 viewPosition = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
+                vec3 viewDir = normalize(-viewPosition);
+                vec3 viewLightDir = normalize((vec4(lightDir, 0.0) * perFrameUbo.view).xyz);
+                vec3 viewNormal = normalize((vec4(normal, 0.0) * perFrameUbo.view).xyz);
+                vec3 reflected = reflect(-viewLightDir, viewNormal);
+                float specScale = mat.reflectance.z > 0.0 ? mat.reflectance.z : 0.7;
+                float shininess = mat.reflectance.w > 0.0 ? mat.reflectance.w : 32.0;
+                float spec = pow(max(dot(reflected, viewDir), 0.0), shininess) * specScale;
+                specular = sunDiff * spec * visS;
+            }
+        } else {
+            // Back-facing branch of `normalmap.psh` / `normalmap_sm4p.psh`:
+            // shadowed ambient base + normal-mapped micro-relief without shadow
+            // lookup or specular glint.
+            vec3 backAmbient = perFrameUbo.shadowParams.x > 0.5 ? baseAmbient * 0.62 : baseAmbient;
+            lit = backAmbient + sunDiff * mat.reflectance.y * max(mapNdl, 0.0);
         }
     }
 

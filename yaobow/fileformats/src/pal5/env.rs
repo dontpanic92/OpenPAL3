@@ -190,10 +190,11 @@ impl EnvFile {
         };
         let byte = |off: usize| -> u8 { body[off] };
 
+        // D3DCOLOR (`0xAARRGGBB`) stored little-endian: `[B, G, R, A]`.
         let fog_color = [
-            byte(0x30) as f32 / 255.0,
-            byte(0x31) as f32 / 255.0,
             byte(0x32) as f32 / 255.0,
+            byte(0x31) as f32 / 255.0,
+            byte(0x30) as f32 / 255.0,
             byte(0x33) as f32 / 255.0,
         ];
 
@@ -420,7 +421,9 @@ mod tests {
         assert!((env.sun_color[2] - 0.74).abs() < 1e-6);
         assert!((env.sun_azimuth_deg - 168.0).abs() < 1e-6);
         assert!((env.sun_elevation_deg - 40.0).abs() < 1e-6);
-        assert!((env.fog_color[0] - 0x26 as f32 / 255.0).abs() < 1e-6);
+        assert!((env.fog_color[0] - 0x00 as f32 / 255.0).abs() < 1e-6);
+        assert!((env.fog_color[1] - 0x2c as f32 / 255.0).abs() < 1e-6);
+        assert!((env.fog_color[2] - 0x26 as f32 / 255.0).abs() < 1e-6);
         assert!((env.fog_color[3] - 1.0).abs() < 1e-6, "alpha 0xff -> 1.0");
         assert!((env.fog_param_a - 0.01).abs() < 1e-6);
         assert!((env.fog_param_b - 0.45).abs() < 1e-6);

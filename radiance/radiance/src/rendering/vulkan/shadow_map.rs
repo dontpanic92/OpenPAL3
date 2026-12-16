@@ -18,8 +18,8 @@ use std::rc::Rc;
 use ash::vk;
 
 use crate::math::{Mat44, Transform, Vec3};
-use crate::rendering::vertex_buffer::{VertexComponents, VertexComponentsLayout};
 use crate::rendering::ShaderProgram;
+use crate::rendering::vertex_buffer::{VertexComponents, VertexComponentsLayout};
 
 use super::descriptor_managers::DescriptorManager;
 use super::device::Device;
@@ -277,10 +277,12 @@ impl ShadowMap {
                     .module(self.cutout_frag_module),
             ]
         } else {
-            vec![vk::PipelineShaderStageCreateInfo::default()
-                .name(&entry)
-                .stage(vk::ShaderStageFlags::VERTEX)
-                .module(self.vert_module)]
+            vec![
+                vk::PipelineShaderStageCreateInfo::default()
+                    .name(&entry)
+                    .stage(vk::ShaderStageFlags::VERTEX)
+                    .module(self.vert_module),
+            ]
         };
 
         let binding_descriptions = [vk::VertexInputBindingDescription::default()
@@ -289,11 +291,13 @@ impl ShadowMap {
             .input_rate(vk::VertexInputRate::VERTEX)];
         // POSITION (location 0) is always at offset 0; cutout pipelines also
         // read TEXCOORD (location 1) at the program's per-layout byte offset.
-        let mut attribute_descriptions = vec![vk::VertexInputAttributeDescription::default()
-            .binding(0)
-            .location(0)
-            .offset(0)
-            .format(vk::Format::R32G32B32_SFLOAT)];
+        let mut attribute_descriptions = vec![
+            vk::VertexInputAttributeDescription::default()
+                .binding(0)
+                .location(0)
+                .offset(0)
+                .format(vk::Format::R32G32B32_SFLOAT),
+        ];
         if cutout {
             let layout = VertexComponentsLayout::from_components(program_components(program));
             let tc_offset = layout.get_offset(VertexComponents::TEXCOORD).unwrap_or(12) as u32;
@@ -442,7 +446,10 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
             components
         }
         ShaderProgram::TerrainSplat => {
-            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD
+            VertexComponents::POSITION
+                | VertexComponents::NORMAL
+                | VertexComponents::TEXCOORD
+                | VertexComponents::DIFFUSE_ARGB
         }
         ShaderProgram::GrassWind => {
             VertexComponents::POSITION | VertexComponents::TEXCOORD | VertexComponents::TEXCOORD2

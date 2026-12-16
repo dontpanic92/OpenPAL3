@@ -20,10 +20,12 @@ layout(set = 1, binding = 0) uniform PerInstanceUbo {
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec2 inTexCoord;   // per-block weight-atlas UV [0,1]
+layout(location = 4) in uint inColor;      // packed D3DCOLOR 0xAARRGGBB
 
 layout(location = 0) out vec2 fragAtlasUV;
 layout(location = 1) out vec3 fragWorldPos;
 layout(location = 2) out vec3 fragNormal;
+layout(location = 3) out vec3 fragColor;
 
 mat4 clip = mat4(vec4(1.0, 0.0, 0.0, 0.0),
                  vec4(0.0, -1.0, 0.0, 0.0),
@@ -37,4 +39,9 @@ void main() {
     fragAtlasUV = inTexCoord;
     fragWorldPos = world.xyz;
     fragNormal = normalize(normal * mat3(perInstanceUbo.model));
+    fragColor = vec3(
+        float((inColor >> 16) & 0xFFu),
+        float((inColor >> 8) & 0xFFu),
+        float(inColor & 0xFFu)
+    ) / 255.0;
 }

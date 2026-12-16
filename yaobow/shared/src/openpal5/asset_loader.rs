@@ -517,8 +517,8 @@ impl AssetLoader {
                 ignore_root_frame_translation: false,
 
                 bsp_lightmap_tint: None,
-                dynamic_lighting: true,
-                normal_maps: true,
+                dynamic_lighting: !fog_exempt,
+                normal_maps: !fog_exempt,
                 fog_exempt,
                 foliage_resolver: self
                     .foliage_resolver

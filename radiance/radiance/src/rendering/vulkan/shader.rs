@@ -1,6 +1,6 @@
 use super::device::Device;
 use crate::rendering::vertex_buffer::{VertexComponents, VertexComponentsLayout};
-use crate::rendering::{shader::ShaderProgramData, Shader, ShaderProgram};
+use crate::rendering::{Shader, ShaderProgram, shader::ShaderProgramData};
 use ash::vk;
 use std::error::Error;
 use std::rc::Rc;
@@ -295,7 +295,10 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
             "terrain_splat",
             TERRAIN_SPLAT_VERT,
             TERRAIN_SPLAT_FRAG,
-            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD,
+            VertexComponents::POSITION
+                | VertexComponents::NORMAL
+                | VertexComponents::TEXCOORD
+                | VertexComponents::DIFFUSE_ARGB,
         ),
         ShaderProgram::GrassWind => ShaderProgramData::new(
             "grass",

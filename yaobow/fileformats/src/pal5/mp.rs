@@ -81,6 +81,12 @@ pub struct MpPatch {
     pub heights: Vec<f32>,
     /// Per-vertex normal, same indexing as [`MpPatch::heights`].
     pub normals: Vec<MpVertexNormal>,
+    /// Per-vertex baked `D3DCOLOR` (`0xAARRGGBB`), same indexing as
+    /// [`MpPatch::heights`]. Stored in `.mp` at [`COLOR_OFF`] as
+    /// `(f32)(i32)D3DCOLOR` (`-1.0` = `0xFFFFFFFF` white) and consumed by
+    /// PAL5's `terra*.vsh` (`v4`) / `terra4_sm4p.psh` (`v0`) for artist-
+    /// painted terrain tinting and baked ambient occlusion.
+    pub colors: Vec<u32>,
     /// This patch's **own** four `TerrainTexture` overlay-palette slots, or
     /// `[-1; 4]` when the patch carries no palette. `tex_table[layer]` is the
     /// `TerrainTexture` id painted by [`MpPatch::vert_layer`] entries equal to
@@ -252,7 +258,11 @@ fn parse_patch_textures(
     // Untextured patches (`count == 0`) carry no trailing base id.
     let base_id = if c > 0 {
         let off = o + PAIRS_OFF + 2 * c;
-        if off < nf { fi(off) } else { -1 }
+        if off < nf {
+            fi(off)
+        } else {
+            -1
+        }
     } else {
         -1
     };
@@ -303,12 +313,27 @@ fn parse_patches(body: &[u8]) -> Vec<MpPatch> {
                 z: f(b + 2),
             });
         }
+        let mut colors = Vec::with_capacity(PATCH_VERTS);
+        if o + COLOR_OFF + PATCH_VERTS <= nf {
+            for v in 0..PATCH_VERTS {
+                let raw = f(o + COLOR_OFF + v);
+                let argb = if raw.is_finite() {
+                    (raw as i32) as u32
+                } else {
+                    0xFFFF_FFFF
+                };
+                colors.push(argb);
+            }
+        } else {
+            colors.resize(PATCH_VERTS, 0xFFFF_FFFF);
+        }
         let (tex_table, vert_layer, base_id) = parse_patch_textures(&fi, o, nf);
         patches.push(MpPatch {
             min_x,
             min_z,
             heights,
             normals,
+            colors,
             tex_table,
             vert_layer,
             base_id,
@@ -388,7 +413,7 @@ mod tests {
         rec[META_OFF + 10] = 640.0; // minZ
         rec[META_OFF + 5] = 640.0; // maxX
         rec[META_OFF + 7] = 960.0; // maxZ
-        // heights: ramp 0..288
+                                   // heights: ramp 0..288
         for v in 0..PATCH_VERTS {
             rec[HEIGHT_OFF + v] = v as f32;
         }
@@ -453,7 +478,7 @@ mod tests {
         rec[PAIRS_OFF + 2] = i(7);
         rec[PAIRS_OFF + 3] = i(2);
         rec[PAIRS_OFF + 4] = i(52); // trailing base id
-        // meta bbox
+                                    // meta bbox
         rec[META_OFF + 8] = 320.0;
         rec[META_OFF + 10] = 640.0;
         rec[META_OFF + 5] = 640.0;

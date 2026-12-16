@@ -133,7 +133,15 @@ void main() {
             float rawNdl = dot(N, Ls);
             float ndlS = max(rawNdl, 0.0);
             float visS = sunVisibility(fragWorldPos);
-            baseLit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
+            if (perFrameUbo.shadowParams.x > 0.5) {
+                // PAL5 `sm.psh` / `gloss_lit_sm4p.psh` 3-term shadow-ambient split:
+                // shadowed base `c2` + `vis * (c3 * ndl + c7 * min(ndl * c1.z, 1))`.
+                vec3 shadowAmbient = perFrameUbo.ambient.rgb * 0.62;
+                vec3 litLift = perFrameUbo.ambient.rgb * 0.38 * clamp(ndlS * 4.0, 0.0, 1.0);
+                baseLit = shadowAmbient + visS * (litLift + perFrameUbo.sunColor.rgb * 0.6 * ndlS);
+            } else {
+                baseLit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
+            }
 
             vec3 excess = max(baseLit - vec3(1.0), vec3(0.0));
             float spec = 0.0;

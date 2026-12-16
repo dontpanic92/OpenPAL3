@@ -51,6 +51,7 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 layout(location = 0) in vec2 fragAtlasUV;
 layout(location = 1) in vec3 fragWorldPos;
 layout(location = 2) in vec3 fragNormal;
+layout(location = 3) in vec3 fragColor;
 
 layout(location = 0) out vec4 outColor;
 
@@ -136,15 +137,25 @@ void main() {
     vec3 lit = perFrameUbo.ambient.rgb;
 
     // Directional sun (parallel, no attenuation) + PAL5 terrain Phong specular.
-    // From `terra.vsh` / `terra4.psh` and live `kuangfengzhai` VS constants:
-    //   c6 = ambient, c7 = 0.6 * sunColor (diffuse), c9 = 0.5 * sunColor (specular)
-    //   spec = (N·L > 0 && R·V > 0) ? pow(R·V, 32.0) : 0.0
-    //   col  = col * (1.0 + c9 * spec * vis * gloss)   (modulates albedo before diffuse)
+    // From `terra.vsh` / `terra4.psh` / `terra4_sm4p.psh` and live `kuangfengzhai`
+    // constants:
+    //   - Non-shadowed: `lit = (ambient + 0.6 * sunColor * ndl) * v4_color`
+    //   - Shadowed (`terra4_sm4p.psh`): splits ambient into shadowed base `c2`
+    //     and sunlit lift `c7 * min(ndl * c1.z, 1.0)` so shadows drop cleanly
+    //     below `env.ambient` while sunlit regions match the non-shadowed look.
+    //   - Specular: `(N·L > 0 && R·V > 0) ? pow(R·V, 32.0) : 0.0`, modulating
+    //     albedo before multiplying by `lit`.
     if (perFrameUbo.sunDir.w > 0.5) {
         vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
         float ndlS = max(dot(N, Ls), 0.0);
         float visS = sunVisibility(fragWorldPos);
-        lit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
+        if (perFrameUbo.shadowParams.x > 0.5) {
+            vec3 shadowAmbient = perFrameUbo.ambient.rgb * 0.62;
+            vec3 litLift = perFrameUbo.ambient.rgb * 0.38 * clamp(ndlS * 4.0, 0.0, 1.0);
+            lit = shadowAmbient + visS * (litLift + perFrameUbo.sunColor.rgb * 0.6 * ndlS);
+        } else {
+            lit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
+        }
 
         if (ndlS > 0.0 && gloss > 0.0) {
             vec3 viewPos = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
@@ -158,10 +169,10 @@ void main() {
             col += col * specCol * gloss;
         }
     }
-    // Saturate ambient + directional sun to [0, 1] (matching D3D9 COLOR0
-    // saturation in `terra.vsh` / `terra4_sm4p.psh`), then add local point
-    // lights.
-    lit = clamp(lit, vec3(0.0), vec3(1.0));
+    // Multiply by per-vertex baked color (`v4` in `terra*.vsh` / `v0` in
+    // `terra4_sm4p.psh`), then saturate ambient + directional sun to [0, 1]
+    // before adding local point lights.
+    lit = clamp(lit * fragColor, vec3(0.0), vec3(1.0));
 
     int count = int(perFrameUbo.ambient.w);
     for (int i = 0; i < count; i++) {

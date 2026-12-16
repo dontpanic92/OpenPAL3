@@ -229,6 +229,7 @@ fn build_group_geometry(
 
     let mut vertices = Vec::new();
     let mut normals = Vec::new();
+    let mut colors = Vec::new();
     let mut texcoords = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
 
@@ -264,6 +265,7 @@ fn build_group_geometry(
                 vertices.push(Vec3::new(wx, patch.heights[v], wz));
                 let nm = &patch.normals[v];
                 normals.push(Vec3::new(nm.x, nm.y, nm.z));
+                colors.push(patch.colors.get(v).copied().unwrap_or(0xFFFF_FFFF));
                 let u_atlas = (u_min + col as f32 * inv_cells * u_span) * inv_atlas;
                 texcoords.push(TexCoord::new(u_atlas, v_atlas));
             }
@@ -290,9 +292,10 @@ fn build_group_geometry(
         group_idx,
         shared_atlas.clone(),
     );
-    Some(Geometry::new(
+    Some(Geometry::new_with_colors(
         &vertices,
         Some(&normals),
+        &colors,
         &[texcoords],
         indices,
         material,

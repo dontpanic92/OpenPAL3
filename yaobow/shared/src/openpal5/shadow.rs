@@ -23,9 +23,9 @@ use super::asset_loader::AssetLoader;
 /// Virtual filesystem path to PAL5's shipped soft-disc blob shadow texture.
 const SHADOW_TEXTURE_PATH: &str = "/Texture/Effect/EX/Yingzi/yingzi01.dds";
 
-/// Half-width of the shadow quad in actor local space (diameter = 40 units,
+/// Half-width of the shadow quad in actor local space (diameter = 26 units,
 /// matching a PAL5 humanoid's footprint in `kuangfengzhai`).
-const RADIUS: f32 = 20.0;
+const RADIUS: f32 = 13.0;
 
 /// Small upward bias above `y = 0` to avoid z-fighting with the terrain.
 const Y_BIAS: f32 = 1.0;
