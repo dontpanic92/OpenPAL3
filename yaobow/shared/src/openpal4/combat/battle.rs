@@ -622,11 +622,7 @@ impl BattleSimulation {
                 if actor.mp < magic.consumed_mp {
                     return None;
                 }
-                let is_revive = self
-                    .gameplay
-                    .skills
-                    .get(&magic.attached_skill)
-                    .is_some_and(|s| s.function == 9106);
+                let is_revive = self.skill_is_revive(magic.attached_skill);
                 let target = retarget(target, is_revive)?;
                 Some(CombatCommand::Magic { magic_id, target })
             }
@@ -639,10 +635,10 @@ impl BattleSimulation {
                     return None;
                 }
                 let is_revive = self
-                    .gameplay
-                    .skills
+                    .catalog
+                    .stunt_meta
                     .get(&stunt_id)
-                    .is_some_and(|s| s.function == 9106);
+                    .is_some_and(|m| self.skill_is_revive(m.attached_skill));
                 let target = retarget(target, is_revive)?;
                 Some(CombatCommand::Stunt { stunt_id, target })
             }
@@ -654,13 +650,31 @@ impl BattleSimulation {
                     .gameplay
                     .properties
                     .get(&item_id)
-                    .and_then(|p| self.gameplay.skills.get(&p.skill_id))
-                    .is_some_and(|s| s.function == 9106);
+                    .is_some_and(|p| self.skill_is_revive(p.skill_id));
                 let target = retarget(target, is_revive)?;
                 Some(CombatCommand::Item { item_id, target })
             }
             CombatCommand::Swap { .. } => None,
         }
+    }
+
+    fn skill_is_revive(&self, mut skill_id: i32) -> bool {
+        for _ in 0..8 {
+            let Some(s) = self.gameplay.skills.get(&skill_id) else {
+                break;
+            };
+            if s.function == 9100
+                && ((s.parameters[3] as i32 == 43 && s.parameters[4] == 0.0)
+                    || (s.parameters[6] as i32 == 43 && s.parameters[7] == 0.0))
+            {
+                return true;
+            }
+            if s.attached <= 0 || s.attached == skill_id {
+                break;
+            }
+            skill_id = s.attached;
+        }
+        false
     }
 
     /// Original PAL4 forbids Quick Combat (`速战`) in boss battles.
@@ -1869,7 +1883,16 @@ impl BattleSimulation {
         match target {
             CombatTarget::Single(id) => vec![id],
             CombatTarget::AllEnemies => self.alive_ids(opp),
-            CombatTarget::AllAllies => self.alive_ids(side),
+            // `pal4_dump.exe` `cbMagicAction` (`0x5584d4`) & `cbItemAction` (`0x55c7ae`) iterate
+            // all non-concealed team members (`0x5844e0`), including dead allies, so AoE revive
+            // items/magics (`9100` `EAST_E=0` -> `9118` heal) revive fallen party members while
+            // non-revive skills (`9118` `0x57fc4d`) skip dead targets.
+            CombatTarget::AllAllies => self
+                .combatants
+                .iter()
+                .filter(|c| c.side == side && !c.fled)
+                .map(|c| c.id)
+                .collect(),
             CombatTarget::SelfOnly => vec![actor_id],
         }
     }
@@ -4547,5 +4570,144 @@ mod tests {
             super::super::ai::choose_enemy_command(&mut sim, 2),
             CombatCommand::Defend
         );
+    }
+
+    #[test]
+    fn revive_9100_east_e_aoe_allallies_and_9118_dead_skip_match_binary() {
+        use crate::openpal4::combat::skills::ESTT_USE;
+        use crate::openpal4::gameplay::{MagicDefinition, PropertyDefinition};
+
+        let mut gp = GameplayCatalog::default();
+        // Plain 9118 AoE heal (must NOT revive dead allies: `pal4_dump.exe` `0x57fc4b..0x57fc54`).
+        gp.skills.insert(
+            8201,
+            make_skill(
+                ESTT_USE,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, 200.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // AoE revive: 9100 `EAST_E = 0` (code 43) with attached 9118 (+200 HP).
+        let mut revive_skill = make_skill(
+            ESTT_USE,
+            9100,
+            0,
+            0,
+            [1.0, 0.0, 0.0, 43.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        );
+        revive_skill.attached = 8201;
+        gp.skills.insert(8202, revive_skill);
+        // Siphon (9106) is NOT a revive.
+        gp.skills.insert(
+            8203,
+            make_skill(
+                ESTT_USE,
+                9106,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        gp.magics.insert(
+            9201,
+            MagicDefinition {
+                id: 9201,
+                name: "AoEHeal".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 2,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 8201,
+                consumed_mp: 0,
+                target: 3,
+                ai_cmd_type: 2,
+            },
+        );
+        gp.magics.insert(
+            9202,
+            MagicDefinition {
+                id: 9202,
+                name: "AoERevive".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 2,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 8202,
+                consumed_mp: 0,
+                target: 3,
+                ai_cmd_type: 5,
+            },
+        );
+        gp.properties.insert(
+            6202,
+            PropertyDefinition {
+                id: 6202,
+                name: "ReviveIncense".to_string(),
+                description: String::new(),
+                detail: String::new(),
+                category: 1,
+                target: 1,
+                model: String::new(),
+                texture: String::new(),
+                usable_by: [true; 4],
+                usable_in_menu: false,
+                droppable: true,
+                price: 100,
+                skill_id: 8202,
+            },
+        );
+
+        let mut p0 = make_combatant(0, CombatSide::Player, 100, 500, 50);
+        p0.hp = 200;
+        let mut p1 = make_combatant(1, CombatSide::Player, 100, 500, 50);
+        p1.hp = 0; // dead ally
+        let e0 = make_combatant(2, CombatSide::Enemy, 10, 500, 50);
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, p1, e0],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+
+        // 1. Plain 9118 AoE heal heals living p0, leaves dead p1 at 0 HP.
+        sim.resolve_magic(0, 9201, CombatTarget::AllAllies, &mut events)
+            .unwrap();
+        assert_eq!(sim.combatant(0).unwrap().hp, 400);
+        assert_eq!(
+            sim.combatant(1).unwrap().hp,
+            0,
+            "9118 must skip dead targets (`0x57fc4b..0x57fc54`)"
+        );
+
+        // 2. AoE revive (`AllAllies` includes dead non-fled allies) revives p1 via 9100 EAST_E=0
+        //    then heals via attached 9118, and records PrizeCategory::Revive.
+        sim.resolve_magic(0, 9202, CombatTarget::AllAllies, &mut events)
+            .unwrap();
+        assert_eq!(
+            sim.combatant(1).unwrap().hp,
+            201,
+            "AoE 9100 EAST_E=0 sets HP=1 then attached 9118 adds +200"
+        );
+        assert_eq!(
+            sim.prize_tracker
+                .counts
+                .get(&PrizeCategory::Revive)
+                .copied(),
+            Some(1),
+            "9100 EAST_E=0 revive must record PrizeCategory::Revive"
+        );
+
+        // 3. `skill_is_revive` recognizes 9100 EAST_E=0 and rejects 9106 (Siphon).
+        assert!(sim.skill_is_revive(8202));
+        assert!(!sim.skill_is_revive(8201));
+        assert!(!sim.skill_is_revive(8203));
     }
 }

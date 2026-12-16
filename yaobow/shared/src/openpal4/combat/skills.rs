@@ -294,16 +294,21 @@ fn execute_single_skill(
                             instant_applied = true;
                         }
                         43 if amount == 0.0 => {
+                            let mut revived_player = false;
                             if let Some(t) = sim.combatant_mut(tid) {
                                 if !t.alive() {
                                     t.hp = 1;
                                     t.atb_progress = 0.0;
+                                    revived_player = t.side == CombatSide::Player;
                                     events.push(CombatEvent::HpChanged {
                                         target: tid,
                                         delta: 1,
                                         new_hp: t.hp,
                                     });
                                 }
+                            }
+                            if revived_player {
+                                sim.prize_tracker.record(PrizeCategory::Revive);
                             }
                             instant_applied = true;
                         }
@@ -1277,11 +1282,13 @@ pub(super) fn apply_9118_direct(
                 continue;
             }
             if let Some(tgt) = sim.combatant_mut(tid) {
-                let was_dead = tgt.hp <= 0;
+                // `pal4_dump.exe` `9118` (`0x57fbe0..0x57fc54`): calls `isDead()` (`0x5844c0`)
+                // and returns immediately for dead targets. Normal heals never revive; revive
+                // skills use `9100` `EAST_E = 0` (`code 43`) first and attach `9118` after.
+                if !tgt.alive() {
+                    continue;
+                }
                 if stat_code == 2 {
-                    if was_dead && amount <= 0.0 {
-                        continue;
-                    }
                     let raw_delta = match mode {
                         1 => tgt.hp as f32 * amount,
                         2 => amount - tgt.hp as f32,
@@ -1295,17 +1302,13 @@ pub(super) fn apply_9118_direct(
                     } else if delta > 0 {
                         let applied = tgt.apply_hp_delta(delta);
                         let new_hp = tgt.hp;
-                        let is_player = tgt.side == CombatSide::Player;
                         events.push(CombatEvent::HpChanged {
                             target: tid,
                             delta: applied,
                             new_hp,
                         });
-                        if was_dead && new_hp > 0 && is_player {
-                            sim.prize_tracker.record(PrizeCategory::Revive);
-                        }
                     }
-                } else if stat_code == 6 && tgt.alive() {
+                } else if stat_code == 6 {
                     let raw_delta = match mode {
                         1 => tgt.mp as f32 * amount,
                         2 => amount - tgt.mp as f32,
