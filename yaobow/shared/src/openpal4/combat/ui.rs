@@ -7,13 +7,13 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use mini_fs::MiniFs;
 use radiance::comdef::IUiHost;
-use radiance_scripting::services::texture_cache::{next_handle_com_id, ImguiTextureCache};
+use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle_com_id};
 
 use super::{
     battle::BattleSimulation,
     cegui_layouts::{
-        draw_layout_filtered, draw_named_widget, find_window_rect, CeguiButtonState,
-        CombatCeguiLayouts, ScreenRect,
+        CeguiButtonState, CombatCeguiLayouts, ScreenRect, draw_layout_filtered, draw_named_widget,
+        find_window_rect,
     },
     presentation::{CombatPresentation, PopupKind, VfxKind},
     settlement::{BattleSettlement, CombatGrade},
@@ -242,15 +242,22 @@ impl CombatChromeAtlas {
         let th = tex_h as f32;
         let mut uv_rects = HashMap::with_capacity(imageset.images.len());
         for (name, rect) in &imageset.images {
-            uv_rects.insert(
-                name.to_ascii_lowercase(),
+            let (u0, v0, u1, v1) = if rect.width > 1 && rect.height > 1 {
+                (
+                    (rect.x as f32 + 0.5) / tw,
+                    (rect.y as f32 + 0.5) / th,
+                    ((rect.x + rect.width) as f32 - 0.5) / tw,
+                    ((rect.y + rect.height) as f32 - 0.5) / th,
+                )
+            } else {
                 (
                     rect.x as f32 / tw,
                     rect.y as f32 / th,
                     (rect.x + rect.width) as f32 / tw,
                     (rect.y + rect.height) as f32 / th,
-                ),
-            );
+                )
+            };
+            uv_rects.insert(name.to_ascii_lowercase(), (u0, v0, u1, v1));
         }
         log::info!(
             "CombatChromeAtlas: uploaded duihuakuang0 ({}x{}, {} sprites) as com_id={}",
@@ -289,7 +296,14 @@ impl CombatChromeAtlas {
     ) {
         let cw = cw.min((x1 - x0) * 0.45);
         let ch = ch.min((y1 - y0) * 0.45);
-        self.draw(ui, &format!("{prefix}9"), x0 + cw, y0 + ch, x1 - cw, y1 - ch);
+        self.draw(
+            ui,
+            &format!("{prefix}9"),
+            x0 + cw,
+            y0 + ch,
+            x1 - cw,
+            y1 - ch,
+        );
         self.draw(ui, &format!("{prefix}1"), x0, y0, x0 + cw, y0 + ch);
         self.draw(ui, &format!("{prefix}2"), x0 + cw, y0, x1 - cw, y0 + ch);
         self.draw(ui, &format!("{prefix}3"), x1 - cw, y0, x1, y0 + ch);
@@ -454,14 +468,15 @@ pub fn render_combat_hud(
 
     let mut action: Option<CombatUiAction> = None;
 
-    // Screen flash VFX (crit / magic / stunt).
-    if let Some((rgba, rem)) = pres.screen_flash {
-        let a = (rgba[3] * (rem / 0.25).clamp(0.0, 1.0)).clamp(0.0, 0.5);
-        ui.fill_rect(0.0, 0.0, w, h, rgba[0], rgba[1], rgba[2], a);
+    // Screen flash & spatial VFX bursts (suppressed once `CombatEndingWindow` takes over
+    // so fading hit/ring rectangles never bleed onto the Victory/Defeat settlement panels).
+    if !ending {
+        if let Some((rgba, rem)) = pres.screen_flash {
+            let a = (rgba[3] * (rem / 0.25).clamp(0.0, 1.0)).clamp(0.0, 0.5);
+            ui.fill_rect(0.0, 0.0, w, h, rgba[0], rgba[1], rgba[2], a);
+        }
+        render_vfx_bursts(ui, pres, w, h);
     }
-
-    // Spatial spell / hit / heal / status VFX bursts.
-    render_vfx_bursts(ui, pres, w, h);
 
     // Battle entry fade-in curtain.
     if pres.entry_fade > 0.001 {
@@ -2285,7 +2300,16 @@ fn render_command_panel(
             let panel_h = 170.0;
             let y0 = h - panel_h - 14.0;
             if let Some(ch) = hud.chrome.as_ref() {
-                ch.draw_nine_slice(ui, x0, y0, x0 + 250.0, y0 + panel_h, "zhandoukuang", 45.0, 17.0);
+                ch.draw_nine_slice(
+                    ui,
+                    x0,
+                    y0,
+                    x0 + 250.0,
+                    y0 + panel_h,
+                    "zhandoukuang",
+                    45.0,
+                    17.0,
+                );
             } else {
                 ui.fill_rect(x0, y0, x0 + 250.0, y0 + panel_h, 0.05, 0.08, 0.14, 0.94);
             }

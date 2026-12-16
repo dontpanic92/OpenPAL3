@@ -393,11 +393,11 @@ impl CombatPresentation {
                 continue;
             };
 
-            entity
-                .transform()
-                .borrow_mut()
-                .set_position(&home_pos)
-                .look_at(&facing_target);
+            orient_actor_toward(
+                &mut entity.transform().borrow_mut(),
+                home_pos,
+                facing_target,
+            );
 
             // Attach equipped weapon DFF model(s) to the actor's native RenderWare
             // hand bone hooks (`hook_LHWeapon`, `hook_RHWeapon` — mirrored per-frame by
@@ -1115,20 +1115,18 @@ impl CombatPresentation {
                     actor.home_pos.y,
                     actor.home_pos.z + (target_pos.z - actor.home_pos.z) * k * actor.lunge_scale,
                 );
-                actor
-                    .entity
-                    .transform()
-                    .borrow_mut()
-                    .set_position(&pos)
-                    .look_at(&actor.facing_target);
+                orient_actor_toward(
+                    &mut actor.entity.transform().borrow_mut(),
+                    pos,
+                    actor.facing_target,
+                );
                 if t >= 1.0 {
                     actor.lunge_target = None;
-                    actor
-                        .entity
-                        .transform()
-                        .borrow_mut()
-                        .set_position(&actor.home_pos)
-                        .look_at(&actor.facing_target);
+                    orient_actor_toward(
+                        &mut actor.entity.transform().borrow_mut(),
+                        actor.home_pos,
+                        actor.facing_target,
+                    );
                 }
             }
 
@@ -1168,9 +1166,11 @@ impl CombatPresentation {
 
         // Camera interpolation (authored .eft CameraObject track takes priority during skill cinematics).
         if ending {
+            // Orbit in front of the party (-Z side looking toward +Z) so celebrating
+            // party actors face the camera rather than showing their backs.
             let angle = self.elapsed * 0.35;
-            self.cam_goal_pos = Vec3::new(angle.sin() * 240.0, 125.0, 120.0 + angle.cos() * 180.0);
-            self.cam_goal_target = Vec3::new(0.0, 40.0, 120.0);
+            self.cam_goal_pos = Vec3::new(angle.sin() * 210.0, 115.0, 135.0 - angle.cos() * 210.0);
+            self.cam_goal_target = Vec3::new(0.0, 48.0, 135.0);
         } else if let Some(pose) = self.eft_player.active_camera {
             self.cam_goal_pos = pose.eye;
             self.cam_goal_target = pose.look_at;
@@ -1825,6 +1825,14 @@ fn resolve_overview_camera(
     (OVERVIEW_CAM_POS, OVERVIEW_CAM_TARGET)
 }
 
+/// Orients a PAL4 DFF actor at `pos` so its local `+Z` forward axis faces `target`.
+/// `Transform::look_at` points local `-Z` at its argument, so we pass the reflection
+/// of `target` across `pos` (matching `openpal4/director.rs`).
+fn orient_actor_toward(tf: &mut Transform, pos: Vec3, target: Vec3) {
+    let away = Vec3::new(2.0 * pos.x - target.x, pos.y, 2.0 * pos.z - target.z);
+    tf.set_position(&pos).look_at(&away);
+}
+
 fn lerp_vec3(a: Vec3, b: Vec3, t: f32) -> Vec3 {
     Vec3::new(
         a.x + (b.x - a.x) * t,
@@ -2087,5 +2095,43 @@ fn status_label(kind: StatusKind) -> &'static str {
         StatusKind::ImmuneMagic => "法免",
         StatusKind::ReflectMagic => "反弹",
         StatusKind::StatMod => "状态变化",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orient_actor_toward_points_local_plus_z_at_target() {
+        // Party member at z = +135 facing enemy line at z = -120 must have world +Z = (0, 0, -1).
+        let mut party_tf = Transform::new();
+        orient_actor_toward(
+            &mut party_tf,
+            Vec3::new(0.0, 0.0, 135.0),
+            Vec3::new(0.0, 0.0, -120.0),
+        );
+        let party_m = party_tf.matrix();
+        let party_fwd_z = party_m[2][2];
+        assert!(
+            party_fwd_z < -0.99,
+            "party local +Z should point toward -Z (enemy), got {}",
+            party_fwd_z
+        );
+
+        // Enemy at z = -120 facing party line at z = +135 must have world +Z = (0, 0, +1).
+        let mut enemy_tf = Transform::new();
+        orient_actor_toward(
+            &mut enemy_tf,
+            Vec3::new(0.0, 0.0, -120.0),
+            Vec3::new(0.0, 0.0, 135.0),
+        );
+        let enemy_m = enemy_tf.matrix();
+        let enemy_fwd_z = enemy_m[2][2];
+        assert!(
+            enemy_fwd_z > 0.99,
+            "enemy local +Z should point toward +Z (party), got {}",
+            enemy_fwd_z
+        );
     }
 }

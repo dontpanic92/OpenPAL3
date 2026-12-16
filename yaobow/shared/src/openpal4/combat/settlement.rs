@@ -273,6 +273,18 @@ impl BattleSettlement {
             exp_per_role.insert(r.role_slot, exp);
         }
 
+        // Aggregate duplicate item IDs while preserving first-seen order so multiple
+        // identical drops (e.g. two monsters dropping the same item) display as `x2`.
+        let mut merged_items: Vec<(i32, i32)> = Vec::with_capacity(items_gained.len());
+        for (item_id, count) in items_gained {
+            if let Some(existing) = merged_items.iter_mut().find(|(id, _)| *id == item_id) {
+                existing.1 += count;
+            } else {
+                merged_items.push((item_id, count));
+            }
+        }
+        let items_gained = merged_items;
+
         Self {
             outcome,
             score,
