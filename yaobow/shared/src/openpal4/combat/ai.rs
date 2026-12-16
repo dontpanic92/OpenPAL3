@@ -234,14 +234,19 @@ fn attack_target_candidates(
     actor: &Combatant,
     alive_players: &[CombatantId],
 ) -> Vec<CombatantId> {
+    // `pal4_dump.exe` `0x57f148..0x57fbee`: AI target collection skips `Conceal` (`bodyState == 4`).
     if actor.has_status(StatusKind::Mad) || actor.has_status(StatusKind::Disorder) {
         sim.combatants
             .iter()
-            .filter(|c| c.alive() && c.id != actor.id)
+            .filter(|c| c.is_targetable() && c.id != actor.id)
             .map(|c| c.id)
             .collect()
     } else {
-        alive_players.to_vec()
+        alive_players
+            .iter()
+            .copied()
+            .filter(|&id| sim.combatant(id).is_some_and(Combatant::is_targetable))
+            .collect()
     }
 }
 
@@ -445,13 +450,13 @@ fn fallback_attack(
     alive_players: &[CombatantId],
 ) -> CombatCommand {
     let candidates = attack_target_candidates(sim, actor, alive_players);
-    let pool = if candidates.is_empty() {
-        alive_players
-    } else {
-        &candidates
-    };
-    let idx = (sim.rng.next_u32() as usize) % pool.len();
-    CombatCommand::Attack { target: pool[idx] }
+    if candidates.is_empty() {
+        return CombatCommand::Defend;
+    }
+    let idx = (sim.rng.next_u32() as usize) % candidates.len();
+    CombatCommand::Attack {
+        target: candidates[idx],
+    }
 }
 
 #[cfg(test)]

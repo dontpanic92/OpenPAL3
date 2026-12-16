@@ -1000,14 +1000,33 @@ impl BattleSimulation {
                 if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
                     break;
                 }
-                self.resolve_basic_attack_inner(attacker_id, tid, rage_factor, true, true, events)?;
+                self.resolve_basic_attack_inner(
+                    attacker_id,
+                    tid,
+                    rage_factor,
+                    true,
+                    true,
+                    true,
+                    true,
+                    events,
+                )?;
             }
             Ok(())
         } else {
-            self.resolve_basic_attack_inner(attacker_id, raw_target_id, 1.0, true, true, events)
+            self.resolve_basic_attack_inner(
+                attacker_id,
+                raw_target_id,
+                1.0,
+                true,
+                true,
+                true,
+                true,
+                events,
+            )
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_basic_attack_inner(
         &mut self,
         attacker_id: CombatantId,
@@ -1015,6 +1034,8 @@ impl BattleSimulation {
         rage_factor: f32,
         allow_extra_attacks: bool,
         allow_joint_attack: bool,
+        allow_protect: bool,
+        allow_counter: bool,
         events: &mut Vec<CombatEvent>,
     ) -> Result<()> {
         let attacker = self
@@ -1036,8 +1057,13 @@ impl BattleSimulation {
             fallback
         };
 
-        // Protect (援护) check when an enemy attacks a low-HP player.
-        let (effective_target_id, protected_by) = self.check_protect(attacker.side, target_id);
+        // Protect (援护) check when an enemy attacks a low-HP player (`CheckProtect` `0x563360`,
+        // `QuickAttack` `0x5645c1`). Counterattacks skip `CheckProtect` (`EndAttack` `0x5644ac`).
+        let (effective_target_id, protected_by) = if allow_protect {
+            self.check_protect(attacker.side, target_id)
+        } else {
+            (target_id, None)
+        };
         let target = self
             .combatant(effective_target_id)
             .cloned()
@@ -1056,6 +1082,21 @@ impl BattleSimulation {
             events,
         );
         if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
+            return Ok(());
+        }
+
+        // `pal4_dump.exe` `cbAttackEffect` (`0x55742c`): `Conceal` (`bodyState == 4`) skips hit/damage.
+        if target.has_status(StatusKind::Conceal) {
+            events.push(CombatEvent::AttackPerformed {
+                attacker: attacker_id,
+                target: effective_target_id,
+                protected_by,
+                hit: false,
+                blocked: false,
+                crit: false,
+                damage: 0,
+                reflect_damage: 0,
+            });
             return Ok(());
         }
 
@@ -1226,37 +1267,11 @@ impl BattleSimulation {
             );
         }
 
-        // Counterpunch check if target survived.
-        let counter_rate = target.effective_counterpunch_rate();
-        if !target_died && counter_rate > 0.0 && self.rng.chance(counter_rate) {
-            let counter_out = basic_physical_damage(
-                &self.catalog.formulas,
-                &target.damage_view(target.race_atk_mult_against(attacker.stats.race)),
-                &attacker.damage_view(1.0),
-                false,
-                &mut self.rng,
-            );
-            self.apply_damage(
-                attacker_id,
-                counter_out.target_damage,
-                Some(effective_target_id),
-                events,
-            );
-            if target.side == CombatSide::Player {
-                self.prize_tracker.record(PrizeCategory::ReactAtk);
-            }
-            events.push(CombatEvent::CounterAttack {
-                attacker: effective_target_id,
-                target: attacker_id,
-                damage: counter_out.target_damage,
-            });
-        }
-
         // Joint attack (`合击`, `pal4_dump.exe` `0x0055786d..0x00557a75`, `QuickAttack` `0x005645b0..0x00564650`):
         // Roll `param[15]` (`joint_atk_rate`) once, collect all eligible player allies
         // (`can_joint_attack_as_partner` && `atb_progress > param[16]`), and pick one at random.
         // The partner executes the full `cbAttackEffect` pipeline (`0x00556ef0`) with
-        // `allow_joint_attack = false` (`[edi+0x49] = 0`) and without resetting partner ATB.
+        // `allow_joint_attack = false` (`[edi+0x49] = 0`), `allow_counter = false`, and without resetting partner ATB.
         if allow_joint_attack && attacker.side == CombatSide::Player && !target_died {
             let threshold = self.catalog.formulas.joint_atk_atb_threshold();
             if self.rng.next_f32() <= self.catalog.formulas.joint_atk_rate() {
@@ -1282,6 +1297,8 @@ impl BattleSimulation {
                         1.0,
                         true,
                         false,
+                        true,
+                        false,
                         events,
                     )?;
                     let joint_damage: i32 = events[events_before..]
@@ -1303,7 +1320,7 @@ impl BattleSimulation {
             }
         }
 
-        // Resolve follow-up basic attack(s) queued by `9110` (`连击`, `pal4_dump.exe` `0x0057f520`).
+        // Resolve follow-up basic attack(s) queued by `9110` (`连击`, `pal4_dump.exe` `0x00563ee8..0x00563fdf`).
         if allow_extra_attacks {
             let extra = self
                 .combatant_mut(attacker_id)
@@ -1323,11 +1340,66 @@ impl BattleSimulation {
                     rage_factor,
                     false,
                     allow_joint_attack,
+                    false,
+                    false,
                     events,
                 )?;
             }
             if let Some(a) = self.combatant_mut(attacker_id) {
                 a.pending_extra_attacks = 0;
+            }
+        }
+
+        // Counterattack (`反击`, `pal4_dump.exe` `EndAttack[+04]` `0x5643e6..0x564591`):
+        // - Runs once after `PhysicalAttack` (including combo hits) completes.
+        // - Disabled when `protected_by.is_some()` (`CheckProtect[+04]` `0x56355c` sets `[ebp+0x34] = 0`),
+        //   on Joint Attacks (`QuickAttack` does not chain to `EndAttack`), or on a counterattack itself
+        //   (`EndAttack[+04]` `0x56456b` sets `[ebx+0x34] = 0`).
+        // - Requires living defender not in `Bound` (`mindState != 1`, `0x56444e`), and living attacker
+        //   not in `Conceal` (`bodyState != 4`, `0x56443a`).
+        // - Executes the full `StartAttack` -> `PhysicalAttack` -> `cbAttackEffect` pipeline
+        //   (`allow_protect = false`, `allow_counter = false`, `allow_joint_attack = false`).
+        let can_counter = allow_counter && protected_by.is_none();
+        if can_counter {
+            let defender_ok = self.combatant(effective_target_id).is_some_and(|d| {
+                d.alive() && !d.has_status(StatusKind::Bound) && !d.has_status(StatusKind::Sleep)
+            });
+            let attacker_ok = self
+                .combatant(attacker_id)
+                .is_some_and(|a| a.alive() && !a.has_status(StatusKind::Conceal));
+            let counter_rate = self
+                .combatant(effective_target_id)
+                .map(|d| d.effective_counterpunch_rate())
+                .unwrap_or(0.0);
+            if defender_ok && attacker_ok && counter_rate > 0.0 && self.rng.chance(counter_rate) {
+                if target.side == CombatSide::Player {
+                    self.prize_tracker.record(PrizeCategory::ReactAtk);
+                }
+                let events_before = events.len();
+                self.resolve_basic_attack_inner(
+                    effective_target_id,
+                    attacker_id,
+                    1.0,
+                    false,
+                    false,
+                    false,
+                    false,
+                    events,
+                )?;
+                let counter_damage: i32 = events[events_before..]
+                    .iter()
+                    .filter_map(|e| match e {
+                        CombatEvent::AttackPerformed {
+                            attacker, damage, ..
+                        } if *attacker == effective_target_id => Some(*damage),
+                        _ => None,
+                    })
+                    .sum();
+                events.push(CombatEvent::CounterAttack {
+                    attacker: effective_target_id,
+                    target: attacker_id,
+                    damage: counter_damage,
+                });
             }
         }
 
@@ -3872,6 +3944,188 @@ mod tests {
                 magic_id: 7001,
                 target: CombatTarget::Single(2),
             })
+        );
+    }
+
+    #[test]
+    fn counterattack_and_conceal_match_binary() {
+        use super::super::state::ActiveStatus;
+        use crate::openpal4::gameplay::SkillDefinition;
+
+        let mut gp = GameplayCatalog::default();
+        // Skill 9105 attaches Bound (status 1) for 2 turns.
+        gp.skills.insert(
+            9105,
+            SkillDefinition {
+                kind: 0,
+                function: 9105,
+                trigger: 2,
+                duration: 2,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 1,
+            },
+        );
+        let mut cfg = BattleConfig::default();
+        cfg.favor = [1000, 1000, 1000, 1000]; // 100% protect rate
+
+        // 1. Protect suppresses counterattack (`CheckProtect[+04]` 0x56355c sets can_counter = 0).
+        let mut p0 = make_combatant(0, CombatSide::Player, 100, 1000, 50);
+        p0.role_slot = Some(0);
+        p0.hp = 350; // Wounded -> eligible to be protected
+        let mut p1 = make_combatant(1, CombatSide::Player, 100, 1000, 50);
+        p1.role_slot = Some(1);
+        p1.stats.counterpunch_rate = 1.0; // 100% counter rate
+        let e2 = make_combatant(2, CombatSide::Enemy, 100, 1000, 50);
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, p1, e2],
+            cfg,
+        );
+        let mut events = Vec::new();
+        sim.resolve_basic_attack(2, 0, &mut events).unwrap();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CombatEvent::AttackPerformed {
+                    protected_by: Some(1),
+                    ..
+                }
+            )),
+            "p1 must protect wounded p0"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::CounterAttack { .. })),
+            "protected hit must NOT trigger counterattack (CheckProtect 0x56355c)"
+        );
+
+        // 2. Bound defender cannot counterattack (EndAttack 0x56444e).
+        sim.combatant_mut(0).unwrap().hp = 1000; // no longer wounded -> no protect
+        sim.combatant_mut(1).unwrap().statuses.push(ActiveStatus {
+            skill_id: 1,
+            status_id: 1,
+            mutex_id: 0,
+            kind: StatusKind::Bound,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        events.clear();
+        sim.resolve_basic_attack(2, 1, &mut events).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::CounterAttack { .. })),
+            "Bound defender must NOT counterattack (0x56444e)"
+        );
+
+        // 3. Conceal attacker cannot be counterattacked (EndAttack 0x56443a),
+        //    AND Conceal defender skips basic physical damage (cbAttackEffect 0x55742c),
+        //    AND attach_status blocks new statuses on Conceal target (0x52c5e8),
+        //    AND AI skips Conceal players (0x57f148..0x57fbee).
+        sim.combatant_mut(1).unwrap().statuses.clear();
+        sim.combatant_mut(2).unwrap().statuses.push(ActiveStatus {
+            skill_id: 15,
+            status_id: 15,
+            mutex_id: 0,
+            kind: StatusKind::Conceal,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        events.clear();
+        sim.resolve_basic_attack(2, 1, &mut events).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::CounterAttack { .. })),
+            "Concealed attacker must NOT be counterattacked (0x56443a)"
+        );
+
+        // Basic attack against Concealed enemy skips hit/damage.
+        let e2_hp_before = sim.combatant(2).unwrap().hp;
+        events.clear();
+        sim.resolve_basic_attack(0, 2, &mut events).unwrap();
+        assert_eq!(
+            sim.combatant(2).unwrap().hp,
+            e2_hp_before,
+            "Concealed target must skip basic physical attack (0x55742c)"
+        );
+
+        // Status attachment against Concealed enemy is blocked (`0x52c5e8`).
+        super::super::skills::execute_skill_chain(
+            &mut sim,
+            0,
+            9105,
+            None,
+            0.0,
+            &[2],
+            &mut events,
+            0,
+        );
+        assert!(
+            !sim.combatant(2).unwrap().has_status(StatusKind::Bound),
+            "Concealed target must reject status attachment (0x52c5e8)"
+        );
+
+        // 4. Counterattack uses full physical pipeline (respects ImmunePhysical on attacker).
+        sim.combatant_mut(2).unwrap().statuses.clear();
+        sim.combatant_mut(2).unwrap().statuses.push(ActiveStatus {
+            skill_id: 13,
+            status_id: 13,
+            mutex_id: 0,
+            kind: StatusKind::ImmunePhysical,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        let e2_hp_before = sim.combatant(2).unwrap().hp;
+        events.clear();
+        sim.resolve_basic_attack(2, 1, &mut events).unwrap();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CombatEvent::CounterAttack {
+                    attacker: 1,
+                    target: 2,
+                    damage: 0,
+                }
+            )),
+            "counterattack against ImmunePhysical attacker must deal 0 damage via full pipeline"
+        );
+        assert_eq!(sim.combatant(2).unwrap().hp, e2_hp_before);
+
+        // 5. Enemy AI avoids targeting Concealed player (`0x57f148..0x57fbee`).
+        sim.combatant_mut(0).unwrap().statuses.push(ActiveStatus {
+            skill_id: 15,
+            status_id: 15,
+            mutex_id: 0,
+            kind: StatusKind::Conceal,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        for _ in 0..8 {
+            let cmd = super::super::ai::choose_enemy_command(&mut sim, 2);
+            assert_ne!(
+                cmd,
+                CombatCommand::Attack { target: 0 },
+                "AI must not target Concealed player 0"
+            );
+        }
+        // If all players are concealed, AI defends instead of attacking concealed actors.
+        sim.combatant_mut(1).unwrap().statuses.push(ActiveStatus {
+            skill_id: 15,
+            status_id: 15,
+            mutex_id: 0,
+            kind: StatusKind::Conceal,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        assert_eq!(
+            super::super::ai::choose_enemy_command(&mut sim, 2),
+            CombatCommand::Defend
         );
     }
 }

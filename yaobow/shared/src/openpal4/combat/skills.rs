@@ -1291,7 +1291,11 @@ fn attach_status(
     let kind = status.kind;
     let dur = status.remaining_turns;
     if let Some(tgt) = sim.combatant_mut(target_id) {
-        // `pal4_dump.exe` `0x52c5e8`: `ImmunePoison` (`bi2`, status 17) blocks all 5 elemental poisons.
+        // `pal4_dump.exe` `0x52c5e8`: `Conceal` (`bodyState == 4`) blocks status attachment,
+        // and `ImmunePoison` (`bi2`, status 17) blocks all 5 elemental poisons.
+        if tgt.has_status(StatusKind::Conceal) {
+            return;
+        }
         if kind.is_poison() && tgt.has_status(StatusKind::ImmunePoison) {
             return;
         }
