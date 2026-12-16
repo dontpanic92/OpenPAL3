@@ -908,67 +908,51 @@ fn render_atb_bar(
         }
         (bx, by, bw, bh)
     };
-    // Ready marker on the right end
-    ui.fill_rect(
-        bar_x + bar_w - 3.0,
-        bar_y + 4.0,
-        bar_x + bar_w + 1.0,
-        bar_y + bar_h - 4.0,
-        1.0,
-        0.82,
-        0.25,
-        1.0,
-    );
+    // Ready marker on the right end (only when using fallback rail without CEGUI track)
+    if layout_rail.is_none() {
+        ui.fill_rect(
+            bar_x + bar_w - 3.0,
+            bar_y + 4.0,
+            bar_x + bar_w + 1.0,
+            bar_y + bar_h - 4.0,
+            1.0,
+            0.82,
+            0.25,
+            1.0,
+        );
+    }
 
+    let icon_sz = (bar_h * 1.45).clamp(32.0, 44.0);
     for c in sim.combatants.iter().filter(|c| c.alive()) {
         let p = c.atb_progress.clamp(0.0, 1.0);
-        let icon_sz = 22.0;
         let cx = bar_x + p * (bar_w - icon_sz);
-        let (r, g, b) = match c.side {
-            CombatSide::Player => (0.28, 0.78, 0.96),
-            CombatSide::Enemy => (0.92, 0.32, 0.28),
-        };
         let cy = match c.side {
-            CombatSide::Player => bar_y,
-            CombatSide::Enemy => bar_y + 9.0,
+            CombatSide::Player => bar_y + (bar_h - icon_sz) * 0.5 - 4.0,
+            CombatSide::Enemy => bar_y + (bar_h - icon_sz) * 0.5 + 6.0,
         };
-        ui.fill_rect(
-            cx - 1.0,
-            cy - 1.0,
-            cx + icon_sz + 1.0,
-            cy + icon_sz + 1.0,
-            r,
-            g,
-            b,
-            0.95,
-        );
         let drew = portraits.is_some_and(|atlas| atlas.draw_portrait(ui, c, cx, cy, icon_sz));
         if !drew {
+            let (r, g, b) = match c.side {
+                CombatSide::Player => (0.28, 0.78, 0.96),
+                CombatSide::Enemy => (0.92, 0.32, 0.28),
+            };
+            ui.fill_rect(cx, cy, cx + icon_sz, cy + icon_sz, r, g, b, 0.85);
             let short_name: String = c.name.chars().take(1).collect();
-            ui.text_at_small(cx + 4.0, cy + 3.0, 0.05, 0.06, 0.08, 1.0, &short_name);
+            ui.text_at_small(cx + 6.0, cy + 8.0, 0.05, 0.06, 0.08, 1.0, &short_name);
         }
     }
 
-    let reserve_alive = sim.reserve.iter().filter(|r| r.hp > 0).count();
-    let reserve_txt = if reserve_alive > 0 {
-        format!("  |  替补: {}", reserve_alive)
-    } else {
-        String::new()
-    };
-    let header = format!(
-        "回合 {}  |  场景: {}{}  {}",
-        sim.bout_count.max(1),
-        sim.config.combat_scene,
-        reserve_txt,
-        if sim.config.auto_fight {
-            "[自动]"
-        } else {
-            ""
-        }
-    );
-    let header_est_w = header.chars().count() as f32 * 9.5;
-    let header_x = (bar_x + bar_w - header_est_w).max(bar_x + bar_w * 0.42);
-    ui.text_at_small(header_x, bar_y + 32.0, 0.82, 0.86, 0.92, 0.95, &header);
+    if sim.config.auto_fight {
+        ui.text_at_small(
+            bar_x + bar_w - 48.0,
+            bar_y + bar_h + 4.0,
+            0.96,
+            0.86,
+            0.42,
+            0.95,
+            "[自动]",
+        );
+    }
 }
 
 /// Renders world-space floating name, HP bar, and native status icons projected
@@ -1020,10 +1004,11 @@ fn render_world_enemy_labels(
             }
         }
 
-        // Translucent floating plate + golden border when targeted/hovered.
-        let bg_a = if is_highlighted { 0.84 } else { 0.62 };
-        ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, bg_a);
+        // Original PAL4 (`CombatMainWindow.xml` `PanelMonsterInfo` / `guaiwuxuantingkuan9`):
+        // enemy nameplate + HP bar appear only on hover or during target selection.
         if is_highlighted || target_mode {
+            let bg_a = if is_highlighted { 0.84 } else { 0.62 };
+            ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, bg_a);
             let (br, bg, bb, ba) = if is_highlighted {
                 (1.0, 0.84, 0.25, 0.98)
             } else {
@@ -1034,33 +1019,33 @@ fn render_world_enemy_labels(
             if is_highlighted {
                 ui.text_at_size(cx - 6.0, y0 - 16.0, 14.0, 1.0, 0.88, 0.28, 1.0, "▼");
             }
+
+            // Enemy name + boss star.
+            let title = if c.is_boss {
+                format!("★{}", c.name)
+            } else {
+                c.name.clone()
+            };
+            ui.text_at_small(x0 + 5.0, y0 + 3.0, 0.98, 0.92, 0.82, 1.0, &title);
+
+            // Compact HP bar.
+            let hp_pct = (c.hp as f32 / c.stats.max_hp.max(1) as f32).clamp(0.0, 1.0);
+            let bx0 = x0 + 5.0;
+            let bx1 = x1 - 5.0;
+            let by0 = y0 + 19.0;
+            let by1 = y0 + 25.0;
+            ui.fill_rect(bx0, by0, bx1, by1, 0.16, 0.06, 0.08, 0.95);
+            ui.fill_rect(
+                bx0,
+                by0,
+                bx0 + (bx1 - bx0) * hp_pct,
+                by1,
+                0.88,
+                0.22,
+                0.22,
+                0.98,
+            );
         }
-
-        // Enemy name + boss star.
-        let title = if c.is_boss {
-            format!("★{}", c.name)
-        } else {
-            c.name.clone()
-        };
-        ui.text_at_small(x0 + 5.0, y0 + 3.0, 0.98, 0.92, 0.82, 1.0, &title);
-
-        // Compact HP bar.
-        let hp_pct = (c.hp as f32 / c.stats.max_hp.max(1) as f32).clamp(0.0, 1.0);
-        let bx0 = x0 + 5.0;
-        let bx1 = x1 - 5.0;
-        let by0 = y0 + 19.0;
-        let by1 = y0 + 25.0;
-        ui.fill_rect(bx0, by0, bx1, by1, 0.16, 0.06, 0.08, 0.95);
-        ui.fill_rect(
-            bx0,
-            by0,
-            bx0 + (bx1 - bx0) * hp_pct,
-            by1,
-            0.88,
-            0.22,
-            0.22,
-            0.98,
-        );
 
         // Native status icons (`kuang_0.imageset`) floating just below the nameplate.
         if !c.statuses.is_empty() {
@@ -1298,18 +1283,6 @@ fn render_party_cards(
                             sz,
                         );
                     }
-                }
-                if is_active {
-                    ui.fill_rect(
-                        ir.x + bw * 0.15,
-                        ir.y - 3.0,
-                        ir.x + bw * 0.85,
-                        ir.y,
-                        1.0,
-                        0.86,
-                        0.28,
-                        1.0,
-                    );
                 }
             }
             // Vertical jade name plaque (`mingzikuang1..3`) + native 17x57 vertical calligraphy
@@ -1691,67 +1664,10 @@ fn render_command_panel(
                     _ => {}
                 }
 
-                // Dock actor turn label & Swap / Auto / Quick controls cleanly below the radial console.
-                let (ux, uy) = if let Some(pr) = panel_rect {
-                    ui.text_at_small(
-                        pr.x + 8.0,
-                        (pr.y - 18.0).max(4.0),
-                        1.0,
-                        0.92,
-                        0.65,
-                        1.0,
-                        &format!("{} 的行动", actor.name),
-                    );
-                    (pr.x, (pr.y + pr.h + 6.0).min(h - 148.0))
-                } else {
-                    (x0, h - 180.0)
-                };
-                let has_alive_reserve = sim.reserve.iter().any(|r| r.hp > 0);
-                if draw_button(
-                    ui,
-                    ux,
-                    uy,
-                    66.0,
-                    24.0,
-                    "换人",
-                    mx,
-                    my,
-                    clicked,
-                    has_alive_reserve,
-                    false,
-                ) {
-                    hud.submenu = CommandSubmenu::Swap;
-                }
-                if draw_button(
-                    ui,
-                    ux + 70.0,
-                    uy,
-                    74.0,
-                    24.0,
-                    "自动 [A]",
-                    mx,
-                    my,
-                    clicked,
-                    true,
-                    sim.config.auto_fight,
-                ) {
-                    return Some(CombatUiAction::ToggleAuto);
-                }
-                if draw_button(
-                    ui,
-                    ux + 148.0,
-                    uy,
-                    74.0,
-                    24.0,
-                    "速战 [Q]",
-                    mx,
-                    my,
-                    clicked,
-                    true,
-                    false,
-                ) {
-                    return Some(CombatUiAction::RunQuickCombat);
-                }
+                // Native `CombatActionConsoleWindow.xml` has no text header or extra imgui
+                // buttons around the radial petal wheel (`BtnSubstitution1..3` in
+                // `CombatRoleState.xml` handles Swap; `A`/`R`/`Q` keys handle Auto/Quick).
+                let _ = panel_rect;
                 return None;
             }
 
@@ -2573,38 +2489,11 @@ fn render_settlement_overlay(
                     }
                 }
             }
-            // Frame PanelMoney and PanelProp with subtle jade borders around the 9-slice fill.
-            for frame_name in ["PanelMoney", "PanelProp"] {
-                if let Some(fr) = find_window_rect(ew, frame_name, w, h) {
-                    let b = 1.5;
-                    ui.fill_rect(fr.x, fr.y, fr.x + fr.w, fr.y + b, 0.42, 0.76, 0.84, 0.85);
-                    ui.fill_rect(
-                        fr.x,
-                        fr.y + fr.h - b,
-                        fr.x + fr.w,
-                        fr.y + fr.h,
-                        0.42,
-                        0.76,
-                        0.84,
-                        0.85,
-                    );
-                    ui.fill_rect(fr.x, fr.y, fr.x + b, fr.y + fr.h, 0.42, 0.76, 0.84, 0.85);
-                    ui.fill_rect(
-                        fr.x + fr.w - b,
-                        fr.y,
-                        fr.x + fr.w,
-                        fr.y + fr.h,
-                        0.42,
-                        0.76,
-                        0.84,
-                        0.85,
-                    );
-                }
-            }
             if let Some(sr) = find_window_rect(ew, "StaticScoreMark", w, h) {
+                let sy = sr.y + ((sr.h - 18.0).max(0.0)) * 0.5;
                 ui.text_at_size(
                     sr.x,
-                    sr.y,
+                    sy,
                     18.0,
                     1.0,
                     0.92,
@@ -2817,19 +2706,9 @@ fn render_settlement_overlay(
                     );
                 }
             }
-            return draw_button(
-                ui,
-                w * 0.5 - 70.0,
-                h - 52.0,
-                140.0,
-                30.0,
-                "继续 [Enter]",
-                mx,
-                my,
-                clicked,
-                true,
-                true,
-            );
+            // Original `CombatEndingWindow.xml` has no "Continue" button; clicking anywhere
+            // (or pressing Enter/Space) dismisses the settlement overlay.
+            return clicked;
         }
     }
 
