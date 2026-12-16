@@ -450,25 +450,56 @@ impl BattleSettlement {
                 let mut new_level = old_level;
                 let total_exp = pre_exp + exp_gain;
                 while new_level < 99 {
-                    let Some(next_row) = gameplay.levels.get(&(role, new_level + 1)) else {
+                    // `pal4_dump.exe` `0x4e9580`: `UpgradeData[role, L].CA_EXPERIENCE` is the
+                    // upper EXP bound of level `L` (threshold to advance to `L + 1`).
+                    let Some(cur_row) = gameplay.levels.get(&(role, new_level)) else {
                         break;
                     };
-                    if total_exp >= next_row.experience && next_row.experience > 0 {
+                    if !gameplay.levels.contains_key(&(role, new_level + 1)) {
+                        break;
+                    }
+                    if total_exp >= cur_row.experience && cur_row.experience > 0 {
                         new_level += 1;
                     } else {
                         break;
                     }
                 }
-                let p = state.player_mut(role);
-                p.experience = total_exp;
+                {
+                    let p = state.player_mut(role);
+                    p.experience = total_exp;
+                }
                 if new_level > old_level {
-                    p.level = new_level;
+                    // `pal4_dump.exe` `0x580800`: replace base stats from `UpgradeData[role, new_level]`
+                    // while preserving the 5 elemental affinities, then recalculate equipment/forging/
+                    // magic bonuses (`vt[+0x114]`) and refill HP/MP to the new effective maxima.
                     if let Some(lvl_def) = gameplay.levels.get(&(role, new_level)) {
-                        p.max_hp = lvl_def.stats.integer("CA_MAX_HP").max(p.max_hp);
-                        p.max_mp = lvl_def.stats.integer("CA_MAX_MP").max(p.max_mp);
+                        let p = state.player_mut(role);
+                        let previous = p.base_stats.clone();
+                        p.base_stats = lvl_def.stats.clone();
+                        for name in [
+                            "EFE_WATER",
+                            "EFE_FIRE",
+                            "EFE_THUNDER",
+                            "EFE_AIR",
+                            "EFE_EARTH",
+                        ] {
+                            p.base_stats
+                                .integers
+                                .insert(name.to_string(), previous.integer(name));
+                        }
+                        p.level = new_level;
+                        if state.recalculate_player(role, gameplay).is_err() {
+                            let p = state.player_mut(role);
+                            p.max_hp = lvl_def.stats.integer("CA_MAX_HP").max(p.max_hp);
+                            p.max_mp = lvl_def.stats.integer("CA_MAX_MP").max(p.max_mp);
+                        }
+                        let p = state.player_mut(role);
                         p.hp = p.max_hp;
                         p.mp = p.max_mp;
+                    } else {
+                        state.player_mut(role).level = new_level;
                     }
+                    let p = state.player_mut(role);
                     if role < 4 {
                         for stunt in gameplay.stunts.values() {
                             let req = stunt.level_limits[role];
@@ -672,14 +703,26 @@ mod tests {
         use crate::openpal4::gameplay::{CharacterStats, LevelDefinition, StuntDefinition};
 
         let mut gp = GameplayCatalog::default();
-        let mut lvl_stats = CharacterStats::default();
-        lvl_stats.integers.insert("CA_MAX_HP".to_string(), 250);
-        lvl_stats.integers.insert("CA_MAX_MP".to_string(), 80);
+        let mut lvl1_stats = CharacterStats::default();
+        lvl1_stats.integers.insert("CA_MAX_HP".to_string(), 200);
+        lvl1_stats.integers.insert("CA_MAX_MP".to_string(), 50);
+        lvl1_stats.integers.insert("CA_PHY_ATTACK".to_string(), 20);
+        gp.levels.insert(
+            (0, 1),
+            LevelDefinition {
+                experience: 100,
+                stats: lvl1_stats,
+            },
+        );
+        let mut lvl2_stats = CharacterStats::default();
+        lvl2_stats.integers.insert("CA_MAX_HP".to_string(), 250);
+        lvl2_stats.integers.insert("CA_MAX_MP".to_string(), 80);
+        lvl2_stats.integers.insert("CA_PHY_ATTACK".to_string(), 32);
         gp.levels.insert(
             (0, 2),
             LevelDefinition {
-                experience: 100,
-                stats: lvl_stats,
+                experience: 250,
+                stats: lvl2_stats,
             },
         );
         gp.stunts.insert(
@@ -846,42 +889,221 @@ mod tests {
         assert_eq!(sett_quick.money_gained, 100);
         assert!(sett_quick.grade_bonus_items.is_empty());
 
-        // Verify `pre_exp_per_role` + `ending_exp_display` match `pal4_dump.exe` `0x54738e..0x5473d8`:
-        // `need_exp = getLevelExp(role, cur_level + 1) - (pre_exp + shown_exp)` rather than subtracting
-        // `cur_level` base EXP.
+        // Verify `pre_exp_per_role` + `ending_exp_display` match `pal4_dump.exe` `0x54738e..0x5473d8`
+        // + `0x4e97f0`: `getLevelExp(role, cur_level + 1)` looks up `UpgradeData[role, cur_level].CA_EXPERIENCE`.
         assert_eq!(sett.pre_exp_per_role.get(&0).copied(), Some(0));
         let mut gp_roll = GameplayCatalog::default();
         gp_roll.levels.insert(
             (0, 1),
-            LevelDefinition {
-                experience: 0,
-                stats: CharacterStats::default(),
-            },
-        );
-        gp_roll.levels.insert(
-            (0, 2),
             LevelDefinition {
                 experience: 1000,
                 stats: CharacterStats::default(),
             },
         );
         gp_roll.levels.insert(
-            (0, 3),
+            (0, 2),
             LevelDefinition {
                 experience: 2500,
                 stats: CharacterStats::default(),
             },
         );
-        // Mid-level: pre_exp=600, shown_exp=100 -> cur_exp=700 -> Lv.1, need_exp=300 (not 900).
+        gp_roll.levels.insert(
+            (0, 3),
+            LevelDefinition {
+                experience: 5000,
+                stats: CharacterStats::default(),
+            },
+        );
+        // Mid-level: pre_exp=600, shown_exp=100 -> cur_exp=700 -> Lv.1, need_exp=300 (1000 - 700).
         assert_eq!(
             super::super::ui::ending_exp_display(&gp_roll, 0, 1, 600, 100),
             (1, 300)
         );
-        // Crossing Lv.2 threshold during rollout: pre_exp=600, shown_exp=500 -> cur_exp=1100 -> Lv.2, need_exp=1400.
+        // Crossing Lv.2 threshold during rollout: pre_exp=600, shown_exp=500 -> cur_exp=1100 -> Lv.2, need_exp=1400 (2500 - 1100).
         assert_eq!(
             super::super::ui::ending_exp_display(&gp_roll, 0, 1, 600, 500),
             (2, 1400)
         );
+    }
+
+    #[test]
+    fn level_up_recalculates_base_stats_equipment_bonuses_and_preserves_affinities() {
+        use crate::openpal4::gameplay::{
+            CharacterStats, EquipmentDefinition, EquipmentType, LevelDefinition,
+        };
+
+        let mut gp = GameplayCatalog::default();
+        let mut lvl1 = CharacterStats::default();
+        lvl1.integers.insert("CA_MAX_HP".to_string(), 200);
+        lvl1.integers.insert("CA_MAX_MP".to_string(), 40);
+        lvl1.integers.insert("CA_PHY_ATTACK".to_string(), 20);
+        gp.levels.insert(
+            (0, 1),
+            LevelDefinition {
+                experience: 54,
+                stats: lvl1.clone(),
+            },
+        );
+        let mut lvl2 = CharacterStats::default();
+        lvl2.integers.insert("CA_MAX_HP".to_string(), 260);
+        lvl2.integers.insert("CA_MAX_MP".to_string(), 65);
+        lvl2.integers.insert("CA_PHY_ATTACK".to_string(), 35);
+        gp.levels.insert(
+            (0, 2),
+            LevelDefinition {
+                experience: 150,
+                stats: lvl2,
+            },
+        );
+        let mut armor_stats = CharacterStats::default();
+        armor_stats.integers.insert("CA_MAX_HP".to_string(), 120);
+        armor_stats.integers.insert("CA_PHY_ATTACK".to_string(), 10);
+        gp.equipment.insert(
+            3601,
+            EquipmentDefinition {
+                id: 3601,
+                kind: EquipmentType::Body,
+                name: "青铜甲".to_string(),
+                description: String::new(),
+                model: String::new(),
+                texture: String::new(),
+                level_limits: [1, 1, 1, 1],
+                price: 0,
+                skill_id: 0,
+                forge_potential: 1,
+                ling_info: String::new(),
+                stats: armor_stats,
+            },
+        );
+        let gameplay = Rc::new(gp);
+
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            2600,
+            MonsterDefinition {
+                id: 2600,
+                name: "山猪".to_string(),
+                experience: 60,
+                count_for_stats: true,
+                ..Default::default()
+            },
+        );
+        let p0 = Combatant {
+            id: 0,
+            side: CombatSide::Player,
+            slot: 0,
+            role_slot: Some(0),
+            monster_id: None,
+            name: "云天河".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 0,
+            hp: 50,
+            mp: 10,
+            rage: 0,
+            atb_progress: 0.0,
+            action_count: 1,
+            pending_extra_attacks: 0,
+            stats: CombatantStats {
+                level: 1,
+                max_hp: 320,
+                max_mp: 40,
+                ..Default::default()
+            },
+            statuses: Vec::new(),
+            defending: false,
+            fled: false,
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            physical_atk_range: 0,
+            experience_reward: 0,
+            atk_added_rage: 5,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 1,
+            took_damage: false,
+        };
+        let e0 = Combatant {
+            id: 1,
+            side: CombatSide::Enemy,
+            slot: 0,
+            role_slot: None,
+            monster_id: Some(2600),
+            name: "山猪".to_string(),
+            model: String::new(),
+            is_boss: false,
+            ai_type: 1,
+            hp: 0,
+            mp: 0,
+            rage: 0,
+            atb_progress: 0.0,
+            action_count: 0,
+            pending_extra_attacks: 0,
+            stats: CombatantStats {
+                level: 1,
+                max_hp: 10,
+                ..Default::default()
+            },
+            statuses: Vec::new(),
+            defending: false,
+            fled: false,
+            magics: Vec::new(),
+            stunts: Vec::new(),
+            equip_skills: Vec::new(),
+            equipped_weapon: None,
+            physical_atk_range: 0,
+            experience_reward: 60,
+            atk_added_rage: 0,
+            stealable_item_id: 0,
+            stealable_item_count: 0,
+            stealable_money: 0,
+            acted_count: 0,
+            took_damage: false,
+        };
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::clone(&gameplay),
+            Rc::new(catalog),
+            vec![p0, e0],
+            BattleConfig::default(),
+        );
+        sim.phase = crate::openpal4::combat::BattlePhase::Ended(BattleOutcome::Victory);
+
+        let mut state = Pal4PersistentState::new("PAL4".to_string());
+        {
+            let p = state.player_mut(0);
+            p.level = 1;
+            p.base_stats = lvl1;
+            p.base_stats.integers.insert("EFE_FIRE".to_string(), 15);
+            p.equipment.body = Some(3601);
+        }
+        state.recalculate_player(0, &gameplay).unwrap();
+        assert_eq!(state.player(0).unwrap().max_hp, 320);
+
+        let mut sett = BattleSettlement::compute(&mut sim);
+        sett.apply_to_persistent_state(&sim, &mut state, &gameplay);
+
+        let p = state.player(0).unwrap();
+        assert_eq!(
+            p.level, 2,
+            "60 EXP >= Lv1 threshold (54) must level up to 2"
+        );
+        assert_eq!(
+            p.effective_stats.integer("CA_PHY_ATTACK"),
+            45,
+            "Lv2 base ATK (35) + equipped body ATK (10)"
+        );
+        assert_eq!(
+            p.effective_stats.integer("EFE_FIRE"),
+            15,
+            "elemental affinities must be preserved across level-up"
+        );
+        assert_eq!(p.max_hp, 380, "Lv2 base max_hp (260) + body bonus (120)");
+        assert_eq!(p.hp, 380, "HP refilled to new effective max_hp");
+        assert_eq!(p.max_mp, 65);
+        assert_eq!(p.mp, 65, "MP refilled to new effective max_mp");
     }
 
     #[test]

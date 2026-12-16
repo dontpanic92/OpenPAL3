@@ -2849,7 +2849,8 @@ fn render_mid_battle_dialogue(
 }
 
 /// Computes `(display_level, need_exp)` for a role during the `CombatEndingWindow` EXP rollout,
-/// matching `pal4_dump.exe` `0x54738e..0x5473d8` (`getLevelExp(role_id, cur_level + 1) - cur_exp`).
+/// matching `pal4_dump.exe` `0x54738e..0x5473d8` + `0x4e97f0`: `getLevelExp(role_id, cur_level + 1)`
+/// subtracts 1 (`lea edi, [ecx - 1]`) and returns `UpgradeData[role, cur_level].CA_EXPERIENCE`.
 pub fn ending_exp_display(
     gameplay: &crate::openpal4::gameplay::GameplayCatalog,
     role_slot: usize,
@@ -2860,10 +2861,13 @@ pub fn ending_exp_display(
     let cur_exp = pre_exp.saturating_add(shown_exp.max(0));
     let mut cur_level = old_level.max(1);
     while cur_level < 99 {
-        let Some(next_row) = gameplay.levels.get(&(role_slot, cur_level + 1)) else {
+        let Some(cur_row) = gameplay.levels.get(&(role_slot, cur_level)) else {
             break;
         };
-        if next_row.experience > 0 && cur_exp >= next_row.experience {
+        if !gameplay.levels.contains_key(&(role_slot, cur_level + 1)) {
+            break;
+        }
+        if cur_row.experience > 0 && cur_exp >= cur_row.experience {
             cur_level += 1;
         } else {
             break;
@@ -2871,7 +2875,7 @@ pub fn ending_exp_display(
     }
     let next_req = gameplay
         .levels
-        .get(&(role_slot, cur_level + 1))
+        .get(&(role_slot, cur_level))
         .map(|r| r.experience)
         .unwrap_or(0);
     let need_exp = (next_req - cur_exp).max(0);
