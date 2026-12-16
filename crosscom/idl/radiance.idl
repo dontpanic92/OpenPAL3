@@ -412,6 +412,7 @@ interface IAnimationEventObserver: IUnknown {
 [uuid(77d1815c-7042-4e4c-b849-440c75363dec)]
 interface IRayCaster: IUnknown {
     float? cast_aa_ny(float ox, float oy, float oz);
+    float? cast_ray(float ox, float oy, float oz, float dx, float dy, float dz);
 }
 
 [uuid(509149f3-51fc-4faa-ac3a-f84ca272c506)]

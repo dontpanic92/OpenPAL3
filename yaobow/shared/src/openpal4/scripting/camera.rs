@@ -6,7 +6,7 @@ use crate::{
     utils,
 };
 
-use super::{get_str, Pal4FunctionState};
+use super::{Pal4FunctionState, get_str};
 use crate::openpal4::vm_context::Pal4VmContext;
 
 pub(super) fn camera_ctrl_ypr(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -62,7 +62,11 @@ pub(super) fn camera_set_mode(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4
 }
 
 pub(super) fn camera_set_collide(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _collide: i32);
+    as_params!(vm, collide: i32);
+    vm.vm_context
+        .session_handle()
+        .borrow()
+        .set_camera_collide_enabled(collide & 0xff != 0);
     Pal4FunctionState::Completed
 }
 
@@ -86,7 +90,11 @@ pub(super) fn camera_set_dist_opt_enable(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_enable_dist_opt :i32);
+    as_params!(vm, enable_dist_opt: i32);
+    vm.vm_context
+        .session_handle()
+        .borrow()
+        .set_camera_dist_opt_enabled(enable_dist_opt & 0xff != 0);
     Pal4FunctionState::Completed
 }
 
@@ -141,10 +149,23 @@ pub(super) fn camera_run_single(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
 }
 
 pub(super) fn camera_run_circle(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_run_circle :i32);
-    log::warn!("giCameraRunCircle: not implemented");
-    vm.set_ret_value(1);
-    Pal4FunctionState::Completed
+    as_params!(vm, sync: i32);
+    let started = vm.vm_context.start_camera_circle();
+    vm.set_ret_value(if started { 1 } else { 0 });
+    if sync & 0xff != 0 && started && vm.vm_context.camera_running() {
+        let generation = vm.vm_context.camera_run_generation();
+        Pal4FunctionState::Yield(Box::new(move |vm, _| {
+            if vm.vm_context.camera_generation_running(generation)
+                && !vm.vm_context().fast_forward()
+            {
+                ContinuationState::Loop
+            } else {
+                ContinuationState::Completed
+            }
+        }))
+    } else {
+        Pal4FunctionState::Completed
+    }
 }
 
 pub(super) fn camera_wait(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

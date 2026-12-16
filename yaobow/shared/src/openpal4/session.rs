@@ -25,7 +25,7 @@ use radiance_scripting::services::texture_cache::ImguiTextureCache;
 
 use super::combat::{BattleConfig, BattleOutcome, BattleSettlement};
 use super::gameplay::GameplayCatalog;
-use super::states::persistent_state::{Pal4PersistentState, PAL4_APP_NAME};
+use super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
 
 /// Staged combat parameters accumulated by `giAddCombatMonster` and
 /// `giConfigCombat*` syscalls prior to `giStartCombat(combat_scene)`.
@@ -198,6 +198,10 @@ pub struct Pal4SessionTransient {
     /// battle (including chained groups), consumed by Story mode on
     /// reactivation to hide/cooldown them.
     completed_encounter_monsters: RefCell<Option<(Vec<String>, BattleOutcome)>>,
+    /// Inverted so `Default` enables camera obstruction collision (`giCameraSetCollide`).
+    camera_collide_disabled: Cell<bool>,
+    /// Inverted so `Default` enables camera distance optimization (`giCameraSetDistOptEnable`).
+    camera_dist_opt_disabled: Cell<bool>,
 }
 
 /// One active PAL4 playthrough. Owns the serializable game progress and
@@ -235,6 +239,22 @@ impl Pal4Session {
 
     pub(crate) fn bind_camera_input(&self, input: &Rc<Cell<bool>>) {
         self.transient.camera_input.replace(Rc::downgrade(input));
+    }
+
+    pub fn camera_collide_enabled(&self) -> bool {
+        !self.transient.camera_collide_disabled.get()
+    }
+
+    pub fn set_camera_collide_enabled(&self, enabled: bool) {
+        self.transient.camera_collide_disabled.set(!enabled);
+    }
+
+    pub fn camera_dist_opt_enabled(&self) -> bool {
+        !self.transient.camera_dist_opt_disabled.get()
+    }
+
+    pub fn set_camera_dist_opt_enabled(&self, enabled: bool) {
+        self.transient.camera_dist_opt_disabled.set(!enabled);
     }
 
     pub(crate) fn reward_busy(&self) -> bool {

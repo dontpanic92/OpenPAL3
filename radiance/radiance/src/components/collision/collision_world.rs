@@ -305,6 +305,22 @@ impl IRayCasterImpl for WorldRayCaster {
             )
             .min_by(f32::total_cmp)
     }
+
+    fn cast_ray(&self, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32) -> Option<f32> {
+        let origin = Vec3::new(ox, oy, oz);
+        let direction = Vec3::new(dx, dy, dz);
+        self.caster
+            .borrow()
+            .cast_ray(&origin, &direction)
+            .into_iter()
+            .chain(
+                self.dynamic_colliders
+                    .borrow()
+                    .iter()
+                    .filter_map(|collider| collider.cast_ray(&origin, &direction)),
+            )
+            .min_by(f32::total_cmp)
+    }
 }
 
 #[cfg(test)]
@@ -503,5 +519,44 @@ mod tests {
                 .nearest_proximity_trigger(&Vec3::new(50.0, 0.0, 0.0))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn world_ray_caster_cast_ray_hits_static_and_dynamic_walls() {
+        let world_com = CollisionWorldComponent::create();
+        let world = world_com.inner::<CollisionWorldComponent>();
+
+        let static_cube = crate::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        static_cube
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0.0, 0.0, 50.0));
+        static_cube.update_world_transform(&Transform::new());
+        world.attach_collider(&static_cube);
+
+        let dyn_cube = crate::debug::create_box_entity(Rc::new(UnrenderedFactory));
+        dyn_cube
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0.0, 0.0, 25.0));
+        assert!(world.attach_dynamic_collider(&dyn_cube));
+
+        let caster = world.floor_ray_caster();
+
+        // Dynamic cube centered at z=25 (half-extent 3 -> front face at z=22) is hit first.
+        let hit = caster
+            .cast_ray(0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("should hit dynamic cube");
+        assert!((hit - 22.0).abs() < 1e-3, "expected ~22.0, got {hit}");
+
+        // Disabling the dynamic cube falls through to the static cube at z=50 (front face z=47).
+        dyn_cube.set_enabled(false);
+        let hit = caster
+            .cast_ray(0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+            .expect("should hit static cube");
+        assert!((hit - 47.0).abs() < 1e-3, "expected ~47.0, got {hit}");
+
+        // Ray pointing away hits nothing.
+        assert!(caster.cast_ray(0.0, 0.0, 0.0, 0.0, 0.0, -1.0).is_none());
     }
 }

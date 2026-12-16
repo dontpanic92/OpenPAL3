@@ -360,9 +360,39 @@ pub struct[openpal4.IPal4ActorController] Pal4PartyController(
         // --- Camera composition (see original Rust transform chain).
         let cr: float = cos(rotation);
         let sr: float = sin(rotation);
-        let cam_x: float = distance * (cr + sr) + tx;
-        let cam_y: float = height + ty;
-        let cam_z: float = distance * (cr - sr) + tz;
+        let mut cam_x: float = distance * (cr + sr) + tx;
+        let mut cam_y: float = height + ty;
+        let mut cam_z: float = distance * (cr - sr) + tz;
+
+        // Pull camera forward when scene geometry obstructs line-of-sight.
+        if self.game_ctx.camera_collide_enabled() {
+            let oy: float = ty + 60.0;
+            let rdx: float = cam_x - tx;
+            let rdy: float = cam_y - oy;
+            let rdz: float = cam_z - tz;
+            let ray_len: float = sqrt(rdx * rdx + rdy * rdy + rdz * rdz);
+            if ray_len > 40.0 {
+                let inv_len: float = 1.0 / ray_len;
+                let hit_opt: ?float = self.ray_caster.cast_ray(
+                    tx, oy, tz,
+                    rdx * inv_len, rdy * inv_len, rdz * inv_len,
+                );
+                if hit_opt != null {
+                    let hit: float = hit_opt!;
+                    if hit > 0.0 && hit < ray_len {
+                        let mut clamped: float = hit - 12.0;
+                        if clamped < 40.0 { clamped = 40.0; }
+                        if clamped < ray_len {
+                            let scale: float = clamped * inv_len;
+                            cam_x = tx + rdx * scale;
+                            cam_y = oy + rdy * scale;
+                            cam_z = tz + rdz * scale;
+                        }
+                    }
+                }
+            }
+        }
+
         self.camera.set_position(cam_x, cam_y, cam_z);
         self.camera.look_at(tx, ty, tz);
         self.game_ctx.set_camera_target(tx, ty, tz);

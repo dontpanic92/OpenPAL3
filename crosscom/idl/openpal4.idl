@@ -328,6 +328,7 @@ interface IPal4GameContext: IUnknown {
     int current_leader();
     bool menu_input_blocked();
     bool camera_follow_enabled();
+    bool camera_collide_enabled();
     float camera_orbit_rotation();
     float camera_orbit_height();
     float camera_orbit_distance();

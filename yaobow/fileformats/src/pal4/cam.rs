@@ -55,6 +55,15 @@ pub struct CameraOrbitTarget {
 }
 
 impl CameraData {
+    pub fn name(&self) -> Option<String> {
+        let bytes = if self.name.data().last() == Some(&0) {
+            &self.name.data()[..self.name.data().len() - 1]
+        } else {
+            self.name.data()
+        };
+        std::str::from_utf8(bytes).ok().map(str::to_owned)
+    }
+
     pub fn get_look_at(&self) -> [f32; 3] {
         self.look_at
     }

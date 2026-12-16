@@ -150,6 +150,7 @@ pub struct Pal4VmContext {
     voice_source: Option<Box<dyn AudioMemorySource>>,
     camera_data: Option<CameraDataFile>,
     camera_run: Option<CameraRun>,
+    camera_run_queue: std::collections::VecDeque<String>,
     camera_run_generation: u64,
     object_camera: Option<ObjectCameraTask>,
     traversal_controller: Option<TraversalRun>,
@@ -284,6 +285,7 @@ impl Pal4VmContext {
             voice_source: None,
             camera_data: None,
             camera_run: None,
+            camera_run_queue: std::collections::VecDeque::new(),
             camera_run_generation: 0,
             object_camera: None,
             traversal_controller: None,
@@ -2066,8 +2068,38 @@ impl Pal4VmContext {
     fn replace_camera_run(&mut self, run: Option<CameraRun>) {
         self.cancel_traversal_controller();
         self.object_camera = None;
+        self.camera_run_queue.clear();
         self.camera_run_generation = self.camera_run_generation.wrapping_add(1);
         self.camera_run = run;
+    }
+
+    pub fn start_camera_circle(&mut self) -> bool {
+        let names: Vec<String> = self
+            .camera_data
+            .as_ref()
+            .map(|data| {
+                data.entries()
+                    .iter()
+                    .filter_map(|entry| entry.name())
+                    .filter(|name| !name.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() {
+            return false;
+        }
+        self.replace_camera_run(None);
+        self.camera_run_queue.extend(names);
+        self.advance_camera_run_queue();
+        true
+    }
+
+    fn advance_camera_run_queue(&mut self) {
+        while let Some(name) = self.camera_run_queue.pop_front() {
+            if self.start_camera_run_inner(&name, false) {
+                return;
+            }
+        }
     }
 
     pub(crate) fn camera_run_generation(&self) -> u64 {
@@ -2082,6 +2114,10 @@ impl Pal4VmContext {
     /// async animation is now in flight; false if the camera was snapped
     /// (instant flag, missing data, or fewer than 2 keyframes).
     pub fn start_camera_run(&mut self, name: &str) -> bool {
+        self.start_camera_run_inner(name, true)
+    }
+
+    fn start_camera_run_inner(&mut self, name: &str, replace_generation: bool) -> bool {
         log::debug!("start_camera_run: {}", name);
         let Some(data) = self.camera_data.as_ref() else {
             return false;
@@ -2098,7 +2134,11 @@ impl Pal4VmContext {
             .orbit_target()
             .and_then(|target| self.orbit_camera_run(target, raw_duration))
         {
-            self.replace_camera_run(Some(run));
+            if replace_generation {
+                self.replace_camera_run(Some(run));
+            } else {
+                self.camera_run = Some(run);
+            }
             return true;
         }
         let mut keyframes: Vec<Vec3> = camera_data
@@ -2125,13 +2165,21 @@ impl Pal4VmContext {
                 .chain(keyframes.iter().flat_map(|v| [v.x, v.y, v.z]))
                 .all(f32::is_finite)
         {
-            self.replace_camera_run(None);
+            if replace_generation {
+                self.replace_camera_run(None);
+            } else {
+                self.camera_run = None;
+            }
             return false;
         }
 
         if camera_data.is_instant() || raw_duration <= 0.0 {
             snap_to(self, *keyframes.last().unwrap());
-            self.replace_camera_run(None);
+            if replace_generation {
+                self.replace_camera_run(None);
+            } else {
+                self.camera_run = None;
+            }
             return false;
         }
 
@@ -2178,7 +2226,7 @@ impl Pal4VmContext {
         }
 
         self.persistent_state_mut().set_camera_target(Some(look_at));
-        self.replace_camera_run(Some(CameraRun {
+        let run = CameraRun {
             waypoints: keyframes,
             segment_lengths,
             total_length,
@@ -2186,7 +2234,12 @@ impl Pal4VmContext {
             elapsed: 0.0,
             duration,
             orbit: None,
-        }));
+        };
+        if replace_generation {
+            self.replace_camera_run(Some(run));
+        } else {
+            self.camera_run = Some(run);
+        }
         true
     }
 
@@ -2225,6 +2278,7 @@ impl Pal4VmContext {
 
         if run.elapsed >= run.duration {
             self.camera_run = None;
+            self.advance_camera_run_queue();
         }
     }
 
@@ -3356,5 +3410,22 @@ mod tests {
         // Dashes are not extension separators.
         assert_eq!(normalize_track_name("p01-1"), "p01-1");
         assert_eq!(normalize_track_name("WA15"), "wa15");
+    }
+
+    #[test]
+    fn camera_collide_and_dist_opt_default_enabled_and_toggle() {
+        use crate::openpal4::session::Pal4Session;
+
+        let session = Pal4Session::new();
+        assert!(session.camera_collide_enabled());
+        assert!(session.camera_dist_opt_enabled());
+        session.set_camera_collide_enabled(false);
+        session.set_camera_dist_opt_enabled(false);
+        assert!(!session.camera_collide_enabled());
+        assert!(!session.camera_dist_opt_enabled());
+        session.set_camera_collide_enabled(true);
+        session.set_camera_dist_opt_enabled(true);
+        assert!(session.camera_collide_enabled());
+        assert!(session.camera_dist_opt_enabled());
     }
 }

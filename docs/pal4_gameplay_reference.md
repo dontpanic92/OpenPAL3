@@ -5408,6 +5408,30 @@ empty/multiple/unsupported CAM rejection and M14 compound rejection.
 PAL4-only all-target checks, formatting and release build pass using the
 existing prebuilt native dependencies.
 
+### Camera collision, distance optimization, and circle playback
+
+Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
+
+- **`giCameraSetCollide(bool)` (`0x005d3f20`):** writes `(collide == 1)` to
+  `[cam + 0x1a8]` on both camera controllers (`0x8be8c0` / `0x8be8c4`). Stored
+  in transient session state (enabled by default) and exposed to p7 via
+  `IPal4GameContext::camera_collide_enabled()`. When enabled,
+  `actor_controller.p7` casts a ray from the leader's focus height (`ty + 60`)
+  to the desired camera position via `IRayCaster::cast_ray(...)` (backed by
+  `WorldRayCaster` across static and enabled dynamic colliders) and pulls the
+  camera forward (`hit - 12`, minimum distance `40`) on obstruction.
+- **`giCameraSetDistOptEnable(bool)` (`0x005d4770` -> `0x00662a00`):** writes
+  `enable & 0xff` to `[render_ctx + 4]`. Stored in transient session state
+  (enabled by default).
+- **`giCameraRunCircle(bool)` (`0x005e3bc0..0x005e3d37`):** returns `0` if no
+  prepared `.cam` entry exists; otherwise clears the camera queue, enqueues
+  every `CameraData` entry in file order, starts playback, returns `1`, and
+  yields until the entire sequence completes when `sync != 0`. In `vm_context`,
+  `start_camera_circle` bumps `camera_run_generation` once and drains
+  `camera_run_queue` sequentially without bumping the generation between
+  tracks, keeping sync waits stable across all entries.
+
+
 Final-release live checks pass all four original M08 programs with20
 independently computed trajectory samples each, exact endpoints, pause,
 manual movement/camera/menu suppression, preset autoseek, unchanged durable

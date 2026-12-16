@@ -35,6 +35,11 @@ impl IRayCasterImpl for ScriptRayCaster {
         self.inner
             .cast_aaray(&Vec3::new(ox, oy, oz), AARayDirection::NY)
     }
+
+    fn cast_ray(&self, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32) -> Option<f32> {
+        self.inner
+            .cast_ray(&Vec3::new(ox, oy, oz), &Vec3::new(dx, dy, dz))
+    }
 }
 
 /// Convenience wrapper mirroring the `wrap_<i>` family from the

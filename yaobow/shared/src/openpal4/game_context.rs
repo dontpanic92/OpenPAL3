@@ -91,6 +91,13 @@ impl IPal4GameContextImpl for Pal4GameContext {
         })
     }
 
+    fn camera_collide_enabled(&self) -> bool {
+        self.session
+            .borrow()
+            .upgrade()
+            .map_or(true, |session| session.borrow().camera_collide_enabled())
+    }
+
     fn set_camera_target(&self, x: f32, y: f32, z: f32) {
         if let Some(session) = self.session.borrow().upgrade() {
             let mut session = session.borrow_mut();
