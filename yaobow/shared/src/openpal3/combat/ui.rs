@@ -803,12 +803,19 @@ impl BattleUi {
         let name = actor.role_id.and_then(|id| skin.role_name(id));
         let model = &self.models[slot];
         let concealed = slot >= 5 && (model.starts_with('B') || model.starts_with('b'));
+        let force_name = slot == 10 && commands.battle().must_fail();
         let text = super::target_label::text(
             actor.vitals.current.hp,
             actor.vitals.maximum.hp,
             concealed,
+            force_name,
             name,
         )?;
+        let mut anchor = anchor;
+        // Native PAL3A (0x4fdc8d..0x4fdcb5): transformed slot 0 lifts target label Y by +16.
+        if commands.battle().game() == crate::GameType::PAL3A && slot == 0 && actor.transformed {
+            anchor.y += 16.;
+        }
         let position = super::target_label::position(camera, size, anchor, slot, self.now, &text)?;
         Some((text, position))
     }

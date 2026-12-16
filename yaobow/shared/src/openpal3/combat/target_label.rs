@@ -52,8 +52,17 @@ pub(super) fn anchor(min: Vec3, max: Vec3, transform: &Mat44, role: Option<u32>)
     finite(point).then_some(point)
 }
 
-pub(super) fn text(hp: i32, maximum: i32, concealed: bool, name: Option<&str>) -> Option<String> {
-    if concealed && hp > maximum / 4 {
+pub(super) fn text(
+    hp: i32,
+    maximum: i32,
+    concealed: bool,
+    force_name: bool,
+    name: Option<&str>,
+) -> Option<String> {
+    // Native PAL3 (0x509cf0..0x509d15) and PAL3A (0x4fd048..0x4fd06a):
+    // slot 10 during a must-fail battle always displays the enemy name,
+    // regardless of boss-prefix or the 25% HP threshold.
+    if force_name || (concealed && hp > maximum / 4) {
         name.map(str::to_owned)
     } else {
         Some(format!("{hp}/{maximum}"))
@@ -138,6 +147,33 @@ pub(super) fn draw(ui: &imgui::Ui, text: &str, position: [i32; 2]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_label_text_hides_hp_for_must_fail_slot10_and_healthy_bosses() {
+        // Must-fail slot 10 always shows name, even at low HP and without boss prefix.
+        assert_eq!(
+            text(10, 1000, false, true, Some("重楼")).as_deref(),
+            Some("重楼")
+        );
+        assert_eq!(
+            text(250, 1000, true, true, Some("重楼")).as_deref(),
+            Some("重楼")
+        );
+        // Normal boss (>25% HP hides HP; <=25% HP reveals HP).
+        assert_eq!(
+            text(251, 1000, true, false, Some("镇狱明王")).as_deref(),
+            Some("镇狱明王")
+        );
+        assert_eq!(
+            text(250, 1000, true, false, Some("镇狱明王")).as_deref(),
+            Some("250/1000")
+        );
+        // Ordinary enemy always shows HP.
+        assert_eq!(
+            text(100, 100, false, false, Some("妖")).as_deref(),
+            Some("100/100")
+        );
+    }
 
     #[test]
     fn enemy_status_rects_pack_stat_mods_at_24px_and_conditions_at_20px() {
@@ -266,12 +302,24 @@ mod tests {
 
     #[test]
     fn concealed_hp_reveals_at_truncated_quarter() {
-        assert_eq!(text(26, 100, true, Some("boss")).as_deref(), Some("boss"));
-        assert_eq!(text(25, 100, true, Some("boss")).as_deref(), Some("25/100"));
-        assert_eq!(text(25, 99, true, Some("boss")).as_deref(), Some("boss"));
-        assert_eq!(text(24, 99, true, Some("boss")).as_deref(), Some("24/99"));
-        assert_eq!(text(26, 100, false, None).as_deref(), Some("26/100"));
-        assert_eq!(text(26, 100, true, None), None);
+        assert_eq!(
+            text(26, 100, true, false, Some("boss")).as_deref(),
+            Some("boss")
+        );
+        assert_eq!(
+            text(25, 100, true, false, Some("boss")).as_deref(),
+            Some("25/100")
+        );
+        assert_eq!(
+            text(25, 99, true, false, Some("boss")).as_deref(),
+            Some("boss")
+        );
+        assert_eq!(
+            text(24, 99, true, false, Some("boss")).as_deref(),
+            Some("24/99")
+        );
+        assert_eq!(text(26, 100, false, false, None).as_deref(), Some("26/100"));
+        assert_eq!(text(26, 100, true, false, None), None);
     }
 
     #[test]
@@ -348,6 +396,7 @@ mod tests {
                 case["hp"].as_i64().unwrap() as i32,
                 case["maximum"].as_i64().unwrap() as i32,
                 slot >= 5 && case["conceal"].as_bool().unwrap(),
+                slot == 10 && case["must_fail"].as_bool().unwrap_or(false),
                 case["name"].as_str(),
             )
             .unwrap();

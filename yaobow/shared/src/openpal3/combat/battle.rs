@@ -1043,6 +1043,10 @@ impl BattleState {
         self.must_fail = must_fail;
     }
 
+    pub fn must_fail(&self) -> bool {
+        self.must_fail
+    }
+
     pub(super) fn take_deaths(&mut self) -> [bool; ACTOR_SLOTS] {
         std::mem::take(&mut self.pending_deaths)
     }

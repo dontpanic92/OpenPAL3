@@ -156,7 +156,10 @@ pub enum BattleReturn {
 
 impl BattleReturn {
     fn for_outcome(outcome: BattleOutcome, game_over_enabled: bool, restore_input: bool) -> Self {
-        if outcome != BattleOutcome::Victory && game_over_enabled {
+        // Native PAL3 (0x4f7e09->0x4f7f16->0x4f7f58->0x405a28) and PAL3A
+        // (0x407537..0x40754c) both treat flee (`BattleOutcome::Other` /
+        // `CBCR_FleeOK`) as non-lethal return (`ContinueStory`), never GameOver.
+        if outcome == BattleOutcome::Defeat && game_over_enabled {
             Self::GameOver
         } else {
             Self::ContinueStory { restore_input }
@@ -310,7 +313,9 @@ impl StoryBattleLifecycle {
         if self.phase != StoryPhase::Active {
             return Err(LifecycleError::WrongPhase);
         }
-        self.last_result = outcome == BattleOutcome::Victory;
+        // Native PAL3 (0x4f7f58->0x405a28) and PAL3A (0x407537..0x40754c) set
+        // `last_result = true` for both Victory and FleeOK (`Other`).
+        self.last_result = outcome != BattleOutcome::Defeat;
         self.phase = StoryPhase::AwaitingSettlement(outcome);
         Ok(())
     }
@@ -579,6 +584,31 @@ mod tests {
         assert_eq!(lifecycle.take_return(id).unwrap(), None);
         assert!(lifecycle.suspended());
         assert_eq!(lifecycle.request([0; 6], true), Err(LifecycleError::Busy));
+    }
+
+    #[test]
+    fn flee_outcome_continues_story_even_with_game_over_enabled() {
+        let mut lifecycle = StoryBattleLifecycle::default();
+        let id = lifecycle.request([0, 0, 0, 706, 706, 0], true).unwrap();
+        lifecycle.begin(id).unwrap();
+        lifecycle
+            .finish_presentation(id, BattleOutcome::Other)
+            .unwrap();
+        assert_eq!(lifecycle.script_result(), Some(true));
+        assert_eq!(
+            lifecycle.settle(id, || Ok::<_, ()>(())),
+            Ok(BattleReturn::ContinueStory {
+                restore_input: true,
+            })
+        );
+        assert_eq!(
+            lifecycle.take_return(id).unwrap(),
+            Some(BattleReturn::ContinueStory {
+                restore_input: true,
+            })
+        );
+        assert!(!lifecycle.suspended());
+        assert!(lifecycle.request([0, 0, 0, 706, 0, 0], true).is_ok());
     }
 
     #[test]

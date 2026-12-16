@@ -1212,11 +1212,15 @@ impl BattlePresentationHost {
             if !selected {
                 continue;
             }
-            let role = self
-                .commands
-                .battle()
-                .actor(slot)
-                .and_then(|actor| actor.role_id);
+            let is_pal3a = self.commands.battle().game() == crate::GameType::PAL3A;
+            let role = (!is_pal3a)
+                .then(|| {
+                    self.commands
+                        .battle()
+                        .actor(slot)
+                        .and_then(|actor| actor.role_id)
+                })
+                .flatten();
             if let Some(anchor) = self.arena.label_anchor(slot, role) {
                 self.ui.draw_scene_label(
                     ui,
