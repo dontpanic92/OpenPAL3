@@ -36,7 +36,7 @@ pub(super) struct LogicalRenderPath {
 
     /// Per swapchain image. RAII through `Drop`.
     _offscreen_color_images: Vec<Image>,
-    _offscreen_color_views: Vec<ImageView>,
+    pub(super) offscreen_color_views: Vec<ImageView>,
     _offscreen_depth_images: Vec<Image>,
     _offscreen_depth_views: Vec<ImageView>,
 
@@ -98,7 +98,9 @@ impl LogicalRenderPath {
                 logical_extent.width,
                 logical_extent.height,
                 swapchain_format,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::SAMPLED,
             )?;
             // Transit once to UNDEFINED→COLOR_ATTACHMENT_OPTIMAL is not
             // needed because the offscreen RP uses `initial_layout =
@@ -161,7 +163,7 @@ impl LogicalRenderPath {
             offscreen_render_pass,
             imgui_render_pass,
             _offscreen_color_images: offscreen_color_images,
-            _offscreen_color_views: offscreen_color_views,
+            offscreen_color_views,
             _offscreen_depth_images: offscreen_depth_images,
             _offscreen_depth_views: offscreen_depth_views,
             offscreen_framebuffers,

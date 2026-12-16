@@ -81,6 +81,21 @@ const SKYBOX_ID_NONE: u32 = 0xffff_ffff;
 /// (`\BuildingP5\yingdi\_skybox*.dff`).
 const SKYBOX_ID_RANGE: std::ops::RangeInclusive<u32> = 2001..=2026;
 
+/// Per-map bloom ("Glow") parameters decoded from `envinfo.env` body `0x44..0x59`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct EnvBloom {
+    /// Number of symmetric ping-pong blur iterations at 512×512 (each
+    /// iteration runs two 2×2 bilinear box-blur passes: +0.5 texel then -0.5
+    /// texel). Shipped maps use `1..=6`.
+    pub blur_iterations: u32,
+    /// Additive composite strength (RGB, 0..1) applied when adding the blurred
+    /// glow target back onto the main scene (`D3DRS_BLENDFACTOR`).
+    pub blend_color: [f32; 3],
+    /// Bright-pass threshold `c0` (RGB, 0..1) subtracted before multiplying by
+    /// `c1 = 1 / (1 - c0)` in `glow.psh`.
+    pub threshold: [f32; 3],
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EnvFile {
     /// Ambient light color (RGB, linear 0..1).
@@ -107,6 +122,8 @@ pub struct EnvFile {
     /// the scene's `_skybox*.dff` model, or `0xffffffff` for no skybox.
     /// Use [`EnvFile::skybox_asset_id`] to get a validated `Option`.
     pub skybox_id: u32,
+    /// Per-map bloom ("Glow") parameters when enabled (`body[0x44] == 1`).
+    pub bloom: Option<EnvBloom>,
 }
 
 impl EnvFile {
@@ -136,6 +153,33 @@ impl EnvFile {
             byte(0x33) as f32 / 255.0,
         ];
 
+        // Optional glow/bloom block immediately following the skybox id:
+        //   0x44: u32 has_bloom (0 or 1; when 0, the block is absent)
+        //   0x48..0x4d: fixed header (0x00020000, 0x00)
+        //   0x4d: u32 blur_iterations (1..=6 across all shipped maps)
+        //   0x51: u8[4] blend_color (RGB + pad)
+        //   0x55: u8[4] threshold (RGB + pad)
+        let bloom = if data.len() >= GAMEBOX_HEADER + 0x59 && u(0x44) == 1 {
+            let blur_iterations = u(0x4d).clamp(1, 8);
+            let blend_color = [
+                byte(0x51) as f32 / 255.0,
+                byte(0x52) as f32 / 255.0,
+                byte(0x53) as f32 / 255.0,
+            ];
+            let threshold = [
+                byte(0x55) as f32 / 255.0,
+                byte(0x56) as f32 / 255.0,
+                byte(0x57) as f32 / 255.0,
+            ];
+            Some(EnvBloom {
+                blur_iterations,
+                blend_color,
+                threshold,
+            })
+        } else {
+            None
+        };
+
         Ok(Self {
             ambient: [f(0x00), f(0x04), f(0x08)],
             sun_color: [f(0x0c), f(0x10), f(0x14)],
@@ -145,6 +189,7 @@ impl EnvFile {
             fog_param_a: f(0x38),
             fog_param_b: f(0x3c),
             skybox_id: u(0x40),
+            bloom,
         })
     }
 
@@ -179,7 +224,7 @@ mod tests {
         v.extend_from_slice(&GAMEBOX_MAGIC.to_le_bytes()); // magic
         v.extend_from_slice(&20u32.to_le_bytes()); // version
         v.extend_from_slice(&0u32.to_le_bytes()); // uncompressed size
-        // body starts here (offset 12)
+                                                  // body starts here (offset 12)
         for c in ambient.iter().chain(sun.iter()) {
             v.extend_from_slice(&c.to_le_bytes()); // 0x00..0x18
         }
@@ -284,6 +329,37 @@ mod tests {
         let mut raw = make_env([0.5; 3], [1.0; 3], 0.0, 45.0, [0, 0, 0, 0xff], 0.0, 0.0, 0);
         raw[0] = 0xff;
         assert!(EnvFile::read(&raw).is_err());
+    }
+
+    #[test]
+    fn decodes_bloom_block_when_enabled() {
+        // kuangfengzhai: has_bloom=1, blur_iterations=4, blend=49, threshold=60.
+        let mut raw = make_env(
+            [0.8; 3],
+            [1.0; 3],
+            0.0,
+            45.0,
+            [0, 0, 0, 0xff],
+            0.08,
+            0.82,
+            2003,
+        );
+        raw.extend_from_slice(&1u32.to_le_bytes()); // 0x44 has_bloom
+        raw.extend_from_slice(&0x0002_0000u32.to_le_bytes()); // 0x48
+        raw.push(0); // 0x4c
+        raw.extend_from_slice(&4u32.to_le_bytes()); // 0x4d blur_iterations
+        raw.extend_from_slice(&[49, 49, 49, 0xcc]); // 0x51 blend_color
+        raw.extend_from_slice(&[60, 60, 60, 0xcc]); // 0x55 threshold
+
+        let env = EnvFile::read(&raw).unwrap();
+        let bloom = env.bloom.expect("bloom should decode when 0x44 == 1");
+        assert_eq!(bloom.blur_iterations, 4);
+        assert!((bloom.blend_color[0] - 49.0 / 255.0).abs() < 1e-6);
+        assert!((bloom.threshold[0] - 60.0 / 255.0).abs() < 1e-6);
+
+        // When 0x44 == 0, bloom is disabled even if trailing bytes exist.
+        raw[GAMEBOX_HEADER + 0x44] = 0;
+        assert!(EnvFile::read(&raw).unwrap().bloom.is_none());
     }
 
     #[test]

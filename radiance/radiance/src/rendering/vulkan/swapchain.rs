@@ -1,3 +1,4 @@
+use super::bloom::BloomPass;
 use super::creation_helpers;
 use super::descriptor_managers::DescriptorManager;
 use super::draw_frame::DrawFrame;
@@ -13,7 +14,7 @@ use super::{
     buffer::{Buffer, BufferType},
     instance::Instance,
 };
-use crate::scene::Viewport;
+use crate::scene::{Bloom, Viewport};
 use crate::{imgui::ImguiFrame, rendering::vulkan::imgui::ImguiRenderer};
 use ash::prelude::VkResult;
 use ash::vk;
@@ -22,13 +23,15 @@ use std::rc::Rc;
 
 pub struct SwapChain {
     pub(super) device: Rc<Device>,
+    allocator: Rc<vk_mem::Allocator>,
     pub(super) descriptor_manager: Rc<DescriptorManager>,
     command_pool: vk::CommandPool,
     handle: vk::SwapchainKHR,
     images: Vec<vk::Image>,
     _image_views: Vec<ImageView>,
     _depth_images: Vec<Image>,
-    _depth_image_views: Vec<ImageView>,
+    depth_image_views: Vec<ImageView>,
+    depth_format: vk::Format,
     uniform_buffers: Vec<Buffer>,
     per_frame_descriptor_sets: Vec<vk::DescriptorSet>,
     framebuffers: Vec<vk::Framebuffer>,
@@ -53,6 +56,10 @@ pub struct SwapChain {
     /// `None` keeps the original Native path (scene + imgui combined
     /// into one render pass).
     logical: Option<LogicalRenderPath>,
+
+    /// Lazily-allocated PAL5-style bloom post-process pass. Stays `None`
+    /// until a scene requests `SceneLighting::bloom = Some(...)`.
+    bloom: Option<BloomPass>,
 
     device_fn: ash::khr::swapchain::Device,
 }
@@ -228,13 +235,15 @@ impl SwapChain {
 
         Ok(Self {
             device,
+            allocator: allocator.clone(),
             descriptor_manager: descriptor_manager.clone(),
             command_pool,
             handle,
             images,
             _image_views: image_views,
             _depth_images: depth_images,
-            _depth_image_views: depth_image_views,
+            depth_image_views,
+            depth_format,
             uniform_buffers,
             per_frame_descriptor_sets,
             framebuffers,
@@ -246,6 +255,7 @@ impl SwapChain {
             imgui: None,
             shadow_map,
             logical,
+            bloom: None,
             device_fn,
         })
     }
@@ -338,6 +348,7 @@ impl SwapChain {
         unsafe { self.device_fn.queue_present(queue, &present_info) }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_command_buffers(
         &mut self,
         image_index: usize,
@@ -349,7 +360,42 @@ impl SwapChain {
         viewport: Viewport,
         ui_frame: ImguiFrame,
         shadows_enabled: bool,
+        bloom: Option<Bloom>,
     ) -> Result<vk::CommandBuffer, vk::Result> {
+        // Lazily allocate bloom resources on the first frame that requests
+        // bloom; if allocation fails, log and fall back to non-bloom rendering.
+        let bloom = if let Some(b) = bloom {
+            if self.bloom.is_none() {
+                let composite_rp = self.imgui_render_pass();
+                let external_views = self
+                    .logical
+                    .as_ref()
+                    .map(|l| l.offscreen_color_views.as_slice());
+                match BloomPass::new(
+                    self.device.clone(),
+                    &self.allocator,
+                    self.format.format,
+                    self.depth_format,
+                    self.capabilities.current_extent,
+                    composite_rp,
+                    external_views,
+                    &self.depth_image_views,
+                ) {
+                    Ok(pass) => self.bloom = Some(pass),
+                    Err(e) => {
+                        log::error!("BloomPass creation failed ({}); disabling bloom.", e);
+                    }
+                }
+            }
+            if self.bloom.is_some() {
+                Some(b)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let command_buffer = self.command_buffers[image_index];
         let per_frame_descriptor_set = self.per_frame_descriptor_sets[image_index];
 
@@ -400,7 +446,78 @@ impl SwapChain {
                 viewport,
                 ui_frame,
                 &clear_values,
+                bloom,
             )?;
+        } else if let Some(bloom_cfg) = bloom {
+            // Native mode with bloom:
+            //   1. Render 3D scene + quads into offscreen scene color target.
+            //   2. Run bright-pass + 512×512 ping-pong blur.
+            //   3. Composite scene + bloom into swapchain, then draw ImGui.
+            let scene_rp = self.bloom.as_ref().unwrap().scene_render_pass();
+            let scene_fb = self.bloom.as_ref().unwrap().scene_framebuffer(image_index);
+            let scene_begin = vk::RenderPassBeginInfo::default()
+                .render_pass(scene_rp)
+                .framebuffer(scene_fb)
+                .render_area(
+                    vk::Rect2D::default()
+                        .offset(vk::Offset2D::default().x(0).y(0))
+                        .extent(self.capabilities.current_extent),
+                )
+                .clear_values(&clear_values);
+            self.device.cmd_begin_render_pass(
+                command_buffer,
+                &scene_begin,
+                vk::SubpassContents::INLINE,
+            );
+            if let Viewport::CustomViewport(rect) = viewport {
+                self.device.cmd_set_viewport(command_buffer, rect);
+            } else if let Viewport::FullExtent(rect) = viewport {
+                self.device.cmd_set_viewport(command_buffer, rect);
+            }
+            self.bind_per_frame_set_if_any(
+                command_buffer,
+                per_frame_descriptor_set,
+                opaque_objects,
+                cutout_objects,
+                transparent_objects,
+            );
+            self.draw_bucket_grouped(command_buffer, opaque_objects, dub_manager);
+            self.draw_bucket_grouped(command_buffer, cutout_objects, dub_manager);
+            self.draw_bucket_ordered(command_buffer, transparent_objects, dub_manager);
+            dub_manager.record_quads(&self.device, command_buffer, &mut self.pipeline_manager);
+            self.device.cmd_end_render_pass(command_buffer);
+
+            self.bloom.as_ref().unwrap().record_bloom_passes(
+                command_buffer,
+                image_index,
+                bloom_cfg,
+            );
+
+            let framebuffer = self.framebuffers[image_index];
+            let render_pass_begin_info = vk::RenderPassBeginInfo::default()
+                .render_pass(self.pipeline_manager.render_pass().vk_render_pass())
+                .framebuffer(framebuffer)
+                .render_area(
+                    vk::Rect2D::default()
+                        .offset(vk::Offset2D::default().x(0).y(0))
+                        .extent(self.capabilities.current_extent),
+                )
+                .clear_values(&clear_values);
+            self.device.cmd_begin_render_pass(
+                command_buffer,
+                &render_pass_begin_info,
+                vk::SubpassContents::INLINE,
+            );
+            self.bloom
+                .as_ref()
+                .unwrap()
+                .record_composite(command_buffer, image_index, bloom_cfg);
+            self.imgui
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .record_command_buffer(ui_frame, command_buffer);
+            self.device.cmd_end_render_pass(command_buffer);
         } else {
             let framebuffer = self.framebuffers[image_index];
             let render_pass_begin_info = vk::RenderPassBeginInfo::default()
@@ -483,6 +600,7 @@ impl SwapChain {
         _viewport: Viewport,
         ui_frame: ImguiFrame,
         clear_values: &[vk::ClearValue],
+        bloom: Option<Bloom>,
     ) -> Result<(), vk::Result> {
         // SAFETY: caller only enters this branch when `self.logical`
         // is `Some` (checked in `record_command_buffers`).
@@ -541,16 +659,95 @@ impl SwapChain {
         dub_manager.record_quads(&self.device, command_buffer, &mut self.pipeline_manager);
 
         self.device.cmd_end_render_pass(command_buffer);
-        // Offscreen color is now in TRANSFER_SRC_OPTIMAL (RP final
-        // layout). No barrier needed before blit.
+        // Offscreen color is now in TRANSFER_SRC_OPTIMAL (RP final layout).
 
-        // ----- 2. Transition swapchain image UNDEFINED → TRANSFER_DST_OPTIMAL -----
         let color_subresource = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .base_mip_level(0)
             .level_count(1)
             .base_array_layer(0)
             .layer_count(1);
+
+        if let Some(bloom_cfg) = bloom {
+            // Transition offscreen color TRANSFER_SRC → SHADER_READ_ONLY so
+            // bloom bright-pass and composite can sample it.
+            let scene_to_read = vk::ImageMemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(offscreen_color)
+                .subresource_range(color_subresource);
+            self.device.cmd_pipeline_barrier(
+                command_buffer,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[scene_to_read],
+            );
+
+            self.bloom.as_ref().unwrap().record_bloom_passes(
+                command_buffer,
+                image_index,
+                bloom_cfg,
+            );
+
+            // Transition swapchain UNDEFINED → COLOR_ATTACHMENT_OPTIMAL; the
+            // opaque fullscreen composite overwrites every pixel before ImGui.
+            let to_color = vk::ImageMemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::empty())
+                .dst_access_mask(
+                    vk::AccessFlags::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                )
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(swapchain_image)
+                .subresource_range(color_subresource);
+            self.device.cmd_pipeline_barrier(
+                command_buffer,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_color],
+            );
+
+            let imgui_begin = vk::RenderPassBeginInfo::default()
+                .render_pass(imgui_rp)
+                .framebuffer(imgui_fb)
+                .render_area(
+                    vk::Rect2D::default()
+                        .offset(vk::Offset2D::default().x(0).y(0))
+                        .extent(swapchain_extent),
+                );
+            self.device.cmd_begin_render_pass(
+                command_buffer,
+                &imgui_begin,
+                vk::SubpassContents::INLINE,
+            );
+            self.bloom
+                .as_ref()
+                .unwrap()
+                .record_composite(command_buffer, image_index, bloom_cfg);
+            self.imgui
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .record_command_buffer(ui_frame, command_buffer);
+            self.device.cmd_end_render_pass(command_buffer);
+
+            return Ok(());
+        }
+
+        // ----- 2. Transition swapchain image UNDEFINED → TRANSFER_DST_OPTIMAL -----
 
         let to_transfer_dst = vk::ImageMemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::empty())

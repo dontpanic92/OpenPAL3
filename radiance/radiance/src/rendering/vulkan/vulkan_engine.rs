@@ -17,7 +17,7 @@ use crate::{
     rendering::{ComponentFactory, RenderingEngine, Window},
 };
 use ash::ext::debug_utils::Instance as DebugUtils;
-use ash::{Entry, vk};
+use ash::{vk, Entry};
 use crosscom::ComRc;
 
 use std::ptr;
@@ -59,6 +59,7 @@ type SceneLightsSnapshot = (
     Option<([f32; 3], [f32; 3])>,
     Option<([f32; 3], f32, f32)>,
     bool,
+    Option<crate::scene::Bloom>,
 );
 
 pub struct VulkanRenderingEngine {
@@ -169,7 +170,7 @@ impl RenderingEngine for VulkanRenderingEngine {
         };
         let lighting = match scene.as_ref() {
             Some(s) => Self::collect_scene_lights(s),
-            None => ([0.0; 3], Vec::new(), None, None, false),
+            None => ([0.0; 3], Vec::new(), None, None, false, None),
         };
         crate::perf::gauge("vulkan.render.visible_entities", entities.len() as u64);
 
@@ -294,7 +295,7 @@ impl RenderingEngine for VulkanRenderingEngine {
 
         // Update target's per-frame UBO with the scene's camera + lights.
         let mut ubo = PerFrameUniformBuffer::new(&camera_view, &camera_proj);
-        let (ambient, gpu_lights, sun, fog, _) = Self::collect_scene_lights(&scene);
+        let (ambient, gpu_lights, sun, fog, _, _) = Self::collect_scene_lights(&scene);
         ubo.set_lighting(ambient, &gpu_lights);
         ubo.set_sun(sun);
         ubo.set_fog(fog);
@@ -737,6 +738,7 @@ impl VulkanRenderingEngine {
             sun,
             fog,
             lighting.sun_casts_shadows,
+            lighting.bloom,
         )
     }
 
@@ -848,6 +850,7 @@ impl VulkanRenderingEngine {
                 viewport,
                 ui_frame,
                 shadows_enabled,
+                lighting.5,
             )
             .unwrap();
 

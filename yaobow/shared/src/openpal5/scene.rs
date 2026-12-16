@@ -85,10 +85,22 @@ impl Pal5Scene {
                     radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
                         .with_sun_shadows(false);
                 lighting.fog = fog;
+                let bloom_disabled = std::env::var("PAL5_NO_BLOOM")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+                if !bloom_disabled {
+                    if let Some(b) = env.bloom {
+                        lighting.bloom = Some(radiance::scene::Bloom::new(
+                            b.threshold,
+                            b.blend_color,
+                            b.blur_iterations,
+                        ));
+                    }
+                }
                 scene.set_lighting(lighting);
 
                 log::info!(
-                    "Pal5Scene '{}': atmosphere ambient {:?} sun {:?} dir {:?} | fog {:?} a={} b={} -> eye[{:.0}..{:.0}] enabled={} skybox={:?}",
+                    "Pal5Scene '{}': atmosphere ambient {:?} sun {:?} dir {:?} | fog {:?} a={} b={} -> eye[{:.0}..{:.0}] enabled={} | bloom={:?} skybox={:?}",
                     scene_name,
                     env.ambient,
                     env.sun_color,
@@ -99,6 +111,7 @@ impl Pal5Scene {
                     fog_start,
                     fog_end,
                     fog.is_some(),
+                    env.bloom,
                     env.skybox_asset_id(),
                 );
 

@@ -92,6 +92,30 @@ impl Fog {
     }
 }
 
+/// Per-scene post-process bloom ("Glow"), modeled on PAL5's `glow.psh`
+/// pipeline: bright-pass `max(color - threshold, 0) / (1 - threshold)` into a
+/// 512×512 target, `blur_iterations` symmetric ping-pong bilinear 2×2 box-blur
+/// pairs (+0.5 / -0.5 texel), then additive composite weighted by `strength`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bloom {
+    /// Bright-pass threshold subtracted per channel (`c0` in `glow.psh`).
+    pub threshold: [f32; 3],
+    /// Additive composite weight (`D3DRS_BLENDFACTOR` in PAL5).
+    pub strength: [f32; 3],
+    /// Number of symmetric ping-pong blur iterations (each = 2 passes).
+    pub blur_iterations: u32,
+}
+
+impl Bloom {
+    pub fn new(threshold: [f32; 3], strength: [f32; 3], blur_iterations: u32) -> Self {
+        Self {
+            threshold,
+            strength,
+            blur_iterations,
+        }
+    }
+}
+
 /// Per-scene lighting environment consumed by the renderer when shading
 /// dynamically-lit objects (e.g. PAL3 actors). Static/baked geometry ignores
 /// this and keeps its own (lightmap / vertex-color) path.
@@ -114,6 +138,8 @@ pub struct SceneLighting {
     /// blend their result toward [`Fog::color`] with view-space depth. `None`
     /// (the default) disables fog entirely, leaving PAL3/PAL4 unchanged.
     pub fog: Option<Fog>,
+    /// Optional post-process bloom applied to the 3D scene before UI/ImGui.
+    pub bloom: Option<Bloom>,
 }
 
 impl SceneLighting {
@@ -124,6 +150,7 @@ impl SceneLighting {
             sun: None,
             sun_casts_shadows: true,
             fog: None,
+            bloom: None,
         }
     }
 
@@ -136,12 +163,18 @@ impl SceneLighting {
             sun: Some(sun),
             sun_casts_shadows: true,
             fog: None,
+            bloom: None,
         }
     }
 
     /// Attach linear distance fog to this lighting environment (builder-style).
     pub fn with_fog(mut self, fog: Fog) -> Self {
         self.fog = Some(fog);
+        self
+    }
+
+    pub fn with_bloom(mut self, bloom: Bloom) -> Self {
+        self.bloom = Some(bloom);
         self
     }
 

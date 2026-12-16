@@ -1,4 +1,5 @@
 mod adhoc_command_runner;
+mod bloom;
 mod buffer;
 mod creation_helpers;
 mod culling;
