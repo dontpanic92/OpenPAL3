@@ -606,9 +606,13 @@ pub fn render_combat_hud(
                 }
                 super::state::EncounterAdvantage::Normal => {}
             }
-            ui.fill_rect(14.0, 14.0, 178.0, 42.0, 0.06, 0.08, 0.14, 0.84);
-            ui.fill_rect(14.0, 14.0, 178.0, 16.0, 0.88, 0.68, 0.24, 0.95);
-            ui.text_at_size(24.0, 20.0, 15.0, 1.0, 0.92, 0.65, 1.0, &badge);
+            // Position below `CombatMainWindow.xml`'s top-left `guai × N` monster counter
+            // so the encounter advantage / chain wave badge never overlaps it.
+            let bx = 14.0;
+            let by = (52.0 * (h / 600.0)).max(54.0);
+            ui.fill_rect(bx, by, bx + 164.0, by + 28.0, 0.06, 0.08, 0.14, 0.84);
+            ui.fill_rect(bx, by, bx + 164.0, by + 2.0, 0.88, 0.68, 0.24, 0.95);
+            ui.text_at_size(bx + 10.0, by + 6.0, 15.0, 1.0, 0.92, 0.65, 1.0, &badge);
         }
     }
 
