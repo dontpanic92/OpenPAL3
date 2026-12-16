@@ -81,9 +81,12 @@ impl Pal5Scene {
                     None
                 };
 
+                let shadows_disabled = std::env::var("PAL5_NO_SHADOWS")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
                 let mut lighting =
                     radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
-                        .with_sun_shadows(false);
+                        .with_sun_shadows(!shadows_disabled);
                 lighting.fog = fog;
                 let bloom_disabled = std::env::var("PAL5_NO_BLOOM")
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))

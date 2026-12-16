@@ -5,8 +5,8 @@ use crosscom::ComRc;
 use super::{
     render_object::VulkanRenderObject,
     shadow_map::{
-        CASCADE_COUNT, CASCADE_SPLIT_LAMBDA, CascadeVolume, SHADOW_FAR_CAP, cascade_view_proj,
-        cascade_volume,
+        cascade_view_proj, cascade_volume, CascadeVolume, CASCADE_COUNT, CASCADE_SPLIT_LAMBDA,
+        SHADOW_FAR_CAP,
     },
 };
 use crate::{
@@ -146,12 +146,16 @@ impl FrameScratch {
                 }
                 match vro.material().key().blend {
                     BlendMode::Opaque => {
-                        if shadows_enabled {
-                            self.caster_candidates_opaque
-                                .push((vro.clone(), world_aabb, shadow_mat));
+                        let casts = shadows_enabled && !vro.material().params().fog_exempt;
+                        if casts {
+                            self.caster_candidates_opaque.push((
+                                vro.clone(),
+                                world_aabb,
+                                shadow_mat,
+                            ));
                         }
                         if visible {
-                            if shadows_enabled {
+                            if casts {
                                 accumulate_caster_band(
                                     world_aabb,
                                     &camera_world,
@@ -167,8 +171,11 @@ impl FrameScratch {
                     }
                     BlendMode::AlphaTest => {
                         if shadows_enabled {
-                            self.caster_candidates_cutout
-                                .push((vro.clone(), world_aabb, shadow_mat));
+                            self.caster_candidates_cutout.push((
+                                vro.clone(),
+                                world_aabb,
+                                shadow_mat,
+                            ));
                         }
                         if visible {
                             if shadows_enabled {
@@ -190,8 +197,11 @@ impl FrameScratch {
                             continue;
                         }
                         if shadows_enabled && vro.material().params().casts_shadow {
-                            self.caster_candidates_cutout
-                                .push((vro.clone(), world_aabb, shadow_mat));
+                            self.caster_candidates_cutout.push((
+                                vro.clone(),
+                                world_aabb,
+                                shadow_mat,
+                            ));
                             accumulate_caster_band(
                                 world_aabb,
                                 &camera_world,
