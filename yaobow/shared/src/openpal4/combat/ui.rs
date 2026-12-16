@@ -216,7 +216,10 @@ impl Drop for CombatChromeAtlas {
 
 impl CombatChromeAtlas {
     fn load(vfs: &MiniFs, cache: &Rc<RefCell<ImguiTextureCache>>) -> Option<Self> {
-        let path = "/gamedata/ui/imagesets/duihuakuang_0.imageset";
+        Self::load_path(vfs, cache, "/gamedata/ui/imagesets/duihuakuang_0.imageset")
+    }
+
+    fn load_path(vfs: &MiniFs, cache: &Rc<RefCell<ImguiTextureCache>>, path: &str) -> Option<Self> {
         let (imageset, png_bytes) = match cegui_imageset::load_imageset_with_atlas(vfs, path) {
             Ok(pair) => pair,
             Err(e) => {
@@ -278,6 +281,7 @@ pub struct CombatHudState {
     pub last_turn_actor: Option<CombatantId>,
     pub portraits: Option<CombatPortraitAtlas>,
     pub chrome: Option<CombatChromeAtlas>,
+    pub defeat_banner: Option<CombatChromeAtlas>,
     pub layouts: Option<CombatCeguiLayouts>,
 }
 
@@ -294,6 +298,10 @@ impl CombatHudState {
         }
         if self.chrome.is_none() {
             self.chrome = CombatChromeAtlas::load(vfs, cache);
+        }
+        if self.defeat_banner.is_none() {
+            self.defeat_banner =
+                CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/imagesets/zi_0.imageset");
         }
         if self.layouts.is_none() {
             let loaded = CombatCeguiLayouts::load(vfs, cache.clone());
@@ -569,6 +577,7 @@ pub fn render_combat_hud(
                 sim,
                 sett,
                 hud.chrome.as_ref(),
+                hud.defeat_banner.as_ref(),
                 hud.layouts.as_ref(),
                 w,
                 h,
@@ -1828,6 +1837,7 @@ fn render_settlement_overlay(
     sim: &BattleSimulation,
     sett: &BattleSettlement,
     chrome: Option<&CombatChromeAtlas>,
+    defeat_banner: Option<&CombatChromeAtlas>,
     layouts: Option<&CombatCeguiLayouts>,
     w: f32,
     h: f32,
@@ -1835,6 +1845,47 @@ fn render_settlement_overlay(
     my: f32,
     clicked: bool,
 ) -> bool {
+    // Original PAL4 defeat presentation (`pal4_dump.exe` `0x00579fc8`..`0x0057a0a0`):
+    // renders `zi_0.imageset`'s `zhangdoushibai` vertical calligraphy banner (151x465)
+    // centered on a darkened backdrop instead of `CombatEndingWindow`.
+    if sett.outcome == BattleOutcome::Defeat {
+        ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.65);
+        let scale = (h / 600.0).clamp(0.6, 1.5);
+        let bw = 151.0 * scale;
+        let bh = 465.0 * scale;
+        let bx0 = (w - bw) * 0.5;
+        let by0 = (h - bh) * 0.5 - 12.0;
+        let drew_banner = defeat_banner
+            .is_some_and(|db| db.draw(ui, "zhangdoushibai", bx0, by0, bx0 + bw, by0 + bh));
+        if !drew_banner {
+            ui.text_at_size(
+                w * 0.5 - 56.0,
+                h * 0.5 - 16.0,
+                28.0,
+                0.95,
+                0.35,
+                0.30,
+                1.0,
+                "战斗失败",
+            );
+        }
+        let hint = if sim.config.allow_defeat_continue {
+            "虽败犹荣 · 按 [Space] 或点击继续剧情"
+        } else {
+            "按 [Space] 或点击返回标题画面"
+        };
+        ui.text_at_small(
+            w * 0.5 - 92.0,
+            (by0 + bh + 16.0).min(h - 32.0),
+            0.90,
+            0.86,
+            0.72,
+            1.0,
+            hint,
+        );
+        return clicked;
+    }
+
     let pw = 420.0_f32.min(w - 40.0);
     let ph = 300.0_f32.min(h - 40.0);
     let x0 = (w - pw) * 0.5;

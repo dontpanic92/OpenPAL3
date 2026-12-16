@@ -442,6 +442,15 @@ impl Pal4Service {
         let action = self.session.borrow().take_system_action();
         let Some(action) = action else { return };
         let scene_manager = self.app.engine().borrow().scene_manager().clone();
+        if action == SystemAction::GameOverTitle {
+            if let Some(asset_path) = self.launch_asset_path.borrow().clone() {
+                let menu = self.build_start_menu(&asset_path);
+                self.reset_session();
+                scene_manager.pop_scene();
+                scene_manager.set_director(menu);
+            }
+            return;
+        }
         let Some(story) = Self::active_story_director(&scene_manager) else {
             self.session
                 .borrow_mut()
@@ -493,6 +502,7 @@ impl Pal4Service {
                         .finish_system_action("无法返回标题画面。".into());
                 }
             }
+            SystemAction::GameOverTitle => unreachable!("handled above"),
             SystemAction::Exit => self.app.request_exit(),
         }
     }

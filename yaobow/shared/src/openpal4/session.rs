@@ -63,6 +63,10 @@ pub(crate) enum SystemAction {
     Save(i32),
     Load(i32),
     Title,
+    /// Unconditional return to the start menu after a non-story combat defeat
+    /// (`pal4_dump.exe` `0x00579fc8` → `0x005756b0`). Bypasses the pause-menu
+    /// `system_available()` gate.
+    GameOverTitle,
     Exit,
 }
 
@@ -429,6 +433,16 @@ impl Pal4Session {
         self.transient.system_action.set(Some(action));
         self.transient.system_busy.set(true);
         true
+    }
+
+    pub(crate) fn request_game_over_title(&self) {
+        self.transient
+            .system_action
+            .set(Some(SystemAction::GameOverTitle));
+    }
+
+    pub(crate) fn has_pending_game_over_title(&self) -> bool {
+        self.transient.system_action.get() == Some(SystemAction::GameOverTitle)
     }
 
     pub(crate) fn take_system_action(&self) -> Option<SystemAction> {

@@ -215,11 +215,33 @@ impl Pal4BattleDirector {
         first
     }
 
+    fn resolve_area_combat_bgm(&self) -> Option<String> {
+        let scene = self.session.borrow().state().scene_name().to_string();
+        let block = self.session.borrow().state().block_name().to_string();
+        resolve_area_combat_bgm_from_loader(&self.loader, &scene, &block)
+    }
+
+    fn play_encounter_sfx(&self) {
+        // Original PAL4 plays `WA14.wav` on combat entry (`pal4_dump.exe` `0x00578eb9`).
+        if let Ok(data) = self.loader.load_sound("WA14", "wav") {
+            let mut src = self.audio.create_source();
+            src.set_data(data, Codec::Wav);
+            src.play(false);
+        }
+    }
+
     fn start_bgm(&self) {
         let mut candidates: Vec<String> = Vec::new();
+        // Priority 1: explicit `giConfigCombatBgm` (`pal4_dump.exe` `0x00578e74`).
         if let Some(ref bgm) = self.bgm_name {
             if !bgm.is_empty() {
                 candidates.push(bgm.clone());
+            }
+        }
+        // Priority 2: area `<SCENE>_COMBAT_MUSIC` from `Music.csb` (`pal4_dump.exe` `0x00513c40`).
+        if let Some(area_bgm) = self.resolve_area_combat_bgm() {
+            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(&area_bgm)) {
+                candidates.push(area_bgm);
             }
         }
         let has_boss = self
@@ -255,9 +277,13 @@ impl Pal4BattleDirector {
 
     fn play_ending_music(&self, outcome: BattleOutcome) {
         self.stop_bgm();
+        // Original PAL4 ending music (`pal4_dump.exe` `0x00578f70`):
+        // Victory (result 1/2) → `wa15.mp3` (`gamedata/Music/wa15.smp`),
+        // Defeat (result 0) → `wa16.mp3` (`gamedata/Music/wa16.smp`),
+        // Fled (result 3) → no ending track.
         let candidates: &[&str] = match outcome {
-            BattleOutcome::Victory => &["P20", "P19", "P18"],
-            BattleOutcome::Defeat => &["P21", "P22"],
+            BattleOutcome::Victory => &["wa15", "WA15"],
+            BattleOutcome::Defeat => &["wa16", "WA16"],
             _ => return,
         };
         for &name in candidates {
@@ -401,6 +427,7 @@ impl IDirectorImpl for Pal4BattleDirector {
         *self.presentation.borrow_mut() = Some(pres);
         self.scene_manager.push_scene(scene);
         self.pushed_scene.set(true);
+        self.play_encounter_sfx();
         self.start_bgm();
     }
 
@@ -445,6 +472,13 @@ impl IDirectorImpl for Pal4BattleDirector {
             }
             BattleDirectorPhase::Done => {
                 self.notify_session_finished();
+                let is_game_over = {
+                    let sim = self.sim.borrow();
+                    sim.outcome() == BattleOutcome::Defeat && !sim.config.allow_defeat_continue
+                };
+                if is_game_over {
+                    self.session.borrow().request_game_over_title();
+                }
                 Some(self.return_director.clone())
             }
         }
@@ -492,5 +526,139 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 CombatUiAction::DismissEnding => self.dismiss_ending(),
             }
         }
+    }
+}
+
+/// Evaluates `<SCENE>_COMBAT_MUSIC` inside `gamedata/script/Music.csb` on a
+/// scratch AngelScript VM (`pal4_dump.exe` `0x00513c40`), returning the
+/// authored combat BGM track name (e.g. `"P10"`).
+pub(crate) fn resolve_area_combat_bgm_from_loader(
+    loader: &AssetLoader,
+    scene: &str,
+    block: &str,
+) -> Option<String> {
+    if scene.is_empty() {
+        return None;
+    }
+    let module = loader.load_music_module().ok()?;
+    resolve_area_combat_bgm_from_module(module, scene, block)
+}
+
+pub(crate) fn resolve_area_combat_bgm_from_module(
+    module: Rc<RefCell<crate::scripting::angelscript::ScriptModule>>,
+    scene: &str,
+    block: &str,
+) -> Option<String> {
+    if scene.is_empty() {
+        return None;
+    }
+    let fn_name = format!("{}_COMBAT_MUSIC", scene.to_uppercase());
+    let exists = module
+        .borrow()
+        .functions
+        .iter()
+        .any(|f| f.name.as_str() == fn_name);
+    if !exists {
+        return None;
+    }
+    let chosen = Rc::new(RefCell::new(None::<String>));
+    let block_cmp = block.to_string();
+
+    use crate::scripting::angelscript::{
+        GlobalFunctionState, ScriptGlobalContext, ScriptGlobalFunction, ScriptVm,
+    };
+    let native = crate::openpal4::scripting::create_context();
+    let mut gctx = ScriptGlobalContext::<()>::new();
+    for function in native.functions().iter().skip(gctx.functions().len()) {
+        let chosen_set = chosen.clone();
+        let block_cmp = block_cmp.clone();
+        gctx.register_function(ScriptGlobalFunction::new(
+            &function.name,
+            Box::new(move |name: &str, vm: &mut ScriptVm<()>| {
+                match name {
+                    "giBGMConfigSetMusic" => {
+                        crate::as_params!(vm, file_str: i32);
+                        if let Some(obj) = vm.resolve_object_index(file_str as u32) {
+                            if let Some(track) = vm.get_object(obj) {
+                                if !track.is_empty() {
+                                    *chosen_set.borrow_mut() = Some(track.clone());
+                                }
+                            }
+                        }
+                    }
+                    "giBGMConfigIsInArea" => {
+                        crate::as_params!(vm, area_str: i32);
+                        let matches = vm
+                            .resolve_object_index(area_str as u32)
+                            .and_then(|obj| vm.get_object(obj))
+                            .is_some_and(|area| block_cmp.eq_ignore_ascii_case(area));
+                        vm.set_ret_value(if matches { 1 } else { 0 });
+                    }
+                    "giGetRandnum" => {
+                        crate::as_params!(vm, min: i32, max: i32);
+                        let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+                        let v = if lo == hi {
+                            lo
+                        } else {
+                            use rand::Rng;
+                            rand::thread_rng().gen_range(lo..=hi)
+                        };
+                        vm.set_ret_value(v);
+                    }
+                    other => {
+                        log::debug!("Music.csb combat BGM eval ignored syscall: {}", other);
+                    }
+                }
+                GlobalFunctionState::Completed
+            }),
+        ));
+    }
+
+    let mut vm = ScriptVm::new_idle(Rc::new(RefCell::new(gctx)), ());
+    vm.set_function_by_name2(module, &fn_name);
+    // AngelScript emits cooperative `Suspend` opcodes inside `Music.csb`, so
+    // drive the scratch VM across yields until the function returns.
+    for _ in 0..256 {
+        vm.execute(0.0);
+        if vm.current_function_name().is_none() {
+            break;
+        }
+    }
+    chosen.borrow().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_area_combat_bgm_from_music_csb() {
+        let music_path = std::path::PathBuf::from(
+            std::env::var("HOME").unwrap_or_else(|_| "/Users/dontpanic".into()),
+        )
+        .join("data/PAL4/gamedata/script/Music.csb");
+        let Ok(bytes) = std::fs::read(&music_path) else {
+            return;
+        };
+        let module = Rc::new(RefCell::new(
+            crate::scripting::angelscript::ScriptModule::read_from_buffer(&bytes)
+                .expect("Music.csb should parse"),
+        ));
+        let m01 = resolve_area_combat_bgm_from_module(module.clone(), "M01", "");
+        assert!(
+            m01.as_deref().is_some_and(|s| !s.is_empty()),
+            "M01_COMBAT_MUSIC should resolve a combat BGM track, got {:?}",
+            m01
+        );
+        let m04 = resolve_area_combat_bgm_from_module(module.clone(), "M04", "");
+        assert!(
+            m04.as_deref().is_some_and(|s| !s.is_empty()),
+            "M04_COMBAT_MUSIC should resolve a combat BGM track, got {:?}",
+            m04
+        );
+        assert_eq!(
+            resolve_area_combat_bgm_from_module(module, "NONEXISTENT_SCENE", ""),
+            None
+        );
     }
 }

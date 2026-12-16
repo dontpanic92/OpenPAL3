@@ -771,7 +771,19 @@ impl OpenPAL4Director {
 
 impl IDirectorImpl for OpenPAL4Director {
     fn activate(&self) {
-        self.transition_handoff.set(false);
+        let was_handoff = self.transition_handoff.replace(false);
+
+        // Restore or silence pre-combat adventure BGM when returning from a
+        // director handoff (`pal4_dump.exe` `0x0050f792`). On a non-story
+        // defeat heading to the Start Menu, stop BGM instead of resuming it.
+        if was_handoff {
+            let mut vm = self.vm.borrow_mut();
+            if vm.vm_context.session().has_pending_game_over_title() {
+                vm.vm_context.stop_bgm();
+            } else {
+                vm.vm_context.resume_bgm();
+            }
+        }
 
         // Apply post-battle field monster hide / flee-cooldown when
         // returning from a field monster encounter (including chained groups).
@@ -1091,6 +1103,9 @@ impl IDirectorImpl for OpenPAL4Director {
         let pending_battle = self.vm.borrow().vm_context.session().take_pending_battle();
         if let Some(request) = pending_battle {
             self.transition_handoff.set(true);
+            // Pause pre-combat adventure BGM so it never overlaps combat music
+            // and can resume cleanly on battle exit (`pal4_dump.exe` `0x0050f792`).
+            self.vm.borrow_mut().vm_context_mut().pause_bgm();
             let (loader, scene_manager, input, audio, session) = {
                 let vm = self.vm.borrow();
                 let ctx = &vm.vm_context;
