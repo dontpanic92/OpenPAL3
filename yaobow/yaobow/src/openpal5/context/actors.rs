@@ -205,6 +205,13 @@ impl Pal5ScriptContext {
                     .transform()
                     .borrow_mut()
                     .set_position(&Vec3::new(x, y, z));
+                if entity.get_component(IArmatureComponent::uuid()).is_some() {
+                    if let Some(shadow) =
+                        shared::openpal5::shadow::build_actor_shadow(&self.asset_loader)
+                    {
+                        entity.attach(shadow);
+                    }
+                }
                 scene.scene.add_entity(entity.clone());
                 Some(entity)
             }
