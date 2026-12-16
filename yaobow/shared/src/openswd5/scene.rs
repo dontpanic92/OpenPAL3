@@ -14,6 +14,11 @@ use radiance::{
 use super::asset_loader::AssetLoader;
 
 const SWDHC_HEAD_BONE_ID: u32 = 5400;
+pub const SWDHC_MOTION_IDLE: i32 = 100;
+pub const SWDHC_MOTION_WALK: i32 = 103;
+pub const SWDHC_MOTION_RUN: i32 = 104;
+pub const SWDHC_FACE_MOTION_NORMAL: i32 = 300;
+pub const SWDHC_FACE_MOTION_BLINK: i32 = 302;
 const DEFAULT_WALK_SPEED: f32 = 5.0;
 const ROLE_ROTATE_DEG_PER_SEC: f32 = 240.0;
 
@@ -22,6 +27,7 @@ pub struct Swd5Role {
     pub armature: Option<ComRc<IArmatureComponent>>,
     pub hair_armature: Option<ComRc<IArmatureComponent>>,
     pub face_entity: Option<ComRc<IEntity>>,
+    pub face_armature: Option<ComRc<IArmatureComponent>>,
     pub head_bone: Option<ComRc<IEntity>>,
     pub position: Vec3,
     pub direction_deg: f32,
@@ -30,6 +36,8 @@ pub struct Swd5Role {
     pub rot_target: Option<f32>,
     pub visible: bool,
     pub motion_looping: bool,
+    pub current_motion_id: Option<i32>,
+    pub current_face_motion_id: Option<i32>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,8 +77,10 @@ impl Swd5Role {
         }
     }
 
-    fn update(&mut self, delta_sec: f32) {
+    /// Returns `true` if a `move_target` was active and finished this tick.
+    fn update(&mut self, delta_sec: f32) -> bool {
         let mut dirty = false;
+        let mut arrived = false;
 
         if let Some(target) = self.move_target {
             let dx = target.x - self.position.x;
@@ -84,6 +94,7 @@ impl Swd5Role {
             if dist <= step || step <= 0. {
                 self.position = target;
                 self.move_target = None;
+                arrived = true;
             } else {
                 let inv = step / dist;
                 self.position.x += dx * inv;
@@ -108,10 +119,13 @@ impl Swd5Role {
             self.apply_transform();
         }
         self.sync_face_to_head_bone();
+        arrived
     }
 
-    fn finish_anims(&mut self) {
+    /// Returns `true` if a `move_target` was cancelled/snapped to completion.
+    fn finish_anims(&mut self) -> bool {
         let mut dirty = false;
+        let mut finished_move = false;
         if let Some(target) = self.move_target.take() {
             if (target.x - self.position.x).abs() > 1e-4
                 || (target.z - self.position.z).abs() > 1e-4
@@ -120,6 +134,7 @@ impl Swd5Role {
             }
             self.position = target;
             dirty = true;
+            finished_move = true;
         }
         if let Some(target_deg) = self.rot_target.take() {
             self.direction_deg = target_deg;
@@ -128,6 +143,7 @@ impl Swd5Role {
         if dirty {
             self.apply_transform();
         }
+        finished_move
     }
 }
 
@@ -270,9 +286,24 @@ impl Swd5Scene {
         self.set_camera_delta(yaw_deg, pitch_deg, distance);
     }
 
-    pub fn update(&mut self, delta_sec: f32) {
-        for role in self.roles.values_mut() {
-            role.update(delta_sec);
+    pub fn update(&mut self, asset_loader: &AssetLoader, delta_sec: f32) {
+        let mut motion_transitions: Vec<(i32, i32)> = Vec::new();
+        for (&role_id, role) in &mut self.roles {
+            let was_moving = role.move_target.is_some();
+            let arrived = role.update(delta_sec);
+            if arrived {
+                motion_transitions.push((role_id, SWDHC_MOTION_IDLE));
+            } else if was_moving
+                && !matches!(
+                    role.current_motion_id,
+                    Some(SWDHC_MOTION_WALK) | Some(SWDHC_MOTION_RUN)
+                )
+            {
+                motion_transitions.push((role_id, SWDHC_MOTION_WALK));
+            }
+        }
+        for (role_id, motion_id) in motion_transitions {
+            self.set_role_locomotion_motion(asset_loader, role_id, motion_id);
         }
 
         let anim = match self.camera_anim.take() {
@@ -443,20 +474,24 @@ impl Swd5Scene {
                     hair_arm
                 });
 
-                let face_entity = asset_loader.load_role_face_dff(role_id).map(|face| {
-                    // SWDHC face DFFs bake the head bone's rest transform into
-                    // `frame[0]` so the face renders at head height standalone.
-                    // When driven by the body's animated head bone (`5400`),
-                    // reset `frame[0]` to identity so the face inherits the
-                    // head bone's animated pose directly (upright, facing +Z
-                    // with the body and hair).
-                    let identity = radiance::math::Mat44::new_identity();
-                    for child in face.children() {
-                        child.transform().borrow_mut().set_matrix(identity.clone());
+                let (face_entity, face_armature) = match asset_loader.load_role_face_dff(role_id) {
+                    Some(face) => {
+                        let face_arm = find_armature(&face);
+                        // SWDHC face DFFs bake the head bone's rest transform into
+                        // `frame[0]` so the face renders at head height standalone.
+                        // When driven by the body's animated head bone (`5400`),
+                        // reset `frame[0]` to identity so the face inherits the
+                        // head bone's animated pose directly (upright, facing +Z
+                        // with the body and hair).
+                        let identity = radiance::math::Mat44::new_identity();
+                        for child in face.children() {
+                            child.transform().borrow_mut().set_matrix(identity.clone());
+                        }
+                        entity.attach(face.clone());
+                        (Some(face), face_arm)
                     }
-                    entity.attach(face.clone());
-                    face
-                });
+                    None => (None, None),
+                };
 
                 entity.set_visible(true);
                 let role = Swd5Role {
@@ -464,6 +499,7 @@ impl Swd5Scene {
                     armature,
                     hair_armature,
                     face_entity,
+                    face_armature,
                     head_bone,
                     position: pos,
                     direction_deg: 0.,
@@ -472,11 +508,14 @@ impl Swd5Scene {
                     rot_target: None,
                     visible: true,
                     motion_looping: true,
+                    current_motion_id: None,
+                    current_face_motion_id: None,
                 };
                 role.apply_transform();
                 role.sync_face_to_head_bone();
                 self.scene.add_entity(entity);
                 self.roles.insert(role_id, role);
+                self.apply_default_role_motions(asset_loader, role_id);
             }
             Err(e) => {
                 log::warn!("Failed to load role {} model: {}", role_id, e);
@@ -484,37 +523,153 @@ impl Swd5Scene {
         }
     }
 
-    pub fn set_role_motion(&mut self, asset_loader: &AssetLoader, role_id: i32, motion_id: i32) {
+    fn apply_default_role_motions(&mut self, asset_loader: &AssetLoader, role_id: i32) {
+        self.try_set_role_motion(asset_loader, role_id, SWDHC_MOTION_IDLE, false);
+        if !self.try_set_role_face_motion(asset_loader, role_id, SWDHC_FACE_MOTION_BLINK, false) {
+            self.try_set_role_face_motion(asset_loader, role_id, SWDHC_FACE_MOTION_NORMAL, false);
+        }
+    }
+
+    fn try_set_role_motion(
+        &mut self,
+        asset_loader: &AssetLoader,
+        role_id: i32,
+        motion_id: i32,
+        warn_on_err: bool,
+    ) -> bool {
         let role = match self.roles.get_mut(&role_id) {
             Some(r) => r,
-            None => return,
+            None => return false,
         };
         let armature = match role.armature.as_ref() {
             Some(a) => a,
-            None => return,
+            None => return false,
         };
         match asset_loader.load_role_motion(role_id, motion_id) {
-            Ok((keyframes, looping)) => {
-                if let Some(hair_armature) = role.hair_armature.as_ref() {
-                    let (hair_keys, hair_loop) = asset_loader
-                        .load_role_hair_motion(role_id, motion_id)
-                        .unwrap_or_else(|| (keyframes.clone(), looping));
-                    hair_armature.set_animation(hair_keys, vec![]);
-                    hair_armature.set_looping(hair_loop);
+            Ok(motion) => {
+                if role.current_motion_id == Some(motion_id)
+                    && motion.looping
+                    && armature.animation_state() == AnimationState::Playing
+                {
+                    return true;
                 }
-                armature.set_animation(keyframes, vec![]);
-                armature.set_looping(looping);
-                role.motion_looping = looping;
+                if let Some(hair_armature) = role.hair_armature.as_ref() {
+                    let hair_motion = asset_loader
+                        .load_role_hair_motion(role_id, motion_id)
+                        .unwrap_or_else(|| motion.clone());
+                    hair_armature.set_animation(hair_motion.keyframes, vec![]);
+                    hair_armature.set_looping(hair_motion.looping);
+                    hair_armature.set_repeat_count(hair_motion.repeat_count);
+                    hair_armature.set_hold_end(true);
+                }
+                armature.set_animation(motion.keyframes, vec![]);
+                armature.set_looping(motion.looping);
+                armature.set_repeat_count(motion.repeat_count);
+                armature.set_hold_end(true);
+                role.motion_looping = motion.looping;
+                role.current_motion_id = Some(motion_id);
+                true
             }
             Err(e) => {
-                log::warn!(
-                    "Failed to load motion {} for role {}: {}",
-                    motion_id,
-                    role_id,
-                    e
-                );
+                if warn_on_err {
+                    log::warn!(
+                        "Failed to load motion {} for role {}: {}",
+                        motion_id,
+                        role_id,
+                        e
+                    );
+                }
+                false
             }
         }
+    }
+
+    pub fn set_role_motion(&mut self, asset_loader: &AssetLoader, role_id: i32, motion_id: i32) {
+        self.try_set_role_motion(asset_loader, role_id, motion_id, true);
+    }
+
+    pub fn set_role_locomotion_motion(
+        &mut self,
+        asset_loader: &AssetLoader,
+        role_id: i32,
+        motion_id: i32,
+    ) {
+        if self
+            .roles
+            .get(&role_id)
+            .is_some_and(|r| r.current_motion_id == Some(motion_id))
+        {
+            return;
+        }
+        if !self.try_set_role_motion(asset_loader, role_id, motion_id, false) {
+            if motion_id == SWDHC_MOTION_WALK {
+                self.try_set_role_motion(asset_loader, role_id, SWDHC_MOTION_RUN, false);
+            } else if motion_id == SWDHC_MOTION_RUN {
+                self.try_set_role_motion(asset_loader, role_id, SWDHC_MOTION_WALK, false);
+            }
+        }
+    }
+
+    pub fn is_role_in_locomotion(&self, role_id: i32) -> bool {
+        self.roles.get(&role_id).is_some_and(|r| {
+            matches!(
+                r.current_motion_id,
+                Some(SWDHC_MOTION_WALK) | Some(SWDHC_MOTION_RUN)
+            )
+        })
+    }
+
+    fn try_set_role_face_motion(
+        &mut self,
+        asset_loader: &AssetLoader,
+        role_id: i32,
+        motion_id: i32,
+        warn_on_err: bool,
+    ) -> bool {
+        let role = match self.roles.get_mut(&role_id) {
+            Some(r) => r,
+            None => return false,
+        };
+        let face_armature = match role.face_armature.as_ref() {
+            Some(a) => a,
+            None => return false,
+        };
+        match asset_loader.load_role_face_motion(role_id, motion_id) {
+            Ok(motion) => {
+                if role.current_face_motion_id == Some(motion_id)
+                    && motion.looping
+                    && face_armature.animation_state() == AnimationState::Playing
+                {
+                    return true;
+                }
+                face_armature.set_animation(motion.keyframes, vec![]);
+                face_armature.set_looping(motion.looping);
+                face_armature.set_repeat_count(motion.repeat_count);
+                face_armature.set_hold_end(true);
+                role.current_face_motion_id = Some(motion_id);
+                true
+            }
+            Err(e) => {
+                if warn_on_err {
+                    log::warn!(
+                        "Failed to load face motion {} for role {}: {}",
+                        motion_id,
+                        role_id,
+                        e
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    pub fn set_role_face_motion(
+        &mut self,
+        asset_loader: &AssetLoader,
+        role_id: i32,
+        motion_id: i32,
+    ) {
+        self.try_set_role_face_motion(asset_loader, role_id, motion_id, true);
     }
 
     pub fn is_role_motion_playing(&self, role_id: i32) -> bool {
@@ -531,9 +686,15 @@ impl Swd5Scene {
         }
     }
 
-    pub fn finish_role_anims(&mut self) {
-        for role in self.roles.values_mut() {
-            role.finish_anims();
+    pub fn finish_role_anims(&mut self, asset_loader: &AssetLoader) {
+        let mut idle_roles = Vec::new();
+        for (&role_id, role) in &mut self.roles {
+            if role.finish_anims() {
+                idle_roles.push(role_id);
+            }
+        }
+        for role_id in idle_roles {
+            self.set_role_locomotion_motion(asset_loader, role_id, SWDHC_MOTION_IDLE);
         }
     }
 
@@ -559,9 +720,14 @@ impl Swd5Scene {
             .is_some_and(|r| r.move_target.is_some())
     }
 
-    pub fn stop_role_goto(&mut self, role_id: i32) {
-        if let Some(role) = self.roles.get_mut(&role_id) {
-            role.move_target = None;
+    pub fn stop_role_goto(&mut self, asset_loader: &AssetLoader, role_id: i32) {
+        let was_moving = if let Some(role) = self.roles.get_mut(&role_id) {
+            role.move_target.take().is_some()
+        } else {
+            false
+        };
+        if was_moving && self.is_role_in_locomotion(role_id) {
+            self.set_role_locomotion_motion(asset_loader, role_id, SWDHC_MOTION_IDLE);
         }
     }
 

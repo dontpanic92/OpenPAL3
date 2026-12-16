@@ -2,7 +2,7 @@ mod commands;
 mod lua_vm;
 mod ui;
 
-pub use lua_vm::{RESERVED_GLOBAL_NAMES, create_lua_vm};
+pub use lua_vm::{create_lua_vm, RESERVED_GLOBAL_NAMES};
 
 use std::{
     cell::RefCell,
@@ -24,8 +24,8 @@ use radiance::{
 
 use super::{asset_loader::AssetLoader, scene::Swd5Scene};
 use ui::{
-    BIG_MAP_AREA_COUNT, BIG_MAP_DEST_CANCEL, BIG_MAP_DEST_PENDING, BigMapState, IntroPic,
-    SelectMsg, StoryMsg, TalkMsg,
+    BigMapState, IntroPic, SelectMsg, StoryMsg, TalkMsg, BIG_MAP_AREA_COUNT, BIG_MAP_DEST_CANCEL,
+    BIG_MAP_DEST_PENDING,
 };
 
 pub struct SWD5Context {
@@ -317,6 +317,18 @@ impl SWD5Context {
                     self.role_locations
                         .insert(main_role_id, (current_map_id, new_pos));
                 }
+                let loco_motion = if sprint {
+                    crate::openswd5::scene::SWDHC_MOTION_RUN
+                } else {
+                    crate::openswd5::scene::SWDHC_MOTION_WALK
+                };
+                scene.set_role_locomotion_motion(&self.asset_loader, main_role_id, loco_motion);
+            } else if scene.is_role_in_locomotion(main_role_id) {
+                scene.set_role_locomotion_motion(
+                    &self.asset_loader,
+                    main_role_id,
+                    crate::openswd5::scene::SWDHC_MOTION_IDLE,
+                );
             }
 
             if camera_mode == 0 {
@@ -344,7 +356,11 @@ impl SWD5Context {
                     Some(name)
                 } else {
                     let lower = name.to_ascii_lowercase();
-                    if has_fn(&lower) { Some(lower) } else { None }
+                    if has_fn(&lower) {
+                        Some(lower)
+                    } else {
+                        None
+                    }
                 };
                 if let Some(fn_name) = resolved {
                     if self.active_trigger.as_deref() != Some(fn_name.as_str()) {
@@ -577,7 +593,7 @@ impl SWD5Context {
         }
         if let Some(scene) = self.scene.as_mut() {
             scene.finish_camera_anim();
-            scene.finish_role_anims();
+            scene.finish_role_anims(&self.asset_loader);
         }
     }
 
@@ -588,7 +604,7 @@ impl SWD5Context {
         }
 
         if let Some(scene) = self.scene.as_mut() {
-            scene.update(delta_sec);
+            scene.update(&self.asset_loader, delta_sec);
         }
 
         self.actdrop.update(self.ui.ui(), delta_sec);

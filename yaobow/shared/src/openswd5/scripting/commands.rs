@@ -5,11 +5,11 @@ use radiance::{audio::Codec, math::Vec3, utils::interp_value::InterpValue};
 
 use super::super::asset_loader::strip_swd_tags;
 use super::super::scene::Swd5Scene;
-use super::SWD5Context;
 use super::ui::{
-    BIG_MAP_AREA_COUNT, BIG_MAP_DEST_PENDING, BigMapState, IntroPic, SelectMsg, StoryMsg, TalkMsg,
-    calc_43_box, decode_big5,
+    calc_43_box, decode_big5, BigMapState, IntroPic, SelectMsg, StoryMsg, TalkMsg,
+    BIG_MAP_AREA_COUNT, BIG_MAP_DEST_PENDING,
 };
+use super::SWD5Context;
 
 impl SWD5Context {
     pub(super) fn isfon(&mut self, f: f64) -> i32 {
@@ -174,7 +174,7 @@ impl SWD5Context {
 
     pub(super) fn stop_role_goto(&mut self, role_id: f64) {
         if let Some(scene) = self.scene.as_mut() {
-            scene.stop_role_goto(role_id as i32);
+            scene.stop_role_goto(&self.asset_loader, role_id as i32);
         }
     }
 
@@ -529,7 +529,11 @@ impl SWD5Context {
         }
     }
 
-    pub(super) fn set_role_face_motion(&mut self, _role: f64, _face_motion: f64) {}
+    pub(super) fn set_role_face_motion(&mut self, role: f64, face_motion: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_face_motion(&self.asset_loader, role as i32, face_motion as i32);
+        }
+    }
 
     pub(super) fn play_movie(&mut self, id: f64) {
         let reader = self.asset_loader.load_movie_data(id as u32);

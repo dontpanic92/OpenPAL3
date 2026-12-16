@@ -1,4 +1,6 @@
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     io::{BufReader, Cursor, Read},
     path::{Path, PathBuf},
     rc::Rc,
@@ -31,13 +33,20 @@ use radiance::{
 };
 
 use crate::{
-    GameType,
     loaders::{
-        Swd5TextureResolver,
         anm::load_anm,
-        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
+        dff::{create_entity_from_dff_chunks, DffLoaderConfig},
+        Swd5TextureResolver,
     },
+    GameType,
 };
+
+#[derive(Clone)]
+pub struct AtpMotion {
+    pub keyframes: Vec<Vec<AnimKeyFrame>>,
+    pub looping: bool,
+    pub repeat_count: u32,
+}
 
 pub struct AssetLoader {
     game: GameType,
@@ -49,6 +58,7 @@ pub struct AssetLoader {
     maps: Vec<MapData>,
     missions: Option<GllFile>,
     texture_resolver: Swd5TextureResolver,
+    motion_cache: RefCell<HashMap<String, Vec<Vec<AnimKeyFrame>>>>,
 }
 
 impl AssetLoader {
@@ -73,6 +83,7 @@ impl AssetLoader {
             maps,
             missions,
             texture_resolver: Swd5TextureResolver {},
+            motion_cache: RefCell::new(HashMap::new()),
         })
     }
 
@@ -224,7 +235,7 @@ impl AssetLoader {
         entry: &AtpEntry,
         motion_id: i32,
         label: &str,
-    ) -> anyhow::Result<(Vec<Vec<AnimKeyFrame>>, bool)> {
+    ) -> anyhow::Result<AtpMotion> {
         let d41 = match entry.data4.as_ref() {
             Some(AtpEntryData4::Data1(d41)) => d41,
             _ => anyhow::bail!("{label} does not have a Data1 payload"),
@@ -244,37 +255,58 @@ impl AssetLoader {
         })?;
 
         let vfs_path = self.resolve_fmb_path("/Motion/Model", file_name)?;
-        let keyframes = load_anm(&self.vfs, &vfs_path)?;
+        let keyframes = if let Some(cached) = self.motion_cache.borrow().get(&vfs_path) {
+            cached.clone()
+        } else {
+            let loaded = load_anm(&self.vfs, &vfs_path)?;
+            self.motion_cache
+                .borrow_mut()
+                .insert(vfs_path, loaded.clone());
+            loaded
+        };
         let looping = sub_file
             .unknown5
             .map_or(true, |count| count == u32::MAX || count == 0);
-        Ok((keyframes, looping))
+        let repeat_count = if looping {
+            1
+        } else {
+            sub_file.unknown5.unwrap_or(1).max(1)
+        };
+        Ok(AtpMotion {
+            keyframes,
+            looping,
+            repeat_count,
+        })
     }
 
-    /// Load a role's motion keyframes and whether the motion loops
-    /// (`unknown5 == u32::MAX` or `0` in the ATP sub-file record).
-    pub fn load_role_motion(
-        &self,
-        role_id: i32,
-        motion_id: i32,
-    ) -> anyhow::Result<(Vec<Vec<AnimKeyFrame>>, bool)> {
+    /// Load a role's motion keyframes and playback metadata
+    /// (`unknown5 == u32::MAX` or `0` in the ATP sub-file record means looping).
+    pub fn load_role_motion(&self, role_id: i32, motion_id: i32) -> anyhow::Result<AtpMotion> {
         let entry = self
             .atp_entry(role_id)
             .ok_or_else(|| anyhow::anyhow!("No ATP entry for role {role_id}"))?;
         self.load_atp_motion(entry, motion_id, &format!("role {role_id}"))
     }
 
-    pub fn load_role_hair_motion(
-        &self,
-        role_id: i32,
-        motion_id: i32,
-    ) -> Option<(Vec<Vec<AnimKeyFrame>>, bool)> {
+    pub fn load_role_hair_motion(&self, role_id: i32, motion_id: i32) -> Option<AtpMotion> {
         if role_id <= 0 {
             return None;
         }
         let entry = self.hair_index.get((role_id - 1) as usize)?.as_ref()?;
         self.load_atp_motion(entry, motion_id, &format!("role {role_id} hair"))
             .ok()
+    }
+
+    pub fn load_role_face_motion(&self, role_id: i32, motion_id: i32) -> anyhow::Result<AtpMotion> {
+        if role_id <= 0 {
+            anyhow::bail!("Invalid role_id {role_id} for face motion");
+        }
+        let entry = self
+            .face_index
+            .get((role_id - 1) as usize)
+            .and_then(|e| e.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("No face ATP entry for role {role_id}"))?;
+        self.load_atp_motion(entry, motion_id, &format!("role {role_id} face"))
     }
 
     fn resolve_model_path(&self, raw_path: &str) -> anyhow::Result<String> {
