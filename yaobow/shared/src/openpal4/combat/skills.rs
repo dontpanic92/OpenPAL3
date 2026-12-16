@@ -664,9 +664,12 @@ fn execute_single_skill(
         }
 
         // 9116: Magic elemental damage (`pal4_dump.exe` `0x57f840` -> `0x57c790`).
-        // `p[0]` = prob, `p[3]` = power, `p[4]` = element (0..4).
+        // `p[0]` = prob, `p[1]` = splash prob, `p[2]` = splash mult (`p[2] * p[3]`),
+        // `p[3]` = power, `p[4]` = element (0..4).
         9116 => {
             let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let splash_prob = p[1].clamp(0.0, 1.0);
+            let splash_mult = p[2];
             let power = if p[3] > 0.0 { p[3] } else { 1.0 };
             let elem = element_hint.unwrap_or(p[4].max(0.0) as usize).min(4);
             for &tid in targets {
@@ -699,6 +702,7 @@ fn execute_single_skill(
                     power,
                     &mut sim.rng,
                 );
+                let mut total_reflect = 0i32;
                 if tgt.has_status(StatusKind::MagicAbsorb) {
                     // `Spec5` (`0x8476a8`, `0x56d030..0x56d090`): when struck by skill function
                     // `9116`, HP loss is inverted into HP recovery (`cur_hp + |dmg|`).
@@ -720,20 +724,48 @@ fn execute_single_skill(
                     }
                 } else {
                     let died = sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
-                    if out.reflect_damage > 0 {
-                        sim.apply_damage(caster_id, out.reflect_damage, Some(tid), events);
-                    }
+                    total_reflect = total_reflect.saturating_add(out.reflect_damage);
                     if depth == 0 && !died && out.target_damage > 0 {
                         sim.fire_magic_hit_triggers(caster_id, tid, elem, events);
                     }
+                }
+
+                // Splash to horizontal formation neighbors (`pal4_dump.exe` `0x57f8dd..0x57fa39`,
+                // `cbActor::vtable[+0x15c]` at `0x52c950`).
+                if splash_prob > 0.0 && splash_mult > 0.0 && sim.rng.chance(splash_prob) {
+                    let neighbors = splash_neighbor_ids(sim, tgt.side, tgt.slot);
+                    for nid in neighbors {
+                        let Some(ntgt) = sim.combatant(nid).cloned() else {
+                            continue;
+                        };
+                        if !ntgt.alive() || ntgt.has_status(StatusKind::ImmuneMagic) {
+                            continue;
+                        }
+                        let sout = magic_damage(
+                            &sim.catalog.formulas,
+                            &caster.damage_view(caster.race_atk_mult_against(ntgt.stats.race)),
+                            &ntgt.damage_view(1.0),
+                            elem,
+                            splash_mult * power,
+                            &mut sim.rng,
+                        );
+                        sim.apply_damage(nid, sout.target_damage, Some(caster_id), events);
+                        total_reflect = total_reflect.saturating_add(sout.reflect_damage);
+                    }
+                }
+
+                if total_reflect > 0 {
+                    sim.apply_damage(caster_id, total_reflect, Some(tid), events);
                 }
             }
         }
 
         // 9117: Physical / stunt skill damage (`pal4_dump.exe` `0x57fa50` -> `0x57c940`).
-        // `p[0]` = prob, `p[3]` = power.
+        // `p[0]` = prob, `p[1]` = splash prob, `p[2]` = splash mult (`primary_dmg * p[2]`), `p[3]` = power.
         9117 => {
             let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            let splash_prob = p[1].clamp(0.0, 1.0);
+            let splash_mult = p[2];
             let power = if p[3] > 0.0 { p[3] } else { 1.0 };
             for &tid in targets {
                 let Some(tgt) = sim.combatant(tid).cloned() else {
@@ -751,9 +783,25 @@ fn execute_single_skill(
                     &tgt.damage_view(1.0),
                     power,
                 );
-                sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
-                if out.reflect_damage > 0 {
+                let died = sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
+                // `0x57fad4..0x57faf1`: reflected damage applies only if target survived (`hp > 0`).
+                if !died && out.reflect_damage > 0 {
                     sim.apply_damage(caster_id, out.reflect_damage, Some(tid), events);
+                }
+
+                // Splash to horizontal formation neighbors (`pal4_dump.exe` `0x57faff..0x57fbb6`).
+                if splash_prob > 0.0 && splash_mult > 0.0 && sim.rng.chance(splash_prob) {
+                    let splash_dmg = (out.target_damage as f32 * splash_mult).trunc() as i32;
+                    if splash_dmg > 0 {
+                        let neighbors = splash_neighbor_ids(sim, tgt.side, tgt.slot);
+                        for nid in neighbors {
+                            if sim.combatant(nid).is_some_and(|n| {
+                                n.alive() && !n.has_status(StatusKind::ImmunePhysical)
+                            }) {
+                                sim.apply_damage(nid, splash_dmg, Some(caster_id), events);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -767,7 +815,11 @@ fn execute_single_skill(
             if skill.duration > 0 && skill.status > 0 {
                 let kind = status_kind_from_id(skill.status);
                 let ratio = if skill.trigger == ESTT_BOUT {
-                    if p[3] < 0.0 { p[3] } else { p[4] }
+                    if p[3] < 0.0 {
+                        p[3]
+                    } else {
+                        p[4]
+                    }
                 } else {
                     0.0
                 };
@@ -800,10 +852,10 @@ fn execute_single_skill(
             apply_9118_direct(sim, skill, targets, events);
         }
 
-        // 9119: Pick random child skill from `p[1..=5]`.
+        // 9119: Pick random child skill from `p[1..=8]` (`pal4_dump.exe` `0x0057fd10`).
         9119 => {
             let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
-            let choices: Vec<i32> = p[1..=5]
+            let choices: Vec<i32> = p[1..=8]
                 .iter()
                 .map(|&v| v as i32)
                 .filter(|&id| id > 0)
@@ -855,14 +907,15 @@ fn execute_single_skill(
             }
         }
 
-        // 9124: Dispel all statuses with `mutex_id == p[0]`.
+        // 9124: Dispel all statuses whose `mutex_id` matches any non-zero param in `p[0..=8]`
+        // (`pal4_dump.exe` `0x0057fee0`: loops all 9 params calling `0x588bd0(target, ftol(p[i]), 0)`).
         9124 => {
-            let mutex_id = p[0] as i32;
+            let mutex_ids: Vec<i32> = p.iter().map(|&v| v as i32).filter(|&id| id > 0).collect();
             for &tid in targets {
                 if let Some(tgt) = sim.combatant_mut(tid) {
                     let mut removed = Vec::new();
                     tgt.statuses.retain(|s| {
-                        let drop_it = mutex_id == 0 || s.mutex_id == mutex_id;
+                        let drop_it = mutex_ids.is_empty() || mutex_ids.contains(&s.mutex_id);
                         if drop_it {
                             removed.push(s.kind);
                         }
@@ -940,27 +993,34 @@ fn execute_single_skill(
             }
         }
 
-        // 9127: Instant death (`p[0]` probability; bosses and mortal-immune targets resist).
+        // 9127: Instant death (`pal4_dump.exe` `0x00580220`):
+        // rolls `p[0]`, then checks `ESI_MORTAL` immunity (`0x57d040(target, 1)`).
         9127 => {
             let prob = p[0].clamp(0.0, 1.0);
             for &tid in targets {
                 let Some(tgt) = sim.combatant(tid).cloned() else {
                     continue;
                 };
-                if !tgt.alive() || tgt.is_boss {
+                if !tgt.alive() || !sim.rng.chance(prob) {
                     continue;
                 }
-                let eff_prob = (prob * (1.0 - tgt.stats.immunities.mortal)).clamp(0.0, 1.0);
-                if sim.rng.chance(eff_prob) {
-                    let lethal = tgt.hp;
-                    sim.apply_damage(tid, lethal, Some(caster_id), events);
+                let immunity = tgt.stats.immunities.mortal.clamp(0.0, 1.0);
+                if immunity >= 1.0 || (immunity > 0.0 && sim.rng.chance(immunity)) {
+                    continue;
                 }
+                let lethal = tgt.hp;
+                sim.apply_damage(tid, lethal, Some(caster_id), events);
             }
         }
 
-        // 9130: Guaranteed flee (`烟雨夺魂`).
+        // 9130: Guaranteed flee (`烟雨夺魂`, `pal4_dump.exe` `0x00580330`: rolls `p[0]`).
         9130 => {
-            if sim.config.allow_flee {
+            let prob = if p[0] > 0.0 {
+                p[0].clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if sim.config.allow_flee && sim.rng.chance(prob) {
                 sim.phase = BattlePhase::Ended(BattleOutcome::Fled);
                 events.push(CombatEvent::FleeAttempt {
                     actor: caster_id,
@@ -1379,6 +1439,29 @@ fn apply_stat_param(
     *stat_deltas.entry(key.to_string()).or_insert(0.0) += delta;
 }
 
+/// Exact horizontal formation neighbor table from `pal4_dump.exe` `0x0052c950`
+/// (`cbActor::vtable[+0x15c]`, jump table `0x52cbfc`): front row `0-1-2`, back row `3-4-5`.
+fn adjacent_formation_slots(slot: usize) -> &'static [usize] {
+    match slot {
+        0 => &[1],
+        1 => &[0, 2],
+        2 => &[1],
+        3 => &[4],
+        4 => &[3, 5],
+        5 => &[4],
+        _ => &[],
+    }
+}
+
+fn splash_neighbor_ids(sim: &BattleSimulation, side: CombatSide, slot: usize) -> Vec<CombatantId> {
+    let adj = adjacent_formation_slots(slot);
+    sim.combatants
+        .iter()
+        .filter(|c| c.side == side && c.alive() && adj.contains(&c.slot))
+        .map(|c| c.id)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
@@ -1621,11 +1704,10 @@ mod tests {
         assert!(sim.combatant(1).unwrap().hp > 100);
         // Spec6 (ImmunePoison): 9105 poison is blocked.
         execute_skill_chain(&mut sim, 0, 5002, None, 0.0, &[1], &mut events, 0);
-        assert!(
-            !sim.combatant(1)
-                .unwrap()
-                .has_status(StatusKind::WaterPoison)
-        );
+        assert!(!sim
+            .combatant(1)
+            .unwrap()
+            .has_status(StatusKind::WaterPoison));
     }
 
     #[test]
@@ -2072,26 +2154,186 @@ mod tests {
         // 9131: removes BOTH 17007 (p[1]) and 17010 (p[4]) from target e0.
         execute_skill_chain(&mut sim, 0, 17046, None, 0.0, &[1], &mut events, 0);
         assert!(!sim.combatant(1).unwrap().has_status(StatusKind::FirePoison));
-        assert!(
-            !sim.combatant(1)
-                .unwrap()
-                .has_status(StatusKind::EarthPoison)
-        );
+        assert!(!sim
+            .combatant(1)
+            .unwrap()
+            .has_status(StatusKind::EarthPoison));
 
         // 9135: removes 7445 & 17049 from CASTER p0 even when targeted at e0.
         execute_skill_chain(&mut sim, 0, 17024, None, 0.0, &[1], &mut events, 0);
-        assert!(
-            !sim.combatant(0)
-                .unwrap()
-                .statuses
-                .iter()
-                .any(|s| s.skill_id == 7445 || s.skill_id == 17049)
-        );
+        assert!(!sim
+            .combatant(0)
+            .unwrap()
+            .statuses
+            .iter()
+            .any(|s| s.skill_id == 7445 || s.skill_id == 17049));
 
         // 9136: e_immune (mortal=1.0) resists 17047; e0 (mortal=0.0) gets instant-killed by 17100.
         execute_skill_chain(&mut sim, 0, 17047, None, 0.0, &[2], &mut events, 0);
         assert!(sim.combatant(2).unwrap().alive());
         execute_skill_chain(&mut sim, 0, 17047, None, 0.0, &[1], &mut events, 0);
         assert!(!sim.combatant(1).unwrap().alive());
+    }
+
+    #[test]
+    fn skill_9116_9117_splash_and_9119_9124_match_binary() {
+        let mut gp = GameplayCatalog::default();
+        // 9116 (`7510`): magic splash p[1]=1.0, p[2]=0.7, p[3]=0.6, p[4]=1 (fire).
+        gp.skills.insert(
+            7510,
+            SkillDefinition {
+                kind: 0,
+                function: 9116,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 1.0, 0.7, 0.6, 1.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9117 (`7625`): physical skill splash p[1]=1.0, p[2]=0.5, p[3]=1.2.
+        gp.skills.insert(
+            7625,
+            SkillDefinition {
+                kind: 0,
+                function: 9117,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 1.0, 0.5, 1.2, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9119: picks randomly among non-zero p[1..=8] (put child only in p[7]).
+        gp.skills.insert(
+            9919,
+            SkillDefinition {
+                kind: 0,
+                function: 9119,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9924.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9127: mortal instant death (respects p[0] and ESI_MORTAL).
+        gp.skills.insert(
+            9927,
+            SkillDefinition {
+                kind: 0,
+                function: 9127,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9130: flee with p[0]=0.0 must NOT flee; p[0]=1.0 flees.
+        gp.skills.insert(
+            9930,
+            SkillDefinition {
+                kind: 0,
+                function: 9130,
+                trigger: 2,
+                duration: 0,
+                parameters: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9124: dispel multiple mutex IDs p[0]=39, p[1]=40.
+        gp.skills.insert(
+            9924,
+            SkillDefinition {
+                kind: 0,
+                function: 9124,
+                trigger: 2,
+                duration: 0,
+                parameters: [39.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+
+        let p0 = make_unit(0, CombatSide::Player, 1000);
+        let mut e0 = make_unit(1, CombatSide::Enemy, 1000);
+        e0.slot = 0;
+        let mut e1 = make_unit(2, CombatSide::Enemy, 1000);
+        e1.slot = 1; // center front row (adjacent to 0 and 2, NOT 3)
+        let mut e2 = make_unit(3, CombatSide::Enemy, 1000);
+        e2.slot = 2;
+        let mut e3 = make_unit(4, CombatSide::Enemy, 1000);
+        e3.slot = 3; // back row left (NOT adjacent to slot 1)
+        e3.stats.immunities.mortal = 1.0;
+
+        e1.statuses.push(ActiveStatus {
+            skill_id: 1,
+            kind: StatusKind::Bound,
+            mutex_id: 39,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+        e1.statuses.push(ActiveStatus {
+            skill_id: 2,
+            kind: StatusKind::Seal,
+            mutex_id: 40,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, e0, e1, e2, e3],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+
+        // 9116 on slot 1 splashes to slots 0 and 2, leaving back-row slot 3 untouched.
+        execute_skill_chain(&mut sim, 0, 7510, Some(1), 0.0, &[2], &mut events, 0);
+        assert!(sim.combatant(2).unwrap().hp < 1000);
+        assert!(sim.combatant(1).unwrap().hp < 1000);
+        assert!(sim.combatant(3).unwrap().hp < 1000);
+        assert_eq!(sim.combatant(4).unwrap().hp, 1000);
+
+        // 9117 on slot 1 also splashes to slots 0 and 2, leaving back-row slot 3 untouched.
+        let hp_e0 = sim.combatant(1).unwrap().hp;
+        let hp_e1 = sim.combatant(2).unwrap().hp;
+        let hp_e2 = sim.combatant(3).unwrap().hp;
+        execute_skill_chain(&mut sim, 0, 7625, None, 0.0, &[2], &mut events, 0);
+        assert!(sim.combatant(2).unwrap().hp < hp_e1);
+        assert!(sim.combatant(1).unwrap().hp < hp_e0);
+        assert!(sim.combatant(3).unwrap().hp < hp_e2);
+        assert_eq!(sim.combatant(4).unwrap().hp, 1000);
+
+        // 9119 picks child in p[7]=9924, which dispels BOTH mutex 39 (p[0]) and mutex 40 (p[1]).
+        execute_skill_chain(&mut sim, 0, 9919, None, 0.0, &[2], &mut events, 0);
+        assert!(sim.combatant(2).unwrap().statuses.is_empty());
+
+        // 9127: e3 has ESI_MORTAL=1.0 -> survives; e0 has 0.0 -> instant-killed.
+        execute_skill_chain(&mut sim, 0, 9927, None, 0.0, &[4], &mut events, 0);
+        assert!(sim.combatant(4).unwrap().alive());
+        execute_skill_chain(&mut sim, 0, 9927, None, 0.0, &[1], &mut events, 0);
+        assert!(!sim.combatant(1).unwrap().alive());
+
+        // 9130: p[0]=0.0 -> target does not flee.
+        execute_skill_chain(&mut sim, 2, 9930, None, 0.0, &[2], &mut events, 0);
+        assert!(sim.combatant(2).unwrap().alive());
+
+        // 9117 reflect damage must NOT trigger when primary hit kills the target (0x57fadd).
+        sim.combatant_mut(3).unwrap().hp = 1;
+        sim.combatant_mut(3).unwrap().stats.react[0] = 1.0;
+        let caster_hp_before = sim.combatant(0).unwrap().hp;
+        execute_skill_chain(&mut sim, 0, 7625, None, 0.0, &[3], &mut events, 0);
+        assert!(!sim.combatant(3).unwrap().alive());
+        assert_eq!(sim.combatant(0).unwrap().hp, caster_hp_before);
     }
 }
