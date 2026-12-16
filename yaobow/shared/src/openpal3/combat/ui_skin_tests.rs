@@ -1384,6 +1384,69 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
             skin.item_panel(ui, 1.0, 0);
             skin.spell_selection(ui, 1.0, 0);
         });
+    // Exercise PAL3A native combat modal windows, timeline, enemy status strip, and dialog bubble.
+    assert_eq!(
+        skin.protect_window.roles.len(),
+        2,
+        "PAL3A protect window must load exactly 2 heroine rows (yhwh, yhpx)"
+    );
+    let spell_mouse = super::super::spell_selection::SpellMouseInput::default();
+    let mut ok_pressed = false;
+    ui.window("PAL3A AI check")
+        .position([285.0, 175.0], imgui::Condition::Always)
+        .size([230.0, 250.0], imgui::Condition::Always)
+        .build(|| {
+            skin.ai_window(
+                ui,
+                0,
+                [true, false, true, false, false, false],
+                1.0,
+                spell_mouse,
+                &mut ok_pressed,
+            );
+        });
+    let mut drag_role = None;
+    let mut drag_offset = [0.0; 2];
+    let mut selected_role = None;
+    let formations = [
+        Some((1, true)),
+        Some((2, true)),
+        Some((3, true)),
+        Some((4, true)),
+        Some((5, true)),
+    ];
+    ui.window("PAL3A lineup check")
+        .position([240.0, 180.0], imgui::Condition::Always)
+        .size([320.0, 240.0], imgui::Condition::Always)
+        .build(|| {
+            skin.lineup_window(
+                ui,
+                formations,
+                1.0,
+                spell_mouse,
+                &mut drag_role,
+                &mut drag_offset,
+                &mut selected_role,
+            );
+        });
+    let mut protect_ok = false;
+    ui.window("PAL3A protect check")
+        .position([285.0, 200.0], imgui::Condition::Always)
+        .size([230.0, 200.0], imgui::Condition::Always)
+        .build(|| {
+            skin.protect_window(ui, &battle, Some(1), 1.0, spell_mouse, &mut protect_ok);
+        });
+    let models: [String; ACTOR_SLOTS] = std::array::from_fn(|slot| match slot {
+        0 => "101".to_string(),
+        1 => "102".to_string(),
+        2 => "103".to_string(),
+        3 => "104".to_string(),
+        4 => "105".to_string(),
+        _ => String::new(),
+    });
+    skin.timeline(ui, &models, &[]);
+    skin.enemy_statuses(ui, battle.actor(0).unwrap(), [400, 220]);
+    skin.dialog_bubble(ui, [400.0, 200.0], 0, "测试对话", 255);
     skin.spell_names(ui, [Some(301), None]);
     let draw = context.render();
     assert!(draw.total_vtx_count > 0);
@@ -1430,4 +1493,77 @@ fn magic_sword_button_waits_for_release_and_resets_when_hidden_or_blocked() {
     assert_eq!(controls.magic_sword_state, 0);
     assert!(!controls.update_magic_sword(false, true, mouse.update(false, 1216), true));
     assert_eq!(controls.magic_sword_state, 0);
+}
+
+#[test]
+fn pal3_vs_pal3a_lineup_protect_and_magic_sword_layout_parity() {
+    use crate::openpal3::{
+        combat::{
+            battle::{BattleState, PhysicalActor},
+            commands::BattleCommands,
+            sword::MagicSwordCharge,
+            timeline::Opening,
+            ui::BattleUi,
+        },
+        states::stats::{Attributes, Resources},
+    };
+
+    // Native PAL3 (`0x570250`) vs PAL3A (`0x5ec170..0x5ec1a0`) lineup slot X coordinates.
+    assert_eq!(
+        lineup_slot_rects(GameType::PAL3)[0],
+        [104., 188., 144., 226.]
+    );
+    assert_eq!(
+        lineup_slot_rects(GameType::PAL3A)[0],
+        [101., 188., 141., 226.]
+    );
+    assert_eq!(
+        lineup_slot_rects(GameType::PAL3A)[5],
+        [100., 131., 140., 169.]
+    );
+
+    // Native PAL3 (`0x5702b0`: rows 0..3 at y=57,94,132) vs PAL3A (`0x5ec1ac`: rows 1..3 at y=94,132).
+    assert_eq!(protect_row_rect_index(GameType::PAL3, 0), 0);
+    assert_eq!(protect_row_rect_index(GameType::PAL3, 1), 1);
+    assert_eq!(protect_row_rect_index(GameType::PAL3, 2), 2);
+    assert_eq!(protect_row_rect_index(GameType::PAL3A, 0), 1);
+    assert_eq!(protect_row_rect_index(GameType::PAL3A, 1), 2);
+    assert_eq!(
+        PROTECT_BUTTON_RECTS[protect_row_rect_index(GameType::PAL3A, 0)][1],
+        94.
+    );
+    assert_eq!(
+        PROTECT_BUTTON_RECTS[protect_row_rect_index(GameType::PAL3A, 1)][1],
+        132.
+    );
+
+    // Native PAL3 (`0x4dc25f`) shows Magic Sword at charge > 199.9f; PAL3A (`0x4cfa4e`) never shows it.
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 500,
+            ..Default::default()
+        },
+        Resources {
+            hp: 500,
+            qi: 100,
+            mp: 100,
+        },
+    );
+    hero.magic_sword = true;
+    hero.magic_sword_charge = Some(MagicSwordCharge {
+        spell_id: 301,
+        gain_per_marker: 20,
+        charge: 200.0,
+    });
+    actors[0] = Some(hero);
+    let pal3_commands =
+        BattleCommands::new(BattleState::new(actors.clone(), Opening::PartyReady, 1, 0));
+    assert!(BattleUi::magic_sword_button_visible(&pal3_commands, 0));
+
+    let mut pal3a_battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    pal3a_battle.set_game(GameType::PAL3A);
+    let pal3a_commands = BattleCommands::new(pal3a_battle);
+    assert!(!BattleUi::magic_sword_button_visible(&pal3a_commands, 0));
 }

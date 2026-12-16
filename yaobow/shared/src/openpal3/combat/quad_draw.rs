@@ -37,6 +37,10 @@ pub struct QuadRenderBatch {
 
 #[cfg(not(vita))]
 impl QuadRenderBatch {
+    pub(super) fn from_draws(draws: Vec<radiance::rendering::Pal3QuadDraw>) -> Self {
+        Self { draws }
+    }
+
     pub fn prepare<'a>(
         objects: impl IntoIterator<
             Item = (

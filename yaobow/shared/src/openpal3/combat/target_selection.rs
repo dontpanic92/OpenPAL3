@@ -53,6 +53,14 @@ pub(super) fn ally_default(
     ally_default_with_revive(battle, eligible, cures_poison, false)
 }
 
+/// Native PAL3A `0x4f691c..0x4f6949`, `0x4f69df..0x4f6a0a`, `0x4f6aac..0x4f6ad7`:
+/// transformed `slot 0` (Wolf) and `slot 2` (Peach-Beast) are skipped by all ally default passes.
+fn pal3a_transformed_ally(battle: &BattleState, slot: usize) -> bool {
+    battle.game() == crate::GameType::PAL3A
+        && matches!(slot, 0 | 2)
+        && battle.actor(slot).is_some_and(|actor| actor.transformed)
+}
+
 pub(super) fn ally_default_with_revive(
     battle: &BattleState,
     eligible: [bool; ACTOR_SLOTS],
@@ -61,7 +69,7 @@ pub(super) fn ally_default_with_revive(
 ) -> Option<usize> {
     if can_revive {
         for slot in 0..5 {
-            if !eligible[slot] {
+            if !eligible[slot] || pal3a_transformed_ally(battle, slot) {
                 continue;
             }
             if let Some(actor) = battle.actor(slot)
@@ -77,7 +85,8 @@ pub(super) fn ally_default_with_revive(
             let Some(actor) = battle.actor(slot) else {
                 continue;
             };
-            if !actor.vitals.enabled || actor.vitals.removed {
+            if !actor.vitals.enabled || actor.vitals.removed || pal3a_transformed_ally(battle, slot)
+            {
                 continue;
             }
             if (0..5).any(|index| cures_poison[index] && actor.poison.active[index]) {
@@ -91,7 +100,11 @@ pub(super) fn ally_default_with_revive(
         let Some(actor) = battle.actor(slot) else {
             continue;
         };
-        if !actor.vitals.enabled || actor.vitals.removed || actor.vitals.current.hp <= 0 {
+        if !actor.vitals.enabled
+            || actor.vitals.removed
+            || actor.vitals.current.hp <= 0
+            || pal3a_transformed_ally(battle, slot)
+        {
             continue;
         }
         let ratio = f64::from(actor.vitals.current.hp as f32) / f64::from(actor.vitals.maximum.hp);
@@ -126,7 +139,7 @@ pub(super) fn item_ally_default_with_revive(
 ) -> Option<usize> {
     if can_revive {
         for slot in 0..5 {
-            if !eligible[slot] {
+            if !eligible[slot] || pal3a_transformed_ally(battle, slot) {
                 continue;
             }
             if let Some(actor) = battle.actor(slot)
@@ -142,7 +155,8 @@ pub(super) fn item_ally_default_with_revive(
             let Some(actor) = battle.actor(slot) else {
                 continue;
             };
-            if !actor.vitals.enabled || actor.vitals.removed {
+            if !actor.vitals.enabled || actor.vitals.removed || pal3a_transformed_ally(battle, slot)
+            {
                 continue;
             }
             if (0..5).any(|index| cures_poison[index] && actor.poison.active[index]) {
@@ -161,6 +175,7 @@ pub(super) fn item_ally_default_with_revive(
                 || actor.vitals.removed
                 || actor.vitals.current.hp <= 0
                 || actor.vitals.maximum.mp <= 0
+                || pal3a_transformed_ally(battle, slot)
             {
                 continue;
             }
@@ -266,5 +281,67 @@ mod tests {
             let actual = attack_default(&battle, eligible);
             assert_eq!(serde_json::json!(actual), case["effective"], "{case}");
         }
+    }
+
+    #[test]
+    fn pal3a_transformed_ally_is_excluded_from_eligibility_and_defaults() {
+        let mut actors = std::array::from_fn(|_| None);
+        for (slot, hp, max_hp, mp, max_mp, transformed) in [
+            (0, 10, 100, 5, 100, true),   // Nangong Huang (Wolf)
+            (1, 80, 100, 90, 100, false), // Wen Hui
+            (2, 15, 100, 10, 100, true),  // Wang Pengxu (Peach-Beast)
+            (3, 60, 100, 50, 100, false), // Xing Xuan
+        ] {
+            let mut actor = PhysicalActor::new(
+                1,
+                Attributes {
+                    hp: max_hp,
+                    mp: max_mp,
+                    speed: 3,
+                    ..Default::default()
+                },
+                Resources { hp, qi: 0, mp },
+            );
+            actor.vitals.enabled = true;
+            actor.transformed = transformed;
+            if slot == 0 {
+                actor.poison.active[0] = true;
+            }
+            actors[slot] = Some(actor);
+        }
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+        battle.set_game(crate::GameType::PAL3A);
+
+        let elig_single =
+            super::super::spell_selection::eligible_for_mode_with_revive(&battle, 1, false);
+        let elig_all =
+            super::super::spell_selection::eligible_for_mode_with_revive(&battle, 2, false);
+        for elig in [elig_single, elig_all] {
+            assert!(!elig[0], "transformed slot 0 must not be ally-targetable");
+            assert!(elig[1], "human slot 1 must be ally-targetable");
+            assert!(!elig[2], "transformed slot 2 must not be ally-targetable");
+            assert!(elig[3], "human slot 3 must be ally-targetable");
+        }
+
+        // Poisoned transformed slot 0 is skipped; lowest-HP non-transformed ally (slot 3) wins.
+        assert_eq!(
+            ally_default_with_revive(
+                &battle,
+                elig_single,
+                [true, false, false, false, false],
+                false,
+            ),
+            Some(3)
+        );
+        // MP-restore item skips transformed slots 0 & 2 despite lower MP ratio; picks slot 3.
+        assert_eq!(
+            item_ally_default_with_revive(&battle, elig_single, [false; 5], true, false),
+            Some(3)
+        );
+        // Lowest-HP fallback skips transformed slots 0 & 2; picks slot 3.
+        assert_eq!(
+            ally_default_with_revive(&battle, elig_single, [false; 5], false),
+            Some(3)
+        );
     }
 }

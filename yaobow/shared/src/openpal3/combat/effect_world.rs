@@ -6,13 +6,27 @@ use std::{
 use fileformats::pal3::effect::{EffectCatalog, EffectKind, EffectObject, EffectTemplate};
 
 use super::{
+    action_playback::{ActionCommand, ActionPlayback},
     audio_playback::{AudioCue, AudioPlayback},
+    bink_playback::{BinkCue, BinkPlayback},
+    camera_playback::{CameraPlayback, EffectCameraCommand},
+    cylinder_playback::{CylinderPlayback, CylinderTemplate},
     effect_instances::{EffectGroupIds, EffectInstancePool, InstanceError},
     effect_playback::{CallbackPlayback, PlaybackError, nested_effects},
+    explosive_playback::{ExplosivePlayback, ExplosiveTemplate},
+    grid_playback::{GridPlayback, GridTemplate},
+    meteor_playback::{MeteorPlayback, MeteorTemplate},
+    model_playback::{ModelPlayback, ModelPose, ModelTemplate},
+    particle_playback::{ParticlePlayback, ParticleTemplate},
     quad_geometry::QuadTemplate,
     quad_primitives::QuadPrimitives,
     quad_timeline::QuadTimeline,
+    quake_playback::{QuakeImpulse, QuakePlayback},
+    shock_playback::{ShockPlayback, ShockTemplate},
+    time_playback::TimePlayback,
 };
+#[cfg(not(vita))]
+use super::{particle_playback::ParticleAsset, particle_shapes::ParticleRng};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectWorldError {
@@ -62,6 +76,95 @@ impl PlannedObject {
                 now,
             )?),
             EffectKind::Quad => Playback::Quad(QuadPlayback::new(self, origin, now)?),
+            EffectKind::Cylinder => {
+                let template = Rc::new(CylinderTemplate::from_template(&self.template)?);
+                let mut playback = CylinderPlayback::new(template, origin, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Cylinder(playback)
+            }
+            EffectKind::Shock => {
+                let template = Rc::new(ShockTemplate::from_template(&self.template)?);
+                let mut playback = ShockPlayback::new(template, origin, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Shock(playback)
+            }
+            EffectKind::Explosive => {
+                let template = Rc::new(ExplosiveTemplate::from_template(&self.template)?);
+                let mut playback = ExplosivePlayback::new(template, origin, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Explosive(playback)
+            }
+            EffectKind::Grid => {
+                let template = Rc::new(GridTemplate::from_template(&self.template)?);
+                let mut playback = GridPlayback::new(template, origin, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Grid(playback)
+            }
+            EffectKind::Meteor => {
+                let template = Rc::new(MeteorTemplate::from_template(&self.template)?);
+                let mut playback = MeteorPlayback::new(template, origin, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Meteor(playback)
+            }
+            EffectKind::Model => {
+                let template = Rc::new(ModelTemplate::from_template(&self.template)?);
+                let mut playback = ModelPlayback::new(template, origin, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Model(playback)
+            }
+            EffectKind::Quake => {
+                let mut playback = QuakePlayback::new(&self.template, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Quake(playback)
+            }
+            EffectKind::Camera => {
+                let mut playback = CameraPlayback::new(&self.template, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Camera(playback)
+            }
+            EffectKind::Action => {
+                let mut playback = ActionPlayback::new(&self.template, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Action(playback)
+            }
+            EffectKind::Bink => {
+                let mut playback = BinkPlayback::new(&self.template, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Bink(playback)
+            }
+            EffectKind::Time => {
+                let mut playback = TimePlayback::new(&self.template, now)?;
+                for track in &self.object.tracks {
+                    playback.schedule(track)?;
+                }
+                Playback::Time(playback)
+            }
+            EffectKind::Particle => Playback::Particle(ParticlePlayback::new(
+                &self.template,
+                &self.object.tracks,
+                origin,
+                now,
+            )?),
             _ => return Err(PlaybackError::UnsupportedKind.into()),
         })
     }
@@ -113,9 +216,17 @@ impl EffectPlan {
             }
             let objects = resolve(id)?;
             for object in &objects {
-                // Vita has no quad renderer.
+                // Vita has no quad/cylinder/shock/explosive/meteor/particle renderer.
                 #[cfg(vita)]
-                if object.template.kind == EffectKind::Quad {
+                if matches!(
+                    object.template.kind,
+                    EffectKind::Quad
+                        | EffectKind::Cylinder
+                        | EffectKind::Shock
+                        | EffectKind::Explosive
+                        | EffectKind::Meteor
+                        | EffectKind::Particle
+                ) {
                     return Err(PlaybackError::UnsupportedKind.into());
                 }
                 object.instantiate([0.; 3], 1, 0.)?;
@@ -148,6 +259,55 @@ impl EffectPlan {
                     && let Ok(quad) = QuadTemplate::from_template(&object.template)
                 {
                     names.insert(quad.texture_name);
+                } else if object.template.kind == EffectKind::Cylinder
+                    && let Ok(cylinder) = CylinderTemplate::from_template(&object.template)
+                {
+                    names.insert(cylinder.texture_name);
+                } else if object.template.kind == EffectKind::Shock
+                    && let Ok(shock) = ShockTemplate::from_template(&object.template)
+                {
+                    names.insert(shock.texture_name);
+                } else if object.template.kind == EffectKind::Explosive
+                    && let Ok(explosive) = ExplosiveTemplate::from_template(&object.template)
+                {
+                    names.insert(explosive.texture_name);
+                } else if object.template.kind == EffectKind::Grid
+                    && let Ok(grid) = GridTemplate::from_template(&object.template)
+                {
+                    names.insert(grid.texture_name);
+                } else if object.template.kind == EffectKind::Meteor
+                    && let Ok(meteor) = MeteorTemplate::from_template(&object.template)
+                {
+                    names.insert(meteor.texture_name);
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    #[cfg(not(vita))]
+    pub fn particle_resource_names(&self) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for objects in self.effects.values() {
+            for object in objects {
+                if object.template.kind == EffectKind::Particle
+                    && let Ok(particle) = ParticleTemplate::from_template(&object.template)
+                {
+                    names.insert(particle.resource_name);
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    pub fn model_resource_names(&self) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for objects in self.effects.values() {
+            for object in objects {
+                if object.template.kind == EffectKind::Model
+                    && let Ok(model) = ModelTemplate::from_template(&object.template)
+                {
+                    names.insert(model.resource_name);
                 }
             }
         }
@@ -159,6 +319,18 @@ enum Playback {
     Callback(CallbackPlayback),
     Audio(AudioPlayback),
     Quad(QuadPlayback),
+    Cylinder(CylinderPlayback),
+    Shock(ShockPlayback),
+    Explosive(ExplosivePlayback),
+    Grid(GridPlayback),
+    Meteor(MeteorPlayback),
+    Model(ModelPlayback),
+    Quake(QuakePlayback),
+    Camera(CameraPlayback),
+    Action(ActionPlayback),
+    Bink(BinkPlayback),
+    Time(TimePlayback),
+    Particle(ParticlePlayback),
 }
 
 struct QuadPlayback {
@@ -210,6 +382,15 @@ struct Instance {
 /// audio bank; collecting/clearing a finished track must not stop its sample.
 pub struct EffectWorld {
     pool: EffectInstancePool<Instance>,
+    #[cfg(not(vita))]
+    particle_assets: BTreeMap<String, Rc<ParticleAsset>>,
+    #[cfg(not(vita))]
+    particle_rng: ParticleRng,
+    pending_quake: Option<QuakeImpulse>,
+    pending_camera_command: Option<EffectCameraCommand>,
+    pending_action_commands: Vec<ActionCommand>,
+    pending_bink_cues: Vec<BinkCue>,
+    time_scale: f32,
     time: f32,
     faulted: bool,
 }
@@ -218,9 +399,43 @@ impl EffectWorld {
     pub fn new(now: f32) -> Result<Self, EffectWorldError> {
         Ok(Self {
             pool: EffectInstancePool::new(now)?,
+            #[cfg(not(vita))]
+            particle_assets: BTreeMap::new(),
+            #[cfg(not(vita))]
+            particle_rng: ParticleRng::new(1),
+            pending_quake: None,
+            pending_camera_command: None,
+            pending_action_commands: Vec::new(),
+            pending_bink_cues: Vec::new(),
+            time_scale: 1.0,
             time: now,
             faulted: false,
         })
+    }
+
+    pub fn take_quake_impulse(&mut self) -> Option<QuakeImpulse> {
+        self.pending_quake.take()
+    }
+
+    pub fn take_camera_command(&mut self) -> Option<EffectCameraCommand> {
+        self.pending_camera_command.take()
+    }
+
+    pub fn take_action_commands(&mut self) -> Vec<ActionCommand> {
+        std::mem::take(&mut self.pending_action_commands)
+    }
+
+    pub fn take_bink_cues(&mut self) -> Vec<BinkCue> {
+        std::mem::take(&mut self.pending_bink_cues)
+    }
+
+    pub fn time_scale(&self) -> f32 {
+        self.time_scale
+    }
+
+    #[cfg(not(vita))]
+    pub fn register_particle_asset(&mut self, name: String, asset: Rc<ParticleAsset>) {
+        self.particle_assets.insert(name, asset);
     }
 
     pub fn start(
@@ -238,7 +453,15 @@ impl EffectWorld {
         self.pool.check_admission(plan.effects[&plan.root].len())?;
         let group = ids.resolve(0)?;
         let root = plan.root;
-        Self::spawn(&mut self.pool, plan, root, origin, group)?;
+        Self::spawn(
+            &mut self.pool,
+            #[cfg(not(vita))]
+            &self.particle_assets,
+            plan,
+            root,
+            origin,
+            group,
+        )?;
         Ok(group)
     }
 
@@ -261,6 +484,7 @@ impl EffectWorld {
 
     fn spawn(
         pool: &mut EffectInstancePool<Instance>,
+        #[cfg(not(vita))] particle_assets: &BTreeMap<String, Rc<ParticleAsset>>,
         plan: Rc<EffectPlan>,
         effect: i32,
         origin: [f32; 3],
@@ -273,7 +497,7 @@ impl EffectWorld {
                 // Native reset preserves the object's last scan clock; a new
                 // object's constructor starts at zero, not admission time.
                 let clock = old.as_ref().map_or(0., |instance| instance.clock);
-                let playback = if let Some(Instance {
+                let mut playback = if let Some(Instance {
                     playback: Playback::Quad(mut quad),
                     ..
                 }) = old
@@ -281,6 +505,163 @@ impl EffectWorld {
                     quad.reset(object, origin)
                         .map_err(|_| InstanceError::Initialization)?;
                     Playback::Quad(quad)
+                } else if let Some(Instance {
+                    playback: Playback::Cylinder(mut cylinder),
+                    ..
+                }) = old
+                {
+                    cylinder
+                        .reset(origin, clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        cylinder
+                            .schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Cylinder(cylinder)
+                } else if let Some(Instance {
+                    playback: Playback::Shock(mut shock),
+                    ..
+                }) = old
+                {
+                    shock
+                        .reset(origin, clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        shock
+                            .schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Shock(shock)
+                } else if let Some(Instance {
+                    playback: Playback::Explosive(mut explosive),
+                    ..
+                }) = old
+                {
+                    explosive
+                        .reset(origin, clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        explosive
+                            .schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Explosive(explosive)
+                } else if let Some(Instance {
+                    playback: Playback::Grid(mut grid),
+                    ..
+                }) = old
+                {
+                    grid.reset(origin, clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        grid.schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Grid(grid)
+                } else if let Some(Instance {
+                    playback: Playback::Meteor(mut meteor),
+                    ..
+                }) = old
+                {
+                    meteor
+                        .reset(origin, clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        meteor
+                            .schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Meteor(meteor)
+                } else if let Some(Instance {
+                    playback: Playback::Model(mut model),
+                    ..
+                }) = old
+                {
+                    model
+                        .reset(origin, clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        model
+                            .schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Model(model)
+                } else if let Some(Instance {
+                    playback: Playback::Quake(mut quake),
+                    ..
+                }) = old
+                {
+                    quake
+                        .reset(clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        quake
+                            .schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Quake(quake)
+                } else if let Some(Instance {
+                    playback: Playback::Camera(mut camera),
+                    ..
+                }) = old
+                {
+                    camera
+                        .reset(clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        camera
+                            .schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Camera(camera)
+                } else if let Some(Instance {
+                    playback: Playback::Action(mut action),
+                    ..
+                }) = old
+                {
+                    action
+                        .reset(clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        action
+                            .schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Action(action)
+                } else if let Some(Instance {
+                    playback: Playback::Bink(mut bink),
+                    ..
+                }) = old
+                {
+                    bink.reset(clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        bink.schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Bink(bink)
+                } else if let Some(Instance {
+                    playback: Playback::Time(mut time),
+                    ..
+                }) = old
+                {
+                    time.reset(clock)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    for track in &object.object.tracks {
+                        time.schedule(track)
+                            .map_err(|_| InstanceError::Initialization)?;
+                    }
+                    Playback::Time(time)
+                } else if let Some(Instance {
+                    playback: Playback::Particle(mut particle),
+                    ..
+                }) = old
+                {
+                    particle
+                        .reset(&object.object.tracks, origin)
+                        .map_err(|_| InstanceError::Initialization)?;
+                    Playback::Particle(particle)
                 } else if clock == 0. {
                     playback
                 } else {
@@ -288,6 +669,14 @@ impl EffectWorld {
                         .instantiate(origin, group, clock)
                         .map_err(|_| InstanceError::Initialization)?
                 };
+                #[cfg(not(vita))]
+                if let Playback::Particle(particle) = &mut playback
+                    && let Some(asset) = particle_assets.get(particle.resource_name())
+                {
+                    particle
+                        .attach_asset(asset.clone())
+                        .map_err(|_| InstanceError::Initialization)?;
+                }
                 Ok(Instance {
                     plan: plan.clone(),
                     playback,
@@ -313,6 +702,15 @@ impl EffectWorld {
             return Err(PlaybackError::InvalidClock.into());
         }
         let mut cues = Vec::new();
+        let mut quake_impulse = None;
+        let mut camera_command = None;
+        let mut action_commands = Vec::new();
+        let mut bink_cues = Vec::new();
+        let time_scale = &mut self.time_scale;
+        #[cfg(not(vita))]
+        let particle_assets = &self.particle_assets;
+        #[cfg(not(vita))]
+        let particle_rng = &mut self.particle_rng;
         let result: Result<(), EffectWorldError> = self.pool.advance_with(now, |pool, id, now| {
             let instance = pool.payload_mut(id)?;
             let plan = instance.plan.clone();
@@ -324,6 +722,8 @@ impl EffectWorld {
                     for child in children {
                         Self::spawn(
                             pool,
+                            #[cfg(not(vita))]
+                            particle_assets,
                             plan.clone(),
                             child.effect_id,
                             child.position,
@@ -338,8 +738,89 @@ impl EffectWorld {
                     Ok(playback.finished())
                 }
                 Playback::Quad(playback) => Ok(playback.advance_to(now)?),
+                Playback::Cylinder(playback) => {
+                    playback.advance_to(now)?;
+                    Ok(playback.finished())
+                }
+                Playback::Shock(playback) => {
+                    #[cfg(not(vita))]
+                    {
+                        playback.advance_to(now, particle_rng)?;
+                    }
+                    #[cfg(vita)]
+                    {
+                        let mut rng = super::particle_shapes::ParticleRng::new(1);
+                        playback.advance_to(now, &mut rng)?;
+                    }
+                    Ok(playback.finished())
+                }
+                Playback::Explosive(playback) => {
+                    #[cfg(not(vita))]
+                    {
+                        playback.advance_to(now, particle_rng)?;
+                    }
+                    #[cfg(vita)]
+                    {
+                        let mut rng = super::particle_shapes::ParticleRng::new(1);
+                        playback.advance_to(now, &mut rng)?;
+                    }
+                    Ok(playback.finished())
+                }
+                Playback::Grid(playback) => {
+                    playback.advance_to(now)?;
+                    Ok(playback.finished())
+                }
+                Playback::Meteor(playback) => {
+                    playback.advance_to(now)?;
+                    Ok(playback.finished())
+                }
+                Playback::Model(playback) => {
+                    playback.advance_to(now)?;
+                    Ok(playback.is_finished())
+                }
+                Playback::Quake(playback) => {
+                    if let Some(impulse) = playback.advance_to(now)? {
+                        quake_impulse = Some(impulse);
+                    }
+                    Ok(playback.finished())
+                }
+                Playback::Camera(playback) => {
+                    if let Some(command) = playback.advance_to(now)? {
+                        camera_command = Some(command);
+                    }
+                    Ok(playback.finished())
+                }
+                Playback::Action(playback) => {
+                    action_commands.extend(playback.advance_to(now)?);
+                    Ok(playback.finished())
+                }
+                Playback::Bink(playback) => {
+                    bink_cues.extend(playback.advance_to(now)?);
+                    Ok(playback.finished())
+                }
+                Playback::Time(playback) => {
+                    playback.advance_to(now, time_scale)?;
+                    Ok(playback.finished())
+                }
+                Playback::Particle(playback) => Ok(playback.advance_to(
+                    now,
+                    #[cfg(not(vita))]
+                    particle_rng,
+                )?),
             }
         });
+        if quake_impulse.is_some() {
+            self.pending_quake = quake_impulse;
+        }
+        if camera_command.is_some() {
+            self.pending_camera_command = camera_command;
+        }
+        if !action_commands.is_empty() {
+            self.pending_action_commands.extend(action_commands);
+        }
+        if !bink_cues.is_empty() {
+            self.pending_bink_cues.extend(bink_cues);
+        }
         self.time = now;
         if result.is_err() {
             // Partial frame progress cannot safely be retried as a new frame.
@@ -349,13 +830,22 @@ impl EffectWorld {
         Ok(cues)
     }
 
-    /// World-space quads in ascending native instance-slot order. Resources
-    /// must already be loaded; preparation never submits a partial frame.
+    /// World-space quads, cylinders, and particles in ascending native instance-slot order.
+    /// Resources must already be loaded; preparation never submits a partial frame.
     #[cfg(not(vita))]
     pub fn has_active_quads(&mut self) -> bool {
-        self.pool
-            .active_payloads_mut()
-            .any(|instance| matches!(instance.playback, Playback::Quad(_)))
+        self.pool.active_payloads_mut().any(|instance| {
+            matches!(
+                instance.playback,
+                Playback::Quad(_)
+                    | Playback::Cylinder(_)
+                    | Playback::Shock(_)
+                    | Playback::Explosive(_)
+                    | Playback::Grid(_)
+                    | Playback::Meteor(_)
+                    | Playback::Particle(_)
+            )
+        })
     }
 
     #[cfg(not(vita))]
@@ -369,21 +859,139 @@ impl EffectWorld {
         if self.faulted {
             return Err(EffectWorldError::Faulted);
         }
-        let mut objects = Vec::new();
+        if context.fog_enabled {
+            return Err(PlaybackError::UnsupportedKind.into());
+        }
+        let view = super::quad_projection::native_camera_view(camera)?;
+        let cam_pos = camera.transform().position();
+        let native_camera_pos = [-cam_pos.x, cam_pos.y, -cam_pos.z];
+        let mut draws = Vec::new();
         for instance in self.pool.active_payloads_mut() {
-            if let Playback::Quad(quad) = &mut instance.playback {
-                let resource = resources
-                    .get(quad.primitives.texture_name())
-                    .ok_or(PlaybackError::InvalidParameters)?;
-                objects
-                    .try_reserve(1)
-                    .map_err(|_| PlaybackError::AllocationFailed)?;
-                objects.push((&mut quad.primitives, resource));
+            match &mut instance.playback {
+                Playback::Quad(quad) => {
+                    let resource = resources
+                        .get(quad.primitives.texture_name())
+                        .ok_or(PlaybackError::InvalidParameters)?;
+                    if quad.primitives.texture_name() != resource.authored_name {
+                        return Err(PlaybackError::InvalidParameters.into());
+                    }
+                    let mut prepared = Ok(());
+                    quad.primitives.draw_with(view, |submission| {
+                        if prepared.is_err() {
+                            return;
+                        }
+                        prepared = submission
+                            .gpu_draw(projection, resource.texture.clone(), context)
+                            .and_then(|draw| {
+                                draws
+                                    .try_reserve(1)
+                                    .map_err(|_| PlaybackError::AllocationFailed)?;
+                                draws.push(draw);
+                                Ok(())
+                            });
+                    })?;
+                    prepared?;
+                }
+                Playback::Cylinder(cylinder) => {
+                    let resource = resources
+                        .get(cylinder.texture_name())
+                        .ok_or(PlaybackError::InvalidParameters)?;
+                    if cylinder.texture_name() != resource.authored_name {
+                        return Err(PlaybackError::InvalidParameters.into());
+                    }
+                    cylinder.prepare_draws(
+                        view,
+                        projection,
+                        resource.texture.clone(),
+                        context,
+                        &mut draws,
+                    )?;
+                }
+                Playback::Shock(shock) => {
+                    let resource = resources
+                        .get(shock.texture_name())
+                        .ok_or(PlaybackError::InvalidParameters)?;
+                    if shock.texture_name() != resource.authored_name {
+                        return Err(PlaybackError::InvalidParameters.into());
+                    }
+                    shock.prepare_draws(
+                        view,
+                        projection,
+                        resource.texture.clone(),
+                        context,
+                        &mut draws,
+                    )?;
+                }
+                Playback::Explosive(explosive) => {
+                    let resource = resources
+                        .get(explosive.texture_name())
+                        .ok_or(PlaybackError::InvalidParameters)?;
+                    if explosive.texture_name() != resource.authored_name {
+                        return Err(PlaybackError::InvalidParameters.into());
+                    }
+                    explosive.prepare_draws(
+                        view,
+                        projection,
+                        resource.texture.clone(),
+                        context,
+                        &mut draws,
+                    )?;
+                }
+                Playback::Grid(grid) => {
+                    let resource = resources
+                        .get(grid.texture_name())
+                        .ok_or(PlaybackError::InvalidParameters)?;
+                    if grid.texture_name() != resource.authored_name {
+                        return Err(PlaybackError::InvalidParameters.into());
+                    }
+                    grid.prepare_draws(
+                        view,
+                        projection,
+                        resource.texture.clone(),
+                        context,
+                        &mut draws,
+                    )?;
+                }
+                Playback::Meteor(meteor) => {
+                    let resource = resources
+                        .get(meteor.texture_name())
+                        .ok_or(PlaybackError::InvalidParameters)?;
+                    if meteor.texture_name() != resource.authored_name {
+                        return Err(PlaybackError::InvalidParameters.into());
+                    }
+                    meteor.prepare_draws(
+                        view,
+                        native_camera_pos,
+                        projection,
+                        resource.texture.clone(),
+                        context,
+                        &mut draws,
+                    )?;
+                }
+                Playback::Particle(particle) => {
+                    particle.prepare_draws(&view, projection, resources, context, &mut draws)?;
+                }
+                Playback::Callback(_)
+                | Playback::Audio(_)
+                | Playback::Model(_)
+                | Playback::Quake(_)
+                | Playback::Camera(_)
+                | Playback::Action(_)
+                | Playback::Bink(_)
+                | Playback::Time(_) => {}
             }
         }
-        Ok(super::quad_draw::QuadRenderBatch::prepare(
-            objects, camera, projection, context,
-        )?)
+        Ok(super::quad_draw::QuadRenderBatch::from_draws(draws))
+    }
+
+    pub fn active_model_poses(&mut self) -> Vec<(u64, ModelPose)> {
+        let mut poses = Vec::new();
+        for instance in self.pool.active_payloads_mut() {
+            if let Playback::Model(model) = &instance.playback {
+                poses.push((model.instance_id(), model.pose()));
+            }
+        }
+        poses
     }
 
     pub fn collect_finished(&mut self) {
@@ -392,6 +1000,11 @@ impl EffectWorld {
 
     pub fn clear(&mut self) {
         self.pool.clear();
+        self.pending_quake = None;
+        self.pending_camera_command = None;
+        self.pending_action_commands.clear();
+        self.pending_bink_cues.clear();
+        self.time_scale = 1.0;
         self.faulted = false;
     }
 }
@@ -488,11 +1101,9 @@ mod tests {
     #[test]
     fn full_graph_preflight_rejects_unsupported_missing_cyclic_and_invalid_descendants() {
         let root = object(EffectKind::Callback, 1, 1.);
-        let mut definitions = BTreeMap::from([
-            (0, vec![root]),
-            (1, vec![object(EffectKind::Particle, 2, 0.)]),
-        ]);
-        for kind in [EffectKind::Particle, EffectKind::Model] {
+        let unknown = EffectKind::Unknown(0xdead_beef);
+        let mut definitions = BTreeMap::from([(0, vec![root]), (1, vec![object(unknown, 2, 0.)])]);
+        for kind in [unknown] {
             definitions.insert(1, vec![object(kind, 2, 0.)]);
             assert!(matches!(
                 plan(0, &definitions),
@@ -531,7 +1142,7 @@ mod tests {
             definitions
                 .get_mut(&2)
                 .unwrap()
-                .push(object(EffectKind::Particle, 4, 0.));
+                .push(object(unknown, 4, 0.));
             assert!(matches!(
                 plan(0, &definitions),
                 Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
@@ -947,6 +1558,18 @@ mod tests {
                                             Playback::Callback(playback) => playback.finished(),
                                             Playback::Audio(playback) => playback.finished(),
                                             Playback::Quad(playback) => playback.timeline.finished(),
+                                            Playback::Cylinder(playback) => playback.finished(),
+                                            Playback::Shock(playback) => playback.finished(),
+                                            Playback::Explosive(playback) => playback.finished(),
+                                            Playback::Grid(playback) => playback.finished(),
+                                            Playback::Meteor(playback) => playback.finished(),
+                                            Playback::Model(playback) => playback.is_finished(),
+                                            Playback::Quake(playback) => playback.finished(),
+                                            Playback::Camera(playback) => playback.finished(),
+                                            Playback::Action(playback) => playback.finished(),
+                                            Playback::Bink(playback) => playback.finished(),
+                                            Playback::Time(playback) => playback.finished(),
+                                            Playback::Particle(playback) => playback.finished(),
                                         };
                                         json!({
                                             "slot": id.slot, "template_id": instance.template_id, "group": instance.group_id,

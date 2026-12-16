@@ -25,7 +25,17 @@ pub fn create_entity_from_cvd_model<P: AsRef<Path>>(
     name: String,
     visible: bool,
 ) -> ComRc<IEntity> {
-    let cvd = cvd_load_from_file(vfs, path.as_ref()).unwrap();
+    try_create_entity_from_cvd_model(component_factory, vfs, path, name, visible).unwrap()
+}
+
+pub fn try_create_entity_from_cvd_model<P: AsRef<Path>>(
+    component_factory: Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: P,
+    name: String,
+    visible: bool,
+) -> anyhow::Result<ComRc<IEntity>> {
+    let cvd = cvd_load_from_file(vfs, path.as_ref()).map_err(|e| anyhow::anyhow!("{e}"))?;
     let entity = CoreEntity::create(name, visible);
     let mut mesh_component = CvdModelComponent::new(entity.clone(), component_factory.clone());
     mesh_component.script_box = cvd.script_box;
@@ -44,7 +54,7 @@ pub fn create_entity_from_cvd_model<P: AsRef<Path>>(
         ));
     }
 
-    entity
+    Ok(entity)
 }
 
 fn new_from_cvd_model_node<P: AsRef<Path>>(

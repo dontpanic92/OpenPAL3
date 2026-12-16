@@ -1149,11 +1149,9 @@ impl BattleUi {
         if self.pending.is_some()
             || self.spell_data.is_none()
             || commands.battle().party_magic().is_none()
-            || commands
-                .battle()
-                .actor(source)
-                .and_then(|actor| actor.native_condition(15))
-                .unwrap_or(false)
+            || commands.battle().actor(source).is_some_and(|actor| {
+                actor.native_condition(15).unwrap_or(false) || (source == 0 && actor.transformed)
+            })
         {
             return false;
         }
@@ -1454,7 +1452,14 @@ impl BattleUi {
         let Some(source) = self.source else {
             return false;
         };
-        if self.pending.is_some() || Self::attack_targets(commands, source).is_empty() {
+        if self.pending.is_some()
+            || (source == 2
+                && commands
+                    .battle()
+                    .actor(source)
+                    .is_some_and(|actor| actor.transformed))
+            || Self::attack_targets(commands, source).is_empty()
+        {
             return false;
         }
         self.target_frame = NativeTargetFrame::Detached;
@@ -1633,6 +1638,9 @@ impl BattleUi {
         let Some(actor) = commands.battle().actor(source) else {
             return false;
         };
+        if matches!(source, 0 | 2) && actor.transformed {
+            return false;
+        }
         let ai = actor.ai;
         let toggles = [
             ai.attack,
@@ -1902,7 +1910,7 @@ impl BattleUi {
     /// Native 0x4deda8..0x4dee42: radio-toggle heroine push-button (`None` if already selected).
     pub fn toggle_protect_role(&mut self, commands: &BattleCommands, role: usize) -> bool {
         if !self.selecting_protect
-            || !(1..=3).contains(&role)
+            || !commands.battle().protect_heroine_slots().contains(&role)
             || !commands
                 .battle()
                 .actor(role)
@@ -1954,10 +1962,12 @@ impl BattleUi {
         self.protect_ok_pressed = false;
     }
 
-    /// Native 0x4dc25f..0x4dc2bb: `0x10d` (`control/mj`) is visible only for slot 0 (Jingtian)
-    /// when `magic_sword` is equipped and `magic_sword_charge.charge > 199.9f` (`0x56fc58`).
+    /// Native 0x4dc25f..0x4dc2bb: `0x10d` (`control/mj`) is visible only in PAL3 for slot 0
+    /// (Jingtian) when `magic_sword` is equipped and `magic_sword_charge.charge > 199.9f` (`0x56fc58`).
+    /// PAL3A (`0x4cfa4e`) has no Magic Sword command-wheel button.
     pub(super) fn magic_sword_button_visible(commands: &BattleCommands, source: usize) -> bool {
-        source == 0
+        commands.battle().game() == crate::GameType::PAL3
+            && source == 0
             && commands.battle().actor(0).is_some_and(|actor| {
                 actor.magic_sword
                     && actor.magic_sword_charge.is_some_and(|sword| {
@@ -1976,11 +1986,18 @@ impl BattleUi {
 
     /// Native 0x4dcd40 (`ProcSkillList`): open `CBSkillList` for the active party slot.
     pub fn open_skill(&mut self, commands: &BattleCommands) -> bool {
-        if self.source.is_none()
-            || self.source_cancel_frames.is_some()
+        let Some(source) = self.source else {
+            return false;
+        };
+        if self.source_cancel_frames.is_some()
             || self.pending.is_some()
             || self.spell_data.is_none()
             || commands.battle().party_magic().is_none()
+            || (matches!(source, 0 | 2)
+                && commands
+                    .battle()
+                    .actor(source)
+                    .is_some_and(|actor| actor.transformed))
         {
             return false;
         }
@@ -2048,11 +2065,10 @@ impl BattleUi {
             || self.pending.is_some()
             || self.spell_data.is_none()
             || self.inventory.is_none()
-            || commands
-                .battle()
-                .actor(source)
-                .and_then(|actor| actor.native_condition(16))
-                .unwrap_or(false)
+            || commands.battle().actor(source).is_some_and(|actor| {
+                actor.native_condition(16).unwrap_or(false)
+                    || (matches!(source, 0 | 2) && actor.transformed)
+            })
         {
             return false;
         }
@@ -2630,17 +2646,68 @@ impl BattleUi {
             }
         }
         if self.selecting_skill && self.skin.is_some() {
-            self.draw_skill_menu(ui, commands, spell_keys, Some(spell_mouse), canceled);
+            if !target_cancel {
+                self.draw_skill_menu(ui, commands, spell_keys, Some(spell_mouse), canceled);
+            }
             return true;
         }
         if self.selecting_item && self.skin.is_some() {
-            self.draw_item_menu(ui, commands, spell_keys, Some(spell_mouse), canceled);
+            if !target_cancel {
+                self.draw_item_menu(ui, commands, spell_keys, Some(spell_mouse), canceled);
+            }
             return true;
         }
         false
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn command_wheel_enabled(
+        &self,
+        commands: &BattleCommands,
+        source: usize,
+        defend_supported: bool,
+    ) -> [bool; 9] {
+        let actor = commands.battle().actor(source);
+        let magic_sealed = actor
+            .and_then(|actor| actor.native_condition(15))
+            .unwrap_or(false);
+        let item_sealed = actor
+            .and_then(|actor| actor.native_condition(16))
+            .unwrap_or(false);
+        // Native PAL3A `0x4d0080..0x4d0120` (slot 0 Wolf) & `0x4d0121..0x4d01c7` (slot 2 4308):
+        // - Wolf form disables Skill (+0x50), Magic (+0x54), Item (+0x58), AI (+0x64).
+        // - Peach-Beast form disables Attack (+0x4c), Skill (+0x50), Item (+0x58), AI (+0x64).
+        let transformed = actor.is_some_and(|actor| actor.transformed);
+        let wolf_transformed = source == 0 && transformed;
+        let beast_transformed = source == 2 && transformed;
+        let mut enabled = [false; 9];
+        enabled[0] = self.pending.is_none()
+            && !beast_transformed
+            && !Self::attack_targets(commands, source).is_empty();
+        enabled[1] = self.pending.is_none()
+            && self.spell_data.is_some()
+            && commands.battle().party_magic().is_some()
+            && !wolf_transformed
+            && !beast_transformed;
+        enabled[2] = self.pending.is_none()
+            && self.spell_data.is_some()
+            && commands.battle().party_magic().is_some()
+            && !magic_sealed
+            && !wolf_transformed;
+        enabled[3] = self.pending.is_none()
+            && self.spell_data.is_some()
+            && self.inventory.is_some()
+            && !item_sealed
+            && !wolf_transformed
+            && !beast_transformed;
+        enabled[4] = self.pending.is_none() && commands.can_lineup();
+        enabled[5] = self.pending.is_none() && !wolf_transformed && !beast_transformed;
+        enabled[6] = self.pending.is_none() && self.flee_supported && !item_sealed;
+        enabled[7] = self.pending.is_none() && commands.can_open_protect(source);
+        enabled[8] = self.pending.is_none() && defend_supported;
+        enabled
+    }
+
     fn draw_native_command_wheel(
         &mut self,
         ui: &Ui,
@@ -2660,32 +2727,7 @@ impl BattleUi {
                 name: "wa003".into(),
             });
         }
-        let mut enabled = [false; 9];
-        enabled[0] = self.pending.is_none() && !Self::attack_targets(commands, source).is_empty();
-        enabled[1] = self.pending.is_none()
-            && self.spell_data.is_some()
-            && commands.battle().party_magic().is_some()
-            && !commands
-                .battle()
-                .actor(source)
-                .and_then(|actor| actor.native_condition(15))
-                .unwrap_or(false);
-        enabled[3] = self.pending.is_none()
-            && self.spell_data.is_some()
-            && self.inventory.is_some()
-            && !commands
-                .battle()
-                .actor(source)
-                .and_then(|actor| actor.native_condition(16))
-                .unwrap_or(false);
-        enabled[4] = self.pending.is_none() && commands.can_lineup();
-        enabled[5] = self.pending.is_none();
-        enabled[6] = self.pending.is_none() && self.flee_supported;
-        enabled[7] = self.pending.is_none() && commands.can_open_protect(source);
-        enabled[8] = self.pending.is_none() && defend_supported;
-        enabled[2] = self.pending.is_none()
-            && self.spell_data.is_some()
-            && commands.battle().party_magic().is_some();
+        let enabled = self.command_wheel_enabled(commands, source, defend_supported);
         self.command_enabled = enabled;
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
@@ -2939,7 +2981,7 @@ impl BattleUi {
                     }
                 } else if self.selecting_protect {
                     ui.text("援护对象");
-                    for role in 1..=3 {
+                    for role in commands.battle().protect_heroine_slots() {
                         let Some(actor) = commands.battle().actor(role) else {
                             continue;
                         };
@@ -2991,7 +3033,7 @@ impl BattleUi {
                 let _disabled = ui.begin_disabled(!executable);
                 if ui.button(format!(
                     "{} (气{})##battle-skill-{}",
-                    row.definition.name, row.definition.qi_cost, row.definition.id
+                    row.definition.name, row.qi_cost, row.definition.id
                 )) && executable
                 {
                     activated = Some(row.definition.id);
@@ -3076,52 +3118,33 @@ impl BattleUi {
         source: usize,
         defend_supported: bool,
     ) {
+        let enabled = self.command_wheel_enabled(commands, source, defend_supported);
         {
-            let _disabled = ui.begin_disabled(
-                self.pending.is_some() || Self::attack_targets(commands, source).is_empty(),
-            );
+            let _disabled = ui.begin_disabled(!enabled[0]);
             if ui.button("攻击") {
                 self.begin_attack(commands);
             }
         }
         {
-            let _disabled = ui.begin_disabled(
-                self.spell_data.is_none() || commands.battle().party_magic().is_none(),
-            );
+            let _disabled = ui.begin_disabled(!enabled[1]);
             if ui.button("特技") {
                 self.open_skill(commands);
             }
         }
         {
-            let magic_sealed = commands
-                .battle()
-                .actor(source)
-                .and_then(|actor| actor.native_condition(15))
-                .unwrap_or(false);
-            let _disabled = ui.begin_disabled(
-                self.spell_data.is_none()
-                    || commands.battle().party_magic().is_none()
-                    || magic_sealed,
-            );
+            let _disabled = ui.begin_disabled(!enabled[2]);
             if ui.button("仙术") {
                 self.open_spells(commands);
             }
         }
         {
-            let item_sealed = commands
-                .battle()
-                .actor(source)
-                .and_then(|actor| actor.native_condition(16))
-                .unwrap_or(false);
-            let _disabled = ui.begin_disabled(
-                self.spell_data.is_none() || self.inventory.is_none() || item_sealed,
-            );
+            let _disabled = ui.begin_disabled(!enabled[3]);
             if ui.button("物品") {
                 self.open_item(commands);
             }
         }
         {
-            let _disabled = ui.begin_disabled(self.pending.is_some() || !defend_supported);
+            let _disabled = ui.begin_disabled(!enabled[8]);
             if ui.button("防御") {
                 self.choose_defend();
             }
@@ -3132,26 +3155,25 @@ impl BattleUi {
             }
         }
         {
-            let _disabled = ui.begin_disabled(self.pending.is_some() || !commands.can_lineup());
+            let _disabled = ui.begin_disabled(!enabled[4]);
             if ui.button("阵形") {
                 self.open_lineup(commands);
             }
         }
         {
-            let _disabled = ui.begin_disabled(self.pending.is_some());
+            let _disabled = ui.begin_disabled(!enabled[5]);
             if ui.button("AI") {
                 self.open_ai(commands);
             }
         }
         {
-            let _disabled =
-                ui.begin_disabled(self.pending.is_some() || !commands.can_open_protect(source));
+            let _disabled = ui.begin_disabled(!enabled[7]);
             if ui.button("援护") {
                 self.open_protect(commands);
             }
         }
         {
-            let _disabled = ui.begin_disabled(self.pending.is_some() || !self.flee_supported);
+            let _disabled = ui.begin_disabled(!enabled[6]);
             if ui.button("逃跑") {
                 self.choose_flee();
             }
@@ -3188,7 +3210,7 @@ impl BattleUi {
 
     /// Native `CBSkillList` (`0x517bd3..0x517beb`, `0x51ad90..0x51b108`, `0x4dcd40..0x4dcf70`).
     /// Displays up to 6 owned `kind == 0` skills with Qi costs, hover highlight, and `$`-stripped
-    /// descriptions; keeps skill command execution gated until native skill formulas are verified.
+    /// descriptions; verified skill rows enter target picking or immediate dispatch.
     fn draw_skill_menu(
         &mut self,
         ui: &Ui,
@@ -3342,7 +3364,7 @@ impl BattleUi {
                     });
                 }
             }
-        } else {
+        } else if self.skill_hover.is_some_and(|row| row >= rows.len()) {
             self.skill_hover = None;
         }
         if ui.is_window_focused() && !rows.is_empty() {
@@ -3354,11 +3376,10 @@ impl BattleUi {
                 None
             };
             if let Some(down) = direction {
-                let current = self.skill_hover.unwrap_or(first);
-                let next = if down {
-                    (current + 1).min(rows.len() - 1)
-                } else {
-                    current.saturating_sub(1)
+                let next = match self.skill_hover {
+                    Some(current) if down => (current + 1).min(rows.len() - 1),
+                    Some(current) => current.saturating_sub(1),
+                    None => first,
                 };
                 if next < first {
                     first = self.skill_scroll.keyboard_shift(false);
@@ -3421,7 +3442,6 @@ impl BattleUi {
                         list[0] * scale,
                         (list[1] + 4. + visible as f32 * 19.) * scale,
                     ]);
-                    let has_qi = actor_qi >= i32::from(row.definition.qi_cost);
                     let executable =
                         row.enabled && self.skill_availability(commands, row.definition.id).is_ok();
                     let _disabled = ui.begin_disabled(!executable);
@@ -3455,8 +3475,8 @@ impl BattleUi {
                             if !row.description().is_empty() {
                                 ui.text(row.description());
                             }
-                            if !has_qi {
-                                ui.text(format!("气不足 (需要 {})", row.definition.qi_cost));
+                            if actor_qi < row.qi_cost {
+                                ui.text(format!("气不足 (需要 {})", row.qi_cost));
                             } else if !row.enabled {
                                 ui.text("条件不足，不能使用");
                             } else if !executable {
@@ -3491,8 +3511,8 @@ impl BattleUi {
 
     /// Native `CBItemList` (`0x517af3`, `0x519c50..0x51a250`, `0x4dd340..0x4dd640`, `0x4f95f0..0x4f9782`).
     /// Displays the 3 native tabs (`recover`, `attack`, `treasure`), 5-row scrollable item list
-    /// with counts, hover highlight, and `$`-stripped descriptions; keeps item combat execution
-    /// gated until native item combat formulas are verified.
+    /// with counts, hover highlight, and `$`-stripped descriptions; verified item rows enter
+    /// target picking or immediate dispatch.
     fn draw_item_menu(
         &mut self,
         ui: &Ui,
@@ -3670,7 +3690,7 @@ impl BattleUi {
                     });
                 }
             }
-        } else {
+        } else if self.item_hover[tab].is_some_and(|row| row >= rows.len()) {
             self.item_hover[tab] = None;
         }
         if ui.is_window_focused() && !rows.is_empty() {
@@ -3682,11 +3702,10 @@ impl BattleUi {
                 None
             };
             if let Some(down) = direction {
-                let current = self.item_hover[tab].unwrap_or(first);
-                let next = if down {
-                    (current + 1).min(rows.len() - 1)
-                } else {
-                    current.saturating_sub(1)
+                let next = match self.item_hover[tab] {
+                    Some(current) if down => (current + 1).min(rows.len() - 1),
+                    Some(current) => current.saturating_sub(1),
+                    None => first,
                 };
                 if next < first {
                     first = self.item_scroll[tab].keyboard_shift(false);

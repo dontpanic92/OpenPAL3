@@ -99,6 +99,15 @@ pub struct PhysicalActor {
     /// multi-turn HP drain active flag and tick counter (`0..=4`).
     pub drain_active: bool,
     pub drain_ticks: u8,
+    /// Native PAL3A `0x4f345a..0x4f35ad` (`actor + 0x3c5` / `+0x3d4..+0x3d8`):
+    /// Wang Pengxu (`slot 2`, skill `4308` / `0x10d4` 朱仙变) beast-form state, remaining turns,
+    /// and saved pre-transform HP / max HP / defense (`PAL3Aunpacked.exe` `0x4e457e..0x4e45be`,
+    /// restored at `0x4e48e5..0x4e4922`).
+    pub transformed: bool,
+    pub transform_rounds_remaining: u8,
+    transform_saved_hp: i32,
+    transform_saved_max_hp: i32,
+    transform_saved_defense: i32,
     pub counter: bool,
     pub critical_bonus_percent: f32,
     /// Native `0x4edf10` (`+0x29c`, `combat_percentages[3]`): throw-item hit bonus % (`0x4f98b0(1)`).
@@ -451,6 +460,11 @@ impl PhysicalActor {
             chaos: false,
             drain_active: false,
             drain_ticks: 0,
+            transformed: false,
+            transform_rounds_remaining: 0,
+            transform_saved_hp: 0,
+            transform_saved_max_hp: 0,
+            transform_saved_defense: 0,
             counter: false,
             critical_bonus_percent: 0.0,
             throw_hit_bonus_percent: 0.0,
@@ -588,6 +602,8 @@ pub struct BattleState {
     pending_deaths: [bool; ACTOR_SLOTS],
     /// Native `0x4f2e1f -> 0x4f8fa0`: pending in-place boss transforms (e.g. `738 -> 739`).
     pending_boss_transforms: [Option<u32>; ACTOR_SLOTS],
+    /// Native PAL3A `0x4f345a..0x4f35ad`: pending party model swaps (e.g. slot 2 `"106"` / `"103"`).
+    pending_party_transforms: [Option<&'static str>; 5],
     party_magic: Option<MagicState>,
     protect_target: Option<usize>,
     favor_deltas: [i32; 5],
@@ -626,6 +642,7 @@ impl BattleState {
             must_fail: false,
             pending_deaths: [false; ACTOR_SLOTS],
             pending_boss_transforms: [None; ACTOR_SLOTS],
+            pending_party_transforms: [None; 5],
             party_magic: None,
             protect_target: None,
             favor_deltas: [0; 5],
@@ -766,6 +783,10 @@ impl BattleState {
                     let Some(actor) = role_slot(role).and_then(|slot| self.actor(slot)) else {
                         return false;
                     };
+                    // Native PAL3A `0x4e0737`: transformed participants cannot join combined actions.
+                    if actor.transformed {
+                        return false;
+                    }
                     let formation = match rule.formations[index] {
                         1..=6 => actor.formation as u8 == rule.formations[index],
                         7 => matches!(actor.formation, 2 | 3 | 4),
@@ -926,20 +947,36 @@ impl BattleState {
         self.protect_target
     }
 
-    /// Native 0x4dc379..0x4dc391: wheel `Protect` (`0x10c`) is enabled only when slot `0`
-    /// is active and standing in center `[FiveLineup]` formation slot `6`.
+    /// Native PAL3 `0x4dc8d8..0x4dc903` (`1..=3`) / PAL3A `0x4d004c..0x4d0069` (`1..=2`):
+    /// heroine party slots eligible for slot `0` Protect.
+    pub fn protect_heroine_slots(&self) -> std::ops::RangeInclusive<usize> {
+        if self.game == crate::GameType::PAL3A {
+            1..=2
+        } else {
+            1..=3
+        }
+    }
+
+    /// Native PAL3 `0x4dc8bb..0x4dc905` / PAL3A `0x4d0035..0x4d006f`: wheel `Protect` (`0x10c`)
+    /// is enabled only when slot `0` is active in center `[FiveLineup]` formation slot `6` and
+    /// at least one eligible heroine (`1..=3` in PAL3, `1..=2` in PAL3A) is alive.
     pub fn can_open_protect(&self, source: usize) -> bool {
         source == 0
             && self.actors[0]
                 .as_ref()
                 .is_some_and(|actor| actor.vitals.current.hp > 0 && actor.formation == 6)
+            && self.protect_heroine_slots().any(|slot| {
+                self.actors[slot]
+                    .as_ref()
+                    .is_some_and(|actor| actor.vitals.current.hp > 0)
+            })
     }
 
     /// Native 0x4dec6c..0x4decd8 (`ProcProtectWindow` OK): sets or clears slot `0`'s protected
     /// heroine (`1..=3` in PAL3, `1..=2` in PAL3A).
     pub fn set_protect_target(&mut self, target: Option<usize>) -> bool {
         if let Some(slot) = target
-            && (!(1..=3).contains(&slot)
+            && (!self.protect_heroine_slots().contains(&slot)
                 || !self.actors[slot]
                     .as_ref()
                     .is_some_and(|actor| actor.vitals.current.hp > 0))
@@ -1119,8 +1156,8 @@ impl BattleState {
         }
         let mut delta = physical_base_delta(
             attacker.level,
-            attacker.effective_attack(),
-            defender.effective_defense(),
+            self.effective_attack_for_slot(source),
+            self.effective_defense_for_slot(target),
             Some(&mut self.rng),
         );
         if attacker.reduced_pattern {
@@ -2077,7 +2114,18 @@ impl BattleState {
         if !matches!(def.target_mode, 1..=4) {
             return Err(SpellError::UnsupportedKind);
         }
-        if caster.vitals.current.qi < def.qi_cost || caster.vitals.current.mp < def.mp_cost {
+        // Native PAL3A `0x4ea3c3` + `0x4e8515`: skill `4308` (`0x10d4`, 朱仙变) cannot be recast
+        // while slot 2 is already transformed, and requires full Qi (`qi >= max_qi`).
+        if def.id == 0x10d4 {
+            if source == 2 && caster.transformed {
+                return Err(SpellError::InvalidActor);
+            }
+            if caster.vitals.current.qi < caster.vitals.maximum.qi
+                || caster.vitals.current.mp < def.mp_cost
+            {
+                return Err(SpellError::InsufficientMp);
+            }
+        } else if caster.vitals.current.qi < def.qi_cost || caster.vitals.current.mp < def.mp_cost {
             return Err(SpellError::InsufficientMp);
         }
         // Native 0x4f7200: prerequisite affordability check.
@@ -2143,7 +2191,7 @@ impl BattleState {
         let has_condition =
             def.conditions[..24].iter().any(|&v| v != 0) || can_revive || can_instant_kill;
         let has_resource = def.resource_amounts[..3].iter().any(|&v| v != 0);
-        let has_special_effect = matches!(def.id, 0x1005 | 0x1006 | 0x1132);
+        let has_special_effect = matches!(def.id, 0x1005 | 0x1006 | 0x10d4 | 0x1132);
         if def.resource_amounts[3..].iter().any(|&v| v != 0)
             || (!has_resource && !has_condition && !has_special_effect)
         {
@@ -2554,8 +2602,19 @@ impl BattleState {
                 poison_changed,
             });
         }
-        // Native 0x4f2910: deduct caster Qi, MP, and extra-cost prerequisites after target resolution.
-        if def.qi_cost != 0 {
+        // Native 0x4f2910 / PAL3A 0x4e3cce: deduct caster Qi, MP, and extra-cost prerequisites.
+        if def.id == 0x10d4 {
+            let max_qi = self.actors[source].as_ref().unwrap().vitals.maximum.qi;
+            if max_qi != 0 {
+                let caster = self.actors[source].as_mut().unwrap();
+                caster
+                    .vitals
+                    .change_qi_with_notices(-max_qi, false, |n| publish(source, n));
+            }
+            if source == 2 {
+                self.apply_wang_pengxu_transform(source);
+            }
+        } else if def.qi_cost != 0 {
             let caster = self.actors[source].as_mut().unwrap();
             caster
                 .vitals
@@ -2563,9 +2622,12 @@ impl BattleState {
         }
         if def.mp_cost != 0 {
             let caster = self.actors[source].as_mut().unwrap();
-            caster
-                .vitals
-                .change_mp_with_notices(-def.mp_cost, false, |n| publish(source, n));
+            // Native PAL3A `0x4e4b09..0x4e4b1b`: slot 2 ignores MP changes while transformed.
+            if !(source == 2 && caster.transformed) {
+                caster
+                    .vitals
+                    .change_mp_with_notices(-def.mp_cost, false, |n| publish(source, n));
+            }
         }
         match def.prerequisite {
             10 => {
@@ -2826,7 +2888,10 @@ impl BattleState {
         let caster = self.actors[source].as_mut().unwrap();
         let before = caster.vitals.current;
         caster.vitals.change_qi(spell.qi_cost.wrapping_neg());
-        caster.vitals.change_mp(spell.mp_cost.wrapping_neg());
+        // Native PAL3A `0x4e4b09..0x4e4b1b`: slot 2 ignores MP drain while transformed.
+        if !(source == 2 && caster.transformed) {
+            caster.vitals.change_mp(spell.mp_cost.wrapping_neg());
+        }
         report.qi_change = caster.vitals.current.qi.wrapping_sub(before.qi);
         report.mp_change = caster.vitals.current.mp.wrapping_sub(before.mp);
         report
@@ -2944,6 +3009,24 @@ impl BattleState {
         if actor.stat_modifiers.finish_turn(actor.vitals.invulnerable) {
             let speed = actor.effective_speed();
             self.timeline.update_speed(slot, speed);
+        }
+        // Native PAL3A `0x4deae4..0x4deb0f` (slot 0 Wolf) & `0x4f34a5..0x4f35ad` (slot 2 4308):
+        // decrement transformation round counter and revert on expiry.
+        let revert_transform = matches!(slot, 0 | 2)
+            && self.actors[slot].as_mut().is_some_and(|actor| {
+                if actor.transformed && actor.transform_rounds_remaining > 0 {
+                    actor.transform_rounds_remaining -= 1;
+                    actor.transform_rounds_remaining == 0
+                } else {
+                    false
+                }
+            });
+        if revert_transform {
+            if slot == 0 {
+                self.revert_wolf_transform(slot);
+            } else {
+                self.revert_wang_pengxu_transform(slot, false);
+            }
         }
         // Native 0x4ecb9b..0x4ecc3a: skill 0x1132 per-turn HP drain (`+0x56e`/`+0x56f`).
         // Increments tick counter (1..=4), deactivates at 4, drains 5%/10%/15%/0% of
@@ -3321,6 +3404,13 @@ impl BattleState {
             actor.set_sleep_condition(false, 0);
         }
         if mutation.applied && after == 0 {
+            // Native PAL3A `0x4e424a..0x4e435a`: Nangong Huang (`slot 0`) in Wolf form
+            // cannot die directly from lethal HP; HP clamps to `1` and Wolf form reverts.
+            if slot == 0 && actor.transformed {
+                actor.vitals.current.hp = 1;
+                self.revert_wolf_transform(slot);
+                return 1_i32.wrapping_sub(before);
+            }
             // Native `0x4f2e1f`: boss `738` (`0x2e2`) does not die at HP <= 0;
             // it runs `0x5136d0` cleanup and transforms in-place into `739` (`0x2e3`).
             if slot >= 5 && actor.role_id == Some(738) {
@@ -3348,9 +3438,133 @@ impl BattleState {
             actor.sleep = false;
             actor.sleep_remaining = 0;
             actor.chaos = false;
+            let revert_on_ko = slot == 2 && actor.transformed;
             self.timeline.reset_progress(slot);
+            if revert_on_ko {
+                // Native PAL3A `0x4e8c54..0x4e8c68` + `0x4e4903..0x4e4922`: revert Wang Pengxu
+                // transform on KO (`is_ko = true` clears restored HP back to 0).
+                self.revert_wang_pengxu_transform(slot, true);
+            }
         }
         after.wrapping_sub(before)
+    }
+
+    /// Native PAL3A `0x4e508d..0x4e50aa`: slot `0` in Wolf form uses `2 * base_attack`
+    /// (bypassing +/-25% stat modifiers).
+    pub fn effective_attack_for_slot(&self, slot: usize) -> i32 {
+        let Some(actor) = self.actor(slot) else {
+            return 0;
+        };
+        if slot == 0 && actor.transformed {
+            actor.attributes.attack.saturating_mul(2)
+        } else {
+            actor.effective_attack()
+        }
+    }
+
+    /// Native PAL3A `0x4e5108..0x4e5125`: slot `0` in Wolf form uses `2 * base_defense`
+    /// (bypassing +/-25% stat modifiers).
+    pub fn effective_defense_for_slot(&self, slot: usize) -> i32 {
+        let Some(actor) = self.actor(slot) else {
+            return 0;
+        };
+        if slot == 0 && actor.transformed {
+            actor.attributes.defense.saturating_mul(2)
+        } else {
+            actor.effective_defense()
+        }
+    }
+
+    /// Native PAL3A `0x4ed3cf..0x4ed439`: activates Nangong Huang (`slot 0`) Wolf form
+    /// (`"107"`) for `rounds` turns.
+    pub fn apply_wolf_transform(&mut self, slot: usize, rounds: u8) {
+        if slot != 0 {
+            return;
+        }
+        let Some(actor) = self.actors[slot].as_mut() else {
+            return;
+        };
+        actor.transformed = true;
+        actor.transform_rounds_remaining = rounds;
+        self.pending_party_transforms[slot] = Some("107");
+    }
+
+    /// Native PAL3A `0x4deb3f` / `0x4f35d3`: reverts Nangong Huang (`slot 0`) Wolf form
+    /// back to normal model (`"101"`).
+    pub fn revert_wolf_transform(&mut self, slot: usize) {
+        if slot != 0 {
+            return;
+        }
+        let Some(actor) = self.actors[slot].as_mut() else {
+            return;
+        };
+        if !actor.transformed {
+            return;
+        }
+        actor.transformed = false;
+        actor.transform_rounds_remaining = 0;
+        self.pending_party_transforms[slot] = Some("101");
+    }
+
+    /// Native PAL3A `0x4e4521..0x4e45c2` + `0x4f345a..0x4f34c5`: activates Wang Pengxu
+    /// (`slot 2`, skill `4308` 朱仙变) beast form — saves HP / max HP / defense, sets a
+    /// 400-HP beast pool and doubles defense, swaps model to `"106"`, sets 5 turns +
+    /// condition 22 (`magic_barrier`, 5 turns), and adds speed `+3`.
+    fn apply_wang_pengxu_transform(&mut self, slot: usize) {
+        let Some(actor) = self.actors[slot].as_mut() else {
+            return;
+        };
+        actor.transform_saved_hp = actor.vitals.current.hp;
+        actor.transform_saved_max_hp = actor.vitals.maximum.hp;
+        actor.transform_saved_defense = actor.attributes.defense;
+        actor.vitals.maximum.hp = 400;
+        actor.vitals.current.hp = 400;
+        actor.attributes.defense = actor.attributes.defense.saturating_mul(2);
+        actor.transformed = true;
+        actor.transform_rounds_remaining = 5;
+        actor.set_barrier_condition(slot, 2, true);
+        actor.barrier_remaining[2] = 5;
+        actor.attributes.speed = actor.attributes.speed.saturating_add(3);
+        let speed = actor.effective_speed();
+        self.timeline.update_speed(slot, speed);
+        if slot < 5 {
+            self.pending_party_transforms[slot] = Some("106");
+        }
+    }
+
+    /// Native PAL3A `0x4e48e5..0x4e4922` + `0x4f34d6..0x4f35ad`: reverts Wang Pengxu (`slot 2`)
+    /// back to normal form (`"103"`), restoring saved HP / max HP / defense (with HP forced to
+    /// `0` when triggered by KO), clearing condition 23 (`invulnerable`), and subtracting speed `-3`.
+    fn revert_wang_pengxu_transform(&mut self, slot: usize, is_ko: bool) {
+        let Some(actor) = self.actors[slot].as_mut() else {
+            return;
+        };
+        if !actor.transformed {
+            return;
+        }
+        actor.transformed = false;
+        actor.transform_rounds_remaining = 0;
+        actor.vitals.maximum.hp = actor.transform_saved_max_hp;
+        actor.vitals.current.hp = if is_ko { 0 } else { actor.transform_saved_hp };
+        actor.attributes.defense = actor.transform_saved_defense;
+        actor.set_invulnerable_condition(false);
+        actor.attributes.speed = actor.attributes.speed.saturating_sub(3);
+        let speed = actor.effective_speed();
+        self.timeline.update_speed(slot, speed);
+        if slot < 5 {
+            self.pending_party_transforms[slot] = Some("103");
+        }
+    }
+
+    /// Drains pending PAL3A party model swaps (`(slot, model_name)`).
+    pub fn take_pending_party_transforms(&mut self) -> Vec<(usize, &'static str)> {
+        let mut out = Vec::new();
+        for slot in 0..5 {
+            if let Some(model) = self.pending_party_transforms[slot].take() {
+                out.push((slot, model));
+            }
+        }
+        out
     }
 
     /// Drains pending native `0x4f2e1f -> 0x4f8fa0` in-place boss transforms (`(slot, role_id)`).

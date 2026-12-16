@@ -335,9 +335,10 @@ impl ActiveTrial {
                     self.host.submit_effect_quads(&mut *engine.borrow_mut())?;
                 }
                 self.host.play_ui_audio(state)?;
-                if delta > 0. {
+                let scene_delta = delta * self.host.effect_time_scale();
+                if scene_delta > 0. {
                     // Arena playback must share the trial clock, not renderer wall time.
-                    scene.update(delta);
+                    scene.update(scene_delta);
                 }
                 scene.set_active(false);
                 return Ok(None);
@@ -387,6 +388,21 @@ impl ActiveTrial {
         state: &mut GlobalState,
         step: &super::presentation_host::PresentationHostStep,
     ) -> Result<()> {
+        for cue in self.host.take_effect_bink_cues() {
+            if state
+                .asset_mgr()
+                .try_load_movie_data(&cue.movie_name)
+                .is_ok()
+            {
+                let _ = state.play_movie(&cue.movie_name);
+            } else {
+                log::warn!(
+                    "PAL3 combat CEffBink movie not found in VFS: {} (stem={})",
+                    cue.path,
+                    cue.movie_name
+                );
+            }
+        }
         for &item_id in &step.consumed_items {
             state
                 .persistent_state_mut()
@@ -446,6 +462,42 @@ impl ActiveTrial {
                 // Native `0x4f8fa0 -> 0x511340("z39")`
                 let _ = state.play_combat_sound("z39");
             }
+        }
+        for &(slot, model) in &step.party_transforms {
+            let entity = create_mv3_entity(
+                state.asset_mgr(),
+                model,
+                "z1",
+                format!("trial-battle-{slot}"),
+                true,
+            )
+            .map_err(|error| {
+                anyhow::anyhow!("Cannot load transformed party role {model}: {error:?}")
+            })?;
+            self.host.apply_party_transform(slot, entity.clone())?;
+            let scene = self.host.arena().scene.clone();
+            super::weapons::detach(&scene, slot);
+            let transformed = self
+                .host
+                .commands()
+                .battle()
+                .actor(slot)
+                .map(|actor| actor.transformed)
+                .unwrap_or(false);
+            if !transformed {
+                let weapon = state
+                    .persistent_state()
+                    .stats()
+                    .character(slot as i32)
+                    .and_then(|c| c.equipment()[5]);
+                if let Some(id) = weapon {
+                    let data = state.asset_mgr().stats_data();
+                    if let Some(item) = data.item(id) {
+                        super::weapons::attach(&state.asset_mgr(), &scene, slot, entity, item)?;
+                    }
+                }
+            }
+            self.names[slot] = model.to_string();
         }
         step.play_motion_audio(state)?;
         if let Some(Err(error)) = step.ui_command {

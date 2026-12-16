@@ -472,6 +472,28 @@ impl BattleArena {
         Ok(position)
     }
 
+    /// Native PAL3A `0x4f3463` / `0x4f34db`: swaps a party slot's (`0..5`) 3D MV3 entity
+    /// in place (e.g. Wang Pengxu `"103"` <-> `"106"`), preserving its current transform.
+    pub fn replace_party_actor(&mut self, slot: usize, entity: ComRc<IEntity>) -> Result<()> {
+        if slot >= 5 {
+            bail!("Invalid party transform slot {slot}");
+        }
+        let preserved = self.actors[slot]
+            .as_ref()
+            .map(|old| *old.transform().borrow().matrix());
+        if let Some(old) = self.actors[slot].take() {
+            old.set_visible(false);
+        }
+        if let Some(matrix) = preserved {
+            entity.transform().borrow_mut().set_matrix(matrix);
+            self.scene.add_entity(entity.clone());
+            self.actors[slot] = Some(entity);
+        } else {
+            self.add_actor(slot, entity)?;
+        }
+        Ok(())
+    }
+
     pub fn actor(&self, slot: usize) -> Option<ComRc<IEntity>> {
         self.actors.get(slot)?.clone()
     }

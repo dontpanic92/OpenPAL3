@@ -6985,7 +6985,7 @@ fn shipped_live_casting_binds_effect_world_and_gates_unsupported_kinds() {
     assert!(anchors.actor_rest[5].is_some());
 
     // Exercise EffectRuntime directly against real shipped catalog entries:
-    // sentinel (-1), supported (Callback/Audio/Quad), gated unsupported kind, and unknown ID.
+    // sentinel (-1), supported shipped effects (all 15 PAL3 CEffObj classes), and unknown ID.
     let catalog = assets.combat_effect_catalog();
     let data = assets.stats_data();
     let spell = data.magic(301).unwrap();
@@ -6993,27 +6993,26 @@ fn shipped_live_casting_binds_effect_world_and_gates_unsupported_kinds() {
         catalog.clone(),
         #[cfg(not(vita))]
         assets.vfs_rc(),
+        assets.component_factory(),
         0.,
     )
     .unwrap();
     let mut supported_id = None;
-    let mut unsupported_id = None;
+    let mut unsupported_count = 0usize;
     for id in 0..1024 {
         match EffectPlan::prepare(&catalog, id) {
             Ok(_) if supported_id.is_none() => supported_id = Some(id),
-            Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
-                if unsupported_id.is_none() =>
-            {
-                unsupported_id = Some(id)
+            Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind)) => {
+                unsupported_count += 1;
             }
             _ => {}
         }
-        if supported_id.is_some() && unsupported_id.is_some() {
-            break;
-        }
     }
     let supported_id = supported_id.expect("shipped catalog has supported effects");
-    let unsupported_id = unsupported_id.expect("shipped catalog has unsupported effects");
+    assert_eq!(
+        unsupported_count, 0,
+        "all 15 shipped PAL3 CEffObj classes must now be supported"
+    );
 
     let make_stage = |effect_id| fileformats::pal3::effect_link::EffectStage {
         effect_id,
@@ -7032,13 +7031,6 @@ fn shipped_live_casting_binds_effect_world_and_gates_unsupported_kinds() {
         .unwrap()
         .expect("supported effect must spawn");
     assert!(runtime.world.group_active(group).unwrap());
-    assert_eq!(
-        runtime
-            .spawn_stage(anchors, make_stage(unsupported_id), 5, Some(0), spell)
-            .unwrap(),
-        None,
-        "unsupported effect kinds must stay gated without faulting"
-    );
     assert!(
         runtime
             .spawn_stage(anchors, make_stage(999_999), 5, Some(0), spell)
@@ -8992,6 +8984,1216 @@ fn shipped_battle_presentation_host_submits_live_effect_quads_to_rendering_engin
     assert!(
         submitted_draws > 0 && !sink.batches.is_empty(),
         "live BattlePresentationHost must submit Pal3QuadDraw batches for shipped Quad effect {quad_effect_id} (group={group})"
+    );
+    host.arena.scene.unload();
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_submits_live_effect_particles_to_rendering_engine() {
+    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+
+    #[derive(Default)]
+    struct ParticleSink {
+        batches: Vec<Vec<Pal3QuadDraw>>,
+    }
+
+    impl RenderingEngine for ParticleSink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.batches.push(draws);
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            Rc::new(UnusedFactory)
+        }
+        fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
+            None
+        }
+    }
+
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let particle_effect_id = (1..=2000i32)
+        .find(|&id| {
+            EffectPlan::prepare(&catalog, id)
+                .is_ok_and(|plan| !plan.particle_resource_names().is_empty())
+        })
+        .expect("shipped PAL3 catalog must contain a prepared Particle effect");
+
+    let mut host = casting_host(assets.clone(), 0);
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(particle_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("particle effect must spawn with preloaded .par and textures");
+    let mut sink = ParticleSink::default();
+    let mut particle_draws = 0usize;
+    for _ in 0..300 {
+        host.arena.scene.update(1. / 60.);
+        let _ = host.advance(1. / 60.).unwrap();
+        let _ = host.submit_effect_quads(&mut sink).unwrap();
+        particle_draws += sink
+            .batches
+            .last()
+            .into_iter()
+            .flatten()
+            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Particle)
+            .count();
+        if particle_draws > 0 {
+            break;
+        }
+    }
+    assert!(
+        particle_draws > 0,
+        "live BattlePresentationHost must submit Pal3Particle GPU draws for shipped Particle effect {particle_effect_id} (group={group})"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_submits_live_effect_cylinders_to_rendering_engine() {
+    use fileformats::pal3::effect::EffectKind;
+    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+
+    #[derive(Default)]
+    struct CylinderSink {
+        batches: Vec<Vec<Pal3QuadDraw>>,
+    }
+
+    impl RenderingEngine for CylinderSink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.batches.push(draws);
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            Rc::new(UnusedFactory)
+        }
+        fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
+            None
+        }
+    }
+
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let cylinder_effect_id = (1..=2000i32)
+        .find(|&id| {
+            let has_cylinder = catalog.effect(id).is_some_and(|effect| {
+                effect.objects.iter().any(|object| {
+                    catalog
+                        .template(object.template_id)
+                        .is_some_and(|template| template.kind == EffectKind::Cylinder)
+                })
+            });
+            has_cylinder && EffectPlan::prepare(&catalog, id).is_ok()
+        })
+        .expect("shipped PAL3 catalog must contain a prepared Cylinder effect");
+
+    let mut host = casting_host(assets.clone(), 0);
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(cylinder_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("cylinder effect must spawn with preloaded textures");
+    let mut sink = CylinderSink::default();
+    let mut cylinder_draws = 0usize;
+    for _ in 0..300 {
+        host.arena.scene.update(1. / 60.);
+        let _ = host.advance(1. / 60.).unwrap();
+        let _ = host.submit_effect_quads(&mut sink).unwrap();
+        cylinder_draws += sink
+            .batches
+            .last()
+            .into_iter()
+            .flatten()
+            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .count();
+        if cylinder_draws > 0 {
+            break;
+        }
+    }
+    assert!(
+        cylinder_draws > 0,
+        "live BattlePresentationHost must submit Pal3Quad GPU draws for shipped Cylinder effect {cylinder_effect_id} (group={group})"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_submits_live_effect_shocks_to_rendering_engine() {
+    use fileformats::pal3::effect::EffectKind;
+    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+
+    #[derive(Default)]
+    struct ShockSink {
+        batches: Vec<Vec<Pal3QuadDraw>>,
+    }
+
+    impl RenderingEngine for ShockSink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.batches.push(draws);
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            Rc::new(UnusedFactory)
+        }
+        fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
+            None
+        }
+    }
+
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let shock_effect_id = (1..=2000i32)
+        .find(|&id| {
+            let has_shock = catalog.effect(id).is_some_and(|effect| {
+                effect.objects.iter().any(|object| {
+                    catalog
+                        .template(object.template_id)
+                        .is_some_and(|template| template.kind == EffectKind::Shock)
+                })
+            });
+            has_shock && EffectPlan::prepare(&catalog, id).is_ok()
+        })
+        .expect("shipped PAL3 catalog must contain a prepared Shock effect");
+
+    let mut host = casting_host(assets.clone(), 0);
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(shock_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("shock effect must spawn with preloaded textures");
+    let mut sink = ShockSink::default();
+    let mut shock_draws = 0usize;
+    for _ in 0..300 {
+        host.arena.scene.update(1. / 60.);
+        let _ = host.advance(1. / 60.).unwrap();
+        let _ = host.submit_effect_quads(&mut sink).unwrap();
+        shock_draws += sink
+            .batches
+            .last()
+            .into_iter()
+            .flatten()
+            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .count();
+        if shock_draws > 0 {
+            break;
+        }
+    }
+    assert!(
+        shock_draws > 0,
+        "live BattlePresentationHost must submit Pal3Quad GPU draws for shipped Shock effect {shock_effect_id} (group={group})"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_applies_live_effect_quake_to_camera() {
+    use fileformats::pal3::effect::EffectKind;
+
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let quake_effect_id = (1..=2000i32)
+        .find(|&id| {
+            let has_quake = catalog.effect(id).is_some_and(|effect| {
+                effect.objects.iter().any(|object| {
+                    catalog
+                        .template(object.template_id)
+                        .is_some_and(|template| template.kind == EffectKind::Quake)
+                })
+            });
+            has_quake && EffectPlan::prepare(&catalog, id).is_ok()
+        })
+        .expect("shipped PAL3 catalog must contain a prepared Quake effect");
+
+    let mut host = casting_host(assets.clone(), 0);
+    let base_y = host.arena.scene.camera().transform().matrix()[1][3];
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(quake_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("quake effect must spawn");
+    let mut max_y_delta = 0.0f32;
+    for _ in 0..300 {
+        host.arena.scene.update(1. / 60.);
+        let _ = host.advance(1. / 60.).unwrap();
+        let cur_y = host.arena.scene.camera().transform().matrix()[1][3];
+        max_y_delta = max_y_delta.max((cur_y - base_y).abs());
+    }
+    assert!(
+        max_y_delta > 0.01,
+        "live BattlePresentationHost must shake camera eye Y for shipped Quake effect {quake_effect_id} (group={group}, max_y_delta={max_y_delta})"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_submits_live_effect_explosives_to_rendering_engine() {
+    use fileformats::pal3::effect::EffectKind;
+    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+
+    #[derive(Default)]
+    struct ExplosiveSink {
+        batches: Vec<Vec<Pal3QuadDraw>>,
+    }
+
+    impl RenderingEngine for ExplosiveSink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.batches.push(draws);
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            Rc::new(UnusedFactory)
+        }
+        fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
+            None
+        }
+    }
+
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let explosive_effect_id = (1..=2000i32)
+        .find(|&id| {
+            let has_explosive = catalog.effect(id).is_some_and(|effect| {
+                effect.objects.iter().any(|object| {
+                    catalog
+                        .template(object.template_id)
+                        .is_some_and(|template| template.kind == EffectKind::Explosive)
+                })
+            });
+            has_explosive && EffectPlan::prepare(&catalog, id).is_ok()
+        })
+        .expect("shipped PAL3 catalog must contain a prepared Explosive effect");
+
+    let mut host = casting_host(assets.clone(), 0);
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(explosive_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("explosive effect must spawn with preloaded textures");
+    let mut sink = ExplosiveSink::default();
+    let mut explosive_draws = 0usize;
+    for _ in 0..300 {
+        host.arena.scene.update(1. / 60.);
+        let _ = host.advance(1. / 60.).unwrap();
+        let _ = host.submit_effect_quads(&mut sink).unwrap();
+        explosive_draws += sink
+            .batches
+            .last()
+            .into_iter()
+            .flatten()
+            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .count();
+        if explosive_draws > 0 {
+            break;
+        }
+    }
+    assert!(
+        explosive_draws > 0,
+        "live BattlePresentationHost must submit Pal3Quad GPU draws for shipped Explosive effect {explosive_effect_id} (group={group})"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_submits_live_effect_meteors_to_rendering_engine() {
+    use fileformats::pal3::effect::EffectKind;
+    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+
+    #[derive(Default)]
+    struct MeteorSink {
+        batches: Vec<Vec<Pal3QuadDraw>>,
+    }
+
+    impl RenderingEngine for MeteorSink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.batches.push(draws);
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            Rc::new(UnusedFactory)
+        }
+        fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
+            None
+        }
+    }
+
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let meteor_effect_id = (1..=2000i32)
+        .find(|&id| {
+            let has_meteor = catalog.effect(id).is_some_and(|effect| {
+                effect.objects.iter().any(|object| {
+                    catalog
+                        .template(object.template_id)
+                        .is_some_and(|template| template.kind == EffectKind::Meteor)
+                })
+            });
+            has_meteor && EffectPlan::prepare(&catalog, id).is_ok()
+        })
+        .expect("shipped PAL3 catalog must contain a prepared Meteor effect");
+
+    let mut host = casting_host(assets.clone(), 0);
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(meteor_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("meteor effect must spawn with preloaded textures");
+    let mut sink = MeteorSink::default();
+    let mut meteor_draws = 0usize;
+    for _ in 0..300 {
+        host.arena.scene.update(1. / 60.);
+        let _ = host.advance(1. / 60.).unwrap();
+        let _ = host.submit_effect_quads(&mut sink).unwrap();
+        meteor_draws += sink
+            .batches
+            .last()
+            .into_iter()
+            .flatten()
+            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .count();
+        if meteor_draws > 0 {
+            break;
+        }
+    }
+    assert!(
+        meteor_draws > 0,
+        "live BattlePresentationHost must submit Pal3Quad GPU draws for shipped Meteor effect {meteor_effect_id} (group={group})"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_applies_live_effect_time_scale() {
+    use fileformats::pal3::effect::EffectKind;
+
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let (effect_id, time_template, time_object) = (1..=2000i32)
+        .find_map(|id| {
+            let effect = catalog.effect(id)?;
+            let object = effect.objects.iter().find(|object| {
+                catalog
+                    .template(object.template_id)
+                    .is_some_and(|template| template.kind == EffectKind::Time)
+            })?;
+            let template = catalog.template(object.template_id)?.clone();
+            Some((id, template, object.clone()))
+        })
+        .expect("shipped PAL3 catalog must contain a Time effect");
+
+    let mut playback = super::super::time_playback::TimePlayback::new(&time_template, 0.0).unwrap();
+    for track in &time_object.tracks {
+        playback.schedule(track).unwrap();
+    }
+    let mut scale = 1.0f32;
+    let mut observed_non_unit_scale = false;
+    let mut now = 0.0f32;
+    for _ in 0..600 {
+        now += 1.0 / 60.0;
+        playback.advance_to(now, &mut scale).unwrap();
+        if (scale - 1.0).abs() > 1e-4 {
+            observed_non_unit_scale = true;
+        }
+        if playback.finished() {
+            break;
+        }
+    }
+    assert!(
+        observed_non_unit_scale,
+        "TimePlayback must modulate time_scale for shipped PAL3 Time effect {effect_id}"
+    );
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_submits_live_effect_grids_to_rendering_engine() {
+    use fileformats::pal3::effect::EffectKind;
+    use radiance::rendering::{Pal3QuadDraw, RenderingEngine, ShaderProgram};
+
+    #[derive(Default)]
+    struct GridSink {
+        batches: Vec<Vec<Pal3QuadDraw>>,
+    }
+    impl RenderingEngine for GridSink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.batches.push(draws);
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            Rc::new(UnusedFactory)
+        }
+        fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
+            None
+        }
+    }
+
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let grid_effect_id = (1..=2000i32)
+        .find(|&id| {
+            let has_grid = catalog.effect(id).is_some_and(|effect| {
+                effect.objects.iter().any(|object| {
+                    catalog
+                        .template(object.template_id)
+                        .is_some_and(|template| template.kind == EffectKind::Grid)
+                })
+            });
+            has_grid && EffectPlan::prepare(&catalog, id).is_ok()
+        })
+        .expect("shipped PAL3 catalog must contain a prepared Grid effect");
+
+    let mut host = casting_host(assets.clone(), 0);
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(grid_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("grid effect must spawn with preloaded textures");
+    let mut sink = GridSink::default();
+    let mut grid_draws = 0usize;
+    for _ in 0..300 {
+        host.arena.scene.update(1. / 60.);
+        let _ = host.advance(1. / 60.).unwrap();
+        let _ = host.submit_effect_quads(&mut sink).unwrap();
+        grid_draws += sink
+            .batches
+            .last()
+            .into_iter()
+            .flatten()
+            .filter(|draw| draw.material().shader() == ShaderProgram::Pal3Quad)
+            .count();
+        if grid_draws > 0 {
+            break;
+        }
+    }
+    assert!(
+        grid_draws > 0,
+        "live BattlePresentationHost must submit Pal3Quad GPU draws for shipped Grid effect {grid_effect_id} (group={group})"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_battle_presentation_host_mounts_live_effect_models_in_scene() {
+    use fileformats::pal3::effect::EffectKind;
+    let Ok(path) = std::env::var("PAL3_ASSET_PATH") else {
+        return;
+    };
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        crate::GameType::PAL3,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    let model_effect_id = (1..=2000i32)
+        .find(|&id| {
+            let has_model = catalog.effect(id).is_some_and(|effect| {
+                effect.objects.iter().any(|object| {
+                    catalog
+                        .template(object.template_id)
+                        .is_some_and(|template| template.kind == EffectKind::Model)
+                })
+            });
+            has_model && EffectPlan::prepare(&catalog, id).is_ok()
+        })
+        .expect("shipped PAL3 catalog must contain a prepared Model effect");
+
+    let mut host = casting_host(assets.clone(), 0);
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(model_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("model effect must spawn");
+    let mut saw_mounted = false;
+    for _ in 0..600 {
+        host.arena.scene.update(1. / 60.);
+        let _ = host.advance(1. / 60.).unwrap();
+        if host.active_effect_model_count() > 0 {
+            saw_mounted = true;
+        }
+        if saw_mounted && !host.effect_world().unwrap().group_active(group).unwrap() {
+            break;
+        }
+    }
+    assert!(
+        saw_mounted,
+        "live BattlePresentationHost must mount .cvd entity in scene for shipped Model effect {model_effect_id} (group={group})"
+    );
+    assert_eq!(
+        host.active_effect_model_count(),
+        0,
+        "finished Model effect {model_effect_id} must detach its .cvd entity from scene"
+    );
+    host.arena.scene.unload();
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
+    use super::super::arena::{ArenaConfig, BattleArena};
+    use super::super::battle::{BattleState, PhysicalActor};
+    use super::super::camera::EntryCamera;
+    use super::super::commands::BattleCommands;
+    use super::super::effect_world::{EffectPlan, EffectWorldError};
+    use super::super::timeline::Opening;
+    use fileformats::pal3::effect::EffectKind;
+    use mini_fs::StoreExt;
+    use radiance::rendering::{Pal3QuadDraw, RenderingEngine};
+
+    #[derive(Default)]
+    struct QuadSink {
+        batches: Vec<Vec<Pal3QuadDraw>>,
+    }
+
+    impl RenderingEngine for QuadSink {
+        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
+            self.batches.push(draws);
+            Ok(())
+        }
+        fn begin_frame(&mut self) {}
+        fn end_frame(&mut self) {}
+        fn render(
+            &mut self,
+            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+            _: radiance::scene::Viewport,
+            _: radiance::imgui::ImguiFrame,
+        ) {
+        }
+        fn render_scene_to_target(
+            &mut self,
+            _: crosscom::ComRc<radiance::comdef::IScene>,
+            _: &mut dyn radiance::rendering::RenderTarget,
+        ) {
+        }
+        fn view_extent(&self) -> (u32, u32) {
+            (800, 600)
+        }
+        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+            Rc::new(UnusedFactory)
+        }
+        fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
+            None
+        }
+    }
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let catalog = assets.combat_effect_catalog();
+
+    let mut supported = 0usize;
+    let mut unsupported = 0usize;
+    let mut probe_effects = Vec::new();
+    let mut particle_err = None;
+    for id in 1..=3000i32 {
+        let Some(effect) = catalog.effect(id) else {
+            continue;
+        };
+        match EffectPlan::prepare(&catalog, id) {
+            Ok(plan) => {
+                supported += 1;
+                for target_kind in [
+                    EffectKind::Quad,
+                    EffectKind::Particle,
+                    EffectKind::Cylinder,
+                    EffectKind::Model,
+                ] {
+                    if !probe_effects.iter().any(|(kind, _)| *kind == target_kind)
+                        && effect.objects.iter().any(|object| {
+                            catalog
+                                .template(object.template_id)
+                                .is_some_and(|template| template.kind == target_kind)
+                                && !object.tracks.is_empty()
+                                && (target_kind != EffectKind::Model
+                                    || object
+                                        .tracks
+                                        .iter()
+                                        .any(|track| f32::from_bits(track.words[1]) > 0.0))
+                        })
+                    {
+                        let assets_exist = match target_kind {
+                            EffectKind::Model => {
+                                !plan.model_resource_names().is_empty()
+                                    && plan.model_resource_names().iter().all(|name| {
+                                        let vfs_path = format!(
+                                            "/basedata/basedata/{}",
+                                            name.replace('\\', "/")
+                                        );
+                                        assets.vfs().open(&vfs_path).is_ok()
+                                    })
+                            }
+                            EffectKind::Particle => {
+                                !plan.particle_resource_names().is_empty()
+                                    && plan.particle_resource_names().iter().all(|name| {
+                                        match super::super::particle_playback::ParticleAsset::load(
+                                            &assets.vfs_rc(),
+                                            name,
+                                        ) {
+                                            Ok(asset) => asset.texture_names.iter().all(|tex| {
+                                                match super::super::quad_material::QuadTextureResource::load(
+                                                    &assets.vfs_rc(),
+                                                    tex,
+                                                ) {
+                                                    Ok(_) => true,
+                                                    Err(err) => {
+                                                        if particle_err.is_none() {
+                                                            particle_err = Some(format!(
+                                                                "id={id} par={name} tex={tex}: {err}"
+                                                            ));
+                                                        }
+                                                        false
+                                                    }
+                                                }
+                                            }),
+                                            Err(err) => {
+                                                if particle_err.is_none() {
+                                                    particle_err =
+                                                        Some(format!("id={id} par={name}: {err}"));
+                                                }
+                                                false
+                                            }
+                                        }
+                                    })
+                            }
+                            _ => true,
+                        };
+                        if assets_exist {
+                            probe_effects.push((target_kind, id));
+                        }
+                    }
+                }
+            }
+            Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind)) => unsupported += 1,
+            Err(error) => {
+                panic!("shipped PAL3A effect group {id} failed preflight unexpectedly: {error:?}")
+            }
+        }
+    }
+    assert!(
+        supported > 0 && probe_effects.len() == 4,
+        "shipped PAL3A catalog must prepare Quad, Particle, Cylinder, and Model effects (supported={supported}, unsupported={unsupported}, found={probe_effects:?}, particle_err={particle_err:?})"
+    );
+
+    let data = assets.stats_data();
+    let enemy_id = (1000u32..10000)
+        .find(|&id| {
+            data.combat_role(id).is_some_and(|role| {
+                role.kind == 2 && !role.model.is_empty() && role.attributes[0] > 0
+            })
+        })
+        .expect("authored PAL3A combat enemy must exist");
+    let enemy_role = data.combat_role(enemy_id).unwrap();
+    let attrs = crate::openpal3::states::stats::Attributes {
+        hp: 2000,
+        qi: 100,
+        mp: 2000,
+        attack: 80,
+        defense: 40,
+        speed: 20,
+        luck: 10,
+        elements: [0; 5],
+    };
+    let resources = crate::openpal3::states::stats::Resources {
+        hp: 2000,
+        qi: 100,
+        mp: 2000,
+    };
+    let mut party0 = PhysicalActor::new(30, attrs, resources);
+    party0.role_id = Some(101);
+    party0.formation = 1;
+    let mut enemy0 = PhysicalActor::new(enemy_role.level.max(1), attrs, resources);
+    enemy0.role_id = Some(enemy_id);
+    enemy0.formation = 1;
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    actors[0] = Some(party0);
+    actors[5] = Some(enemy0);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    battle.set_game(crate::GameType::PAL3A);
+    let mut commands = BattleCommands::new(battle);
+    commands.set_running(true);
+    let config = ArenaConfig::load(&assets).unwrap();
+    let selection = config.select("q01", "q01", 0).unwrap();
+    let mut formation = [None; ACTOR_SLOTS];
+    formation[0] = Some(1);
+    formation[5] = Some(1);
+    let mut arena = BattleArena::load(
+        &assets,
+        &config,
+        selection,
+        &formation,
+        radiance::scene::Camera::new(),
+    )
+    .unwrap();
+    arena
+        .add_actor(
+            0,
+            assets
+                .load_role("101", "z03", "pal3a_vfx_party0".into(), true)
+                .unwrap(),
+        )
+        .unwrap();
+    arena
+        .add_actor(
+            5,
+            assets
+                .load_role(&enemy_role.model, "z03", "pal3a_vfx_enemy5".into(), true)
+                .unwrap(),
+        )
+        .unwrap();
+    let mut host =
+        BattlePresentationHost::new(arena, commands, EntryCamera::load(&assets).unwrap()).unwrap();
+    host.arena.scene.load();
+    host.arena.scene.set_active(true);
+    host.effects = Some(
+        EffectRuntime::new(
+            catalog.clone(),
+            assets.vfs_rc(),
+            assets.component_factory(),
+            host.time,
+        )
+        .unwrap(),
+    );
+
+    let mut sink = QuadSink::default();
+    let mut total_quad_submissions = 0usize;
+    let mut saw_model = false;
+    let mut probe_details = Vec::new();
+    for &(kind, effect_id) in &probe_effects {
+        let model_names = EffectPlan::prepare(&catalog, effect_id)
+            .map(|plan| plan.model_resource_names())
+            .unwrap_or_default();
+        let Some(group) = host
+            .effects
+            .as_mut()
+            .unwrap()
+            .spawn_effect_at(effect_id, [0., 0., 0.])
+            .unwrap()
+        else {
+            probe_details.push((kind, effect_id, false, model_names));
+            continue;
+        };
+        probe_details.push((kind, effect_id, true, model_names));
+        for _ in 0..300 {
+            host.arena.scene.update(1. / 30.);
+            let _ = host.advance(1. / 30.).unwrap();
+            if host.active_effect_model_count() > 0 {
+                saw_model = true;
+            }
+            total_quad_submissions += host.submit_effect_quads(&mut sink).unwrap();
+            if !host.effect_world().unwrap().group_active(group).unwrap() {
+                break;
+            }
+        }
+    }
+    assert!(
+        total_quad_submissions > 0 && saw_model,
+        "shipped PAL3A live effects {probe_details:?} must produce GPU quad submissions ({total_quad_submissions}) and mount scene models ({saw_model})"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH; no GPU"]
+fn shipped_battle_presentation_host_applies_live_effect_camera() {
+    use super::super::effect_world::EffectPlan;
+    use fileformats::pal3::effect::EffectKind;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let mut host = casting_host(assets.clone(), 5);
+    host.arena.scene.load();
+    host.arena.scene.set_active(true);
+
+    let catalog = assets.combat_effect_catalog();
+    let camera_effect_id = (1..1024i32)
+        .find(|&id| {
+            let Some(effect) = catalog.effect(id) else {
+                return false;
+            };
+            EffectPlan::prepare(&catalog, id).is_ok()
+                && effect.objects.iter().any(|object| {
+                    catalog
+                        .template(object.template_id)
+                        .is_some_and(|template| template.kind == EffectKind::Camera)
+                        && object
+                            .tracks
+                            .iter()
+                            .any(|track| f32::from_bits(track.words[0]) > 0.0)
+                })
+        })
+        .expect("shipped PAL3 catalog must contain a supported EffectKind::Camera effect with cam_id > 0");
+
+    let initial_pos = host.arena.scene.camera().transform().position();
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(camera_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("camera effect must spawn");
+
+    let mut camera_moved = false;
+    for _ in 0..300 {
+        let _ = host.advance(1. / 30.).unwrap();
+        let current = host.arena.scene.camera().transform().position();
+        if (current.x - initial_pos.x).abs() > 1e-3
+            || (current.y - initial_pos.y).abs() > 1e-3
+            || (current.z - initial_pos.z).abs() > 1e-3
+        {
+            camera_moved = true;
+        }
+        if !host.effect_world().unwrap().group_active(group).unwrap()
+            && !host.effect_camera.active()
+        {
+            break;
+        }
+    }
+    assert!(
+        camera_moved,
+        "shipped CEffCamera effect {camera_effect_id} must move the live battle camera"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH; no GPU"]
+fn shipped_battle_presentation_host_applies_live_effect_action() {
+    use super::super::effect_world::EffectPlan;
+    use fileformats::pal3::effect::EffectKind;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let mut host = casting_host(assets.clone(), 5);
+    host.arena.scene.load();
+    host.arena.scene.set_active(true);
+
+    let catalog = assets.combat_effect_catalog();
+    let (action_effect_id, target_slot) = (1..1024i32)
+        .find_map(|id| {
+            let effect = catalog.effect(id)?;
+            EffectPlan::prepare(&catalog, id).ok()?;
+            for object in &effect.objects {
+                if !catalog
+                    .template(object.template_id)
+                    .is_some_and(|template| template.kind == EffectKind::Action)
+                {
+                    continue;
+                }
+                for track in &object.tracks {
+                    let slot = f32::from_bits(track.words[21]).round() as i32;
+                    let valid_slot = usize::try_from(slot).ok().filter(|&s| host.arena.actor(s).is_some());
+                    let has_motion_or_anim = f32::from_bits(track.words[0]).round() as i32 > 0
+                        || f32::from_bits(track.words[1]).abs() > 1e-3
+                        || f32::from_bits(track.words[2]).abs() > 1e-3
+                        || f32::from_bits(track.words[3]).abs() > 1e-3
+                        || f32::from_bits(track.words[14]).abs() > 1e-3
+                        || f32::from_bits(track.words[17]) > 0.0;
+                    if let Some(s) = valid_slot
+                        && has_motion_or_anim
+                    {
+                        return Some((id, s));
+                    }
+                }
+            }
+            None
+        })
+        .expect("shipped PAL3 catalog must contain a supported EffectKind::Action effect targeting a live actor slot");
+
+    let entity = host.arena.actor(target_slot).unwrap();
+    let initial_pos = entity.transform().borrow().position();
+    let initial_alpha = RoleController::get_role_controller(entity.clone())
+        .and_then(|c| c.inner::<RoleController>().model_alpha());
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(action_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("action effect must spawn");
+
+    let mut actor_changed = false;
+    for _ in 0..300 {
+        let _ = host.advance(1. / 30.).unwrap();
+        let current_pos = entity.transform().borrow().position();
+        let current_alpha = RoleController::get_role_controller(entity.clone())
+            .and_then(|c| c.inner::<RoleController>().model_alpha());
+        if (current_pos.x - initial_pos.x).abs() > 1e-3
+            || (current_pos.y - initial_pos.y).abs() > 1e-3
+            || (current_pos.z - initial_pos.z).abs() > 1e-3
+            || current_alpha != initial_alpha
+        {
+            actor_changed = true;
+        }
+        if !host.effect_world().unwrap().group_active(group).unwrap() {
+            break;
+        }
+    }
+    assert!(
+        actor_changed,
+        "shipped CEffAction effect {action_effect_id} must mutate live actor slot {target_slot}"
+    );
+    host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH; no GPU"]
+fn shipped_battle_presentation_host_emits_live_effect_bink_cues() {
+    use super::super::effect_world::EffectPlan;
+    use fileformats::pal3::effect::EffectKind;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let mut host = casting_host(assets.clone(), 5);
+    host.arena.scene.load();
+    host.arena.scene.set_active(true);
+
+    let catalog = assets.combat_effect_catalog();
+    let bink_effect_id = (1..1024i32)
+        .find(|&id| {
+            let Some(effect) = catalog.effect(id) else {
+                return false;
+            };
+            EffectPlan::prepare(&catalog, id).is_ok()
+                && effect.objects.iter().any(|object| {
+                    catalog
+                        .template(object.template_id)
+                        .is_some_and(|template| template.kind == EffectKind::Bink)
+                        && object
+                            .tracks
+                            .iter()
+                            .any(|track| f32::from_bits(track.words[0]) != 0.0)
+                })
+        })
+        .expect("shipped PAL3 catalog must contain a supported EffectKind::Bink effect with bink_id != 0");
+
+    let group = host
+        .effects
+        .as_mut()
+        .unwrap()
+        .spawn_effect_at(bink_effect_id, [0., 0., 0.])
+        .unwrap()
+        .expect("bink effect must spawn");
+
+    let mut cues = Vec::new();
+    for _ in 0..300 {
+        let _ = host.advance(1. / 30.).unwrap();
+        cues.extend(host.take_effect_bink_cues());
+        if !host.effect_world().unwrap().group_active(group).unwrap() {
+            break;
+        }
+    }
+    assert!(
+        !cues.is_empty() && cues.iter().all(|cue| cue.path.ends_with(".bik")),
+        "shipped CEffBink effect {bink_effect_id} must emit a .bik cue (got {cues:?})"
     );
     host.arena.scene.unload();
 }

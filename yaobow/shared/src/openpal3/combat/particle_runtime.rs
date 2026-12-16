@@ -94,6 +94,14 @@ impl ParticleRuntime {
         self.elapsed
     }
 
+    pub fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.groups.iter().map(|group| group.live).sum()
+    }
+
     /// One selected render-queue group, without choosing queue order or advancing
     /// simulation. Supply the camera view for baked-world units, or the captured
     /// queue matrix for local units. Packets already contain camera-space vertices.

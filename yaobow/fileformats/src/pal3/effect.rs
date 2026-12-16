@@ -63,7 +63,7 @@ pub struct EffectTemplate {
     pub kind: EffectKind,
     pub name: String,
     pub audio_prefix: Option<String>,
-    /// Inline native resource path for Particle/Quad; other kinds stay opaque.
+    /// Inline native resource path for Particle/Quad/Cylinder/Shock; other kinds stay opaque.
     pub resource_name: Option<String>,
     /// Object-specific serialized properties. Never follow stored native pointers.
     pub properties: [u32; 28],
@@ -145,7 +145,16 @@ impl EffectCatalog {
             let kind = EffectKind::from_native(integer(record, 0));
             let resource = if matches!(
                 kind,
-                EffectKind::Audio | EffectKind::Particle | EffectKind::Quad
+                EffectKind::Audio
+                    | EffectKind::Particle
+                    | EffectKind::Quad
+                    | EffectKind::Cylinder
+                    | EffectKind::Shock
+                    | EffectKind::Explosive
+                    | EffectKind::Grid
+                    | EffectKind::Meteor
+                    | EffectKind::Model
+                    | EffectKind::Bink
             ) {
                 let prefix = &record[40..168];
                 let end = prefix

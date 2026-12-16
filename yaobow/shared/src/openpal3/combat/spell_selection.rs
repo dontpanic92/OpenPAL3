@@ -376,15 +376,13 @@ pub(super) fn rows<'a>(
 
 pub(super) struct SkillRow<'a> {
     pub definition: &'a MagicDefinition,
+    pub qi_cost: i32,
     pub enabled: bool,
 }
 
 impl SkillRow<'_> {
     pub fn columns(&self) -> [String; 2] {
-        [
-            self.definition.name.clone(),
-            format!("{}", self.definition.qi_cost),
-        ]
+        [self.definition.name.clone(), format!("{}", self.qi_cost)]
     }
 
     pub fn description(&self) -> &str {
@@ -395,8 +393,22 @@ impl SkillRow<'_> {
     }
 }
 
+/// Native PAL3A `0x4ea2cc` / `0x4e8515`: Wang Pengxu's `4308` (`0x10d4`, 朱仙变)
+/// displays and requires the actor's full `maximum.qi` instead of `def.qi_cost`.
+pub(super) fn skill_required_qi(
+    actor: &super::battle::PhysicalActor,
+    def: &MagicDefinition,
+) -> i32 {
+    if def.id == 0x10d4 {
+        actor.vitals.maximum.qi
+    } else {
+        def.qi_cost
+    }
+}
+
 /// Native `0x4f7480` (Qi cost) + `0x4f7200` (`CheckSkillExtraCost` prerequisite gate)
-/// used by `CBSkillList::FillList` (`0x4f91b0..0x4f92ee`) and `IsCommandValid` (`0x4f7670`).
+/// used by `CBSkillList::FillList` (`0x4f91b0..0x4f92ee`) and `IsCommandValid` (`0x4f7670`),
+/// plus native PAL3A `0x4ea3c3` (disables `4308` while slot 2 is transformed).
 pub(super) fn skill_row_enabled(
     battle: &BattleState,
     source: usize,
@@ -406,7 +418,10 @@ pub(super) fn skill_row_enabled(
     let Some(actor) = battle.actor(source) else {
         return false;
     };
-    if !actor.vitals.enabled || actor.vitals.current.qi < def.qi_cost {
+    if !actor.vitals.enabled || actor.vitals.current.qi < skill_required_qi(actor, def) {
+        return false;
+    }
+    if source == 2 && def.id == 0x10d4 && actor.transformed {
         return false;
     }
     match def.prerequisite {
@@ -449,7 +464,8 @@ pub(super) fn skill_row_enabled(
     }
 }
 
-/// Native 0x4f91b0..0x4f9340 (`FillSkillList`): up to 6 owned `kind == 0` skills per party role.
+/// Native PAL3 `0x4f91b0..0x4f9340` (`FillSkillList`, 6 slots) and PAL3A `0x4ea261..0x4ea429`
+/// (up to 9 owned `kind == 0` skills per party role).
 pub(super) fn skill_rows<'a>(
     data: &'a StatsData,
     magic: &'a MagicState,
@@ -460,14 +476,22 @@ pub(super) fn skill_rows<'a>(
     if source >= 5 {
         return Vec::new();
     }
+    let max_skills = if data.game() == crate::GameType::PAL3A {
+        9
+    } else {
+        6
+    };
     data.magics()
         .filter(|definition| {
             definition.kind == 0
                 && definition.usable_by[source]
                 && magic.progress(source as i32, definition.id).is_some()
         })
-        .take(6)
+        .take(max_skills)
         .map(|definition| SkillRow {
+            qi_cost: battle.actor(source).map_or(definition.qi_cost, |actor| {
+                skill_required_qi(actor, definition)
+            }),
             enabled: skill_row_enabled(battle, source, definition, inventory),
             definition,
         })
@@ -490,6 +514,8 @@ pub(super) fn eligible_for_mode(battle: &BattleState, target_mode: u8) -> [bool;
 
 /// Native `0x4fd61a..0x4fd653`: when `CanRevive` (`0x4f6cd0`, `conditions[24] == 2`)
 /// holds, dead enabled party slots (`0..5`) remain selectable alongside living allies.
+/// Native PAL3A `0x4f6cd1..0x4f6cf9`: transformed `slot 0` (Wolf) and `slot 2` (Peach-Beast)
+/// are excluded from ally target selection (`target_mode == 1 | 2`).
 pub(super) fn eligible_for_mode_with_revive(
     battle: &BattleState,
     target_mode: u8,
@@ -499,7 +525,10 @@ pub(super) fn eligible_for_mode_with_revive(
         1 | 2 => std::array::from_fn(|slot| {
             slot < 5
                 && battle.actor(slot).is_some_and(|actor| {
-                    !actor.vitals.removed
+                    !(battle.game() == crate::GameType::PAL3A
+                        && matches!(slot, 0 | 2)
+                        && actor.transformed)
+                        && !actor.vitals.removed
                         && !actor.vitals.invulnerable
                         && (can_revive || (actor.vitals.enabled && actor.vitals.current.hp > 0))
                 })
@@ -838,5 +867,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pal3a_4308_skill_row_displays_max_qi_and_disables_below_full_qi_or_while_transformed() {
+        let mut def = MagicDefinition {
+            id: 0x10d4,
+            name: "朱仙变".to_string(),
+            description: "变身$消耗全部神".to_string(),
+            kind: 0,
+            usable_by: [false, false, true, false, false],
+            prerequisite: -1,
+            ..Default::default()
+        };
+        let make_battle = |current_qi: i32, max_qi: i32, transformed: bool| {
+            let actors = std::array::from_fn(|slot| {
+                if slot == 2 {
+                    let mut actor = PhysicalActor::new(
+                        20,
+                        Attributes {
+                            hp: 500,
+                            qi: max_qi,
+                            mp: 200,
+                            speed: 5,
+                            ..Default::default()
+                        },
+                        Resources {
+                            hp: 500,
+                            qi: current_qi,
+                            mp: 200,
+                        },
+                    );
+                    actor.transformed = transformed;
+                    Some(actor)
+                } else {
+                    None
+                }
+            });
+            BattleState::new(actors, Opening::Normal, 1, 0)
+        };
+
+        let low_qi = make_battle(99, 100, false);
+        assert!(!skill_row_enabled(&low_qi, 2, &def, None));
+        let low_row = SkillRow {
+            qi_cost: skill_required_qi(low_qi.actor(2).unwrap(), &def),
+            enabled: skill_row_enabled(&low_qi, 2, &def, None),
+            definition: &def,
+        };
+        assert_eq!(low_row.columns(), ["朱仙变".to_string(), "100".to_string()]);
+
+        let full_qi = make_battle(100, 100, false);
+        assert!(skill_row_enabled(&full_qi, 2, &def, None));
+
+        let transformed = make_battle(100, 100, true);
+        assert!(!skill_row_enabled(&transformed, 2, &def, None));
+
+        def.id = 0x1001;
+        def.qi_cost = 25;
+        assert_eq!(skill_required_qi(low_qi.actor(2).unwrap(), &def), 25);
+        assert!(skill_row_enabled(&low_qi, 2, &def, None));
     }
 }

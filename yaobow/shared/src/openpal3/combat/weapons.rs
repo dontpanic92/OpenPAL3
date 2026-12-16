@@ -25,7 +25,7 @@ const CLIPS: [&str; 50] = [
 
 #[cfg(test)]
 fn visibility(slot: usize, clip: &str) -> [bool; 2] {
-    visibility_for_game(crate::GameType::PAL3, slot, 0, clip)
+    visibility_for_game(crate::GameType::PAL3, slot, 0, clip, false)
 }
 
 fn visibility_for_game(
@@ -33,9 +33,10 @@ fn visibility_for_game(
     slot: usize,
     weapon_subtype: u8,
     clip: &str,
+    transformed: bool,
 ) -> [bool; 2] {
     if game == crate::GameType::PAL3A {
-        return visibility_pal3a(slot, weapon_subtype, clip);
+        return visibility_pal3a(slot, weapon_subtype, clip, transformed);
     }
     if matches!(slot, 1 | 3) {
         return [true; 2];
@@ -56,7 +57,12 @@ fn visibility_for_game(
 
 /// Native PAL3A `0x4fd285..0x4fd444`, `0x4fce74`, and `0x55e5e0`:
 /// `[show_weapon1, show_weapon2]` (`tag_weapon1`, `tag_weapon2`) for party slots `0..=4`.
-fn visibility_pal3a(slot: usize, weapon_subtype: u8, clip: &str) -> [bool; 2] {
+fn visibility_pal3a(slot: usize, weapon_subtype: u8, clip: &str, transformed: bool) -> [bool; 2] {
+    // Native PAL3A `0x4fd320..0x4fd32d` (slot 0 Wolf) & `0x4fd384..0x4fd395` (slot 2 Peach-Beast):
+    // transformed party actors hide both weapons.
+    if transformed && matches!(slot, 0 | 2) {
+        return [false, false];
+    }
     let clips = super::action_clips::CombatActionClips::PAL3A;
     // Table `0x55e5e0[action_id]`: 1 -> [false, true] (ACT_Dying = z12),
     // 2 -> [true, false] (combat clips except UseItem_Recover/Flee/Dying),
@@ -156,6 +162,7 @@ impl WeaponPair {
                 slot,
                 self.weapon_subtype,
                 &role.active_animation_name(),
+                false,
             ),
             |tag| role.attachment_transform(tag),
         );
@@ -190,6 +197,16 @@ impl IComponentImpl for BattleWeapons {
 pub(super) fn synchronize(scene: &ComRc<IScene>) {
     if let Some(system) = scene.get_component(SYSTEM_ID) {
         system.on_updating(0.);
+    }
+}
+
+pub(super) fn detach(scene: &ComRc<IScene>, slot: usize) {
+    if let Some(system) = scene.get_component(SYSTEM_ID) {
+        system
+            .inner::<BattleWeapons>()
+            .pairs
+            .borrow_mut()
+            .retain(|(existing, _)| *existing != slot);
     }
 }
 
@@ -249,11 +266,9 @@ pub(super) fn attach(
         scene.add_component(SYSTEM_ID, system.clone());
         system
     });
-    system
-        .inner::<BattleWeapons>()
-        .pairs
-        .borrow_mut()
-        .push((slot, pair));
+    let mut pairs = system.inner::<BattleWeapons>().pairs.borrow_mut();
+    pairs.retain(|(existing, _)| *existing != slot);
+    pairs.push((slot, pair));
     Ok(())
 }
 
@@ -339,27 +354,33 @@ mod tests {
     fn pal3a_weapon_visibility_matches_native_table_and_slot_rules() {
         let g = crate::GameType::PAL3A;
         // Slot 0 (Nan Gong Huang): visible during PAL3A guard/magic/win, hidden on UseItem_Recover/Flee, tag_weapon1 on Dying.
-        assert_eq!(visibility_for_game(g, 0, 1, "z03"), [true, false]);
-        assert_eq!(visibility_for_game(g, 0, 1, "z062"), [true, false]);
-        assert_eq!(visibility_for_game(g, 0, 1, "z063"), [true, false]);
-        assert_eq!(visibility_for_game(g, 0, 1, "z08"), [true, false]);
-        assert_eq!(visibility_for_game(g, 0, 1, "z081"), [true, false]);
-        assert_eq!(visibility_for_game(g, 0, 1, "z15"), [true, false]);
-        assert_eq!(visibility_for_game(g, 0, 1, "z12"), [true, false]);
-        assert_eq!(visibility_for_game(g, 0, 1, "z09"), [false, false]);
-        assert_eq!(visibility_for_game(g, 0, 1, "z14"), [false, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z03", false), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z062", false), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z063", false), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z08", false), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z081", false), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z15", false), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z12", false), [true, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z09", false), [false, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z14", false), [false, false]);
+        // Slot 0 Wolf form (PAL3A 0x4fd320..0x4fd32d): hides both weapons.
+        assert_eq!(visibility_for_game(g, 0, 1, "z03", true), [false, false]);
+        assert_eq!(visibility_for_game(g, 0, 1, "z12", true), [false, false]);
         // Slot 1 (Wen Hui): subtype 3 dual, subtype 4 weapon1.
-        assert_eq!(visibility_for_game(g, 1, 3, "z03"), [true, true]);
-        assert_eq!(visibility_for_game(g, 1, 4, "z03"), [true, false]);
+        assert_eq!(visibility_for_game(g, 1, 3, "z03", false), [true, true]);
+        assert_eq!(visibility_for_game(g, 1, 4, "z03", false), [true, false]);
         // Slot 2 (Wang Pengxu): subtype 6 dual, subtype 5 weapon2.
-        assert_eq!(visibility_for_game(g, 2, 6, "z03"), [true, true]);
-        assert_eq!(visibility_for_game(g, 2, 5, "z03"), [false, true]);
+        assert_eq!(visibility_for_game(g, 2, 6, "z03", false), [true, true]);
+        assert_eq!(visibility_for_game(g, 2, 5, "z03", false), [false, true]);
+        // Slot 2 Peach-Beast form (PAL3A 0x4fd384..0x4fd395): hides both weapons.
+        assert_eq!(visibility_for_game(g, 2, 6, "z03", true), [false, false]);
+        assert_eq!(visibility_for_game(g, 2, 5, "z03", true), [false, false]);
         // Slot 3 (Lei Yuange): subtype 7 weapon1, subtype 10 weapon2.
-        assert_eq!(visibility_for_game(g, 3, 7, "z03"), [true, false]);
-        assert_eq!(visibility_for_game(g, 3, 10, "z03"), [false, true]);
+        assert_eq!(visibility_for_game(g, 3, 7, "z03", false), [true, false]);
+        assert_eq!(visibility_for_game(g, 3, 10, "z03", false), [false, true]);
         // Slot 4 (Xing Xuan): Dying overrides to tag_weapon1.
-        assert_eq!(visibility_for_game(g, 4, 8, "z12"), [true, false]);
-        assert_eq!(visibility_for_game(g, 4, 8, "z14"), [false, false]);
+        assert_eq!(visibility_for_game(g, 4, 8, "z12", false), [true, false]);
+        assert_eq!(visibility_for_game(g, 4, 8, "z14", false), [false, false]);
     }
 
     #[test]

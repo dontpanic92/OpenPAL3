@@ -7518,3 +7518,549 @@ fn skill_menu_scrollbar_supports_arrow_clicks_wheel_and_hover_offset() {
     ui.close_skill();
     assert_eq!(ui.skill_scroll.first, 0);
 }
+
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_skill_and_item_target_cancel_preserves_submenu() {
+    use crate::openpal3::{
+        asset_manager::AssetManager,
+        scene::mechanism_tests::UnusedFactory,
+        states::{inventory::InventoryState, magic::MagicState},
+    };
+    use radiance_scripting::{
+        TextureResolver,
+        services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache},
+    };
+    use std::cell::RefCell;
+
+    struct Textures;
+    impl TextureResolver for Textures {
+        fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(id as usize))
+        }
+    }
+    let assets = AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    );
+    let data = assets.stats_data();
+    let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+    let skin = Rc::new(
+        BattleUiSkin::load(
+            &assets,
+            &SpriteUploader::new(&cache),
+            Rc::new(RefCell::new(Textures)),
+        )
+        .unwrap(),
+    );
+
+    let baseline = commands(false);
+    let mut magic = MagicState::default();
+    assert!(magic.learn(0, 4101, &data));
+    let commands = BattleCommands::new(
+        BattleState::new(
+            std::array::from_fn(|slot| baseline.battle().actor(slot).cloned()),
+            Opening::PartyReady,
+            6,
+            0,
+        )
+        .with_party_magic(magic),
+    );
+    let models = std::array::from_fn(|slot| if slot < 5 { "101" } else { "B06" }.to_owned());
+    let mut panel = BattleUi::default();
+    panel.set_skin(skin, &commands, &models).unwrap();
+    panel.enable_player_spells(data.clone());
+    let mut inventory = InventoryState::default();
+    inventory.add_stack(6001, 2);
+    panel.set_inventory(inventory);
+    assert!(panel.select_source(&commands, 0));
+
+    let mut ctx = imgui::Context::create();
+    ctx.set_ini_filename(None);
+    ctx.io_mut().display_size = [800., 600.];
+    ctx.io_mut().delta_time = 1. / 60.;
+    ctx.fonts().build_rgba32_texture();
+    let mouse = spell_selection::SpellMouseInput {
+        clicked: false,
+        first_clicked: false,
+        held: false,
+    };
+
+    // Skill: target_cancel + canceled on the same frame must NOT close the skill menu.
+    assert!(panel.open_skill(&commands));
+    assert!(panel.draw_active_submenu(ctx.frame(), &commands, [false; 3], mouse, true, true, 1.));
+    ctx.render();
+    assert!(
+        panel.selecting_skill,
+        "skill menu must stay open when target_cancel occurs on the same frame"
+    );
+    // Subsequent cancel without target_cancel closes the skill menu normally.
+    assert!(panel.draw_active_submenu(ctx.frame(), &commands, [false; 3], mouse, true, false, 1.));
+    ctx.render();
+    assert!(!panel.selecting_skill);
+
+    // Item: target_cancel + canceled on the same frame must NOT close the item menu.
+    assert!(panel.open_item(&commands));
+    assert!(panel.draw_active_submenu(ctx.frame(), &commands, [false; 3], mouse, true, true, 1.));
+    ctx.render();
+    assert!(
+        panel.selecting_item,
+        "item menu must stay open when target_cancel occurs on the same frame"
+    );
+    // Subsequent cancel without target_cancel closes the item menu normally.
+    assert!(panel.draw_active_submenu(ctx.frame(), &commands, [false; 3], mouse, true, false, 1.));
+    ctx.render();
+    assert!(!panel.selecting_item);
+}
+
+#[test]
+fn skill_and_item_keyboard_navigation_persists_and_activates_row() {
+    use crate::openpal3::{
+        loaders::stats::{test_data_with_items, test_data_with_magic},
+        states::{inventory::InventoryState, magic::MagicState, stats::Resources},
+    };
+    use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    // 1. Skill menu keyboard navigation with pointer outside the list box.
+    let definitions: Vec<MagicDefinition> = (0..3u32)
+        .map(|idx| MagicDefinition {
+            id: 4101 + idx,
+            name: format!("特技{idx}"),
+            description: format!("前缀$特技说明{idx}"),
+            kind: 0,
+            target_mode: 3,
+            qi_cost: 20,
+            usable_by: [true, false, false, false, false],
+            ..Default::default()
+        })
+        .collect();
+    let skill_data = Rc::new(test_data_with_magic(&definitions));
+    let mut magic = MagicState::default();
+    for def in &definitions {
+        assert!(magic.learn(0, def.id, &skill_data));
+    }
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = Default::default();
+    actors[0] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+            attack: 20,
+            defense: 10,
+            speed: 20,
+            luck: 10,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+        },
+    ));
+    actors[5] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+            attack: 10,
+            defense: 5,
+            speed: 10,
+            luck: 5,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+        },
+    ));
+    let battle =
+        BattleState::new(actors.clone(), Opening::PartyReady, 1, 0).with_party_magic(magic);
+    let commands = BattleCommands::new(battle);
+
+    let mut ui = BattleUi::default();
+    ui.spell_data = Some(Rc::clone(&skill_data));
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.open_skill(&commands));
+
+    let mut ctx = imgui::Context::create();
+    ctx.set_ini_filename(None);
+    ctx.io_mut().display_size = [800., 600.];
+    ctx.io_mut().config_input_trickle_event_queue = false;
+    ctx.fonts().build_rgba32_texture();
+    ctx.io_mut().add_mouse_pos_event([10., 10.]);
+
+    let mouse = spell_selection::SpellMouseInput {
+        clicked: false,
+        first_clicked: false,
+        held: false,
+    };
+
+    // Prime window focus & geometry, then press Down -> row 0, Down -> row 1, Return -> target.
+    ui.draw_skill_menu(ctx.frame(), &commands, [false; 3], Some(mouse), false);
+    ctx.render();
+    ui.draw_skill_menu(
+        ctx.frame(),
+        &commands,
+        [false, true, false],
+        Some(mouse),
+        false,
+    );
+    ctx.render();
+    assert_eq!(ui.skill_hover, Some(0));
+    assert_eq!(ui.skill_description(), "特技说明0");
+
+    ui.draw_skill_menu(
+        ctx.frame(),
+        &commands,
+        [false, true, false],
+        Some(mouse),
+        false,
+    );
+    ctx.render();
+    assert_eq!(ui.skill_hover, Some(1));
+    assert_eq!(ui.skill_description(), "特技说明1");
+
+    ui.draw_skill_menu(
+        ctx.frame(),
+        &commands,
+        [false, false, true],
+        Some(mouse),
+        false,
+    );
+    ctx.render();
+    assert!(ui.selecting_target);
+    assert!(!ui.selecting_skill());
+
+    // 2. Item menu keyboard navigation with pointer outside the list box.
+    let items: Vec<ItemDefinition> = (0..3u32)
+        .map(|idx| {
+            let mut item = ItemDefinition {
+                id: 6001 + idx,
+                name: format!("道具{idx}"),
+                description: format!("前缀$道具说明{idx}"),
+                category: 1,
+                use_context: 1,
+                use_kind: 0,
+                use_scope: 1,
+                ..Default::default()
+            };
+            item.amounts[0] = 50;
+            item
+        })
+        .collect();
+    let item_data = Rc::new(test_data_with_items(&items));
+    let mut inventory = InventoryState::default();
+    for item in &items {
+        inventory.add_stack(item.id, 2);
+    }
+    let item_commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+    let mut item_ui = BattleUi::default();
+    item_ui.spell_data = Some(item_data);
+    item_ui.set_inventory(inventory);
+    assert!(item_ui.select_source(&item_commands, 0));
+    assert!(item_ui.open_item(&item_commands));
+
+    item_ui.draw_item_menu(ctx.frame(), &item_commands, [false; 3], Some(mouse), false);
+    ctx.render();
+    item_ui.draw_item_menu(
+        ctx.frame(),
+        &item_commands,
+        [false, true, false],
+        Some(mouse),
+        false,
+    );
+    ctx.render();
+    assert_eq!(item_ui.item_hover[0], Some(0));
+    assert_eq!(item_ui.item_description(), "道具说明0");
+
+    item_ui.draw_item_menu(
+        ctx.frame(),
+        &item_commands,
+        [false, true, false],
+        Some(mouse),
+        false,
+    );
+    ctx.render();
+    assert_eq!(item_ui.item_hover[0], Some(1));
+    assert_eq!(item_ui.item_description(), "道具说明1");
+
+    item_ui.draw_item_menu(
+        ctx.frame(),
+        &item_commands,
+        [false, false, true],
+        Some(mouse),
+        false,
+    );
+    ctx.render();
+    assert!(item_ui.selecting_target);
+    assert!(!item_ui.selecting_item());
+}
+
+#[test]
+fn command_wheel_condition_15_and_16_enablement_matches_native() {
+    use crate::openpal3::states::inventory::InventoryState;
+
+    let (data, mut commands) = spell_commands();
+    let mut ui = BattleUi::default();
+    ui.enable_player_spells(data);
+    ui.flee_supported = true;
+    ui.set_inventory(InventoryState::default());
+
+    // Baseline: skill[1], magic[2], item[3], flee[6] all enabled.
+    let base = ui.command_wheel_enabled(&commands, 0, true);
+    assert!(base[1], "skill should be enabled when unsealed");
+    assert!(base[2], "magic should be enabled when unsealed");
+    assert!(base[3], "item should be enabled when unsealed");
+    assert!(base[6], "flee should be enabled when unsealed");
+
+    // Native PAL3 0x4dc2c1 / PAL3A 0x4cfa62: condition 15 (magic_sealed) disables
+    // magic (+0x54, index 2) only — NOT skill (+0x50, index 1).
+    commands
+        .battle_mut()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .magic_sealed = true;
+    let sealed_magic = ui.command_wheel_enabled(&commands, 0, true);
+    assert!(
+        sealed_magic[1],
+        "skill must stay enabled under magic_sealed (condition 15)"
+    );
+    assert!(
+        !sealed_magic[2],
+        "magic must be disabled under magic_sealed (condition 15)"
+    );
+    assert!(sealed_magic[3], "item must stay enabled under magic_sealed");
+    assert!(sealed_magic[6], "flee must stay enabled under magic_sealed");
+
+    // Native PAL3 0x4dc2f6..0x4dc346 / PAL3A 0x4cfa8b..0x4cfacd: condition 16 (item_sealed)
+    // disables BOTH item (+0x58, index 3) AND flee (+0x68, index 6).
+    commands
+        .battle_mut()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .magic_sealed = false;
+    commands
+        .battle_mut()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .item_sealed = true;
+    let sealed_item = ui.command_wheel_enabled(&commands, 0, true);
+    assert!(
+        sealed_item[1],
+        "skill must stay enabled under item_sealed (condition 16)"
+    );
+    assert!(
+        sealed_item[2],
+        "magic must stay enabled under item_sealed (condition 16)"
+    );
+    assert!(
+        !sealed_item[3],
+        "item must be disabled under item_sealed (condition 16)"
+    );
+    assert!(
+        !sealed_item[6],
+        "flee must be disabled under item_sealed (condition 16)"
+    );
+}
+
+#[test]
+fn command_wheel_pal3a_transformed_slot0_and_slot2_enablement_matches_native() {
+    use crate::openpal3::states::{inventory::InventoryState, magic::MagicState};
+
+    let (data, mut commands) = spell_commands();
+    let mut ui = BattleUi::default();
+    ui.enable_player_spells(data);
+    ui.flee_supported = true;
+    ui.set_inventory(InventoryState::default());
+
+    // PAL3A 0x4d0080..0x4d0120: slot 0 Wolf form disables Skill[1], Magic[2], Item[3], AI[5],
+    // while keeping Attack[0] and Defend[8] enabled.
+    commands.battle_mut().apply_wolf_transform(0, 3);
+    assert_eq!(
+        commands.battle_mut().take_pending_party_transforms(),
+        vec![(0, "107")]
+    );
+    let wolf = ui.command_wheel_enabled(&commands, 0, true);
+    assert!(wolf[0], "wolf form keeps attack enabled");
+    assert!(!wolf[1], "wolf form disables skill");
+    assert!(!wolf[2], "wolf form disables magic");
+    assert!(!wolf[3], "wolf form disables item");
+    assert!(!wolf[5], "wolf form disables ai");
+    assert!(wolf[8], "wolf form keeps defend enabled");
+
+    // PAL3A 0x4d0121..0x4d01c7: slot 2 Peach-Beast form disables Attack[0], Skill[1], Item[3],
+    // AI[5], while keeping Magic[2] and Defend[8] enabled.
+    let mut actors = std::array::from_fn(|_| None);
+    let hero = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+            attack: 50,
+            defense: 30,
+            speed: 20,
+            luck: 10,
+            elements: [0; 5],
+        },
+        Resources {
+            hp: 200,
+            qi: 100,
+            mp: 100,
+        },
+    );
+    let mut peach = hero.clone();
+    peach.transformed = true;
+    actors[0] = Some(hero.clone());
+    actors[2] = Some(peach);
+    actors[5] = Some(hero);
+    let battle =
+        BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(MagicState::default());
+    let commands2 = BattleCommands::new(battle);
+    let beast = ui.command_wheel_enabled(&commands2, 2, true);
+    assert!(!beast[0], "peach-beast form disables attack");
+    assert!(!beast[1], "peach-beast form disables skill");
+    assert!(beast[2], "peach-beast form keeps magic enabled");
+    assert!(!beast[3], "peach-beast form disables item");
+    assert!(!beast[5], "peach-beast form disables ai");
+    assert!(beast[8], "peach-beast form keeps defend enabled");
+}
+
+#[test]
+fn pal3a_slot0_wolf_transform_doubles_stats_clamps_lethal_hp_reverts_and_blocks_combo() {
+    use fileformats::pal3::gdb::CombinedActionDefinition;
+
+    let make_actor = |hp, attack, defense| {
+        PhysicalActor::new(
+            20,
+            Attributes {
+                hp,
+                qi: 100,
+                mp: 100,
+                attack,
+                defense,
+                speed: 20,
+                luck: 10,
+                elements: [0; 5],
+            },
+            Resources {
+                hp,
+                qi: 100,
+                mp: 100,
+            },
+        )
+    };
+
+    let mut actors = std::array::from_fn(|_| None);
+    let mut slot0 = make_actor(200, 50, 30);
+    slot0.role_id = Some(101);
+    slot0.formation = 1;
+    actors[0] = Some(slot0);
+    let mut enemy = make_actor(500, 999, 10);
+    enemy.role_id = Some(900);
+    actors[5] = Some(enemy);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    let combo = CombinedActionDefinition {
+        id: 7001,
+        action: 0,
+        roles: [101, 0, 0, 0],
+        formations: [1, 0, 0, 0],
+        ..Default::default()
+    };
+    battle.set_combined_actions_for_test(crate::GameType::PAL3A, vec![combo]);
+    assert_eq!(battle.unsupported_attack_redirect(0), Some(7001));
+
+    // Apply Wolf form (3 turns): doubles effective attack/defense ignoring stat debuffs,
+    // and blocks combined-action redirect (PAL3A 0x4e0737).
+    battle.apply_wolf_transform(0, 3);
+    assert_eq!(battle.take_pending_party_transforms(), vec![(0, "107")]);
+    battle
+        .actor_mut_for_test(0)
+        .unwrap()
+        .stat_modifiers
+        .set(1, true, false); // attack down should be bypassed in Wolf form
+    assert_eq!(battle.effective_attack_for_slot(0), 100);
+    assert_eq!(battle.effective_defense_for_slot(0), 60);
+    assert_eq!(battle.unsupported_attack_redirect(0), None);
+
+    // Lethal physical hit clamps HP to 1 and reverts Wolf form to "101" (PAL3A 0x4e424a..0x4e435a).
+    battle.resolve_physical(5, 0).unwrap();
+    let actor0 = battle.actor(0).unwrap();
+    assert_eq!(actor0.vitals.current.hp, 1);
+    assert!(!actor0.transformed);
+    assert_eq!(battle.take_pending_party_transforms(), vec![(0, "101")]);
+
+    // Turn-expiry revert after 3 turns (PAL3A 0x4deae4..0x4deb0f).
+    battle.apply_wolf_transform(0, 3);
+    let _ = battle.take_pending_party_transforms();
+    battle.process_poison_turn(0).unwrap();
+    battle.process_poison_turn(0).unwrap();
+    assert!(battle.actor(0).unwrap().transformed);
+    battle.process_poison_turn(0).unwrap();
+    assert!(!battle.actor(0).unwrap().transformed);
+    assert_eq!(battle.take_pending_party_transforms(), vec![(0, "101")]);
+}
+
+#[test]
+fn protect_enablement_requires_alive_heroine_and_respects_pal3_vs_pal3a_slots() {
+    let attrs = Attributes {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+        attack: 50,
+        defense: 30,
+        speed: 20,
+        luck: 10,
+        elements: [0; 5],
+    };
+    let alive = Resources {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+    };
+    let dead = Resources {
+        hp: 0,
+        qi: 0,
+        mp: 0,
+    };
+
+    // Slot 0 in formation 6, only slot 3 alive (Zixuan in PAL3, Xingxuan in PAL3A).
+    let mut actors = std::array::from_fn(|_| None);
+    let mut hero = PhysicalActor::new(10, attrs, alive);
+    hero.formation = 6;
+    actors[0] = Some(hero);
+    actors[1] = Some(PhysicalActor::new(10, attrs, dead));
+    actors[2] = Some(PhysicalActor::new(10, attrs, dead));
+    actors[3] = Some(PhysicalActor::new(10, attrs, alive));
+    actors[5] = Some(PhysicalActor::new(10, attrs, alive));
+
+    // PAL3 (0x4dc8d8..0x4dc903): slot 3 is an eligible heroine.
+    let mut pal3 = BattleState::new(actors.clone(), Opening::PartyReady, 1, 0);
+    assert!(pal3.can_open_protect(0));
+    assert!(pal3.set_protect_target(Some(3)));
+
+    // PAL3A (0x4d004c..0x4d0069): only slots 1..=2 are heroines; slot 3 (Xingxuan) is excluded.
+    let mut pal3a = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    pal3a.set_game(crate::GameType::PAL3A);
+    assert!(!pal3a.can_open_protect(0));
+    assert!(!pal3a.set_protect_target(Some(3)));
+
+    // Reviving slot 2 (Wang Pengxu) enables Protect in PAL3A, while slot 3 remains rejected.
+    pal3a.actor_mut_for_test(2).unwrap().vitals.current.hp = 100;
+    assert!(pal3a.can_open_protect(0));
+    assert!(pal3a.set_protect_target(Some(2)));
+    let commands = BattleCommands::new(pal3a);
+    let mut ui = BattleUi::default();
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.open_protect(&commands));
+    assert!(!ui.toggle_protect_role(&commands, 3));
+    assert!(ui.toggle_protect_role(&commands, 2));
+}

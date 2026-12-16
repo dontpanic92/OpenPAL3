@@ -21,7 +21,10 @@ mod script_switch;
 mod shadow;
 mod treasure_mouse;
 
-pub use cvd_entity::{create_entity_from_cvd_model, script_model_box as cvd_script_model_box};
+pub use cvd_entity::{
+    create_entity_from_cvd_model, script_model_box as cvd_script_model_box,
+    try_create_entity_from_cvd_model,
+};
 pub use effect::build_effect;
 pub use mechanism::MechanismState;
 pub(crate) use msh_actor::create_animation_from_msh;

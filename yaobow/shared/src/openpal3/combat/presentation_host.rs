@@ -62,6 +62,8 @@ pub struct PresentationHostStep {
     pub stolen_player_items: Vec<u32>,
     /// Native `0x4f2e1f -> 0x4f8fa0`: pending in-place boss transforms (`(slot, role_id)`).
     pub boss_transforms: Vec<(usize, u32)>,
+    /// Native PAL3A `0x4f345a..0x4f35ad`: pending in-place party model swaps (`(slot, model)`).
+    pub party_transforms: Vec<(usize, &'static str)>,
 }
 
 impl PresentationHostStep {
@@ -89,8 +91,17 @@ struct EffectRuntime {
     catalog: std::rc::Rc<fileformats::pal3::effect::EffectCatalog>,
     #[cfg(not(vita))]
     vfs: std::rc::Rc<mini_fs::MiniFs>,
+    component_factory: std::rc::Rc<dyn radiance::rendering::ComponentFactory>,
     #[cfg(not(vita))]
     quad_textures: std::collections::BTreeMap<String, super::quad_material::QuadTextureResource>,
+    #[cfg(not(vita))]
+    particle_assets:
+        std::collections::BTreeMap<String, std::rc::Rc<super::particle_playback::ParticleAsset>>,
+    #[cfg(not(vita))]
+    model_entities:
+        std::collections::BTreeMap<u64, (String, u32, crosscom::ComRc<radiance::comdef::IEntity>)>,
+    #[cfg(not(vita))]
+    camera_catalog: Option<fileformats::pal3::camera::CameraCatalog>,
     plans: std::collections::HashMap<i32, Result<std::rc::Rc<EffectPlan>, EffectWorldError>>,
     ids: EffectGroupIds,
     world: EffectWorld,
@@ -100,19 +111,110 @@ impl EffectRuntime {
     fn new(
         catalog: std::rc::Rc<fileformats::pal3::effect::EffectCatalog>,
         #[cfg(not(vita))] vfs: std::rc::Rc<mini_fs::MiniFs>,
+        component_factory: std::rc::Rc<dyn radiance::rendering::ComponentFactory>,
         now: f32,
     ) -> Result<Self> {
+        #[cfg(not(vita))]
+        let camera_catalog = {
+            use common::store_ext::StoreExt2;
+            vfs.read_to_end("/basedata/basedata/cbdata/flexcam.dat")
+                .ok()
+                .and_then(|bytes| fileformats::pal3::camera::CameraCatalog::read(&bytes).ok())
+        };
         Ok(Self {
             catalog,
             #[cfg(not(vita))]
             vfs,
+            component_factory,
             #[cfg(not(vita))]
             quad_textures: std::collections::BTreeMap::new(),
+            #[cfg(not(vita))]
+            particle_assets: std::collections::BTreeMap::new(),
+            #[cfg(not(vita))]
+            model_entities: std::collections::BTreeMap::new(),
+            #[cfg(not(vita))]
+            camera_catalog,
             plans: std::collections::HashMap::new(),
             ids: EffectGroupIds::default(),
             world: EffectWorld::new(now)
                 .map_err(|error| anyhow::anyhow!("Cannot initialize effect world: {error:?}"))?,
         })
+    }
+
+    #[cfg(not(vita))]
+    fn sync_models(&mut self, scene: &crosscom::ComRc<radiance::comdef::IScene>) {
+        let active = self.world.active_model_poses();
+        let active_ids: std::collections::BTreeSet<u64> =
+            active.iter().map(|(id, _)| *id).collect();
+        let stale: Vec<u64> = self
+            .model_entities
+            .keys()
+            .copied()
+            .filter(|id| !active_ids.contains(id))
+            .collect();
+        for id in stale {
+            if let Some((name, _, _)) = self.model_entities.remove(&id) {
+                scene.remove_entities_by_name(&name);
+            }
+        }
+        for (id, pose) in active {
+            let needs_recreate = self
+                .model_entities
+                .get(&id)
+                .is_some_and(|(_, generation, _)| *generation != pose.reset_generation);
+            if needs_recreate {
+                if let Some((name, _, _)) = self.model_entities.remove(&id) {
+                    scene.remove_entities_by_name(&name);
+                }
+            }
+            if let Some((_, _, entity)) = self.model_entities.get(&id) {
+                entity.set_visible(pose.visible);
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .set_matrix(pose.radiance_matrix());
+            } else {
+                let vfs_path = format!(
+                    "/basedata/basedata/{}",
+                    pose.resource_name.replace('\\', "/")
+                );
+                let entity_name = format!("battle-effect-model-{id}-{}", pose.reset_generation);
+                let loaded = if pose.resource_name.to_ascii_lowercase().ends_with(".pol") {
+                    crate::openpal3::loaders::pol::try_create_entity_from_pol_model(
+                        &self.component_factory,
+                        &self.vfs,
+                        &vfs_path,
+                        entity_name.clone(),
+                        pose.visible,
+                    )
+                } else {
+                    crate::openpal3::scene::try_create_entity_from_cvd_model(
+                        self.component_factory.clone(),
+                        &self.vfs,
+                        &vfs_path,
+                        entity_name.clone(),
+                        pose.visible,
+                    )
+                };
+                match loaded {
+                    Ok(entity) => {
+                        entity
+                            .transform()
+                            .borrow_mut()
+                            .set_matrix(pose.radiance_matrix());
+                        scene.add_entity(entity.clone());
+                        self.model_entities
+                            .insert(id, (entity_name, pose.reset_generation, entity));
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "Skipping effect model {}: cannot load {vfs_path}: {error}",
+                            pose.resource_name
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn spawn_stage(
@@ -167,6 +269,43 @@ impl EffectRuntime {
                             "Skipping quad effect {effect_id}: cannot load texture {texture_name}: {error}"
                         );
                         return Ok(None);
+                    }
+                }
+            }
+        }
+        #[cfg(not(vita))]
+        for par_name in plan.particle_resource_names() {
+            let asset = if let Some(existing) = self.particle_assets.get(&par_name) {
+                existing.clone()
+            } else {
+                match super::particle_playback::ParticleAsset::load(&self.vfs, &par_name) {
+                    Ok(loaded) => {
+                        let asset = std::rc::Rc::new(loaded);
+                        self.particle_assets.insert(par_name.clone(), asset.clone());
+                        self.world
+                            .register_particle_asset(par_name.clone(), asset.clone());
+                        asset
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "Skipping particle effect {effect_id}: cannot load {par_name}: {error}"
+                        );
+                        return Ok(None);
+                    }
+                }
+            };
+            for texture_name in &asset.texture_names {
+                if !self.quad_textures.contains_key(texture_name) {
+                    match super::quad_material::QuadTextureResource::load(&self.vfs, texture_name) {
+                        Ok(resource) => {
+                            self.quad_textures.insert(texture_name.clone(), resource);
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                "Skipping particle effect {effect_id}: cannot load texture {texture_name}: {error}"
+                            );
+                            return Ok(None);
+                        }
                     }
                 }
             }
@@ -320,6 +459,10 @@ pub struct BattlePresentationHost {
         std::rc::Rc<fileformats::pal3::effect_link::EffectLinks>,
     )>,
     effects: Option<EffectRuntime>,
+    effect_camera: super::camera_playback::EffectCameraPlayer,
+    effect_action_starts: [Option<radiance::math::Vec3>; ACTOR_SLOTS],
+    stage_quake: super::quake_playback::StageQuake,
+    stage_quake_applied_y: f32,
     actor_tasks: [ActorTaskQueue<Phase>; ACTOR_SLOTS],
     reaction_playback: [Option<(u64, u64)>; ACTOR_SLOTS],
     idle_reactions: [Option<HitReaction>; ACTOR_SLOTS],
@@ -388,6 +531,10 @@ impl BattlePresentationHost {
             combined_layout: None,
             trial_casting: None,
             effects: None,
+            effect_camera: super::camera_playback::EffectCameraPlayer::default(),
+            effect_action_starts: [None; ACTOR_SLOTS],
+            stage_quake: super::quake_playback::StageQuake::default(),
+            stage_quake_applied_y: 0.0,
             actor_tasks: std::array::from_fn(|_| ActorTaskQueue::default()),
             reaction_playback: [None; ACTOR_SLOTS],
             idle_reactions: std::array::from_fn(|_| None),
@@ -414,6 +561,106 @@ impl BattlePresentationHost {
         &self.arena
     }
 
+    /// Native `CCBStage::Render` (`0x505515..0x50559f`): decays active quake
+    /// amplitude and temporarily offsets camera eye Y by `sin(t * freq) * amp`.
+    fn apply_stage_quake(&mut self, delta_sec: f32) {
+        let next_y = self.stage_quake.sample_y_offset(delta_sec, self.time);
+        let delta_y = next_y - self.stage_quake_applied_y;
+        if delta_y != 0.0 {
+            let mut camera = self.arena.scene.camera_mut();
+            let mut matrix = *camera.transform().matrix();
+            matrix[1][3] += delta_y;
+            camera.transform_mut().set_matrix(matrix);
+            self.stage_quake_applied_y = next_y;
+        }
+    }
+
+    /// Applies `CEffAction::RunTask` (`0x4c0c10..0x4c1229`) actor animation,
+    /// position, motion-facing, alpha, and final-facing updates to arena actors.
+    fn apply_effect_action_commands(
+        &mut self,
+        commands: Vec<super::action_playback::ActionCommand>,
+    ) {
+        use super::action_playback::{ActionCommand, ActionPositionStep};
+        use super::blink_travel::BlinkAlpha;
+        use radiance::math::Vec3;
+
+        for command in commands {
+            match command {
+                ActionCommand::Start { slot, clip } => {
+                    self.effect_action_starts[slot] = None;
+                    if let Some(clip) = clip
+                        && let Some(entity) = self.arena.actor(slot)
+                        && let Some(controller) = RoleController::get_role_controller(entity)
+                    {
+                        let _ = controller
+                            .inner::<RoleController>()
+                            .try_play_anim(&clip, RoleAnimationRepeatMode::Repeat(1));
+                    }
+                }
+                ActionCommand::Update {
+                    slot,
+                    position,
+                    always_face_motion,
+                    alpha_delta,
+                } => {
+                    let Some(entity) = self.arena.actor(slot) else {
+                        continue;
+                    };
+                    let prev_native =
+                        super::movement::reflected(entity.transform().borrow().position());
+                    let next_native = match position {
+                        ActionPositionStep::Integrate([dx, dy, dz]) => {
+                            Vec3::new(prev_native.x + dx, prev_native.y + dy, prev_native.z + dz)
+                        }
+                        ActionPositionStep::LerpTo { target, t } => {
+                            let start = *self.effect_action_starts[slot].get_or_insert(prev_native);
+                            Vec3::new(
+                                start.x + (target[0] - start.x) * t,
+                                start.y + (target[1] - start.y) * t,
+                                start.z + (target[2] - start.z) * t,
+                            )
+                        }
+                    };
+                    let transform_cell = entity.transform();
+                    let mut transform = transform_cell.borrow_mut();
+                    transform.set_position(&super::movement::reflected(next_native));
+                    if always_face_motion
+                        && (next_native.x != prev_native.x
+                            || next_native.y != prev_native.y
+                            || next_native.z != prev_native.z)
+                    {
+                        let dir = super::movement::normalize(Vec3::sub(&next_native, &prev_native));
+                        super::movement::apply_heading(
+                            &mut transform,
+                            super::movement::heading(dir),
+                        );
+                    }
+                    drop(transform);
+                    if let Some(delta) = alpha_delta
+                        && let Some(controller) = RoleController::get_role_controller(entity)
+                    {
+                        let role = controller.inner::<RoleController>();
+                        let next = (role.model_alpha().unwrap_or(1.0) + delta).clamp(0.0, 1.0);
+                        let alpha = match BlinkAlpha::from_native_request(true, next) {
+                            BlinkAlpha::Opaque => None,
+                            BlinkAlpha::Translucent(value) => Some(value),
+                        };
+                        let _ = role.set_model_alpha(alpha);
+                    }
+                }
+                ActionCommand::Finish { slot, final_facing } => {
+                    self.effect_action_starts[slot] = None;
+                    if let Some(yaw) = final_facing
+                        && let Some(entity) = self.arena.actor(slot)
+                    {
+                        super::movement::apply_heading(&mut entity.transform().borrow_mut(), yaw);
+                    }
+                }
+            }
+        }
+    }
+
     /// Native `0x4f8f14..0x4f8f98`: installs the 3D MV3 entity for a summoned enemy
     /// (`7378` / `7395`) into `slot` (`5..=10`) and clears stale per-slot presentation state.
     pub fn install_summoned_enemy(
@@ -422,6 +669,7 @@ impl BattlePresentationHost {
         entity: crosscom::ComRc<radiance::comdef::IEntity>,
     ) -> Result<()> {
         self.arena.replace_enemy_actor(slot, entity)?;
+        self.effect_action_starts[slot] = None;
         self.queued[slot] = None;
         self.melees[slot] = None;
         self.guards[slot] = None;
@@ -451,6 +699,22 @@ impl BattlePresentationHost {
             .apply_boss_transform(slot, role_id, data)
             .ok_or_else(|| anyhow::anyhow!("Cannot transform boss slot {slot} into {role_id}"))?;
         self.install_summoned_enemy(slot, entity)
+    }
+
+    /// Native PAL3A `0x4f3463` / `0x4f34db`: replaces a party slot's 3D entity in place
+    /// after a transformation or revert (e.g. Wang Pengxu `"103"` <-> `"106"`).
+    pub fn apply_party_transform(
+        &mut self,
+        slot: usize,
+        entity: crosscom::ComRc<radiance::comdef::IEntity>,
+    ) -> Result<()> {
+        self.arena.replace_party_actor(slot, entity)?;
+        self.effect_action_starts[slot] = None;
+        self.action_poses[slot] = None;
+        self.reaction_playback[slot] = None;
+        self.idle_reactions[slot] = None;
+        self.guard_idle_playback[slot] = None;
+        Ok(())
     }
 
     pub fn set_flee_supported(&mut self, supported: bool) {
@@ -569,6 +833,7 @@ impl BattlePresentationHost {
             assets.combat_effect_catalog(),
             #[cfg(not(vita))]
             assets.vfs_rc(),
+            assets.component_factory(),
             self.time,
         )?);
         self.trial_casting = Some((data, links));
@@ -584,6 +849,13 @@ impl BattlePresentationHost {
 
     pub fn effect_world(&self) -> Option<&EffectWorld> {
         self.effects.as_ref().map(|runtime| &runtime.world)
+    }
+
+    #[cfg(not(vita))]
+    pub fn active_effect_model_count(&self) -> usize {
+        self.effects
+            .as_ref()
+            .map_or(0, |runtime| runtime.model_entities.len())
     }
 
     pub fn commands(&self) -> &BattleCommands {
@@ -745,6 +1017,18 @@ impl BattlePresentationHost {
             cue.play(state)?;
         }
         Ok(())
+    }
+
+    pub fn effect_time_scale(&self) -> f32 {
+        self.effects
+            .as_ref()
+            .map_or(1.0, |runtime| runtime.world.time_scale())
+    }
+
+    pub fn take_effect_bink_cues(&mut self) -> Vec<super::bink_playback::BinkCue> {
+        self.effects
+            .as_mut()
+            .map_or_else(Vec::new, |runtime| runtime.world.take_bink_cues())
     }
 
     #[cfg(not(vita))]
@@ -1563,6 +1847,7 @@ impl BattlePresentationHost {
         }
         report.cleanup_audio = std::mem::take(&mut self.pending_cleanup_audio);
         report.boss_transforms = self.commands.battle_mut().take_pending_boss_transforms();
+        report.party_transforms = self.commands.battle_mut().take_pending_party_transforms();
         Ok(report)
     }
 
@@ -1797,6 +2082,7 @@ impl BattlePresentationHost {
         self.entry_finished = self
             .entry
             .update_camera(&mut self.arena.scene.camera_mut(), now)?;
+        self.stage_quake_applied_y = 0.0;
         self.commands
             .advance_to(now)
             .map_err(|error| anyhow::anyhow!("Cannot advance entry clock: {error:?}"))?;
@@ -2721,6 +3007,7 @@ impl BattlePresentationHost {
             .ending
             .as_ref()
             .and_then(|ending| ending.suppresses_spell_names())
+            .or_else(|| self.effect_camera.suppresses_spell_names())
             .unwrap_or_else(|| self.entry.suppresses_spell_names());
         self.apply_death_presentations()?;
         for slot in 0..ACTOR_SLOTS {
@@ -2771,13 +3058,46 @@ impl BattlePresentationHost {
         }
         // Native 503cf0 decays stacking offsets after the group scan.
         decay_offsets(&mut self.feedback_offsets, delta_sec);
+        let mut effect_action_commands = Vec::new();
         if let Some(effects) = &mut self.effects {
             let cues = effects
                 .world
                 .advance_to(self.time)
                 .map_err(|error| anyhow::anyhow!("Effect world failed: {error:?}"))?;
+            if let Some(impulse) = effects.world.take_quake_impulse() {
+                self.stage_quake.trigger(impulse);
+            }
+            if let Some(command) = effects.world.take_camera_command() {
+                match command {
+                    super::camera_playback::EffectCameraCommand::Stop => {
+                        self.effect_camera.stop();
+                    }
+                    super::camera_playback::EffectCameraCommand::Run(group_id) => {
+                        #[cfg(not(vita))]
+                        if let Some(tracks) = effects
+                            .camera_catalog
+                            .as_ref()
+                            .and_then(|catalog| catalog.group(group_id).ok())
+                        {
+                            self.effect_camera.start(tracks, self.time);
+                        }
+                    }
+                }
+            }
+            effect_action_commands = effects.world.take_action_commands();
+            #[cfg(not(vita))]
+            effects.sync_models(&self.arena.scene);
             report.effect_audio.extend(cues);
         }
+        if !effect_action_commands.is_empty() {
+            self.apply_effect_action_commands(effect_action_commands);
+        }
+        if self.effect_camera.active() {
+            self.effect_camera
+                .update_camera(&mut self.arena.scene.camera_mut(), self.time)?;
+            self.stage_quake_applied_y = 0.0;
+        }
+        self.apply_stage_quake(delta_sec as f32);
         for (slot, disabled) in self.commands.normalize_resources().into_iter().enumerate() {
             report.disabled[slot] |= disabled;
         }

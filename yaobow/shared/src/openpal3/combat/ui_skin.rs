@@ -117,6 +117,33 @@ pub(super) const LINEUP_SLOT_RECTS: [[f32; 4]; 6] = [
     [156., 148., 196., 186.],
     [104., 131., 144., 169.],
 ];
+/// Native PAL3A `0x5ec170..0x5ec1a0` formation slot rects (`1..=6`, each `40x38`) relative to `LINEUP_WINDOW_PANEL`.
+pub(super) const LINEUP_SLOT_RECTS_PAL3A: [[f32; 4]; 6] = [
+    [101., 188., 141., 226.],
+    [43., 148., 83., 186.],
+    [133., 87., 173., 125.],
+    [62., 87., 102., 125.],
+    [153., 148., 193., 186.],
+    [100., 131., 140., 169.],
+];
+
+pub(super) fn lineup_slot_rects(game: GameType) -> &'static [[f32; 4]; 6] {
+    if game == GameType::PAL3A {
+        &LINEUP_SLOT_RECTS_PAL3A
+    } else {
+        &LINEUP_SLOT_RECTS
+    }
+}
+
+/// Native PAL3 (`0x5702b0..0x5702dc`: 3 rows at y=57,94,132) vs PAL3A (`0x5ec1ac..0x5ec1f0`:
+/// 2 heroine rows `yhwh`/`yhpx` at y=94,132, skipping the top row).
+pub(super) fn protect_row_rect_index(game: GameType, row: usize) -> usize {
+    if game == GameType::PAL3A {
+        row + 1
+    } else {
+        row
+    }
+}
 
 /// Native 0x517d23 (`CBProtectWindow`) screen rect on the 800x600 canvas (`230x200`).
 pub(super) const PROTECT_WINDOW_PANEL: [f32; 4] = [10., 271., 240., 471.];
@@ -1312,13 +1339,14 @@ impl BattleUiSkin {
                 && local_mouse[1] >= rect[1]
                 && local_mouse[1] < rect[3]
         };
+        let slot_rects = lineup_slot_rects(self.game);
         let mut swap = None;
         let left_down = ui.is_mouse_down(imgui::MouseButton::Left);
         let left_pressed = ui.is_mouse_clicked(imgui::MouseButton::Left);
         let _ = input;
         if left_pressed && drag_role.is_none() {
             if let Some(sel) = *selected_role {
-                if let Some((index, _)) = LINEUP_SLOT_RECTS
+                if let Some((index, _)) = slot_rects
                     .iter()
                     .enumerate()
                     .find(|(_, rect)| hovered(**rect))
@@ -1338,7 +1366,7 @@ impl BattleUiSkin {
                     if !(1..=6).contains(&formation) {
                         continue;
                     }
-                    let rect = LINEUP_SLOT_RECTS[(formation - 1) as usize];
+                    let rect = slot_rects[(formation - 1) as usize];
                     if hovered(rect) {
                         *drag_role = Some(role);
                         *drag_offset = [local_mouse[0] - rect[0], local_mouse[1] - rect[1]];
@@ -1353,7 +1381,7 @@ impl BattleUiSkin {
                 let left = local_mouse[0] - drag_offset[0];
                 let top = local_mouse[1] - drag_offset[1];
                 let drag_rect = [left, top, left + 40., top + 38.];
-                let best_slot = LINEUP_SLOT_RECTS
+                let best_slot = slot_rects
                     .iter()
                     .enumerate()
                     .filter_map(|(index, slot)| {
@@ -1389,7 +1417,7 @@ impl BattleUiSkin {
             if !(1..=6).contains(&formation) {
                 continue;
             }
-            let rect = LINEUP_SLOT_RECTS[(formation - 1) as usize];
+            let rect = slot_rects[(formation - 1) as usize];
             let sprite = &self.lineup_window.roles[role][usize::from(!alive)];
             self.image(ui, sprite, screen(rect), [40., 38.], u32::MAX);
         }
@@ -1442,7 +1470,8 @@ impl BattleUiSkin {
         );
         let mut action = None;
         for (row, (slot, sprites)) in self.protect_window.roles.iter().enumerate() {
-            let bar = PROTECT_BAR_RECTS[row];
+            let rect_index = protect_row_rect_index(self.game, row);
+            let bar = PROTECT_BAR_RECTS[rect_index];
             let actor = battle.actor(*slot);
             let alive = actor.is_some_and(|a| a.vitals.current.hp > 0);
             let favor_ratio = actor
@@ -1481,7 +1510,7 @@ impl BattleUiSkin {
                     u32::MAX,
                 );
             }
-            let rect = PROTECT_BUTTON_RECTS[row];
+            let rect = PROTECT_BUTTON_RECTS[rect_index];
             if alive && hovered(rect) && input.clicked && action.is_none() {
                 action = Some(ProtectWindowAction::Toggle(*slot));
             }

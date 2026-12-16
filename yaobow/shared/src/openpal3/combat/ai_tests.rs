@@ -1682,15 +1682,159 @@ fn audit_shipped_pal3_and_pal3a_player_spells_skills_items_and_links() {
             "[{}] Combat item failures: {item_failures:?}",
             game.app_name()
         );
-        // PAL3A `4308` (朱仙变) stays explicitly gated until transformation model/state swap lands.
-        let unexpected_skill_failures: Vec<_> = player_skill_failures
-            .into_iter()
-            .filter(|(id, _, _)| !(game == crate::GameType::PAL3A && *id == 4308))
-            .collect();
         assert!(
-            unexpected_skill_failures.is_empty(),
-            "[{}] Player skill failures: {unexpected_skill_failures:?}",
+            player_skill_failures.is_empty(),
+            "[{}] Player skill failures: {player_skill_failures:?}",
             game.app_name()
         );
     }
+}
+
+#[test]
+#[ignore = "requires local PAL3A assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_wang_pengxu_4308_transform_requires_full_qi_grants_buffs_free_mp_and_reverts() {
+    use crate::openpal3::combat::magic::SpellError;
+    use crate::openpal3::combat::timeline::Opening;
+    use common::store_ext::StoreExt2;
+
+    let Ok(asset_path) = std::env::var("PAL3A_ASSET_PATH") else {
+        return;
+    };
+    let vfs = packfs::init_virtual_fs(asset_path, None);
+    let data = StatsData::load_for_game(
+        &vfs.read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb")
+            .unwrap(),
+        &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap(),
+        crate::GameType::PAL3A,
+    )
+    .unwrap();
+    let skill = data
+        .magic(0x10d4)
+        .expect("PAL3A stats.db must define skill 4308 (0x10d4)");
+    let spell = data
+        .magics()
+        .find(|m| m.kind != 0 && m.target_mode == 3 && m.mp_cost > 0 && m.usable_by[2])
+        .expect("PAL3A stats.db must define a single-target spell usable by slot 2");
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = Default::default();
+    let base_attrs = Attributes {
+        hp: 650,
+        qi: 100,
+        mp: 200,
+        speed: 6,
+        attack: 50,
+        defense: 30,
+        ..Default::default()
+    };
+    actors[2] = Some(PhysicalActor::new(
+        10,
+        base_attrs,
+        Resources {
+            hp: 250,
+            qi: 99,
+            mp: 200,
+        },
+    ));
+    actors[5] = Some(PhysicalActor::new(
+        10,
+        base_attrs,
+        Resources {
+            hp: 400,
+            qi: 100,
+            mp: 200,
+        },
+    ));
+
+    let mut magic = crate::openpal3::states::magic::MagicState::default();
+    assert!(magic.learn(2, skill.id, &data));
+    assert!(magic.learn(2, spell.id, &data));
+
+    let battle_low_qi =
+        BattleState::new(actors.clone(), Opening::PartyReady, 1, 0).with_party_magic(magic.clone());
+    // Native PAL3A 0x4e8515: requires full Qi (99 < 100 rejected).
+    assert_eq!(
+        battle_low_qi.validate_player_skill(2, 0x10d4, SpellTargets::Single(2), None, &data),
+        Err(SpellError::InsufficientMp)
+    );
+
+    actors[2].as_mut().unwrap().vitals.current.qi = 100;
+    actors[5].as_mut().unwrap().attributes.attack = 200;
+    actors[5].as_mut().unwrap().attributes.speed = 20;
+    let mut ko_actors = actors.clone();
+    ko_actors[5].as_mut().unwrap().attributes.attack = 5000;
+    let mut battle =
+        BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic.clone());
+    let report = battle
+        .resolve_player_skill(2, 0x10d4, SpellTargets::Single(2), None, &data)
+        .expect("full-Qi 4308 must succeed");
+    assert_eq!(report.skill_id, 0x10d4);
+
+    let actor = battle.actor(2).unwrap();
+    assert_eq!(actor.vitals.current.qi, 0);
+    assert_eq!(actor.vitals.current.hp, 400);
+    assert_eq!(actor.vitals.maximum.hp, 400);
+    assert_eq!(actor.attributes.defense, 60);
+    assert!(actor.transformed);
+    assert_eq!(actor.transform_rounds_remaining, 5);
+    assert!(actor.magic_barrier);
+    assert_eq!(actor.barrier_remaining[2], 5);
+    assert_eq!(actor.attributes.speed, 9);
+    assert_eq!(battle.take_pending_party_transforms(), vec![(2, "106")]);
+
+    // Native PAL3A 0x4ea3c3: cannot recast 4308 while already transformed.
+    assert_eq!(
+        battle.validate_player_skill(2, 0x10d4, SpellTargets::Single(2), None, &data),
+        Err(SpellError::InvalidActor)
+    );
+
+    // Native PAL3A 0x4e4b09..0x4e4b1b: casting a spell while transformed does not drain MP.
+    let mp_before = battle.actor(2).unwrap().vitals.current.mp;
+    battle
+        .resolve_player_spell(
+            2,
+            spell.id,
+            SpellTargets::Single(5),
+            [true; ACTOR_SLOTS],
+            &data,
+        )
+        .expect("spell while transformed must succeed");
+    assert_eq!(battle.actor(2).unwrap().vitals.current.mp, mp_before);
+
+    // Take partial damage in beast form; 5-turn expiry must still restore pre-transform HP/max/def.
+    battle.resolve_physical(5, 2).unwrap();
+    assert!(battle.actor(2).unwrap().vitals.current.hp < 400);
+
+    // Native PAL3A 0x4e48e5..0x4e4922 + 0x4f34d6..0x4f35ad: reverts after 5 turns, restoring
+    // saved HP / max HP / defense, speed -3, and model "103".
+    for turn in 0..5 {
+        battle.process_poison_turn(2).unwrap();
+        if turn < 4 {
+            assert!(battle.actor(2).unwrap().transformed);
+        }
+    }
+    let actor = battle.actor(2).unwrap();
+    assert!(!actor.transformed);
+    assert_eq!(actor.transform_rounds_remaining, 0);
+    assert_eq!(actor.vitals.current.hp, 250);
+    assert_eq!(actor.vitals.maximum.hp, 650);
+    assert_eq!(actor.attributes.defense, 30);
+    assert_eq!(actor.attributes.speed, 6);
+    assert_eq!(battle.take_pending_party_transforms(), vec![(2, "103")]);
+
+    // Verify KO in beast form reverts with 0 HP (not saved HP) while restoring max HP / defense.
+    let mut ko_battle =
+        BattleState::new(ko_actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
+    ko_battle
+        .resolve_player_skill(2, 0x10d4, SpellTargets::Single(2), None, &data)
+        .expect("full-Qi 4308 must succeed");
+    assert_eq!(ko_battle.take_pending_party_transforms(), vec![(2, "106")]);
+    let ko_report = ko_battle.resolve_physical(5, 2).unwrap();
+    let actor = ko_battle.actor(2).unwrap();
+    assert_eq!(actor.vitals.current.hp, 0, "ko_report={ko_report:?}");
+    assert!(!actor.transformed);
+    assert_eq!(actor.vitals.maximum.hp, 650);
+    assert_eq!(actor.attributes.defense, 30);
+    assert_eq!(actor.attributes.speed, 6);
+    assert_eq!(ko_battle.take_pending_party_transforms(), vec![(2, "103")]);
 }

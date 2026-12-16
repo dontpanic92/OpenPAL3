@@ -171,6 +171,7 @@ fn wide(value: f32) -> X87 {
 /// The clock is already advanced by drain_with. Birth attempts share an explicit
 /// caller budget; exceeding it rejects work, never silently caps native births.
 /// Negative requests would run the native decrement loop through integer wrap.
+#[cfg(test)]
 pub(super) fn simulate_group(
     definition: &ParticleFile,
     index: usize,
@@ -181,6 +182,32 @@ pub(super) fn simulate_group(
     world: &[f32; 16],
     rng: &mut ParticleRng,
     birth_budget: &mut usize,
+) -> Result<(), PlaybackError> {
+    simulate_group_with_emission(
+        definition,
+        index,
+        group,
+        delta,
+        shape,
+        shape_matrix,
+        world,
+        rng,
+        birth_budget,
+        true,
+    )
+}
+
+pub(super) fn simulate_group_with_emission(
+    definition: &ParticleFile,
+    index: usize,
+    group: &mut ParticleGroupState,
+    delta: f64,
+    shape: &ParticleEmitterShape,
+    shape_matrix: &[f32; 16],
+    world: &[f32; 16],
+    rng: &mut ParticleRng,
+    birth_budget: &mut usize,
+    emit: bool,
 ) -> Result<(), PlaybackError> {
     if group.live > group.capacity
         || group.units.len() < group.live
@@ -201,27 +228,30 @@ pub(super) fn simulate_group(
         .parameters
         .get(binding.parameter as usize)
         .ok_or(PlaybackError::InvalidParameters)?;
-    let count = usize::try_from(compute_emission(
-        emitter,
-        group.elapsed,
-        delta,
-        &mut group.emitter_data,
-        &mut group.remainder,
-        rng,
-    )?)
-    .map_err(|_| PlaybackError::InvalidParameters)?;
-    let attempts = if definition.settings[1] == 0 {
-        count.min((group.capacity - group.live).saturating_add(1))
-    } else {
-        count
-    };
-    if attempts > *birth_budget {
-        return Err(PlaybackError::InvalidParameters);
-    }
-    for _ in 0..attempts {
-        *birth_budget -= 1;
-        if create_particle(definition, index, group, shape, shape_matrix, world, rng)?.is_none() {
-            break;
+    if emit {
+        let count = usize::try_from(compute_emission(
+            emitter,
+            group.elapsed,
+            delta,
+            &mut group.emitter_data,
+            &mut group.remainder,
+            rng,
+        )?)
+        .map_err(|_| PlaybackError::InvalidParameters)?;
+        let attempts = if definition.settings[1] == 0 {
+            count.min((group.capacity - group.live).saturating_add(1))
+        } else {
+            count
+        };
+        if attempts > *birth_budget {
+            return Err(PlaybackError::InvalidParameters);
+        }
+        for _ in 0..attempts {
+            *birth_budget -= 1;
+            if create_particle(definition, index, group, shape, shape_matrix, world, rng)?.is_none()
+            {
+                break;
+            }
         }
     }
     let mut slot = 0;
@@ -245,11 +275,23 @@ impl ParticleRuntime {
         shapes: &[ParticleEmitterShape],
         shape_matrices: &[[f32; 16]],
         rng: &mut ParticleRng,
+        birth_budget: usize,
+    ) -> Result<bool, PlaybackError> {
+        self.drain_simulated_with_emission(world, shapes, shape_matrices, rng, birth_budget, true)
+    }
+
+    pub fn drain_simulated_with_emission(
+        &mut self,
+        world: [f32; 16],
+        shapes: &[ParticleEmitterShape],
+        shape_matrices: &[[f32; 16]],
+        rng: &mut ParticleRng,
         mut birth_budget: usize,
+        emit: bool,
     ) -> Result<bool, PlaybackError> {
         self.drain_with(world, |definition, index, group, delta| {
             let emitter = definition.groups[index].emitter as usize;
-            simulate_group(
+            simulate_group_with_emission(
                 definition,
                 index,
                 group,
@@ -263,6 +305,7 @@ impl ParticleRuntime {
                 &world,
                 rng,
                 &mut birth_budget,
+                emit,
             )
         })
     }

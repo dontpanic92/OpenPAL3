@@ -29,6 +29,7 @@ pub struct QuadPrimitive {
 }
 
 /// Native cached geometry; its coordinate space depends on the draw path.
+#[derive(Clone, Copy, Debug)]
 pub struct QuadDraw {
     pub primitive_slot: usize,
     pub vertices: [[f32; 3]; 4],
