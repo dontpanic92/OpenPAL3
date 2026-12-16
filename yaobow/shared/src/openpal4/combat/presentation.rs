@@ -1215,7 +1215,7 @@ impl CombatPresentation {
                                     if self.loader.load_animation(&v.model_name, win_clip).is_ok() {
                                         ctrl.play_action(
                                             win_clip,
-                                            Pal4ActorAnimationConfig::OneTime,
+                                            Pal4ActorAnimationConfig::PauseOnHold,
                                         );
                                         v.action_recover_timer = 0.0;
                                     }
