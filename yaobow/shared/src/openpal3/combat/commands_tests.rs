@@ -3490,3 +3490,131 @@ fn magic_sword_command_validates_resolves_resets_charge_and_cancels_when_uncharg
     ));
     assert!(commands.find(id2).is_err());
 }
+
+#[test]
+fn published_fatal_source_cancels_spell_and_flee_without_preparing_or_redirecting() {
+    use fileformats::pal3::gdb::CombinedActionDefinition;
+    let data_no_combo = party_spell_data();
+    let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
+        party_spell_data(),
+        vec![CombinedActionDefinition {
+            name: "Combo9001".into(),
+            id: 9001,
+            roles: [101, 0, 0, 0],
+            formations: [1, 0, 0, 0],
+            weapons: [0, 0, 0, 0],
+            conditions: [-1; 4],
+            action: 301,
+            target_mode: 2,
+            ..Default::default()
+        }],
+    );
+
+    // 1. Queued Spell whose source drops to HP 0 before advance_spell_preparation
+    //    must cancel (not redirect to CombinedReady and not start preparation).
+    let mut actors = std::array::from_fn(|_| None);
+    let mut caster = battle().actor(0).unwrap().clone();
+    caster.role_id = Some(101);
+    caster.formation = 1;
+    caster.weapon_subtype = 0;
+    actors[0] = Some(caster.clone());
+    actors[5] = Some(battle().actor(5).unwrap().clone());
+    let mut magic = MagicState::default();
+    magic.learn(0, 301, &data);
+    let mut commands = BattleCommands::new(
+        BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic),
+    );
+    commands.set_selection_source(Some(0));
+    let spell_id = commands
+        .queue_player_spell(0, 301, SpellTargets::Single(5), &data)
+        .unwrap();
+    commands.set_selection_source(None);
+    // Simulate fatal HP drop before normalize_resources clears enabled / ready meter.
+    commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .vitals
+        .current
+        .hp = 0;
+    let events = commands.advance_to(0.0).unwrap();
+    assert_eq!(
+        events,
+        vec![CommandEvent::SpellCancelled {
+            id: spell_id,
+            reason: SpellCancelReason::Interrupted,
+        }]
+    );
+    assert!(!commands.battle().timeline().meter(0).unwrap().held());
+    assert!(!commands.battle().timeline().meter(0).unwrap().preparing);
+    assert!(commands.find(spell_id).is_err());
+
+    // 2. Queued Spell in CastQueued whose source drops to HP 0 cancels instead of SpellReady.
+    let mut actors2 = std::array::from_fn(|_| None);
+    actors2[0] = Some(caster.clone());
+    actors2[5] = Some(battle().actor(5).unwrap().clone());
+    let mut magic2 = serde_json::to_value(MagicState::default()).unwrap();
+    magic2["learned"][0]["301"] = serde_json::json!({ "level": 3, "uses": 0 });
+    let mut commands2 = BattleCommands::new(
+        BattleState::new(actors2, Opening::PartyReady, 1, 0)
+            .with_party_magic(serde_json::from_value(magic2).unwrap()),
+    );
+    let cast_id = commands2
+        .queue_player_spell(0, 301, SpellTargets::Single(5), &data_no_combo)
+        .unwrap();
+    // Place cast in a later slot so it enters CastQueued on slot 0..1023 scan before SpellReady.
+    commands2.set_command_slot_for_test(cast_id, 2);
+    commands2.set_running(true);
+    let prep_events = commands2.advance_to(0.0).unwrap();
+    assert_eq!(
+        prep_events,
+        vec![CommandEvent::SpellPreparing {
+            id: cast_id,
+            source: 0,
+            spell_id: 301,
+        }]
+    );
+    commands2
+        .battle_mut_for_test()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .vitals
+        .current
+        .hp = 0;
+    let events2 = commands2.advance_to(0.0).unwrap();
+    assert_eq!(
+        events2,
+        vec![CommandEvent::SpellCancelled {
+            id: cast_id,
+            reason: SpellCancelReason::Interrupted,
+        }]
+    );
+    assert!(commands2.find(cast_id).is_err());
+
+    // 3. Queued Flee whose source drops to HP 0 cancels and releases hold.
+    let mut actors3 = std::array::from_fn(|_| None);
+    actors3[0] = Some(caster);
+    actors3[5] = Some(battle().actor(5).unwrap().clone());
+    let mut commands3 = BattleCommands::new(BattleState::new(actors3, Opening::PartyReady, 1, 0));
+    commands3.set_selection_source(Some(0));
+    let flee_id = commands3.queue_flee(0).unwrap();
+    commands3.set_selection_source(None);
+    commands3
+        .battle_mut_for_test()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .vitals
+        .current
+        .hp = 0;
+    let events3 = commands3.advance_to(0.0).unwrap();
+    assert_eq!(
+        events3,
+        vec![CommandEvent::FleeCancelled {
+            id: flee_id,
+            source: 0,
+        }]
+    );
+    assert!(!commands3.battle().timeline().meter(0).unwrap().held());
+    assert!(!commands3.battle().timeline().meter(0).unwrap().preparing);
+    assert!(commands3.find(flee_id).is_err());
+}

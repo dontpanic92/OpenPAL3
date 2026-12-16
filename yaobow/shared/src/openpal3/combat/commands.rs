@@ -1539,18 +1539,31 @@ impl BattleCommands {
                 return Ok(());
             }
             SpellPhase::Ready => return Ok(()),
-            SpellPhase::CastQueued => {
-                spell.phase = SpellPhase::Ready;
-                command.spell = Some(spell);
-                self.queue.set(slot, Some(command));
-                items.push(RootScanItem::Event(CommandEvent::SpellReady {
-                    id: command.id,
-                    source: command.source,
-                    spell_id: spell.spell_id,
-                }));
-                return Ok(());
+            SpellPhase::CastQueued | SpellPhase::Preparing => {
+                let source_alive = self.battle.actor(command.source).is_some_and(|actor| {
+                    actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+                });
+                if !source_alive {
+                    self.release_pending_hold(command.source);
+                    self.queue.set(slot, None);
+                    items.push(RootScanItem::Event(CommandEvent::SpellCancelled {
+                        id: command.id,
+                        reason: SpellCancelReason::Interrupted,
+                    }));
+                    return Ok(());
+                }
+                if spell.phase == SpellPhase::CastQueued {
+                    spell.phase = SpellPhase::Ready;
+                    command.spell = Some(spell);
+                    self.queue.set(slot, Some(command));
+                    items.push(RootScanItem::Event(CommandEvent::SpellReady {
+                        id: command.id,
+                        source: command.source,
+                        spell_id: spell.spell_id,
+                    }));
+                    return Ok(());
+                }
             }
-            SpellPhase::Preparing => {}
         }
         if !command.started {
             if let Some(combined_id) = self
@@ -1651,16 +1664,29 @@ impl BattleCommands {
         let phase = command.flee.unwrap_or(FleePhase::Preparing);
         match phase {
             FleePhase::Ready => return Ok(()),
-            FleePhase::ExecQueued => {
-                command.flee = Some(FleePhase::Ready);
-                self.queue.set(slot, Some(command));
-                items.push(RootScanItem::Event(CommandEvent::FleeReady {
-                    id: command.id,
-                    source: command.source,
-                }));
-                return Ok(());
+            FleePhase::ExecQueued | FleePhase::Preparing => {
+                let source_alive = self.battle.actor(command.source).is_some_and(|actor| {
+                    actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+                });
+                if !source_alive {
+                    self.release_pending_hold(command.source);
+                    self.queue.set(slot, None);
+                    items.push(RootScanItem::Event(CommandEvent::FleeCancelled {
+                        id: command.id,
+                        source: command.source,
+                    }));
+                    return Ok(());
+                }
+                if phase == FleePhase::ExecQueued {
+                    command.flee = Some(FleePhase::Ready);
+                    self.queue.set(slot, Some(command));
+                    items.push(RootScanItem::Event(CommandEvent::FleeReady {
+                        id: command.id,
+                        source: command.source,
+                    }));
+                    return Ok(());
+                }
             }
-            FleePhase::Preparing => {}
         }
         if !command.started {
             let meter = self.battle.timeline().meter(command.source).unwrap();

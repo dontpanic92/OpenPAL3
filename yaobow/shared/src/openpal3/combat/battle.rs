@@ -1166,8 +1166,12 @@ impl BattleState {
                         return false;
                     };
                     // Native PAL3 `0x4eeb4e` / PAL3A `0x4e0744`: every participant must be enabled
-                    // (`[actor+0x241] != 0`); PAL3A `0x4e0737` also forbids transformed participants.
-                    if !actor.vitals.enabled || actor.transformed {
+                    // (`[actor+0x241] != 0`) and alive; PAL3A `0x4e0737` also forbids transformed participants.
+                    if !actor.vitals.enabled
+                        || actor.vitals.removed
+                        || actor.vitals.current.hp <= 0
+                        || actor.transformed
+                    {
                         return false;
                     }
                     let formation = match rule.formations[index] {
