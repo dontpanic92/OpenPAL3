@@ -31,10 +31,10 @@ use crate::openpal4::{
 };
 
 use super::{
+    presentation::CombatPresentation,
+    ui::{render_combat_hud, CombatHudState, CombatUiAction},
     BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
     CombatSide, CombatantId,
-    presentation::CombatPresentation,
-    ui::{CombatHudState, CombatUiAction, render_combat_hud},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,7 +356,23 @@ impl Pal4BattleDirector {
 
     fn handle_keyboard(&self) {
         let input = self.input.borrow();
-        let confirm = input.get_key_state(Key::Space).pressed();
+        let confirm =
+            input.get_key_state(Key::Space).pressed() || input.get_key_state(Key::Enter).pressed();
+        let cancel = input.get_key_state(Key::Escape).pressed();
+        let key_1 = input.get_key_state(Key::Num1).pressed();
+        let key_2 = input.get_key_state(Key::Num2).pressed();
+        let key_3 = input.get_key_state(Key::Num3).pressed();
+        let key_4 = input.get_key_state(Key::Num4).pressed();
+        let key_5 = input.get_key_state(Key::Num5).pressed();
+        let key_6 = input.get_key_state(Key::Num6).pressed();
+        let key_r = input.get_key_state(Key::R).pressed();
+        let key_f1 = input.get_key_state(Key::F1).pressed();
+        let key_f2 = input.get_key_state(Key::F2).pressed();
+        let key_f3 = input.get_key_state(Key::F3).pressed();
+        let target_prev =
+            input.get_key_state(Key::Left).pressed() || input.get_key_state(Key::Up).pressed();
+        let target_next =
+            input.get_key_state(Key::Right).pressed() || input.get_key_state(Key::Down).pressed();
         let defend = input.get_key_state(Key::D).pressed();
         let flee = input.get_key_state(Key::F).pressed();
         let auto_toggle = input.get_key_state(Key::A).pressed();
@@ -404,14 +420,113 @@ impl Pal4BattleDirector {
                     }
                 };
                 if let Some(actor_id) = waiting {
-                    if confirm {
+                    // `pal4_dump.exe` `0x541500..0x5418ff`: arrow keys cycle the selected target.
+                    if target_prev || target_next {
+                        let enemies = self.sim.borrow().alive_ids(CombatSide::Enemy);
+                        if !enemies.is_empty() {
+                            let cur = self.selected_target.get();
+                            let idx = cur
+                                .and_then(|id| enemies.iter().position(|&e| e == id))
+                                .unwrap_or(0);
+                            let next_idx = if target_prev {
+                                (idx + enemies.len() - 1) % enemies.len()
+                            } else {
+                                (idx + 1) % enemies.len()
+                            };
+                            self.selected_target.set(Some(enemies[next_idx]));
+                        }
+                        return;
+                    }
+                    if cancel {
+                        self.hud
+                            .borrow_mut()
+                            .set_submenu(super::ui::CommandSubmenu::Root);
+                        return;
+                    }
+                    // `pal4_dump.exe` `0x5419c1..0x541b83`: F1/F2/F3 swap active party slots 0/1/2.
+                    let swap_slot = if key_f1 {
+                        Some(0usize)
+                    } else if key_f2 {
+                        Some(1usize)
+                    } else if key_f3 {
+                        Some(2usize)
+                    } else {
+                        None
+                    };
+                    if let Some(slot_idx) = swap_slot {
+                        let swap_cmd = {
+                            let sim = self.sim.borrow();
+                            let out_id = sim
+                                .combatants
+                                .iter()
+                                .find(|c| c.side == CombatSide::Player && c.slot == slot_idx)
+                                .map(|c| c.id);
+                            let in_role =
+                                sim.reserve.iter().find(|r| r.hp > 0).map(|r| r.role_slot);
+                            out_id.zip(in_role).map(|(out_actor, reserve_role_slot)| {
+                                CombatCommand::Swap {
+                                    reserve_role_slot,
+                                    out_actor: Some(out_actor),
+                                }
+                            })
+                        };
+                        if let Some(cmd) = swap_cmd {
+                            self.submit_command(actor_id, cmd);
+                        }
+                        return;
+                    }
+                    // `pal4_dump.exe` `0x54191f` -> `0x57bab0`: R repeats the actor's last action.
+                    if key_r {
+                        let repeat_cmd = {
+                            let sess = self.session.borrow();
+                            self.sim.borrow().build_repeat_command(actor_id, |id| {
+                                sess.state().equipment_count(id)
+                            })
+                        };
+                        if let Some(cmd) = repeat_cmd {
+                            self.submit_command(actor_id, cmd);
+                        }
+                        return;
+                    }
+                    // `pal4_dump.exe` `0x54193d..0x5419b8`: 1=Attack, 2=Item, 3=Magic, 4=Stunt, 5=Defend, 6=Flee.
+                    if key_1 {
+                        let already_attack_pick = matches!(
+                            self.hud.borrow().submenu,
+                            super::ui::CommandSubmenu::SelectTarget(
+                                super::ui::PendingTargetAction::Attack
+                            )
+                        );
+                        if already_attack_pick {
+                            if let Some(target) = self.active_target() {
+                                self.submit_command(actor_id, CombatCommand::Attack { target });
+                            }
+                        } else {
+                            self.hud.borrow_mut().set_submenu(
+                                super::ui::CommandSubmenu::SelectTarget(
+                                    super::ui::PendingTargetAction::Attack,
+                                ),
+                            );
+                        }
+                    } else if key_2 {
+                        self.hud
+                            .borrow_mut()
+                            .set_submenu(super::ui::CommandSubmenu::Item);
+                    } else if key_3 {
+                        self.hud
+                            .borrow_mut()
+                            .set_submenu(super::ui::CommandSubmenu::Magic);
+                    } else if key_4 {
+                        self.hud
+                            .borrow_mut()
+                            .set_submenu(super::ui::CommandSubmenu::Stunt);
+                    } else if key_5 || defend {
+                        self.submit_command(actor_id, CombatCommand::Defend);
+                    } else if key_6 || flee {
+                        self.submit_command(actor_id, CombatCommand::Flee);
+                    } else if confirm {
                         if let Some(target) = self.active_target() {
                             self.submit_command(actor_id, CombatCommand::Attack { target });
                         }
-                    } else if defend {
-                        self.submit_command(actor_id, CombatCommand::Defend);
-                    } else if flee {
-                        self.submit_command(actor_id, CombatCommand::Flee);
                     }
                 }
             }

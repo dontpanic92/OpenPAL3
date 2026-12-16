@@ -1291,6 +1291,10 @@ fn attach_status(
     let kind = status.kind;
     let dur = status.remaining_turns;
     if let Some(tgt) = sim.combatant_mut(target_id) {
+        // `pal4_dump.exe` `0x52c5e8`: `ImmunePoison` (`bi2`, status 17) blocks all 5 elemental poisons.
+        if kind.is_poison() && tgt.has_status(StatusKind::ImmunePoison) {
+            return;
+        }
         if status.mutex_id > 0 {
             tgt.statuses.retain(|s| s.mutex_id != status.mutex_id);
         } else {

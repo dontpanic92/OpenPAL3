@@ -70,6 +70,9 @@ impl KeyboardInput {
             winuser::VK_SPACE => Key::Space,
             winuser::VK_RETURN => Key::Enter,
             winuser::VK_TAB => Key::Tab,
+            winuser::VK_F1 => Key::F1,
+            winuser::VK_F2 => Key::F2,
+            winuser::VK_F3 => Key::F3,
             _ => return,
         };
 

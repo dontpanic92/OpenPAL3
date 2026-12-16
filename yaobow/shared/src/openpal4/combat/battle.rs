@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use anyhow::{bail, ensure, Result};
@@ -45,6 +46,8 @@ pub struct BattleSimulation {
     pub consumed_money: i32,
     /// Active mid-battle scripted dialogue pausing ATB until dismissed (`speaker`, `text`).
     pub active_dialogue: Option<(String, String)>,
+    /// Per-actor last executed non-swap player command (`pal4_dump.exe` `0x539ea0` / `0x57bab0` `R` key).
+    pub last_commands: HashMap<CombatantId, CombatCommand>,
     pub rng: CombatRng,
 }
 
@@ -254,6 +257,7 @@ impl BattleSimulation {
             consumed_items: Vec::new(),
             consumed_money: 0,
             active_dialogue: None,
+            last_commands: HashMap::new(),
             rng,
         };
         let mut init_events = Vec::new();
@@ -354,6 +358,7 @@ impl BattleSimulation {
             consumed_items: Vec::new(),
             consumed_money: 0,
             active_dialogue: None,
+            last_commands: HashMap::new(),
             rng,
         };
         let mut init_events = Vec::new();
@@ -558,7 +563,104 @@ impl BattleSimulation {
             self.phase == BattlePhase::AwaitingPlayerCommand(actor_id),
             "not awaiting command for combatant {actor_id}"
         );
-        self.execute_command(actor_id, command)
+        let events = self.execute_command(actor_id, command.clone())?;
+        if !matches!(command, CombatCommand::Swap { .. }) {
+            self.last_commands.insert(actor_id, command);
+        }
+        Ok(events)
+    }
+
+    /// Rebuilds the actor's last non-swap command for the `R` (Repeat) hotkey
+    /// (`pal4_dump.exe` `0x57bab0` -> `0x539ea0`), re-validating resource costs,
+    /// status restrictions, and dead single targets.
+    pub fn build_repeat_command(
+        &self,
+        actor_id: CombatantId,
+        item_count: impl Fn(i32) -> i32,
+    ) -> Option<CombatCommand> {
+        let actor = self.combatant(actor_id)?;
+        if !actor.alive() || actor.side != CombatSide::Player {
+            return None;
+        }
+        let prev = self.last_commands.get(&actor_id)?.clone();
+        let retarget = |target: CombatTarget, allow_dead: bool| -> Option<CombatTarget> {
+            match target {
+                CombatTarget::Single(tid) => {
+                    if let Some(t) = self.combatant(tid) {
+                        if t.alive() || allow_dead {
+                            return Some(CombatTarget::Single(tid));
+                        }
+                        let side = t.side;
+                        let fallback = self
+                            .combatants
+                            .iter()
+                            .find(|c| c.side == side && c.alive())
+                            .map(|c| c.id)?;
+                        return Some(CombatTarget::Single(fallback));
+                    }
+                    let fallback = self.alive_ids(CombatSide::Enemy).into_iter().next()?;
+                    Some(CombatTarget::Single(fallback))
+                }
+                other => Some(other),
+            }
+        };
+        match prev {
+            CombatCommand::Attack { target } => {
+                let target = match retarget(CombatTarget::Single(target), false)? {
+                    CombatTarget::Single(id) => id,
+                    _ => return None,
+                };
+                Some(CombatCommand::Attack { target })
+            }
+            CombatCommand::Defend => Some(CombatCommand::Defend),
+            CombatCommand::Flee => self.config.allow_flee.then_some(CombatCommand::Flee),
+            CombatCommand::Magic { magic_id, target } => {
+                if !actor.can_use_magic() || self.is_skill_forbidden(actor_id, magic_id) {
+                    return None;
+                }
+                let magic = self.gameplay.magics.get(&magic_id)?;
+                if actor.mp < magic.consumed_mp {
+                    return None;
+                }
+                let is_revive = self
+                    .gameplay
+                    .skills
+                    .get(&magic.attached_skill)
+                    .is_some_and(|s| s.function == 9106);
+                let target = retarget(target, is_revive)?;
+                Some(CombatCommand::Magic { magic_id, target })
+            }
+            CombatCommand::Stunt { stunt_id, target } => {
+                if !actor.can_use_stunt() || self.is_skill_forbidden(actor_id, stunt_id) {
+                    return None;
+                }
+                let stunt = self.gameplay.stunts.get(&stunt_id)?;
+                if actor.rage < stunt.consumed_rage {
+                    return None;
+                }
+                let is_revive = self
+                    .gameplay
+                    .skills
+                    .get(&stunt_id)
+                    .is_some_and(|s| s.function == 9106);
+                let target = retarget(target, is_revive)?;
+                Some(CombatCommand::Stunt { stunt_id, target })
+            }
+            CombatCommand::Item { item_id, target } => {
+                if !actor.can_use_item() || item_count(item_id) <= 0 {
+                    return None;
+                }
+                let is_revive = self
+                    .gameplay
+                    .properties
+                    .get(&item_id)
+                    .and_then(|p| self.gameplay.skills.get(&p.skill_id))
+                    .is_some_and(|s| s.function == 9106);
+                let target = retarget(target, is_revive)?;
+                Some(CombatCommand::Item { item_id, target })
+            }
+            CombatCommand::Swap { .. } => None,
+        }
     }
 
     /// Original PAL4 forbids Quick Combat (`速战`) in boss battles.
@@ -3697,5 +3799,79 @@ mod tests {
         assert_eq!(swapped.atb_progress, 0.0);
         // Dead role 1 moved to reserve (hp == 0).
         assert!(sim.reserve.iter().any(|r| r.role_slot == 1 && r.hp == 0));
+    }
+
+    #[test]
+    fn repeat_command_retargets_dead_target_validates_costs_and_ignores_swap() {
+        use crate::openpal4::gameplay::{MagicDefinition, SkillDefinition};
+        let mut gp = GameplayCatalog::default();
+        gp.magics.insert(
+            7001,
+            MagicDefinition {
+                id: 7001,
+                name: "TestMagic".into(),
+                description: String::new(),
+                prop: String::new(),
+                element: 1,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 9901,
+                consumed_mp: 20,
+                target: 2,
+                ai_cmd_type: 0,
+            },
+        );
+        gp.skills.insert(
+            9901,
+            SkillDefinition {
+                kind: 0,
+                trigger: 0,
+                status: 0,
+                mutex: 0,
+                duration: 0,
+                function: 9101,
+                parameters: [0.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+            },
+        );
+        let mut p0 = make_combatant(0, CombatSide::Player, 60, 1000, 100);
+        p0.role_slot = Some(0);
+        p0.mp = 25;
+        p0.atb_progress = 1.0;
+        let e1 = make_combatant(1, CombatSide::Enemy, 30, 500, 20);
+        let e2 = make_combatant(2, CombatSide::Enemy, 30, 500, 20);
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, e1, e2],
+            BattleConfig::default(),
+        );
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        assert!(sim.build_repeat_command(0, |_| 0).is_none());
+
+        // Cast magic on enemy 1 (consumes 20 MP -> 5 MP left).
+        sim.submit_command(
+            0,
+            CombatCommand::Magic {
+                magic_id: 7001,
+                target: CombatTarget::Single(1),
+            },
+        )
+        .unwrap();
+        // Not enough MP left (5 < 20) -> repeat returns None (`0x57baf8`).
+        assert!(sim.build_repeat_command(0, |_| 0).is_none());
+
+        // Restore MP and kill enemy 1 -> repeat automatically re-targets alive enemy 2.
+        sim.combatant_mut(0).unwrap().mp = 50;
+        sim.combatant_mut(1).unwrap().hp = 0;
+        assert_eq!(
+            sim.build_repeat_command(0, |_| 0),
+            Some(CombatCommand::Magic {
+                magic_id: 7001,
+                target: CombatTarget::Single(2),
+            })
+        );
     }
 }

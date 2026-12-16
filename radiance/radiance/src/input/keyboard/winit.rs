@@ -110,6 +110,9 @@ fn map_keycode(code: KeyCode) -> Key {
         KeyCode::Space => Key::Space,
         KeyCode::Enter | KeyCode::NumpadEnter => Key::Enter,
         KeyCode::Tab => Key::Tab,
+        KeyCode::F1 => Key::F1,
+        KeyCode::F2 => Key::F2,
+        KeyCode::F3 => Key::F3,
         _ => Key::Unknown,
     }
 }

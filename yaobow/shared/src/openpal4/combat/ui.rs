@@ -489,7 +489,7 @@ impl CombatHudState {
         }
     }
 
-    fn set_submenu(&mut self, next: CommandSubmenu) {
+    pub(crate) fn set_submenu(&mut self, next: CommandSubmenu) {
         if self.submenu != next {
             self.submenu = next;
             self.submenu_scroll = 0;

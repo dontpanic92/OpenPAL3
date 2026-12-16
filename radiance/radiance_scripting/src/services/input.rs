@@ -157,6 +157,9 @@ fn key_from_i32(keycode: i32) -> Key {
         50 => Key::GamePadDPadRight,
         51 => Key::Enter,
         52 => Key::Tab,
+        53 => Key::F1,
+        54 => Key::F2,
+        55 => Key::F3,
         _ => Key::Unknown,
     }
 }
