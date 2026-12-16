@@ -75,12 +75,81 @@ pub(super) enum FiveWheelAction {
     Transform,
 }
 
+/// Native PAL3A `0x5ec31c..0x5ec320`: `ImbibeNimbus0..4.tga` orb size (`32 x 32`).
+pub(super) const IMBIBE_ORB_SIZE: f32 = 32.0;
+
+/// Native PAL3A `0x50e576..0x50ec60`: flying Five-Spirit absorption orb (`ImbibeNimbus0..4.tga`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ImbibeOrb {
+    pub slot: usize,
+    pub pos: [f32; 2],
+    pub vel: [f32; 2],
+    pub accel: f32,
+}
+
+impl ImbibeOrb {
+    /// Native `0x50e7ec`: absolute 800×600 target rect for wheel petal `slot` (`0..=4`).
+    pub(super) fn petal_rect(slot: usize) -> [f32; 4] {
+        let [pl, pt, _, _] = FIVE_WHEEL_PANEL_RECT;
+        let [l, t, r, b] = FIVE_WHEEL_PETAL_RECTS[slot.min(4)];
+        [pl + l, pt + t, pl + r, pt + b]
+    }
+
+    /// Native `0x50e576..0x50e63a` & `0x4f2d52..0x4f2d83`:
+    /// initializes unit velocity toward petal center with base acceleration `3.06`
+    /// (`[0x55e5b0]`) and deterministic `0.1` (`[0x558678]`) spread for subsequent orbs.
+    pub(super) fn spawn(slot: usize, start: [f32; 2], orb_index: usize) -> Self {
+        let slot = slot.min(4);
+        let [l, t, r, b] = Self::petal_rect(slot);
+        let target = [(l + r) * 0.5, (t + b) * 0.5];
+        let dx = target[0] - start[0];
+        let dy = target[1] - start[1];
+        let len = (dx * dx + dy * dy).sqrt();
+        let vel = if len > f32::EPSILON {
+            [dx / len, dy / len]
+        } else {
+            [1.0, 0.0]
+        };
+        let accel = if orb_index == 0 {
+            3.06
+        } else {
+            let jitter = ((orb_index.wrapping_mul(7) % 20) as i32) - 10;
+            3.06 + jitter as f32 * 0.1
+        };
+        Self {
+            slot,
+            pos: start,
+            vel,
+            accel,
+        }
+    }
+
+    /// Native `0x50eae5..0x50ebd3` & `0x50e6cc`: advances orb position/velocity and
+    /// returns `true` once its center enters the target petal rect or crosses its right edge.
+    pub(super) fn step(&mut self, delta_sec: f32) -> bool {
+        if !delta_sec.is_finite() || delta_sec <= 0.0 {
+            return false;
+        }
+        let step_frames = delta_sec * 60.0;
+        self.pos[0] += self.vel[0] * step_frames;
+        self.pos[1] += self.vel[1] * step_frames;
+        self.vel[0] += self.vel[0] * self.accel * delta_sec;
+        self.vel[1] += self.vel[1] * self.accel * delta_sec;
+
+        let [l, t, r, b] = Self::petal_rect(self.slot);
+        let cx = self.pos[0] + (r - l) * 0.5;
+        let cy = self.pos[1] + (b - t) * 0.5;
+        (cx >= l && cx <= r && cy >= t && cy <= b) || cx > r
+    }
+}
+
 struct FiveWheelArtwork {
     panel: ComRc<ISprite>,
     petals_disabled: [[ComRc<ISprite>; 3]; 5],
     petals_enabled: [[ComRc<ISprite>; 3]; 5],
     transform_disabled: ComRc<ISprite>,
     transform_enabled: [ComRc<ISprite>; 3],
+    imbibe_orbs: [ComRc<ISprite>; 5],
 }
 
 struct SpellArtwork {
@@ -447,6 +516,13 @@ impl BattleUiSkin {
                         load("control/bs1")?,
                         load("control/bs2")?,
                     ],
+                    imbibe_orbs: [
+                        load("control/ImbibeNimbus0")?,
+                        load("control/ImbibeNimbus1")?,
+                        load("control/ImbibeNimbus2")?,
+                        load("control/ImbibeNimbus3")?,
+                        load("control/ImbibeNimbus4")?,
+                    ],
                 })
             }
             GameType::PAL3 => None,
@@ -751,6 +827,52 @@ impl BattleUiSkin {
             });
     }
 
+    /// Native PAL3A `0x50e576..0x50ec60`: renders active `ImbibeNimbus0..4.tga` (`32x32`)
+    /// flying spirit orbs in 800×600 UI space.
+    pub(super) fn draw_imbibe_orbs(&self, ui: &imgui::Ui, orbs: &[ImbibeOrb]) {
+        let Some(wheel) = &self.five_wheel else {
+            return;
+        };
+        if orbs.is_empty() {
+            return;
+        }
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        if !scale.is_finite() || scale <= 0. {
+            return;
+        }
+        let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
+        let draw_list = ui.get_foreground_draw_list();
+        for orb in orbs {
+            let sprite = &wheel.imbibe_orbs[orb.slot.min(4)];
+            let Some(texture) = self
+                .textures
+                .borrow_mut()
+                .resolve(i64::from(sprite.com_id()))
+            else {
+                continue;
+            };
+            let [x, y] = orb.pos;
+            let uv = bitmap_uv(
+                [sprite.width(), sprite.height()],
+                [IMBIBE_ORB_SIZE, IMBIBE_ORB_SIZE],
+            );
+            draw_list
+                .add_image(
+                    texture,
+                    [origin[0] + x * scale, origin[1] + y * scale],
+                    [
+                        origin[0] + (x + IMBIBE_ORB_SIZE) * scale,
+                        origin[1] + (y + IMBIBE_ORB_SIZE) * scale,
+                    ],
+                )
+                .uv_min([uv[0], uv[1]])
+                .uv_max([uv[2], uv[3]])
+                .col(u32::MAX)
+                .build();
+        }
+    }
+
     pub(super) fn five_wheel(
         &self,
         ui: &imgui::Ui,
@@ -762,77 +884,103 @@ impl BattleUiSkin {
         let Some(wheel) = &self.five_wheel else {
             return None;
         };
-        let [w, h] = ui.io().display_size;
-        let sx = w / 800.;
-        let sy = h / 600.;
-        let [pl, pt, pr, pb] = FIVE_WHEEL_PANEL_RECT;
-        self.image(
-            ui,
-            &wheel.panel,
-            [pl * sx, pt * sy, pr * sx, pb * sy],
-            [pr - pl, pb - pt],
-            u32::MAX,
-        );
-        let mouse = ui.io().mouse_pos;
-        let mouse_down = ui.is_mouse_down(imgui::MouseButton::Left);
-        let mut action = None;
-        for (slot, &[rl, rt, rr, rb]) in FIVE_WHEEL_PETAL_RECTS.iter().enumerate() {
-            let rect = [
-                (pl + rl) * sx,
-                (pt + rt) * sy,
-                (pl + rr) * sx,
-                (pt + rb) * sy,
-            ];
-            let enabled = interactive && stages[slot] >= 3;
-            let hovered = mouse[0] >= rect[0]
-                && mouse[0] <= rect[2]
-                && mouse[1] >= rect[1]
-                && mouse[1] <= rect[3];
-            let sprite = if enabled {
-                let state = if hovered && mouse_down {
-                    2
-                } else if hovered {
-                    1
-                } else {
-                    0
-                };
-                if hovered && clicked {
-                    action = Some(FiveWheelAction::Petal(slot));
-                }
-                &wheel.petals_enabled[slot][state]
-            } else {
-                &wheel.petals_disabled[slot][stages[slot].min(2) as usize]
-            };
-            self.image(ui, sprite, rect, [rr - rl, rb - rt], u32::MAX);
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        if !scale.is_finite() || scale <= 0. {
+            return None;
         }
-        let [tl, tt, tr, tb] = FIVE_WHEEL_TRANSFORM_RECT;
-        let rect = [
-            (pl + tl) * sx,
-            (pt + tt) * sy,
-            (pl + tr) * sx,
-            (pt + tb) * sy,
-        ];
-        let transform_enabled = interactive && transform_level > 0;
-        let hovered = mouse[0] >= rect[0]
-            && mouse[0] <= rect[2]
-            && mouse[1] >= rect[1]
-            && mouse[1] <= rect[3];
-        let sprite = if transform_enabled {
-            let state = if hovered && mouse_down {
-                2
-            } else if hovered {
-                1
-            } else {
-                0
-            };
-            if hovered && clicked {
-                action = Some(FiveWheelAction::Transform);
-            }
-            &wheel.transform_enabled[state]
-        } else {
-            &wheel.transform_disabled
+        let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
+        let [pl, pt, pr, pb] = FIVE_WHEEL_PANEL_RECT;
+        let screen = |rect: [f32; 4]| {
+            [
+                origin[0] + rect[0] * scale,
+                origin[1] + rect[1] * scale,
+                origin[0] + rect[2] * scale,
+                origin[1] + rect[3] * scale,
+            ]
         };
-        self.image(ui, sprite, rect, [tr - tl, tb - tt], u32::MAX);
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        let mut action = None;
+        let mut flags = imgui::WindowFlags::NO_BRING_TO_FRONT_ON_FOCUS;
+        if !interactive {
+            flags |= imgui::WindowFlags::NO_INPUTS;
+        }
+        ui.window("PAL3A native five wheel")
+            .flags(flags)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .scroll_bar(false)
+            .focus_on_appearing(false)
+            .bg_alpha(0.)
+            .position(
+                [origin[0] + pl * scale, origin[1] + pt * scale],
+                imgui::Condition::Always,
+            )
+            .size(
+                [(pr - pl) * scale, (pb - pt) * scale],
+                imgui::Condition::Always,
+            )
+            .build(|| {
+                self.image(
+                    ui,
+                    &wheel.panel,
+                    screen(FIVE_WHEEL_PANEL_RECT),
+                    [pr - pl, pb - pt],
+                    u32::MAX,
+                );
+                let mouse = ui.io().mouse_pos;
+                let mouse_down = ui.is_mouse_down(imgui::MouseButton::Left);
+                for (slot, &[rl, rt, rr, rb]) in FIVE_WHEEL_PETAL_RECTS.iter().enumerate() {
+                    let rect = screen([pl + rl, pt + rt, pl + rr, pt + rb]);
+                    let enabled = interactive && stages[slot] >= 3;
+                    let hovered = mouse[0] >= rect[0]
+                        && mouse[0] <= rect[2]
+                        && mouse[1] >= rect[1]
+                        && mouse[1] <= rect[3];
+                    let sprite = if enabled {
+                        let state = if hovered && mouse_down {
+                            2
+                        } else if hovered {
+                            1
+                        } else {
+                            0
+                        };
+                        if hovered && clicked {
+                            action = Some(FiveWheelAction::Petal(slot));
+                        }
+                        &wheel.petals_enabled[slot][state]
+                    } else {
+                        &wheel.petals_disabled[slot][stages[slot].min(2) as usize]
+                    };
+                    self.image(ui, sprite, rect, [rr - rl, rb - rt], u32::MAX);
+                }
+                let [tl, tt, tr, tb] = FIVE_WHEEL_TRANSFORM_RECT;
+                let rect = screen([pl + tl, pt + tt, pl + tr, pt + tb]);
+                let transform_enabled = interactive && transform_level > 0;
+                let hovered = mouse[0] >= rect[0]
+                    && mouse[0] <= rect[2]
+                    && mouse[1] >= rect[1]
+                    && mouse[1] <= rect[3];
+                let sprite = if transform_enabled {
+                    let state = if hovered && mouse_down {
+                        2
+                    } else if hovered {
+                        1
+                    } else {
+                        0
+                    };
+                    if hovered && clicked {
+                        action = Some(FiveWheelAction::Transform);
+                    }
+                    &wheel.transform_enabled[state]
+                } else {
+                    &wheel.transform_disabled
+                };
+                self.image(ui, sprite, rect, [tr - tl, tb - tt], u32::MAX);
+            });
         action
     }
 
@@ -844,17 +992,43 @@ impl BattleUiSkin {
             return;
         }
         let sprite = &badges[(owner - 1) as usize][(element - 1) as usize];
-        let [w, h] = ui.io().display_size;
-        let sx = w / 800.;
-        let sy = h / 600.;
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        if !scale.is_finite() || scale <= 0. {
+            return;
+        }
+        let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
         let [l, t, r, b] = FIVE_LINEUP_BADGE_RECT;
-        self.image(
-            ui,
-            sprite,
-            [l * sx, t * sy, r * sx, b * sy],
-            [r - l, b - t],
-            u32::MAX,
-        );
+        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        ui.window("PAL3A native five lineup badge")
+            .flags(imgui::WindowFlags::NO_INPUTS)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .scroll_bar(false)
+            .focus_on_appearing(false)
+            .bg_alpha(0.)
+            .position(
+                [origin[0] + l * scale, origin[1] + t * scale],
+                imgui::Condition::Always,
+            )
+            .size([(r - l) * scale, (b - t) * scale], imgui::Condition::Always)
+            .build(|| {
+                self.image(
+                    ui,
+                    sprite,
+                    [
+                        origin[0] + l * scale,
+                        origin[1] + t * scale,
+                        origin[0] + r * scale,
+                        origin[1] + b * scale,
+                    ],
+                    [r - l, b - t],
+                    u32::MAX,
+                );
+            });
     }
 
     pub(super) fn spell_tabs_input(

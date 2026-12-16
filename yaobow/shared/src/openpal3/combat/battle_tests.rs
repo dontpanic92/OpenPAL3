@@ -2085,6 +2085,65 @@ fn combined_action_resolves_targets_and_damage_like_native_4f2800() {
 }
 
 #[test]
+fn combined_action_redirect_checks_participant_enabled_and_pal3a_zero_weapon_wildcard() {
+    let make_rule = |partner_role: u32| fileformats::pal3::gdb::CombinedActionDefinition {
+        name: "combo".to_string(),
+        id: 509,
+        action: 0,
+        roles: [101, partner_role, 0, 0],
+        formations: [1, 2, 0, 0],
+        weapons: [0, 0, 0, 0],
+        conditions: [-1, -1, -1, -1],
+        target_mode: 3,
+        amounts: [-1, 0, 0],
+    };
+
+    let make_actors = |partner_role: u32, weapon_subtype: u8, partner_enabled: bool| {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut p0 = actor();
+        p0.role_id = Some(101);
+        p0.formation = 1;
+        p0.weapon_subtype = weapon_subtype;
+        let mut p1 = actor();
+        p1.role_id = Some(partner_role);
+        p1.formation = 2;
+        p1.weapon_subtype = weapon_subtype;
+        p1.vitals.enabled = partner_enabled;
+        actors[0] = Some(p0);
+        actors[1] = Some(p1);
+        actors[5] = Some(actor());
+        actors
+    };
+
+    // Native PAL3 `0x4eeb4e` / `0x4eebaa`: requires `vitals.enabled` AND exact weapon match.
+    let pal3_rule = make_rule(104);
+    let mut pal3_ok = BattleState::new(make_actors(104, 0, true), Opening::PartyReady, 1, 0);
+    pal3_ok.set_combined_actions_for_test(crate::GameType::PAL3, vec![pal3_rule.clone()]);
+    assert_eq!(pal3_ok.unsupported_attack_redirect(0), Some(509));
+
+    let mut pal3_disabled = BattleState::new(make_actors(104, 0, false), Opening::PartyReady, 1, 0);
+    pal3_disabled.set_combined_actions_for_test(crate::GameType::PAL3, vec![pal3_rule.clone()]);
+    assert_eq!(pal3_disabled.unsupported_attack_redirect(0), None);
+
+    let mut pal3_weapon_mismatch =
+        BattleState::new(make_actors(104, 2, true), Opening::PartyReady, 1, 0);
+    pal3_weapon_mismatch.set_combined_actions_for_test(crate::GameType::PAL3, vec![pal3_rule]);
+    assert_eq!(pal3_weapon_mismatch.unsupported_attack_redirect(0), None);
+
+    // Native PAL3A `0x4e0744` / `0x4e07a7`: requires `vitals.enabled`, and treats `weapons[i] == 0`
+    // as a wildcard matching any equipped weapon subtype.
+    let pal3a_rule = make_rule(102);
+    let mut pal3a_wildcard = BattleState::new(make_actors(102, 2, true), Opening::PartyReady, 1, 0);
+    pal3a_wildcard.set_combined_actions_for_test(crate::GameType::PAL3A, vec![pal3a_rule.clone()]);
+    assert_eq!(pal3a_wildcard.unsupported_attack_redirect(0), Some(509));
+
+    let mut pal3a_disabled =
+        BattleState::new(make_actors(102, 2, false), Opening::PartyReady, 1, 0);
+    pal3a_disabled.set_combined_actions_for_test(crate::GameType::PAL3A, vec![pal3a_rule]);
+    assert_eq!(pal3a_disabled.unsupported_attack_redirect(0), None);
+}
+
+#[test]
 fn enemy_turn_escape_and_7372_attack_up_match_native_4ecd10_4ece88() {
     let mut actors = std::array::from_fn(|_| None);
     actors[0] = Some(actor());

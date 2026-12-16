@@ -163,6 +163,7 @@ pub struct BattleUi {
     command_consumed: bool,
     spell_names: super::spell_name::SpellNameBanners,
     speech_bubble: Option<BattleSpeechBubble>,
+    imbibe_orbs: Vec<super::ui_skin::ImbibeOrb>,
 }
 
 impl BattleUi {
@@ -222,6 +223,31 @@ impl BattleUi {
         ];
         if let Some(skin) = &self.skin {
             skin.dialog_bubble(ui, anchor_screen, bubble.jitter_x, &bubble.text, alpha);
+        }
+    }
+
+    /// Native PAL3A `0x4f2c44..0x4f2de4`: spawns flying `ImbibeNimbus0..4.tga` orbs from
+    /// 800×600 screen coordinates `start` for enemy `elements = [Water, Fire, Wind, Thunder, Earth]`.
+    pub(super) fn spawn_imbibe_orbs(&mut self, start: [f32; 2], elements: [i32; 5]) {
+        const ELEMENT_TO_WHEEL_SLOT: [usize; 5] = [0, 1, 3, 2, 4];
+        let mut orb_index = 0usize;
+        for (elem_idx, &count) in elements.iter().enumerate() {
+            let slot = ELEMENT_TO_WHEEL_SLOT[elem_idx];
+            for _ in 0..count.max(0) {
+                self.imbibe_orbs
+                    .push(super::ui_skin::ImbibeOrb::spawn(slot, start, orb_index));
+                orb_index += 1;
+            }
+        }
+    }
+
+    pub(super) fn update_imbibe_orbs(&mut self, delta_sec: f32) {
+        self.imbibe_orbs.retain_mut(|orb| !orb.step(delta_sec));
+    }
+
+    pub(super) fn draw_imbibe_orbs(&self, ui: &imgui::Ui) {
+        if let Some(skin) = &self.skin {
+            skin.draw_imbibe_orbs(ui, &self.imbibe_orbs);
         }
     }
 

@@ -332,6 +332,16 @@ struct ActionPose {
     active_effects: Vec<u32>,
 }
 
+struct ActionBanner {
+    source: usize,
+    text: String,
+    start: f32,
+    duration: f32,
+    suppressible: bool,
+    is_flee: bool,
+    banner: super::spell_name::SpellName,
+}
+
 /// Active Combined Action stage hold matching native `0x4ff3d0` (setup),
 /// `0x4ff5c0` (wait for pose + spawned effect groups), and `0x4ff740` (restore),
 /// keeping the battle timeline paused until participant poses and effects finish.
@@ -476,7 +486,7 @@ pub struct BattlePresentationHost {
     flee_supported: bool,
     no_flee: bool,
     flee_labels: (String, String),
-    flee_banner: Option<(usize, String, f32, super::spell_name::SpellName)>,
+    action_banners: Vec<ActionBanner>,
     turns_allowed: bool,
     round_limit_reached: bool,
     defeat_opacity_restored: bool,
@@ -548,7 +558,7 @@ impl BattlePresentationHost {
             flee_supported: false,
             no_flee: false,
             flee_labels: ("逃跑成功".to_string(), "逃跑失败".to_string()),
-            flee_banner: None,
+            action_banners: Vec::new(),
             turns_allowed: true,
             round_limit_reached: false,
             defeat_opacity_restored: false,
@@ -1128,6 +1138,7 @@ impl BattlePresentationHost {
             self.cancel_selection();
             self.ui.clear_speech_bubble();
             self.ui.draw_feedbacks(ui, &self.feedback_draws);
+            self.ui.draw_imbibe_orbs(ui);
             if let (Some(ending), Some(overlays)) = (&self.ending, &self.ending_ui) {
                 let result = overlays.draw(ui, ending.victory_presentation());
                 let _ = self.guard_result(result);
@@ -1185,6 +1196,7 @@ impl BattlePresentationHost {
         );
         self.ui.draw_speech_bubble(ui);
         self.ui.draw_feedbacks(ui, &self.feedback_draws);
+        self.ui.draw_imbibe_orbs(ui);
         self.sync_selection_hold();
         if source_cancelled {
             self.commands
@@ -1860,6 +1872,30 @@ impl BattlePresentationHost {
         report.cleanup_audio = std::mem::take(&mut self.pending_cleanup_audio);
         report.boss_transforms = self.commands.battle_mut().take_pending_boss_transforms();
         report.party_transforms = self.commands.battle_mut().take_pending_party_transforms();
+        let imbibe_events = self.commands.battle_mut().take_pending_imbibe_events();
+        if !imbibe_events.is_empty() {
+            let camera = self.arena.scene.camera();
+            for (slot, elements) in imbibe_events {
+                let start = self
+                    .arena
+                    .actor(slot)
+                    .map(|actor| {
+                        let pos = actor.transform().borrow().position();
+                        let ndc = project_world_to_ndc(&camera, [pos.x, pos.y + 80.0, pos.z]);
+                        if ndc[0].is_finite() && ndc[1].is_finite() {
+                            [
+                                ((ndc[0] + 1.0) * 0.5 * 800.0).clamp(0.0, 800.0 - 32.0),
+                                ((1.0 - ndc[1]) * 0.5 * 600.0).clamp(0.0, 600.0 - 32.0),
+                            ]
+                        } else {
+                            [400.0, 300.0]
+                        }
+                    })
+                    .unwrap_or([400.0, 300.0]);
+                self.ui.spawn_imbibe_orbs(start, elements);
+            }
+        }
+        self.ui.update_imbibe_orbs(delta_sec as f32);
         Ok(report)
     }
 
@@ -1940,13 +1976,7 @@ impl BattlePresentationHost {
             };
             self.dispatch_command_event(event, now, &mut expired_guards, &mut report)?;
         }
-        if let Some((source, text, start, mut banner)) = self.flee_banner.take() {
-            let step = banner.advance(now, start, 3.0, false, false);
-            self.ui.apply_banner_text(source, &text, step);
-            if !step.finished {
-                self.flee_banner = Some((source, text, start, banner));
-            }
-        }
+        self.advance_action_banners(now);
         for source in expired_guards {
             self.restore_expired_guard_idle(source)?;
         }
@@ -2238,18 +2268,53 @@ impl BattlePresentationHost {
         }
     }
 
-    fn show_action_banner(&mut self, source: usize, caption: String, now: f32) {
-        // Native 0x500ef9 -> 0x5024d0: 3.0s (0x40400000) banner on [CBUI+0x430].
-        if let Some((prev_source, prev_text, prev_start, mut prev_banner)) = self.flee_banner.take()
-        {
-            let step = prev_banner.advance(now, prev_start, 3.0, true, false);
-            self.ui.apply_banner_text(prev_source, &prev_text, step);
+    fn advance_action_banners(&mut self, now: f32) {
+        let suppressed = self.spell_names_suppressed();
+        let mut active_banners = Vec::with_capacity(self.action_banners.len());
+        for mut entry in self.action_banners.drain(..) {
+            let step = entry.banner.advance(
+                now,
+                entry.start,
+                entry.duration,
+                false,
+                entry.suppressible && suppressed,
+            );
+            self.ui.apply_banner_text(entry.source, &entry.text, step);
+            if !step.finished {
+                active_banners.push(entry);
+            }
         }
+        self.action_banners = active_banners;
+    }
+
+    fn show_action_banner(
+        &mut self,
+        source: usize,
+        caption: String,
+        now: f32,
+        duration: f32,
+        suppressible: bool,
+        is_flee: bool,
+    ) {
+        // Native `CBStage` banner callbacks are independent tasks with ref-counted widget
+        // visibility (`0x442d50`):
+        // - `0x4fd880` (`ProcShowName`: Skill/MagicSword/Combined): 1.0s, suppressed by `0x4c6410+5`.
+        // - `0x4fda10` (`ProcShowItemName`: Item): 1.5s, NOT suppressed by `0x4c6410+5`.
+        // - `0x5024d0` (Flee): 3.0s, suppressed by `0x4c6410+5`.
+        let skipped = suppressible && self.spell_names_suppressed();
         let mut banner = super::spell_name::SpellName::default();
-        let step = banner.advance(now, now, 3.0, false, false);
+        let step = banner.advance(now, now, duration, false, skipped);
         self.ui.apply_banner_text(source, &caption, step);
         if !step.finished {
-            self.flee_banner = Some((source, caption, now, banner));
+            self.action_banners.push(ActionBanner {
+                source,
+                text: caption,
+                start: now,
+                duration,
+                suppressible,
+                is_flee,
+                banner,
+            });
         }
     }
 
@@ -2408,7 +2473,7 @@ impl BattlePresentationHost {
                 } else {
                     self.flee_labels.1.clone()
                 };
-                self.show_action_banner(source, caption, now);
+                self.show_action_banner(source, caption, now, 3.0, true, true);
                 if escaped {
                     report.escaped = true;
                     self.commands.set_running(false);
@@ -2494,9 +2559,9 @@ impl BattlePresentationHost {
             } else {
                 self.flee_labels.1.clone()
             };
-            self.show_action_banner(source, caption, now);
+            self.show_action_banner(source, caption, now, 3.0, true, true);
         } else if let Some(def) = item_def {
-            self.show_action_banner(source, def.name.clone(), now);
+            self.show_action_banner(source, def.name.clone(), now, 1.5, false, false);
         }
         let targets_enemies = item_def.is_some_and(|def| def.category == 2);
         if !report.escaped {
@@ -2570,7 +2635,7 @@ impl BattlePresentationHost {
         }
         let skill_def = data.magic(skill_report.skill_id);
         if let Some(def) = skill_def {
-            self.show_action_banner(source, def.name.clone(), now);
+            self.show_action_banner(source, def.name.clone(), now, 1.0, true, false);
         }
         let clips = self.commands.battle().action_clips();
         let (clip, fallback) =
@@ -2620,7 +2685,7 @@ impl BattlePresentationHost {
             })
             .map_err(|error| anyhow::anyhow!("Magic Sword resolution failed: {error:?}"))?;
         if let Some(def) = data.magic(skill_report.skill_id) {
-            self.show_action_banner(source, def.name.clone(), now);
+            self.show_action_banner(source, def.name.clone(), now, 1.0, true, false);
         }
         let clips = self.commands.battle().action_clips();
         let primary_target =
@@ -2676,7 +2741,7 @@ impl BattlePresentationHost {
             .iter()
             .find(|rule| rule.id == combined_id && !rule.name.is_empty())
         {
-            self.show_action_banner(source, rule.name.clone(), now);
+            self.show_action_banner(source, rule.name.clone(), now, 1.0, true, false);
         }
         let clips = self.commands.battle().action_clips();
         let primary_target =
@@ -2930,7 +2995,7 @@ impl BattlePresentationHost {
     }
 
     pub(super) fn flee_banner_active(&self) -> bool {
-        self.flee_banner.is_some()
+        self.action_banners.iter().any(|banner| banner.is_flee)
     }
 
     fn prepare_victory_cleanup(&mut self) -> Result<()> {
@@ -3021,18 +3086,21 @@ impl BattlePresentationHost {
         Ok(())
     }
 
+    fn spell_names_suppressed(&self) -> bool {
+        self.ending
+            .as_ref()
+            .and_then(|ending| ending.suppresses_spell_names())
+            .or_else(|| self.effect_camera.suppresses_spell_names())
+            .unwrap_or_else(|| self.entry.suppresses_spell_names())
+    }
+
     fn advance_presentations(
         &mut self,
         delta_sec: f64,
         report: &mut PresentationHostStep,
     ) -> Result<()> {
         // Native 4fc0a0 scans groups before 5054f0 publishes a new camera flag.
-        let names_suppressed = self
-            .ending
-            .as_ref()
-            .and_then(|ending| ending.suppresses_spell_names())
-            .or_else(|| self.effect_camera.suppresses_spell_names())
-            .unwrap_or_else(|| self.entry.suppresses_spell_names());
+        let names_suppressed = self.spell_names_suppressed();
         self.apply_death_presentations()?;
         for slot in 0..ACTOR_SLOTS {
             if self.melees[slot]

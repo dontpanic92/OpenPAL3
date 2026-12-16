@@ -10197,3 +10197,82 @@ fn shipped_battle_presentation_host_emits_live_effect_bink_cues() {
     );
     host.arena.scene.unload();
 }
+
+#[test]
+fn action_banners_match_native_durations_suppression_and_side_independence() {
+    use super::super::spell_name::BannerCaption;
+    use fileformats::pal3::camera::CameraTrack;
+
+    let make_track = |suppress: bool| {
+        let mut flags = [0u8; 16];
+        flags[0] = 1;
+        flags[1] = 1;
+        flags[4] = 1;
+        flags[12] = u8::from(suppress);
+        CameraTrack {
+            duration: 1.0,
+            start: [0., 100., 200., 0., 0., 0.],
+            end: [0., 100., 200., 0., 0., 0.],
+            flags,
+            acceleration: [0.; 4],
+        }
+    };
+
+    let actors = std::array::from_fn(|_| None);
+    let commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+    let mut host = BattlePresentationHost::new(
+        BattleArena::empty_for_test(),
+        commands,
+        EntryCamera::new(make_track(false)).unwrap(),
+    )
+    .unwrap();
+
+    // Concurrent party Skill (`0x4fd880`, 1.0s, suppressible) and enemy Item (`0x4fda10`, 1.5s, unsuppressed)
+    // do not clobber each other, and neither activates `flee_banner_active()`.
+    host.show_action_banner(0, "倾国银弹波".to_string(), 10.0, 1.0, true, false);
+    host.show_action_banner(5, "止血草".to_string(), 10.0, 1.5, false, false);
+    assert!(!host.flee_banner_active());
+    assert_eq!(
+        host.ui.visible_banner_captions(),
+        [
+            Some(BannerCaption::Text("倾国银弹波".to_string())),
+            Some(BannerCaption::Text("止血草".to_string())),
+        ]
+    );
+
+    // At t=11.01s (>1.0s), party skill banner expires while enemy item banner (1.5s) remains visible.
+    host.advance_action_banners(11.01);
+    assert_eq!(
+        host.ui.visible_banner_captions(),
+        [None, Some(BannerCaption::Text("止血草".to_string()))]
+    );
+
+    // At t=11.51s (>1.5s), enemy item banner expires.
+    host.advance_action_banners(11.51);
+    assert_eq!(host.ui.visible_banner_captions(), [None, None]);
+
+    // Flee banner (`0x5024d0`, 3.0s, suppressible) activates `flee_banner_active()` until t>15.0s.
+    host.show_action_banner(0, "逃跑失败".to_string(), 12.0, 3.0, true, true);
+    assert!(host.flee_banner_active());
+    host.advance_action_banners(14.9);
+    assert!(host.flee_banner_active());
+    assert_eq!(
+        host.ui.visible_banner_captions(),
+        [Some(BannerCaption::Text("逃跑失败".to_string())), None]
+    );
+
+    // Turning on `spell_names_suppressed()` hides `0x4fd880`/`0x5024d0` banners immediately,
+    // while `0x4fda10` Item banners stay visible.
+    host.entry = EntryCamera::new(make_track(true)).unwrap();
+    host.entry
+        .update_camera(&mut host.arena.scene.camera_mut(), 14.95)
+        .unwrap();
+    assert!(host.spell_names_suppressed());
+    host.show_action_banner(5, "行军丹".to_string(), 14.95, 1.5, false, false);
+    host.advance_action_banners(14.96);
+    assert!(!host.flee_banner_active());
+    assert_eq!(
+        host.ui.visible_banner_captions(),
+        [None, Some(BannerCaption::Text("行军丹".to_string()))]
+    );
+}

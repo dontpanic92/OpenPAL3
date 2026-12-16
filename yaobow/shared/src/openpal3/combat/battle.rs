@@ -617,6 +617,9 @@ pub struct BattleState {
     /// Native PAL3A `CBFiveWheelWindow` (`0x513d94..0x513f22`): per-petal charges (`0..=9`)
     /// for slots `0..=4` (`0=Water, 1=Fire, 2=Thunder, 3=Wind, 4=Earth`).
     five_wheel_charges: [i32; 5],
+    /// Native PAL3A `0x4f2c44..0x4f2de4`: defeated enemy `(slot, [water, fire, wind, thunder, earth])`
+    /// bursts queued for `ImbibeNimbus0..4.tga` flying orb UI presentation.
+    pending_imbibe_events: Vec<(usize, [i32; 5])>,
     combined_actions: Option<(
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
@@ -658,6 +661,7 @@ impl BattleState {
             five_lineup_element: 0,
             five_lineup_owner: 0,
             five_wheel_charges: [0; 5],
+            pending_imbibe_events: Vec::new(),
             combined_actions: None,
             game: crate::GameType::PAL3,
         }
@@ -734,6 +738,11 @@ impl BattleState {
         for (dst, val) in self.five_wheel_charges.iter_mut().zip(charges) {
             *dst = val.clamp(0, 9);
         }
+    }
+
+    /// Drains PAL3A `ImbibeNimbus` enemy-death spirit bursts queued for UI flying-orb animation.
+    pub fn take_pending_imbibe_events(&mut self) -> Vec<(usize, [i32; 5])> {
+        std::mem::take(&mut self.pending_imbibe_events)
     }
 
     /// Native PAL3A `0x513d94` (`CBFiveWheelWindow::AddCharge`): adds `delta` to `slot`
@@ -966,8 +975,9 @@ impl BattleState {
                     let Some(actor) = role_slot(role).and_then(|slot| self.actor(slot)) else {
                         return false;
                     };
-                    // Native PAL3A `0x4e0737`: transformed participants cannot join combined actions.
-                    if actor.transformed {
+                    // Native PAL3 `0x4eeb4e` / PAL3A `0x4e0744`: every participant must be enabled
+                    // (`[actor+0x241] != 0`); PAL3A `0x4e0737` also forbids transformed participants.
+                    if !actor.vitals.enabled || actor.transformed {
                         return false;
                     }
                     let formation = match rule.formations[index] {
@@ -976,6 +986,10 @@ impl BattleState {
                         8 => matches!(actor.formation, 1 | 2 | 5),
                         _ => true,
                     };
+                    // Native PAL3A `0x4e07a3..0x4e07b5` treats `weapons[index] == 0` as a wildcard,
+                    // whereas PAL3 `0x4eebaa..0x4eebba` compares `weapons[index]` verbatim.
+                    let weapon = (game == crate::GameType::PAL3A && rule.weapons[index] == 0)
+                        || actor.weapon_subtype == rule.weapons[index];
                     // Unowned condition consumers must not downgrade a possible
                     // combined action to an ordinary action.
                     let condition = index == 0
@@ -986,7 +1000,7 @@ impl BattleState {
                             26 => actor.poison.active.contains(&true),
                             _ => true,
                         };
-                    formation && actor.weapon_subtype == rule.weapons[index] && condition
+                    formation && weapon && condition
                 })
                 .then_some(rule.id)
         })
@@ -1078,6 +1092,9 @@ impl BattleState {
                         .map(|actor| actor.element_table.map(|word| i32::from(word as i16)));
                     if let Some(elements) = elements {
                         self.absorb_enemy_five_wheel_spirits(elements);
+                        if elements.iter().any(|&count| count > 0) {
+                            self.pending_imbibe_events.push((slot, elements));
+                        }
                     }
                 }
             }

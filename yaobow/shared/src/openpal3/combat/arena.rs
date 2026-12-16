@@ -240,6 +240,30 @@ pub struct BattleArena {
 }
 
 impl BattleArena {
+    #[cfg(test)]
+    pub(super) fn empty_for_test() -> Self {
+        let scene = CoreScene::create();
+        scene.set_active(false);
+        Self {
+            scene,
+            selection: ArenaSelection {
+                name: "test".to_string(),
+                element: 0,
+            },
+            rest_positions: [None; ACTOR_SLOTS],
+            party_positions: [Vec3::new(0., 0., 0.); 6],
+            enemy_positions: [Vec3::new(0., 0., 0.); 6],
+            visual_anchors: SpellVisualAnchors {
+                party_lineup: [0.; 3],
+                enemy_reference: [0.; 3],
+                actor_rest: [None; ACTOR_SLOTS],
+            },
+            action_clips: super::action_clips::CombatActionClips::for_game(crate::GameType::PAL3),
+            actors: std::array::from_fn(|_| None),
+            target_pointers: std::array::from_fn(|_| None),
+        }
+    }
+
     pub fn load_ordinary_entry(
         assets: &AssetManager,
         config: &ArenaConfig,

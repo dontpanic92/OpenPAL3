@@ -1447,6 +1447,13 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
     });
     skin.timeline(ui, &models, &[]);
     skin.five_wheel(ui, [0, 1, 2, 3, 3], 1, true, false);
+    skin.draw_imbibe_orbs(
+        ui,
+        &[
+            ImbibeOrb::spawn(0, [200.0, 220.0], 0),
+            ImbibeOrb::spawn(4, [200.0, 220.0], 1),
+        ],
+    );
     skin.five_lineup_badge(ui, 1, 1);
     skin.five_lineup_badge(ui, 3, 2);
     skin.enemy_statuses(ui, battle.actor(0).unwrap(), [400, 220]);
@@ -1454,6 +1461,65 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
     skin.spell_names(ui, [Some(301), None]);
     let draw = context.render();
     assert!(draw.total_vtx_count > 0);
+
+    // Verify all four PAL3A combat ending overlays load from shipped assets.
+    assert!(
+        crate::openpal3::combat::ending_ui::EndingOverlay::load(&assets, &uploader).is_ok(),
+        "PAL3A EndingOverlay must load shipped result banners"
+    );
+    assert!(
+        crate::openpal3::combat::ending_exp::ExpPanelOverlay::load(&assets, &uploader).is_ok(),
+        "PAL3A ExpPanelOverlay must load shipped result cards"
+    );
+    assert!(
+        crate::openpal3::combat::ending_gains::GainNoticeOverlay::load(&assets, &uploader).is_ok(),
+        "PAL3A GainNoticeOverlay must load shipped gain notices"
+    );
+    assert!(
+        crate::openpal3::combat::ending_rewards::RewardNoticeOverlay::load(&assets, &uploader)
+            .is_ok(),
+        "PAL3A RewardNoticeOverlay must load shipped reward notices"
+    );
+
+    // Verify PAL3A Five-Spirit Wheel, Five-Lineup badge, and ImbibeNimbus orbs render in proper
+    // windows / foreground draw list with aspect-preserving 800x600 origin on widescreen viewports.
+    context.io_mut().display_size = [1200.0, 600.0];
+    let ui = context.frame();
+    skin.five_wheel(ui, [0, 1, 2, 3, 3], 1, true, false);
+    skin.five_lineup_badge(ui, 1, 1);
+    skin.draw_imbibe_orbs(ui, &[ImbibeOrb::spawn(0, [200.0, 220.0], 0)]);
+    let draw = context.render();
+    let wheel = skin.five_wheel.as_ref().unwrap();
+    let badges = skin.five_lineup_badges.as_ref().unwrap();
+    let expected_textures = [
+        wheel.panel.com_id() as usize,
+        wheel.imbibe_orbs[0].com_id() as usize,
+        badges[0][0].com_id() as usize,
+    ];
+    for expected in expected_textures {
+        let mut found = false;
+        for list in draw.draw_lists() {
+            for cmd in list.commands() {
+                let imgui::DrawCmd::Elements { count, cmd_params } = cmd else {
+                    continue;
+                };
+                if cmd_params.texture_id.id() == expected && count >= 6 {
+                    let v0 = list.vtx_buffer()
+                        [cmd_params.vtx_offset + list.idx_buffer()[cmd_params.idx_offset] as usize];
+                    // On 1200x600, scale = 1.0 and centered origin.x = 200.0, so every drawn quad
+                    // must start at x >= 200.0 (never clipped into Debug##Default at [0, 0]).
+                    assert!(
+                        v0.pos[0] >= 200.0 && cmd_params.clip_rect[2] > v0.pos[0],
+                        "expected unclipped widescreen quad for texture {expected}, got pos={:?} clip={:?}",
+                        v0.pos,
+                        cmd_params.clip_rect
+                    );
+                    found = true;
+                }
+            }
+        }
+        assert!(found, "missing draw command for PAL3A texture {expected}");
+    }
 }
 
 #[test]
@@ -1806,4 +1872,77 @@ fn shipped_pal3a_loads_native_3d_target_pointer_cvd() {
     assert!((enemy_pointer.transform().borrow().matrix()[0][3] - 10.0).abs() < 1e-5);
     arena.set_target_pointer(5, None);
     assert!(!enemy_pointer.visible());
+}
+
+#[test]
+fn pal3a_imbibe_orb_homes_to_wheel_petal_and_battle_queues_enemy_death_events() {
+    use crate::openpal3::{
+        combat::{
+            battle::{BattleState, PhysicalActor},
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+
+    for slot in 0..5 {
+        let mut orb = ImbibeOrb::spawn(slot, [180.0, 220.0], 0);
+        assert!((orb.accel - 3.06).abs() < 1e-6);
+        let speed = (orb.vel[0] * orb.vel[0] + orb.vel[1] * orb.vel[1]).sqrt();
+        assert!((speed - 1.0).abs() < 1e-5);
+        assert!(orb.vel[0] > 0.0, "wheel is on the right side of the screen");
+
+        let mut arrived = false;
+        for _ in 0..180 {
+            if orb.step(1.0 / 60.0) {
+                arrived = true;
+                break;
+            }
+        }
+        assert!(arrived, "ImbibeOrb for petal {slot} must arrive");
+    }
+
+    let orb1 = ImbibeOrb::spawn(0, [180.0, 220.0], 1);
+    assert!((orb1.accel - 3.06).abs() > 1e-3);
+
+    // Verify BattleState queues `pending_imbibe_events` on PAL3A enemy death only.
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 500,
+            ..Default::default()
+        },
+        Resources {
+            hp: 500,
+            qi: 100,
+            mp: 100,
+        },
+    ));
+    let mut enemy = PhysicalActor::new(
+        1,
+        Attributes {
+            hp: 100,
+            ..Default::default()
+        },
+        Resources {
+            hp: 0,
+            qi: 0,
+            mp: 0,
+        },
+    );
+    enemy.element_table = [2u32, 1, 0, 3, 1];
+    actors[5] = Some(enemy);
+
+    let mut pal3 = BattleState::new(actors.clone(), Opening::PartyReady, 1, 0);
+    pal3.normalize_resources();
+    assert!(pal3.take_pending_imbibe_events().is_empty());
+
+    let mut pal3a = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    pal3a.set_game(GameType::PAL3A);
+    pal3a.normalize_resources();
+    assert_eq!(
+        pal3a.take_pending_imbibe_events(),
+        vec![(5, [2, 1, 0, 3, 1])]
+    );
+    assert!(pal3a.take_pending_imbibe_events().is_empty());
 }
