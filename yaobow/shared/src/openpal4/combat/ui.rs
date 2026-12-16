@@ -286,6 +286,7 @@ pub struct CombatHudState {
     pub chrome: Option<CombatChromeAtlas>,
     pub defeat_banner: Option<CombatChromeAtlas>,
     pub status_icons: Option<CombatChromeAtlas>,
+    pub bust_portraits: Option<CombatChromeAtlas>,
     pub layouts: Option<CombatCeguiLayouts>,
 }
 
@@ -310,6 +311,10 @@ impl CombatHudState {
         if self.status_icons.is_none() {
             self.status_icons =
                 CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/imagesets/kuang_0.imageset");
+        }
+        if self.bust_portraits.is_none() {
+            self.bust_portraits =
+                CombatChromeAtlas::load_path(vfs, cache, "/gamedata/ui/imagesets/gy_0.imageset");
         }
         if self.layouts.is_none() {
             let loaded = CombatCeguiLayouts::load(vfs, cache.clone());
@@ -483,19 +488,27 @@ pub fn render_combat_hud(
         }
     }
 
-    if let Some(target_id) = render_enemy_strip(
-        ui,
-        sim,
-        hud.portraits.as_ref(),
-        hud.status_icons.as_ref(),
-        w,
-        h,
-        mx,
-        my,
-        clicked,
-        selecting_enemy,
-    ) {
-        picked_target = Some(target_id);
+    // Original PAL4 has no top-right enemy card stack (which would overlap the command flower);
+    // only fall back to `render_enemy_strip` if no alive enemy has a valid 3D projection.
+    if sim
+        .alive_ids(CombatSide::Enemy)
+        .iter()
+        .all(|id| pres.actor_screen_pos(*id, 0.0, aspect).is_none())
+    {
+        if let Some(target_id) = render_enemy_strip(
+            ui,
+            sim,
+            hud.portraits.as_ref(),
+            hud.status_icons.as_ref(),
+            w,
+            h,
+            mx,
+            my,
+            clicked,
+            selecting_enemy,
+        ) {
+            picked_target = Some(target_id);
+        }
     }
 
     // Update 3D pulsing target highlight ring under hovered or default selected enemy.
@@ -572,6 +585,7 @@ pub fn render_combat_hud(
         ui,
         sim,
         hud.portraits.as_ref(),
+        hud.bust_portraits.as_ref(),
         hud.status_icons.as_ref(),
         hud.layouts.as_ref(),
         w,
@@ -1057,6 +1071,7 @@ fn render_party_cards(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     portraits: Option<&CombatPortraitAtlas>,
+    bust_portraits: Option<&CombatChromeAtlas>,
     status_icons: Option<&CombatChromeAtlas>,
     layouts: Option<&CombatCeguiLayouts>,
     w: f32,
@@ -1100,6 +1115,8 @@ fn render_party_cards(
                 2 => "zhangdoukuang2".to_string(),
                 _ => format!("touxiangkuang{slot}"),
             };
+            let role_img_name = format!("ImageRole{slot}");
+            let name_kuang = format!("mingzikuang{slot}");
             let hp_bar_name = format!("ImageHp{slot}");
             let rage_bar_name = format!("ImageRage{slot}");
             let mp_bar_name = format!("ImageMp{slot}");
@@ -1113,7 +1130,7 @@ fn render_party_cards(
                 .or_else(|| find_window_rect(role_layout, &frame_name, w, h));
             let hit_rect = find_window_rect(role_layout, &frame_name, w, h).or(portrait_rect);
 
-            // Portrait centered inside the circular jade frame.
+            // Circular jade portrait ring + HP/Rage/MP bar backdrop.
             draw_named_widget(
                 ui,
                 role_layout,
@@ -1123,19 +1140,43 @@ fn render_party_cards(
                 CeguiButtonState::Normal,
                 1.0,
             );
-            if let Some(pr) = portrait_rect {
-                if let Some(atlas) = portraits {
-                    let sz = pr.w.min(pr.h) * 0.62;
-                    let px = pr.x + (pr.w - sz) * 0.5;
-                    let py = pr.y + (pr.h - sz) * 0.54;
-                    atlas.draw_portrait(ui, c, px, py, sz);
+            // Native 119x138 combat bust portrait from `gy_0.imageset` inside `ImageRole{slot}`,
+            // left-aligned at native aspect (`HorzFormatting = LeftAligned` in CombatRoleState.xml),
+            // switching to the `*2` injured variant when HP <= 30% or KO'd.
+            if let Some(ir) = find_window_rect(role_layout, &role_img_name, w, h) {
+                let injured = c.hp <= 0 || (c.stats.max_hp > 0 && c.hp * 10 <= c.stats.max_hp * 3);
+                let bust_name = match (c.role_slot, injured) {
+                    (Some(0), false) => Some("zhandoutianhe"),
+                    (Some(0), true) => Some("zhandoutianhe2"),
+                    (Some(1), false) => Some("zhandoulinsha"),
+                    (Some(1), true) => Some("zhandoulinsha2"),
+                    (Some(2), false) => Some("zhandoumengli"),
+                    (Some(2), true) => Some("zhandoumengli2"),
+                    (Some(3), _) => Some("zhandouziying"),
+                    _ => None,
+                };
+                let bw = ir.h * (119.0 / 138.0);
+                let drew_bust = bust_name.zip(bust_portraits).is_some_and(|(name, atlas)| {
+                    atlas.draw(ui, name, ir.x, ir.y, ir.x + bw, ir.y + ir.h)
+                });
+                if !drew_bust {
+                    if let Some(atlas) = portraits {
+                        let sz = bw.min(ir.h) * 0.72;
+                        atlas.draw_portrait(
+                            ui,
+                            c,
+                            ir.x + (bw - sz) * 0.5,
+                            ir.y + (ir.h - sz) * 0.55,
+                            sz,
+                        );
+                    }
                 }
                 if is_active {
                     ui.fill_rect(
-                        pr.x + pr.w * 0.2,
-                        pr.y - 3.0,
-                        pr.x + pr.w * 0.8,
-                        pr.y,
+                        ir.x + bw * 0.15,
+                        ir.y - 3.0,
+                        ir.x + bw * 0.85,
+                        ir.y,
                         1.0,
                         0.86,
                         0.28,
@@ -1143,6 +1184,16 @@ fn render_party_cards(
                     );
                 }
             }
+            // Vertical jade name plaque (`mingzikuang1..3`).
+            draw_named_widget(
+                ui,
+                role_layout,
+                &name_kuang,
+                w,
+                h,
+                CeguiButtonState::Normal,
+                1.0,
+            );
             if let Some(hr) = hit_rect {
                 let hovered = hr.contains(mx, my);
                 if target_mode && hovered {
