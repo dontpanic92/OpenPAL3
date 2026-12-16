@@ -6,7 +6,7 @@ use crosscom::ComRc;
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, Codec},
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
-    math::Vec3,
+    math::{Transform, Vec3},
     scene::CoreScene,
 };
 
@@ -149,6 +149,58 @@ pub struct CombatPopup {
     pub lifetime: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect3DKind {
+    /// Ground magic circle (`fazhen.dff`) spinning beneath a caster or boss.
+    MagicCircle,
+    /// Energy orb (`Gball.dff` / `BALL.dff`) arcing from caster to target.
+    SpellOrb,
+    /// Expanding impact ring (`GQ.dff` / `GQ2.dff`) at a hit target.
+    ImpactRing,
+    /// Protective/healing light dome (`guangzhao.dff`) around a target.
+    HealDome,
+}
+
+impl Effect3DKind {
+    fn clump_candidates(self) -> &'static [&'static str] {
+        match self {
+            Effect3DKind::MagicCircle => &["fazhen", "GQ"],
+            Effect3DKind::SpellOrb => &["Gball", "BALL"],
+            Effect3DKind::ImpactRing => &["GQ", "GQ2", "GQ3"],
+            Effect3DKind::HealDome => &["guangzhao", "GQ"],
+        }
+    }
+
+    fn base_scale(self) -> f32 {
+        match self {
+            Effect3DKind::MagicCircle => 1.35,
+            Effect3DKind::SpellOrb => 1.15,
+            Effect3DKind::ImpactRing => 1.45,
+            Effect3DKind::HealDome => 1.25,
+        }
+    }
+
+    fn spin_speed(self) -> f32 {
+        match self {
+            Effect3DKind::MagicCircle => 3.0,
+            Effect3DKind::SpellOrb => 6.0,
+            Effect3DKind::ImpactRing => 4.5,
+            Effect3DKind::HealDome => 2.2,
+        }
+    }
+}
+
+struct Active3DEffect {
+    kind: Effect3DKind,
+    entity: ComRc<IEntity>,
+    start_pos: Vec3,
+    end_pos: Vec3,
+    arc_height: f32,
+    age: f32,
+    lifetime: f32,
+    active: bool,
+}
+
 struct ActorVisual {
     side: CombatSide,
     model_name: String,
@@ -168,6 +220,7 @@ pub struct CombatPresentation {
     loader: Rc<AssetLoader>,
     audio_engine: Rc<dyn AudioEngine>,
     actors: HashMap<CombatantId, ActorVisual>,
+    effects_3d: Vec<Active3DEffect>,
     overview_cam_pos: Vec3,
     overview_cam_target: Vec3,
     cam_pos: Vec3,
@@ -223,6 +276,7 @@ impl CombatPresentation {
             loader,
             audio_engine,
             actors: HashMap::new(),
+            effects_3d: Vec::new(),
             overview_cam_pos: overview_pos,
             overview_cam_target: overview_target,
             cam_pos: overview_pos,
@@ -344,6 +398,7 @@ impl CombatPresentation {
         sim: &BattleSimulation,
         catalog: &CombatCatalog,
     ) {
+        let mut last_spell_caster: Option<CombatantId> = None;
         for ev in events {
             match ev {
                 CombatEvent::WaveStarted {
@@ -402,6 +457,12 @@ impl CombatPresentation {
                             0.38,
                             sim,
                         );
+                        self.spawn_3d_effect(
+                            Effect3DKind::ImpactRing,
+                            effective_target,
+                            36.0,
+                            0.45,
+                        );
                         let label = if *crit {
                             format!("暴击 -{}", damage)
                         } else if *blocked {
@@ -443,6 +504,8 @@ impl CombatPresentation {
                         0.65,
                         sim,
                     );
+                    self.spawn_3d_effect(Effect3DKind::MagicCircle, *leader, 2.0, 0.95);
+                    self.spawn_3d_effect(Effect3DKind::ImpactRing, *target, 38.0, 0.65);
                     self.focus_cinematic_shot(
                         CinematicShot::JointAttack,
                         *leader,
@@ -503,6 +566,8 @@ impl CombatPresentation {
                         _ => [0.35, 0.65, 1.0, 0.18],
                     };
                     self.push_vfx(*caster, VfxKind::ElementalRing, flash_rgba, 0.65, sim);
+                    self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.15);
+                    last_spell_caster = Some(*caster);
                     if let Some(m) = sim.gameplay.magics.get(magic_id) {
                         self.action_banner = Some((m.name.clone(), 1.2));
                     }
@@ -530,6 +595,8 @@ impl CombatPresentation {
                         0.75,
                         sim,
                     );
+                    self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.25);
+                    last_spell_caster = Some(*caster);
                     if let Some(s) = sim.gameplay.stunts.get(stunt_id) {
                         self.action_banner = Some((s.name.clone(), 1.4));
                     }
@@ -547,6 +614,7 @@ impl CombatPresentation {
                         0.60,
                         sim,
                     );
+                    self.spawn_3d_effect(Effect3DKind::HealDome, *actor, 4.0, 0.90);
                     if let Some(p) = sim.gameplay.properties.get(item_id) {
                         self.action_banner = Some((p.name.clone(), 1.0));
                     }
@@ -561,6 +629,7 @@ impl CombatPresentation {
                             0.65,
                             sim,
                         );
+                        self.spawn_3d_effect(Effect3DKind::HealDome, *target, 4.0, 0.90);
                     } else if *delta < 0 {
                         // Damage from AttackPerformed already spawned a popup; only add
                         // here for non-physical skill/poison ticks when no popup exists
@@ -584,6 +653,19 @@ impl CombatPresentation {
                                 0.42,
                                 sim,
                             );
+                            if let Some(caster) = last_spell_caster {
+                                if caster != *target {
+                                    self.spawn_3d_effect_between(
+                                        Effect3DKind::SpellOrb,
+                                        caster,
+                                        *target,
+                                        42.0,
+                                        45.0,
+                                        0.62,
+                                    );
+                                }
+                            }
+                            self.spawn_3d_effect(Effect3DKind::ImpactRing, *target, 38.0, 0.58);
                         }
                     }
                 }
@@ -661,6 +743,7 @@ impl CombatPresentation {
                             0.75,
                             sim,
                         );
+                        self.spawn_3d_effect(Effect3DKind::MagicCircle, sid, 2.0, 1.0);
                     }
                     self.action_banner = Some(("召唤!".to_string(), 1.4));
                     self.play_sfx_first(&["WE050", "WA05", "WA06"]);
@@ -703,6 +786,7 @@ impl CombatPresentation {
                         0.95,
                         sim,
                     );
+                    self.spawn_3d_effect(Effect3DKind::MagicCircle, *boss, 2.0, 1.4);
                     self.action_banner = Some((message.clone(), 2.0));
                     self.screen_flash = Some(([1.0, 0.18, 0.12, 0.30], 0.30));
                     self.cam_shake_timer = 0.40;
@@ -860,6 +944,8 @@ impl CombatPresentation {
             v.age += dt;
         }
         self.vfx_bursts.retain(|v| v.age < v.lifetime);
+
+        self.update_3d_effects(dt);
 
         if let Some((_, ref mut rem)) = self.action_banner {
             *rem -= dt;
@@ -1094,6 +1180,139 @@ impl CombatPresentation {
                 self.sfx_ring.push(src);
                 return;
             }
+        }
+    }
+
+    fn spawn_3d_effect(
+        &mut self,
+        kind: Effect3DKind,
+        anchor: CombatantId,
+        y_offset: f32,
+        lifetime: f32,
+    ) {
+        let Some(pos) = self.actors.get(&anchor).map(|a| a.home_pos) else {
+            return;
+        };
+        let p = Vec3::new(pos.x, pos.y + y_offset, pos.z);
+        self.acquire_3d_effect(kind, p, p, 0.0, lifetime);
+    }
+
+    fn spawn_3d_effect_between(
+        &mut self,
+        kind: Effect3DKind,
+        from: CombatantId,
+        to: CombatantId,
+        y_offset: f32,
+        arc_height: f32,
+        lifetime: f32,
+    ) {
+        let (Some(p0), Some(p1)) = (
+            self.actors.get(&from).map(|a| a.home_pos),
+            self.actors.get(&to).map(|a| a.home_pos),
+        ) else {
+            return;
+        };
+        let start = Vec3::new(p0.x, p0.y + y_offset, p0.z);
+        let end = Vec3::new(p1.x, p1.y + y_offset, p1.z);
+        self.acquire_3d_effect(kind, start, end, arc_height, lifetime);
+    }
+
+    fn acquire_3d_effect(
+        &mut self,
+        kind: Effect3DKind,
+        start_pos: Vec3,
+        end_pos: Vec3,
+        arc_height: f32,
+        lifetime: f32,
+    ) {
+        const MAX_POOL_PER_KIND: usize = 4;
+        if let Some(slot) = self
+            .effects_3d
+            .iter_mut()
+            .find(|e| e.kind == kind && !e.active)
+        {
+            slot.start_pos = start_pos;
+            slot.end_pos = end_pos;
+            slot.arc_height = arc_height;
+            slot.age = 0.0;
+            slot.lifetime = lifetime.max(0.1);
+            slot.active = true;
+            slot.entity.set_visible(true);
+            let mut tf = Transform::new();
+            let s = kind.base_scale() * 0.25;
+            tf.set_position(&start_pos).scale_local(&Vec3::new(s, s, s));
+            *slot.entity.transform().borrow_mut() = tf;
+            return;
+        }
+
+        let existing = self.effects_3d.iter().filter(|e| e.kind == kind).count();
+        if existing >= MAX_POOL_PER_KIND {
+            return;
+        }
+
+        let entity = kind
+            .clump_candidates()
+            .iter()
+            .find_map(|name| self.loader.load_effect_clump(name));
+        let Some(entity) = entity else {
+            return;
+        };
+        let mut tf = Transform::new();
+        let s = kind.base_scale() * 0.25;
+        tf.set_position(&start_pos).scale_local(&Vec3::new(s, s, s));
+        *entity.transform().borrow_mut() = tf;
+        entity.set_visible(true);
+        self.scene.add_entity(entity.clone());
+        self.effects_3d.push(Active3DEffect {
+            kind,
+            entity,
+            start_pos,
+            end_pos,
+            arc_height,
+            age: 0.0,
+            lifetime: lifetime.max(0.1),
+            active: true,
+        });
+    }
+
+    fn update_3d_effects(&mut self, dt: f32) {
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        for fx in &mut self.effects_3d {
+            if !fx.active {
+                continue;
+            }
+            fx.age += dt;
+            if fx.age >= fx.lifetime {
+                fx.active = false;
+                fx.entity.set_visible(false);
+                continue;
+            }
+            let t = (fx.age / fx.lifetime).clamp(0.0, 1.0);
+            let mut pos = lerp_vec3(fx.start_pos, fx.end_pos, t);
+            if fx.arc_height > 0.0 {
+                pos.y += (t * std::f32::consts::PI).sin() * fx.arc_height;
+            } else if fx.kind == Effect3DKind::HealDome {
+                pos.y += t * 14.0;
+            }
+
+            // Fast ease-in (0..0.18), sustained/expanding body, smooth ease-out (0.78..1.0).
+            let env = if t < 0.18 {
+                0.25 + 0.75 * (t / 0.18)
+            } else if t > 0.78 {
+                (1.0 - (t - 0.78) / 0.22).max(0.05)
+            } else {
+                match fx.kind {
+                    Effect3DKind::ImpactRing => 1.0 + (t - 0.18) * 0.75,
+                    Effect3DKind::MagicCircle => 1.0 + (t * std::f32::consts::PI).sin() * 0.15,
+                    _ => 1.0,
+                }
+            };
+            let s = fx.kind.base_scale() * env;
+            let mut tf = Transform::new();
+            tf.set_position(&pos)
+                .rotate_axis_angle_local(&up, fx.age * fx.kind.spin_speed())
+                .scale_local(&Vec3::new(s, s, s));
+            *fx.entity.transform().borrow_mut() = tf;
         }
     }
 }

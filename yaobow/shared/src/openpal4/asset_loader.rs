@@ -782,6 +782,33 @@ impl AssetLoader {
         Ok(scene)
     }
 
+    /// Load a PAL4 3D effect DFF clump from `/gamedata/effect/Effect/clump/HY/<name>/<name>.dff`.
+    /// Returns `None` gracefully when the asset is missing (e.g. headless test environments).
+    pub fn load_effect_clump(&self, clump_name: &str) -> Option<ComRc<IEntity>> {
+        let trimmed = clump_name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let candidates = [
+            format!(
+                "/gamedata/effect/Effect/clump/HY/{}/{}.dff",
+                trimmed, trimmed
+            ),
+            format!(
+                "/gamedata/effect/Effect/clump/HY/{}/{}.DFF",
+                trimmed, trimmed
+            ),
+        ];
+        for path in candidates {
+            if self.vfs.exists(&path) {
+                if let Some(entity) = self.try_load_dff(path, format!("vfx_{}", trimmed)) {
+                    return Some(entity);
+                }
+            }
+        }
+        None
+    }
+
     /// Try to load the optional `<block>_ltMap.cfg` — a 16-byte
     /// per-scene lightmap modulation config (RGB tint + scalar
     /// intensity) consumed by the BSP `TexturedLightmap` material path.
