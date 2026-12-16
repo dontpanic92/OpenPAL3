@@ -2,12 +2,12 @@ use std::{collections::HashMap, io::Read};
 
 use byteorder::{LittleEndian, ReadBytesExt};
 use common::read_ext::ReadExt;
-use encoding::{DecoderTrap, types::Encoding};
+use encoding::{types::Encoding, DecoderTrap};
 use serde::Serialize;
 
-use crate::rwbs::{ChunkHeader, ChunkType, check_ty};
+use crate::rwbs::{check_ty, ChunkHeader, ChunkType};
 
-use super::{Matrix44f, material::Texture, plugins::hanim::HAnimPlugin};
+use super::{material::Texture, plugins::hanim::HAnimPlugin, Matrix44f};
 
 #[derive(Debug, Serialize)]
 pub enum Extension {
@@ -363,6 +363,22 @@ pub struct LightMapPlugin {
 }
 
 impl LightMapPlugin {
+    /// Leading `u32` effect type from RenderWare's `MaterialEffectsPLG`
+    /// (`0x120`): `1` = bump map, `2` = env map, `3` = bump+env,
+    /// `4` = dual texture (PAL4 lightmap), `5` = UV transform.
+    pub fn matfx_type(&self) -> Option<u32> {
+        if self.raw_preamble.len() >= 4 {
+            Some(u32::from_le_bytes([
+                self.raw_preamble[0],
+                self.raw_preamble[1],
+                self.raw_preamble[2],
+                self.raw_preamble[3],
+            ]))
+        } else {
+            None
+        }
+    }
+
     pub fn read(cursor: &mut dyn Read, header: ChunkHeader) -> anyhow::Result<Self> {
         let body = cursor.read_u8_vec(header.length as usize)?;
         let (raw_preamble, texture) = match Self::find_texture(&body) {

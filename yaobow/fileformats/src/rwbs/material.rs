@@ -4,7 +4,7 @@ use byteorder::{LittleEndian, ReadBytesExt};
 use common::read_ext::ReadExt;
 use serde::Serialize;
 
-use crate::rwbs::{ChunkHeader, ChunkType, check_ty, extension::Extension};
+use crate::rwbs::{check_ty, extension::Extension, ChunkHeader, ChunkType};
 
 use super::extension::UserData;
 #[derive(Debug, Serialize, Clone, Default)]
@@ -69,13 +69,21 @@ pub struct Material {
     /// without the entry (the typical case for non-water materials).
     pub userdata_name: Option<String>,
     /// Baked lightmap atlas texture parsed from the material's `0x120`
-    /// EXTENSION chunk (`extension::LightMapPlugin`). The texture's
-    /// `name` is the atlas (e.g. `"Cylinder1746LightingMap"`); pair it
-    /// with the material's primary `texture` (the diffuse, e.g.
+    /// EXTENSION chunk (`extension::LightMapPlugin`, MatFX type 4 / Dual).
+    /// The texture's `name` is the atlas (e.g. `"Cylinder1746LightingMap"`);
+    /// pair it with the material's primary `texture` (the diffuse, e.g.
     /// `"fz01"`) and sample the atlas with the geometry's secondary UV
     /// set. `None` for materials without a baked lightmap (typical for
     /// actors and effects that don't ship through the scene BSP).
     pub lightmap: Option<Texture>,
+    /// Normal/bump map texture from RenderWare `MaterialEffectsPLG` (`0x120`)
+    /// with MatFX type `1` (BumpMap) or `3` (BumpEnvMap). PAL5 characters
+    /// and weapons declare their normal maps here (e.g. `JYF_N`, `CTJp5_n`,
+    /// `longu01p5_n`).
+    pub bump_map: Option<Texture>,
+    /// Environment/reflection map texture from RenderWare `MaterialEffectsPLG`
+    /// (`0x120`) with MatFX type `2` (EnvMap).
+    pub env_map: Option<Texture>,
 }
 
 impl Material {
@@ -109,7 +117,7 @@ impl Material {
         // patch and isn't needed for any downstream consumer today).
         let extensions = Extension::read_data(cursor, header.length, 0)?;
         let userdata_name = userdata_name_from_extensions(&extensions);
-        let lightmap = lightmap_from_extensions(&extensions);
+        let (lightmap, bump_map, env_map) = matfx_textures_from_extensions(&extensions);
 
         Ok(Self {
             unknown,
@@ -121,6 +129,8 @@ impl Material {
             diffuse,
             userdata_name,
             lightmap,
+            bump_map,
+            env_map,
         })
     }
 
@@ -145,19 +155,40 @@ fn userdata_name_from_extensions(extensions: &[Extension]) -> Option<String> {
     None
 }
 
-/// Pick the lightmap atlas `Texture` out of a material's EXTENSION
-/// block. PAL4 materials ship at most one `0x120` plugin per material;
-/// if multiple are present (not observed in any shipped BSP) we use
-/// the first.
-fn lightmap_from_extensions(extensions: &[Extension]) -> Option<Texture> {
+/// Route RenderWare `MaterialEffectsPLG` (`0x120`) embedded textures by
+/// effect type: `1` / `3` = bump/normal map, `2` = env map, `4` (or short
+/// preamble) = PAL4 dual-texture lightmap atlas.
+fn matfx_textures_from_extensions(
+    extensions: &[Extension],
+) -> (Option<Texture>, Option<Texture>, Option<Texture>) {
+    let mut lightmap = None;
+    let mut bump_map = None;
+    let mut env_map = None;
     for ext in extensions {
         if let Extension::LightMapPlugin(plugin) = ext {
-            if let Some(tex) = &plugin.texture {
-                return Some(tex.clone());
+            let Some(tex) = &plugin.texture else {
+                continue;
+            };
+            match plugin.matfx_type() {
+                Some(1) | Some(3) => {
+                    if bump_map.is_none() {
+                        bump_map = Some(tex.clone());
+                    }
+                }
+                Some(2) => {
+                    if env_map.is_none() {
+                        env_map = Some(tex.clone());
+                    }
+                }
+                _ => {
+                    if lightmap.is_none() {
+                        lightmap = Some(tex.clone());
+                    }
+                }
             }
         }
     }
-    None
+    (lightmap, bump_map, env_map)
 }
 
 pub fn read_material_list_header(cursor: &mut dyn Read) -> anyhow::Result<ChunkHeader> {

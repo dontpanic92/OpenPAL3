@@ -1104,6 +1104,7 @@ pub(crate) fn create_geometry_internal(
                     } else {
                         load_material_texture(
                             texture,
+                            material.bump_map.as_ref().map(|t| t.name.as_str()),
                             vfs,
                             path.as_ref(),
                             texture_resolver,
@@ -1149,7 +1150,18 @@ pub(crate) fn create_geometry_internal(
                         ((material.color >> 16) & 0xff) as f32 / 255.0,
                         ((material.color >> 24) & 0xff) as f32 / 255.0,
                     ];
-                    p.ambient = [material.ambient, material.diffuse, material.specular, 32.0];
+                    // PAL5 `normalmap*.psh` and `skin_attach_n*.vsh` apply scene
+                    // ambient (`c1`) and sun (`c3`) directly without multiplying
+                    // by 3ds Max's `material.ambient` (which is frequently 0.01
+                    // on character DFFs like `JYF.dff`). Only `material.color`
+                    // (`tint`) modulates lighting; specular intensity uses
+                    // PAL5's `c5.x` scale.
+                    let spec_scale = if material.specular > 0.0 {
+                        (material.specular * 2.0).clamp(0.15, 0.7)
+                    } else {
+                        0.7
+                    };
+                    p.ambient = [1.0, 1.0, spec_scale, 32.0];
                     md = md.with_params(p);
                 }
                 // PAL5 tree leaves/leaf billboards are graded-alpha (→ AlphaBlend)
@@ -1558,8 +1570,29 @@ fn decode_texture_bytes(bytes: &[u8]) -> Option<image::RgbaImage> {
         .map(|img| img.to_rgba8())
 }
 
+fn resolve_pal5_normal_map(
+    texture_name: &str,
+    explicit_bump_name: Option<&str>,
+    vfs: &MiniFs,
+    model_path: &Path,
+    texture_resolver: &dyn TextureResolver,
+) -> Option<(String, NormalMapLookup)> {
+    if let Some(bump_name) = explicit_bump_name.filter(|s| !s.is_empty()) {
+        match try_resolve_normal_map(vfs, model_path, bump_name, texture_resolver) {
+            NormalMapLookup::Missing => {}
+            found => return Some((bump_name.to_string(), found)),
+        }
+    }
+    let fallback = format!("{texture_name}_N");
+    match try_resolve_normal_map(vfs, model_path, &fallback, texture_resolver) {
+        NormalMapLookup::Missing => None,
+        found => Some((fallback, found)),
+    }
+}
+
 fn load_material_texture(
     texture: &fileformats::rwbs::material::Texture,
+    explicit_bump_name: Option<&str>,
     vfs: &MiniFs,
     model_path: &Path,
     texture_resolver: &dyn TextureResolver,
@@ -1569,27 +1602,34 @@ fn load_material_texture(
     let sampler = rw_sampler_def(texture);
     if texture.mask_name.is_empty() {
         if dynamic_lighting && normal_maps {
-            let normal_name = format!("{}_N", texture.name);
-            match try_resolve_normal_map(vfs, model_path, &normal_name, texture_resolver) {
-                NormalMapLookup::Cached => {
-                    return radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
-                        &texture.name,
-                        &normal_name,
-                        || decode_texture(vfs, model_path, &texture.name, texture_resolver),
-                        || decode_texture(vfs, model_path, &normal_name, texture_resolver),
-                        sampler.clone(),
-                    );
-                }
-                NormalMapLookup::Bytes(normal_bytes) => {
-                    return radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
-                        &texture.name,
-                        &normal_name,
-                        || decode_texture(vfs, model_path, &texture.name, texture_resolver),
-                        move || decode_texture_bytes(&normal_bytes),
-                        sampler.clone(),
-                    );
-                }
-                NormalMapLookup::Missing => {}
+            if let Some((normal_name, lookup)) = resolve_pal5_normal_map(
+                &texture.name,
+                explicit_bump_name,
+                vfs,
+                model_path,
+                texture_resolver,
+            ) {
+                return match lookup {
+                    NormalMapLookup::Cached => {
+                        radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                            &texture.name,
+                            &normal_name,
+                            || decode_texture(vfs, model_path, &texture.name, texture_resolver),
+                            || decode_texture(vfs, model_path, &normal_name, texture_resolver),
+                            sampler.clone(),
+                        )
+                    }
+                    NormalMapLookup::Bytes(normal_bytes) => {
+                        radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                            &texture.name,
+                            &normal_name,
+                            || decode_texture(vfs, model_path, &texture.name, texture_resolver),
+                            move || decode_texture_bytes(&normal_bytes),
+                            sampler.clone(),
+                        )
+                    }
+                    NormalMapLookup::Missing => unreachable!(),
+                };
             }
         }
         let name = texture.name.clone();
@@ -1642,27 +1682,34 @@ fn load_material_texture(
         }
     };
     if dynamic_lighting && normal_maps {
-        let normal_name = format!("{}_N", texture.name);
-        match try_resolve_normal_map(vfs, model_path, &normal_name, texture_resolver) {
-            NormalMapLookup::Cached => {
-                return radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
-                    &composite_name,
-                    &normal_name,
-                    build_composite,
-                    || decode_texture(vfs, model_path, &normal_name, texture_resolver),
-                    sampler,
-                );
-            }
-            NormalMapLookup::Bytes(normal_bytes) => {
-                return radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
-                    &composite_name,
-                    &normal_name,
-                    build_composite,
-                    move || decode_texture_bytes(&normal_bytes),
-                    sampler,
-                );
-            }
-            NormalMapLookup::Missing => {}
+        if let Some((normal_name, lookup)) = resolve_pal5_normal_map(
+            &texture.name,
+            explicit_bump_name,
+            vfs,
+            model_path,
+            texture_resolver,
+        ) {
+            return match lookup {
+                NormalMapLookup::Cached => {
+                    radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                        &composite_name,
+                        &normal_name,
+                        build_composite,
+                        || decode_texture(vfs, model_path, &normal_name, texture_resolver),
+                        sampler,
+                    )
+                }
+                NormalMapLookup::Bytes(normal_bytes) => {
+                    radiance::rendering::Pal5NormalLitMaterialDef::create_lazy_with_sampler(
+                        &composite_name,
+                        &normal_name,
+                        build_composite,
+                        move || decode_texture_bytes(&normal_bytes),
+                        sampler,
+                    )
+                }
+                NormalMapLookup::Missing => unreachable!(),
+            };
         }
     }
     if dynamic_lighting {
@@ -2135,6 +2182,7 @@ mod lightmap_cache_key_tests {
 
         let material = load_material_texture(
             &texture,
+            None,
             &vfs,
             Path::new("/Model/NpcP5/parity/parity.dff"),
             &resolver,
@@ -2148,6 +2196,24 @@ mod lightmap_cache_key_tests {
         );
         assert_eq!(material.textures().len(), 2);
         assert_eq!(material.textures()[1].name(), "parity_actor_N");
+
+        let explicit = load_material_texture(
+            &RwTexture {
+                name: "CTJp5_d".to_string(),
+                ..RwTexture::default()
+            },
+            Some("CTJp5_n"),
+            &vfs,
+            Path::new("/Model/ArmsP5/JYF/CTJ.dff"),
+            &resolver,
+            true,
+            true,
+        );
+        assert_eq!(
+            explicit.program(),
+            radiance::rendering::ShaderProgram::Pal5NormalLit
+        );
+        assert_eq!(explicit.textures()[1].name(), "CTJp5_n");
     }
 
     #[test]
@@ -2161,6 +2227,7 @@ mod lightmap_cache_key_tests {
 
         let material = load_material_texture(
             &texture,
+            None,
             &vfs,
             Path::new("/ordinary.dff"),
             &resolver,
