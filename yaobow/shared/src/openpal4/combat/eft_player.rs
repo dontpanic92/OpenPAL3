@@ -77,11 +77,15 @@ struct EftObjectRuntime {
 struct ActiveEftInstance {
     effect: Rc<EftEffect>,
     anchor_pos: Vec3,
+    target_pos: Vec3,
     yaw_rad: f32,
     age: f32,
     duration: f32,
     objects: Vec<EftObjectRuntime>,
     fired_tasks: Vec<bool>,
+    /// Set when an authored `MessageTask` with `Attr_Task_Message_What = "ENDACT"` fires,
+    /// releasing the combat action lock while lingering trail particles finish playing.
+    end_act_fired: bool,
 }
 
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
@@ -95,6 +99,9 @@ pub struct EftCombatPlayer {
     /// Active `.eft` `SlowMotionTask` time scale (`Attr_Task_SlowMotion_ScaleTime`).
     pub active_time_scale: Option<f32>,
     pub pending_sounds: Vec<String>,
+    /// Authored `MessageTask` cues (`"ATK"`, `"ENDACT"`) emitted on their scheduled timestamp,
+    /// paired with the effect's target world position.
+    pub pending_messages: Vec<(String, Vec3)>,
 }
 
 impl Default for EftCombatPlayer {
@@ -107,6 +114,7 @@ impl Default for EftCombatPlayer {
             active_wobble: None,
             active_time_scale: None,
             pending_sounds: Vec::new(),
+            pending_messages: Vec::new(),
         }
     }
 }
@@ -296,11 +304,13 @@ impl EftCombatPlayer {
         self.active.push(ActiveEftInstance {
             effect,
             anchor_pos,
+            target_pos,
             yaw_rad,
             age: 0.0,
             duration,
             objects: runtimes,
             fired_tasks: vec![false; task_count],
+            end_act_fired: false,
         });
         true
     }
@@ -504,6 +514,14 @@ impl EftCombatPlayer {
                             self.active_time_scale = Some(*scale_time);
                         }
                     }
+                    EftTaskKind::Message { what } => {
+                        if just_started && !what.is_empty() {
+                            if what.eq_ignore_ascii_case("ENDACT") {
+                                inst.end_act_fired = true;
+                            }
+                            self.pending_messages.push((what.clone(), inst.target_pos));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -646,6 +664,12 @@ impl EftCombatPlayer {
 
     pub fn active_count(&self) -> usize {
         self.active.len()
+    }
+
+    /// Returns `true` while any `.eft` instance is still running and has not yet
+    /// signaled `MessageTask` `"ENDACT"`.
+    pub fn has_blocking_effect(&self) -> bool {
+        self.active.iter().any(|inst| !inst.end_act_fired)
     }
 
     fn acquire_clump(
@@ -1294,9 +1318,11 @@ mod tests {
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
+            target_pos: Vec3::new(0.0, 0.0, 0.0),
             yaw_rad: 0.0,
             age: 0.0,
             objects: runtimes,
+            end_act_fired: false,
         });
 
         // Halfway through: camera interpolated to (0, 40, 100), WobbleTask active, particles spawned, sound queued.
@@ -1368,8 +1394,10 @@ mod tests {
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
             anchor_pos: Vec3::new(0.0, 0.0, 0.0),
+            target_pos: Vec3::new(0.0, 0.0, 0.0),
             yaw_rad: 0.0,
             age: 0.0,
+            end_act_fired: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -1401,5 +1429,88 @@ mod tests {
         assert!((sprites[0].rgba[0] - 0.5).abs() < 1e-3);
         assert!((sprites[0].rgba[2] - 1.0).abs() < 1e-3);
         assert!((sprites[0].rgba[3] - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn eft_player_emits_atk_and_endact_message_tasks() {
+        use fileformats::pal4::eft::EftBillboard;
+        let effect = Rc::new(EftEffect {
+            camera_start: 0.0,
+            distance_clip: 0.0,
+            objects: vec![EftObject {
+                label: "bb".into(),
+                kind: EftObjectKind::Billboard(EftBillboard::default()),
+            }],
+            tasks: vec![
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.3,
+                    expect_time: 0.0,
+                    kind: EftTaskKind::Message { what: "ATK".into() },
+                },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.8,
+                    expect_time: 0.0,
+                    kind: EftTaskKind::Message {
+                        what: "ENDACT".into(),
+                    },
+                },
+            ],
+            targets: vec![],
+        });
+
+        let mut player = EftCombatPlayer::new();
+        player.active.push(ActiveEftInstance {
+            duration: 2.0,
+            fired_tasks: vec![false; effect.tasks.len()],
+            effect,
+            anchor_pos: Vec3::new(0.0, 0.0, 0.0),
+            target_pos: Vec3::new(10.0, 0.0, 20.0),
+            yaw_rad: 0.0,
+            age: 0.0,
+            end_act_fired: false,
+            objects: vec![EftObjectRuntime {
+                visible: false,
+                entity: None,
+                clump_slot: None,
+                quad_entity: None,
+                quad_capacity: 0,
+                base_pos: Vec3::new(0.0, 0.0, 0.0),
+                base_rot: Vec3::new(0.0, 0.0, 0.0),
+                base_scale: Vec3::new(1.0, 1.0, 1.0),
+                cur_pos: Vec3::new(0.0, 0.0, 0.0),
+                cur_rot: Vec3::new(0.0, 0.0, 0.0),
+                cur_scale: Vec3::new(1.0, 1.0, 1.0),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                cur_color: [1.0, 1.0, 1.0, 1.0],
+                emit_accum: 0.0,
+                emit_seed: 1,
+                particles: vec![],
+                camera_active: false,
+                cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
+                cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
+                cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
+                cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
+            }],
+        });
+
+        player.update(0.2);
+        assert!(player.pending_messages.is_empty());
+        assert!(player.has_blocking_effect());
+
+        player.update(0.2);
+        assert_eq!(player.pending_messages.len(), 1);
+        assert_eq!(player.pending_messages[0].0, "ATK");
+        assert!(player.has_blocking_effect());
+
+        player.pending_messages.clear();
+        player.update(0.5);
+        assert_eq!(player.pending_messages.len(), 1);
+        assert_eq!(player.pending_messages[0].0, "ENDACT");
+        assert!(!player.has_blocking_effect());
+        assert_eq!(player.active_count(), 1);
     }
 }

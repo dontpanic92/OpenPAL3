@@ -1197,7 +1197,9 @@ impl CombatPresentation {
     /// while the battle entry curtain, any actor's lunge/action/dying clip, or
     /// an active `.eft`/3D skill VFX is still playing.
     pub fn is_action_busy(&self) -> bool {
-        if self.entry_fade > 0.05 || self.final_hit_timer > 0.0 || self.eft_player.active_count() > 0
+        if self.entry_fade > 0.05
+            || self.final_hit_timer > 0.0
+            || self.eft_player.has_blocking_effect()
         {
             return true;
         }
@@ -1309,6 +1311,15 @@ impl CombatPresentation {
             let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");
             if !stem.is_empty() {
                 self.play_sfx_first(&[stem]);
+            }
+        }
+        let eft_messages: Vec<(String, Vec3)> = self.eft_player.pending_messages.drain(..).collect();
+        for (what, _target_pos) in eft_messages {
+            if what.eq_ignore_ascii_case("ATK") {
+                // Authored `.eft` `MessageTask` `"ATK"` beat: trigger impact camera punch
+                // synced to each authored hit frame.
+                self.cam_shake_timer = self.cam_shake_timer.max(0.14);
+                self.cam_shake_intensity = self.cam_shake_intensity.max(3.5);
             }
         }
 
