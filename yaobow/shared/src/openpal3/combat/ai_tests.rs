@@ -2237,3 +2237,156 @@ fn player_ai_selects_kind3_heal_revive_spells_and_pal3a_4106_heal_skill() {
         })
     );
 }
+
+#[test]
+fn pal3a_transformed_slot0_and_slot2_player_ai_enforces_form_legality() {
+    use crate::openpal3::{
+        combat::{
+            ai::{PlayerAiAction, choose_player_ai_action},
+            battle::PlayerAiStrategy,
+        },
+        loaders::stats::test_data_with_magic,
+        states::magic::MagicState,
+    };
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    let mut aoe_spell = MagicDefinition {
+        id: 220,
+        kind: 2,
+        target_mode: 4,
+        mp_cost: 5,
+        prerequisite: -1,
+        usable_by: [true; 5],
+        elements: [true, false, false, false, false],
+        name: "雨恨云愁".into(),
+        ..Default::default()
+    };
+    aoe_spell.resource_amounts[0] = -80;
+
+    let mut single_spell = MagicDefinition {
+        id: 221,
+        kind: 2,
+        target_mode: 3,
+        mp_cost: 5,
+        prerequisite: -1,
+        usable_by: [true; 5],
+        elements: [false, true, false, false, false],
+        name: "炎咒".into(),
+        ..Default::default()
+    };
+    single_spell.resource_amounts[0] = -60;
+
+    let data = test_data_with_magic(&[aoe_spell, single_spell]);
+    let mut magic = MagicState::default();
+    magic.learn(0, 220, &data);
+    magic.learn(2, 221, &data);
+
+    let attrs = Attributes {
+        attack: 80,
+        defense: 20,
+        speed: 10,
+        luck: 5,
+        ..Default::default()
+    };
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut slot0 = PhysicalActor::new(
+        10,
+        attrs,
+        Resources {
+            hp: 200,
+            qi: 50,
+            mp: 100,
+        },
+    );
+    slot0.transformed = true;
+    slot0.ai = PlayerAiStrategy {
+        enabled: true,
+        negative: true,
+        magic: true,
+        skill: true,
+        item: true,
+        attack: true,
+    };
+    actors[0] = Some(slot0);
+
+    let mut slot2 = PhysicalActor::new(
+        10,
+        attrs,
+        Resources {
+            hp: 400,
+            qi: 50,
+            mp: 100,
+        },
+    );
+    slot2.transformed = true;
+    slot2.magic_sealed = true;
+    slot2.ai = PlayerAiStrategy {
+        enabled: true,
+        negative: false,
+        magic: true,
+        skill: true,
+        item: true,
+        attack: true,
+    };
+    actors[2] = Some(slot2);
+
+    actors[5] = Some(PhysicalActor::new(
+        10,
+        attrs,
+        Resources {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+        },
+    ));
+    actors[6] = Some(PhysicalActor::new(
+        10,
+        attrs,
+        Resources {
+            hp: 200,
+            qi: 0,
+            mp: 0,
+        },
+    ));
+
+    let mut battle = BattleState::new(
+        actors,
+        crate::openpal3::combat::timeline::Opening::Normal,
+        1,
+        0,
+    )
+    .with_party_magic(magic);
+    battle.set_game(crate::GameType::PAL3A);
+
+    // 1. Transformed slot 0 (Wolf) forbids AoE magic/skill/item and must use Attack.
+    assert!(matches!(
+        choose_player_ai_action(&battle, 0, None, Some(&data)),
+        Some(PlayerAiAction::Attack { target: 5 | 6 })
+    ));
+
+    // With Attack disabled in Wolf form, AI must fall back to Defend (never Magic).
+    battle.actor_mut_for_test(0).unwrap().ai.attack = false;
+    assert_eq!(
+        choose_player_ai_action(&battle, 0, None, Some(&data)),
+        Some(PlayerAiAction::Defend)
+    );
+
+    // 2. Transformed slot 2 (Peach-Beast) forbids Attack/Skill/Item even against 1 enemy,
+    // and keeps Magic enabled under magic_sealed (`0x4d0148`).
+    battle.actor_mut_for_test(6).unwrap().vitals.current.hp = 0;
+    battle.actor_mut_for_test(6).unwrap().vitals.enabled = false;
+    assert_eq!(
+        choose_player_ai_action(&battle, 2, None, Some(&data)),
+        Some(PlayerAiAction::Spell {
+            spell_id: 221,
+            targets: SpellTargets::Single(5),
+        })
+    );
+
+    // With Magic disabled in Peach-Beast form, AI must fall back to Defend (never Attack).
+    battle.actor_mut_for_test(2).unwrap().ai.magic = false;
+    assert_eq!(
+        choose_player_ai_action(&battle, 2, None, Some(&data)),
+        Some(PlayerAiAction::Defend)
+    );
+}

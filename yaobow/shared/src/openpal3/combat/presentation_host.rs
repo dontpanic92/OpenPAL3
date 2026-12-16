@@ -2440,7 +2440,9 @@ impl BattlePresentationHost {
                         unreachable!()
                     }
                 };
-                if result.is_err() && self.turns_allowed && !self.round_limit_reached {
+                if result.is_ok() {
+                    self.ui.record_pal3a_last_command(&command);
+                } else if self.turns_allowed && !self.round_limit_reached {
                     self.ui
                         .restore_rejected_command(&self.commands, command, self.actor_idle());
                 }
@@ -2500,6 +2502,54 @@ impl BattlePresentationHost {
             .collect();
         for slot in skip_ready {
             self.commands.skip_incapacitated_turn(slot);
+        }
+        // Native PAL3A `0x507440..0x507610`: dispatch armed Q/R/F quick commands
+        // for ready idle party actors not already controlled by Auto-AI/Chaos/Mad.
+        if self.commands.battle().game() == crate::GameType::PAL3A {
+            let quick_ready: Vec<usize> = self
+                .commands
+                .ready_actors()
+                .filter(|&slot| {
+                    slot < 5
+                        && idle[slot]
+                        && self.ui.has_pal3a_quick_command(slot)
+                        && self.commands.battle().actor(slot).is_some_and(|actor| {
+                            !actor.skips_turn()
+                                && !actor.unsupported_turn_effects
+                                && !(actor.ai.enabled || actor.chaos || actor.double_damage)
+                        })
+                })
+                .collect();
+            for source in quick_ready {
+                if let Some(cmd) = self.ui.take_pal3a_quick_command(&self.commands, source) {
+                    let result = match cmd {
+                        BattleUiCommand::Attack { source, target } => {
+                            self.queue_attack_command(source, target)
+                        }
+                        BattleUiCommand::Defend { source } => self.queue_defend_command(source),
+                        BattleUiCommand::Flee { source } => self.queue_flee_command(source),
+                        BattleUiCommand::Spell {
+                            source,
+                            spell,
+                            targets,
+                        } => self.queue_player_spell_command(source, spell, targets),
+                        BattleUiCommand::Skill {
+                            source,
+                            skill,
+                            targets,
+                        } => self.queue_player_skill_command(source, skill, targets),
+                        BattleUiCommand::Item {
+                            source,
+                            item,
+                            targets,
+                        } => self.queue_player_item_command(source, item, targets),
+                        _ => continue,
+                    };
+                    if result.is_ok() {
+                        self.ui.record_pal3a_last_command(&cmd);
+                    }
+                }
+            }
         }
         let ai_ready: Vec<usize> = self
             .commands

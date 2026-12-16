@@ -872,6 +872,23 @@ pub fn choose_player_ai_action(
     if actor.item_sealed {
         strategy.item = false;
     }
+    // Native PAL3A `0x4d0080..0x4d01c7` & `0x50724c..0x507301`:
+    // - Transformed slot 0 (Wolf) forbids Skill, Magic, and Item (only Attack/Defend legal).
+    // - Transformed slot 2 (Peach-Beast) forbids Attack, Skill, and Item (only Magic/Defend
+    //   legal; Magic remains enabled under magic seal per `0x4d0148`).
+    if battle.game() == crate::GameType::PAL3A && actor.transformed {
+        if source == 0 {
+            strategy.skill = false;
+            strategy.magic = false;
+            strategy.item = false;
+            strategy.negative = false;
+        } else if source == 2 {
+            strategy.attack = false;
+            strategy.skill = false;
+            strategy.item = false;
+            strategy.magic = actor.ai.magic;
+        }
+    }
 
     let living_enemies: Vec<usize> = (5..ACTOR_SLOTS)
         .filter(|&slot| {

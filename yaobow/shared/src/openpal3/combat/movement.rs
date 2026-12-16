@@ -87,15 +87,36 @@ pub fn attack_contact_point(
     target_radius: f32,
     doubled: bool,
 ) -> Result<Vec3> {
+    attack_contact_point_with_bonus(
+        source,
+        target_rest,
+        source_radius,
+        target_radius,
+        0.,
+        doubled,
+    )
+}
+
+/// Variant of `attack_contact_point` supporting native PAL3A (`0x4f6373..0x4f6499`)
+/// per-form/weapon additive clearance bonuses (`+56`, `+80`, `+42`).
+pub fn attack_contact_point_with_bonus(
+    source: Vec3,
+    target_rest: Vec3,
+    source_radius: f32,
+    target_radius: f32,
+    extra_clearance: f32,
+    doubled: bool,
+) -> Result<Vec3> {
     if !finite(source)
         || !finite(target_rest)
         || !source_radius.is_finite()
         || !target_radius.is_finite()
+        || !extra_clearance.is_finite()
     {
         bail!("Invalid attack contact geometry");
     }
     let direction = normalize(Vec3::sub(&source, &target_rest));
-    let clearance = f64::from(source_radius) + f64::from(target_radius);
+    let clearance = f64::from(source_radius) + f64::from(target_radius) + f64::from(extra_clearance);
     let offset: [f32; 3] = [direction.x, direction.y, direction.z].map(|value| {
         let offset = (f64::from(value) * clearance) as f32;
         if doubled { offset + offset } else { offset }

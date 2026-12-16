@@ -8348,3 +8348,287 @@ fn pal3a_transformed_slot2_keeps_magic_enabled_under_magic_seal() {
     assert!(wheel[8]); // Defend enabled
     assert!(!ui.open_spells(&commands));
 }
+
+#[test]
+fn pal3a_spell_panel_preserves_dual_element_tab_six() {
+    let attrs = Attributes {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+        attack: 50,
+        defense: 30,
+        speed: 20,
+        luck: 10,
+        elements: [0; 5],
+    };
+    let res = Resources {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+    };
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(PhysicalActor::new(10, attrs, res));
+    actors[5] = Some(PhysicalActor::new(10, attrs, res));
+
+    let mut dual_spell = fileformats::pal3::gdb::MagicDefinition::default();
+    dual_spell.id = 401;
+    dual_spell.kind = 2;
+    dual_spell.target_mode = 3;
+    dual_spell.mp_cost = 10;
+    dual_spell.elements = [true, true, false, false, false];
+    dual_spell.usable_by[0] = true;
+    let data = std::rc::Rc::new(
+        crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+            crate::GameType::PAL3A,
+            &[],
+            &[dual_spell],
+            &[],
+        ),
+    );
+    let mut party_magic = crate::openpal3::states::magic::MagicState::default();
+    assert!(party_magic.learn(0, 401, &data));
+
+    let mut battle =
+        BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(party_magic);
+    battle.set_game(crate::GameType::PAL3A);
+    let commands = BattleCommands::new(battle);
+
+    let mut ui = BattleUi::default();
+    ui.enable_player_spells(data);
+    ui.spell_tabs[0] = 5;
+    assert!(ui.select_source(&commands, 0));
+    // Native PAL3A `CCBMagicWindow` (`0x5113b0..0x5117b9`) creates and accepts all 6 tabs
+    // (`0xc0..=0xc5`, including `double`); reopening spells must not clamp tab 5 back to 0.
+    assert!(ui.open_spells(&commands));
+    assert_eq!(ui.spell_tabs[0], 5);
+}
+
+#[test]
+fn pal3a_keyboard_cycles_spell_and_item_tabs_while_pal3_does_not() {
+    let attrs = Attributes {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+        attack: 50,
+        defense: 30,
+        speed: 20,
+        luck: 10,
+        elements: [0; 5],
+    };
+    let res = Resources {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+    };
+    let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+    for (game, expect_cycle) in [(crate::GameType::PAL3A, true), (crate::GameType::PAL3, false)] {
+        let mut actors = std::array::from_fn(|_| None);
+        actors[0] = Some(PhysicalActor::new(10, attrs, res));
+        actors[5] = Some(PhysicalActor::new(10, attrs, res));
+
+        let mut spell = fileformats::pal3::gdb::MagicDefinition::default();
+        spell.id = 301;
+        spell.kind = 2;
+        spell.target_mode = 3;
+        spell.mp_cost = 10;
+        spell.elements = [true, false, false, false, false];
+        spell.usable_by[0] = true;
+        let data = std::rc::Rc::new(
+            crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+                game,
+                &[],
+                &[spell],
+                &[],
+            ),
+        );
+        let mut party_magic = crate::openpal3::states::magic::MagicState::default();
+        assert!(party_magic.learn(0, 301, &data));
+
+        let mut battle =
+            BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(party_magic);
+        battle.set_game(game);
+        let commands = BattleCommands::new(battle);
+
+        let mut panel = BattleUi::default();
+        panel.enable_player_spells(data);
+        panel.set_inventory(crate::openpal3::states::inventory::InventoryState::default());
+        assert!(panel.select_source(&commands, 0));
+        assert!(panel.open_spells(&commands));
+        assert_eq!(panel.spell_tabs[0], 0);
+
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [800., 600.];
+        context.fonts().build_rgba32_texture();
+
+        let press_key = |context: &mut imgui::Context, panel: &mut BattleUi, key: imgui::Key| {
+            context.io_mut().add_key_event(key, true);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+            context.io_mut().add_key_event(key, false);
+            panel.draw(context.frame(), &commands, &names);
+            context.render();
+        };
+
+        // Spell tabs: 0 -> Left wraps to 5 (double), Right wraps back to 0, Tab advances to 1.
+        press_key(&mut context, &mut panel, imgui::Key::LeftArrow);
+        assert_eq!(panel.spell_tabs[0], if expect_cycle { 5 } else { 0 });
+        press_key(&mut context, &mut panel, imgui::Key::RightArrow);
+        assert_eq!(panel.spell_tabs[0], 0);
+        press_key(&mut context, &mut panel, imgui::Key::Tab);
+        assert_eq!(panel.spell_tabs[0], if expect_cycle { 1 } else { 0 });
+
+        // Item tabs: 0 -> Left wraps to 2, Right wraps to 0, Tab advances to 1.
+        panel.back();
+        assert!(panel.open_item(&commands));
+        assert_eq!(panel.item_tab(), 0);
+        press_key(&mut context, &mut panel, imgui::Key::LeftArrow);
+        assert_eq!(panel.item_tab(), if expect_cycle { 2 } else { 0 });
+        press_key(&mut context, &mut panel, imgui::Key::RightArrow);
+        assert_eq!(panel.item_tab(), 0);
+        press_key(&mut context, &mut panel, imgui::Key::Tab);
+        assert_eq!(panel.item_tab(), if expect_cycle { 1 } else { 0 });
+    }
+}
+
+#[test]
+fn pal3a_quick_hotkeys_q_r_f_match_native_and_do_not_trigger_in_pal3() {
+    let (_, base) = spell_commands();
+    let names = std::array::from_fn(|slot| format!("actor-{slot}"));
+
+    // Build a battle with party slots 0 and 2, and enemies at slots 5 (80% HP) and 8 (25% HP).
+    let make_commands = |game: crate::GameType| {
+        let mut actors = std::array::from_fn(|slot| base.battle().actor(slot).cloned());
+        actors[2] = actors[0].clone();
+        if let Some(enemy5) = actors[5].as_mut() {
+            enemy5.vitals.maximum.hp = 1000;
+            enemy5.vitals.current.hp = 800;
+        }
+        if let Some(enemy8) = actors[8].as_mut() {
+            enemy8.vitals.maximum.hp = 1000;
+            enemy8.vitals.current.hp = 250;
+        }
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 6, 0);
+        battle.set_game(game);
+        BattleCommands::new(battle)
+    };
+
+    // PAL3 must ignore Q/R/F quick keys.
+    let pal3_commands = make_commands(crate::GameType::PAL3);
+    let mut pal3_ui = BattleUi::default();
+    pal3_ui.trigger_pal3a_quick_key(&pal3_commands, Pal3aQuickKey::Defend);
+    pal3_ui.trigger_pal3a_quick_key(&pal3_commands, Pal3aQuickKey::AutoAttack);
+    pal3_ui.trigger_pal3a_quick_key(&pal3_commands, Pal3aQuickKey::Repeat);
+    assert!(!pal3_ui.has_pal3a_quick_command(0));
+    assert_eq!(pal3_ui.take_pal3a_quick_command(&pal3_commands, 0), None);
+
+    // PAL3A F (Auto-Attack): picks lowest HP-ratio enemy (slot 8: 25% < slot 5: 80%).
+    let mut pal3a_commands = make_commands(crate::GameType::PAL3A);
+    let mut ui = BattleUi::default();
+    ui.trigger_pal3a_quick_key(&pal3a_commands, Pal3aQuickKey::AutoAttack);
+    assert_eq!(
+        ui.take_pal3a_quick_command(&pal3a_commands, 0),
+        Some(BattleUiCommand::Attack {
+            source: 0,
+            target: 8,
+        })
+    );
+    assert!(!ui.has_pal3a_quick_command(0));
+
+    // Transformed slot 2 (Peach-Beast) skips F and clears flags (`PAL3A 0x507466`).
+    pal3a_commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(2)
+        .unwrap()
+        .transformed = true;
+    assert_eq!(ui.take_pal3a_quick_command(&pal3a_commands, 2), None);
+    assert!(!ui.has_pal3a_quick_command(2));
+
+    // PAL3A Q (Defend): queues Defend normally for all active party slots,
+    // but is blocked when `item_sealed` (`HasState(slot, 0x10)`).
+    ui.trigger_pal3a_quick_key(&pal3a_commands, Pal3aQuickKey::Defend);
+    assert_eq!(
+        ui.take_pal3a_quick_command(&pal3a_commands, 0),
+        Some(BattleUiCommand::Defend { source: 0 })
+    );
+    assert_eq!(
+        ui.take_pal3a_quick_command(&pal3a_commands, 2),
+        Some(BattleUiCommand::Defend { source: 2 })
+    );
+    pal3a_commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .item_sealed = true;
+    ui.trigger_pal3a_quick_key(&pal3a_commands, Pal3aQuickKey::Defend);
+    assert_eq!(ui.take_pal3a_quick_command(&pal3a_commands, 0), None);
+    assert_eq!(
+        ui.take_pal3a_quick_command(&pal3a_commands, 2),
+        Some(BattleUiCommand::Defend { source: 2 })
+    );
+    pal3a_commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .item_sealed = false;
+
+    // PAL3A R (Repeat): repeats recorded command, falls back to lowest-HP-ratio Attack if none,
+    // and enforces transformed slot 0 (`0x5072ad`) & transformed slot 2 (`0x50724c`) restrictions.
+    ui.trigger_pal3a_quick_key(&pal3a_commands, Pal3aQuickKey::Repeat);
+    assert_eq!(
+        ui.take_pal3a_quick_command(&pal3a_commands, 0),
+        Some(BattleUiCommand::Attack {
+            source: 0,
+            target: 8,
+        })
+    );
+    ui.record_pal3a_last_command(&BattleUiCommand::Defend { source: 0 });
+    ui.trigger_pal3a_quick_key(&pal3a_commands, Pal3aQuickKey::Repeat);
+    assert_eq!(
+        ui.take_pal3a_quick_command(&pal3a_commands, 0),
+        Some(BattleUiCommand::Defend { source: 0 })
+    );
+    // Transformed slot 0 forbids repeating Spell/Skill/Item.
+    pal3a_commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .transformed = true;
+    ui.record_pal3a_last_command(&BattleUiCommand::Spell {
+        source: 0,
+        spell: 301,
+        targets: SpellTargets::Single(5),
+    });
+    ui.trigger_pal3a_quick_key(&pal3a_commands, Pal3aQuickKey::Repeat);
+    assert_eq!(ui.take_pal3a_quick_command(&pal3a_commands, 0), None);
+    pal3a_commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(0)
+        .unwrap()
+        .transformed = false;
+
+    // Transformed slot 2 allows repeating Defend, forbids repeating Attack.
+    ui.record_pal3a_last_command(&BattleUiCommand::Attack {
+        source: 2,
+        target: 5,
+    });
+    ui.trigger_pal3a_quick_key(&pal3a_commands, Pal3aQuickKey::Repeat);
+    assert_eq!(ui.take_pal3a_quick_command(&pal3a_commands, 2), None);
+    ui.record_pal3a_last_command(&BattleUiCommand::Defend { source: 2 });
+    ui.trigger_pal3a_quick_key(&pal3a_commands, Pal3aQuickKey::Repeat);
+    assert_eq!(
+        ui.take_pal3a_quick_command(&pal3a_commands, 2),
+        Some(BattleUiCommand::Defend { source: 2 })
+    );
+
+    // Draw-loop keyboard integration: pressing Q on an open PAL3A command wheel queues Defend.
+    assert!(ui.select_source(&pal3a_commands, 0));
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+    context.io_mut().add_key_event(imgui::Key::Q, true);
+    ui.draw(context.frame(), &pal3a_commands, &names);
+    context.render();
+    assert_eq!(ui.pending, Some(BattleUiCommand::Defend { source: 0 }));
+}

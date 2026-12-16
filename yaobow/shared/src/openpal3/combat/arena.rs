@@ -23,14 +23,20 @@ use super::{
     commands::{ActionId, BattleCommands},
     effect_playback::SpellVisualAnchors,
     melee_presentation::MeleePresentation,
-    movement::{apply_heading, attack_contact_point},
+    movement::{apply_heading, attack_contact_point, attack_contact_point_with_bonus},
     target_picking::PickRay,
     timeline::ACTOR_SLOTS,
 };
 
-/// Native 0x50a520 reads the active clip's collision OBBox Z extent, not
-/// its sphere radius, height, or a yaw-transformed world AABB.
-fn contact_radius(slot: usize, min: Vec3, max: Vec3) -> Result<f32> {
+/// Native PAL3 `0x50a520` (slot 1 `-10`) / PAL3A `0x4fd952` (slot 3 `-10`)
+/// reads the active clip's collision OBBox Z extent, not its sphere radius,
+/// height, or a yaw-transformed world AABB.
+fn contact_radius_for_game(
+    game_type: crate::GameType,
+    slot: usize,
+    min: Vec3,
+    max: Vec3,
+) -> Result<f32> {
     if slot >= ACTOR_SLOTS
         || [min.x, min.y, min.z, max.x, max.y, max.z]
             .iter()
@@ -42,11 +48,21 @@ fn contact_radius(slot: usize, min: Vec3, max: Vec3) -> Result<f32> {
         bail!("Invalid battle actor collision bounds");
     }
     let extent = max.z - min.z;
-    let radius = (f64::from(extent) * 0.5 - if slot == 1 { 10. } else { 0. }) as f32;
+    let penalty = match game_type {
+        crate::GameType::PAL3A if slot == 3 => 10.,
+        crate::GameType::PAL3 if slot == 1 => 10.,
+        _ => 0.,
+    };
+    let radius = (f64::from(extent) * 0.5 - penalty) as f32;
     if !radius.is_finite() {
         bail!("Invalid battle actor contact radius");
     }
     Ok(radius)
+}
+
+#[cfg(test)]
+fn contact_radius(slot: usize, min: Vec3, max: Vec3) -> Result<f32> {
+    contact_radius_for_game(crate::GameType::PAL3, slot, min, max)
 }
 
 pub(super) fn rest_yaw(slot: usize) -> f32 {
@@ -410,6 +426,7 @@ pub struct BattleArena {
     pub scene: ComRc<IScene>,
     pub selection: ArenaSelection,
     pub rest_positions: [Option<Vec3>; ACTOR_SLOTS],
+    game_type: crate::GameType,
     party_positions: [Vec3; 6],
     enemy_positions: [Vec3; 6],
     visual_anchors: SpellVisualAnchors,
@@ -432,6 +449,7 @@ impl BattleArena {
                 element: 0,
             },
             rest_positions: [None; ACTOR_SLOTS],
+            game_type: crate::GameType::PAL3,
             party_positions: [Vec3::new(0., 0., 0.); 6],
             enemy_positions: [Vec3::new(0., 0., 0.); 6],
             visual_anchors: SpellVisualAnchors {
@@ -583,6 +601,7 @@ impl BattleArena {
             scene,
             selection,
             rest_positions,
+            game_type: assets.game(),
             party_positions,
             enemy_positions,
             visual_anchors,
@@ -805,7 +824,7 @@ impl BattleArena {
         let (min, max) = role
             .animation_bounds(clip)
             .context("Missing battle rest collision bounds")?;
-        contact_radius(slot, min, max)?;
+        contact_radius_for_game(self.game_type, slot, min, max)?;
         crate::openpal3::scene::fit_battle_role_shadow(&entity, min, max);
         // Ordinary native 0x5096d0 captures this yaw before any reversed-entry
         // facing adjustment. Special entry modes are not implemented here.
@@ -897,7 +916,7 @@ impl BattleArena {
             .inner::<RoleController>()
             .collision_bounds()
             .context("Missing battle actor collision bounds")?;
-        contact_radius(slot, min, max)
+        contact_radius_for_game(self.game_type, slot, min, max)
     }
 
     pub(super) fn label_anchor(&self, slot: usize, role: Option<u32>) -> Option<Vec3> {
@@ -992,7 +1011,13 @@ impl BattleArena {
         source: usize,
         target: usize,
     ) -> Result<Vec3> {
-        attack_contact_point(
+        let actor = battle.actor(source).context("Missing melee actor")?;
+        resolve_melee_contact_point(
+            self.game_type,
+            source,
+            actor.role_id,
+            actor.transformed,
+            actor.weapon_subtype,
             self.actor(source)
                 .context("Missing melee source")?
                 .transform()
@@ -1001,12 +1026,74 @@ impl BattleArena {
             self.rest_positions[target].context("Missing target rest position")?,
             self.actor_contact_radius(source)?,
             self.actor_contact_radius(target)?,
-            matches!(
-                battle.actor(source).context("Missing melee actor")?.role_id,
-                Some(7364 | 7381)
-            ),
         )
     }
+}
+
+/// Pure single-target melee stand-point solver matching native PAL3 `0x503020`
+/// and PAL3A `0x4f6373..0x4f6499`.
+#[allow(clippy::too_many_arguments)]
+fn resolve_melee_contact_point(
+    game_type: crate::GameType,
+    source: usize,
+    role_id: Option<u32>,
+    transformed: bool,
+    weapon_subtype: u8,
+    source_pos: Vec3,
+    target_rest: Vec3,
+    source_radius: f32,
+    target_radius: f32,
+) -> Result<Vec3> {
+    if game_type == crate::GameType::PAL3A {
+        if source == 0 && transformed {
+            return attack_contact_point_with_bonus(
+                source_pos,
+                target_rest,
+                source_radius,
+                target_radius,
+                56.0,
+                false,
+            );
+        }
+        if source < 5 && matches!(weapon_subtype, 2 | 10) {
+            if ![
+                source_pos.x,
+                source_pos.y,
+                source_pos.z,
+                target_rest.x,
+                target_rest.y,
+                target_rest.z,
+                source_radius,
+                target_radius,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+            {
+                bail!("Invalid attack contact geometry");
+            }
+            return Ok(target_rest);
+        }
+        let extra = match (source, weapon_subtype) {
+            (1, 4) => 80.0,
+            (4, 9) => 42.0,
+            _ => 0.0,
+        };
+        return attack_contact_point_with_bonus(
+            source_pos,
+            target_rest,
+            source_radius,
+            target_radius,
+            extra,
+            false,
+        );
+    }
+    attack_contact_point(
+        source_pos,
+        target_rest,
+        source_radius,
+        target_radius,
+        matches!(role_id, Some(7364 | 7381)),
+    )
 }
 
 #[cfg(test)]
@@ -1200,6 +1287,114 @@ mod tests {
         assert!(contact_radius(11, min, max).is_err());
         assert!(contact_radius(0, max, min).is_err());
         assert!(contact_radius(0, Vec3::new(f32::NAN, 0., 0.), max).is_err());
+    }
+
+    #[test]
+    fn pal3a_contact_radius_and_melee_stand_point_match_native() {
+        // Native PAL3A `0x4fd952`: only slot 3 subtracts 10.0 (not slot 1).
+        let min = Vec3::new(-10., 0., -10.);
+        let max = Vec3::new(10., 100., 10.);
+        assert_eq!(
+            contact_radius_for_game(crate::GameType::PAL3A, 1, min, max).unwrap(),
+            10.
+        );
+        assert_eq!(
+            contact_radius_for_game(crate::GameType::PAL3A, 3, min, max).unwrap(),
+            0.
+        );
+
+        let src = Vec3::new(0., 0., 0.);
+        let dst = Vec3::new(200., 0., 0.);
+        // Slot 0 transformed (Wolf): +56.0 clearance, even if weapon_subtype is 2.
+        let wolf = resolve_melee_contact_point(
+            crate::GameType::PAL3A,
+            0,
+            None,
+            true,
+            2,
+            src,
+            dst,
+            10.,
+            20.,
+        )
+        .unwrap();
+        assert!((wolf.x - (200. - 86.)).abs() < 1e-4);
+
+        // Untransformed party weapon_subtype 2 or 10 returns target_rest directly.
+        for subtype in [2u8, 10u8] {
+            let p = resolve_melee_contact_point(
+                crate::GameType::PAL3A,
+                0,
+                None,
+                false,
+                subtype,
+                src,
+                dst,
+                10.,
+                20.,
+            )
+            .unwrap();
+            assert_eq!(p.x, dst.x);
+            assert_eq!(p.y, dst.y);
+            assert_eq!(p.z, dst.z);
+        }
+
+        // Slot 1 weapon_subtype 4 adds +80.0; slot 4 weapon_subtype 9 adds +42.0.
+        let s1 = resolve_melee_contact_point(
+            crate::GameType::PAL3A,
+            1,
+            None,
+            false,
+            4,
+            src,
+            dst,
+            10.,
+            20.,
+        )
+        .unwrap();
+        assert!((s1.x - (200. - 110.)).abs() < 1e-4);
+
+        let s4 = resolve_melee_contact_point(
+            crate::GameType::PAL3A,
+            4,
+            None,
+            false,
+            9,
+            src,
+            dst,
+            10.,
+            20.,
+        )
+        .unwrap();
+        assert!((s4.x - (200. - 72.)).abs() < 1e-4);
+
+        // PAL3A does not apply PAL3's 7364/7381 doubled-clearance rule.
+        let enemy_pal3a = resolve_melee_contact_point(
+            crate::GameType::PAL3A,
+            5,
+            Some(7364),
+            false,
+            0,
+            src,
+            dst,
+            10.,
+            20.,
+        )
+        .unwrap();
+        let enemy_pal3 = resolve_melee_contact_point(
+            crate::GameType::PAL3,
+            5,
+            Some(7364),
+            false,
+            0,
+            src,
+            dst,
+            10.,
+            20.,
+        )
+        .unwrap();
+        assert!((enemy_pal3a.x - (200. - 30.)).abs() < 1e-4);
+        assert!((enemy_pal3.x - (200. - 60.)).abs() < 1e-4);
     }
 
     #[test]

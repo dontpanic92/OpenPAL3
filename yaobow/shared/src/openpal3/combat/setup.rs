@@ -202,9 +202,12 @@ impl BattleSetup {
                     }
                     match item.use_kind {
                         20 => actor.experience_bonus_percent += 5.0,
+                        // Native PAL3 `0x4ee476..0x4ee4d0` / PAL3A `0x4e01e3..0x4e022a`:
+                        // `case 21` has no `break` and falls through into `case 22` (+10% item heal).
                         21 => {
                             actor.experience_bonus_percent += 15.0;
                             actor.money_bonus_percent += 5.0;
+                            actor.item_heal_bonus_percent += 10.0;
                         }
                         22 => actor.item_heal_bonus_percent += 10.0,
                         23 => actor.steal_chance_percent += 5,
@@ -1025,6 +1028,50 @@ mod tests {
         .unwrap();
         assert!(!miss.battle.actor(0).unwrap().vitals.invulnerable);
         assert_eq!(miss.battle.rng().draws(), miss_base_draws + 1);
+    }
+
+    #[test]
+    fn equip_use_kind_21_falls_through_to_item_heal_bonus() {
+        use fileformats::pal3::gdb::{ItemDefinition, RoleDefinition};
+        let mut enemy = RoleDefinition::default();
+        enemy.id = 7301;
+        enemy.name = "TestEnemy".into();
+        enemy.attributes = [100, 0, 0, 10, 10, 10, 10, 0, 0, 0, 0, 0];
+        let mut ornament = ItemDefinition::default();
+        ornament.id = 8199;
+        ornament.name = "UseKind21Ornament".into();
+        ornament.use_kind = 21;
+        let data = crate::openpal3::loaders::stats::test_data_with_combat_items(
+            &[enemy],
+            &[],
+            &[ornament],
+        );
+
+        let mut party = PartyState::default();
+        party.set_in_team(0, true);
+        let mut stats = StatsState::default();
+        for role in 0..5 {
+            for slot in 0..6 {
+                stats.set_equipment(role, slot, None, &data);
+            }
+        }
+        stats.set_equipment(0, 3, Some(8199), &data);
+
+        let setup = BattleSetup::new(
+            &party,
+            &stats,
+            &MagicState::default(),
+            &data,
+            [Some(7301), None, None, None, None, None],
+            Opening::PartyReady,
+            CombatRng::new(1),
+            0,
+        )
+        .unwrap();
+        let actor = setup.battle.actor(0).unwrap();
+        assert_eq!(actor.experience_bonus_percent, 15.0);
+        assert_eq!(actor.money_bonus_percent, 5.0);
+        assert_eq!(actor.item_heal_bonus_percent, 10.0);
     }
 
     #[test]
