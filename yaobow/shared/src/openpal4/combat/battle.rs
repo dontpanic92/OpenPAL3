@@ -127,6 +127,26 @@ impl BattleSimulation {
                 .map(|eq| eq.skill_id)
                 .filter(|&sid| sid > 0)
                 .collect();
+            // Include forged / 注灵 (`magic_prescription` & `smith_prescriptions`) `PRA_SKILL_ID`s
+            // attached to equipped item instances.
+            for eq_slot in 0..6 {
+                if let Some(forged) = state.equipped_forged_instance(role_slot, eq_slot) {
+                    if let Some(rx_id) = forged.magic_prescription {
+                        if let Some(rx) = gameplay.prescriptions.get(&rx_id) {
+                            if rx.skill_id > 0 && !equip_skills.contains(&rx.skill_id) {
+                                equip_skills.push(rx.skill_id);
+                            }
+                        }
+                    }
+                    for &rx_id in &forged.smith_prescriptions {
+                        if let Some(rx) = gameplay.prescriptions.get(&rx_id) {
+                            if rx.skill_id > 0 && !equip_skills.contains(&rx.skill_id) {
+                                equip_skills.push(rx.skill_id);
+                            }
+                        }
+                    }
+                }
+            }
             for &sid in &member.skills {
                 if sid > 0 && !equip_skills.contains(&sid) {
                     equip_skills.push(sid);
@@ -199,7 +219,9 @@ impl BattleSimulation {
                 EncounterAdvantage::EnemyAmbush => (0.98 - slot as f32 * 0.03).clamp(0.80, 0.99),
                 EncounterAdvantage::Normal => initial_atb_progress(&catalog.formulas, &mut rng),
             };
-            combatants.push(Combatant::from_monster(next_id, slot, def, init_atb));
+            let mut monster = Combatant::from_monster(next_id, slot, def, init_atb);
+            enroll_monster_passive_skills(&mut monster, &gameplay);
+            combatants.push(monster);
             next_id += 1;
         }
 
@@ -210,7 +232,7 @@ impl BattleSimulation {
         let pending_waves = cfg.chain_waves.clone();
         let total_waves = 1 + pending_waves.len();
 
-        Ok(Self {
+        let mut sim = Self {
             gameplay,
             catalog,
             config: cfg,
@@ -233,7 +255,10 @@ impl BattleSimulation {
             boss_phases_triggered: std::collections::HashSet::new(),
             active_dialogue: None,
             rng,
-        })
+        };
+        let mut init_events = Vec::new();
+        sim.apply_everlasting_skills_for_all(&mut init_events);
+        Ok(sim)
     }
 
     /// Creates a minimal battle directly from pre-built combatants (used in unit tests).
@@ -247,7 +272,7 @@ impl BattleSimulation {
         let pending_waves = config.chain_waves.clone();
         let total_waves = 1 + pending_waves.len();
         let rng = CombatRng::new(config.rng_seed);
-        Self {
+        let mut sim = Self {
             gameplay,
             catalog,
             config,
@@ -270,7 +295,10 @@ impl BattleSimulation {
             boss_phases_triggered: std::collections::HashSet::new(),
             active_dialogue: None,
             rng,
-        }
+        };
+        let mut init_events = Vec::new();
+        sim.apply_everlasting_skills_for_all(&mut init_events);
+        sim
     }
 
     pub fn dismiss_dialogue(&mut self) {
@@ -665,8 +693,10 @@ impl BattleSimulation {
             let init_atb = initial_atb_progress(&self.catalog.formulas, &mut self.rng);
             let id = self.next_combatant_id;
             self.next_combatant_id += 1;
-            self.combatants
-                .push(Combatant::from_monster(id, slot, def, init_atb));
+            let mut monster = Combatant::from_monster(id, slot, def, init_atb);
+            enroll_monster_passive_skills(&mut monster, &self.gameplay);
+            self.combatants.push(monster);
+            self.apply_everlasting_skills_for(id, events);
             spawned += 1;
         }
 
@@ -712,6 +742,18 @@ impl BattleSimulation {
 
         if attacker.side == CombatSide::Player {
             self.prize_tracker.record(PrizeCategory::PhysicalAtk);
+        }
+
+        // `ESTT_ON_ATTACK` (14): skills / active statuses on attacker that fire on attacking
+        // (e.g. `17008` ThunderPoison: -15% HP to self when attacking).
+        self.fire_triggers_for(
+            attacker_id,
+            super::skills::ESTT_ON_ATTACK,
+            attacker_id,
+            events,
+        );
+        if !self.combatant(attacker_id).is_some_and(Combatant::alive) {
+            return Ok(());
         }
 
         let hit = roll_hit(
@@ -819,51 +861,35 @@ impl BattleSimulation {
             reflect_damage: dmg_out.reflect_damage,
         });
 
-        // Trigger equipped weapon/forged on-attack skills (`trigger == 3`).
-        if !attacker.equip_skills.is_empty() {
-            let atk_skills = attacker.equip_skills.clone();
-            for sid in atk_skills {
-                if self
-                    .gameplay
-                    .skills
-                    .get(&sid)
-                    .is_some_and(|s| s.trigger == 3)
-                {
-                    execute_skill_chain(
-                        self,
-                        attacker_id,
-                        sid,
-                        None,
-                        0.0,
-                        &[effective_target_id],
-                        events,
-                        0,
-                    );
-                }
-            }
-        }
-        // Trigger equipped armor on-hit-taken skills (`trigger == 4`) if target survived.
-        if !target_died && dmg_out.target_damage > 0 && !target.equip_skills.is_empty() {
-            let def_skills = target.equip_skills.clone();
-            for sid in def_skills {
-                if self
-                    .gameplay
-                    .skills
-                    .get(&sid)
-                    .is_some_and(|s| s.trigger == 4)
-                {
-                    execute_skill_chain(
-                        self,
-                        effective_target_id,
-                        sid,
-                        None,
-                        0.0,
-                        &[effective_target_id],
-                        events,
-                        0,
-                    );
-                }
-            }
+        // Trigger equipped/innate `ESTT_HIT_TARGET` (4) on target and
+        // `ESTT_HIT_TARGET_FOR_SELF` (13) on attacker (`pal4_dump.exe` `0x0050e8f0`).
+        self.fire_triggers_for(
+            attacker_id,
+            super::skills::ESTT_HIT_TARGET,
+            effective_target_id,
+            events,
+        );
+        self.fire_triggers_for(
+            attacker_id,
+            super::skills::ESTT_HIT_TARGET_FOR_SELF,
+            attacker_id,
+            events,
+        );
+        // Trigger equipped/innate `ESTT_HITTED` (3) on self and
+        // `ESTT_HITTED_AND_REACT` (12) retaliating against attacker if target survived.
+        if !target_died && dmg_out.target_damage > 0 {
+            self.fire_triggers_for(
+                effective_target_id,
+                super::skills::ESTT_HITTED,
+                effective_target_id,
+                events,
+            );
+            self.fire_triggers_for(
+                effective_target_id,
+                super::skills::ESTT_HITTED_AND_REACT,
+                attacker_id,
+                events,
+            );
         }
 
         // Counterpunch check if target survived.
@@ -1069,6 +1095,7 @@ impl BattleSimulation {
         outgoing.defending = false;
 
         self.reserve.push(moved_to_reserve);
+        self.apply_everlasting_skills_for(actor_id, events);
         events.push(CombatEvent::MemberSwapped {
             slot,
             out_role,
@@ -1289,6 +1316,23 @@ impl BattleSimulation {
     }
 
     fn tick_actor_statuses(&mut self, actor_id: CombatantId, events: &mut Vec<CombatEvent>) {
+        // Fire per-bout (`ESTT_BOUT` == 6) equipment/innate skills (e.g. `7067` +10% HP/turn,
+        // boss conditional transform `9125` / minion dismissal `9126`).
+        let bout_skills: Vec<i32> = self
+            .combatant(actor_id)
+            .map(|c| c.equip_skills.clone())
+            .unwrap_or_default();
+        for sid in bout_skills {
+            if self
+                .gameplay
+                .skills
+                .get(&sid)
+                .is_some_and(|s| s.trigger == super::skills::ESTT_BOUT)
+            {
+                execute_skill_chain(self, actor_id, sid, None, 0.0, &[actor_id], events, 1);
+            }
+        }
+
         let mut expired = Vec::new();
         let mut periodic_deltas = Vec::new();
         if let Some(c) = self.combatant_mut(actor_id) {
@@ -1325,6 +1369,135 @@ impl BattleSimulation {
                 target: actor_id,
                 kind,
             });
+        }
+    }
+
+    pub(super) fn apply_everlasting_skills_for_all(&mut self, events: &mut Vec<CombatEvent>) {
+        let ids: Vec<CombatantId> = self
+            .combatants
+            .iter()
+            .filter(|c| c.alive())
+            .map(|c| c.id)
+            .collect();
+        for id in ids {
+            self.apply_everlasting_skills_for(id, events);
+        }
+    }
+
+    pub(super) fn apply_everlasting_skills_for(
+        &mut self,
+        actor_id: CombatantId,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        let skills: Vec<i32> = self
+            .combatant(actor_id)
+            .map(|c| c.equip_skills.clone())
+            .unwrap_or_default();
+        for sid in skills {
+            if self
+                .gameplay
+                .skills
+                .get(&sid)
+                .is_some_and(|s| s.trigger == super::skills::ESTT_EVER_LASTING)
+            {
+                execute_skill_chain(self, actor_id, sid, None, 0.0, &[actor_id], events, 1);
+            }
+        }
+    }
+
+    /// Fires all `equip_skills` and active `statuses` on `owner_id` whose `Skill.TRIGER` equals
+    /// `trigger`, applying them to `target_id`.
+    pub(super) fn fire_triggers_for(
+        &mut self,
+        owner_id: CombatantId,
+        trigger: i32,
+        target_id: CombatantId,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        let Some(owner) = self.combatant(owner_id) else {
+            return;
+        };
+        let equip_skills = owner.equip_skills.clone();
+        let status_skills: Vec<i32> = owner.statuses.iter().map(|s| s.skill_id).collect();
+
+        for sid in equip_skills {
+            if self
+                .gameplay
+                .skills
+                .get(&sid)
+                .is_some_and(|s| s.trigger == trigger)
+            {
+                execute_skill_chain(self, owner_id, sid, None, 0.0, &[target_id], events, 1);
+            }
+        }
+        for sid in status_skills {
+            if sid > 0
+                && self
+                    .gameplay
+                    .skills
+                    .get(&sid)
+                    .is_some_and(|s| s.trigger == trigger)
+            {
+                super::skills::execute_triggered_status_skill(
+                    self,
+                    owner_id,
+                    sid,
+                    &[target_id],
+                    events,
+                );
+            }
+        }
+    }
+
+    /// Fires magic-hit reactive triggers on `target_id` after taking non-lethal elemental magic
+    /// damage from `caster_id`: `ESTT_HITTED_BY_MAGIC` (0), `ESTT_HITTED_BY_<ELEMENT>` (7..=11),
+    /// `ESTT_HITTED` (3), and `ESTT_HITTED_AND_REACT` (12).
+    pub(super) fn fire_magic_hit_triggers(
+        &mut self,
+        caster_id: CombatantId,
+        target_id: CombatantId,
+        element: usize,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        self.fire_triggers_for(
+            target_id,
+            super::skills::ESTT_HITTED_BY_MAGIC,
+            target_id,
+            events,
+        );
+        if let Some(elem_trigger) = super::skills::hitted_by_element_trigger(element) {
+            self.fire_triggers_for(target_id, elem_trigger, target_id, events);
+        }
+        self.fire_triggers_for(target_id, super::skills::ESTT_HITTED, target_id, events);
+        self.fire_triggers_for(
+            target_id,
+            super::skills::ESTT_HITTED_AND_REACT,
+            caster_id,
+            events,
+        );
+    }
+}
+
+/// Enrolls any monster innate passive/triggered skills from `Monster.MONSTER_MAGIC_1..5`
+/// (`Magic.AI_CMD_TYPE == 3` `EACT_PASSIVE` or `attached_skill` with `trigger != ESTT_USE`)
+/// into `monster.equip_skills`.
+pub(super) fn enroll_monster_passive_skills(monster: &mut Combatant, gameplay: &GameplayCatalog) {
+    const EACT_PASSIVE: i32 = 3;
+    for &magic_id in &monster.magics {
+        let Some(magic) = gameplay.magics.get(&magic_id) else {
+            continue;
+        };
+        let sid = magic.attached_skill;
+        if sid <= 0 {
+            continue;
+        }
+        let is_passive = magic.ai_cmd_type == EACT_PASSIVE
+            || gameplay
+                .skills
+                .get(&sid)
+                .is_some_and(|s| s.trigger != super::skills::ESTT_USE);
+        if is_passive && !monster.equip_skills.contains(&sid) {
+            monster.equip_skills.push(sid);
         }
     }
 }
@@ -1456,5 +1629,268 @@ mod tests {
         sim.run_quick_combat(500);
         assert_eq!(sim.outcome(), BattleOutcome::Victory);
         assert!(sim.config.quick_combat);
+    }
+
+    fn make_skill(
+        trigger: i32,
+        function: i32,
+        duration: i32,
+        status: i32,
+        parameters: [f32; 9],
+    ) -> crate::openpal4::gameplay::SkillDefinition {
+        crate::openpal4::gameplay::SkillDefinition {
+            kind: 0,
+            trigger,
+            function,
+            duration,
+            status,
+            mutex: 0,
+            attached: 0,
+            parameters,
+        }
+    }
+
+    #[test]
+    fn estt_triggers_fire_in_exact_original_direction() {
+        use super::super::skills::*;
+        use crate::openpal4::combat::state::ActiveStatus;
+        let mut gameplay = GameplayCatalog::default();
+        // 7001: ESTT_HIT_TARGET (4) -> heal -50 (damage) to target via 9118
+        gameplay.skills.insert(
+            7001,
+            make_skill(
+                ESTT_HIT_TARGET,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -50.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // 7016: ESTT_HIT_TARGET_FOR_SELF (13) -> +30 HP to attacker via 9118
+        gameplay.skills.insert(
+            7016,
+            make_skill(
+                ESTT_HIT_TARGET_FOR_SELF,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, 30.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // 7018: ESTT_HITTED (3) -> +25 HP to target (self) when hit
+        gameplay.skills.insert(
+            7018,
+            make_skill(
+                ESTT_HITTED,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, 25.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // 7039: ESTT_HITTED_AND_REACT (12) -> -40 HP retaliating against attacker
+        gameplay.skills.insert(
+            7039,
+            make_skill(
+                ESTT_HITTED_AND_REACT,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -40.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // 17008: ESTT_ON_ATTACK (14) -> -15% max HP to attacker when attacking
+        gameplay.skills.insert(
+            17008,
+            make_skill(
+                ESTT_ON_ATTACK,
+                9118,
+                5,
+                9,
+                [1.0, 0.0, 0.0, 2.0, -0.15, 4.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // 7067: ESTT_BOUT (6) -> +10% max HP on turn start
+        gameplay.skills.insert(
+            7067,
+            make_skill(
+                ESTT_BOUT,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, 0.10, 4.0, 0.0, 0.0, 0.0],
+            ),
+        );
+
+        let mut player = make_combatant(0, CombatSide::Player, 100, 1000, 50);
+        player.hp = 800;
+        player.atb_progress = 1.0;
+        player.equip_skills = vec![7001, 7016, 7067];
+        player.statuses.push(ActiveStatus {
+            skill_id: 17008,
+            status_id: 9,
+            kind: StatusKind::ThunderPoison,
+            remaining_turns: 3,
+            ..Default::default()
+        });
+
+        let mut enemy = make_combatant(1, CombatSide::Enemy, 10, 2000, 10);
+        enemy.equip_skills = vec![7018, 7039];
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(CombatCatalog::default()),
+            vec![player, enemy],
+            BattleConfig::default(),
+        );
+        let _events = sim.tick(0.01);
+        let atk_events = sim
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        // ESTT_BOUT (7067) healed player +100 HP on turn completion.
+        assert!(atk_events.iter().any(|e| matches!(
+            e,
+            CombatEvent::HpChanged {
+                target: 0,
+                delta: 100,
+                ..
+            }
+        )));
+        // ESTT_ON_ATTACK (17008) dealt -150 HP to player; ESTT_HIT_TARGET_FOR_SELF (7016) healed
+        // +30 HP to player; ESTT_HITTED_AND_REACT (7039) dealt -40 HP to player.
+        assert!(atk_events.iter().any(|e| matches!(
+            e,
+            CombatEvent::HpChanged {
+                target: 0,
+                delta: -150,
+                ..
+            }
+        )));
+        assert!(atk_events.iter().any(|e| matches!(
+            e,
+            CombatEvent::HpChanged {
+                target: 0,
+                delta: 30,
+                ..
+            }
+        )));
+        assert!(atk_events.iter().any(|e| matches!(
+            e,
+            CombatEvent::HpChanged {
+                target: 0,
+                delta: -40,
+                ..
+            }
+        )));
+        // ESTT_HIT_TARGET (7001) dealt -50 HP to enemy; ESTT_HITTED (7018) healed +25 HP to enemy.
+        assert!(atk_events.iter().any(|e| matches!(
+            e,
+            CombatEvent::HpChanged {
+                target: 1,
+                delta: -50,
+                ..
+            }
+        )));
+        assert!(atk_events.iter().any(|e| matches!(
+            e,
+            CombatEvent::HpChanged {
+                target: 1,
+                delta: 25,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn skill_9125_9126_and_9133_match_original_semantics() {
+        use super::super::skills::*;
+        let mut gameplay = GameplayCatalog::default();
+        // 9125: transform only when hp/max_hp <= 0.5 into monster 2601 (in p[2])
+        gameplay.skills.insert(
+            7715,
+            make_skill(
+                ESTT_BOUT,
+                9125,
+                0,
+                0,
+                [0.0, 0.5, 2601.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // 9126: dismiss allied minions with monster_id == 2602 when bout_count == 1
+        gameplay.skills.insert(
+            7749,
+            make_skill(
+                ESTT_BOUT,
+                9126,
+                0,
+                0,
+                [1.0, 1.0, 2602.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // 9133: pick randomly across p[1..=8] (put child skill in p[2] to prove p[1] isn't the only slot)
+        gameplay.skills.insert(
+            7061,
+            make_skill(
+                ESTT_USE,
+                9133,
+                0,
+                0,
+                [1.0, 0.0, 17161.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        gameplay.skills.insert(
+            17161,
+            make_skill(
+                ESTT_USE,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -77.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            2601,
+            super::super::catalog::MonsterDefinition {
+                id: 2601,
+                name: "BossPhase2".to_string(),
+                model: "B2".to_string(),
+                ..Default::default()
+            },
+        );
+
+        let player = make_combatant(0, CombatSide::Player, 10, 500, 10);
+        let mut boss = make_combatant(1, CombatSide::Enemy, 100, 1000, 30);
+        boss.monster_id = Some(2600);
+        boss.hp = 800; // > 50% -> 9125 must NOT fire yet
+        let mut minion = make_combatant(2, CombatSide::Enemy, 10, 200, 10);
+        minion.monster_id = Some(2602);
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(catalog),
+            vec![player, boss, minion],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        // 9125 should NOT transform when HP is 80% (> 50%).
+        sim.apply_skill_chain(1, 7715, None, 0.0, &[1], &mut events);
+        assert_eq!(sim.combatant(1).unwrap().monster_id, Some(2600));
+
+        // Drop HP to 40% -> 9125 transforms boss to 2601.
+        sim.combatant_mut(1).unwrap().hp = 400;
+        sim.apply_skill_chain(1, 7715, None, 0.0, &[1], &mut events);
+        assert_eq!(sim.combatant(1).unwrap().monster_id, Some(2601));
+        assert_eq!(sim.combatant(1).unwrap().name, "BossPhase2");
+
+        // 9126 kills allied minion 2602 (not boss).
+        sim.apply_skill_chain(1, 7749, None, 0.0, &[1], &mut events);
+        assert!(sim.combatant(1).unwrap().alive());
+        assert!(!sim.combatant(2).unwrap().alive());
+
+        // 9133 picks child skill from p[2] (17161) and deals -77 HP to player.
+        sim.apply_skill_chain(1, 7061, None, 0.0, &[0], &mut events);
+        assert_eq!(sim.combatant(0).unwrap().hp, 423);
     }
 }

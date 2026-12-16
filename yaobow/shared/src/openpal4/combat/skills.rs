@@ -13,6 +13,35 @@ use super::state::{
     StatusKind,
 };
 
+/// Exact `Skill.TRIGER` (`ESTT_*`) enum from `pal4_dump.exe` (`0x0050e8f0..0x0050ec63`).
+pub const ESTT_HITTED_BY_MAGIC: i32 = 0;
+pub const ESTT_EVER_LASTING: i32 = 1;
+pub const ESTT_USE: i32 = 2;
+pub const ESTT_HITTED: i32 = 3;
+pub const ESTT_HIT_TARGET: i32 = 4;
+pub const ESTT_RESERVED: i32 = 5;
+pub const ESTT_BOUT: i32 = 6;
+pub const ESTT_HITTED_BY_WATER: i32 = 7;
+pub const ESTT_HITTED_BY_FIRE: i32 = 8;
+pub const ESTT_HITTED_BY_THUNDER: i32 = 9;
+pub const ESTT_HITTED_BY_AIR: i32 = 10;
+pub const ESTT_HITTED_BY_EARTH: i32 = 11;
+pub const ESTT_HITTED_AND_REACT: i32 = 12;
+pub const ESTT_HIT_TARGET_FOR_SELF: i32 = 13;
+pub const ESTT_ON_ATTACK: i32 = 14;
+
+/// Maps element index (`0..=4`: Water, Fire, Thunder, Air, Earth) to its `ESTT_HITTED_BY_*` trigger.
+pub fn hitted_by_element_trigger(element: usize) -> Option<i32> {
+    match element {
+        0 => Some(ESTT_HITTED_BY_WATER),
+        1 => Some(ESTT_HITTED_BY_FIRE),
+        2 => Some(ESTT_HITTED_BY_THUNDER),
+        3 => Some(ESTT_HITTED_BY_AIR),
+        4 => Some(ESTT_HITTED_BY_EARTH),
+        _ => None,
+    }
+}
+
 /// Maps `Pal4db.db::Skill.STATUS_ID` to a canonical `StatusKind`.
 pub fn status_kind_from_id(status_id: i32) -> StatusKind {
     match status_id {
@@ -470,12 +499,11 @@ fn execute_single_skill(
                     }
                     let next_id = sim.combatants.iter().map(|c| c.id).max().unwrap_or(0) + 1;
                     let init_atb = initial_atb_progress(&sim.catalog.formulas, &mut sim.rng);
-                    sim.combatants.push(Combatant::from_monster(
-                        next_id,
-                        current_enemies,
-                        &def,
-                        init_atb,
-                    ));
+                    let mut monster =
+                        Combatant::from_monster(next_id, current_enemies, &def, init_atb);
+                    super::battle::enroll_monster_passive_skills(&mut monster, &sim.gameplay);
+                    sim.combatants.push(monster);
+                    sim.apply_everlasting_skills_for(next_id, events);
                     spawned_ids.push(next_id);
                 }
             }
@@ -524,11 +552,17 @@ fn execute_single_skill(
                     &mut sim.rng,
                 );
                 if tgt.has_status(StatusKind::ReflectMagic) {
-                    sim.apply_damage(caster_id, out.target_damage, Some(tid), events);
+                    let died = sim.apply_damage(caster_id, out.target_damage, Some(tid), events);
+                    if depth == 0 && !died && out.target_damage > 0 {
+                        sim.fire_magic_hit_triggers(tid, caster_id, elem, events);
+                    }
                 } else {
-                    sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
+                    let died = sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
                     if out.reflect_damage > 0 {
                         sim.apply_damage(caster_id, out.reflect_damage, Some(tid), events);
+                    }
+                    if depth == 0 && !died && out.target_damage > 0 {
+                        sim.fire_magic_hit_triggers(caster_id, tid, elem, events);
                     }
                 }
             }
@@ -562,13 +596,19 @@ fn execute_single_skill(
             }
         }
 
-        // 9118: Direct HP/MP/Rage recovery, revival, or periodic poison (`pal4_dump.exe` `0x57fbe0`).
+        // 9118: Direct HP/MP/Rage recovery, revival, or periodic/triggered poison (`pal4_dump.exe` `0x57fbe0`).
         9118 => {
             let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
-            // If `duration > 0` and `status > 0`, this is a periodic HoT/DoT status (e.g. `7046` 火毒).
+            // If `duration > 0` and `status > 0`, attach a timed status (`ESTT_BOUT` ticks per
+            // turn; `ESTT_ON_ATTACK` / `ESTT_HITTED_BY_*` attach with `periodic_hp_ratio = 0.0`
+            // and fire their direct delta when that trigger event occurs).
             if skill.duration > 0 && skill.status > 0 {
                 let kind = status_kind_from_id(skill.status);
-                let ratio = if p[3] < 0.0 { p[3] } else { p[4] };
+                let ratio = if skill.trigger == ESTT_BOUT {
+                    if p[3] < 0.0 { p[3] } else { p[4] }
+                } else {
+                    0.0
+                };
                 for &tid in targets {
                     let Some(tgt_snap) = sim.combatant(tid).cloned() else {
                         continue;
@@ -595,59 +635,7 @@ fn execute_single_skill(
                 return;
             }
 
-            for &tid in targets {
-                if !sim.rng.chance(prob) {
-                    continue;
-                }
-                for start in [3, 6] {
-                    let stat_code = p[start] as i32;
-                    let amount = p[start + 1];
-                    let proportional = p[start + 2] == 4.0;
-                    if stat_code == 0 || amount == 0.0 {
-                        continue;
-                    }
-                    if let Some(tgt) = sim.combatant_mut(tid) {
-                        let was_dead = tgt.hp <= 0;
-                        if stat_code == 2 {
-                            // HP recovery or revival (if skill.kind == 3 or amount > 0 on dead ally)
-                            if was_dead && amount <= 0.0 {
-                                continue;
-                            }
-                            let delta = if proportional {
-                                (tgt.stats.max_hp as f32 * amount).round() as i32
-                            } else {
-                                amount.round() as i32
-                            };
-                            let applied = tgt.apply_hp_delta(delta);
-                            let new_hp = tgt.hp;
-                            let is_player = tgt.side == CombatSide::Player;
-                            events.push(CombatEvent::HpChanged {
-                                target: tid,
-                                delta: applied,
-                                new_hp,
-                            });
-                            if was_dead && new_hp > 0 && is_player {
-                                sim.prize_tracker.record(PrizeCategory::Revive);
-                            }
-                        } else if stat_code == 6 && tgt.alive() {
-                            let delta = if proportional {
-                                (tgt.stats.max_mp as f32 * amount).round() as i32
-                            } else {
-                                amount.round() as i32
-                            };
-                            let applied = tgt.apply_mp_delta(delta);
-                            events.push(CombatEvent::MpChanged {
-                                target: tid,
-                                delta: applied,
-                                new_mp: tgt.mp,
-                            });
-                        } else if stat_code == 4 && tgt.alive() {
-                            let delta = amount.round() as i32;
-                            tgt.add_rage(delta);
-                        }
-                    }
-                }
-            }
+            apply_9118_direct(sim, skill, targets, events);
         }
 
         // 9119: Pick random child skill from `p[1..=5]`.
@@ -706,9 +694,14 @@ fn execute_single_skill(
             }
         }
 
-        // 9125 / 9126: Boss elemental/phase shift (`五灵空转`).
-        9125 | 9126 => {
-            let candidates: Vec<i32> = p[2..=5]
+        // 9125: Conditional boss/monster transform (`pal4_dump.exe` `0x0057ff30`).
+        // `p[0]` mode: 0 => `cur_hp / max_hp <= p[1]`; 1 => `bout_count == p[1]`;
+        // 2 (else) => `bout_count % max(1, p[1]) == 0`. Randomly picks from non-zero `p[2..=8]`.
+        9125 => {
+            if !check_transform_condition(&caster, sim.bout_count, p[0] as i32, p[1]) {
+                return;
+            }
+            let candidates: Vec<i32> = p[2..=8]
                 .iter()
                 .map(|&v| v as i32)
                 .filter(|&id| id > 0)
@@ -719,6 +712,10 @@ fn execute_single_skill(
                 if let Some(def) = sim.catalog.monsters.get(&new_monster_id).cloned() {
                     if let Some(c) = sim.combatant_mut(caster_id) {
                         c.monster_id = Some(def.id);
+                        c.name = def.name.clone();
+                        c.model = def.model.clone();
+                        c.ai_type = def.ai_type;
+                        c.magics = def.magics.iter().copied().filter(|&m| m > 0).collect();
                         c.stats.efe = [
                             def.stats.integer("EFE_WATER"),
                             def.stats.integer("EFE_FIRE"),
@@ -728,6 +725,37 @@ fn execute_single_skill(
                         ];
                     }
                 }
+            }
+        }
+
+        // 9126: Conditional allied-minion dismissal / kill (`pal4_dump.exe` `0x00580090`).
+        // Uses the same `p[0]`/`p[1]` condition as `9125`, then kills every alive allied
+        // combatant whose `monster_id` appears in `p[2..=8]`.
+        9126 => {
+            if !check_transform_condition(&caster, sim.bout_count, p[0] as i32, p[1]) {
+                return;
+            }
+            let target_monster_ids: Vec<i32> = p[2..=8]
+                .iter()
+                .map(|&v| v as i32)
+                .filter(|&id| id > 0)
+                .collect();
+            if target_monster_ids.is_empty() {
+                return;
+            }
+            let victims: Vec<(CombatantId, i32)> = sim
+                .combatants
+                .iter()
+                .filter(|c| {
+                    c.side == caster.side
+                        && c.alive()
+                        && c.monster_id
+                            .is_some_and(|mid| target_monster_ids.contains(&mid))
+                })
+                .map(|c| (c.id, c.hp))
+                .collect();
+            for (vid, lethal_hp) in victims {
+                sim.apply_damage(vid, lethal_hp, Some(caster_id), events);
             }
         }
 
@@ -784,15 +812,21 @@ fn execute_single_skill(
         // 9132: VFX/animation marker no-op (chains via `ATTACHED_SKILL`).
         9132 => {}
 
-        // 9133: Probabilistic child skill trigger (`p[0]` prob, `p[1]` child skill ID).
+        // 9133: Probabilistic random child skill (`pal4_dump.exe` `0x005803f0`).
+        // Rolls `p[0]` probability, then picks uniformly among all non-zero IDs in `p[1..=8]`.
         9133 => {
             let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
-            let child = p[1] as i32;
-            if child > 0 && sim.rng.chance(prob) {
+            let choices: Vec<i32> = p[1..=8]
+                .iter()
+                .map(|&v| v as i32)
+                .filter(|&id| id > 0)
+                .collect();
+            if !choices.is_empty() && sim.rng.chance(prob) {
+                let idx = (sim.rng.next_u32() as usize) % choices.len();
                 execute_skill_chain(
                     sim,
                     caster_id,
-                    child,
+                    choices[idx],
                     element_hint,
                     hit_extra,
                     targets,
@@ -862,6 +896,116 @@ fn execute_single_skill(
         }
 
         _ => {}
+    }
+}
+
+fn check_transform_condition(
+    caster: &Combatant,
+    bout_count: u32,
+    mode: i32,
+    threshold: f32,
+) -> bool {
+    match mode {
+        0 => {
+            if caster.stats.max_hp <= 0 {
+                false
+            } else {
+                (caster.hp.max(0) as f32) / (caster.stats.max_hp as f32) <= threshold
+            }
+        }
+        1 => bout_count as i32 == threshold as i32,
+        _ => {
+            let period = (threshold as i32).max(1);
+            (bout_count as i32) % period == 0
+        }
+    }
+}
+
+/// Directly executes a `9118` skill's HP/MP/Rage delta without re-attaching a timed status.
+/// Used both for instant `9118` skills and when a timed triggered status (`ESTT_ON_ATTACK`,
+/// `ESTT_HITTED_BY_*`) fires its effect.
+pub(super) fn apply_9118_direct(
+    sim: &mut BattleSimulation,
+    skill: &SkillDefinition,
+    targets: &[CombatantId],
+    events: &mut Vec<CombatEvent>,
+) {
+    let p = &skill.parameters;
+    let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+    for &tid in targets {
+        if !sim.rng.chance(prob) {
+            continue;
+        }
+        for start in [3, 6] {
+            let stat_code = p[start] as i32;
+            let amount = p[start + 1];
+            let proportional = p[start + 2] == 4.0;
+            if stat_code == 0 || amount == 0.0 {
+                continue;
+            }
+            if let Some(tgt) = sim.combatant_mut(tid) {
+                let was_dead = tgt.hp <= 0;
+                if stat_code == 2 {
+                    if was_dead && amount <= 0.0 {
+                        continue;
+                    }
+                    let delta = if proportional {
+                        (tgt.stats.max_hp as f32 * amount).round() as i32
+                    } else {
+                        amount.round() as i32
+                    };
+                    if delta < 0 {
+                        sim.apply_damage(tid, -delta, None, events);
+                    } else {
+                        let applied = tgt.apply_hp_delta(delta);
+                        let new_hp = tgt.hp;
+                        let is_player = tgt.side == CombatSide::Player;
+                        events.push(CombatEvent::HpChanged {
+                            target: tid,
+                            delta: applied,
+                            new_hp,
+                        });
+                        if was_dead && new_hp > 0 && is_player {
+                            sim.prize_tracker.record(PrizeCategory::Revive);
+                        }
+                    }
+                } else if stat_code == 6 && tgt.alive() {
+                    let delta = if proportional {
+                        (tgt.stats.max_mp as f32 * amount).round() as i32
+                    } else {
+                        amount.round() as i32
+                    };
+                    let applied = tgt.apply_mp_delta(delta);
+                    events.push(CombatEvent::MpChanged {
+                        target: tid,
+                        delta: applied,
+                        new_mp: tgt.mp,
+                    });
+                } else if stat_code == 4 && tgt.alive() {
+                    let delta = amount.round() as i32;
+                    tgt.add_rage(delta);
+                }
+            }
+        }
+    }
+}
+
+/// Fires a triggered skill already attached as an active status (e.g. `17008` ThunderPoison on
+/// `ESTT_ON_ATTACK`, or `7696`/`7697` on `ESTT_HITTED_BY_WATER`).
+pub(super) fn execute_triggered_status_skill(
+    sim: &mut BattleSimulation,
+    caster_id: CombatantId,
+    skill_id: i32,
+    targets: &[CombatantId],
+    events: &mut Vec<CombatEvent>,
+) {
+    let Some(skill) = sim.gameplay.skills.get(&skill_id).cloned() else {
+        return;
+    };
+    if skill.function == 9118 {
+        apply_9118_direct(sim, &skill, targets, events);
+    } else {
+        execute_skill_chain(sim, caster_id, skill_id, None, 0.0, targets, events, 1);
     }
 }
 

@@ -227,7 +227,7 @@ pub struct MonsterImmunities {
     pub mortal: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MonsterDefinition {
     pub id: i32,
     pub name: String,
