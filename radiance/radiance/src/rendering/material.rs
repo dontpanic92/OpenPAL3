@@ -2,7 +2,7 @@ use image::ImageFormat;
 
 use crate::rendering::texture::TextureStore;
 
-use super::{ShaderProgram, sampler::SamplerDef, texture::TextureDef};
+use super::{sampler::SamplerDef, texture::TextureDef, ShaderProgram};
 use std::{io::Read, sync::Arc};
 
 /// Color-blend mode for a material. Today every variant maps to a distinct
@@ -689,8 +689,9 @@ impl GrassMaterialDef {
     }
 }
 
-/// `name` plus its raw `.dds`/`.tga` bytes (decoded opaque — terrain
-/// texture alpha is non-coverage detail data).
+/// `name` plus its raw `.dds`/`.tga` bytes (decoded **raw** so RGB is never
+/// premultiplied and the `.dds` alpha channel — PAL5's per-texel specular
+/// gloss mask — survives intact).
 pub struct TerrainLayer {
     pub name: String,
     pub data: Option<Vec<u8>>,
@@ -698,7 +699,7 @@ pub struct TerrainLayer {
 
 /// Builds a PAL5 terrain multi-layer splat material
 /// ([`ShaderProgram::TerrainSplat`]). Blends up to four ground textures
-/// per-texel by a weight atlas, with dynamic Lambert lighting.
+/// per-texel by a weight atlas, with dynamic Lambert + Phong specular lighting.
 pub struct TerrainSplatMaterialDef;
 impl TerrainSplatMaterialDef {
     /// * `debug_name` — material/cache disambiguator (e.g. the block name).
@@ -721,9 +722,10 @@ impl TerrainSplatMaterialDef {
         let mut textures: Vec<Arc<TextureDef>> = layers
             .into_iter()
             .map(|layer| {
-                // Terrain ground textures: opaque load (ignore their
-                // non-coverage alpha; never premultiply -> no darkening).
-                TextureStore::get_or_update_opaque(&layer.name, || decode_texture_data(layer.data))
+                // Terrain ground textures: raw load so RGB is never
+                // premultiplied and DXT5 alpha (PAL5's specular gloss mask)
+                // is preserved verbatim for `terrain_splat.frag`.
+                TextureStore::get_or_update_raw(&layer.name, || decode_texture_data(layer.data))
             })
             .collect();
         // Weight atlas: raw load so R/G/B/A weights survive intact.
@@ -772,7 +774,7 @@ impl TerrainSplatMaterialDef {
         let mut textures: Vec<Arc<TextureDef>> = layer_names
             .into_iter()
             .map(|name| {
-                TextureStore::get_or_update_opaque(name, || decode_texture_data(load_layer(name)))
+                TextureStore::get_or_update_raw(name, || decode_texture_data(load_layer(name)))
             })
             .collect();
         textures.push(weight_atlas);

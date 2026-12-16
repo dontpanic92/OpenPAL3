@@ -4,11 +4,14 @@
 // PAL5 terrain splat — fragment stage.
 //
 // Composites up to four terrain textures per-texel by a weight atlas using the
-// original engine's LINEAR WEIGHTED SUM (reverse-engineered from the shipped
-// `terra{N}.psh`): `color = Σ_i tex_i(tileUV) * weight_i`. Unused slots carry
-// zero weight; an overlay patch's active-layer weights sum to ~1, and an
-// untextured patch is full weight on slot 0 (its base ground). Then applies the
-// same dynamic Lambert lighting as `actor_lit.frag`.
+// original engine's LINEAR WEIGHTED SUM across all four RGBA channels
+// (reverse-engineered from shipped `terra.vsh`, `terra4.psh`, `terra_sm4p.vsh`,
+// and `terra4_sm4p.psh`, verified against RenderDoc captures):
+//   blended = Σ_i tex_i(tileUV) * weight_i
+// `blended.rgb` is the ground albedo; `blended.a` is the per-texel specular
+// gloss mask stored in PAL5's DXT5 terrain textures. Unused slots carry zero
+// weight; an overlay patch's active-layer weights sum to ~1, and an untextured
+// patch is full weight on slot 0 (its base ground).
 //
 // Texture bindings (set 2, `texSampler[5]`):
 //   texSampler[0..3] = terrain-texture layers for slots 0..3 (unused slots
@@ -17,9 +20,10 @@
 //   texSampler[4]    = per-block weight atlas; RGBA = slots 0,1,2,3 weights
 //
 // The weight atlas is sampled with the per-block UV (`fragAtlasUV`); the
-// terrain textures tile in world space (UV derived from `fragWorldPos`).
-// All terrain textures are loaded straight/opaque (no premultiply), so the
-// blended color is correct ground color.
+// terrain textures tile in world space with transposed `(z, x)` orientation
+// (`u = worldZ / 160, v = worldX / 160`, 2×2 repeats per 320-unit patch).
+// All terrain textures are loaded raw (unpremultiplied RGBA) so both RGB albedo
+// and the `.dds` alpha gloss channel survive intact.
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -89,29 +93,58 @@ float sunVisibility(vec3 worldPos) {
 }
 
 void main() {
-    // World-tiled UV for the ground textures (one repeat per `uv_xform.xy`
-    // world units).
-    vec2 tileUV = fragWorldPos.xz * mat.uv_xform.xy;
+    // PAL5 terrain vertices assign uv1 = (worldZ / 160, worldX / 160)
+    // (2×2 repeats per 320-unit patch, transposed relative to world XZ).
+    vec2 tileUV = fragWorldPos.zx * mat.uv_xform.xy;
 
     // Per-texel layer weights: r/g/b/a = overlay palette slot 0/1/2/3.
     vec4 w = texture(texSampler[4], fragAtlasUV);
 
-    // Faithful to the original `terra{N}.psh` (reverse-engineered from the
-    // shipped shaders): terrain is a LINEAR WEIGHTED SUM of the up-to-four
-    // ground textures by the `.alp` blend weights —
-    //   color = Σ_i tex_i(tileUV) * weight_i
-    // Unused slots carry zero weight; for an overlay patch the weights sum to
-    // ~1 across its active layers, and an untextured patch is full weight on
-    // slot 0 (its base ground). No dominant-base/alpha-over.
-    vec3 t0 = texture(texSampler[0], tileUV).rgb;
-    vec3 t1 = texture(texSampler[1], tileUV).rgb;
-    vec3 t2 = texture(texSampler[2], tileUV).rgb;
-    vec3 t3 = texture(texSampler[3], tileUV).rgb;
-    vec3 col = t0 * w.r + t1 * w.g + t2 * w.b + t3 * w.a;
+    // Faithful to the original `terra4.psh` / `terra4_sm4p.psh`: terrain is a
+    // LINEAR WEIGHTED SUM of all four RGBA channels of the ground textures by
+    // the `.alp` blend weights:
+    //   blended = Σ_i tex_i(tileUV) * weight_i
+    // `blended.rgb` is albedo and `blended.a` is the per-texel specular gloss
+    // mask from PAL5's DXT5 terrain textures.
+    vec4 t0 = texture(texSampler[0], tileUV);
+    vec4 t1 = texture(texSampler[1], tileUV);
+    vec4 t2 = texture(texSampler[2], tileUV);
+    vec4 t3 = texture(texSampler[3], tileUV);
+    vec4 blended = t0 * w.r + t1 * w.g + t2 * w.b + t3 * w.a;
+    vec3 col = blended.rgb;
+    float gloss = blended.a;
 
-    // Dynamic Lambert lighting (mirrors actor_lit.frag).
     vec3 N = normalize(fragNormal);
     vec3 lit = perFrameUbo.ambient.rgb;
+
+    // Directional sun (parallel, no attenuation) + PAL5 terrain Phong specular.
+    // From `terra.vsh` / `terra4.psh` and live `kuangfengzhai` VS constants:
+    //   c6 = ambient, c7 = 0.6 * sunColor (diffuse), c9 = 0.5 * sunColor (specular)
+    //   spec = (N·L > 0 && R·V > 0) ? pow(R·V, 32.0) : 0.0
+    //   col  = col * (1.0 + c9 * spec * vis * gloss)   (modulates albedo before diffuse)
+    if (perFrameUbo.sunDir.w > 0.5) {
+        vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
+        float ndlS = max(dot(N, Ls), 0.0);
+        float visS = sunVisibility(fragWorldPos);
+        lit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
+
+        if (ndlS > 0.0 && gloss > 0.0) {
+            vec3 viewPos = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
+            vec3 viewDir = normalize(-viewPos);
+            vec3 viewLightDir = normalize((vec4(Ls, 0.0) * perFrameUbo.view).xyz);
+            vec3 viewNormal = normalize((vec4(N, 0.0) * perFrameUbo.view).xyz);
+            vec3 reflected = reflect(-viewLightDir, viewNormal);
+            float rdv = max(dot(reflected, viewDir), 0.0);
+            float spec = pow(rdv, 32.0);
+            vec3 specCol = perFrameUbo.sunColor.rgb * 0.5 * spec * visS;
+            col += col * specCol * gloss;
+        }
+    }
+    // Saturate ambient + directional sun to [0, 1] (matching D3D9 COLOR0
+    // saturation in `terra.vsh` / `terra4_sm4p.psh`), then add local point
+    // lights.
+    lit = clamp(lit, vec3(0.0), vec3(1.0));
+
     int count = int(perFrameUbo.ambient.w);
     for (int i = 0; i < count; i++) {
         vec3 d = perFrameUbo.lightPos[i].xyz - fragWorldPos;
@@ -129,18 +162,7 @@ void main() {
         lit += perFrameUbo.lightColor[i].rgb * ndl * atten;
     }
 
-    // Directional sun (parallel, no attenuation). Saturate total lighting to
-    // [0, 1] to match D3D9's 8-bit vertex-color (COLOR0) interpolator — e.g.
-    // kuangfengzhai's envinfo.env carries ambient ≈ 0.80 + sun = 1.0, which
-    // would otherwise blow out flat ground to 1.72x brightness.
-    if (perFrameUbo.sunDir.w > 0.5) {
-        vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
-        float ndlS = max(dot(N, Ls), 0.0);
-        lit += perFrameUbo.sunColor.rgb * ndlS * sunVisibility(fragWorldPos);
-    }
-    lit = clamp(lit, vec3(0.0), vec3(1.0));
-
-    outColor = vec4(col * lit * mat.tint.rgb, 1.0);
+    outColor = vec4(min(col * lit * mat.tint.rgb, vec3(1.0)), 1.0);
 
     // Linear distance fog (gated). Terrain is opaque (alpha 1), so this is a
     // plain blend toward the fog color by view-space depth. Mirrors

@@ -23,16 +23,16 @@
 //!   copied into one `1024×1024` weight atlas per block (one `64×64` tile per
 //!   patch). Weight on an **unused** slot (`texture id = -1`) is zeroed.
 //!
-//! The terrain textures are loaded **opaque** (their `.dds` alpha is
-//! non-coverage detail data; left as coverage it premultiplies the RGB
-//! toward black). The weight atlas is loaded **raw** so its four channels
-//! survive intact.
+//! The terrain textures are loaded **raw** so their RGB is never premultiplied
+//! and their `.dds` alpha channel (PAL5's per-texel specular gloss mask)
+//! survives intact. The weight atlas is also loaded **raw** so its four
+//! channels survive intact.
 
 use std::sync::Arc;
 
 use crosscom::ComRc;
-use fileformats::pal5::alp::{WEIGHT_EDGE, terrain_texture_name};
-use fileformats::pal5::mp::{CELL_WORLD_SIZE, MpFile, PATCH_WORLD_SIZE};
+use fileformats::pal5::alp::{terrain_texture_name, WEIGHT_EDGE};
+use fileformats::pal5::mp::{MpFile, CELL_WORLD_SIZE, PATCH_WORLD_SIZE};
 use image::{Rgba, RgbaImage};
 use radiance::comdef::IEntity;
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
@@ -54,10 +54,10 @@ const ATLAS_EDGE: usize = PATCHES_PER_BLOCK * WEIGHT_EDGE; // 1024
 /// Fallback base texture when a block has no valid footer texture id.
 const FALLBACK_TEXTURE: &str = "dibiao424.dds";
 
-/// World units per full repeat of each ground texture. PAL5 ground textures
-/// tile across the terrain; one repeat per 320-unit patch matches the
-/// original (each 512² texture then resolves to ~0.6 units/texel).
-const TEX_TILE_WORLD: f32 = PATCH_WORLD_SIZE;
+/// World units per full repeat of each ground texture. Verified from live
+/// PAL5 terrain vertex buffers: each 320-unit patch tiles ground textures
+/// 2×2 (`uv1 = (worldZ / 160, worldX / 160)`), i.e. 160 world units/repeat.
+const TEX_TILE_WORLD: f32 = PATCH_WORLD_SIZE * 0.5;
 
 /// Build the terrain entity for `map_name` from its decoded blocks. Returns
 /// `None` if no block produced geometry.
