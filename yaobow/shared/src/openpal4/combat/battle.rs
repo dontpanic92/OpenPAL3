@@ -488,6 +488,12 @@ impl BattleSimulation {
     }
 
     /// Runs automatic combat until the battle ends (`速战` / `quickCombat`).
+    ///
+    /// Mirrors original PAL4 `cbQuickEnd` (`0x575210..0x5752c0`) +
+    /// `cbStageDirectCenter::onQuickEnd` (`0x57aa30`): runs quick-sim ticks up
+    /// to `max_steps`, and if the budget expires while players are still alive,
+    /// finishes off any remaining monsters cleanly (`HP -= HP`) so Quick Combat
+    /// never stalls.
     pub fn run_quick_combat(&mut self, max_steps: usize) -> Vec<CombatEvent> {
         if !self.can_quick_combat() {
             return Vec::new();
@@ -504,6 +510,38 @@ impl BattleSimulation {
                 break;
             }
             all_events.extend(self.tick(250.0));
+        }
+
+        // Original PAL4 `cbStageDirectCenter::onQuickEnd` (`0x57aa30`): when the
+        // quick-combat time/step budget expires with enemies still standing,
+        // deal `-HP` to all remaining enemies so Quick Combat terminates cleanly.
+        while !matches!(self.phase, BattlePhase::Ended(_)) {
+            let players = self.alive_ids(CombatSide::Player);
+            if players.is_empty() {
+                break;
+            }
+            let remaining_enemies: Vec<(CombatantId, i32)> = self
+                .combatants
+                .iter()
+                .filter(|c| c.side == CombatSide::Enemy && c.alive())
+                .map(|c| (c.id, c.hp))
+                .collect();
+            if remaining_enemies.is_empty() {
+                break;
+            }
+            let attacker_id = players.first().copied();
+            for (enemy_id, hp) in remaining_enemies {
+                self.apply_damage(enemy_id, hp, attacker_id, &mut all_events);
+            }
+            let outcome = self.outcome();
+            if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
+                self.advance_chain_wave(&mut all_events);
+            } else if outcome != BattleOutcome::Ongoing {
+                self.phase = BattlePhase::Ended(outcome);
+                all_events.push(CombatEvent::BattleEnded { outcome });
+            } else {
+                break;
+            }
         }
         all_events
     }
@@ -2400,6 +2438,38 @@ mod tests {
             e,
             CombatEvent::BattleEnded {
                 outcome: BattleOutcome::Defeat
+            }
+        )));
+    }
+
+    #[test]
+    fn quick_combat_on_quick_end_finishes_remaining_monsters_when_budget_expires() {
+        // Original PAL4 `cbStageDirectCenter::onQuickEnd` (`0x57aa30`): if quick-sim
+        // exhausts its budget while players are alive and enemies remain standing,
+        // deal `-HP` to remaining monsters so Quick Combat always terminates cleanly.
+        let hero = make_combatant(0, CombatSide::Player, 50, 500, 10);
+        let enemy = make_combatant(1, CombatSide::Enemy, 10, 99_999, 5);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![hero, enemy],
+            BattleConfig::default(),
+        );
+        // Only 2 quick-sim steps: far too few to chip 99,999 HP normally.
+        let events = sim.run_quick_combat(2);
+        assert_eq!(sim.outcome(), BattleOutcome::Victory);
+        assert_eq!(sim.combatant(1).unwrap().hp, 0);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::CombatantDefeated {
+                id: 1,
+                by: Some(0)
+            }
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::BattleEnded {
+                outcome: BattleOutcome::Victory
             }
         )));
     }
