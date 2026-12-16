@@ -1640,9 +1640,17 @@ fn render_command_panel(
                 );
                 let btns: [(&str, bool, u8); 6] = [
                     ("BtnAttack", true, 0),
-                    ("BtnMagic", !actor.magics.is_empty(), 1),
-                    ("BtnStunt", !actor.stunts.is_empty(), 2),
-                    ("BtnArticle", true, 3),
+                    (
+                        "BtnMagic",
+                        !actor.magics.is_empty() && actor.can_use_magic(),
+                        1,
+                    ),
+                    (
+                        "BtnStunt",
+                        !actor.stunts.is_empty() && actor.can_use_stunt(),
+                        2,
+                    ),
+                    ("BtnArticle", actor.can_use_item(), 3),
                     ("BtnDefend", true, 4),
                     ("BtnFlee", sim.config.allow_flee, 5),
                 ];
@@ -1815,7 +1823,7 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
-                !actor.magics.is_empty(),
+                !actor.magics.is_empty() && actor.can_use_magic(),
                 false,
             ) {
                 hud.submenu = CommandSubmenu::Magic;
@@ -1830,7 +1838,7 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
-                !actor.stunts.is_empty(),
+                !actor.stunts.is_empty() && actor.can_use_stunt(),
                 false,
             ) {
                 hud.submenu = CommandSubmenu::Stunt;
@@ -1845,7 +1853,7 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
-                true,
+                actor.can_use_item(),
                 false,
             ) {
                 hud.submenu = CommandSubmenu::Item;

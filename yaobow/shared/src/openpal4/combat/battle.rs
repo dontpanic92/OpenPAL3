@@ -8,7 +8,7 @@ use crate::openpal4::states::persistent_state::{Pal4PersistentState, PLAYER_COUN
 use super::catalog::{CombatCatalog, PrizeCategory};
 use super::formulas::{
     atb_duration_ms, basic_physical_damage, block_rate, crit_rate, flee_rate, initial_atb_progress,
-    protect_rate, roll_hit, roll_joint_attack,
+    protect_rate, roll_hit,
 };
 use super::rng::CombatRng;
 use super::skills::execute_skill_chain;
@@ -958,20 +958,26 @@ impl BattleSimulation {
             });
         }
 
-        // Joint attack (合击) check when a player attacks an alive enemy.
+        // Joint attack (`合击`, `pal4_dump.exe` `0x0055786d..0x00557a75`):
+        // Roll `param[15]` (`joint_atk_rate`) once, collect all eligible player allies
+        // (`can_joint_attack_as_partner` && `atb_progress > param[16]`), and pick one at random.
         if attacker.side == CombatSide::Player && !target_died {
-            let partner_candidate = self
-                .combatants
-                .iter()
-                .find(|c| {
-                    c.side == CombatSide::Player
-                        && c.id != attacker_id
-                        && c.alive()
-                        && c.atb_progress >= self.catalog.formulas.joint_atk_atb_threshold()
-                })
-                .cloned();
-            if let Some(partner) = partner_candidate {
-                if roll_joint_attack(&self.catalog.formulas, partner.atb_progress, &mut self.rng) {
+            let threshold = self.catalog.formulas.joint_atk_atb_threshold();
+            if self.rng.next_f32() <= self.catalog.formulas.joint_atk_rate() {
+                let eligible_partners: Vec<Combatant> = self
+                    .combatants
+                    .iter()
+                    .filter(|c| {
+                        c.side == CombatSide::Player
+                            && c.id != attacker_id
+                            && c.can_joint_attack_as_partner()
+                            && c.atb_progress > threshold
+                    })
+                    .cloned()
+                    .collect();
+                if !eligible_partners.is_empty() {
+                    let pick = (self.rng.next_u32() as usize) % eligible_partners.len();
+                    let partner = &eligible_partners[pick];
                     let joint_out = basic_physical_damage(
                         &self.catalog.formulas,
                         &partner.damage_view(1.0),
@@ -1260,6 +1266,11 @@ impl BattleSimulation {
         target: CombatTarget,
         events: &mut Vec<CombatEvent>,
     ) -> Result<()> {
+        if let Some(actor) = self.combatant(actor_id) {
+            if !actor.can_use_item() {
+                bail!("combatant {actor_id} cannot use items while sealed or forbidden");
+            }
+        }
         let prop = self
             .gameplay
             .properties
@@ -2000,5 +2011,140 @@ mod tests {
         c.apply_hp_delta(100);
         assert_eq!(c.hp, 100);
         assert_eq!(c.atb_progress, 0.0);
+    }
+
+    #[test]
+    fn joint_attack_filters_partner_status_and_strict_threshold() {
+        let mk_status = |kind: StatusKind| crate::openpal4::combat::state::ActiveStatus {
+            skill_id: 1,
+            status_id: 1,
+            mutex_id: 0,
+            kind,
+            remaining_turns: 2,
+            stat_deltas: std::collections::BTreeMap::new(),
+            phys_atk_mult: 1.0,
+            magic_atk_mult: 1.0,
+            periodic_hp_delta: 0,
+            periodic_hp_ratio: 0.0,
+        };
+
+        // Partner eligibility (`pal4_dump.exe` `0x00557a40`): Seal/Forbidden are eligible,
+        // while Bound/Sleep/Mad/Disorder are excluded.
+        let mut p = make_combatant(1, CombatSide::Player, 50, 200, 30);
+        assert!(p.can_joint_attack_as_partner());
+        for allowed in [StatusKind::Seal, StatusKind::Forbidden] {
+            p.statuses.clear();
+            p.statuses.push(mk_status(allowed));
+            assert!(
+                p.can_joint_attack_as_partner(),
+                "{allowed:?} should be eligible for Joint Attack"
+            );
+        }
+        for blocked in [
+            StatusKind::Bound,
+            StatusKind::Sleep,
+            StatusKind::Mad,
+            StatusKind::Disorder,
+        ] {
+            p.statuses.clear();
+            p.statuses.push(mk_status(blocked));
+            assert!(
+                !p.can_joint_attack_as_partner(),
+                "{blocked:?} must be excluded from Joint Attack"
+            );
+        }
+
+        // Strict `>` ATB threshold (`0x0055796e..0x0055797f`): partner at exactly threshold (0.75)
+        // must NOT trigger a Joint Attack even with 100% joint_atk_rate.
+        let mut catalog = CombatCatalog::default();
+        catalog.formulas.values[15] = 1.0; // joint_atk_rate = 100%
+        catalog.formulas.values[16] = 0.75; // joint_atk_atb_threshold = 0.75
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let p0 = make_combatant(0, CombatSide::Player, 50, 500, 80);
+        let mut p1 = make_combatant(1, CombatSide::Player, 50, 500, 80);
+        p1.atb_progress = 0.75; // exactly at threshold — must NOT trigger
+        let e0 = make_combatant(2, CombatSide::Enemy, 10, 5000, 20);
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay,
+            Rc::new(catalog),
+            vec![p0, p1, e0],
+            BattleConfig::default(),
+        );
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let events = sim
+            .submit_command(0, CombatCommand::Attack { target: 2 })
+            .unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::JointAttackTriggered { .. })),
+            "Joint Attack must require partner atb_progress strictly > threshold"
+        );
+
+        // Raising partner ATB slightly above threshold (> 0.75) triggers Joint Attack.
+        sim.combatant_mut(1).unwrap().atb_progress = 0.76;
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let events = sim
+            .submit_command(0, CombatCommand::Attack { target: 2 })
+            .unwrap();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                CombatEvent::JointAttackTriggered {
+                    leader: 0,
+                    partner: 1,
+                    target: 2,
+                    ..
+                }
+            )),
+            "Joint Attack should trigger when partner is eligible and atb_progress > threshold"
+        );
+    }
+
+    #[test]
+    fn seal_and_forbidden_block_item_usage() {
+        // `pal4_dump.exe` `0x0056cdc0` (Seal: blocks Magic & Item) & `0x0056cdf0` (Forbidden: blocks Stunt & Item).
+        let catalog = Rc::new(CombatCatalog::default());
+        let gameplay = Rc::new(GameplayCatalog::default());
+
+        for status in [StatusKind::Seal, StatusKind::Forbidden] {
+            let mut p0 = make_combatant(0, CombatSide::Player, 50, 200, 30);
+            p0.statuses
+                .push(crate::openpal4::combat::state::ActiveStatus {
+                    skill_id: 1,
+                    status_id: 1,
+                    mutex_id: 0,
+                    kind: status,
+                    remaining_turns: 2,
+                    stat_deltas: std::collections::BTreeMap::new(),
+                    phys_atk_mult: 1.0,
+                    magic_atk_mult: 1.0,
+                    periodic_hp_delta: 0,
+                    periodic_hp_ratio: 0.0,
+                });
+            assert!(!p0.can_use_item());
+            assert_eq!(p0.can_use_magic(), status != StatusKind::Seal);
+            assert_eq!(p0.can_use_stunt(), status != StatusKind::Forbidden);
+
+            let e0 = make_combatant(1, CombatSide::Enemy, 10, 200, 20);
+            let mut sim = BattleSimulation::from_combatants(
+                gameplay.clone(),
+                catalog.clone(),
+                vec![p0, e0],
+                BattleConfig::default(),
+            );
+            sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+            let res = sim.submit_command(
+                0,
+                CombatCommand::Item {
+                    item_id: 1001,
+                    target: CombatTarget::Single(0),
+                },
+            );
+            assert!(
+                res.is_err(),
+                "UseItem must be rejected while actor has {status:?}"
+            );
+        }
     }
 }

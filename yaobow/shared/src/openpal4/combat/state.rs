@@ -296,6 +296,30 @@ impl Combatant {
         self.has_status(StatusKind::Bound) || self.has_status(StatusKind::Sleep)
     }
 
+    /// Whether this actor is eligible as a Joint Attack (`合击`) partner (`pal4_dump.exe` `0x00557a40`):
+    /// alive and abnormal status is None, Seal (2), or Forbidden (3) — excluding Bound/Sleep/Mad/Disorder.
+    pub fn can_joint_attack_as_partner(&self) -> bool {
+        self.alive()
+            && !self.has_status(StatusKind::Bound)
+            && !self.has_status(StatusKind::Sleep)
+            && !self.has_status(StatusKind::Mad)
+            && !self.has_status(StatusKind::Disorder)
+    }
+
+    /// `cbCombatActorState::canUseCommand` (`pal4_dump.exe` `0x0056cdc0` / `0x0056cdf0`):
+    /// `Seal` (2) blocks Magic (`cmd 3`) & Item (`cmd 4`); `Forbidden` (3) blocks Stunt (`cmd 2`) & Item (`cmd 4`).
+    pub fn can_use_magic(&self) -> bool {
+        !self.has_status(StatusKind::Seal)
+    }
+
+    pub fn can_use_stunt(&self) -> bool {
+        !self.has_status(StatusKind::Forbidden)
+    }
+
+    pub fn can_use_item(&self) -> bool {
+        !self.has_status(StatusKind::Seal) && !self.has_status(StatusKind::Forbidden)
+    }
+
     pub fn effective_speed(&self) -> i32 {
         let delta: f32 = self
             .statuses
