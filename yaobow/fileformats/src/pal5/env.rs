@@ -96,6 +96,25 @@ pub struct EnvBloom {
     pub threshold: [f32; 3],
 }
 
+/// Per-map sun or moon sky billboard decoded from `envinfo.env`'s 12-byte
+/// `b0 == 1` block (`asset_id == 3663` for daytime sun, `3664` for night moon).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct EnvSun {
+    pub asset_id: u32,
+    pub distance: u32,
+    pub scale: f32,
+}
+
+/// One lens-flare ghost along the sun-to-screen-center axis decoded from
+/// `envinfo.env`'s 28-byte `b1 == 1` record array.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct EnvLensFlare {
+    pub texture_id: u32,
+    pub scale: f32,
+    pub color: [f32; 3],
+    pub ray_pos: f32,
+}
+
 /// Per-map animated water plane (`Shader/waterX2.vsh` + `waterX2.psh`)
 /// decoded from `envinfo.env`'s 116-byte water record array.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -144,6 +163,10 @@ pub struct EnvFile {
     pub skybox_id: u32,
     /// Per-map bloom ("Glow") parameters when enabled (`body[0x44] == 1`).
     pub bloom: Option<EnvBloom>,
+    /// Per-map sun/moon sky billboard (`b0 == 1`).
+    pub sun: Option<EnvSun>,
+    /// Per-map sun lens-flare ghosts (`b1 == 1`).
+    pub lens_flares: Vec<EnvLensFlare>,
     /// Per-map `waterX2` water planes.
     pub waters: Vec<EnvWater>,
 }
@@ -206,38 +229,79 @@ impl EnvFile {
             None
         };
 
-        // Optional weather/particle blocks precede the water-plane array:
-        //   u8 has_weather (if 1, 12 bytes follow)
-        //   u8 has_sub_records (if 1, u32 count + count * 28 bytes follow)
+        // Optional sun/moon billboard and lens-flare blocks precede the
+        // water-plane array:
+        //   u8 has_sun (if 1, 12 bytes: u32 asset_id, u32 distance, f32 scale)
+        //   u8 has_flares (if 1, u32 count + count * 28 bytes)
         //   u32 water_count + water_count * 116-byte EnvWater records
+        let mut sun = None;
+        let mut lens_flares = Vec::new();
         let mut waters = Vec::new();
-        let parse_waters = |body: &[u8], mut off: usize| -> Option<Vec<EnvWater>> {
+        let parse_tail = |body: &[u8],
+                          mut off: usize|
+         -> Option<(Option<EnvSun>, Vec<EnvLensFlare>, Vec<EnvWater>)> {
             let b0 = *body.get(off)?;
             off += 1;
-            if b0 == 1 {
-                off = off.checked_add(12)?;
-            } else if b0 != 0 {
+            let parsed_sun = if b0 == 1 {
+                if off + 12 > body.len() {
+                    return None;
+                }
+                let asset_id = u32::from_le_bytes(body[off..off + 4].try_into().ok()?);
+                let distance = u32::from_le_bytes(body[off + 4..off + 8].try_into().ok()?);
+                let scale = f32::from_le_bytes(body[off + 8..off + 12].try_into().ok()?);
+                off += 12;
+                Some(EnvSun {
+                    asset_id,
+                    distance,
+                    scale,
+                })
+            } else if b0 == 0 {
+                None
+            } else {
                 return None;
-            }
+            };
+
             let b1 = *body.get(off)?;
             off += 1;
+            let mut parsed_flares = Vec::new();
             if b1 == 1 {
                 if off + 4 > body.len() {
                     return None;
                 }
                 let cnt = u32::from_le_bytes(body[off..off + 4].try_into().ok()?) as usize;
-                off = off.checked_add(4)?.checked_add(cnt.checked_mul(28)?)?;
+                off += 4;
+                let bytes_needed = cnt.checked_mul(28)?;
+                if off.checked_add(bytes_needed)? > body.len() {
+                    return None;
+                }
+                parsed_flares.reserve(cnt);
+                for i in 0..cnt {
+                    let base = off + i * 28;
+                    let texture_id = u32::from_le_bytes(body[base..base + 4].try_into().ok()?);
+                    let ff = |idx: usize| -> f32 {
+                        let o = base + 4 + idx * 4;
+                        f32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]])
+                    };
+                    parsed_flares.push(EnvLensFlare {
+                        texture_id,
+                        scale: ff(0),
+                        color: [ff(1), ff(2), ff(3)],
+                        ray_pos: ff(5),
+                    });
+                }
+                off += bytes_needed;
             } else if b1 != 0 {
                 return None;
             }
+
             if off + 4 > body.len() {
-                return None;
+                return Some((parsed_sun, parsed_flares, Vec::new()));
             }
             let water_count = u32::from_le_bytes(body[off..off + 4].try_into().ok()?) as usize;
             off += 4;
             let bytes_needed = water_count.checked_mul(116)?;
             if off.checked_add(bytes_needed)? > body.len() {
-                return None;
+                return Some((parsed_sun, parsed_flares, Vec::new()));
             }
             let mut out = Vec::with_capacity(water_count);
             for i in 0..water_count {
@@ -269,10 +333,12 @@ impl EnvFile {
                     fresnel_bias: wf(26),
                 });
             }
-            Some(out)
+            Some((parsed_sun, parsed_flares, out))
         };
-        if let Some(parsed) = parse_waters(body, off) {
-            waters = parsed;
+        if let Some((parsed_sun, parsed_flares, parsed_waters)) = parse_tail(body, off) {
+            sun = parsed_sun;
+            lens_flares = parsed_flares;
+            waters = parsed_waters;
         }
 
         Ok(Self {
@@ -285,6 +351,8 @@ impl EnvFile {
             fog_param_b: f(0x3c),
             skybox_id: u(0x40),
             bloom,
+            sun,
+            lens_flares,
             waters,
         })
     }
@@ -476,10 +544,17 @@ mod tests {
         raw.extend_from_slice(&4u32.to_le_bytes());
         raw.extend_from_slice(&[49, 49, 49, 0xcc]);
         raw.extend_from_slice(&[60, 60, 60, 0xcc]);
-        // has_weather = 1 (+12 bytes), has_sub = 0
+        // has_sun = 1 (3663, 1000, 0.1), has_flares = 1 (1 ghost)
         raw.push(1);
-        raw.extend_from_slice(&[0u8; 12]);
-        raw.push(0);
+        raw.extend_from_slice(&3663u32.to_le_bytes());
+        raw.extend_from_slice(&1000u32.to_le_bytes());
+        raw.extend_from_slice(&0.1f32.to_le_bytes());
+        raw.push(1);
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&10304u32.to_le_bytes());
+        for v in [0.1f32, 1.0, 0.7, 0.5, 0.0, 1.0] {
+            raw.extend_from_slice(&v.to_le_bytes());
+        }
         // 2 water records: 1 valid + 1 malformed (id > 10_000)
         raw.extend_from_slice(&2u32.to_le_bytes());
         // Record 0 (valid)
@@ -507,6 +582,13 @@ mod tests {
 
         let env = EnvFile::read(&raw).unwrap();
         assert!(env.bloom.is_some());
+        let sun = env.sun.expect("sun decoded");
+        assert_eq!(sun.asset_id, 3663);
+        assert_eq!(sun.distance, 1000);
+        assert!((sun.scale - 0.1).abs() < 1e-6);
+        assert_eq!(env.lens_flares.len(), 1);
+        assert_eq!(env.lens_flares[0].texture_id, 10304);
+        assert!((env.lens_flares[0].ray_pos - 1.0).abs() < 1e-6);
         assert_eq!(env.waters.len(), 1);
         let w = env.waters[0];
         assert_eq!(w.id, 0);

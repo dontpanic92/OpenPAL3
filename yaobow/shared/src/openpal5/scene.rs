@@ -2,11 +2,14 @@ use crosscom::ComRc;
 use radiance::{comdef::IScene, math::Vec3, scene::CoreScene};
 
 use super::asset_loader::AssetLoader;
+use super::weather::{Pal5SunBillboard, Pal5WeatherSystem, WeatherKind};
 use radiance::comdef::{IEntityExt, ISceneExt};
 
 pub struct Pal5Scene {
     pub scene: ComRc<IScene>,
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
+    sun_billboard: Option<Pal5SunBillboard>,
+    weather: Option<Pal5WeatherSystem>,
 }
 
 impl Pal5Scene {
@@ -14,6 +17,8 @@ impl Pal5Scene {
         Self {
             scene: CoreScene::create(),
             terrain_patches: Vec::new(),
+            sun_billboard: None,
+            weather: None,
         }
     }
 
@@ -31,6 +36,7 @@ impl Pal5Scene {
         // directional light in the parsed azimuth/elevation direction. If the
         // `.env` is missing, fall back to full ambient so geometry never
         // renders black.
+        let mut sun_billboard = None;
         match asset_loader.load_map_env(scene_name) {
             Some(env) => {
                 // PAL5's sun *direction* lives in `Config/Data.pkg::MapInfo.ini`
@@ -126,6 +132,18 @@ impl Pal5Scene {
                 if let Some(skybox_id) = env.skybox_asset_id() {
                     if let Some(skybox) = asset_loader.load_skybox(skybox_id) {
                         scene.add_entity(skybox);
+                    }
+                }
+
+                // Sun/moon sky billboard authored in `envinfo.env` (`b0 == 1`).
+                if let Some(env_sun) = env.sun {
+                    if let Some(bb) = Pal5SunBillboard::spawn(
+                        asset_loader,
+                        &env_sun,
+                        Vec3::new(dir[0], dir[1], dir[2]),
+                    ) {
+                        scene.add_entity(bb.entity());
+                        sun_billboard = Some(bb);
                     }
                 }
 
@@ -273,10 +291,54 @@ impl Pal5Scene {
             .into_iter()
             .flat_map(|block| block.mp.patches)
             .collect();
-        Ok(Self {
+        let mut this = Self {
             scene,
             terrain_patches,
-        })
+            sun_billboard,
+            weather: None,
+        };
+        if let Ok(kind_str) = std::env::var("PAL5_WEATHER") {
+            if let Some(kind) = WeatherKind::from_env_str(&kind_str) {
+                this.set_weather(asset_loader, kind, 215.0, 30.0, Vec3::new(0.0, 0.0, 0.0));
+            }
+        }
+        Ok(this)
+    }
+
+    pub fn set_weather(
+        &mut self,
+        asset_loader: &AssetLoader,
+        kind: WeatherKind,
+        wind_azimuth_deg: f32,
+        wind_pitch_deg: f32,
+        focus: Vec3,
+    ) {
+        if let Some(old) = self.weather.take() {
+            old.entity().set_visible(false);
+        }
+        if let Some(sys) =
+            Pal5WeatherSystem::spawn(asset_loader, kind, wind_azimuth_deg, wind_pitch_deg, focus)
+        {
+            self.scene.add_entity(sys.entity());
+            log::info!(
+                "Pal5Scene: weather set to {:?} (wind az={} deg, pitch={} deg)",
+                sys.kind(),
+                wind_azimuth_deg,
+                wind_pitch_deg,
+            );
+            self.weather = Some(sys);
+        } else {
+            log::info!("Pal5Scene: weather cleared");
+        }
+    }
+
+    pub fn update_atmosphere(&mut self, dt: f32, focus: Vec3, cam_eye: Vec3, cam_target: Vec3) {
+        if let Some(sun) = &self.sun_billboard {
+            sun.update(cam_eye);
+        }
+        if let Some(weather) = &mut self.weather {
+            weather.update(dt, focus, cam_eye, cam_target);
+        }
     }
 
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {

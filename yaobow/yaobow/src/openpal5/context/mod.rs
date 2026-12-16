@@ -552,6 +552,9 @@ impl Pal5ScriptContext {
                 CameraMode::Static => {}
             }
         }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.update_atmosphere(delta_sec, self.player_pos, self.cam_eye, self.cam_look);
+        }
         self.actdrop.update(self.ui.ui(), delta_sec);
         self.update_audio();
         self.update_video();
@@ -560,6 +563,20 @@ impl Pal5ScriptContext {
         self.update_battle();
         self.update_choice();
         self.update_pause_menu();
+    }
+
+    pub fn map_weather(&mut self, kind_id: f64, wind_az_deg: f64, wind_pitch_deg: f64) {
+        let kind = shared::openpal5::weather::WeatherKind::from_lua_id(kind_id as i32);
+        let focus = self.player_pos;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_weather(
+                &self.asset_loader,
+                kind,
+                wind_az_deg as f32,
+                wind_pitch_deg as f32,
+                focus,
+            );
+        }
     }
 
     pub fn is_movie_playing(&self) -> bool {
