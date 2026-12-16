@@ -192,6 +192,20 @@ pub enum EftTaskKind {
     SlowMotion {
         scale_time: f32,
     },
+    Track {
+        points: Vec<[f32; 3]>,
+        track_time: f32,
+        looping: bool,
+        result_relative: bool,
+        track_type: i32,
+        autoface: bool,
+    },
+    RumpShadow {
+        fps: f32,
+        life: f32,
+        max_count: usize,
+        check_change: bool,
+    },
     Other(String),
 }
 
@@ -419,6 +433,33 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         },
         "SlowMotionTask" => EftTaskKind::SlowMotion {
             scale_time: prop_f32(node, "Attr_Task_SlowMotion_ScaleTime", 1.0).clamp(0.05, 4.0),
+        },
+        "TrackTask" => {
+            let points = node
+                .children
+                .iter()
+                .filter(|c| {
+                    c.name
+                        .to_string()
+                        .map(|n| n == "Attr_Task_Track_Position")
+                        .unwrap_or(false)
+                })
+                .map(|c| prop_vec3(c, "Attr_Task_Track_Position", [0.0; 3]))
+                .collect();
+            EftTaskKind::Track {
+                points,
+                track_time: prop_f32(node, "Attr_Task_Track_Time", expect_time.max(0.1)).max(0.01),
+                looping: prop_i32(node, "Attr_Task_Track_Loop", 0) != 0,
+                result_relative: prop_i32(node, "Attr_Task_Track_Result", 0) != 0,
+                track_type: prop_i32(node, "Attr_Task_Track_Type", 1),
+                autoface: prop_i32(node, "Attr_Task_Track_Autoface", 0) != 0,
+            }
+        }
+        "RumpShahdowTask" => EftTaskKind::RumpShadow {
+            fps: prop_f32(node, "Attr_Task_RumpShadow_Fps", 12.0).clamp(1.0, 60.0),
+            life: prop_f32(node, "Attr_Task_RumpShadow_Life", 0.5).clamp(0.05, 6.0),
+            max_count: prop_i32(node, "Attr_Task_RumpShadow_MaxCount", 8).clamp(1, 32) as usize,
+            check_change: prop_i32(node, "Attr_Task_RumpShadow_CheckChange", 0) != 0,
         },
         _ => EftTaskKind::Other(class_name),
     };

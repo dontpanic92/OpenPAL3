@@ -1217,13 +1217,15 @@ impl CombatPresentation {
         if in_final_hit {
             self.final_hit_timer = (self.final_hit_timer - raw_dt).max(0.0);
         }
-        // Slow down presentation motion during `cbFinalHitTask` killing-blow emphasis
-        // or an active `.eft` `SlowMotionTask` (`Attr_Task_SlowMotion_ScaleTime`).
-        let eft_scale = self.eft_player.active_time_scale.unwrap_or(1.0);
-        let dt = if in_final_hit {
+        // Slow down presentation motion during an active `.eft` `SlowMotionTask`
+        // (`Attr_Task_SlowMotion_ScaleTime`), falling back to `0.35` during
+        // `cbFinalHitTask` killing-blow emphasis when no authored scale is active.
+        let dt = if let Some(eft_scale) = self.eft_player.active_time_scale {
+            raw_dt * eft_scale
+        } else if in_final_hit {
             raw_dt * 0.35
         } else {
-            raw_dt * eft_scale
+            raw_dt
         };
         self.elapsed += dt;
         if self.entry_fade > 0.0 {

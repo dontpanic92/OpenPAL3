@@ -66,6 +66,7 @@ struct EftObjectRuntime {
     cur_color: [f32; 4],
     emit_accum: f32,
     emit_seed: u32,
+    rump_accum: f32,
     particles: Vec<LiveParticle>,
     camera_active: bool,
     cam_base_pos: Vec3,
@@ -290,6 +291,7 @@ impl EftCombatPlayer {
                 cur_color: base_color,
                 emit_accum: 0.0,
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
+                rump_accum: 0.0,
                 particles: Vec::new(),
                 camera_active: false,
                 cam_base_pos: cam_pos,
@@ -330,14 +332,24 @@ impl EftCombatPlayer {
             let t = inst.age;
             let scheduled = inst.effect.scheduled_tasks();
 
-            // Reset interpolated transforms to base before applying active tasks.
-            for obj in &mut inst.objects {
+            // Reset interpolated transforms to base before applying active tasks, and age
+            // any existing `RumpShahdowTask` afterimages on non-Particle objects before
+            // this frame spawns new ones.
+            for (obj_idx, obj) in inst.objects.iter_mut().enumerate() {
                 obj.cur_pos = obj.base_pos;
                 obj.cur_rot = obj.base_rot;
                 obj.cur_scale = obj.base_scale;
                 obj.cur_color = obj.base_color;
                 obj.cam_cur_pos = obj.cam_base_pos;
                 obj.cam_cur_look_at = obj.cam_base_look_at;
+                if !matches!(inst.effect.objects[obj_idx].kind, EftObjectKind::Particle(_))
+                    && !obj.particles.is_empty()
+                {
+                    for p in &mut obj.particles {
+                        p.age += dt;
+                    }
+                    obj.particles.retain(|p| p.age < p.life);
+                }
             }
 
             for (task_idx, st) in scheduled.iter().enumerate() {
@@ -520,6 +532,78 @@ impl EftCombatPlayer {
                                 inst.end_act_fired = true;
                             }
                             self.pending_messages.push((what.clone(), inst.target_pos));
+                        }
+                    }
+                    EftTaskKind::Track {
+                        points,
+                        track_time,
+                        looping,
+                        result_relative,
+                        track_type,
+                        ..
+                    } => {
+                        if let Some(sampled) = sample_track_points(
+                            points,
+                            t - st.start_time,
+                            *track_time,
+                            *looping,
+                            *track_type,
+                        ) {
+                            let pos = if *result_relative {
+                                Vec3::new(
+                                    obj_rt.base_pos.x + sampled.x,
+                                    obj_rt.base_pos.y + sampled.y,
+                                    obj_rt.base_pos.z + sampled.z,
+                                )
+                            } else {
+                                sampled
+                            };
+                            obj_rt.cur_pos = pos;
+                            obj_rt.cam_cur_pos = pos;
+                        }
+                    }
+                    EftTaskKind::RumpShadow {
+                        fps,
+                        life,
+                        max_count,
+                        ..
+                    } => {
+                        let active_window = st.end_time <= st.start_time || t <= st.end_time;
+                        if active_window && obj_rt.visible {
+                            obj_rt.rump_accum += dt;
+                            let step = (1.0 / (*fps).max(1.0)).max(0.016);
+                            while obj_rt.rump_accum >= step {
+                                obj_rt.rump_accum -= step;
+                                if obj_rt.particles.len() >= *max_count {
+                                    obj_rt.particles.remove(0);
+                                }
+                                let world_pos = transform_point(
+                                    inst.anchor_pos,
+                                    inst.yaw_rad,
+                                    obj_rt.cur_pos,
+                                );
+                                obj_rt.particles.push(LiveParticle {
+                                    pos: world_pos,
+                                    vel: Vec3::new(0.0, 0.0, 0.0),
+                                    age: 0.0,
+                                    life: *life,
+                                    start_size: 16.0 * obj_rt.cur_scale.x.clamp(0.4, 3.0),
+                                    end_size: 10.0 * obj_rt.cur_scale.x.clamp(0.4, 3.0),
+                                    start_rgba: [
+                                        obj_rt.cur_color[0],
+                                        obj_rt.cur_color[1],
+                                        obj_rt.cur_color[2],
+                                        obj_rt.cur_color[3] * 0.55,
+                                    ],
+                                    end_rgba: [
+                                        obj_rt.cur_color[0],
+                                        obj_rt.cur_color[1],
+                                        obj_rt.cur_color[2],
+                                        0.0,
+                                    ],
+                                    additive: true,
+                                });
+                            }
                         }
                     }
                     _ => {}
@@ -1118,6 +1202,54 @@ fn lerp_vec3(a: Vec3, b: Vec3, k: f32) -> Vec3 {
     )
 }
 
+fn sample_track_points(
+    points: &[[f32; 3]],
+    elapsed: f32,
+    track_time: f32,
+    looping: bool,
+    track_type: i32,
+) -> Option<Vec3> {
+    if points.is_empty() {
+        return None;
+    }
+    if points.len() == 1 {
+        return Some(vec3_from(points[0]));
+    }
+    let dur = track_time.max(1e-4);
+    let u = if looping {
+        (elapsed / dur).rem_euclid(1.0)
+    } else {
+        (elapsed / dur).clamp(0.0, 1.0)
+    };
+    let n = points.len();
+    let seg_count = if looping { n } else { n - 1 };
+    let scaled = u * seg_count as f32;
+    let idx = (scaled.floor() as usize).min(seg_count - 1);
+    let local_t = (scaled - idx as f32).clamp(0.0, 1.0);
+    let p1 = vec3_from(points[idx % n]);
+    let p2 = vec3_from(points[(idx + 1) % n]);
+    if track_type == 2 && n >= 4 {
+        let p0 = vec3_from(points[(idx + n - 1) % n]);
+        let p3 = vec3_from(points[(idx + 2) % n]);
+        let t = local_t;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let cr = |a: f32, b: f32, c: f32, d: f32| {
+            0.5 * ((2.0 * b)
+                + (-a + c) * t
+                + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+                + (-a + 3.0 * b - 3.0 * c + d) * t3)
+        };
+        Some(Vec3::new(
+            cr(p0.x, p1.x, p2.x, p3.x),
+            cr(p0.y, p1.y, p2.y, p3.y),
+            cr(p0.z, p1.z, p2.z, p3.z),
+        ))
+    } else {
+        Some(lerp_vec3(p1, p2, local_t))
+    }
+}
+
 fn rotate_y(v: Vec3, yaw: f32) -> Vec3 {
     let (s, c) = yaw.sin_cos();
     Vec3::new(v.x * c + v.z * s, v.y, -v.x * s + v.z * c)
@@ -1258,6 +1390,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 emit_accum: 0.0,
                 emit_seed: 1,
+                rump_accum: 0.0,
                 particles: vec![],
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 30.0, 80.0),
@@ -1281,6 +1414,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 emit_accum: 0.0,
                 emit_seed: 2,
+                rump_accum: 0.0,
                 particles: vec![],
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -1304,6 +1438,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 emit_accum: 0.0,
                 emit_seed: 3,
+                rump_accum: 0.0,
                 particles: vec![],
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -1414,6 +1549,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 emit_accum: 0.0,
                 emit_seed: 1,
+                rump_accum: 0.0,
                 particles: vec![],
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -1488,6 +1624,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 emit_accum: 0.0,
                 emit_seed: 1,
+                rump_accum: 0.0,
                 particles: vec![],
                 camera_active: false,
                 cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -1512,5 +1649,97 @@ mod tests {
         assert_eq!(player.pending_messages[0].0, "ENDACT");
         assert!(!player.has_blocking_effect());
         assert_eq!(player.active_count(), 1);
+    }
+
+    #[test]
+    fn eft_player_evaluates_track_and_rump_shadow_tasks() {
+        use fileformats::pal4::eft::EftBillboard;
+        let effect = Rc::new(EftEffect {
+            camera_start: 0.0,
+            distance_clip: 0.0,
+            objects: vec![EftObject {
+                label: "bb".into(),
+                kind: EftObjectKind::Billboard(EftBillboard::default()),
+            }],
+            tasks: vec![
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 0.0,
+                    kind: EftTaskKind::ShowObj,
+                },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 1.0,
+                    kind: EftTaskKind::Track {
+                        points: vec![[0.0, 0.0, 0.0], [100.0, 20.0, 0.0]],
+                        track_time: 1.0,
+                        looping: false,
+                        result_relative: false,
+                        track_type: 1,
+                        autoface: false,
+                    },
+                },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 1.0,
+                    kind: EftTaskKind::RumpShadow {
+                        fps: 10.0,
+                        life: 0.5,
+                        max_count: 6,
+                        check_change: false,
+                    },
+                },
+            ],
+            targets: vec![],
+        });
+
+        let mut player = EftCombatPlayer::new();
+        player.active.push(ActiveEftInstance {
+            duration: 1.5,
+            fired_tasks: vec![false; effect.tasks.len()],
+            effect,
+            anchor_pos: Vec3::new(0.0, 0.0, 0.0),
+            target_pos: Vec3::new(0.0, 0.0, 0.0),
+            yaw_rad: 0.0,
+            age: 0.0,
+            end_act_fired: false,
+            objects: vec![EftObjectRuntime {
+                visible: false,
+                entity: None,
+                clump_slot: None,
+                quad_entity: None,
+                quad_capacity: 0,
+                base_pos: Vec3::new(0.0, 0.0, 0.0),
+                base_rot: Vec3::new(0.0, 0.0, 0.0),
+                base_scale: Vec3::new(1.0, 1.0, 1.0),
+                cur_pos: Vec3::new(0.0, 0.0, 0.0),
+                cur_rot: Vec3::new(0.0, 0.0, 0.0),
+                cur_scale: Vec3::new(1.0, 1.0, 1.0),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                cur_color: [1.0, 1.0, 1.0, 1.0],
+                emit_accum: 0.0,
+                emit_seed: 1,
+                rump_accum: 0.0,
+                particles: vec![],
+                camera_active: false,
+                cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
+                cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
+                cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
+                cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
+            }],
+        });
+
+        player.update(0.5);
+        // Track halfway between (0,0,0) and (100,20,0) -> (50,10,0), plus RumpShadow ghosts spawned.
+        let pos = player.active[0].objects[0].cur_pos;
+        assert!((pos.x - 50.0).abs() < 1e-3);
+        assert!((pos.y - 10.0).abs() < 1e-3);
+        assert!(!player.active[0].objects[0].particles.is_empty());
     }
 }
