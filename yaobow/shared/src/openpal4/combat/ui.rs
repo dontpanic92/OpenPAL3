@@ -2329,13 +2329,43 @@ fn render_command_panel(
                 (r, None, false)
             };
             let forbidden_status = actor.has_status(StatusKind::Forbidden);
+            let live_money = state.money() + sim.stolen_money - sim.consumed_money;
             let entries: Vec<(i32, String, bool, i32, String)> = actor
                 .stunts
                 .iter()
                 .filter_map(|&sid| {
                     let s = sim.gameplay.stunts.get(&sid)?;
                     let forbidden = sim.is_skill_forbidden(actor_id, sid);
-                    let can_use = !forbidden_status && !forbidden && actor.rage >= s.consumed_rage;
+                    let meta = sim.catalog.stunt_meta.get(&sid);
+                    let has_money = meta.map_or(true, |m| {
+                        m.consumed_money <= 0 || live_money >= m.consumed_money
+                    });
+                    let has_items = meta.map_or(true, |m| {
+                        m.consumed_items.iter().all(|&(id, need)| {
+                            if id <= 0 || need <= 0 {
+                                true
+                            } else {
+                                let stolen: i32 = sim
+                                    .stolen_items
+                                    .iter()
+                                    .filter(|&&(sid_i, _)| sid_i == id)
+                                    .map(|&(_, c)| c)
+                                    .sum();
+                                let consumed: i32 = sim
+                                    .consumed_items
+                                    .iter()
+                                    .filter(|&&(cid_i, _)| cid_i == id)
+                                    .map(|&(_, c)| c)
+                                    .sum();
+                                state.equipment_count(id) + stolen - consumed >= need
+                            }
+                        })
+                    });
+                    let can_use = !forbidden_status
+                        && !forbidden
+                        && actor.rage >= s.consumed_rage
+                        && has_money
+                        && has_items;
                     let label = if forbidden {
                         format!("{} (封印)", s.name)
                     } else {
@@ -2477,7 +2507,19 @@ fn render_command_panel(
                     {
                         return None;
                     }
-                    let count = state.equipment_count(pid);
+                    let stolen: i32 = sim
+                        .stolen_items
+                        .iter()
+                        .filter(|&&(id, _)| id == pid)
+                        .map(|&(_, c)| c)
+                        .sum();
+                    let consumed: i32 = sim
+                        .consumed_items
+                        .iter()
+                        .filter(|&&(id, _)| id == pid)
+                        .map(|&(_, c)| c)
+                        .sum();
+                    let count = state.equipment_count(pid) + stolen - consumed;
                     if count <= 0 {
                         return None;
                     }

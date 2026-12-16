@@ -94,6 +94,11 @@ impl BattleSettlement {
     pub fn compute(sim: &mut BattleSimulation) -> Self {
         let outcome = sim.outcome();
         if outcome != BattleOutcome::Victory {
+            // In `pal4_dump.exe`, `9107` (`cbRole::onStealItem` `0x538760` -> `0x57a330` ->
+            // `ItemManager::AddItem` `0x4c6860`) and `9108`/`9123` (`cbRole::onStealMoney`
+            // `0x538710` -> `0x57a310` -> `ItemManager::AddMoney` `0x4c5870`) mutate persistent
+            // inventory/money immediately during battle, so stolen items/money (and enemy-stolen
+            // gold) persist even on Flee or Defeat.
             return Self {
                 outcome,
                 score: 0,
@@ -103,8 +108,8 @@ impl BattleSettlement {
                 pre_exp_per_role: BTreeMap::new(),
                 level_ups: Vec::new(),
                 learned_skills: Vec::new(),
-                money_gained: 0,
-                items_gained: Vec::new(),
+                money_gained: sim.stolen_money,
+                items_gained: sim.stolen_items.clone(),
                 grade_bonus_items: Vec::new(),
                 grade_bonus_item: None,
                 defeated_monster_ids: Vec::new(),
@@ -404,16 +409,25 @@ impl BattleSettlement {
             state.add_money(-sim.consumed_money);
         }
 
+        // Apply stolen/earned money & items across all outcomes (`9107`/`9108`/`9123` mutate
+        // `ItemManager` immediately in `pal4_dump.exe` `0x57a310`/`0x57a330`, so steals persist on
+        // Flee/Defeat as well as Victory; `Victory` also includes monster drops & grade multipliers).
+        if self.money_gained != 0 {
+            state.add_money(self.money_gained);
+        }
+        for &(item_id, count) in &self.items_gained {
+            if gameplay.properties.contains_key(&item_id) {
+                let _ = state.add_property(item_id, count, gameplay);
+            } else {
+                state.add_equipment(item_id, count);
+            }
+        }
+
         if self.outcome == BattleOutcome::Fled {
             state.record_battle_flee();
         } else if self.outcome == BattleOutcome::Victory {
             state.record_battle_victory(self.grade.index(), &self.defeated_monster_ids);
-            state.add_money(self.money_gained);
-            for &(item_id, count) in self
-                .items_gained
-                .iter()
-                .chain(self.grade_bonus_items.iter())
-            {
+            for &(item_id, count) in &self.grade_bonus_items {
                 if gameplay.properties.contains_key(&item_id) {
                     let _ = state.add_property(item_id, count, gameplay);
                 } else {
@@ -1016,6 +1030,152 @@ mod tests {
         let settlement2 = BattleSettlement::compute(&mut sim2);
         assert_eq!(settlement2.score, 135);
         assert_eq!(settlement2.grade, CombatGrade::Second);
+    }
+
+    #[test]
+    fn steal_items_and_money_persist_on_flee_and_defeat() {
+        let mut gp = GameplayCatalog::default();
+        gp.properties.insert(
+            3001,
+            crate::openpal4::gameplay::PropertyDefinition {
+                id: 3001,
+                name: "止血草".to_string(),
+                description: String::new(),
+                detail: String::new(),
+                category: 1,
+                target: 1,
+                model: String::new(),
+                texture: String::new(),
+                usable_by: [true; 4],
+                usable_in_menu: true,
+                droppable: true,
+                price: 50,
+                skill_id: 0,
+            },
+        );
+        let gameplay = Rc::new(gp);
+        let catalog = Rc::new(CombatCatalog::default());
+
+        let make_pair = || {
+            let p0 = Combatant {
+                id: 0,
+                side: CombatSide::Player,
+                slot: 0,
+                role_slot: Some(0),
+                monster_id: None,
+                name: "云天河".to_string(),
+                model: String::new(),
+                is_boss: false,
+                ai_type: 0,
+                stats: CombatantStats {
+                    level: 1,
+                    max_hp: 200,
+                    max_mp: 50,
+                    speed: 200,
+                    ..Default::default()
+                },
+                hp: 200,
+                mp: 50,
+                rage: 0,
+                atb_progress: 1.0,
+                defending: false,
+                fled: false,
+                action_count: 0,
+                pending_extra_attacks: 0,
+                statuses: Vec::new(),
+                magics: Vec::new(),
+                stunts: Vec::new(),
+                equip_skills: Vec::new(),
+                equipped_weapon: None,
+                physical_atk_range: 0,
+                experience_reward: 0,
+                atk_added_rage: 0,
+                stealable_item_id: 0,
+                stealable_item_count: 0,
+                stealable_money: 0,
+                acted_count: 0,
+                took_damage: false,
+            };
+            let e0 = Combatant {
+                id: 1,
+                side: CombatSide::Enemy,
+                slot: 0,
+                role_slot: None,
+                monster_id: Some(2500),
+                name: "山贼".to_string(),
+                model: String::new(),
+                is_boss: false,
+                ai_type: 0,
+                stats: CombatantStats {
+                    level: 1,
+                    max_hp: 200,
+                    speed: 1,
+                    ..Default::default()
+                },
+                hp: 200,
+                mp: 0,
+                rage: 0,
+                atb_progress: 0.0,
+                defending: false,
+                fled: false,
+                action_count: 0,
+                pending_extra_attacks: 0,
+                statuses: Vec::new(),
+                magics: Vec::new(),
+                stunts: Vec::new(),
+                equip_skills: Vec::new(),
+                equipped_weapon: None,
+                physical_atk_range: 0,
+                experience_reward: 50,
+                atk_added_rage: 0,
+                stealable_item_id: 0,
+                stealable_item_count: 0,
+                stealable_money: 0,
+                acted_count: 0,
+                took_damage: false,
+            };
+            vec![p0, e0]
+        };
+
+        // Flee after stealing 1x 止血草 + 150 gold -> both persist in Pal4PersistentState.
+        let mut sim_flee = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            make_pair(),
+            BattleConfig::default(),
+        );
+        sim_flee.stolen_items.push((3001, 1));
+        sim_flee.stolen_money = 150;
+        sim_flee.tick(10.0);
+        sim_flee.submit_command(0, CombatCommand::Flee).unwrap();
+        assert_eq!(sim_flee.outcome(), BattleOutcome::Fled);
+
+        let mut sett_flee = BattleSettlement::compute(&mut sim_flee);
+        assert_eq!(sett_flee.money_gained, 150);
+        assert_eq!(sett_flee.items_gained, vec![(3001, 1)]);
+
+        let mut ps = Pal4PersistentState::new("OpenPAL4".to_string());
+        ps.add_money(100);
+        sett_flee.apply_to_persistent_state(&sim_flee, &mut ps, &gameplay);
+        assert_eq!(ps.money(), 250);
+        assert_eq!(ps.equipment_count(3001), 1);
+        assert_eq!(ps.battle_wins(), 0);
+
+        // Defeat (story-allow-defeat) after enemy stole 30 gold (9123 -> stolen_money = -30) -> gold deducted.
+        let mut sim_defeat = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog,
+            make_pair(),
+            BattleConfig::default(),
+        );
+        sim_defeat.stolen_money = -30;
+        sim_defeat.combatant_mut(0).unwrap().hp = 0;
+        assert_eq!(sim_defeat.outcome(), BattleOutcome::Defeat);
+
+        let mut sett_defeat = BattleSettlement::compute(&mut sim_defeat);
+        assert_eq!(sett_defeat.money_gained, -30);
+        sett_defeat.apply_to_persistent_state(&sim_defeat, &mut ps, &gameplay);
+        assert_eq!(ps.money(), 220);
     }
 
     #[test]
