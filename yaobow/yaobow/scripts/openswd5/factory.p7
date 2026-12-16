@@ -1,0 +1,24 @@
+import radiance;
+import scripting_services;
+import shared.openswd5;
+import yaobow.openswd5.system_ui;
+
+pub struct[openswd5.ISwd5ScriptFactory] Swd5ScriptFactory(
+    pub ctx: &scripting_services.IHostContext,
+    pub service: &openswd5.ISwd5Service,
+) {
+    pub fn make_swd5_system_ui(
+        self: &Self,
+        host: &openswd5.ISwd5UiHost,
+        input: &scripting_services.IInputService,
+    ) -> &openswd5.ISwd5SystemUi {
+        return system_ui.make_system_ui(host, input);
+    }
+}
+
+pub fn init(
+    ctx: &scripting_services.IHostContext,
+    service: &openswd5.ISwd5Service,
+) -> &openswd5.ISwd5ScriptFactory {
+    return &Swd5ScriptFactory(ctx, service);
+}

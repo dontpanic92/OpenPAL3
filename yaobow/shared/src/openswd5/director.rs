@@ -6,12 +6,13 @@ use std::{
 use crosscom::ComRc;
 use radiance::{
     audio::AudioEngine,
-    comdef::{IDirector, IDirectorImpl, ISceneManager},
+    comdef::{IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::InputEngine,
     radiance::UiManager,
     rendering::ComponentFactory,
     utils::free_view::FreeViewController,
 };
+use radiance_scripting::services::{input::InputService, sprite::SpriteUploader};
 
 #[cfg(feature = "agent")]
 use crate::agent_common::AgentBridge;
@@ -19,8 +20,11 @@ use crate::scripting::lua50_32::{Lua5032Vm, LuaValue};
 
 use super::{
     asset_loader::AssetLoader,
+    comdef::{ISwd5ScriptFactory, ISwd5SystemUi, ISwd5UiHost},
+    save::{SavedLuaValue, read_slot, write_slot},
     scripting::{RESERVED_GLOBAL_NAMES, SWD5Context, create_lua_vm},
     system_ui::{SystemUiAction, SystemUiMode},
+    ui_bridge::Swd5UiHost,
 };
 
 pub struct OpenSWD5Director {
@@ -28,6 +32,8 @@ pub struct OpenSWD5Director {
     vm: RefCell<Lua5032Vm<SWD5Context>>,
     vm_finished: Cell<bool>,
     context: Rc<RefCell<SWD5Context>>,
+    ui_host: ComRc<ISwd5UiHost>,
+    script_ui: Option<ComRc<ISwd5SystemUi>>,
     // Reserved for free-fly camera control wiring; kept to preserve the
     // controller's lifetime even though no path drives it yet.
     #[allow(dead_code)]
@@ -47,6 +53,8 @@ impl OpenSWD5Director {
         audio_engine: Rc<dyn AudioEngine>,
         component_factory: Rc<dyn ComponentFactory>,
         ui: Rc<UiManager>,
+        uploader: Option<SpriteUploader>,
+        script_factory: Option<ComRc<ISwd5ScriptFactory>>,
         #[cfg(feature = "agent")] agent_bridge: Option<Rc<AgentBridge>>,
     ) -> Self {
         let context = Rc::new(RefCell::new(SWD5Context::new(
@@ -58,12 +66,19 @@ impl OpenSWD5Director {
             ui,
         )));
         let vm = create_lua_vm(&asset_loader, context.clone()).unwrap();
+        let ui_host = Swd5UiHost::create(context.clone(), uploader);
+        let script_ui = script_factory.map(|factory| {
+            let input_service = InputService::create(input.clone());
+            factory.make_swd5_system_ui(ui_host.clone(), input_service)
+        });
 
         Self {
             asset_loader,
             vm: RefCell::new(vm),
             vm_finished: Cell::new(false),
             context,
+            ui_host,
+            script_ui,
             control: FreeViewController::new(input),
             #[cfg(feature = "agent")]
             agent_bridge,
@@ -76,6 +91,35 @@ impl OpenSWD5Director {
             *self.vm.borrow_mut() = fresh_vm;
             self.vm_finished.set(false);
         }
+    }
+
+    pub fn save_slot(&self, slot: usize) -> anyhow::Result<()> {
+        let lua_globals: Vec<(String, SavedLuaValue)> = self
+            .script_globals()
+            .into_iter()
+            .filter_map(|(k, v)| SavedLuaValue::from_lua(&v).map(|sv| (k, sv)))
+            .collect();
+        let data = self.context.borrow().capture_save_data(lua_globals);
+        let app_name = self.asset_loader.game().app_name();
+        write_slot(app_name, slot, &data)?;
+        let host = self.ui_host.inner::<Swd5UiHost>();
+        host.refresh_slots_now();
+        host.push_toast(format!("已儲存至存檔 {slot:02}"));
+        Ok(())
+    }
+
+    pub fn load_slot(&self, slot: usize) -> anyhow::Result<()> {
+        let app_name = self.asset_loader.game().app_name();
+        let data = read_slot(app_name, slot)?;
+        let fresh_vm = create_lua_vm(&self.asset_loader, self.context.clone())?;
+        for (name, val) in &data.lua_globals {
+            fresh_vm.set_global(name, &val.to_lua());
+        }
+        *self.vm.borrow_mut() = fresh_vm;
+        self.vm_finished.set(true);
+        self.context.borrow_mut().restore_save_data(&data)?;
+        self.ui_host.inner::<Swd5UiHost>().refresh_slots_now();
+        Ok(())
     }
 
     /// Clone the shared script-context handle. Used by
@@ -135,6 +179,14 @@ impl OpenSWD5Director {
 
 ComObject_OpenSWD5Director!(super::OpenSWD5Director);
 
+impl IUiLayerImpl for OpenSWD5Director {
+    fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
+        if let Some(script_ui) = self.script_ui.as_ref() {
+            script_ui.render(ui, dt);
+        }
+    }
+}
+
 impl IDirectorImpl for OpenSWD5Director {
     fn activate(&self) {}
 
@@ -150,9 +202,34 @@ impl IDirectorImpl for OpenSWD5Director {
         #[cfg(not(feature = "agent"))]
         let (advance, effective_dt) = (true, delta_sec);
 
-        let ui_action = self.context.borrow_mut().update(effective_dt);
+        let ui_action = self.ui_host.inner::<Swd5UiHost>().take_action();
         match ui_action {
-            SystemUiAction::None | SystemUiAction::StartNewGame | SystemUiAction::PlayMovie(_) => {}
+            SystemUiAction::None => {}
+            SystemUiAction::StartNewGame => {
+                self.context.borrow_mut().enter_new_game();
+            }
+            SystemUiAction::PlayMovie(movie_id) => {
+                self.context.borrow_mut().play_start_menu_movie(movie_id);
+                return None;
+            }
+            SystemUiAction::SaveGame(slot) => {
+                if let Err(e) = self.save_slot(slot) {
+                    log::error!("Failed to save SWD5 slot {slot}: {e:?}");
+                    self.ui_host
+                        .inner::<Swd5UiHost>()
+                        .push_toast(format!("儲存失敗：{e}"));
+                }
+                return None;
+            }
+            SystemUiAction::LoadGame(slot) => {
+                if let Err(e) = self.load_slot(slot) {
+                    log::error!("Failed to load SWD5 slot {slot}: {e:?}");
+                    self.ui_host
+                        .inner::<Swd5UiHost>()
+                        .push_toast(format!("讀取失敗：{e}"));
+                }
+                return None;
+            }
             SystemUiAction::ReturnToTitle => {
                 self.reset_to_title();
                 return None;
@@ -161,6 +238,8 @@ impl IDirectorImpl for OpenSWD5Director {
                 std::process::exit(0);
             }
         }
+
+        self.context.borrow_mut().update(effective_dt);
 
         if self.context.borrow().system_ui_mode() != SystemUiMode::InGame {
             return None;

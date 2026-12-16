@@ -149,6 +149,11 @@ impl IComponentImpl for YaobowApplicationLoader {
             .pal4()
             .inner::<shared::openpal4::service::Pal4Service>()
             .set_texture_cache(texture_cache.clone());
+        #[cfg(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))]
+        host_context
+            .swd5()
+            .inner::<shared::openswd5::service::Swd5Service>()
+            .set_texture_cache(texture_cache.clone());
 
         let scene_manager = self.app.engine().borrow().scene_manager().clone();
 
@@ -196,6 +201,11 @@ impl IComponentImpl for YaobowApplicationLoader {
             host_context
                 .pal4()
                 .inner::<shared::openpal4::service::Pal4Service>()
+                .clear_script_factory();
+            #[cfg(any(feature = "swd5", feature = "swdhc", feature = "swdcf"))]
+            host_context
+                .swd5()
+                .inner::<shared::openswd5::service::Swd5Service>()
                 .clear_script_factory();
         }
         self.factory.replace(None);

@@ -122,9 +122,36 @@ pub fn dispatch_swd5_command(ctx: &Swd5DispatchCtx, command: AgentCommand) -> Ag
             director.reset_to_title();
             AgentResponse::Ok
         }
-        C::SaveSlot(_) | C::EnterLoadGame(_) | C::LoadSlot(_) => AgentResponse::err(
-            AgentError::not_implemented("SWD5 family has no save format support yet"),
-        ),
+        C::SaveSlot(p) => {
+            let Some(director) = ctx.director else {
+                return AgentResponse::err(no_context_err());
+            };
+            let Ok(slot) = usize::try_from(p.slot) else {
+                return AgentResponse::err(AgentError::bad_request(format!(
+                    "save slot {} must be positive",
+                    p.slot
+                )));
+            };
+            match director.save_slot(slot) {
+                Ok(()) => AgentResponse::Ok,
+                Err(e) => AgentResponse::err(AgentError::bad_request(format!("{e}"))),
+            }
+        }
+        C::EnterLoadGame(p) | C::LoadSlot(p) => {
+            let Some(director) = ctx.director else {
+                return AgentResponse::err(no_context_err());
+            };
+            let Ok(slot) = usize::try_from(p.slot) else {
+                return AgentResponse::err(AgentError::bad_request(format!(
+                    "save slot {} must be positive",
+                    p.slot
+                )));
+            };
+            match director.load_slot(slot) {
+                Ok(()) => AgentResponse::Ok,
+                Err(e) => AgentResponse::err(AgentError::bad_request(format!("{e}"))),
+            }
+        }
         C::ChooseDialog(p) => {
             let Some(context) = ctx.context.as_ref() else {
                 return AgentResponse::err(no_context_err());

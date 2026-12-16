@@ -5,11 +5,11 @@ use radiance::{audio::Codec, math::Vec3, utils::interp_value::InterpValue};
 
 use super::super::asset_loader::strip_swd_tags;
 use super::super::scene::Swd5Scene;
-use super::ui::{
-    calc_43_box, decode_big5, BigMapState, IntroPic, SelectMsg, StoryMsg, TalkMsg,
-    BIG_MAP_AREA_COUNT, BIG_MAP_DEST_PENDING,
-};
 use super::SWD5Context;
+use super::ui::{
+    BIG_MAP_AREA_COUNT, BIG_MAP_DEST_PENDING, BigMapState, IntroPic, SelectMsg, StoryMsg, TalkMsg,
+    calc_43_box, decode_big5,
+};
 
 impl SWD5Context {
     pub(super) fn isfon(&mut self, f: f64) -> i32 {
@@ -87,6 +87,7 @@ impl SWD5Context {
 
     pub(super) fn story_music_off(&mut self, _f1: f64, _f2: f64) {
         self.bgm_source.stop();
+        self.current_music_id = None;
     }
 
     pub(super) fn story_music(
@@ -98,11 +99,13 @@ impl SWD5Context {
         _f5: f64,
         _f6: f64,
     ) {
-        let data = self.asset_loader.load_music(music_id as i32);
+        let id = music_id as i32;
+        let data = self.asset_loader.load_music(id);
         match data {
             Ok(data) => {
                 self.bgm_source.set_data(data, Codec::Mp3);
                 self.bgm_source.play(true);
+                self.current_music_id = Some(id);
             }
             Err(_) => return,
         }

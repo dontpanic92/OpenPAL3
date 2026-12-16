@@ -291,6 +291,36 @@ impl<TContext> Lua5032Vm<TContext> {
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
+
+    /// Write a scalar [`LuaValue`] into the shared global table on the
+    /// main state (`self.lua`). Strings are encoded as BIG5 to match
+    /// SWD5-family script conventions. `LuaValue::Other` is ignored.
+    pub fn set_global(&self, name: &str, value: &LuaValue) {
+        let Ok(cname) = std::ffi::CString::new(name) else {
+            return;
+        };
+        unsafe {
+            let l = self.lua;
+            let top = lua50_32_sys::lua_gettop(l);
+            match value {
+                LuaValue::Nil => lua50_32_sys::lua_pushnil(l),
+                LuaValue::Bool(b) => lua50_32_sys::lua_pushboolean(l, if *b { 1 } else { 0 }),
+                LuaValue::Number(n) => lua50_32_sys::lua_pushnumber(l, *n),
+                LuaValue::Str(s) => {
+                    let bytes = encoding::all::BIG5_2003
+                        .encode(s, encoding::EncoderTrap::Ignore)
+                        .unwrap_or_else(|_| s.as_bytes().to_vec());
+                    lua50_32_sys::lua_pushlstring(l, bytes.as_ptr() as *const c_char, bytes.len());
+                }
+                LuaValue::Other(_) => {
+                    lua50_32_sys::lua_settop(l, top);
+                    return;
+                }
+            }
+            lua50_32_sys::lsetglobal(l, cname.as_ptr());
+            lua50_32_sys::lua_settop(l, top);
+        }
+    }
 }
 
 /// A marshalled Lua value read out of the global table by

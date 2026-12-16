@@ -344,7 +344,7 @@ impl AssetLoader {
         anyhow::bail!("FMB asset not found: {exact}")
     }
 
-    pub fn load_story_pic(&self, pic_id: i32) -> anyhow::Result<Sprite> {
+    pub fn load_story_pic_rgba(&self, pic_id: i32) -> anyhow::Result<image::RgbaImage> {
         let atp_entry = self
             .atp_entry(pic_id)
             .ok_or_else(|| anyhow::anyhow!("No such pic {pic_id}"))?;
@@ -418,13 +418,18 @@ impl AssetLoader {
                     }
                 }
 
-                Ok(Sprite::load_from_image(
-                    image,
-                    self.component_factory.as_ref(),
-                ))
+                Ok(image)
             }
             _ => anyhow::bail!("Unsupported data4 type"),
         }
+    }
+
+    pub fn load_story_pic(&self, pic_id: i32) -> anyhow::Result<Sprite> {
+        let image = self.load_story_pic_rgba(pic_id)?;
+        Ok(Sprite::load_from_image(
+            image,
+            self.component_factory.as_ref(),
+        ))
     }
 
     pub fn load_gui_layout(&self, file_name: &str) -> anyhow::Result<GuiLayout> {

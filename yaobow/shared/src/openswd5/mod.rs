@@ -6,7 +6,9 @@ pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/shared_openswd5_comdef.rs"));
 }
 pub mod director;
+pub mod save;
 pub mod scene;
 pub mod scripting;
 pub mod service;
 pub mod system_ui;
+pub mod ui_bridge;
