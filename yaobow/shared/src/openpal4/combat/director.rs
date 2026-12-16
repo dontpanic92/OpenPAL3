@@ -378,6 +378,14 @@ impl IDirectorImpl for Pal4BattleDirector {
             self.sim.borrow().config.combat_scene,
             enemy_count
         );
+        // Upload PAL4 combat portrait atlas (`zhangdouxiaotouxiang_0.imageset`)
+        // when running with an active Imgui texture cache.
+        if let Some(cache) = self.session.borrow().texture_cache() {
+            self.hud
+                .borrow_mut()
+                .init_portraits(self.loader.vfs(), &cache);
+        }
+
         // Build 3D CombatWorld arena + party/monster actors and push on top
         // of the preserved world scene.
         let pres = {

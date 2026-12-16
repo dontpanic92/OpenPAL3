@@ -1,18 +1,146 @@
 //! PAL4 interactive combat HUD, command menu, target selector, and settlement overlay.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use crosscom::ComRc;
+use mini_fs::MiniFs;
 use radiance::comdef::IUiHost;
+use radiance_scripting::services::texture_cache::{next_handle_com_id, ImguiTextureCache};
 
 use super::{
     battle::BattleSimulation,
     presentation::{CombatPresentation, PopupKind, VfxKind},
     settlement::BattleSettlement,
     state::{
-        BattleOutcome, BattlePhase, CombatCommand, CombatSide, CombatTarget, CombatantId,
-        StatusKind,
+        BattleOutcome, BattlePhase, CombatCommand, CombatSide, CombatTarget, Combatant,
+        CombatantId, StatusKind,
     },
 };
+use crate::loaders::cegui::imageset as cegui_imageset;
 use crate::openpal4::states::persistent_state::Pal4PersistentState;
+
+/// Uploaded PAL4 combat portrait atlas (`zhangdouxiaotouxiang_0.imageset`).
+pub struct CombatPortraitAtlas {
+    com_id: i64,
+    /// Normalized `(u0, v0, u1, v1)` UV rects keyed by lowercase portrait ID.
+    uv_rects: HashMap<String, (f32, f32, f32, f32)>,
+    pending_forgets: Rc<RefCell<Vec<i64>>>,
+}
+
+impl std::fmt::Debug for CombatPortraitAtlas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CombatPortraitAtlas")
+            .field("com_id", &self.com_id)
+            .field("entries", &self.uv_rects.len())
+            .finish()
+    }
+}
+
+impl Drop for CombatPortraitAtlas {
+    fn drop(&mut self) {
+        if self.com_id != 0 {
+            self.pending_forgets.borrow_mut().push(self.com_id);
+        }
+    }
+}
+
+impl CombatPortraitAtlas {
+    fn load(vfs: &MiniFs, cache: &Rc<RefCell<ImguiTextureCache>>) -> Option<Self> {
+        let path = "/gamedata/ui/imagesets/zhangdouxiaotouxiang_0.imageset";
+        let (imageset, png_bytes) = cegui_imageset::load_imageset_with_atlas(vfs, path).ok()?;
+        let img = image::load_from_memory(&png_bytes).ok()?.to_rgba8();
+        let (tex_w, tex_h) = img.dimensions();
+        if tex_w == 0 || tex_h == 0 {
+            return None;
+        }
+        let com_id = next_handle_com_id();
+        let pending_forgets = {
+            let mut c = cache.borrow_mut();
+            c.upload_pixels(com_id, &img.into_raw(), tex_w, tex_h)?;
+            c.pending_forgets_sink()
+        };
+        let tw = tex_w as f32;
+        let th = tex_h as f32;
+        let mut uv_rects = HashMap::with_capacity(imageset.images.len());
+        for (name, rect) in &imageset.images {
+            uv_rects.insert(
+                name.to_ascii_lowercase(),
+                (
+                    rect.x as f32 / tw,
+                    rect.y as f32 / th,
+                    (rect.x + rect.width) as f32 / tw,
+                    (rect.y + rect.height) as f32 / th,
+                ),
+            );
+        }
+        log::info!(
+            "CombatPortraitAtlas: uploaded zhangdouxiaotouxiang0 ({}x{}, {} portraits) as com_id={}",
+            tex_w,
+            tex_h,
+            uv_rects.len(),
+            com_id
+        );
+        Some(Self {
+            com_id,
+            uv_rects,
+            pending_forgets,
+        })
+    }
+
+    fn uv_for(&self, c: &Combatant) -> Option<(f32, f32, f32, f32)> {
+        if let Some(role) = c.role_slot {
+            // PAL4 protagonist portrait IDs in `zhangdouxiaotouxiang_0.imageset`:
+            // 0=云天河("101"), 1=韩菱纱("103"), 2=柳梦璃("106"), 3=慕容紫英("105").
+            let key = match role {
+                0 => "101",
+                1 => "103",
+                2 => "106",
+                3 => "105",
+                _ => "101",
+            };
+            if let Some(&uv) = self.uv_rects.get(key) {
+                return Some(uv);
+            }
+        }
+        let model_lc = c.model.trim().to_ascii_lowercase();
+        if let Some(&uv) = self.uv_rects.get(&model_lc) {
+            return Some(uv);
+        }
+        // Try stripping leading non-digits/prefix or matching 3-char numeric suffix.
+        let trimmed = model_lc.trim_start_matches(|ch: char| ch == 'm' || ch == 'c');
+        if let Some(&uv) = self.uv_rects.get(trimmed) {
+            return Some(uv);
+        }
+        None
+    }
+
+    fn draw_portrait(
+        &self,
+        ui: &ComRc<IUiHost>,
+        c: &Combatant,
+        x0: f32,
+        y0: f32,
+        size: f32,
+    ) -> bool {
+        let Some((u0, v0, u1, v1)) = self.uv_for(c) else {
+            return false;
+        };
+        ui.image_rect(
+            self.com_id as i32,
+            x0,
+            y0,
+            x0 + size,
+            y0 + size,
+            u0,
+            v0,
+            u1,
+            v1,
+        );
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandSubmenu {
@@ -45,6 +173,7 @@ pub enum CombatUiAction {
 pub struct CombatHudState {
     pub submenu: CommandSubmenu,
     pub last_turn_actor: Option<CombatantId>,
+    pub portraits: Option<CombatPortraitAtlas>,
 }
 
 impl Default for CommandSubmenu {
@@ -54,6 +183,12 @@ impl Default for CommandSubmenu {
 }
 
 impl CombatHudState {
+    pub fn init_portraits(&mut self, vfs: &MiniFs, cache: &Rc<RefCell<ImguiTextureCache>>) {
+        if self.portraits.is_none() {
+            self.portraits = CombatPortraitAtlas::load(vfs, cache);
+        }
+    }
+
     pub fn reset_for_actor(&mut self, actor: Option<CombatantId>) {
         if self.last_turn_actor != actor {
             self.last_turn_actor = actor;
@@ -110,7 +245,7 @@ pub fn render_combat_hud(
     }
 
     // 1. Top ATB Timeline Bar
-    render_atb_bar(ui, sim, w);
+    render_atb_bar(ui, sim, hud.portraits.as_ref(), w);
 
     // 1b. Top-Left Encounter Status Badge (Chain Wave / Sneak / Ambush)
     if sim.total_waves > 1 || sim.config.advantage != super::state::EncounterAdvantage::Normal {
@@ -148,7 +283,16 @@ pub fn render_combat_hud(
                 | PendingTargetAction::Item(_)
         )
     );
-    if let Some(target_id) = render_enemy_strip(ui, sim, w, mx, my, clicked, selecting_enemy) {
+    if let Some(target_id) = render_enemy_strip(
+        ui,
+        sim,
+        hud.portraits.as_ref(),
+        w,
+        mx,
+        my,
+        clicked,
+        selecting_enemy,
+    ) {
         if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
             (waiting_actor, hud.submenu)
         {
@@ -200,6 +344,7 @@ pub fn render_combat_hud(
     if let Some(ally_id) = render_party_cards(
         ui,
         sim,
+        hud.portraits.as_ref(),
         w,
         h,
         mx,
@@ -299,27 +444,42 @@ fn build_targeted_command(pending: PendingTargetAction, target_id: CombatantId) 
     }
 }
 
-fn render_atb_bar(ui: &ComRc<IUiHost>, sim: &BattleSimulation, w: f32) {
+fn render_atb_bar(
+    ui: &ComRc<IUiHost>,
+    sim: &BattleSimulation,
+    portraits: Option<&CombatPortraitAtlas>,
+    w: f32,
+) {
     let bar_w = (w * 0.46).clamp(280.0, 560.0);
     let bar_x = (w - bar_w) * 0.5;
     let bar_y = 14.0;
-    let bar_h = 26.0;
+    let bar_h = 30.0;
 
     ui.fill_rect(
         bar_x - 8.0,
         bar_y - 4.0,
         bar_x + bar_w + 8.0,
-        bar_y + bar_h + 18.0,
+        bar_y + bar_h + 20.0,
         0.05,
         0.07,
         0.11,
-        0.80,
+        0.84,
+    );
+    ui.fill_rect(
+        bar_x - 8.0,
+        bar_y - 4.0,
+        bar_x + bar_w + 8.0,
+        bar_y - 2.0,
+        0.82,
+        0.68,
+        0.30,
+        0.9,
     );
     ui.fill_rect(
         bar_x,
-        bar_y + 10.0,
+        bar_y + 12.0,
         bar_x + bar_w,
-        bar_y + 16.0,
+        bar_y + 18.0,
         0.22,
         0.26,
         0.34,
@@ -330,7 +490,7 @@ fn render_atb_bar(ui: &ComRc<IUiHost>, sim: &BattleSimulation, w: f32) {
         bar_x + bar_w - 3.0,
         bar_y + 4.0,
         bar_x + bar_w + 1.0,
-        bar_y + 22.0,
+        bar_y + 26.0,
         1.0,
         0.82,
         0.25,
@@ -339,18 +499,31 @@ fn render_atb_bar(ui: &ComRc<IUiHost>, sim: &BattleSimulation, w: f32) {
 
     for c in sim.combatants.iter().filter(|c| c.alive()) {
         let p = c.atb_progress.clamp(0.0, 1.0);
-        let cx = bar_x + p * (bar_w - 14.0);
+        let icon_sz = 22.0;
+        let cx = bar_x + p * (bar_w - icon_sz);
         let (r, g, b) = match c.side {
             CombatSide::Player => (0.28, 0.78, 0.96),
             CombatSide::Enemy => (0.92, 0.32, 0.28),
         };
         let cy = match c.side {
-            CombatSide::Player => bar_y + 1.0,
-            CombatSide::Enemy => bar_y + 13.0,
+            CombatSide::Player => bar_y,
+            CombatSide::Enemy => bar_y + 9.0,
         };
-        ui.fill_rect(cx, cy, cx + 14.0, cy + 12.0, r, g, b, 0.95);
-        let short_name: String = c.name.chars().take(1).collect();
-        ui.text_at_small(cx + 2.0, cy - 1.0, 0.05, 0.06, 0.08, 1.0, &short_name);
+        ui.fill_rect(
+            cx - 1.0,
+            cy - 1.0,
+            cx + icon_sz + 1.0,
+            cy + icon_sz + 1.0,
+            r,
+            g,
+            b,
+            0.95,
+        );
+        let drew = portraits.is_some_and(|atlas| atlas.draw_portrait(ui, c, cx, cy, icon_sz));
+        if !drew {
+            let short_name: String = c.name.chars().take(1).collect();
+            ui.text_at_small(cx + 4.0, cy + 3.0, 0.05, 0.06, 0.08, 1.0, &short_name);
+        }
     }
 
     let reserve_alive = sim.reserve.iter().filter(|r| r.hp > 0).count();
@@ -370,20 +543,22 @@ fn render_atb_bar(ui: &ComRc<IUiHost>, sim: &BattleSimulation, w: f32) {
             ""
         }
     );
-    ui.text_at_small(bar_x, bar_y + 26.0, 0.82, 0.86, 0.92, 0.95, &header);
+    ui.text_at_small(bar_x, bar_y + 32.0, 0.82, 0.86, 0.92, 0.95, &header);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_enemy_strip(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
+    portraits: Option<&CombatPortraitAtlas>,
     w: f32,
     mx: f32,
     my: f32,
     clicked: bool,
     target_mode: bool,
 ) -> Option<CombatantId> {
-    let card_w = 190.0;
-    let card_h = 38.0;
+    let card_w = 216.0;
+    let card_h = 40.0;
     let x0 = w - card_w - 14.0;
     let mut y = 14.0;
     let mut picked = None;
@@ -397,7 +572,7 @@ fn render_enemy_strip(
         let bg = if target_mode && hovered {
             (0.32, 0.14, 0.12, 0.92)
         } else {
-            (0.08, 0.07, 0.11, 0.82)
+            (0.08, 0.07, 0.11, 0.84)
         };
         ui.fill_rect(x0, y, x0 + card_w, y + card_h, bg.0, bg.1, bg.2, bg.3);
         if target_mode {
@@ -405,12 +580,16 @@ fn render_enemy_strip(
             ui.fill_rect(x0, y, x0 + card_w, y + 2.0, 1.0, 0.78, 0.25, border_a);
         }
 
+        let drew_portrait =
+            portraits.is_some_and(|atlas| atlas.draw_portrait(ui, c, x0 + 4.0, y + 4.0, 32.0));
+        let text_x = if drew_portrait { x0 + 40.0 } else { x0 + 6.0 };
+
         let title = if c.is_boss {
             format!("[BOSS] {} Lv.{}", c.name, c.stats.level)
         } else {
             format!("{} Lv.{}", c.name, c.stats.level)
         };
-        ui.text_at_small(x0 + 6.0, y + 3.0, 0.98, 0.88, 0.85, 1.0, &title);
+        ui.text_at_small(text_x, y + 3.0, 0.98, 0.88, 0.85, 1.0, &title);
 
         if !c.statuses.is_empty() {
             let badges: String = c
@@ -428,11 +607,11 @@ fn render_enemy_strip(
         } else {
             0.0
         };
-        let bx = x0 + 6.0;
-        let by = y + 21.0;
-        let bw = card_w - 12.0;
-        ui.fill_rect(bx, by, bx + bw, by + 10.0, 0.18, 0.12, 0.12, 0.9);
-        ui.fill_rect(bx, by, bx + bw * hp_frac, by + 10.0, 0.86, 0.22, 0.20, 0.95);
+        let bx = text_x;
+        let by = y + 22.0;
+        let bw = (x0 + card_w - 6.0 - bx).max(60.0);
+        ui.fill_rect(bx, by, bx + bw, by + 11.0, 0.18, 0.12, 0.12, 0.9);
+        ui.fill_rect(bx, by, bx + bw * hp_frac, by + 11.0, 0.86, 0.22, 0.20, 0.95);
         let hp_txt = format!("{}/{}", c.hp, c.stats.max_hp);
         ui.text_at_small(bx + 4.0, by - 2.0, 1.0, 1.0, 1.0, 0.95, &hp_txt);
 
@@ -444,9 +623,11 @@ fn render_enemy_strip(
     picked
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_party_cards(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
+    portraits: Option<&CombatPortraitAtlas>,
     w: f32,
     h: f32,
     mx: f32,
@@ -464,7 +645,7 @@ fn render_party_cards(
         return None;
     }
 
-    let card_w = 185.0;
+    let card_w = 218.0;
     let card_h = 104.0;
     let gap = 10.0;
     let total_w = players.len() as f32 * card_w + (players.len().saturating_sub(1)) as f32 * gap;
@@ -480,15 +661,47 @@ fn render_party_cards(
         let (br, bg, bb, ba) = if !c.alive() {
             (0.10, 0.08, 0.09, 0.72)
         } else if is_active {
-            (0.12, 0.16, 0.24, 0.92)
+            (0.12, 0.16, 0.24, 0.94)
         } else {
-            (0.06, 0.09, 0.14, 0.84)
+            (0.06, 0.09, 0.14, 0.86)
         };
         ui.fill_rect(x0, y0, x0 + card_w, y0 + card_h, br, bg, bb, ba);
         if is_active {
             ui.fill_rect(x0, y0, x0 + card_w, y0 + 3.0, 1.0, 0.84, 0.28, 1.0);
         } else if target_mode && hovered {
             ui.fill_rect(x0, y0, x0 + card_w, y0 + 3.0, 0.35, 0.95, 0.55, 1.0);
+        } else {
+            ui.fill_rect(x0, y0, x0 + card_w, y0 + 1.5, 0.62, 0.52, 0.28, 0.75);
+        }
+
+        let drew_portrait =
+            portraits.is_some_and(|atlas| atlas.draw_portrait(ui, c, x0 + 6.0, y0 + 24.0, 52.0));
+        if drew_portrait {
+            let border = if is_active {
+                (1.0, 0.84, 0.28, 1.0)
+            } else {
+                (0.55, 0.48, 0.30, 0.85)
+            };
+            ui.fill_rect(
+                x0 + 5.0,
+                y0 + 23.0,
+                x0 + 59.0,
+                y0 + 24.0,
+                border.0,
+                border.1,
+                border.2,
+                border.3,
+            );
+            ui.fill_rect(
+                x0 + 5.0,
+                y0 + 76.0,
+                x0 + 59.0,
+                y0 + 77.0,
+                border.0,
+                border.1,
+                border.2,
+                border.3,
+            );
         }
 
         let name_line = format!(
@@ -504,7 +717,7 @@ fn render_party_cards(
         };
         ui.text_at(
             x0 + 8.0,
-            y0 + 6.0,
+            y0 + 5.0,
             name_col.0,
             name_col.1,
             name_col.2,
@@ -512,8 +725,8 @@ fn render_party_cards(
             &name_line,
         );
 
-        let bw = card_w - 16.0;
-        let bx = x0 + 8.0;
+        let bx = if drew_portrait { x0 + 64.0 } else { x0 + 8.0 };
+        let bw = (x0 + card_w - 8.0 - bx).max(80.0);
 
         // HP bar (精)
         let hp_frac = if c.stats.max_hp > 0 {

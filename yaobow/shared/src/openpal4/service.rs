@@ -174,7 +174,11 @@ impl Pal4Service {
     /// so every existing handle observes the reset. Called when a new
     /// playthrough begins (New Game) or the player returns to title.
     pub fn reset_session(&self) {
-        *self.session.borrow_mut() = Pal4Session::new();
+        let fresh = Pal4Session::new();
+        if let Some(cache) = self.texture_cache.borrow().clone() {
+            fresh.set_texture_cache(cache);
+        }
+        *self.session.borrow_mut() = fresh;
     }
 
     /// Install the imgui texture cache so `open_layout` can upload
@@ -186,6 +190,7 @@ impl Pal4Service {
         *self.save_preview_uploader.borrow_mut() = Some(
             radiance_scripting::services::sprite::SpriteUploader::new(&cache.borrow()),
         );
+        self.session.borrow().set_texture_cache(cache.clone());
         *self.texture_cache.borrow_mut() = Some(cache);
     }
 

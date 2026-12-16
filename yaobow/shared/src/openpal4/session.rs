@@ -21,6 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use radiance::math::{Transform, Vec3};
+use radiance_scripting::services::texture_cache::ImguiTextureCache;
 
 use super::combat::{BattleConfig, BattleOutcome, BattleSettlement};
 use super::gameplay::GameplayCatalog;
@@ -183,6 +184,9 @@ pub struct Pal4SessionTransient {
     /// Pending story → battle transition request. Drained by
     /// `OpenPAL4Director::update` to hand off to `Pal4BattleDirector`.
     pending_battle: RefCell<Option<PendingBattleRequest>>,
+    /// Shared Imgui texture cache (installed by `Pal4Service::set_texture_cache`)
+    /// so battle directors can upload CEGUI combat portrait atlases.
+    texture_cache: RefCell<Option<Rc<RefCell<ImguiTextureCache>>>>,
     /// Generation counter bumped when a battle finishes and returns
     /// control to Story mode (unblocks `giStartCombat` continuations).
     combat_generation: Cell<u64>,
@@ -206,6 +210,14 @@ pub struct Pal4Session {
 }
 
 impl Pal4Session {
+    pub fn set_texture_cache(&self, cache: Rc<RefCell<ImguiTextureCache>>) {
+        *self.transient.texture_cache.borrow_mut() = Some(cache);
+    }
+
+    pub fn texture_cache(&self) -> Option<Rc<RefCell<ImguiTextureCache>>> {
+        self.transient.texture_cache.borrow().clone()
+    }
+
     pub fn player_input_blocked(&self) -> bool {
         self.menu_input_blocked()
             || self.transient.dialog_open.get()
