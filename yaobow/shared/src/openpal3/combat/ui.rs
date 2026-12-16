@@ -58,6 +58,13 @@ pub enum BattleUiCommand {
     MagicSword {
         source: usize,
     },
+    FiveWheelPetal {
+        source: usize,
+        slot: usize,
+    },
+    FiveWheelTransform {
+        source: usize,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -480,6 +487,8 @@ impl BattleUi {
             BattleUiCommand::Defend { .. }
             | BattleUiCommand::Flee { .. }
             | BattleUiCommand::MagicSword { .. }
+            | BattleUiCommand::FiveWheelPetal { .. }
+            | BattleUiCommand::FiveWheelTransform { .. }
             | BattleUiCommand::SetAi { .. }
             | BattleUiCommand::SetLineup { .. }
             | BattleUiCommand::SetProtect { .. } => return,
@@ -719,6 +728,8 @@ impl BattleUi {
                         BattleUiCommand::Defend { source }
                         | BattleUiCommand::Flee { source }
                         | BattleUiCommand::MagicSword { source }
+                        | BattleUiCommand::FiveWheelPetal { source, .. }
+                        | BattleUiCommand::FiveWheelTransform { source }
                         | BattleUiCommand::SetAi { source, .. }
                         | BattleUiCommand::SetProtect { source, .. },
                     ) => slot == source,
@@ -1624,6 +1635,42 @@ impl BattleUi {
         true
     }
 
+    /// Native PAL3A `0x507bfd` (`0x220..=0x224`): spend a full Five-Spirit Wheel petal
+    /// (`stage == 3`) for untransformed Nan Gonghuang (`slot 0`).
+    pub fn choose_five_wheel_petal(&mut self, commands: &BattleCommands, slot: usize) -> bool {
+        let Some(source) = self.source else {
+            return false;
+        };
+        if self.source_cancel_frames.is_some()
+            || self.pending.is_some()
+            || !commands.battle().can_use_five_wheel(source)
+            || commands.battle().five_wheel_stage(slot) < 3
+        {
+            return false;
+        }
+        self.target_frame = NativeTargetFrame::Detached;
+        self.pending = Some(BattleUiCommand::FiveWheelPetal { source, slot });
+        true
+    }
+
+    /// Native PAL3A `0x507c2c` (`0x225`): activate Five-Spirit Wheel Transform (`bs`)
+    /// for untransformed Nan Gonghuang (`slot 0`) when `transform_level > 0`.
+    pub fn choose_five_wheel_transform(&mut self, commands: &BattleCommands) -> bool {
+        let Some(source) = self.source else {
+            return false;
+        };
+        if self.source_cancel_frames.is_some()
+            || self.pending.is_some()
+            || !commands.battle().can_use_five_wheel(source)
+            || commands.battle().five_wheel_transform_level() == 0
+        {
+            return false;
+        }
+        self.target_frame = NativeTargetFrame::Detached;
+        self.pending = Some(BattleUiCommand::FiveWheelTransform { source });
+        true
+    }
+
     pub fn selecting_ai(&self) -> bool {
         self.selecting_ai
     }
@@ -2129,6 +2176,8 @@ impl BattleUi {
             | BattleUiCommand::Defend { source }
             | BattleUiCommand::Flee { source }
             | BattleUiCommand::MagicSword { source }
+            | BattleUiCommand::FiveWheelPetal { source, .. }
+            | BattleUiCommand::FiveWheelTransform { source }
             | BattleUiCommand::SetAi { source, .. }
             | BattleUiCommand::SetProtect { source, .. }
             | BattleUiCommand::Spell { source, .. }
@@ -2200,6 +2249,16 @@ impl BattleUi {
                     .ok_or(CommandError::UnsupportedPresentation)?;
                 commands.queue_magic_sword(source, data)
             }
+            BattleUiCommand::FiveWheelPetal { source, slot } => {
+                commands
+                    .battle_mut()
+                    .activate_five_wheel_petal(source, slot);
+                return Ok(None);
+            }
+            BattleUiCommand::FiveWheelTransform { source } => {
+                commands.battle_mut().activate_five_wheel_transform(source);
+                return Ok(None);
+            }
         }
         .map(Some)
     }
@@ -2259,15 +2318,39 @@ impl BattleUi {
             defend_supported,
             scene_hits,
         );
-        if let Some(skin) = &self.skin {
+        let wheel_action = if let Some(skin) = &self.skin {
             let selected = self.selected_scene_labels(commands);
             let markers = self.timeline.markers(commands.battle(), selected, self.now);
             skin.timeline(ui, &self.models, &markers);
-            skin.five_lineup_badge(
+            let battle = commands.battle();
+            let stages = std::array::from_fn(|slot| battle.five_wheel_stage(slot));
+            let interactive = self.source.is_some_and(|slot| {
+                self.pending.is_none()
+                    && self.source_cancel_frames.is_none()
+                    && battle.can_use_five_wheel(slot)
+            });
+            let clicked = ui.is_mouse_clicked(imgui::MouseButton::Left);
+            let action = skin.five_wheel(
                 ui,
-                commands.battle().five_lineup_element(),
-                commands.battle().five_lineup_owner(),
+                stages,
+                battle.five_wheel_transform_level(),
+                interactive,
+                clicked,
             );
+            skin.five_lineup_badge(ui, battle.five_lineup_element(), battle.five_lineup_owner());
+            action
+        } else {
+            None
+        };
+        if let Some(action) = wheel_action {
+            match action {
+                super::ui_skin::FiveWheelAction::Petal(slot) => {
+                    self.choose_five_wheel_petal(commands, slot);
+                }
+                super::ui_skin::FiveWheelAction::Transform => {
+                    self.choose_five_wheel_transform(commands);
+                }
+            }
         }
         cancelling && self.source.is_none()
     }

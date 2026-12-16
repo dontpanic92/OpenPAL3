@@ -614,6 +614,11 @@ pub struct BattleState {
     /// and owner force (`0=None, 1=Ally, 2=Enemy`).
     five_lineup_element: u8,
     five_lineup_owner: u8,
+    /// Native PAL3A `CBFiveWheelWindow` (`0x513d94..0x513f22`): per-petal charges (`0..=9`)
+    /// for slots `0..=4` (`0=Water, 1=Fire, 2=Thunder, 3=Wind, 4=Earth`) and remaining
+    /// Nan Gonghuang (`slot 0`) transform turns (`3 / 6 / 9`, `0x4dea70`, `0x513ee7`).
+    five_wheel_charges: [i32; 5],
+    five_wheel_transform_turns: i32,
     combined_actions: Option<(
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
@@ -654,6 +659,8 @@ impl BattleState {
             spirit_bead_charges: [3; 7],
             five_lineup_element: 0,
             five_lineup_owner: 0,
+            five_wheel_charges: [0; 5],
+            five_wheel_transform_turns: 0,
             combined_actions: None,
             game: crate::GameType::PAL3,
         }
@@ -716,6 +723,110 @@ impl BattleState {
     /// is disabled by an enemy-owned Five-Spirit Field (`0->1, 1->2, 2->3, 3->4, 4->0`).
     pub fn next_enabled_spell_tab(disabled_tab: usize) -> usize {
         (disabled_tab + 1) % 5
+    }
+
+    /// Native PAL3A `0x4f2fc9..0x4f3043`: Five-Spirit Wheel petal slot `0..=4`
+    /// (`0x220..=0x224`, `wt4..wt0`) -> arena element `1..=5` (`[Water, Fire, Thunder, Wind, Earth]`).
+    pub const FIVE_WHEEL_SLOT_TO_ARENA_ELEMENT: [u8; 5] = [1, 2, 4, 3, 5];
+
+    pub fn five_wheel_charges(&self) -> [i32; 5] {
+        self.five_wheel_charges
+    }
+
+    pub fn set_five_wheel_charges(&mut self, charges: [i32; 5]) {
+        for (dst, val) in self.five_wheel_charges.iter_mut().zip(charges) {
+            *dst = val.clamp(0, 9);
+        }
+    }
+
+    /// Native PAL3A `0x513d94` (`CBFiveWheelWindow::AddCharge`): adds `delta` to `slot`
+    /// and clamps every petal charge to `0..=9`.
+    pub fn add_five_wheel_charge(&mut self, slot: usize, delta: i32) {
+        if let Some(charge) = self.five_wheel_charges.get_mut(slot) {
+            *charge = (*charge + delta).clamp(0, 9);
+        }
+    }
+
+    /// Native PAL3A `0x513dc4` (`CBFiveWheelWindow::ClearSlot`): resets one petal charge to `0`.
+    pub fn clear_five_wheel_slot(&mut self, slot: usize) {
+        if let Some(charge) = self.five_wheel_charges.get_mut(slot) {
+            *charge = 0;
+        }
+    }
+
+    /// Native PAL3A `0x513df6` (`CBFiveWheelWindow::ClearAll`): resets all five petal charges to `0`.
+    pub fn clear_five_wheel_all(&mut self) {
+        self.five_wheel_charges = [0; 5];
+    }
+
+    /// Native PAL3A `0x513e4a..0x513e98`: charge `0..=2 -> 0`, `3..=5 -> 1`, `6..=8 -> 2`, `9 -> 3`.
+    pub fn five_wheel_stage(&self, slot: usize) -> u8 {
+        match self.five_wheel_charges.get(slot).copied().unwrap_or(0) {
+            ..=2 => 0,
+            3..=5 => 1,
+            6..=8 => 2,
+            _ => 3,
+        }
+    }
+
+    /// Native PAL3A `0x513ea1..0x513ecc`: transform level `0..=3` is the minimum stage across all 5 petals.
+    pub fn five_wheel_transform_level(&self) -> u8 {
+        (0..5)
+            .map(|slot| self.five_wheel_stage(slot))
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// Native PAL3A `0x513ee7`: transform duration in turns (`0->0, 1->3, 2->6, 3->9`).
+    pub fn five_wheel_transform_turns(&self) -> i32 {
+        match self.five_wheel_transform_level() {
+            1 => 3,
+            2 => 6,
+            3 => 9,
+            _ => 0,
+        }
+    }
+
+    pub fn five_wheel_transform_remaining(&self) -> i32 {
+        self.five_wheel_transform_turns
+    }
+
+    /// Native PAL3A `0x50ea92` / `0x4f3008`: only untransformed Nan Gonghuang (`slot 0`) can
+    /// activate Five-Spirit Wheel petals or Transform (`bs`).
+    pub fn can_use_five_wheel(&self, source: usize) -> bool {
+        self.game == crate::GameType::PAL3A
+            && source == 0
+            && self
+                .actor(0)
+                .is_some_and(|actor| actor.vitals.current.hp > 0 && !actor.transformed)
+    }
+
+    /// Native PAL3A `0x4f2f88..0x4f3043`: spend a full (`stage == 3`) petal to set the
+    /// ally-owned Five-Spirit Arena Element and clear that petal's charge.
+    pub fn activate_five_wheel_petal(&mut self, source: usize, slot: usize) -> bool {
+        if !self.can_use_five_wheel(source) || slot >= 5 || self.five_wheel_stage(slot) < 3 {
+            return false;
+        }
+        self.set_five_lineup(Self::FIVE_WHEEL_SLOT_TO_ARENA_ELEMENT[slot], 1);
+        self.clear_five_wheel_slot(slot);
+        true
+    }
+
+    /// Native PAL3A `0x4dea70..0x4deab3` & `0x4f33e2..0x4f3404`: activate Transform (`0x225`, `bs`),
+    /// setting Nan Gonghuang (`slot 0`) transformed, recording `3/6/9` turns, and clearing all 5 petals.
+    pub fn activate_five_wheel_transform(&mut self, source: usize) -> bool {
+        if !self.can_use_five_wheel(source) || self.five_wheel_transform_level() == 0 {
+            return false;
+        }
+        let turns = self.five_wheel_transform_turns();
+        if let Some(actor) = self.actors[0].as_mut() {
+            actor.transformed = true;
+            self.five_wheel_transform_turns = turns;
+            self.clear_five_wheel_all();
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn set_game(&mut self, game: crate::GameType) {

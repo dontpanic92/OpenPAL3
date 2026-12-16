@@ -2110,6 +2110,16 @@ impl BattlePresentationHost {
             BattleUiCommand::SetProtect { target, .. } => {
                 self.commands.set_protect_target(target);
             }
+            BattleUiCommand::FiveWheelPetal { source, slot } => {
+                self.commands
+                    .battle_mut()
+                    .activate_five_wheel_petal(source, slot);
+            }
+            BattleUiCommand::FiveWheelTransform { source } => {
+                self.commands
+                    .battle_mut()
+                    .activate_five_wheel_transform(source);
+            }
             _ => {
                 let result = match command {
                     BattleUiCommand::Attack { source, target } => {
@@ -2138,7 +2148,9 @@ impl BattlePresentationHost {
                     }
                     BattleUiCommand::SetAi { .. }
                     | BattleUiCommand::SetLineup { .. }
-                    | BattleUiCommand::SetProtect { .. } => {
+                    | BattleUiCommand::SetProtect { .. }
+                    | BattleUiCommand::FiveWheelPetal { .. }
+                    | BattleUiCommand::FiveWheelTransform { .. } => {
                         unreachable!()
                     }
                 };

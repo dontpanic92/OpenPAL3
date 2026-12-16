@@ -1446,6 +1446,7 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
         _ => String::new(),
     });
     skin.timeline(ui, &models, &[]);
+    skin.five_wheel(ui, [0, 1, 2, 3, 3], 1, true, false);
     skin.five_lineup_badge(ui, 1, 1);
     skin.five_lineup_badge(ui, 3, 2);
     skin.enemy_statuses(ui, battle.actor(0).unwrap(), [400, 220]);
@@ -1610,4 +1611,82 @@ fn pal3a_five_lineup_element_counter_and_disabled_spell_tab_parity() {
 
     // Native PAL3A `0x5ebeb4..0x5ebec4` badge rect.
     assert_eq!(FIVE_LINEUP_BADGE_RECT, [744., 81., 789., 141.]);
+}
+
+#[test]
+fn pal3a_five_wheel_charge_stage_petal_and_transform_parity() {
+    use crate::openpal3::{
+        combat::{
+            battle::{BattleState, PhysicalActor},
+            timeline::Opening,
+        },
+        states::stats::{Attributes, Resources},
+    };
+
+    let mut actors = std::array::from_fn(|_| None);
+    let hero = PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 500,
+            ..Default::default()
+        },
+        Resources {
+            hp: 500,
+            qi: 100,
+            mp: 100,
+        },
+    );
+    actors[0] = Some(hero.clone());
+    actors[1] = Some(hero);
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    // PAL3 cannot use Five-Spirit Wheel.
+    battle.set_five_wheel_charges([9; 5]);
+    assert!(!battle.can_use_five_wheel(0));
+    assert!(!battle.activate_five_wheel_petal(0, 0));
+    assert!(!battle.activate_five_wheel_transform(0));
+
+    battle.set_game(GameType::PAL3A);
+    assert!(battle.can_use_five_wheel(0));
+    assert!(!battle.can_use_five_wheel(1));
+
+    // Charge clamping `0..=9` (`0x513d94`) and stage thresholds `0..=2 / 3..=5 / 6..=8 / 9` (`0x513e4a`).
+    battle.set_five_wheel_charges([0, 3, 6, 9, 15]);
+    assert_eq!(battle.five_wheel_charges(), [0, 3, 6, 9, 9]);
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|slot| battle.five_wheel_stage(slot)),
+        [0, 1, 2, 3, 3]
+    );
+    assert_eq!(battle.five_wheel_transform_level(), 0);
+    assert_eq!(battle.five_wheel_transform_turns(), 0);
+    assert!(!battle.activate_five_wheel_transform(0));
+
+    // Petal activation requires `stage == 3` (`charge == 9`), sets ally arena element, clears only that slot.
+    assert!(!battle.activate_five_wheel_petal(0, 2));
+    assert!(battle.activate_five_wheel_petal(0, 3)); // Wind (`slot 3 -> arena element 3`)
+    assert_eq!(battle.five_lineup_element(), 3);
+    assert_eq!(battle.five_lineup_owner(), 1);
+    assert_eq!(battle.five_wheel_charges()[3], 0);
+    assert_eq!(battle.five_wheel_charges()[4], 9);
+
+    // Transform level = min(stages) (`1->3, 2->6, 3->9` turns, `0x513ea1..0x513f09`).
+    battle.set_five_wheel_charges([3, 4, 5, 6, 9]);
+    assert_eq!(battle.five_wheel_transform_level(), 1);
+    assert_eq!(battle.five_wheel_transform_turns(), 3);
+
+    battle.set_five_wheel_charges([6, 7, 8, 9, 9]);
+    assert_eq!(battle.five_wheel_transform_level(), 2);
+    assert_eq!(battle.five_wheel_transform_turns(), 6);
+
+    battle.add_five_wheel_charge(0, 3);
+    battle.set_five_wheel_charges([9; 5]);
+    assert_eq!(battle.five_wheel_transform_level(), 3);
+    assert_eq!(battle.five_wheel_transform_turns(), 9);
+
+    // Transform activates Wolf form on slot 0, records 9 turns, clears all 5 petals, and locks wheel.
+    assert!(battle.activate_five_wheel_transform(0));
+    assert!(battle.actor(0).unwrap().transformed);
+    assert_eq!(battle.five_wheel_transform_remaining(), 9);
+    assert_eq!(battle.five_wheel_charges(), [0; 5]);
+    assert!(!battle.can_use_five_wheel(0));
 }

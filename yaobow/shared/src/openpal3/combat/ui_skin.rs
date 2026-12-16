@@ -51,6 +51,38 @@ struct TimelineArtwork {
 /// Five-Spirit Arena Element badge rect `(x=744, y=81, w=45, h=60)`.
 pub(super) const FIVE_LINEUP_BADGE_RECT: [f32; 4] = [744., 81., 789., 141.];
 
+/// Native PAL3A `0x50b63f..0x50b689`, `0x5ec2b4..0x5ec2bc`:
+/// Five-Spirit Wheel (`五灵轮`, `wll.tga`) panel rect `(x=710, y=0, w=90, h=140)`.
+pub(super) const FIVE_WHEEL_PANEL_RECT: [f32; 4] = [710., 0., 800., 140.];
+
+/// Native PAL3A `0x513970..0x513b35`, `0x5ec2c0..0x5ec308`:
+/// Five-Spirit Wheel petal button rects (`0x220..=0x224`, `wt4..wt0`) relative to `FIVE_WHEEL_PANEL_RECT`.
+pub(super) const FIVE_WHEEL_PETAL_RECTS: [[f32; 4]; 5] = [
+    [12., 0., 40., 45.],
+    [22., 2., 54., 51.],
+    [32., 12., 78., 58.],
+    [43., 34., 89., 66.],
+    [45., 52., 92., 81.],
+];
+
+/// Native PAL3A `0x513b4f..0x513b92`, `0x5ec30c..0x5ec318`:
+/// Five-Spirit Wheel center Transform button (`0x225`, `bs`/`unbs.tga`) relative to `FIVE_WHEEL_PANEL_RECT`.
+pub(super) const FIVE_WHEEL_TRANSFORM_RECT: [f32; 4] = [8., 45., 45., 84.];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FiveWheelAction {
+    Petal(usize),
+    Transform,
+}
+
+struct FiveWheelArtwork {
+    panel: ComRc<ISprite>,
+    petals_disabled: [[ComRc<ISprite>; 3]; 5],
+    petals_enabled: [[ComRc<ISprite>; 3]; 5],
+    transform_disabled: ComRc<ISprite>,
+    transform_enabled: [ComRc<ISprite>; 3],
+}
+
 struct SpellArtwork {
     panel: ComRc<ISprite>,
     skill_panel: ComRc<ISprite>,
@@ -273,6 +305,7 @@ pub(crate) struct BattleUiSkin {
     buttons: [[ComRc<ISprite>; 4]; 9],
     magic_sword: Option<[ComRc<ISprite>; 3]>,
     five_lineup_badges: Option<[[ComRc<ISprite>; 5]; 2]>,
+    five_wheel: Option<FiveWheelArtwork>,
     portraits: [ComRc<ISprite>; 5],
     hud: HudArtwork,
     timeline: TimelineArtwork,
@@ -381,6 +414,41 @@ impl BattleUiSkin {
                     .ok()
                     .unwrap(),
             ]),
+            GameType::PAL3 => None,
+            _ => unreachable!(),
+        };
+        // Native PAL3A `0x513970..0x513c59` (`CBFiveWheelWindow`):
+        // wheel panel `wll.tga`, petals `0x220..=0x224` (`wt{4-slot}{0..3}`, `unwt{4-slot}{0..3}`),
+        // and center Transform button `0x225` (`bs{0..3}`, `unbs`).
+        let five_wheel = match game {
+            GameType::PAL3A => {
+                let mut petals_disabled = Vec::with_capacity(5);
+                let mut petals_enabled = Vec::with_capacity(5);
+                for slot in 0..5 {
+                    let asset_idx = 4 - slot;
+                    petals_disabled.push([
+                        load(&format!("control/unwt{asset_idx}0"))?,
+                        load(&format!("control/unwt{asset_idx}1"))?,
+                        load(&format!("control/unwt{asset_idx}2"))?,
+                    ]);
+                    petals_enabled.push([
+                        load(&format!("control/wt{asset_idx}0"))?,
+                        load(&format!("control/wt{asset_idx}1"))?,
+                        load(&format!("control/wt{asset_idx}2"))?,
+                    ]);
+                }
+                Some(FiveWheelArtwork {
+                    panel: load("control/wll")?,
+                    petals_disabled: petals_disabled.try_into().ok().unwrap(),
+                    petals_enabled: petals_enabled.try_into().ok().unwrap(),
+                    transform_disabled: load("control/unbs")?,
+                    transform_enabled: [
+                        load("control/bs0")?,
+                        load("control/bs1")?,
+                        load("control/bs2")?,
+                    ],
+                })
+            }
             GameType::PAL3 => None,
             _ => unreachable!(),
         };
@@ -585,6 +653,7 @@ impl BattleUiSkin {
             buttons: buttons.try_into().ok().unwrap(),
             magic_sword,
             five_lineup_badges,
+            five_wheel,
             portraits: portraits.try_into().ok().unwrap(),
             textures,
         })
@@ -680,6 +749,91 @@ impl BattleUiSkin {
                     }
                 }
             });
+    }
+
+    pub(super) fn five_wheel(
+        &self,
+        ui: &imgui::Ui,
+        stages: [u8; 5],
+        transform_level: u8,
+        interactive: bool,
+        clicked: bool,
+    ) -> Option<FiveWheelAction> {
+        let Some(wheel) = &self.five_wheel else {
+            return None;
+        };
+        let [w, h] = ui.io().display_size;
+        let sx = w / 800.;
+        let sy = h / 600.;
+        let [pl, pt, pr, pb] = FIVE_WHEEL_PANEL_RECT;
+        self.image(
+            ui,
+            &wheel.panel,
+            [pl * sx, pt * sy, pr * sx, pb * sy],
+            [pr - pl, pb - pt],
+            u32::MAX,
+        );
+        let mouse = ui.io().mouse_pos;
+        let mouse_down = ui.is_mouse_down(imgui::MouseButton::Left);
+        let mut action = None;
+        for (slot, &[rl, rt, rr, rb]) in FIVE_WHEEL_PETAL_RECTS.iter().enumerate() {
+            let rect = [
+                (pl + rl) * sx,
+                (pt + rt) * sy,
+                (pl + rr) * sx,
+                (pt + rb) * sy,
+            ];
+            let enabled = interactive && stages[slot] >= 3;
+            let hovered = mouse[0] >= rect[0]
+                && mouse[0] <= rect[2]
+                && mouse[1] >= rect[1]
+                && mouse[1] <= rect[3];
+            let sprite = if enabled {
+                let state = if hovered && mouse_down {
+                    2
+                } else if hovered {
+                    1
+                } else {
+                    0
+                };
+                if hovered && clicked {
+                    action = Some(FiveWheelAction::Petal(slot));
+                }
+                &wheel.petals_enabled[slot][state]
+            } else {
+                &wheel.petals_disabled[slot][stages[slot].min(2) as usize]
+            };
+            self.image(ui, sprite, rect, [rr - rl, rb - rt], u32::MAX);
+        }
+        let [tl, tt, tr, tb] = FIVE_WHEEL_TRANSFORM_RECT;
+        let rect = [
+            (pl + tl) * sx,
+            (pt + tt) * sy,
+            (pl + tr) * sx,
+            (pt + tb) * sy,
+        ];
+        let transform_enabled = interactive && transform_level > 0;
+        let hovered = mouse[0] >= rect[0]
+            && mouse[0] <= rect[2]
+            && mouse[1] >= rect[1]
+            && mouse[1] <= rect[3];
+        let sprite = if transform_enabled {
+            let state = if hovered && mouse_down {
+                2
+            } else if hovered {
+                1
+            } else {
+                0
+            };
+            if hovered && clicked {
+                action = Some(FiveWheelAction::Transform);
+            }
+            &wheel.transform_enabled[state]
+        } else {
+            &wheel.transform_disabled
+        };
+        self.image(ui, sprite, rect, [tr - tl, tb - tt], u32::MAX);
+        action
     }
 
     pub(super) fn five_lineup_badge(&self, ui: &imgui::Ui, element: u8, owner: u8) {
