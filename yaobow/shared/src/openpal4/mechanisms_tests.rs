@@ -885,33 +885,23 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
             .position(|entry| entry.name.to_string().unwrap() == name)
             .unwrap();
         let entry = &gob.entries[index];
-        if name != "autoexe" {
-            assert!(ObjectLinks::from_entry(entry, gob.header.object_types[index]).is_none());
-            continue;
-        }
         let fresh = || {
             ObjectLinks::from_entry(entry, gob.header.object_types[index])
                 .unwrap()
                 .into_inner()
         };
         let mut links = fresh();
-        assert_eq!(links.targets.len(), 3);
+        assert!(!links.targets.is_empty());
         let mut target_scene = Pal4Scene::new_empty();
         assert!(!links.targets_supported(&target_scene.scene));
-        for (target, _) in &links.targets {
+        let last_index = links.targets.len() - 1;
+        for (target_idx, (target, _)) in links.targets.iter().enumerate() {
             let index = gob
                 .entries
                 .iter()
                 .position(|entry| entry.name.to_string().unwrap() == *target)
                 .unwrap();
             let entry = &gob.entries[index];
-            assert!(
-                super::super::scene::continuous_rotation_speed(
-                    entry,
-                    gob.header.object_types[index],
-                )
-                .is_some()
-            );
             let entity = CoreEntity::create(target.clone(), true);
             let component = Pal4ObjectComponent::create(
                 entry.clone(),
@@ -926,10 +916,21 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
             target_scene.scene.add_entity(entity);
             assert_eq!(
                 links.targets_supported(&target_scene.scene),
-                target == "rotate3",
-                "every dependency is required before starting"
+                target_idx == last_index,
+                "{scene}/{block}/{name}: every dependency is required before starting"
             );
         }
+        if name != "autoexe" {
+            links.render_ready = true;
+            let mut dispatched = Vec::new();
+            for _ in 0..40 {
+                dispatched.extend(links.advance(0.125));
+            }
+            let expected: Vec<String> = links.targets.iter().map(|(n, _)| n.clone()).collect();
+            assert_eq!(dispatched, expected);
+            continue;
+        }
+        assert_eq!(links.targets.len(), 3);
         assert!(links.advance(1.).is_empty(), "rendering gate");
         links.render_ready = true;
         let mut dispatched = Vec::new();

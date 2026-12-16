@@ -62,6 +62,7 @@ pub struct Pal4ObjectComponent {
     pub(crate) script_motion: std::cell::RefCell<Option<super::mechanisms::ScriptObjectMotion>>,
     pub(crate) platform: std::cell::Cell<bool>,
     pub(crate) platform_script: Option<std::cell::RefCell<super::platforms::ScriptPlatform>>,
+    pub(crate) obstacle: Option<std::cell::RefCell<super::obstacle::ObjectObstacle>>,
 }
 
 ComObject_Pal4ObjectComponent!(super::Pal4ObjectComponent);
@@ -90,6 +91,7 @@ impl Pal4ObjectComponent {
         .map(std::cell::RefCell::new);
         let platform_script = super::platforms::ScriptPlatform::from_entry(&entry, object_type)
             .map(std::cell::RefCell::new);
+        let obstacle = super::obstacle::ObjectObstacle::from_entry(&entry, object_type);
         let initial_transform = motion.as_ref().map_or(initial_transform, |motion| {
             motion.borrow().initial_transform
         });
@@ -113,6 +115,7 @@ impl Pal4ObjectComponent {
             script_motion: std::cell::RefCell::new(None),
             platform: std::cell::Cell::new(false),
             platform_script,
+            obstacle,
         })
     }
 

@@ -7875,6 +7875,38 @@ rotation (`treasure02` -> `treasure03`), `timer_activations` save/reload
 restoration (`calOpenDoor` disabled across reload), and zero error/panic log
 records; owned process and temporary files were removed.
 
+#### `GobObjectType::OBSTACLE` (Type 10), `Task 22` (`moveAndSelfRot`), and Final Link Controllers
+
+Clean-room disassembly of `GameObjectObstacle` (`pal4_dump.exe`, vtable
+`0x0084a1a0`, `ReadProperties` `0x005a4930`, `Update` `0x005a3fd0`,
+`ApplyEffect` `0x005a4550`, damage `0x00426500`) and
+`palGameOMTask_moveAndSelfRot` (`Task 22`, vtable `0x00849878`, `Start`
+`0x00595b10`, `Update` `0x00595d60`) completes all 237 `OBSTACLE` entries
+across 10 blocks (`M10/1`, `M10/10`, `M14/1`, `M14/3`, `M17/1`, `M17/3`,
+`M17/5`, `M18/1`, `Q06/Q06Q`, `Q06/Q06QY`) and admits the final 4 `MACHINE`
+link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
+`M17/3/ctrlr`), reaching **441/441** task-list GOB mechanisms admitted:
+
+- **Visibility (`selfvisible`):** `PAL4_GameObject-obstacle_selfvisible`
+  defaults to `1`; `0` hides the placeholder mesh while keeping the obstacle
+  enabled (`lava*`, `gravitation*`, `burning*`, `patch*`, `cookie*_2`).
+- **Task 22 (`moveAndSelfRot`):** `direct=0` lerps `start_pos -> target_pos`
+  over `expt_time`; `direct=1` translates along the object's local +Z forward
+  axis by `directDist * t`; non-zero `speed_X/Y/Z` rotates around local axes
+  by `speed * dt` degrees per tick.
+- **Launcher (`0x005a42d0`):** When `CSTR_GAMEOBJECT_obstacle_launch_name` is
+  set (`M17/1` & `M17/3` `cookie*_1`), counts down `[launch_tMin, launch_tMax]`,
+  repositions the projectile (`cookie*_2`) to the launcher's position, enables
+  and starts its task program, and resamples.
+- **Proximity physics & damage (`0x005a3fd0`, `0x00426500`):** Horizontal range
+  `<= trigger_distance` and vertical `|player.y - obj.y| <= player_height`
+  applies `suction` pull (stopping within `0.8 * combined_radius`), `thrust`
+  push (`applyDirect` forward or radial outward, decaying by `0.75` per frame
+  after leaving range), and `effType` 1 (instant), 2 (DoT ticking every
+  `effDuration` for `effTime` with immediate initial tick), or 3 (stun/slow).
+  Damage removes `max(1, (int)(max_hp * 0.01 * effHurt))` and clamps leader HP
+  to `>= 1` (obstacles never kill the leader).
+
 
 
 

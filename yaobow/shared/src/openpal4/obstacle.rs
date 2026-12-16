@@ -1,0 +1,993 @@
+//! PAL4 `GobObjectType::OBSTACLE` (type 10) hazard runtime.
+//!
+//! Native `GameObjectObstacle` (inherits `GameObjectMachine`) combines:
+//! - Optional mesh visibility (`PAL4_GameObject-obstacle_selfvisible`, default 1)
+//! - A GOM task program (`Task 16` StartPose, `Task 19` Wait, `Task 0` Move,
+//!   `Task 17` TouchOther, `Task 22` MoveAndSelfRot, `Task 6` Rollback)
+//! - Optional periodic projectile launching (`launch_name`, `launch_tMin/tMax`, `launchEff`)
+//! - Proximity player physics (`suction` pull, `thrust` push with `0.75` per-frame decay,
+//!   optional `applyDirect` forward push)
+//! - Proximity leader effects (`effType`: 1 = instant % max HP damage, 2 = DoT,
+//!   3 = stun/slow; damage always clamps leader HP to `>= 1`).
+
+use std::cell::RefCell;
+
+use crosscom::ComRc;
+use fileformats::pal4::gob::{
+    GobEntry, GobGomTaskProperty as Task, GobMachineProperty as Machine, GobObjectType,
+    GobObstacleProperty as Obstacle, GobProperty,
+};
+use radiance::{
+    comdef::IEntity,
+    math::{Transform, Vec3},
+    scene::IEntityExt,
+};
+
+const SELF_ROT_EPS: f32 = 1e-4;
+const THRUST_DECAY: f32 = 0.75;
+const SUCTION_STOP_RATIO: f32 = 0.8;
+
+#[derive(Clone, Debug)]
+pub(crate) enum ObstacleTask {
+    StartPose {
+        pos: Vec3,
+        rot_deg: Vec3,
+    },
+    Wait {
+        min_sec: f32,
+        max_sec: f32,
+    },
+    Move {
+        target: Vec3,
+        duration: f32,
+    },
+    TouchOther {
+        target: String,
+    },
+    MoveAndSelfRot {
+        target: Vec3,
+        speed_deg: Vec3,
+        direct: bool,
+        direct_dist: f32,
+        duration: f32,
+    },
+    Rollback,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ObstacleEffectSpec {
+    pub(crate) eff_type: i32,
+    pub(crate) eff_time: f32,
+    pub(crate) eff_duration: f32,
+    pub(crate) eff_hurt: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ObstacleStep {
+    pub(crate) linked_touches: Vec<String>,
+    pub(crate) launch_target: Option<(String, Vec3)>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ObstaclePlayerImpact {
+    pub(crate) displacement: Vec3,
+    pub(crate) triggered_effect: Option<ObstacleEffectSpec>,
+}
+
+impl Default for ObstaclePlayerImpact {
+    fn default() -> Self {
+        Self {
+            displacement: Vec3::new(0.0, 0.0, 0.0),
+            triggered_effect: None,
+        }
+    }
+}
+
+/// Active obstacle DoT / stun state tracked on the party leader.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ObstacleDamageState {
+    dot_remaining: f32,
+    dot_interval: f32,
+    dot_accum: f32,
+    dot_hurt_pct: f32,
+    stun_remaining: f32,
+}
+
+impl ObstacleDamageState {
+    /// Applies a newly triggered obstacle effect and returns any immediate HP loss.
+    pub(crate) fn trigger(&mut self, spec: ObstacleEffectSpec, hp: &mut i32, max_hp: i32) -> i32 {
+        match spec.eff_type {
+            1 => apply_obstacle_damage(hp, max_hp, spec.eff_hurt),
+            2 => {
+                self.dot_remaining = spec.eff_time.max(0.0);
+                self.dot_interval = spec.eff_duration.max(0.0);
+                self.dot_accum = 0.0;
+                self.dot_hurt_pct = spec.eff_hurt.max(0.0);
+                apply_obstacle_damage(hp, max_hp, self.dot_hurt_pct)
+            }
+            3 => {
+                self.stun_remaining = self.stun_remaining.max(spec.eff_time.max(0.0));
+                0
+            }
+            _ => 0,
+        }
+    }
+
+    /// Advances active DoT and stun timers and returns any DoT HP loss this tick.
+    pub(crate) fn advance(&mut self, delta_sec: f32, hp: &mut i32, max_hp: i32) -> i32 {
+        if !delta_sec.is_finite() || delta_sec <= 0.0 {
+            return 0;
+        }
+        if self.stun_remaining > 0.0 {
+            self.stun_remaining = (self.stun_remaining - delta_sec).max(0.0);
+        }
+        if self.dot_remaining <= 0.0 {
+            return 0;
+        }
+        let step = delta_sec.min(self.dot_remaining);
+        self.dot_remaining = (self.dot_remaining - step).max(0.0);
+        let mut total_dmg = 0;
+        if self.dot_interval > 0.0 {
+            self.dot_accum += step;
+            while self.dot_accum >= self.dot_interval {
+                self.dot_accum -= self.dot_interval;
+                total_dmg += apply_obstacle_damage(hp, max_hp, self.dot_hurt_pct);
+            }
+        }
+        total_dmg
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_stunned(&self) -> bool {
+        self.stun_remaining > 0.0
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Native obstacle damage formula (`0x426500`):
+/// removes `max(1, (int)(max_hp * 0.01 * hurt_pct))` HP and clamps leader HP to `>= 1`.
+pub(crate) fn apply_obstacle_damage(hp: &mut i32, max_hp: i32, hurt_pct: f32) -> i32 {
+    if *hp <= 1 || max_hp <= 0 || !hurt_pct.is_finite() || hurt_pct <= 0.0 {
+        return 0;
+    }
+    let raw = ((max_hp as f32) * 0.01 * hurt_pct) as i32;
+    let dmg = raw.max(1);
+    let before = *hp;
+    *hp = (*hp - dmg).max(1);
+    before - *hp
+}
+
+pub(crate) struct ObjectObstacle {
+    pub(crate) self_visible: bool,
+    pub(crate) suction: f32,
+    pub(crate) thrust: f32,
+    pub(crate) apply_direct: bool,
+    pub(crate) effect: ObstacleEffectSpec,
+    pub(crate) launch_name: String,
+    pub(crate) launch_t_min: f32,
+    pub(crate) launch_t_max: f32,
+    #[allow(dead_code)]
+    pub(crate) launch_eff: String,
+    pub(crate) touch_radius: f32,
+    pub(crate) repeat: bool,
+    pub(crate) auto_touch: bool,
+    pub(crate) tasks: Vec<ObstacleTask>,
+
+    // Runtime state
+    running: bool,
+    task_index: usize,
+    task_elapsed: f32,
+    task_duration: f32,
+    task_start_pos: Vec3,
+    task_forward: Vec3,
+    rolling_back: bool,
+    rollback_index: usize,
+    rollback_start_pos: Vec3,
+    rollback_target_pos: Vec3,
+    rollback_speed_deg: Vec3,
+    rollback_duration: f32,
+    rollback_elapsed: f32,
+    saved_starts: Vec<Vec3>,
+    launch_countdown: Option<f32>,
+    touching: bool,
+    active_thrust: f32,
+    thrust_dir: Vec3,
+    rng_state: u64,
+}
+
+impl ObjectObstacle {
+    pub(crate) fn from_entry(entry: &GobEntry, kind: u32) -> Option<RefCell<Self>> {
+        if kind != GobObjectType::OBSTACLE {
+            return None;
+        }
+        let param_i32 = |name, default| {
+            entry
+                .get_parameter(name)
+                .or_else(|| entry.get_property(name))
+                .and_then(GobProperty::value_i32)
+                .unwrap_or(default)
+        };
+        let param_f32 = |name, default| {
+            entry
+                .get_parameter(name)
+                .or_else(|| entry.get_property(name))
+                .and_then(GobProperty::value_f32)
+                .filter(|v| v.is_finite())
+                .unwrap_or(default)
+        };
+        let param_str = |name| {
+            entry
+                .get_parameter(name)
+                .and_then(GobProperty::value_string)
+                .unwrap_or("")
+                .to_owned()
+        };
+
+        let self_visible = param_i32(Obstacle::SELF_VISIBLE, 1) != 0;
+        let suction = param_f32(Obstacle::SUCTION, 0.0).max(0.0);
+        let thrust = param_f32(Obstacle::THRUST, 0.0).max(0.0);
+        let apply_direct = param_i32(Obstacle::APPLY_DIRECT, 0) != 0;
+        let eff_type = param_i32(Obstacle::EFF_TYPE, 0);
+        let eff_time = param_f32(Obstacle::EFF_TIME, 0.0).max(0.0);
+        let eff_duration = param_f32(Obstacle::EFF_DURATION, 0.0).max(0.0);
+        let eff_hurt = param_f32(Obstacle::EFF_HURT, 0.0).max(0.0);
+        let launch_name = param_str(Obstacle::LAUNCH_NAME);
+        let launch_t_min = param_f32(Obstacle::LAUNCH_TMIN, 0.0).max(0.0);
+        let launch_t_max = param_f32(Obstacle::LAUNCH_TMAX, 1.0).max(launch_t_min);
+        let launch_eff = param_str(Obstacle::LAUNCH_EFF);
+        let repeat = param_i32(Machine::REPEAT, 0) != 0;
+        let auto_touch = param_i32(Machine::AUTO_TOUCH, 0) != 0;
+        let touch_radius = if entry.trigger_distance.is_finite() && entry.trigger_distance > 0.0 {
+            entry.trigger_distance
+        } else {
+            60.0
+        };
+
+        let mut tasks = Vec::new();
+        for property in &entry.parameters {
+            let GobProperty::GobPropertyObjectArray(array) = property else {
+                continue;
+            };
+            if !property.name().starts_with(Machine::TASK_LIST_PREFIX) {
+                continue;
+            }
+            for task in &array.0 {
+                let opcode = task
+                    .get_property(Task::TYPE)
+                    .and_then(GobProperty::value_i32)?;
+                let tf = |name, default| {
+                    task.get_property(name)
+                        .and_then(GobProperty::value_f32)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(default)
+                };
+                let ti = |name, default| {
+                    task.get_property(name)
+                        .and_then(GobProperty::value_i32)
+                        .unwrap_or(default)
+                };
+                match opcode {
+                    16 => tasks.push(ObstacleTask::StartPose {
+                        pos: Vec3::new(
+                            tf(Task::START_POS_X, entry.position[0]),
+                            tf(Task::START_POS_Y, entry.position[1]),
+                            tf(Task::START_POS_Z, entry.position[2]),
+                        ),
+                        rot_deg: Vec3::new(
+                            tf(Task::START_ROT_X, entry.rotation[0]),
+                            tf(Task::START_ROT_Y, entry.rotation[1]),
+                            tf(Task::START_ROT_Z, entry.rotation[2]),
+                        ),
+                    }),
+                    19 => {
+                        let min_sec = tf(Task::TIME_WAIT_MINVAL, 0.0).max(0.0);
+                        let max_sec = tf(Task::TIME_WAIT_MAXVAL, min_sec).max(min_sec);
+                        tasks.push(ObstacleTask::Wait { min_sec, max_sec });
+                    }
+                    0 => {
+                        let duration = tf(Task::EXPT_TIME, 0.0).max(0.0);
+                        tasks.push(ObstacleTask::Move {
+                            target: Vec3::new(
+                                tf(Task::MOVE_TARGET_X, entry.position[0]),
+                                tf(Task::MOVE_TARGET_Y, entry.position[1]),
+                                tf(Task::MOVE_TARGET_Z, entry.position[2]),
+                            ),
+                            duration,
+                        });
+                    }
+                    17 => {
+                        let target = task
+                            .get_property(Task::TOUCH_OTHER_NAME)
+                            .and_then(GobProperty::value_string)
+                            .unwrap_or("")
+                            .to_owned();
+                        if !target.is_empty() {
+                            tasks.push(ObstacleTask::TouchOther { target });
+                        }
+                    }
+                    22 => {
+                        let duration = tf(Task::EXPT_TIME, 0.0).max(0.0);
+                        tasks.push(ObstacleTask::MoveAndSelfRot {
+                            target: Vec3::new(
+                                tf(Task::MOVE_SELF_ROT_TARGET_X, entry.position[0]),
+                                tf(Task::MOVE_SELF_ROT_TARGET_Y, entry.position[1]),
+                                tf(Task::MOVE_SELF_ROT_TARGET_Z, entry.position[2]),
+                            ),
+                            speed_deg: Vec3::new(
+                                tf(Task::MOVE_SELF_ROT_SPEED_X, 0.0),
+                                tf(Task::MOVE_SELF_ROT_SPEED_Y, 0.0),
+                                tf(Task::MOVE_SELF_ROT_SPEED_Z, 0.0),
+                            ),
+                            direct: ti(Task::MOVE_SELF_ROT_DIRECT, 0) != 0,
+                            direct_dist: tf(Task::MOVE_SELF_ROT_DIRECT_DIST, 0.0),
+                            duration,
+                        });
+                    }
+                    6 => tasks.push(ObstacleTask::Rollback),
+                    _ => return None,
+                }
+            }
+        }
+
+        let seed = entry
+            .name
+            .to_string()
+            .unwrap_or_default()
+            .bytes()
+            .fold(0x9e37_79b9_7f4a_7c15u64, |acc, b| {
+                acc.wrapping_mul(0x1000_0000_01b3) ^ u64::from(b)
+            })
+            | 1;
+
+        let mut obstacle = Self {
+            self_visible,
+            suction,
+            thrust,
+            apply_direct,
+            effect: ObstacleEffectSpec {
+                eff_type,
+                eff_time,
+                eff_duration,
+                eff_hurt,
+            },
+            launch_name,
+            launch_t_min,
+            launch_t_max,
+            launch_eff,
+            touch_radius,
+            repeat,
+            auto_touch,
+            tasks,
+            running: false,
+            task_index: 0,
+            task_elapsed: 0.0,
+            task_duration: 0.0,
+            task_start_pos: Vec3::new(entry.position[0], entry.position[1], entry.position[2]),
+            task_forward: Vec3::new(0.0, 0.0, 1.0),
+            rolling_back: false,
+            rollback_index: 0,
+            rollback_start_pos: Vec3::new(0.0, 0.0, 0.0),
+            rollback_target_pos: Vec3::new(0.0, 0.0, 0.0),
+            rollback_speed_deg: Vec3::new(0.0, 0.0, 0.0),
+            rollback_duration: 0.0,
+            rollback_elapsed: 0.0,
+            saved_starts: Vec::new(),
+            launch_countdown: None,
+            touching: false,
+            active_thrust: 0.0,
+            thrust_dir: Vec3::new(0.0, 0.0, 0.0),
+            rng_state: seed,
+        };
+        if !obstacle.launch_name.is_empty() {
+            obstacle.launch_countdown = Some(obstacle.sample_range(launch_t_min, launch_t_max));
+        }
+        Some(RefCell::new(obstacle))
+    }
+
+    fn sample_unit(&mut self) -> f32 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        ((x >> 40) as f32) / ((1u32 << 24) as f32)
+    }
+
+    fn sample_range(&mut self, min: f32, max: f32) -> f32 {
+        if max <= min {
+            min
+        } else {
+            min + (max - min) * self.sample_unit()
+        }
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        self.running
+    }
+
+    pub(crate) fn start(&mut self, entity: &ComRc<IEntity>) -> bool {
+        if self.tasks.is_empty() {
+            return false;
+        }
+        self.running = true;
+        self.rolling_back = false;
+        self.task_index = 0;
+        self.saved_starts.clear();
+        self.begin_current_task(entity);
+        true
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.running = false;
+        self.rolling_back = false;
+        self.touching = false;
+        self.active_thrust = 0.0;
+    }
+
+    pub(crate) fn set_active(&mut self, active: bool) {
+        if !active {
+            self.cancel();
+        } else if !self.launch_name.is_empty() && self.launch_countdown.is_none() {
+            self.launch_countdown = Some(self.sample_range(self.launch_t_min, self.launch_t_max));
+        }
+    }
+
+    fn begin_current_task(&mut self, entity: &ComRc<IEntity>) {
+        self.task_elapsed = 0.0;
+        let Some(task) = self.tasks.get(self.task_index).cloned() else {
+            self.running = false;
+            return;
+        };
+        let pos = entity.transform().borrow().position();
+        self.task_start_pos = pos;
+        self.task_forward = entity_forward(entity);
+        if self.saved_starts.len() <= self.task_index {
+            self.saved_starts.resize(self.task_index + 1, pos);
+        }
+        self.saved_starts[self.task_index] = pos;
+        match task {
+            ObstacleTask::StartPose { pos, rot_deg } => {
+                apply_pose(entity, pos, rot_deg);
+                self.task_duration = 0.0;
+            }
+            ObstacleTask::Wait { min_sec, max_sec } => {
+                self.task_duration = self.sample_range(min_sec, max_sec);
+            }
+            ObstacleTask::Move { duration, .. } | ObstacleTask::MoveAndSelfRot { duration, .. } => {
+                self.task_duration = duration;
+            }
+            ObstacleTask::TouchOther { .. } => {
+                self.task_duration = 0.0;
+            }
+            ObstacleTask::Rollback => {
+                self.rolling_back = true;
+                self.rollback_index = self.task_index;
+                self.begin_next_rollback_step(entity);
+            }
+        }
+    }
+
+    fn begin_next_rollback_step(&mut self, entity: &ComRc<IEntity>) {
+        while self.rollback_index > 0 {
+            self.rollback_index -= 1;
+            let idx = self.rollback_index;
+            let saved = self
+                .saved_starts
+                .get(idx)
+                .copied()
+                .unwrap_or(self.task_start_pos);
+            match &self.tasks[idx] {
+                ObstacleTask::Move { duration, .. } => {
+                    self.rollback_start_pos = entity.transform().borrow().position();
+                    self.rollback_target_pos = saved;
+                    self.rollback_speed_deg = Vec3::new(0.0, 0.0, 0.0);
+                    self.rollback_duration = *duration;
+                    self.rollback_elapsed = 0.0;
+                    return;
+                }
+                ObstacleTask::MoveAndSelfRot {
+                    speed_deg,
+                    duration,
+                    ..
+                } => {
+                    self.rollback_start_pos = entity.transform().borrow().position();
+                    self.rollback_target_pos = saved;
+                    self.rollback_speed_deg = *speed_deg;
+                    self.rollback_duration = *duration;
+                    self.rollback_elapsed = 0.0;
+                    return;
+                }
+                ObstacleTask::StartPose { pos, rot_deg } => {
+                    apply_pose(entity, *pos, *rot_deg);
+                }
+                ObstacleTask::Wait { .. }
+                | ObstacleTask::TouchOther { .. }
+                | ObstacleTask::Rollback => {}
+            }
+        }
+        // Rollback finished: loop back to task 0 (cyclic hazards like lava* and cookie*_1).
+        self.rolling_back = false;
+        self.task_index = 0;
+        self.begin_current_task(entity);
+    }
+
+    pub(crate) fn advance_tasks(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        delta_sec: f32,
+    ) -> ObstacleStep {
+        let mut step = ObstacleStep::default();
+        if !delta_sec.is_finite() || delta_sec <= 0.0 {
+            return step;
+        }
+
+        // Periodic launcher (`0x5a42d0`) runs whenever enabled and `launch_name` is set.
+        if !self.launch_name.is_empty() {
+            if self.launch_countdown.is_none() {
+                let sampled = self.sample_range(self.launch_t_min, self.launch_t_max);
+                self.launch_countdown = Some(sampled);
+            }
+            if let Some(countdown) = self.launch_countdown.as_mut() {
+                *countdown -= delta_sec;
+                if *countdown <= 0.0 {
+                    let pos = entity.transform().borrow().position();
+                    step.launch_target = Some((self.launch_name.clone(), pos));
+                    self.launch_countdown =
+                        Some(self.sample_range(self.launch_t_min, self.launch_t_max));
+                }
+            }
+        }
+
+        if !self.running {
+            if self.auto_touch && !self.tasks.is_empty() {
+                self.start(entity);
+            } else {
+                return step;
+            }
+        }
+
+        if self.rolling_back {
+            self.advance_rollback(entity, delta_sec);
+            return step;
+        }
+
+        let mut remaining = delta_sec;
+        // Guard against zero-duration infinite loops.
+        for _ in 0..=self.tasks.len() {
+            if !self.running || self.rolling_back {
+                break;
+            }
+            let Some(task) = self.tasks.get(self.task_index).cloned() else {
+                self.running = false;
+                break;
+            };
+            match task {
+                ObstacleTask::StartPose { .. } => {
+                    self.advance_to_next_task(entity);
+                }
+                ObstacleTask::TouchOther { target } => {
+                    step.linked_touches.push(target);
+                    self.advance_to_next_task(entity);
+                }
+                ObstacleTask::Wait { .. } => {
+                    let left = (self.task_duration - self.task_elapsed).max(0.0);
+                    if remaining < left {
+                        self.task_elapsed += remaining;
+                        break;
+                    }
+                    remaining -= left;
+                    self.advance_to_next_task(entity);
+                }
+                ObstacleTask::Move { target, .. } => {
+                    let left = (self.task_duration - self.task_elapsed).max(0.0);
+                    let used = remaining.min(left);
+                    self.task_elapsed += used;
+                    remaining -= used;
+                    let t = if self.task_duration > 0.0 {
+                        (self.task_elapsed / self.task_duration).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let pos = Vec3::lerp(&self.task_start_pos, &target, t);
+                    entity.transform().borrow_mut().set_position(&pos);
+                    if self.task_elapsed >= self.task_duration {
+                        self.advance_to_next_task(entity);
+                    } else {
+                        break;
+                    }
+                }
+                ObstacleTask::MoveAndSelfRot {
+                    target,
+                    speed_deg,
+                    direct,
+                    direct_dist,
+                    ..
+                } => {
+                    let left = (self.task_duration - self.task_elapsed).max(0.0);
+                    let used = remaining.min(left);
+                    self.task_elapsed += used;
+                    remaining -= used;
+                    let t = if self.task_duration > 0.0 {
+                        (self.task_elapsed / self.task_duration).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let pos = if direct {
+                        let d = direct_dist * t;
+                        Vec3::new(
+                            self.task_start_pos.x + self.task_forward.x * d,
+                            self.task_start_pos.y + self.task_forward.y * d,
+                            self.task_start_pos.z + self.task_forward.z * d,
+                        )
+                    } else {
+                        Vec3::lerp(&self.task_start_pos, &target, t)
+                    };
+                    {
+                        let tf = entity.transform();
+                        let mut transform = tf.borrow_mut();
+                        transform.set_position(&pos);
+                        apply_self_rotation(&mut transform, speed_deg, used);
+                    }
+                    if self.task_elapsed >= self.task_duration {
+                        self.advance_to_next_task(entity);
+                    } else {
+                        break;
+                    }
+                }
+                ObstacleTask::Rollback => {
+                    self.rolling_back = true;
+                    self.rollback_index = self.task_index;
+                    self.begin_next_rollback_step(entity);
+                    break;
+                }
+            }
+        }
+        step
+    }
+
+    fn advance_rollback(&mut self, entity: &ComRc<IEntity>, delta_sec: f32) {
+        self.rollback_elapsed = (self.rollback_elapsed + delta_sec).min(self.rollback_duration);
+        let t = if self.rollback_duration > 0.0 {
+            (self.rollback_elapsed / self.rollback_duration).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let pos = Vec3::lerp(&self.rollback_start_pos, &self.rollback_target_pos, t);
+        {
+            let tf = entity.transform();
+            let mut transform = tf.borrow_mut();
+            transform.set_position(&pos);
+            apply_self_rotation(&mut transform, self.rollback_speed_deg, delta_sec);
+        }
+        if self.rollback_elapsed >= self.rollback_duration {
+            self.begin_next_rollback_step(entity);
+        }
+    }
+
+    fn advance_to_next_task(&mut self, entity: &ComRc<IEntity>) {
+        self.task_index += 1;
+        if self.task_index >= self.tasks.len() {
+            if self.repeat {
+                self.task_index = 0;
+                self.begin_current_task(entity);
+            } else {
+                self.running = false;
+            }
+        } else {
+            self.begin_current_task(entity);
+        }
+    }
+
+    /// Evaluates proximity suction, thrust (with 0.75 decay), and effect triggers
+    /// matching native `GameObjectObstacle::Update` (`0x5a3fd0`).
+    pub(crate) fn apply_player_interaction(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        player_pos: Vec3,
+        player_radius: f32,
+        player_height: f32,
+        delta_sec: f32,
+    ) -> ObstaclePlayerImpact {
+        let mut impact = ObstaclePlayerImpact::default();
+        if !delta_sec.is_finite() || delta_sec <= 0.0 {
+            return impact;
+        }
+        let obj_pos = entity.transform().borrow().position();
+        let dx = obj_pos.x - player_pos.x;
+        let dz = obj_pos.z - player_pos.z;
+        let dist = dx.hypot(dz);
+        let in_range =
+            dist <= self.touch_radius && (player_pos.y - obj_pos.y).abs() <= player_height;
+
+        if in_range {
+            let was_touching = self.touching;
+            self.touching = true;
+
+            if !was_touching && self.effect.eff_type > 0 {
+                impact.triggered_effect = Some(self.effect);
+            }
+
+            // Suction pulls player toward obstacle center until within 0.8 * combined radius.
+            let stop_dist = (player_radius + self.touch_radius * 0.25) * SUCTION_STOP_RATIO;
+            if self.suction > 0.0 && dist > stop_dist && dist > 1e-4 {
+                let scale = self.suction * delta_sec / dist;
+                impact.displacement.x += dx * scale;
+                impact.displacement.z += dz * scale;
+            }
+
+            // Thrust pushes player along object forward (applyDirect) or radially outward.
+            if self.thrust > 0.0 {
+                if !was_touching {
+                    self.active_thrust = self.thrust;
+                    self.thrust_dir = if self.apply_direct {
+                        let mut fwd = entity_forward(entity);
+                        fwd.y = 0.0;
+                        let len = fwd.x.hypot(fwd.z);
+                        if len > 1e-4 {
+                            Vec3::new(fwd.x / len, 0.0, fwd.z / len)
+                        } else {
+                            Vec3::new(0.0, 0.0, 1.0)
+                        }
+                    } else if dist > 1e-4 {
+                        Vec3::new(-dx / dist, 0.0, -dz / dist)
+                    } else {
+                        Vec3::new(0.0, 0.0, 1.0)
+                    };
+                }
+                if self.active_thrust > 0.0 {
+                    impact.displacement.x += self.thrust_dir.x * self.active_thrust * delta_sec;
+                    impact.displacement.z += self.thrust_dir.z * self.active_thrust * delta_sec;
+                }
+            }
+        } else {
+            self.touching = false;
+            if self.active_thrust > 0.0 {
+                self.active_thrust *= THRUST_DECAY;
+                if self.active_thrust < 0.05 {
+                    self.active_thrust = 0.0;
+                } else {
+                    impact.displacement.x += self.thrust_dir.x * self.active_thrust * delta_sec;
+                    impact.displacement.z += self.thrust_dir.z * self.active_thrust * delta_sec;
+                }
+            }
+        }
+
+        impact
+    }
+}
+
+fn entity_forward(entity: &ComRc<IEntity>) -> Vec3 {
+    let tf = entity.transform();
+    let borrowed = tf.borrow();
+    let m = borrowed.matrix();
+    Vec3::new(m[0][2], m[1][2], m[2][2])
+}
+
+fn apply_pose(entity: &ComRc<IEntity>, pos: Vec3, rot_deg: Vec3) {
+    let mut pose = Transform::new();
+    pose.rotate_axis_angle_local(&Vec3::BACK, rot_deg.z.to_radians())
+        .rotate_axis_angle_local(&Vec3::UP, rot_deg.y.to_radians())
+        .rotate_axis_angle_local(&Vec3::EAST, rot_deg.x.to_radians())
+        .set_position(&pos);
+    entity.transform().borrow_mut().set_matrix(*pose.matrix());
+}
+
+fn apply_self_rotation(transform: &mut Transform, speed_deg: Vec3, delta_sec: f32) {
+    if speed_deg.x.abs() > SELF_ROT_EPS {
+        transform.rotate_axis_angle_local(&Vec3::EAST, (speed_deg.x * delta_sec).to_radians());
+    }
+    if speed_deg.y.abs() > SELF_ROT_EPS {
+        transform.rotate_axis_angle_local(&Vec3::UP, (speed_deg.y * delta_sec).to_radians());
+    }
+    if speed_deg.z.abs() > SELF_ROT_EPS {
+        transform.rotate_axis_angle_local(&Vec3::BACK, (speed_deg.z * delta_sec).to_radians());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fileformats::{
+        pal4::gob::{
+            GobEntry, GobObject, GobPropertyF32, GobPropertyI32, GobPropertyObjectArray,
+            GobPropertyString,
+        },
+        utils::SizedString,
+    };
+    use radiance::scene::CoreEntity;
+
+    fn prop_i32(name: &str, value: i32) -> GobProperty {
+        GobProperty::GobPropertyI32(GobPropertyI32 {
+            ty: 0,
+            name: name.to_owned(),
+            value,
+        })
+    }
+
+    fn prop_f32(name: &str, value: f32) -> GobProperty {
+        GobProperty::GobPropertyF32(GobPropertyF32 {
+            ty: 1,
+            name: name.to_owned(),
+            value,
+        })
+    }
+
+    fn prop_str(name: &str, value: &str) -> GobProperty {
+        GobProperty::GobPropertyString(GobPropertyString {
+            ty: 2,
+            name: name.to_owned(),
+            value: value.to_owned(),
+        })
+    }
+
+    fn sample_obstacle_entry(params: Vec<GobProperty>) -> GobEntry {
+        GobEntry {
+            name: SizedString::from("test_obs"),
+            folder: SizedString::from("M17"),
+            file_name: SizedString::from("test.dff"),
+            file_name2: SizedString::from(""),
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0],
+            research_function: SizedString::from(""),
+            flags: [0, 0, 0],
+            trigger_distance: 50.0,
+            active: 1,
+            game_object: GobPropertyI32 {
+                ty: 0,
+                name: "PAL4-GameObject".to_owned(),
+                value: 0,
+            },
+            properties: Vec::new(),
+            parameters_begin: GobPropertyI32 {
+                ty: 0,
+                name: "PAL4-GameObject-parameters".to_owned(),
+                value: 0,
+            },
+            parameters: params,
+        }
+    }
+
+    #[test]
+    fn obstacle_damage_uses_max_hp_percent_and_clamps_to_one() {
+        let mut hp = 100;
+        assert_eq!(apply_obstacle_damage(&mut hp, 200, 10.0), 20);
+        assert_eq!(hp, 80);
+
+        let mut low_hp = 5;
+        assert_eq!(apply_obstacle_damage(&mut low_hp, 200, 10.0), 4);
+        assert_eq!(low_hp, 1, "obstacle damage never kills leader");
+
+        assert_eq!(apply_obstacle_damage(&mut low_hp, 200, 10.0), 0);
+        assert_eq!(low_hp, 1);
+    }
+
+    #[test]
+    fn obstacle_dot_ticks_immediately_and_on_interval() {
+        let mut state = ObstacleDamageState::default();
+        let mut hp = 100;
+        let spec = ObstacleEffectSpec {
+            eff_type: 2,
+            eff_time: 3.0,
+            eff_duration: 1.0,
+            eff_hurt: 5.0,
+        };
+        assert_eq!(state.trigger(spec, &mut hp, 100), 5);
+        assert_eq!(hp, 95);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 0);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 5);
+        assert_eq!(hp, 90);
+        assert_eq!(state.advance(2.5, &mut hp, 100), 10);
+        assert_eq!(hp, 80);
+        assert_eq!(state.advance(5.0, &mut hp, 100), 0);
+    }
+
+    #[test]
+    fn task22_direct_and_target_modes_translate_and_spin() {
+        let direct_task = GobObject {
+            name: "PAL4-GOMTask-[ 0 ]".to_owned(),
+            prop_count: 5,
+            properties: vec![
+                prop_i32(Task::TYPE, 22),
+                prop_i32(Task::MOVE_SELF_ROT_DIRECT, 1),
+                prop_f32(Task::MOVE_SELF_ROT_DIRECT_DIST, 100.0),
+                prop_f32(Task::MOVE_SELF_ROT_SPEED_Z, 90.0),
+                prop_f32(Task::EXPT_TIME, 1.0),
+            ],
+        };
+        let entry = sample_obstacle_entry(vec![GobProperty::GobPropertyObjectArray(
+            GobPropertyObjectArray(vec![direct_task]),
+        )]);
+        let mut obs = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("proj".to_owned(), true);
+        assert!(obs.start(&entity));
+        obs.advance_tasks(&entity, 0.5);
+        let pos = entity.transform().borrow().position();
+        assert!((pos.z - 50.0).abs() < 1e-3, "direct mode moves along +Z");
+        obs.advance_tasks(&entity, 0.5);
+        let pos = entity.transform().borrow().position();
+        assert!((pos.z - 100.0).abs() < 1e-3);
+        assert!(!obs.running());
+    }
+
+    #[test]
+    fn launcher_fires_projectile_and_thrust_decays_after_exit() {
+        let entry = sample_obstacle_entry(vec![
+            prop_str(Obstacle::LAUNCH_NAME, "cookie01_2"),
+            prop_f32(Obstacle::LAUNCH_TMIN, 2.0),
+            prop_f32(Obstacle::LAUNCH_TMAX, 2.0),
+            prop_f32(Obstacle::THRUST, 30.0),
+            prop_i32(Obstacle::APPLY_DIRECT, 1),
+            prop_i32(Obstacle::EFF_TYPE, 1),
+            prop_f32(Obstacle::EFF_HURT, 10.0),
+        ]);
+        let mut obs = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("launcher".to_owned(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(10.0, 0.0, 20.0));
+
+        assert!(obs.advance_tasks(&entity, 1.0).launch_target.is_none());
+        let fired = obs.advance_tasks(&entity, 1.0).launch_target.unwrap();
+        assert_eq!(fired.0, "cookie01_2");
+        assert!((fired.1.x - 10.0).abs() < 1e-3 && (fired.1.z - 20.0).abs() < 1e-3);
+
+        let hit =
+            obs.apply_player_interaction(&entity, Vec3::new(10.0, 0.0, 30.0), 10.0, 50.0, 0.5);
+        assert!(hit.triggered_effect.is_some());
+        assert!((hit.displacement.z - 15.0).abs() < 1e-3);
+
+        let decay =
+            obs.apply_player_interaction(&entity, Vec3::new(500.0, 0.0, 500.0), 10.0, 50.0, 0.5);
+        assert!(decay.triggered_effect.is_none());
+        assert!((decay.displacement.z - 11.25).abs() < 1e-3);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_obstacle_corpus_parses_all_237_entries() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let blocks = [
+            ("M10", "1"),
+            ("M10", "10"),
+            ("M14", "1"),
+            ("M14", "3"),
+            ("M17", "1"),
+            ("M17", "3"),
+            ("M17", "5"),
+            ("M18", "1"),
+            ("Q06", "Q06Q"),
+            ("Q06", "Q06QY"),
+        ];
+        let mut total = 0usize;
+        for (scene, block) in blocks {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/{scene}/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            for (i, entry) in gob.entries.iter().enumerate() {
+                if gob.header.object_types[i] != GobObjectType::OBSTACLE {
+                    continue;
+                }
+                let parsed = ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE);
+                assert!(
+                    parsed.is_some(),
+                    "failed to parse OBSTACLE {scene}/{block}/{}",
+                    entry.name.to_string().unwrap_or_default()
+                );
+                total += 1;
+            }
+        }
+        assert_eq!(total, 237);
+    }
+}

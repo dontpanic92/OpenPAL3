@@ -201,6 +201,7 @@ pub struct Pal4VmContext {
     time_script: Option<TimeScript>,
     player_blends: HashMap<usize, PlayerBlend>,
     pub(super) object_blends: Vec<super::object_blend::ObjectBlend>,
+    pub(super) obstacle_damage: super::obstacle::ObstacleDamageState,
 }
 
 struct PlayerBlend {
@@ -300,6 +301,7 @@ impl Pal4VmContext {
             time_script: None,
             player_blends: HashMap::new(),
             object_blends: vec![],
+            obstacle_damage: super::obstacle::ObstacleDamageState::default(),
         }
     }
 
@@ -321,6 +323,7 @@ impl Pal4VmContext {
             self.tick_object_motions(notice_dt);
             self.tick_object_switches(notice_dt);
             self.tick_object_links(notice_dt);
+            self.tick_object_obstacles(notice_dt);
             self.tick_traversal_controller(delta_sec);
             self.scene.borrow().carry_platform_rider();
         }
@@ -1522,6 +1525,7 @@ impl Pal4VmContext {
         self.persistent_state_mut().set_camera_target(None);
         self.player_blends.clear();
         self.object_blends.clear();
+        self.obstacle_damage.clear();
         if self.actdrop.color() == [1.; 3] {
             self.set_actdrop(InterpValue::new(0., 0., 0.));
         }

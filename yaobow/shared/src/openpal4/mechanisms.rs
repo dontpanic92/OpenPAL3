@@ -1297,10 +1297,16 @@ impl ObjectLinks {
                 .and_then(GobProperty::value_i32)
                 .unwrap_or(default)
         };
-        if kind != GobObjectType::FLOAT
-            || !super::platforms::supported_metadata(entry)
-            || integer(fileformats::pal4::gob::GobFloatProperty::AUTO_TOUCH, 0) != 1
-            || integer(fileformats::pal4::gob::GobFloatProperty::TOUCH_TYPE, 1) != 1
+        let valid_kind = match kind {
+            GobObjectType::FLOAT => {
+                super::platforms::supported_metadata(entry)
+                    && integer(fileformats::pal4::gob::GobFloatProperty::AUTO_TOUCH, 0) == 1
+                    && integer(fileformats::pal4::gob::GobFloatProperty::TOUCH_TYPE, 1) == 1
+            }
+            GobObjectType::MACHINE => integer(Machine::AUTO_TOUCH, 0) == 1,
+            _ => false,
+        };
+        if !valid_kind
             || integer(Machine::REPEAT, 0) != 0
             || integer(Fixed::STORE, 0) != 0
             || integer(Fixed::RESEARCH_NUM, -1) != -1
@@ -1411,6 +1417,7 @@ impl ObjectLinks {
                     object_component(entity).is_some_and(|component| {
                         let component = component.inner::<Pal4ObjectComponent>();
                         component.continuous_rotation.is_some()
+                            || component.obstacle.is_some()
                             || (component
                                 .motion
                                 .as_ref()
@@ -2079,6 +2086,100 @@ impl Pal4VmContext {
         }
     }
 
+    pub(crate) fn tick_object_obstacles(&mut self, delta_sec: f32) {
+        if !delta_sec.is_finite() || delta_sec <= 0.0 {
+            return;
+        }
+        let entities = self.scene.borrow().scene.find_entities_by_tag(TAG_OBJECT);
+        let player_locked = self.session_handle().borrow().state().player_locked();
+        let leader = self.session_handle().borrow().state().leader();
+
+        let mut pending_touches = Vec::new();
+        let mut pending_launches = Vec::new();
+        let mut total_disp = Vec3::new(0.0, 0.0, 0.0);
+        let mut triggered_effects = Vec::new();
+
+        let (player_pos, player_radius, player_height) = if !player_locked {
+            let scene = self.scene.borrow();
+            let pos = scene.get_player(leader).world_transform().position();
+            let diameter = scene
+                .player_interaction_diameters
+                .get(leader)
+                .copied()
+                .unwrap_or(20.0);
+            (pos, diameter * 0.5, diameter * 2.0)
+        } else {
+            (Vec3::new(0.0, 0.0, 0.0), 10.0, 40.0)
+        };
+
+        for entity in entities {
+            if !entity.enabled() {
+                continue;
+            }
+            let Some(component) = object_component(&entity) else {
+                continue;
+            };
+            let Some(obstacle) = component.inner::<Pal4ObjectComponent>().obstacle.as_ref() else {
+                continue;
+            };
+            let mut obstacle = obstacle.borrow_mut();
+            let step = obstacle.advance_tasks(&entity, delta_sec);
+            pending_touches.extend(step.linked_touches);
+            if let Some(launch) = step.launch_target {
+                pending_launches.push(launch);
+            }
+            if !player_locked {
+                let impact = obstacle.apply_player_interaction(
+                    &entity,
+                    player_pos,
+                    player_radius,
+                    player_height,
+                    delta_sec,
+                );
+                total_disp.x += impact.displacement.x;
+                total_disp.z += impact.displacement.z;
+                if let Some(effect) = impact.triggered_effect {
+                    triggered_effects.push(effect);
+                }
+            }
+        }
+
+        for target in pending_touches {
+            self.touch_object_motion(&target);
+        }
+        for (launch_name, pos) in pending_launches {
+            let proj = self.scene.borrow().get_object(&launch_name);
+            if let Some(proj) = proj {
+                proj.transform().borrow_mut().set_position(&pos);
+                proj.set_enabled(true);
+                if let Some(comp) = object_component(&proj) {
+                    if let Some(obs) = comp.inner::<Pal4ObjectComponent>().obstacle.as_ref() {
+                        obs.borrow_mut().start(&proj);
+                    }
+                }
+            }
+        }
+
+        if !player_locked {
+            if total_disp.x.abs() > 1e-4 || total_disp.z.abs() > 1e-4 {
+                let player = self.scene.borrow().get_player(leader);
+                let cur = player.transform().borrow().position();
+                let next = Vec3::new(cur.x + total_disp.x, cur.y, cur.z + total_disp.z);
+                player.transform().borrow_mut().set_position(&next);
+            }
+            let session_handle = self.session_handle();
+            let mut session = session_handle.borrow_mut();
+            let player_state = session.state_mut().player_mut(leader);
+            let max_hp = player_state.max_hp;
+            for effect in triggered_effects {
+                self.obstacle_damage
+                    .trigger(effect, &mut player_state.hp, max_hp);
+            }
+            self.obstacle_damage
+                .advance(delta_sec, &mut player_state.hp, max_hp);
+        }
+    }
+
     pub(crate) fn move_script_object(
         &self,
         name: &str,
@@ -2229,6 +2330,10 @@ impl Pal4VmContext {
         if let Some(timer) = component.timer.as_ref() {
             let mut timer = timer.borrow_mut();
             return entity.enabled() && timer.start();
+        }
+        if let Some(obstacle) = component.obstacle.as_ref() {
+            let mut obstacle = obstacle.borrow_mut();
+            return entity.enabled() && obstacle.start(&entity);
         }
         if component.object_type() == GobObjectType::FLOAT && !component.platform.get() {
             return false;

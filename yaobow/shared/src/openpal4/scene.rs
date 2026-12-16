@@ -996,7 +996,9 @@ impl Pal4SceneLoader {
                     let hidden_cutscene_prop = entry.is_hidden_cutscene_prop(object_type);
                     let initially_hidden = object_type == GobObjectType::MARKER
                         || entry.is_initially_hidden()
-                        || hidden_cutscene_prop;
+                        || hidden_cutscene_prop
+                        || (object_type == GobObjectType::OBSTACLE
+                            && !entry.obstacle_self_visible());
                     entity
                         .set_visible(!initially_hidden && (effect.is_none() || entry.active != 0));
                     entity.set_enabled(
@@ -1925,6 +1927,9 @@ impl Pal4Scene {
             if let Some(timer) = &component.timer {
                 timer.borrow_mut().set_active(enable);
             }
+            if let Some(obstacle) = &component.obstacle {
+                obstacle.borrow_mut().set_active(enable);
+            }
             if let Some(motion) = &component.motion {
                 use fileformats::pal4::gob::{
                     GobFloatProperty as Float, GobMachineProperty as Machine,
@@ -1943,6 +1948,14 @@ impl Pal4Scene {
                         || (floating && automatic(Float::AUTO_TOUCH)));
                 motion.borrow_mut().set_active(&entity, enable, automatic);
             }
+            let visible = enable
+                && component
+                    .obstacle
+                    .as_ref()
+                    .is_none_or(|o| o.borrow().self_visible);
+            entity.set_visible(visible);
+            entity.set_enabled(enable);
+            return Some(entity);
         }
         entity.set_visible(enable);
         entity.set_enabled(enable);

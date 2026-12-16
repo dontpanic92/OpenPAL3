@@ -31,6 +31,7 @@ pub struct GobFile {
 /// |  7  | Pickup / treasure item                            |
 /// |  8  | Particle / effect placeholder (dummy `ZZA` mesh)  |
 /// |  9  | Script-only marker / "flag" (dummy `JDumy` mesh)  |
+/// | 10  | Obstacle / hazard (lava, vortex, sawblade, …)     |
 pub struct GobObjectType;
 impl GobObjectType {
     pub const GENERIC: u32 = 0;
@@ -41,6 +42,7 @@ impl GobObjectType {
     pub const GET_ITEM: u32 = 7;
     pub const EFFECT: u32 = 8;
     pub const MARKER: u32 = 9;
+    pub const OBSTACLE: u32 = 10;
 
     /// Legacy alias kept for source compatibility with earlier code that
     /// branched on `ITEM` vs `EFFECT`. Prefer the more specific constants
@@ -59,6 +61,7 @@ impl GobObjectType {
             Self::GET_ITEM => Some("get_item"),
             Self::EFFECT => Some("effect"),
             Self::MARKER => Some("marker"),
+            Self::OBSTACLE => Some("obstacle"),
             _ => None,
         }
     }
@@ -144,6 +147,24 @@ impl GobParameterBlock {
     pub const GET_ITEM: &'static str = "PAL4_GameObject-getItem";
     pub const MACHINE: &'static str = "PAL4_GameObject-machine";
     pub const SOUND: &'static str = "PAL4-GameObject-sound";
+    pub const OBSTACLE: &'static str = "PAL4_GameObject-obstacle";
+}
+
+/// Obstacle / hazard (tag 10) parameter names.
+pub struct GobObstacleProperty;
+impl GobObstacleProperty {
+    pub const SELF_VISIBLE: &'static str = "PAL4_GameObject-obstacle_selfvisible";
+    pub const SUCTION: &'static str = "PAL4_GameObject-obstacle_suction";
+    pub const THRUST: &'static str = "PAL4_GameObject-obstacle_thrust";
+    pub const APPLY_DIRECT: &'static str = "PAL4_GAMEOBJECT_obstacle_applyDirect";
+    pub const EFF_TYPE: &'static str = "PAL4_GameObject-obstacle_effType";
+    pub const EFF_TIME: &'static str = "PAL4_GameObject-obstacle_effTime";
+    pub const EFF_DURATION: &'static str = "PAL4_GameObject-obstacle_effDuration";
+    pub const EFF_HURT: &'static str = "PAL4_GameObject-obstacle_effHurt";
+    pub const LAUNCH_NAME: &'static str = "CSTR_GAMEOBJECT_obstacle_launch_name";
+    pub const LAUNCH_TMIN: &'static str = "CSTR_GAMEOBJECT_obstacle_launch_tMin";
+    pub const LAUNCH_TMAX: &'static str = "CSTR_GAMEOBJECT_obstacle_launch_tMax";
+    pub const LAUNCH_EFF: &'static str = "CSTR_GAMEOBJECT_obstacle_launchEff";
 }
 
 pub struct GobFloatProperty;
@@ -254,6 +275,18 @@ impl GobGomTaskProperty {
     pub const MOVMENT_EFFECT_NAME: &'static str = "PAL4_GOMTask_movment_effect_name";
     pub const MOVMENT_SOUND_NAME: &'static str = "PAL4_GOMTask_movment_sound_name";
     pub const MOVMENT_SOUND_TIME: &'static str = "PAL4_GOMTask_movment_sound_time";
+    pub const MOVE_SELF_ROT_TARGET_X: &'static str = "CSTR_GOMTask_moveAndSelfRot_target_X";
+    pub const MOVE_SELF_ROT_TARGET_Y: &'static str = "CSTR_GOMTask_moveAndSelfRot_target_Y";
+    pub const MOVE_SELF_ROT_TARGET_Z: &'static str = "CSTR_GOMTask_moveAndSelfRot_target_Z";
+    pub const MOVE_SELF_ROT_SPEED_X: &'static str = "CSTR_GOMTask_moveAndSelfRot_speed_X";
+    pub const MOVE_SELF_ROT_SPEED_Y: &'static str = "CSTR_GOMTask_moveAndSelfRot_speed_Y";
+    pub const MOVE_SELF_ROT_SPEED_Z: &'static str = "CSTR_GOMTask_moveAndSelfRot_speed_Z";
+    pub const MOVE_SELF_ROT_DIRECT: &'static str = "CSTR_GOMTask_moveAndSelfRot_direct";
+    pub const MOVE_SELF_ROT_DIRECT_DIST: &'static str = "CSTR_GOMTask_moveAndSelfRot_directDist";
+    pub const MOVE_SELF_ROT_EFFECT_NAME: &'static str = "CSTR_GOMTask_moveAndSelfRot_effect_name";
+    pub const MOVE_SELF_ROT_EFFECT_TIME: &'static str = "CSTR_GOMTask_moveAndSelfRot_effect_time";
+    pub const MOVE_SELF_ROT_SOUND_NAME: &'static str = "PAL4_GOMTask_moveAndSelfRot_sound_name";
+    pub const MOVE_SELF_ROT_SOUND_TIME: &'static str = "CSTR_GOMTask_moveAndSelfRot_sound_time";
 }
 
 /// Numerical opcode stored as `PAL4_GOMTask_type`, kept as an opaque
@@ -338,6 +371,16 @@ impl GobEntry {
             .and_then(|p| p.value_i32())
             .map(|v| v != 0)
             .unwrap_or(false)
+    }
+
+    /// Convenience accessor for `PAL4_GameObject-obstacle_selfvisible`.
+    /// Native `GameObjectObstacle::ReadProperties` defaults this to `1`
+    /// (visible) and hides the obstacle mesh when `0`.
+    pub fn obstacle_self_visible(&self) -> bool {
+        self.get_parameter(GobObstacleProperty::SELF_VISIBLE)
+            .and_then(|p| p.value_i32())
+            .map(|v| v != 0)
+            .unwrap_or(true)
     }
 
     /// `true` for cutscene-only set-dressing that must start hidden: a

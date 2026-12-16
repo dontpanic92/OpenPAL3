@@ -38,6 +38,7 @@ mod native_dialog;
 mod object_blend;
 mod object_camera;
 pub mod object_component;
+mod obstacle;
 pub mod pal4_debug;
 mod platform_motion;
 mod platforms;
