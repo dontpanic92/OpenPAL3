@@ -740,7 +740,7 @@ fn render_enemy_strip(
     let card_w = 216.0;
     let card_h = 40.0;
     let x0 = w - card_w - 14.0;
-    let mut y = 14.0;
+    let mut y = 68.0;
     let mut picked = None;
 
     for c in sim
@@ -854,27 +854,11 @@ fn render_party_cards(
             let mp_txt_name = format!("StaticRoleMp{slot}");
 
             let is_active = active_actor == Some(c.id);
-            let frame_rect = find_window_rect(role_layout, &frame_name, w, h)
-                .or_else(|| find_window_rect(role_layout, &kuang_name, w, h));
+            let portrait_rect = find_window_rect(role_layout, &kuang_name, w, h)
+                .or_else(|| find_window_rect(role_layout, &frame_name, w, h));
+            let hit_rect = find_window_rect(role_layout, &frame_name, w, h).or(portrait_rect);
 
-            // Portrait inside the frame slot, then native CEGUI ornamental frame overlay.
-            if let Some(fr) = frame_rect {
-                let hovered = fr.contains(mx, my);
-                if let Some(atlas) = portraits {
-                    let sz = fr.w.min(fr.h) * 0.72;
-                    let px = fr.x + (fr.w - sz) * 0.5;
-                    let py = fr.y + (fr.h - sz) * 0.5;
-                    atlas.draw_portrait(ui, c, px, py, sz);
-                }
-                if is_active {
-                    ui.fill_rect(fr.x, fr.y, fr.x + fr.w, fr.y + 3.0, 1.0, 0.86, 0.28, 1.0);
-                } else if target_mode && hovered {
-                    ui.fill_rect(fr.x, fr.y, fr.x + fr.w, fr.y + 3.0, 0.35, 0.95, 0.55, 1.0);
-                }
-                if target_mode && hovered && clicked {
-                    picked = Some(c.id);
-                }
-            }
+            // Portrait centered inside the circular jade `zhangdoukuang` frame.
             draw_named_widget(
                 ui,
                 role_layout,
@@ -884,6 +868,35 @@ fn render_party_cards(
                 CeguiButtonState::Normal,
                 1.0,
             );
+            if let Some(pr) = portrait_rect {
+                if let Some(atlas) = portraits {
+                    let sz = pr.w.min(pr.h) * 0.62;
+                    let px = pr.x + (pr.w - sz) * 0.5;
+                    let py = pr.y + (pr.h - sz) * 0.54;
+                    atlas.draw_portrait(ui, c, px, py, sz);
+                }
+                if is_active {
+                    ui.fill_rect(
+                        pr.x + pr.w * 0.2,
+                        pr.y - 3.0,
+                        pr.x + pr.w * 0.8,
+                        pr.y,
+                        1.0,
+                        0.86,
+                        0.28,
+                        1.0,
+                    );
+                }
+            }
+            if let Some(hr) = hit_rect {
+                let hovered = hr.contains(mx, my);
+                if target_mode && hovered {
+                    ui.fill_rect(hr.x, hr.y, hr.x + hr.w, hr.y + 3.0, 0.35, 0.95, 0.55, 1.0);
+                    if clicked {
+                        picked = Some(c.id);
+                    }
+                }
+            }
 
             // Live proportional HP / Rage / MP bars using native CEGUI bar artwork.
             let hp_frac = if c.stats.max_hp > 0 {
