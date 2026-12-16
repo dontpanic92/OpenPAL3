@@ -7,7 +7,7 @@ use fileformats::{
     binrw::BinRead,
     nod::NodFile,
     role_bin::{AssetItem, RoleBinFile},
-    rwbs::{clump::Clump, read_dff},
+    rwbs::{clump::Clump, read_dff, uva::UvAnimDict},
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
@@ -18,8 +18,8 @@ use radiance::{
 };
 
 use crate::loaders::{
+    dff::{create_entity_from_dff_chunks_ref, DffLoaderConfig},
     FoliageCard, FoliageResolver, Pal5TextureResolver,
-    dff::{DffLoaderConfig, create_entity_from_dff_chunks_ref},
 };
 
 /// PAL5 leaf/sprite-card resolver backed by `Config/uvlist.tb`. Maps a model's
@@ -108,6 +108,9 @@ pub struct AssetLoader {
     /// times; caching the parsed RWBS clumps eliminates redundant `Model.pkg`
     /// reads and `read_dff` parses.
     dff_cache: RefCell<HashMap<String, Rc<Vec<Clump>>>>,
+    /// Parsed sibling `.uva` UV-animation dictionaries keyed by normalised
+    /// `.dff` VFS path (`None` cached on miss so static props only probe once).
+    uva_cache: RefCell<HashMap<String, Option<Rc<UvAnimDict>>>>,
 }
 
 impl AssetLoader {
@@ -138,6 +141,7 @@ impl AssetLoader {
             texture_resolver: Pal5TextureResolver {},
             foliage_resolver,
             dff_cache: RefCell::new(HashMap::new()),
+            uva_cache: RefCell::new(HashMap::new()),
         })
     }
 
@@ -463,6 +467,33 @@ impl AssetLoader {
         Ok(rc)
     }
 
+    fn load_sibling_uva(&self, model_path: &str) -> Option<Rc<UvAnimDict>> {
+        if let Some(cached) = self.uva_cache.borrow().get(model_path) {
+            return cached.clone();
+        }
+        let uva_path = model_path
+            .strip_suffix(".dff")
+            .or_else(|| model_path.strip_suffix(".DFF"))
+            .map(|stem| format!("{stem}.uva"));
+        let parsed = uva_path.and_then(|path| {
+            let bytes = self.vfs.read_to_end(&path).ok()?;
+            match UvAnimDict::read_from_bytes(&bytes) {
+                Ok(dict) if !dict.animations.is_empty() => Some(Rc::new(dict)),
+                Ok(_) => None,
+                Err(err) => {
+                    log::warn!("PAL5: failed to parse sibling UVA '{path}': {err}");
+                    None
+                }
+            }
+        });
+        let mut cache = self.uva_cache.borrow_mut();
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(model_path.to_string(), parsed.clone());
+        parsed
+    }
+
     fn load_model_ex(&self, model_path: &str, fog_exempt: bool) -> anyhow::Result<ComRc<IEntity>> {
         // PAL5's `role_*.bin` stores Windows backslash separators in
         // `file_path`; normalise to forward slashes so downstream log
@@ -472,7 +503,8 @@ impl AssetLoader {
         // itself keeps working unchanged.
         let model_path = format!("/Model/{}", model_path.replace('\\', "/"));
         let chunks = self.load_dff_clumps(&model_path)?;
-        Ok(create_entity_from_dff_chunks_ref(
+        let uva = self.load_sibling_uva(&model_path);
+        let entity = create_entity_from_dff_chunks_ref(
             &self.component_factory,
             &self.vfs,
             Path::new(&model_path),
@@ -481,7 +513,7 @@ impl AssetLoader {
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
                 keep_right_to_render_only: false,
-                force_unique_materials: false,
+                force_unique_materials: uva.is_some(),
                 ignore_root_frame_translation: false,
 
                 bsp_lightmap_tint: None,
@@ -494,7 +526,11 @@ impl AssetLoader {
                     .map(|r| r as &dyn FoliageResolver),
             },
             &chunks,
-        ))
+        );
+        if let Some(dict) = uva {
+            crate::openpal4::uv_anim::attach_uv_anim(&entity, &dict);
+        }
+        Ok(entity)
     }
 
     /// Load the scene's skybox model by its `role_*.bin` asset id (the

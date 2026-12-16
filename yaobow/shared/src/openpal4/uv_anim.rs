@@ -111,7 +111,14 @@ fn decode_keyframes(anim: &UvAnim) -> [UvKey; 2] {
         if i + 4 + 28 <= raw.len() {
             kf1 = parse_uv_frame(&raw[i + 4..i + 4 + 28]);
         }
-        if i >= 28 {
+        // In RenderWare `RpUVAnimParamKeyFrameData` (0x1C1), a 32-byte
+        // `nodeToUVChannel` header precedes `num_frames` 32-byte keyframes.
+        // For multi-keyframe animations (`num_frames > 2`, common in PAL5),
+        // KF 0 still starts at byte 32 (payload at `[36..64]`), whereas
+        // `i - 28` would land on an intermediate keyframe.
+        if anim.num_frames > 2 && raw.len() >= 64 {
+            kf0 = parse_uv_frame(&raw[36..64]);
+        } else if i >= 28 {
             kf0 = parse_uv_frame(&raw[i - 28..i]);
         }
     }
@@ -229,5 +236,35 @@ mod tests {
         // The cloud layer scrolls the U offset from 0 → -1 across the
         // period; this is what was missing while it rendered static.
         assert_eq!(keys[1].offset, [-1.0, 0.0]);
+    }
+
+    #[test]
+    fn decode_reads_kf0_from_slot_0_for_multi_keyframe_pal5_uva() {
+        // PAL5 multi-keyframe (num_frames = 4, 32-byte header + 4 × 32-byte
+        // keyframes = 160 bytes), matching e.g. `ArmsP5/longu/FM.uva`:
+        //   KF 0 (+32): t=0.0, scale=(1,1), off=(0,0)
+        //   KF 1 (+64): t=0.0, scale=(1,-1), off=(0,1)  (second UV channel)
+        //   KF 2 (+96): t=10.0, scale=(1,1), off=(4,0)
+        //   KF 3 (+128): t=10.0, scale=(1,-1), off=(0,1)
+        let duration = 10.0f32;
+        let mut raw = vec![0u8; 32 + 4 * 32];
+        let write_kf = |buf: &mut [u8], slot: usize, vals: [f32; 8]| {
+            let base = 32 + slot * 32;
+            for (i, v) in vals.iter().enumerate() {
+                buf[base + i * 4..base + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        write_kf(&mut raw, 0, [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        write_kf(&mut raw, 1, [0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 0.0]);
+        write_kf(&mut raw, 2, [duration, 0.0, 1.0, 1.0, 0.0, 4.0, 0.0, 0.0]);
+        write_kf(&mut raw, 3, [duration, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 0.0]);
+
+        let mut anim = synth_anim_from_raw_with_duration(raw, duration);
+        anim.num_frames = 4;
+        let keys = decode_keyframes(&anim);
+        assert_eq!(keys[0].scale, [1.0, 1.0]);
+        assert_eq!(keys[0].offset, [0.0, 0.0]);
+        assert_eq!(keys[1].scale, [1.0, 1.0]);
+        assert_eq!(keys[1].offset, [4.0, 0.0]);
     }
 }
