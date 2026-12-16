@@ -794,26 +794,14 @@ impl BattleSimulation {
             return Ok(());
         }
 
-        let hit = roll_hit(
-            &self.catalog.formulas,
-            attacker.stats.level,
-            attacker.effective_speed(),
-            attacker.stats.additional_hitting,
-            target.stats.level,
-            target.effective_speed(),
-            0.0,
-            &mut self.rng,
-        );
-
-        if !hit {
-            if target.side == CombatSide::Player {
-                self.prize_tracker.record(PrizeCategory::Missed);
-            }
+        // Physical attack resolution (`pal4_dump.exe` `0x00557080..0x005574a9`):
+        // 1. Physical immunity (`canReceivePhysical(0)`) short-circuits with 0 damage.
+        if target.has_status(StatusKind::ImmunePhysical) {
             events.push(CombatEvent::AttackPerformed {
                 attacker: attacker_id,
                 target: effective_target_id,
                 protected_by,
-                hit: false,
+                hit: true,
                 blocked: false,
                 crit: false,
                 damage: 0,
@@ -822,24 +810,7 @@ impl BattleSimulation {
             return Ok(());
         }
 
-        let blocked = self.rng.chance(block_rate(target.stats.fend_off));
-        if blocked {
-            if target.side == CombatSide::Player {
-                self.prize_tracker.record(PrizeCategory::FendOff);
-            }
-            events.push(CombatEvent::AttackPerformed {
-                attacker: attacker_id,
-                target: effective_target_id,
-                protected_by,
-                hit: true,
-                blocked: true,
-                crit: false,
-                damage: 0,
-                reflect_damage: 0,
-            });
-            return Ok(());
-        }
-
+        // 2. Crit is rolled FIRST (`0x005570bf`): a Critical Hit bypasses both Block and Miss.
         let is_crit = self.rng.chance(crit_rate(
             &self.catalog.formulas,
             attacker.effective_lucky(),
@@ -850,43 +821,101 @@ impl BattleSimulation {
             self.prize_tracker.record(PrizeCategory::Critical);
         }
 
-        let dmg_out = if target.has_status(StatusKind::ImmunePhysical) {
-            Default::default()
-        } else {
-            basic_physical_damage(
-                &self.catalog.formulas,
-                &attacker.damage_view(1.0),
-                &target.damage_view(1.0),
-                is_crit,
-                &mut self.rng,
-            )
-        };
+        if !is_crit {
+            // 3. Block is rolled SECOND (`0x005570ea`): Bound/Sleep targets cannot block (`0x005570fc` / `0x00557432`).
+            // On Block, target takes 1 HP (`0x0055743a`: `vtable[+0x54](7, -1)`).
+            let blocked =
+                !target.cannot_act() && self.rng.chance(block_rate(target.stats.fend_off));
+            if blocked {
+                let _ = self.apply_damage(effective_target_id, 1, Some(attacker_id), events);
+                if target.side == CombatSide::Player {
+                    self.prize_tracker.record(PrizeCategory::FendOff);
+                }
+                events.push(CombatEvent::AttackPerformed {
+                    attacker: attacker_id,
+                    target: effective_target_id,
+                    protected_by,
+                    hit: true,
+                    blocked: true,
+                    crit: false,
+                    damage: 1,
+                    reflect_damage: 0,
+                });
+                return Ok(());
+            }
 
-        // Apply damage and rage gain.
+            // 4. Hit/Miss is rolled THIRD (`0x00557126`).
+            let hit = roll_hit(
+                &self.catalog.formulas,
+                attacker.stats.level,
+                attacker.effective_speed(),
+                attacker.stats.additional_hitting,
+                target.stats.level,
+                target.effective_speed(),
+                0.0,
+                &mut self.rng,
+            );
+            if !hit {
+                if target.side == CombatSide::Player {
+                    self.prize_tracker.record(PrizeCategory::Missed);
+                }
+                events.push(CombatEvent::AttackPerformed {
+                    attacker: attacker_id,
+                    target: effective_target_id,
+                    protected_by,
+                    hit: false,
+                    blocked: false,
+                    crit: false,
+                    damage: 0,
+                    reflect_damage: 0,
+                });
+                return Ok(());
+            }
+        }
+
+        let dmg_out = basic_physical_damage(
+            &self.catalog.formulas,
+            &attacker.damage_view(1.0),
+            &target.damage_view(1.0),
+            is_crit,
+            &mut self.rng,
+        );
+
+        // Apply damage and cross-side rage gain (`0x0052b9c0` skips same-side hits).
         let target_died = self.apply_damage(
             effective_target_id,
             dmg_out.target_damage,
             Some(attacker_id),
             events,
         );
-        if let Some(a) = self.combatant_mut(attacker_id) {
-            a.add_rage(a.atk_added_rage.max(5));
+        if attacker.side != target.side {
+            if let Some(a) = self.combatant_mut(attacker_id) {
+                a.add_rage(a.atk_added_rage.max(5));
+            }
+            if dmg_out.target_damage > 0 {
+                if let Some(t) = self.combatant_mut(effective_target_id) {
+                    t.add_rage(5);
+                }
+            }
         }
         if dmg_out.target_damage > 0 {
             if let Some(t) = self.combatant_mut(effective_target_id) {
-                t.add_rage(5);
                 // Physical damage wakes sleeping target.
                 t.statuses.retain(|s| s.kind != StatusKind::Sleep);
             }
         }
-        if dmg_out.reflect_damage > 0 {
+        // Reflect (`react[0]`) only applies if the target survived (`0x005571f8..0x00557226`).
+        let applied_reflect = if !target_died && dmg_out.reflect_damage > 0 {
             self.apply_damage(
                 attacker_id,
                 dmg_out.reflect_damage,
                 Some(effective_target_id),
                 events,
             );
-        }
+            dmg_out.reflect_damage
+        } else {
+            0
+        };
 
         events.push(CombatEvent::AttackPerformed {
             attacker: attacker_id,
@@ -896,7 +925,7 @@ impl BattleSimulation {
             blocked: false,
             crit: is_crit,
             damage: dmg_out.target_damage,
-            reflect_damage: dmg_out.reflect_damage,
+            reflect_damage: applied_reflect,
         });
 
         // Trigger equipped/innate `ESTT_HIT_TARGET` (4) on target and
@@ -2146,5 +2175,68 @@ mod tests {
                 "UseItem must be rejected while actor has {status:?}"
             );
         }
+    }
+
+    #[test]
+    fn crit_bypasses_block_and_miss_and_fatal_hit_skips_reflect() {
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let catalog = Rc::new(CombatCatalog::default());
+
+        // 1. 100% crit bypasses 100% block (`fend_off = 1.0`) and 0% hit (`additional_hitting = -10.0`).
+        let mut p0 = make_combatant(0, CombatSide::Player, 50, 500, 100);
+        p0.stats.additional_critical = 10.0; // guaranteed crit
+        p0.stats.additional_hitting = -10.0; // would always miss if hit were rolled
+        let mut e0 = make_combatant(1, CombatSide::Enemy, 10, 50, 10);
+        e0.stats.fend_off = 1.0; // would always block if block were rolled
+        e0.stats.react[0] = 0.5; // 50% physical reflect — must NOT fire because e0 dies!
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            vec![p0, e0],
+            BattleConfig::default(),
+        );
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let events = sim
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::AttackPerformed {
+                hit: true,
+                blocked: false,
+                crit: true,
+                reflect_damage: 0,
+                ..
+            }
+        )));
+        // Attacker took zero reflect damage because target died (`0x005571f8`).
+        assert_eq!(sim.combatant(0).unwrap().hp, 500);
+        assert_eq!(sim.combatant(1).unwrap().hp, 0);
+
+        // 2. Non-crit against 100% block deals exactly 1 HP (`0x0055743a`).
+        let mut p1 = make_combatant(0, CombatSide::Player, 50, 500, 100);
+        p1.stats.additional_critical = -10.0; // never crit
+        let mut e1 = make_combatant(1, CombatSide::Enemy, 10, 500, 10);
+        e1.stats.fend_off = 1.0; // always block
+        let mut sim2 = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![p1, e1],
+            BattleConfig::default(),
+        );
+        sim2.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let events2 = sim2
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
+        assert!(events2.iter().any(|e| matches!(
+            e,
+            CombatEvent::AttackPerformed {
+                hit: true,
+                blocked: true,
+                damage: 1,
+                ..
+            }
+        )));
+        assert_eq!(sim2.combatant(1).unwrap().hp, 499);
     }
 }

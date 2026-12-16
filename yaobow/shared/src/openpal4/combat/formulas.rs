@@ -156,7 +156,7 @@ pub struct DamageOutput {
     pub reflect_damage: i32,
 }
 
-/// Basic physical attack damage (`pal4_dump.exe` `0x0057c1f0` + `0x0057c56e` + `0x0057cdd0`).
+/// Basic physical attack damage (`pal4_dump.exe` `0x0057c1f0` normal / `0x0057c4f0` crit / `0x0057cdd0` defend).
 pub fn basic_physical_damage(
     cfg: &CombatFormulaConfig,
     attacker: &DamageActorView,
@@ -165,28 +165,41 @@ pub fn basic_physical_damage(
     rng: &mut CombatRng,
 ) -> DamageOutput {
     let base = (attacker.physical as f32 * cfg.phys_atk_scale() - target.toughness as f32).max(0.0);
-    let (rmin, rmax) = cfg.phys_rand_range();
-    let mut phys =
-        base * rng.range_f32(rmin, rmax) * attacker.phys_atk_mult * attacker.race_atk_mult;
-    phys += attacker.add_phys as f32;
-    if is_crit {
-        phys *= cfg.crit_damage_mult();
-    }
-    let mut reflect = phys * target.react[0];
+    // Crit (`0x0057c4f0..0x0057c584`) multiplies `base` by `param[3]` directly without `phys_rand_range`.
+    let mult = if is_crit {
+        cfg.crit_damage_mult()
+    } else {
+        let (rmin, rmax) = cfg.phys_rand_range();
+        rng.range_f32(rmin, rmax)
+    };
+    let phys = base * mult * attacker.phys_atk_mult * attacker.race_atk_mult;
+    let reflect = phys * target.react[0];
     let mut total = phys * (1.0 - target.extract[0]);
 
-    // Additional elemental damages on basic attacks (Water..Earth -> extract/react indices 1..=5).
+    // Defend (`0x0057cdd0` = 0.5) halves only the base physical component before `add_phys` & `add_elem`.
+    if target.defending && total > 0.0 {
+        total *= 0.5;
+    }
+
+    // Additional flat physical damage (`vtable[+0x58](0)`) is added after extract/react/defend.
+    total += attacker.add_phys as f32;
+
+    // Additional elemental damages on basic attacks (`0x0057c37f..0x0057c4ce`):
+    // each non-zero `add_elem[e]` deals a mini magic hit using `will * (add_elem[e] * 0.01) * param[5]`.
+    let (mr_min, mr_max) = cfg.magic_rand_range();
     for elem in 0..5 {
         let add = attacker.add_elem[elem];
         if add != 0 {
-            let e_dmg = add as f32;
-            reflect += e_dmg * target.react[elem + 1];
-            total += e_dmg * (1.0 - target.extract[elem + 1]);
+            let counter = element_counter(elem);
+            let elem_mult = 1.0 + 0.01 * (attacker.efe[elem] + target.efe[counter]) as f32;
+            let e_dmg = attacker.will as f32
+                * (add as f32 * 0.01)
+                * cfg.magic_atk_scale()
+                * elem_mult
+                * rng.range_f32(mr_min, mr_max)
+                * attacker.magic_atk_mult;
+            total += e_dmg;
         }
-    }
-
-    if target.defending && total > 0.0 {
-        total *= 0.5;
     }
 
     DamageOutput {
@@ -331,5 +344,34 @@ mod tests {
             settlement_exp(&cfg, 1000, 10, true, false, false, true),
             1010
         );
+    }
+
+    #[test]
+    fn basic_physical_damage_crit_add_phys_and_add_elem_match_binary() {
+        let mut cfg = CombatFormulaConfig::default();
+        // Make magic_rand_range deterministic (1.0..1.0) so we can assert exact values.
+        cfg.values[6] = 1.0;
+        cfg.values[7] = 1.0;
+        let mut rng = CombatRng::new(99);
+
+        let attacker = DamageActorView {
+            physical: 100, // base = 100 * 1.2 - 40 = 80
+            will: 100,
+            add_phys: 25,
+            add_elem: [50, 0, 0, 0, 0], // Water +50 -> 100 * 0.50 * 1.6 * (1 + 0.2) = 96
+            efe: [20, 0, 0, 0, 0],
+            ..Default::default()
+        };
+        let target = DamageActorView {
+            toughness: 40,
+            defending: true,
+            ..Default::default()
+        };
+
+        // Crit (`0x0057c4f0`): phys = 80 * 1.5 (crit_mult, NO phys_rand_range) = 120.
+        // Defend halves ONLY phys -> 60. Then + add_phys (25) + add_elem (96) = 181.
+        let out = basic_physical_damage(&cfg, &attacker, &target, true, &mut rng);
+        assert_eq!(out.target_damage, 181);
+        assert_eq!(out.reflect_damage, 0);
     }
 }
