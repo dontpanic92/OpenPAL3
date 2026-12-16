@@ -5974,6 +5974,22 @@ handlers:
   save/load (`states/persistent_state.rs`) and wired in
   `scripting/party.rs::add_player_favor`.
 
+### Native inventory & equipment sound cues
+
+Disassembly of `EquipWindow` and `PropertyWindow` `PlaySound` (`0x004abd30`)
+calls in local `pal4_dump.exe` verified the inventory action sound cues:
+
+- **Property use (`0x0047293d`):** `WD001.WAV` (already queued in
+  `menu_state.rs::use_item_in_category`).
+- **Earth-pearl (`3067`) activation (`0x004735e3`):** `WA43.wav` (already
+  queued in `session.rs::request_earth_ball_in_category`).
+- **Equip (`0x0044f9c1`) & Unequip (`0x00452536`):** `wa13.wav` (queued as
+  `WA13` in `menu_state.rs::equip` and `menu_state.rs::unequip`).
+- **Property (`0x0047342d`) & Equipment (`0x0044fbea`) Discard:** `wa07.wav`
+  (queued as `WA07` in `menu_state.rs::discard`).
+
+Dead invented status strings (`feedback`) in `game_menu.p7` were removed.
+
 ### M14 transport-button controllers
 
 The complete original M14/3 `ctrl_trans02` and `ctrl_trans08` programs now

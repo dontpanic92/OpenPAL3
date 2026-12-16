@@ -1404,13 +1404,19 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         ) && session.state().has_equipment(id)
     }
     fn equip(&self, role: i32, id: i32) -> bool {
-        self.can_equip(role, id)
-            && self
-                .session
-                .borrow_mut()
-                .state_mut()
-                .equip_from_inventory(role as usize, id, &self.catalog)
-                .is_ok()
+        if !self.can_equip(role, id) {
+            return false;
+        }
+        let mut session = self.session.borrow_mut();
+        let equipped = session
+            .state_mut()
+            .equip_from_inventory(role as usize, id, &self.catalog)
+            .is_ok();
+        if equipped {
+            // Native EquipWindow equip callback `0x0044f9c1` plays `wa13.wav`.
+            session.queue_ui_sound("WA13");
+        }
+        equipped
     }
     fn can_use(&self, role: i32, id: i32) -> bool {
         if !(0..super::states::persistent_state::PLAYER_COUNT as i32).contains(&role)
@@ -1502,23 +1508,31 @@ impl IPal4MenuStateImpl for Pal4MenuState {
                 .can_discard_item(id, &self.catalog)
     }
     fn discard(&self, id: i32) -> bool {
-        self.can_discard(id)
-            && self
-                .session
-                .borrow_mut()
-                .state_mut()
-                .discard_item(id, &self.catalog)
-                .is_ok()
+        if !self.can_discard(id) {
+            return false;
+        }
+        let mut session = self.session.borrow_mut();
+        let discarded = session.state_mut().discard_item(id, &self.catalog).is_ok();
+        if discarded {
+            // Native EquipWindow (`0x0044fbea`) & PropertyWindow (`0x0047342d`) discard play `wa07.wav`.
+            session.queue_ui_sound("WA07");
+        }
+        discarded
     }
     fn unequip(&self, role: i32, position: i32) -> bool {
-        self.action_allowed(2)
-            && self.member_present(role)
-            && self
-                .session
-                .borrow_mut()
-                .state_mut()
-                .unequip_to_inventory(role as usize, position, &self.catalog)
-                .is_ok()
+        if !self.action_allowed(2) || !self.member_present(role) {
+            return false;
+        }
+        let mut session = self.session.borrow_mut();
+        let unequipped = session
+            .state_mut()
+            .unequip_to_inventory(role as usize, position, &self.catalog)
+            .is_ok();
+        if unequipped {
+            // Native EquipWindow unequip callback `0x00452536` plays `wa13.wav`.
+            session.queue_ui_sound("WA13");
+        }
+        unequipped
     }
 }
 

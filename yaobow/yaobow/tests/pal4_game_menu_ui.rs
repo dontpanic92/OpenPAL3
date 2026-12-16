@@ -8380,4 +8380,25 @@ fn earth_ball_gating_activation_and_property_use_sounds() {
     assert!(h.state.borrow().take_pending_earth_ball());
     assert_eq!(h.state.borrow().take_pending_ui_sounds(), vec!["WA43"]);
     assert_eq!(h.bridge.active_tab(), -1);
+
+    // Equip (`0x44f9c1`) & Unequip (`0x452536`) queue `WA13`;
+    // Property (`0x47342d`) & Equipment (`0x44fbea`) Discard queue `WA07`.
+    assert!(h.bridge.open(1));
+    assert!(h.bridge.discard(3000));
+    assert_eq!(h.state.borrow().take_pending_ui_sounds(), vec!["WA07"]);
+    assert!(!h.bridge.discard(3067));
+    assert!(h.state.borrow().take_pending_ui_sounds().is_empty());
+
+    assert!(h.bridge.open(2));
+    {
+        h.state.borrow_mut().state_mut().add_equipment(3558, 1);
+    }
+    assert!(h.bridge.equip(0, 3558));
+    assert_eq!(h.state.borrow().take_pending_ui_sounds(), vec!["WA13"]);
+    assert!(!h.bridge.unequip(0, 0));
+    assert!(h.state.borrow().take_pending_ui_sounds().is_empty());
+    assert!(h.bridge.unequip(0, 1));
+    assert_eq!(h.state.borrow().take_pending_ui_sounds(), vec!["WA13"]);
+    assert!(h.bridge.discard(3558));
+    assert_eq!(h.state.borrow().take_pending_ui_sounds(), vec!["WA07"]);
 }

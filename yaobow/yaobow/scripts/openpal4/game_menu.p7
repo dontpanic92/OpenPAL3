@@ -194,7 +194,6 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     minimap_frame: array<&native.Sprite>,
     pub first: int, pub scroll_y: float,
     scroll_drag: bool, scroll_offset: float,
-    pub feedback: string,
 ) {
     pub fn install_system(self: &Self, layout: ?&scripting_services.IUiLayoutHandle,
         dialog: ?&scripting_services.IUiLayoutHandle) {
@@ -236,7 +235,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         self.slot_focus = -1; self.slot_highlight = -1;
         self.hovered = if self.game.inventory_count(self.game.active_tab(),-1) > 0 { 0 } else { -1 };
         self.marked_item = 0; self.detail_item = 0;
-        self.feedback = ""; self.guard_click = true;
+        self.guard_click = true;
         self.dragging_preview = false;
         self.preview_item = 0;
         self.first = 0; self.scroll_y = 0.0; self.scroll_drag = false;
@@ -512,7 +511,6 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let ok = if tab == 1 { self.game.use_item_in_category(self.role, id,self.category) }
             else { if tab == 2 { self.game.equip(self.role, id) } else { false } };
         if ok { self.detail_item = 0; }
-        self.feedback = if ok { "操作成功" } else { "条件不符或效果尚未支持" };
         if self.game.active_tab() == tab { self.ensure_selection(); }
     }
     fn capture_property_rows(self: &Self) {
@@ -967,7 +965,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                 self.category = i - 1; self.selected = 0; self.first = 0; self.scroll_y = 0.0;
                 self.hovered = if self.game.inventory_count(tab,self.category) > 0 { 0 } else { -1 };
                 self.marked_item = 0; self.detail_item = 0;
-                self.scroll_drag = false; self.feedback = "";
+                self.scroll_drag = false;
             }
         }
         if tab == 1 {
@@ -1057,7 +1055,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             c.list_cell(gui.Rect(paint_bounds.x+first_width,paint_bounds.y,second_width,paint_bounds.h),value,gray);
             if self.hit(2400 + row, hit_bounds, !self.scroll_drag
                 && native.contains(hit,x,y), x, y, press, release) {
-                self.selected = index; self.feedback = "";
+                self.selected = index;
                 if self.hovered != index { self.detail_item = 0; }
                 self.hovered = index;
                 self.open_item_actions(tab,id,x,y);
@@ -1213,7 +1211,7 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
         forging_menu.make(game,input),mission_menu.make(game,input),help_window.make(game,input),
         native.bitmap_font(equipment_art,"Level_font"),
         0, -1, 0, -1, -1, false, true, 0, -1, -1, false, [], [], 0, 0, -1, -1, -1, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0, 0.0, 0.0, false,
-        property_rows,equipment_rows,property_titles,equipment_portraits,equipment_role_names,status_glows,status_names,[],0,0.0,false,0.0,"");
+        property_rows,equipment_rows,property_titles,equipment_portraits,equipment_role_names,status_glows,status_names,[],0,0.0,false,0.0);
 }
 
 fn help_category_for_tab(tab: int) -> int {
