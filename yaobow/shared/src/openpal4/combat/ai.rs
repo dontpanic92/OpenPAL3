@@ -320,9 +320,9 @@ fn pick_enemy_ability(
         .copied()
         .filter(|&id| {
             if let Some(m) = sim.gameplay.magics.get(&id) {
-                m.ai_cmd_type == cmd_type && actor.mp >= m.consumed_mp
+                actor.can_use_magic() && m.ai_cmd_type == cmd_type && actor.mp >= m.consumed_mp
             } else if let Some(s) = sim.gameplay.stunts.get(&id) {
-                s.ai_cmd_type == cmd_type && actor.rage >= s.consumed_rage
+                actor.can_use_stunt() && s.ai_cmd_type == cmd_type && actor.rage >= s.consumed_rage
             } else {
                 false
             }
@@ -351,7 +351,7 @@ fn build_skill_or_magic_command(
     alive_players: &[CombatantId],
 ) -> Option<CombatCommand> {
     if let Some(m) = sim.gameplay.magics.get(&ability_id) {
-        if actor.mp < m.consumed_mp {
+        if !actor.can_use_magic() || actor.mp < m.consumed_mp {
             return None;
         }
         let target = resolve_ability_target(sim, actor, m.target, cmd_type, prop, alive_players)?;
@@ -361,7 +361,7 @@ fn build_skill_or_magic_command(
         });
     }
     if let Some(s) = sim.gameplay.stunts.get(&ability_id) {
-        if actor.rage < s.consumed_rage {
+        if !actor.can_use_stunt() || actor.rage < s.consumed_rage {
             return None;
         }
         let target = resolve_ability_target(sim, actor, s.target, cmd_type, prop, alive_players)?;
