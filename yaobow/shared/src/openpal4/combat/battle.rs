@@ -993,12 +993,7 @@ impl BattleSimulation {
                 }
             }
         }
-        if dmg_out.target_damage > 0 {
-            if let Some(t) = self.combatant_mut(effective_target_id) {
-                // Physical damage wakes sleeping target.
-                t.statuses.retain(|s| s.kind != StatusKind::Sleep);
-            }
-        }
+        self.wake_sleep_if_enemy(attacker_id, effective_target_id);
         // Reflect (`react[0]`) only applies if the target survived (`0x005571f8..0x00557226`).
         let applied_reflect = if !target_died && dmg_out.reflect_damage > 0 {
             self.apply_damage(
@@ -1389,6 +1384,7 @@ impl BattleSimulation {
                 });
                 continue;
             }
+            self.wake_sleep_if_enemy(caster_id, tid);
             self.apply_skill_chain(
                 caster_id,
                 magic.attached_skill,
@@ -1458,6 +1454,7 @@ impl BattleSimulation {
                 if offensive && tid == caster_id {
                     continue;
                 }
+                self.wake_sleep_if_enemy(caster_id, tid);
                 self.apply_skill_chain(
                     caster_id,
                     meta.attached_skill,
@@ -1509,8 +1506,33 @@ impl BattleSimulation {
         });
 
         let targets = self.expand_targets(actor_id, target);
-        self.apply_skill_chain(actor_id, prop.skill_id, None, 0.0, &targets, events);
+        // `pal4_dump.exe` `cbItemAction` (`0x55c602..0x55c656`): checks `canBeTargeted` (`Conceal`),
+        // calls `vtable[+0x1f0]` -> `0x52bae0` (cross-team Sleep wake-up), then runs `skill_id`.
+        for tid in targets {
+            let Some(tgt) = self.combatant(tid) else {
+                continue;
+            };
+            if tgt.has_status(StatusKind::Conceal) {
+                continue;
+            }
+            self.wake_sleep_if_enemy(actor_id, tid);
+            self.apply_skill_chain(actor_id, prop.skill_id, None, 0.0, &[tid], events);
+        }
         Ok(())
+    }
+
+    /// `pal4_dump.exe` `0x52bae0` (called by BasicAttack `0x52bb10`, Magic `0x52bb30`,
+    /// Stunt `0x52bb50`, and Item `vtable[+0x1f0]`): when struck by an actor on the opposing
+    /// team (`!same_team`), clears `StatusKind::Sleep` (`mindState 4 -> 0`). Same-team hits
+    /// (e.g. a Mad ally) do not wake a sleeping ally.
+    fn wake_sleep_if_enemy(&mut self, actor_id: CombatantId, target_id: CombatantId) {
+        let actor_side = self.combatant(actor_id).map(|c| c.side);
+        let target_side = self.combatant(target_id).map(|c| c.side);
+        if actor_side.is_some() && actor_side != target_side {
+            if let Some(t) = self.combatant_mut(target_id) {
+                t.statuses.retain(|s| s.kind != StatusKind::Sleep);
+            }
+        }
     }
 
     fn expand_targets(&self, actor_id: CombatantId, target: CombatTarget) -> Vec<CombatantId> {
@@ -3044,5 +3066,147 @@ mod tests {
             470,
             "-15 HP from ESTT_HITTED_AND_REACT on offensive stunt"
         );
+    }
+
+    #[test]
+    fn sleep_wakeup_across_actions_and_item_conceal_match_binary() {
+        use crate::openpal4::combat::catalog::{CombatMagicMeta, CombatStuntMeta};
+        use crate::openpal4::combat::skills::ESTT_USE;
+        use crate::openpal4::combat::state::ActiveStatus;
+        use crate::openpal4::gameplay::{MagicDefinition, PropertyDefinition, StuntDefinition};
+
+        let mk_sleep = || ActiveStatus {
+            skill_id: 1,
+            status_id: 4,
+            mutex_id: 0,
+            kind: StatusKind::Sleep,
+            remaining_turns: 3,
+            ..Default::default()
+        };
+
+        let mut gameplay = GameplayCatalog::default();
+        gameplay.skills.insert(
+            8101,
+            make_skill(
+                ESTT_USE,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -10.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        gameplay.magics.insert(
+            910,
+            MagicDefinition {
+                id: 910,
+                name: "PokeMagic".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 8101,
+                consumed_mp: 0,
+                target: 2,
+                ai_cmd_type: 0,
+            },
+        );
+        gameplay.stunts.insert(
+            960,
+            StuntDefinition {
+                id: 960,
+                name: "PokeStunt".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [0; 4],
+                consumed_rage: 0,
+                ai_cmd_type: 0,
+                target: 2,
+            },
+        );
+        gameplay.properties.insert(
+            5001,
+            PropertyDefinition {
+                id: 5001,
+                name: "BombItem".to_string(),
+                description: String::new(),
+                detail: String::new(),
+                category: 1,
+                target: 2,
+                model: String::new(),
+                texture: String::new(),
+                usable_by: [true; 4],
+                usable_in_menu: false,
+                droppable: true,
+                price: 10,
+                skill_id: 8101,
+            },
+        );
+
+        let mut catalog = CombatCatalog::default();
+        catalog.magic_meta.insert(
+            910,
+            CombatMagicMeta {
+                hit_extra: 10.0,
+                ..Default::default()
+            },
+        );
+        catalog.stunt_meta.insert(
+            960,
+            CombatStuntMeta {
+                attached_skill: 8101,
+                ..Default::default()
+            },
+        );
+
+        let mut p1 = make_combatant(0, CombatSide::Player, 50, 500, 50);
+        p1.stats.additional_hitting = 10.0;
+        let mut p2 = make_combatant(1, CombatSide::Player, 50, 500, 50);
+        p2.statuses.push(mk_sleep());
+        let mut e1 = make_combatant(2, CombatSide::Enemy, 10, 500, 20);
+        e1.statuses.push(mk_sleep());
+        let mut e2 = make_combatant(3, CombatSide::Enemy, 10, 500, 20);
+        e2.statuses.push(ActiveStatus {
+            skill_id: 1,
+            status_id: 15,
+            mutex_id: 0,
+            kind: StatusKind::Conceal,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(catalog),
+            vec![p1, p2, e1, e2],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+
+        // Same-team hit (e.g. Mad ally) does NOT wake sleeping ally (`0x52bae0` `!same_team`).
+        sim.resolve_basic_attack(0, 1, &mut events).unwrap();
+        assert!(
+            sim.combatant(1).unwrap().has_status(StatusKind::Sleep),
+            "same-team hit must not wake sleeping ally"
+        );
+
+        // Cross-team Magic wakes Sleep (`0x52bb30` -> `0x52bae0`).
+        sim.resolve_magic(0, 910, CombatTarget::Single(2), &mut events)
+            .unwrap();
+        assert!(!sim.combatant(2).unwrap().has_status(StatusKind::Sleep));
+
+        // Cross-team Stunt wakes Sleep (`0x52bb50` -> `0x52bae0`).
+        sim.combatant_mut(2).unwrap().statuses.push(mk_sleep());
+        sim.resolve_stunt(0, 960, CombatTarget::Single(2), &mut events)
+            .unwrap();
+        assert!(!sim.combatant(2).unwrap().has_status(StatusKind::Sleep));
+
+        // Cross-team Item wakes Sleep (`vtable[+0x1f0]` -> `0x52bae0`) and skips Conceal (`0x55c602`).
+        sim.combatant_mut(2).unwrap().statuses.push(mk_sleep());
+        sim.resolve_item(0, 5001, CombatTarget::AllEnemies, &mut events)
+            .unwrap();
+        assert!(!sim.combatant(2).unwrap().has_status(StatusKind::Sleep));
+        assert_eq!(sim.combatant(3).unwrap().hp, 500, "Conceal skips item");
     }
 }
