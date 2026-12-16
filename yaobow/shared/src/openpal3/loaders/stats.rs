@@ -14,6 +14,7 @@ pub struct StatsData {
     magic: BTreeMap<u32, MagicDefinition>,
     combat_roles: BTreeMap<u32, RoleDefinition>,
     combined_actions: Vec<CombinedActionDefinition>,
+    combat_dialogs: [HashMap<String, String>; 5],
 }
 
 impl StatsData {
@@ -51,6 +52,23 @@ impl StatsData {
         for definition in read_roles(database)? {
             combat_roles.entry(definition.id).or_insert(definition);
         }
+        let mut combat_dialogs: [HashMap<String, String>; 5] =
+            std::array::from_fn(|_| HashMap::new());
+        for (slot, table) in combat_dialogs.iter_mut().enumerate() {
+            if let Some(role_name) = Self::combat_dialog_role_name(game, slot) {
+                let target_section = format!("{role_name}-CombatDialog");
+                if let Some((_, props)) = ini.iter().find(|(sec, _)| {
+                    sec.is_some_and(|name| name.eq_ignore_ascii_case(&target_section))
+                }) {
+                    for (key, value) in props.iter() {
+                        let trimmed = value.trim();
+                        if !trimmed.is_empty() {
+                            table.insert(key.to_ascii_lowercase(), trimmed.to_string());
+                        }
+                    }
+                }
+            }
+        }
         Ok(Self {
             game,
             experience,
@@ -58,7 +76,31 @@ impl StatsData {
             magic,
             combat_roles,
             combined_actions: read_combined_actions(database, game == crate::GameType::PAL3A)?,
+            combat_dialogs,
         })
+    }
+
+    /// Native PAL3 `0x4fa560` and PAL3A `combat.ini` role short names for `[<Role>-CombatDialog]`.
+    pub fn combat_dialog_role_name(game: crate::GameType, slot: usize) -> Option<&'static str> {
+        const PAL3: [&str; 5] = ["Jingtian", "Xuejian", "Longkui", "Zixuan", "Changqing"];
+        const PAL3A: [&str; 5] = [
+            "NanGongHuang",
+            "WenHui",
+            "WangPengXu",
+            "XingXuan",
+            "LeiYuanGe",
+        ];
+        match game {
+            crate::GameType::PAL3A => PAL3A.get(slot).copied(),
+            _ => PAL3.get(slot).copied(),
+        }
+    }
+
+    pub fn combat_dialog(&self, speaker: usize, key: &str) -> Option<&str> {
+        self.combat_dialogs
+            .get(speaker)?
+            .get(&key.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     pub fn game(&self) -> crate::GameType {
@@ -180,6 +222,7 @@ pub(crate) fn test_data() -> StatsData {
         magic: BTreeMap::new(),
         combat_roles: BTreeMap::new(),
         combined_actions: Vec::new(),
+        combat_dialogs: std::array::from_fn(|_| HashMap::new()),
     }
 }
 

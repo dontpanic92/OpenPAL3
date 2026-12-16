@@ -879,6 +879,14 @@ impl BattleState {
         }
     }
 
+    /// Native PAL3 `0x4ed297..0x4ed2aa`: item `6406` (condition 30, `0xc0466a`)
+    /// adds `+20.0` to every party member's `experience_bonus_percent`.
+    pub fn apply_refining_exp_bonus(&mut self) {
+        for actor in self.actors[..5].iter_mut().flatten() {
+            actor.experience_bonus_percent += 20.0;
+        }
+    }
+
     pub fn with_party_magic(mut self, magic: MagicState) -> Self {
         self.party_magic = Some(magic);
         self

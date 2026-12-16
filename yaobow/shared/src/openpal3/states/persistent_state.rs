@@ -19,6 +19,69 @@ use crate::openpal3::combat::settlement::{BattleFields, SettlementFailure};
 
 pub const PAL3_APP_NAME: &str = "OpenPAL3";
 
+/// Native PAL3 `0x410580` / `0x40c541..0x40c57c` exploration helper flags
+/// (`6402..=6406`) and their shared 60-second timer (`0xc10cd0`, limit `0x56a6e0`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct EncounterHelpers {
+    /// Item `6402` (condition 27, `0xc04667`): disables monster sight acquisition (`0x4178a0`).
+    #[serde(default)]
+    pub stealth: bool,
+    /// Item `6404` (condition 28, `0xc04668`): stops monster chase and returns home past `1.4 * sight_radius` (`0x417496`, `0x417850`).
+    #[serde(default)]
+    pub repel: bool,
+    /// Item `6403` (condition 29, `0xc04669`): displays active world monster group counts (`0x40c80d`).
+    #[serde(default)]
+    pub sight: bool,
+    /// Item `6406` (condition 30, `0xc0466a`): adds `+20.0` to party battle EXP bonus percent (`0x4ed297`).
+    #[serde(default)]
+    pub refining: bool,
+    /// Item `6405` (condition 31, `0xc10cc1`): overrides ordinary world encounter enemy count to `6` (`0x4075b1`).
+    #[serde(default)]
+    pub extreme_sight: bool,
+    /// Shared elapsed timer (`0xc10cd0`); resets to `0.0` on activation and clears all 5 flags at `>= 60.0`.
+    #[serde(default)]
+    pub timer: f32,
+}
+
+impl EncounterHelpers {
+    pub const DURATION_SECONDS: f32 = 60.0;
+
+    pub fn is_helper_item(id: u32) -> bool {
+        matches!(id, 6402..=6406)
+    }
+
+    pub fn activate(&mut self, item_id: u32) -> bool {
+        match item_id {
+            6402 => self.stealth = true,
+            6403 => self.sight = true,
+            6404 => self.repel = true,
+            6405 => self.extreme_sight = true,
+            6406 => self.refining = true,
+            _ => return false,
+        }
+        self.timer = 0.0;
+        true
+    }
+
+    pub fn advance(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        self.timer += dt;
+        if self.timer >= Self::DURATION_SECONDS {
+            self.stealth = false;
+            self.repel = false;
+            self.sight = false;
+            self.refining = false;
+            self.extreme_sight = false;
+        }
+    }
+
+    pub fn any_active(&self) -> bool {
+        self.stealth || self.repel || self.sight || self.refining || self.extreme_sight
+    }
+}
+
 // Live cells capture retirement at serialization, without another director tick.
 type SceneRolePresence = Vec<Option<Rc<Cell<u32>>>>;
 
@@ -114,6 +177,8 @@ pub struct PersistentState {
     /// persisted across battles and save files.
     #[serde(default)]
     five_wheel_charges: [i32; 5],
+    #[serde(default)]
+    encounter_helpers: EncounterHelpers,
     play_seconds: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumbnail_png: Option<Vec<u8>>,
@@ -160,6 +225,7 @@ impl PersistentState {
             money: 0,
             favor: [0; 5],
             five_wheel_charges: [0; 5],
+            encounter_helpers: EncounterHelpers::default(),
             play_seconds: 0.0,
             thumbnail_png: None,
             stats,
@@ -421,15 +487,31 @@ impl PersistentState {
         true
     }
 
+    pub fn encounter_helpers(&self) -> EncounterHelpers {
+        self.encounter_helpers
+    }
+
+    pub fn advance_encounter_helpers(&mut self, dt: f32) {
+        self.encounter_helpers.advance(dt);
+    }
+
     pub fn item_use_scope(&self, id: i32, data: &StatsData) -> i32 {
         let Some(item) = data.item(id as u32) else {
             return 0;
         };
+        let is_pal3 = data.game() == crate::GameType::PAL3;
+        let is_pal3_spell_book = is_pal3 && spell_book_magic_id(item.use_kind).is_some();
+        let is_pal3_encounter_helper = is_pal3 && EncounterHelpers::is_helper_item(item.id);
         if !matches!(item.category, 1 | 3)
             || item.use_context & 2 == 0
             || !matches!(item.use_scope, 1 | 2)
-            || !matches!(item.use_kind, 0 | 12..=15)
-            || item.conditions[27..].iter().any(|&effect| effect != 0)
+            || (!matches!(item.use_kind, 0 | 12..=15)
+                && !is_pal3_spell_book
+                && !is_pal3_encounter_helper)
+            || (is_pal3_spell_book && item.use_scope != 1)
+            || (is_pal3_encounter_helper && item.use_scope != 2)
+            || (!is_pal3_encounter_helper
+                && item.conditions[27..].iter().any(|&effect| effect != 0))
         {
             return 0;
         }
@@ -444,6 +526,25 @@ impl PersistentState {
         let Some(item) = data.item(id as u32) else {
             return false;
         };
+        if data.game() == crate::GameType::PAL3 {
+            if EncounterHelpers::is_helper_item(item.id) {
+                return scope == 2 && role == -1;
+            }
+            if let Some(spell_id) = spell_book_magic_id(item.use_kind) {
+                if scope != 1 || !self.party.contains(role) {
+                    return false;
+                }
+                let Some(index) = usize::try_from(role).ok().filter(|&r| r < 5) else {
+                    return false;
+                };
+                let Some(def) = data.magic(spell_id) else {
+                    return false;
+                };
+                return matches!(def.kind, 0..=3)
+                    && def.usable_by[index]
+                    && self.magic.progress(role, spell_id).is_none();
+            }
+        }
         match scope {
             1 => self.party.contains(role) && self.stats.item_applies(role, item, data),
             2 if role == -1 => self
@@ -459,6 +560,22 @@ impl PersistentState {
             return false;
         }
         let item = data.item(id as u32).unwrap();
+        if data.game() == crate::GameType::PAL3 {
+            if EncounterHelpers::is_helper_item(item.id) {
+                if !self.encounter_helpers.activate(item.id) {
+                    return false;
+                }
+                self.inventory.remove_one(item.id);
+                return true;
+            }
+            if let Some(spell_id) = spell_book_magic_id(item.use_kind) {
+                if !self.magic.learn(role, spell_id, data) {
+                    return false;
+                }
+                self.inventory.remove_one(item.id);
+                return true;
+            }
+        }
         if item.use_scope == 2 {
             for role in self.party.members() {
                 if self.stats.item_applies(role, item, data) {
@@ -652,14 +769,162 @@ impl PersistentState {
     }
 }
 
+fn spell_book_magic_id(use_kind: u8) -> Option<u32> {
+    // Native PAL3 0x49cacd..0x49cd43 (CanUseItem) & 0x49d900..0x49de50 (UseItem):
+    // scroll actions 7..=11 teach the five starter elemental spells.
+    match use_kind {
+        7 => Some(306),  // water (6409)
+        8 => Some(311),  // fire  (6410)
+        9 => Some(301),  // wind  (6411)
+        10 => Some(316), // thunder (6412)
+        11 => Some(321), // earth (6413)
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::{
-        loaders::stats::test_data,
+        loaders::stats::{test_data, test_data_with_combat_items},
         states::stats::{Attributes, Resources},
     };
-    use fileformats::pal3::gdb::ItemDefinition;
+    use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn pal3_encounter_helpers_activate_expire_and_persist() {
+        let helpers: Vec<_> = (6402..=6406)
+            .map(|id| ItemDefinition {
+                id,
+                category: 3,
+                use_kind: 5,
+                use_scope: 2,
+                use_context: 2,
+                ..Default::default()
+            })
+            .collect();
+        let data = test_data_with_combat_items(&[], &[], &helpers);
+        let mut state = PersistentState::new(PAL3_APP_NAME.into());
+        for id in 6402..=6406 {
+            state.inventory.add_stack(id, 2);
+            assert_eq!(state.item_use_scope(id as i32, &data), 2);
+            assert!(!state.can_use_item(0, id as i32, &data));
+            assert!(state.can_use_item(-1, id as i32, &data));
+        }
+
+        assert!(state.use_item(-1, 6402, &data));
+        assert!(state.encounter_helpers().stealth);
+        assert_eq!(state.inventory.quantity(6402), 1);
+
+        // Advancing 40s keeps stealth active; activating another helper resets the shared 60s timer.
+        state.advance_encounter_helpers(40.0);
+        assert!(state.encounter_helpers().stealth);
+        assert!(state.use_item(-1, 6406, &data));
+        assert!(state.encounter_helpers().stealth);
+        assert!(state.encounter_helpers().refining);
+        assert_eq!(state.encounter_helpers().timer, 0.0);
+
+        // Save/load roundtrip preserves active helper flags and elapsed timer.
+        state.advance_encounter_helpers(25.0);
+        let restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(restored.encounter_helpers(), state.encounter_helpers());
+
+        // Reaching 60s clears all five helper flags.
+        state.advance_encounter_helpers(35.0);
+        assert!(!state.encounter_helpers().any_active());
+    }
+
+    #[test]
+    fn pal3_spell_books_learn_once_reject_ineligible_and_persist() {
+        let books: Vec<_> = (6409..=6413)
+            .map(|id| ItemDefinition {
+                id,
+                category: 3,
+                use_kind: (id - 6402) as u8,
+                use_scope: 1,
+                use_context: 2,
+                usable_by: [false; 5],
+                ..Default::default()
+            })
+            .collect();
+        let spells = vec![
+            MagicDefinition {
+                id: 306,
+                kind: 2,
+                usable_by: [true, true, false, true, true],
+                ..Default::default()
+            },
+            MagicDefinition {
+                id: 311,
+                kind: 2,
+                usable_by: [false, true, true, true, true],
+                ..Default::default()
+            },
+            MagicDefinition {
+                id: 301,
+                kind: 2,
+                usable_by: [true, false, true, true, true],
+                ..Default::default()
+            },
+            MagicDefinition {
+                id: 316,
+                kind: 2,
+                usable_by: [true, true, true, true, false],
+                ..Default::default()
+            },
+            MagicDefinition {
+                id: 321,
+                kind: 2,
+                usable_by: [true, true, true, false, true],
+                ..Default::default()
+            },
+        ];
+        let data = test_data_with_combat_items(&[], &spells, &books);
+        let mut state = PersistentState::new(PAL3_APP_NAME.into());
+        for role in 0..5 {
+            state.party.set_in_team(role, true);
+        }
+        for book in &books {
+            state.inventory.add_stack(book.id, 2);
+        }
+
+        // Jingtian (role 0) already starts with wind spell 301 -> duplicate rejected without consumption.
+        assert!(!state.can_use_item(0, 6411, &data));
+        assert!(!state.use_item(0, 6411, &data));
+        assert_eq!(state.inventory.quantity(6411), 2);
+
+        // Jingtian (role 0) is ineligible for fire spell 311 -> rejected without consumption.
+        assert!(!state.can_use_item(0, 6410, &data));
+        assert!(!state.use_item(0, 6410, &data));
+        assert_eq!(state.inventory.quantity(6410), 2);
+
+        // Eligible role learns once, consumes one copy, then rejects duplicate.
+        for (role, book_id, spell_id) in [
+            (0, 6409, 306),
+            (1, 6410, 311),
+            (2, 6411, 301),
+            (0, 6412, 316),
+            (0, 6413, 321),
+        ] {
+            assert_eq!(state.item_use_scope(book_id, &data), 1);
+            assert!(state.can_use_item(role, book_id, &data));
+            assert!(state.use_item(role, book_id, &data));
+            assert!(state.magic().progress(role, spell_id).is_some());
+            assert_eq!(state.inventory.quantity(book_id as u32), 1);
+            assert!(!state.can_use_item(role, book_id, &data));
+            assert!(!state.use_item(role, book_id, &data));
+            assert_eq!(state.inventory.quantity(book_id as u32), 1);
+        }
+
+        // Save/load roundtrip preserves learned spells and reduced book counts.
+        let json = serde_json::to_string(&state).unwrap();
+        let restored: PersistentState = serde_json::from_str(&json).unwrap();
+        assert!(restored.magic().progress(0, 306).is_some());
+        assert!(restored.magic().progress(1, 311).is_some());
+        assert!(restored.magic().progress(2, 301).is_some());
+        assert_eq!(restored.inventory.quantity(6409), 1);
+    }
 
     fn inventory_data() -> StatsData {
         let medicine = ItemDefinition {
@@ -677,7 +942,7 @@ mod gameplay_tests {
         };
         poison.conditions[2] = 2;
         let mut world = ItemDefinition {
-            id: 6402,
+            id: 6408,
             category: 3,
             use_scope: 2,
             ..medicine.clone()
@@ -852,7 +1117,7 @@ mod gameplay_tests {
     fn unsupported_or_inapplicable_items_never_consume_and_party_use_consumes_once() {
         let data = inventory_data();
         let mut state = PersistentState::new(PAL3_APP_NAME.into());
-        for id in [6201, 6214, 6231, 6402, 6410, 6209] {
+        for id in [6201, 6214, 6231, 6408, 6410, 6209] {
             state.inventory.add_stack(id, 3);
         }
         let before = serde_json::to_string(&state).unwrap();
@@ -860,7 +1125,7 @@ mod gameplay_tests {
             (0, 6201),
             (0, 6214),
             (0, 6231),
-            (-1, 6402),
+            (-1, 6408),
             (0, 6410),
             (-1, 6201),
             (1, 6201),

@@ -2524,6 +2524,21 @@ impl ScnScene {
     /// ReturnHome past `return_radius` -> Patrol; Paused when
     /// `role_input_counter <= 0`).
     pub fn step_monsters(&self, delta_sec: f32, player: &ComRc<IEntity>, role_input_counter: i32) {
+        self.step_monsters_with_helpers(
+            delta_sec,
+            player,
+            role_input_counter,
+            crate::openpal3::states::persistent_state::EncounterHelpers::default(),
+        );
+    }
+
+    pub fn step_monsters_with_helpers(
+        &self,
+        delta_sec: f32,
+        player: &ComRc<IEntity>,
+        role_input_counter: i32,
+        helpers: crate::openpal3::states::persistent_state::EncounterHelpers,
+    ) {
         use crate::openpal3::combat::encounters::MonsterAcquisition;
 
         let player_pos = player.transform().borrow().position();
@@ -2565,7 +2580,7 @@ impl ScnScene {
                 forward: controller.forward_vector(),
                 target: Some([player_pos.x, player_pos.y, player_pos.z]),
                 same_layer: layer == player_layer,
-                disabled: false,
+                disabled: helpers.stealth,
                 home: config.home,
                 return_radius: config.return_radius,
                 sight_radius: config.sight_radius,
@@ -2637,6 +2652,18 @@ impl ScnScene {
                     if role_input_counter <= 0 {
                         controller.idle();
                         controller.set_monster_ai_state(MonsterAiState::Paused);
+                        continue;
+                    }
+                    if helpers.repel {
+                        let dx = pos.x - player_pos.x;
+                        let dy = pos.y - player_pos.y;
+                        let dz = pos.z - player_pos.z;
+                        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                        if dist > config.sight_radius * 1.4 {
+                            controller.set_monster_ai_state(MonsterAiState::ReturnHome);
+                        } else {
+                            controller.idle();
+                        }
                         continue;
                     }
                     let speed = if config.chase_speed > f32::EPSILON {

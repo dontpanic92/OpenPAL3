@@ -176,7 +176,6 @@ impl BattleUi {
         self.spell_names.apply(source, spell, step);
     }
 
-    #[allow(dead_code)]
     pub(super) fn show_speech_bubble(
         &mut self,
         text: impl Into<String>,
@@ -191,6 +190,63 @@ impl BattleUi {
             start_time: self.now,
             duration,
         });
+    }
+
+    /// Native PAL3 `0x4f7fc0` (`ShowCombatDialog`): scans party slots `0..5` in order
+    /// with one `0..10` roll per ally and returns the first matching `[<Speaker>-CombatDialog]`
+    /// entry (`Dying%d`, `%sHPLow%d`, `Poison%d`, `%sSleep%d`, `GPFull%d`).
+    pub(super) fn select_combat_dialog<'a>(
+        battle: &super::battle::BattleState,
+        data: &'a StatsData,
+        speaker: usize,
+        mut roll_for_ally: impl FnMut(usize) -> usize,
+    ) -> Option<&'a str> {
+        if speaker >= 5
+            || battle
+                .actor(speaker)
+                .is_none_or(|a| a.vitals.current.hp <= 0)
+        {
+            return None;
+        }
+        for ally in 0..5 {
+            let idx = roll_for_ally(ally) % 10;
+            let Some(actor) = battle.actor(ally) else {
+                continue;
+            };
+            if actor.vitals.current.hp <= 0 {
+                continue;
+            }
+            let Some(ally_name) = StatsData::combat_dialog_role_name(data.game(), ally) else {
+                continue;
+            };
+            if ally == speaker {
+                if actor.vitals.current.hp < actor.vitals.maximum.hp / 10
+                    && let Some(text) = data.combat_dialog(speaker, &format!("Dying{idx}"))
+                {
+                    return Some(text);
+                }
+            } else if actor.vitals.current.hp < (actor.vitals.maximum.hp * 3) / 10
+                && let Some(text) = data.combat_dialog(speaker, &format!("{ally_name}HPLow{idx}"))
+            {
+                return Some(text);
+            }
+            if actor.poison.active.iter().any(|&active| active)
+                && let Some(text) = data.combat_dialog(speaker, &format!("Poison{idx}"))
+            {
+                return Some(text);
+            }
+            if (actor.sleep || actor.chaos || actor.double_damage)
+                && let Some(text) = data.combat_dialog(speaker, &format!("{ally_name}Sleep{idx}"))
+            {
+                return Some(text);
+            }
+            if actor.vitals.current.qi == actor.vitals.maximum.qi
+                && let Some(text) = data.combat_dialog(speaker, &format!("GPFull{idx}"))
+            {
+                return Some(text);
+            }
+        }
+        None
     }
 
     pub(super) fn clear_speech_bubble(&mut self) {

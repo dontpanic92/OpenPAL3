@@ -678,6 +678,122 @@ fn speech_bubble_fades_and_expires_after_native_duration() {
 }
 
 #[test]
+fn combat_dialog_selection_matches_native_priority_and_pal3a_names() {
+    let mut ini = String::from("[Level]\n");
+    for level in 1..100 {
+        ini.push_str(&format!("{level} = {}\n", (level - 1) * 100));
+    }
+    ini.push_str(
+        "[Jingtian-CombatDialog]\n\
+         Dying2 = 我快撑不住了！\n\
+         XuejianHPLow3 = 雪见，小心啊！\n\
+         Poison4 = 中毒了！\n\
+         XuejianSleep5 = 雪见醒醒！\n\
+         GPFull6 = 气满了！\n\
+         [NanGongHuang-CombatDialog]\n\
+         WenHuiHPLow1 = 温慧小心！\n",
+    );
+    let mut gdb = vec![0u8; 0xa0];
+    let magic = b"__PAL(Softstar_Ltd: Cool_J)_GameDataBase_OutFile__";
+    gdb[..magic.len()].copy_from_slice(magic);
+    for off in [0x80usize, 0x88, 0x90, 0x98] {
+        gdb[off..off + 4].copy_from_slice(&0xa0u32.to_le_bytes());
+    }
+    let pal3_data = StatsData::load_for_game(&gdb, &ini, crate::GameType::PAL3).unwrap();
+    let pal3a_data = StatsData::load_for_game(&gdb, &ini, crate::GameType::PAL3A).unwrap();
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = Default::default();
+    actors[0] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 100,
+            qi: 100,
+            mp: 50,
+            ..Default::default()
+        },
+        Resources {
+            hp: 9,
+            qi: 100,
+            mp: 50,
+        },
+    ));
+    actors[1] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 100,
+            qi: 100,
+            mp: 50,
+            ..Default::default()
+        },
+        Resources {
+            hp: 29,
+            qi: 50,
+            mp: 50,
+        },
+    ));
+    actors[5] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 100,
+            ..Default::default()
+        },
+        Resources {
+            hp: 100,
+            qi: 0,
+            mp: 0,
+        },
+    ));
+
+    let battle = BattleState::new(actors.clone(), Opening::Normal, 0, 0);
+    // 1. Self Dying (< 10% HP) beats GPFull on ally 0.
+    assert_eq!(
+        BattleUi::select_combat_dialog(&battle, &pal3_data, 0, |_| 2),
+        Some("我快撑不住了！")
+    );
+    // 2. Raise speaker HP to >= 10%; GPFull on ally 0 fires when roll == 6.
+    actors[0].as_mut().unwrap().vitals.current.hp = 50;
+    let battle = BattleState::new(actors.clone(), Opening::Normal, 0, 0);
+    assert_eq!(
+        BattleUi::select_combat_dialog(&battle, &pal3_data, 0, |_| 6),
+        Some("气满了！")
+    );
+    // 3. Lower speaker GP; ally 1 HPLow (< 30% HP) fires with role short name.
+    actors[0].as_mut().unwrap().vitals.current.qi = 20;
+    let battle = BattleState::new(actors.clone(), Opening::Normal, 0, 0);
+    assert_eq!(
+        BattleUi::select_combat_dialog(&battle, &pal3_data, 0, |_| 3),
+        Some("雪见，小心啊！")
+    );
+    // 4. PAL3A uses NanGongHuang / WenHui short names.
+    assert_eq!(
+        BattleUi::select_combat_dialog(&battle, &pal3a_data, 0, |_| 1),
+        Some("温慧小心！")
+    );
+    // 5. Poison on ally 0 fires Poison4, and Chaos/Sleep/Berserk on ally 1 fires XuejianSleep5.
+    actors[0].as_mut().unwrap().poison.active[0] = true;
+    let battle = BattleState::new(actors.clone(), Opening::Normal, 0, 0);
+    assert_eq!(
+        BattleUi::select_combat_dialog(&battle, &pal3_data, 0, |_| 4),
+        Some("中毒了！")
+    );
+    actors[0].as_mut().unwrap().poison.active[0] = false;
+    actors[1].as_mut().unwrap().vitals.current.hp = 80;
+    actors[1].as_mut().unwrap().chaos = true;
+    let battle = BattleState::new(actors.clone(), Opening::Normal, 0, 0);
+    assert_eq!(
+        BattleUi::select_combat_dialog(&battle, &pal3_data, 0, |_| 5),
+        Some("雪见醒醒！")
+    );
+    // 6. Dead speaker never emits dialog.
+    actors[0].as_mut().unwrap().vitals.current.hp = 0;
+    let battle = BattleState::new(actors, Opening::Normal, 0, 0);
+    assert_eq!(
+        BattleUi::select_combat_dialog(&battle, &pal3_data, 0, |_| 5),
+        None
+    );
+}
+
+#[test]
 fn skill_and_item_row_enablement_matches_native_checks() {
     use crate::openpal3::states::inventory::InventoryState;
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};

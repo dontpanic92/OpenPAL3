@@ -398,6 +398,9 @@ impl IPal3MenuStateImpl for Pal3MenuState {
                 && !self.pending_mouse.get()
                 && self.state.borrow().inventory().contains(6427);
         }
+        if id == 6405 && !self.earth_pearl_available.get() {
+            return false;
+        }
         self.data
             .as_ref()
             .is_some_and(|data| self.state.borrow().can_use_item(role, id, data))

@@ -805,10 +805,22 @@ impl AdventureDirectorProps {
                 .step_patrols(delta_sec);
         }
 
+        if self.sce_vm.state().asset_mgr().game() == crate::GameType::PAL3 {
+            self.sce_vm
+                .global_state_mut()
+                .persistent_state_mut()
+                .advance_encounter_helpers(delta_sec);
+        }
+
         if self.sce_vm.global_state().story_battle().trial_enabled()
             && !self.sce_vm.global_state().story_battle().suspended()
             && self.sce_vm.state().asset_mgr().game().is_pal3_family()
         {
+            let helpers = self
+                .sce_vm
+                .global_state()
+                .persistent_state()
+                .encounter_helpers();
             let trigger = self
                 .scene_manager
                 .get_resolved_role(self.sce_vm.state(), -1)
@@ -816,13 +828,18 @@ impl AdventureDirectorProps {
                     let scene_rc = self.scene_manager.scn_scene()?;
                     let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
                     let role_input_counter = self.sce_vm.global_state().role_input_counter();
-                    scn.step_monsters(delta_sec, &player, role_input_counter);
+                    scn.step_monsters_with_helpers(delta_sec, &player, role_input_counter, helpers);
                     let script_blocking = i32::from(self.sce_vm.state().context().is_running());
                     scn.poll_world_encounter(&player, role_input_counter, script_blocking)
                 });
             if let Some(trigger) = trigger {
+                let count = if helpers.extreme_sight {
+                    6
+                } else {
+                    trigger.count
+                };
                 match self.sce_vm.global_state_mut().request_ordinary_encounter(
-                    trigger.count,
+                    count,
                     trigger.palette,
                     trigger.approach,
                     trigger.owner,

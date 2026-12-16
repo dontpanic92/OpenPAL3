@@ -492,6 +492,8 @@ pub struct BattlePresentationHost {
     defeat_opacity_restored: bool,
     victory_opacity: Option<[Option<ActorOpacityRestore>; 5]>,
     pending_cleanup_audio: Vec<AudioCue>,
+    last_combat_dialog_time: f32,
+    last_selected_source: Option<usize>,
 }
 
 impl BattlePresentationHost {
@@ -564,6 +566,8 @@ impl BattlePresentationHost {
             defeat_opacity_restored: false,
             victory_opacity: None,
             pending_cleanup_audio: Vec::new(),
+            last_combat_dialog_time: 0.0,
+            last_selected_source: None,
         })
     }
 
@@ -1167,6 +1171,13 @@ impl BattlePresentationHost {
             guard_supported,
             scene_hits,
         );
+        let selected_source = self.ui.selected_source();
+        if selected_source != self.last_selected_source {
+            self.last_selected_source = selected_source;
+            if let Some(source) = selected_source {
+                self.try_show_combat_dialog(source);
+            }
+        }
         // Native `0x4fd570..0x4fd5ab`: rotate idle source actor toward hovered
         // single target via `Role::FaceTo` (`0x50a2b0`).
         let actor_idle = self.selector_actor_idle();
@@ -2209,6 +2220,36 @@ impl BattlePresentationHost {
         }
     }
 
+    fn try_show_combat_dialog(&mut self, speaker: usize) {
+        // Native PAL3 `0x4f806b..0x4f8085`: 10.0s cooldown (`[0x56aa3c]`).
+        if self.time - self.last_combat_dialog_time < 10.0 {
+            return;
+        }
+        let Some(data) = self.ui.spell_data_ref().cloned() else {
+            return;
+        };
+        let Some(text) =
+            BattleUi::select_combat_dialog(self.commands.battle(), &data, speaker, |_| {
+                rand::random::<usize>() % 10
+            })
+        else {
+            return;
+        };
+        let Some(entity) = self.arena.actor(speaker) else {
+            return;
+        };
+        let pos = entity.transform().borrow().position();
+        let camera = self.arena.scene.camera();
+        // Native `0x4fe315` (`[0x56a77c] = 80.0`), `0x4fe366` (`rand() % 32`), `0x4f83fc` (`2.0s`).
+        let ndc = project_world_to_ndc(&camera, [pos.x, pos.y + 80.0, pos.z]);
+        if !ndc[0].is_finite() || !ndc[1].is_finite() {
+            return;
+        }
+        let jitter_x = (rand::random::<u32>() % 32) as i32;
+        self.ui.show_speech_bubble(text, ndc, jitter_x, 2.0);
+        self.last_combat_dialog_time = self.time;
+    }
+
     fn dispatch_ready_ai_turns(&mut self) {
         if !self.turns_allowed || self.round_limit_reached || self.ui.is_open() {
             return;
@@ -2245,6 +2286,7 @@ impl BattlePresentationHost {
             })
             .collect();
         for source in ai_ready {
+            self.try_show_combat_dialog(source);
             let choice = super::ai::choose_player_ai_action(
                 self.commands.battle(),
                 source,

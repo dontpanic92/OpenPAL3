@@ -216,6 +216,9 @@ impl ActiveTrial {
             for (role, value) in favor.into_iter().enumerate() {
                 setup.battle.set_actor_favor(role, value);
             }
+            if persistent.encounter_helpers().refining {
+                setup.battle.apply_refining_exp_bonus();
+            }
             setup
                 .battle
                 .set_five_wheel_charges(persistent.five_wheel_charges());
