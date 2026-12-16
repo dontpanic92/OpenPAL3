@@ -25,8 +25,8 @@ use super::{
 };
 use crate::{
     loaders::{
+        dff::{create_entity_from_dff_chunks, DffLoaderConfig},
         Pal4TextureResolver, TextureResolver,
-        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
     },
     openpal4::{
         actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
@@ -648,7 +648,7 @@ impl CombatPresentation {
                     let atk_clip = if *crit { "Z07" } else { "Z03" };
                     self.play_actor_clip(*attacker, atk_clip, Pal4ActorAnimationConfig::OneTime);
                     self.focus_camera_on(*attacker, Some(effective_target), 0.9);
-                    self.play_sfx_first(&["WA01", "WA02", "WA03"]);
+                    self.play_attack_impact_sfx(*attacker, sim, catalog);
 
                     if !hit {
                         self.push_popup(effective_target, "MISS".to_string(), PopupKind::Miss, sim);
@@ -752,7 +752,8 @@ impl CombatPresentation {
                 } => {
                     self.trigger_lunge(*attacker, *target);
                     self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
-                    self.play_sfx_first(&["WA02", "WA01"]);
+                    self.play_attack_impact_sfx(*attacker, sim, catalog);
+                    self.play_wounded_sfx(*target, sim, catalog);
                     self.push_vfx(
                         *target,
                         VfxKind::SlashImpact,
@@ -1895,6 +1896,8 @@ impl CombatPresentation {
         });
     }
 
+    /// Plays the combatant's `SOUND_WOUNDED1` (index 0) on hurt reaction (`z04`),
+    /// matching `pal4_dump.exe` `0x56aaf1` (`target->vtable[0x1c8](0)`) for both Roles and Monsters.
     fn play_wounded_sfx(
         &mut self,
         target: CombatantId,
@@ -1902,21 +1905,29 @@ impl CombatPresentation {
         catalog: &CombatCatalog,
     ) {
         if let Some(c) = sim.combatant(target) {
-            if let Some(mid) = c.monster_id {
-                if let Some(def) = catalog.monsters.get(&mid) {
-                    let candidates: Vec<&str> = def
-                        .wounded_sounds
-                        .iter()
-                        .map(|s| s.trim())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    if !candidates.is_empty() {
-                        self.play_sfx_first(&candidates);
-                        return;
-                    }
-                }
+            let role_id = c.role_slot.map(|s| 1001 + s as i32);
+            if let Some(sound) = catalog.combatant_wounded_sound(role_id, c.monster_id, 0) {
+                self.play_sfx_first(&[sound]);
             }
         }
+    }
+
+    /// Plays the attacker's `SOUND_WOUNDED2` (index 1) on physical attack impact,
+    /// matching `pal4_dump.exe` `0x556f57` (`attacker->vtable[0x1c8](1)`) for both Roles and Monsters.
+    fn play_attack_impact_sfx(
+        &mut self,
+        attacker: CombatantId,
+        sim: &BattleSimulation,
+        catalog: &CombatCatalog,
+    ) {
+        if let Some(c) = sim.combatant(attacker) {
+            let role_id = c.role_slot.map(|s| 1001 + s as i32);
+            if let Some(sound) = catalog.combatant_wounded_sound(role_id, c.monster_id, 1) {
+                self.play_sfx_first(&[sound]);
+                return;
+            }
+        }
+        self.play_sfx_first(&["WF011"]);
     }
 
     /// Plays original PAL4 settlement window open sound (`WA18.wav`, `pal4_dump.exe` `0x005426fd`).

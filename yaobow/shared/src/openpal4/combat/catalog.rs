@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use common::store_ext::StoreExt2;
 use fileformats::pal4::database::{Database, Table, Value};
 use mini_fs::MiniFs;
@@ -346,6 +346,9 @@ pub struct CombatCatalog {
     /// Keyed by `(WORLD_UPPER, FLOOR)` -> `COMBAT_SCENE`.
     pub combat_scenes: HashMap<(String, i32), String>,
     pub monsters: BTreeMap<i32, MonsterDefinition>,
+    /// Player role wounded/attack sounds from `Pal4db.db::Role` (`SOUND_WOUNDED1..3`),
+    /// keyed by `ROLE_ID` (`1001..1004`).
+    pub role_wounded_sounds: BTreeMap<i32, [String; 3]>,
     pub magic_meta: BTreeMap<i32, CombatMagicMeta>,
     pub stunt_meta: BTreeMap<i32, CombatStuntMeta>,
     pub skill_vfx: BTreeMap<i32, CombatSkillVfx>,
@@ -376,6 +379,7 @@ impl CombatCatalog {
         catalog.load_drop_properties(pal4_db)?;
         catalog.load_combat_scenes(pal4_db)?;
         catalog.load_monsters(pal4_db)?;
+        catalog.load_role_wounded_sounds(pal4_db)?;
         catalog.load_magic_meta(pal4_db)?;
         catalog.load_stunt_meta(pal4_db)?;
         catalog.load_skill_vfx(pal4_db)?;
@@ -554,6 +558,54 @@ impl CombatCatalog {
             );
         }
         Ok(())
+    }
+
+    fn load_role_wounded_sounds(&mut self, db: &Database) -> Result<()> {
+        let Some(table) = db.tables.iter().find(|t| t.name == "Role") else {
+            return Ok(());
+        };
+        for values in &table.rows {
+            let row = Row { table, values };
+            let role_id = row.integer("ROLE_ID")?;
+            let sounds = [
+                row.text("SOUND_WOUNDED1")?,
+                row.text("SOUND_WOUNDED2")?,
+                row.text("SOUND_WOUNDED3")?,
+            ];
+            self.role_wounded_sounds.insert(role_id, sounds);
+        }
+        Ok(())
+    }
+
+    /// Returns the combatant's `SOUND_WOUNDED{index+1}` filename (`0` = hurt reaction `z04`
+    /// at `pal4_dump.exe` `0x56aaf1`, `1` = physical attack impact at `0x556f57`).
+    pub fn combatant_wounded_sound(
+        &self,
+        role_id: Option<i32>,
+        monster_id: Option<i32>,
+        index: usize,
+    ) -> Option<&str> {
+        if let Some(mid) = monster_id {
+            if let Some(def) = self.monsters.get(&mid) {
+                if let Some(s) = def.wounded_sounds.get(index) {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed);
+                    }
+                }
+            }
+        }
+        if let Some(rid) = role_id {
+            if let Some(sounds) = self.role_wounded_sounds.get(&rid) {
+                if let Some(s) = sounds.get(index) {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed);
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn load_magic_meta(&mut self, db: &Database) -> Result<()> {
@@ -833,6 +885,24 @@ mod tests {
         let m2500 = catalog.monsters.get(&2500).expect("monster 2500");
         assert_eq!(m2500.name, "翼手");
         assert_eq!(m2500.level, 2);
+        assert_eq!(catalog.role_wounded_sounds.len(), 4);
+        assert_eq!(
+            catalog.combatant_wounded_sound(Some(1001), None, 0),
+            Some("WF003.wav")
+        );
+        assert_eq!(
+            catalog.combatant_wounded_sound(Some(1001), None, 1),
+            Some("WF011.wav")
+        );
+        assert_eq!(
+            catalog.combatant_wounded_sound(Some(1003), None, 0),
+            Some("WF005.wav")
+        );
+        assert_eq!(catalog.combatant_wounded_sound(Some(1003), None, 2), None);
+        assert_eq!(
+            catalog.combatant_wounded_sound(None, Some(2500), 0),
+            Some(m2500.wounded_sounds[0].as_str())
+        );
         assert_eq!(catalog.resolve_combat_scene("M01", 0), Some("M01"));
         assert!(!catalog.translate("EASI_NONE").is_empty());
     }
