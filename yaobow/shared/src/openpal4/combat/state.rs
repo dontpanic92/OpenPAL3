@@ -505,9 +505,12 @@ pub struct BattleConfig {
     pub ground_camera: Option<String>,
     pub vip_monster_id: Option<i32>,
     pub auto_fight: bool,
-    pub scripted_skill_id: i32,
-    pub scripted_skill_percent: i32,
-    pub scripted_target_count: i32,
+    /// `giConfigCombatParam` (`pal4_dump.exe` `0x0057b5e0`): when `> 0`, once enemy
+    /// `round_limit_monster_id` finishes `action_count == round_limit`, end battle with
+    /// `round_limit_outcome` (`0 = Defeat`, `1 = Victory`, `2 = Fled`).
+    pub round_limit: i32,
+    pub round_limit_monster_id: i32,
+    pub round_limit_outcome: i32,
     pub allow_flee: bool,
     pub quick_combat: bool,
     pub rng_seed: u64,
@@ -549,9 +552,9 @@ impl Default for BattleConfig {
             ground_camera: None,
             vip_monster_id: None,
             auto_fight: false,
-            scripted_skill_id: 0,
-            scripted_skill_percent: 0,
-            scripted_target_count: 0,
+            round_limit: 0,
+            round_limit_monster_id: 0,
+            round_limit_outcome: 1,
             allow_flee: true,
             quick_combat: false,
             rng_seed: 0x5041_4C34_0001,
@@ -669,11 +672,6 @@ pub enum CombatEvent {
     MonsterSummoned {
         caster: CombatantId,
         spawned_ids: Vec<CombatantId>,
-    },
-    BossPhaseShift {
-        boss: CombatantId,
-        phase: u32,
-        message: String,
     },
     StealResult {
         actor: CombatantId,

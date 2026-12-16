@@ -42,7 +42,7 @@ fn pal4_session_combat_staging_and_generation_lifecycle() {
 
     session.add_staged_combat_monster(401, 0);
     session.add_staged_combat_monster(402, 1);
-    session.config_staged_combat_param(true, 0, 0, 0);
+    session.config_staged_combat_param(false, 3, 401, 2);
     session.config_staged_combat_bgm("PI01".to_string());
     session.config_staged_combat_camera("cam01".to_string());
     session.config_staged_combat_vip_monster(401);
@@ -55,7 +55,10 @@ fn pal4_session_combat_staging_and_generation_lifecycle() {
     assert_eq!(req.config.bgm.as_deref(), Some("PI01"));
     assert_eq!(req.config.camera.as_deref(), Some("cam01"));
     assert_eq!(req.config.vip_monster_id, Some(401));
-    assert!(req.config.auto_fight);
+    assert!(req.config.allow_defeat_continue);
+    assert_eq!(req.config.round_limit, 3);
+    assert_eq!(req.config.round_limit_monster_id, 401);
+    assert_eq!(req.config.round_limit_outcome, 2);
     assert_eq!(req.monsters, vec![(401, 0), (402, 1)]);
 
     let dummy_settlement = BattleSettlement {

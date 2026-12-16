@@ -983,26 +983,6 @@ impl CombatPresentation {
                     };
                     self.push_popup(*target, msg, PopupKind::Status, sim);
                 }
-                CombatEvent::BossPhaseShift {
-                    boss,
-                    phase: _,
-                    message,
-                } => {
-                    self.focus_cinematic_shot(CinematicShot::StuntDramatic, *boss, None, 1.4);
-                    self.play_sfx_first(&["WD01", "WE050", "WA07"]);
-                    self.push_vfx(
-                        *boss,
-                        VfxKind::ElementalRing,
-                        [1.0, 0.22, 0.16, 0.95],
-                        0.95,
-                        sim,
-                    );
-                    self.spawn_3d_effect(Effect3DKind::MagicCircle, *boss, 2.0, 1.4);
-                    self.action_banner = Some((message.clone(), 2.0));
-                    self.screen_flash = Some(([1.0, 0.18, 0.12, 0.30], 0.30));
-                    self.cam_shake_timer = 0.40;
-                    self.cam_shake_intensity = 12.0;
-                }
                 CombatEvent::CombatantDefeated { id, .. } => {
                     let mut was_player = false;
                     if let Some(v) = self.actors.get_mut(id) {

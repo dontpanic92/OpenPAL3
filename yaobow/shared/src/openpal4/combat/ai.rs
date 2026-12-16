@@ -45,23 +45,6 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
         return CombatCommand::Defend;
     }
 
-    // Scripted skill override from `giConfigCombatParam`.
-    if sim.config.scripted_skill_id > 0 && sim.config.scripted_skill_percent > 0 {
-        let pct = (sim.config.scripted_skill_percent as f32 / 100.0).clamp(0.0, 1.0);
-        if sim.rng.chance(pct) {
-            if let Some(cmd) = build_skill_or_magic_command(
-                sim,
-                &actor,
-                sim.config.scripted_skill_id,
-                AI_CMD_ATTACK,
-                None,
-                &alive_players,
-            ) {
-                return cmd;
-            }
-        }
-    }
-
     let (team_state, enemy_state) = classify_states(sim, &actor);
     let prop = sim
         .catalog

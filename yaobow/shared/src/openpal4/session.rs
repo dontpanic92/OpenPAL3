@@ -33,10 +33,11 @@ use super::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
 pub struct StagedCombatSetup {
     /// `(monster_id, slot_0_to_5)` pairs added by `giAddCombatMonster`.
     pub monsters: Vec<(i32, usize)>,
-    pub auto_fight: bool,
-    pub scripted_skill_id: Option<i32>,
-    pub scripted_skill_percent: i32,
-    pub scripted_target_count: i32,
+    /// `bMustWin` from `giConfigCombatParam` (`None` = default must-win; `Some(false)` = scripted loss allowed).
+    pub must_win: Option<bool>,
+    pub round_limit: i32,
+    pub round_limit_monster_id: i32,
+    pub round_limit_outcome: i32,
     pub bgm: Option<String>,
     pub camera: Option<String>,
     pub ground_camera: Option<String>,
@@ -792,16 +793,16 @@ impl Pal4Session {
 
     pub fn config_staged_combat_param(
         &self,
-        auto_fight: bool,
-        skill_id: i32,
-        skill_percent: i32,
-        target_count: i32,
+        must_win: bool,
+        round_limit: i32,
+        round_limit_monster_id: i32,
+        round_limit_outcome: i32,
     ) {
         let mut s = self.transient.staged_combat.borrow_mut();
-        s.auto_fight = auto_fight;
-        s.scripted_skill_id = (skill_id > 0).then_some(skill_id);
-        s.scripted_skill_percent = skill_percent;
-        s.scripted_target_count = target_count;
+        s.must_win = Some(must_win);
+        s.round_limit = round_limit;
+        s.round_limit_monster_id = round_limit_monster_id;
+        s.round_limit_outcome = round_limit_outcome;
     }
 
     pub fn config_staged_combat_bgm(&self, bgm: String) {
@@ -837,10 +838,10 @@ impl Pal4Session {
             camera: staged.camera,
             ground_camera: staged.ground_camera,
             vip_monster_id: staged.vip_monster_id,
-            auto_fight: staged.auto_fight,
-            scripted_skill_id: staged.scripted_skill_id.unwrap_or(0),
-            scripted_skill_percent: staged.scripted_skill_percent,
-            scripted_target_count: staged.scripted_target_count,
+            round_limit: staged.round_limit,
+            round_limit_monster_id: staged.round_limit_monster_id,
+            round_limit_outcome: staged.round_limit_outcome,
+            allow_defeat_continue: staged.must_win == Some(false),
             forbidden_skills: self.state().forbidden_skills().clone(),
             ..BattleConfig::default()
         };

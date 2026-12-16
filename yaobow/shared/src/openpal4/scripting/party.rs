@@ -20,18 +20,23 @@ pub(super) fn add_combat_monster(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
 }
 
 pub(super) fn config_combat_param(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    // Original `pal4_dump.exe` (`0x005d3410` -> `0x005786d0` -> `0x0057b5e0` & `0x0058a11f`):
+    // `void giConfigCombatParam(bool bMustWin, int nRoundLimit, int nMonsterId, int nEndResult)`
+    // - `bMustWin == false` allows story continuation on defeat (`allow_defeat_continue`).
+    // - When `nRoundLimit > 0`, after enemy `nMonsterId` finishes round `nRoundLimit`,
+    //   combat ends immediately with `nEndResult` (`0 = Defeat`, `1 = Victory`, `2 = Fled`).
     as_params!(
         vm,
-        is_auto_fight: i32,
-        auto_fight_skill_id: i32,
-        auto_fight_skill_percent: i32,
-        auto_fight_skill_target_count: i32
+        must_win: i32,
+        round_limit: i32,
+        round_limit_monster_id: i32,
+        round_limit_outcome: i32
     );
     vm.vm_context.session().config_staged_combat_param(
-        is_auto_fight != 0,
-        auto_fight_skill_id,
-        auto_fight_skill_percent,
-        auto_fight_skill_target_count,
+        must_win != 0,
+        round_limit,
+        round_limit_monster_id,
+        round_limit_outcome,
     );
     Pal4FunctionState::Completed
 }

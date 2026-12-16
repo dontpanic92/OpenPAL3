@@ -43,7 +43,6 @@ pub struct BattleSimulation {
     pub stolen_money: i32,
     pub consumed_items: Vec<(i32, i32)>,
     pub consumed_money: i32,
-    pub boss_phases_triggered: std::collections::HashSet<(CombatantId, u32)>,
     /// Active mid-battle scripted dialogue pausing ATB until dismissed (`speaker`, `text`).
     pub active_dialogue: Option<(String, String)>,
     pub rng: CombatRng,
@@ -255,7 +254,6 @@ impl BattleSimulation {
             stolen_money: 0,
             consumed_items: Vec::new(),
             consumed_money: 0,
-            boss_phases_triggered: std::collections::HashSet::new(),
             active_dialogue: None,
             rng,
         };
@@ -295,7 +293,6 @@ impl BattleSimulation {
             stolen_money: 0,
             consumed_items: Vec::new(),
             consumed_money: 0,
-            boss_phases_triggered: std::collections::HashSet::new(),
             active_dialogue: None,
             rng,
         };
@@ -360,18 +357,6 @@ impl BattleSimulation {
                 .iter()
                 .any(|c| c.side == CombatSide::Enemy && c.monster_id == Some(vip_id) && c.alive());
             if has_vip && !vip_alive {
-                return BattleOutcome::Victory;
-            }
-        }
-        // Scripted defeat-count objective (`giConfigCombatScript`).
-        if self.config.scripted_target_count > 0 {
-            let defeated_now = self
-                .combatants
-                .iter()
-                .filter(|c| c.side == CombatSide::Enemy && !c.alive())
-                .count()
-                + self.defeated_monsters.len();
-            if defeated_now >= self.config.scripted_target_count as usize {
                 return BattleOutcome::Victory;
             }
         }
@@ -452,7 +437,6 @@ impl BattleSimulation {
                     c.atb_progress = 0.0;
                 }
                 self.tick_actor_statuses(actor_id, &mut events);
-                self.check_boss_phase_shifts(&mut events);
                 let outcome = self.outcome();
                 if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
                     self.advance_chain_wave(&mut events);
@@ -613,9 +597,10 @@ impl BattleSimulation {
             c.atb_progress = 0.0;
         }
         self.tick_actor_statuses(actor_id, &mut events);
-        self.check_boss_phase_shifts(&mut events);
 
-        let outcome = self.outcome();
+        let outcome = self
+            .check_round_limit_outcome(actor_id)
+            .unwrap_or_else(|| self.outcome());
         if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
             self.advance_chain_wave(&mut events);
             self.phase = BattlePhase::AtbRunning;
@@ -635,30 +620,29 @@ impl BattleSimulation {
         Ok(events)
     }
 
-    fn check_boss_phase_shifts(&mut self, events: &mut Vec<CombatEvent>) {
-        let mut triggers: Vec<(CombatantId, u32, String, i32)> = Vec::new();
-        for c in &self.combatants {
-            if c.side != CombatSide::Enemy || !c.is_boss || !c.alive() || c.stats.max_hp <= 0 {
-                continue;
-            }
-            let ratio = c.hp as f32 / c.stats.max_hp as f32;
-            if ratio <= 0.50 && !self.boss_phases_triggered.contains(&(c.id, 2)) {
-                triggers.push((c.id, 2, format!("{} 怒气爆发!", c.name), 35));
-            } else if ratio <= 0.25 && !self.boss_phases_triggered.contains(&(c.id, 3)) {
-                triggers.push((c.id, 3, format!("{} 进入狂暴状态!", c.name), 50));
-            }
+    /// Original `pal4_dump.exe` (`0x0057b5e0..0x0057b665`): after an enemy actor completes a turn,
+    /// if `giConfigCombatParam` set `round_limit > 0`, and this enemy's `monster_id` and
+    /// `action_count` match `(round_limit_monster_id, round_limit)`, end combat immediately
+    /// with `round_limit_outcome` (`0 = Defeat`, `1 = Victory`, `2 = Fled`).
+    fn check_round_limit_outcome(&self, actor_id: CombatantId) -> Option<BattleOutcome> {
+        if self.config.round_limit <= 0 {
+            return None;
         }
-        for (boss_id, phase, message, bonus_rage) in triggers {
-            self.boss_phases_triggered.insert((boss_id, phase));
-            if let Some(b) = self.combatant_mut(boss_id) {
-                b.add_rage(bonus_rage);
-            }
-            events.push(CombatEvent::BossPhaseShift {
-                boss: boss_id,
-                phase,
-                message,
-            });
+        let actor = self.combatant(actor_id)?;
+        if actor.side != CombatSide::Enemy {
+            return None;
         }
+        if actor.monster_id != Some(self.config.round_limit_monster_id) {
+            return None;
+        }
+        if actor.action_count != self.config.round_limit {
+            return None;
+        }
+        Some(match self.config.round_limit_outcome {
+            0 => BattleOutcome::Defeat,
+            2 => BattleOutcome::Fled,
+            _ => BattleOutcome::Victory,
+        })
     }
 
     fn check_mid_battle_triggers(&mut self, events: &mut Vec<CombatEvent>) {
@@ -2335,5 +2319,60 @@ mod tests {
         a.statuses.push(mk_poison(StatusKind::EarthPoison));
         assert_eq!(a.apply_hp_delta(100), 70);
         assert_eq!(a.apply_mp_delta(10), 7);
+    }
+
+    #[test]
+    fn config_combat_param_round_limit_and_no_synthetic_boss_rage() {
+        // `pal4_dump.exe` (`0x0057b5e0..0x0057b665`): when `round_limit > 0`, after enemy
+        // `round_limit_monster_id` finishes turn `action_count == round_limit`, combat ends
+        // immediately with `round_limit_outcome` (`0=Defeat`, `1=Victory`, `2=Fled`).
+        let mut hero = make_combatant(0, CombatSide::Player, 10, 500, 10);
+        hero.atb_progress = 0.0;
+        let mut boss = make_combatant(1, CombatSide::Enemy, 100, 1000, 20);
+        boss.is_boss = true;
+        boss.monster_id = Some(2601);
+        boss.hp = 200; // 20% HP: must NOT gain synthetic rage from removed fake phase shifts
+        boss.rage = 0;
+        boss.atk_added_rage = 0;
+        boss.atb_progress = 0.99;
+
+        let mut cfg = BattleConfig::default();
+        cfg.round_limit = 2;
+        cfg.round_limit_monster_id = 2601;
+        cfg.round_limit_outcome = 0; // Defeat
+        cfg.allow_defeat_continue = true;
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![hero, boss],
+            cfg,
+        );
+
+        // Turn 1 of boss 2601: battle stays Ongoing and boss gets no synthetic +35/+50 rage boost.
+        let _ = sim.tick(500.0);
+        assert_eq!(sim.combatant(1).unwrap().action_count, 1);
+        assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+        assert!(sim.combatant(1).unwrap().rage <= 10);
+
+        // Turn 2 of boss 2601: triggers `round_limit_outcome == 0` -> Defeat immediately.
+        let mut ended_events = Vec::new();
+        for _ in 0..30 {
+            if let BattlePhase::AwaitingPlayerCommand(pid) = sim.phase {
+                ended_events.extend(sim.submit_command(pid, CombatCommand::Defend).unwrap());
+            }
+            ended_events.extend(sim.tick(500.0));
+            if sim.outcome() != BattleOutcome::Ongoing {
+                break;
+            }
+        }
+        assert_eq!(sim.combatant(1).unwrap().action_count, 2);
+        assert_eq!(sim.outcome(), BattleOutcome::Defeat);
+        assert!(ended_events.iter().any(|e| matches!(
+            e,
+            CombatEvent::BattleEnded {
+                outcome: BattleOutcome::Defeat
+            }
+        )));
     }
 }
