@@ -88,38 +88,56 @@ void main() {
     }
 
     vec3 N = normalize(fragNormal);
-    vec3 baseLit = perFrameUbo.ambient.rgb;
+    vec3 diffLit;
     vec3 specTerm = vec3(0.0);
 
-    // Directional sun (parallel, no attenuation): PAL5 `gloss_lit_np.vsh` uses
-    // zero-floor Lambert (`max(N·L, 0)`), `c12 = 0.6 * sunColor`, and computes
-    // `oD1 = clamp((max(ambient + sunDiff - 1, 0) + pow(R·V, 32)) * c13, 0, 1)`
-    // with `c13 = 0.3 * sunColor`.
-    if (perFrameUbo.sunDir.w > 0.5) {
-        vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
-        float rawNdl = dot(N, Ls);
-        float ndlS = max(rawNdl, 0.0);
-        float visS = sunVisibility(fragWorldPos);
-        baseLit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
-
-        vec3 excess = max(baseLit - vec3(1.0), vec3(0.0));
-        float spec = 0.0;
-        if (rawNdl >= 0.0 && visS > 0.0) {
-            vec3 viewPos = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
-            vec3 viewDir = normalize(-viewPos);
-            vec3 viewLightDir = normalize((vec4(Ls, 0.0) * perFrameUbo.view).xyz);
-            vec3 viewNormal = normalize((vec4(N, 0.0) * perFrameUbo.view).xyz);
-            vec3 reflected = reflect(-viewLightDir, viewNormal);
-            float rdv = max(dot(reflected, viewDir), 0.0);
-            spec = pow(rdv, 32.0) * visS;
+    // `mat.misc.z > 0.5` selects PAL5 tree/foliage shading (`tree.vsh` +
+    // `tree.psh`): no specular, averages upward crown sun exposure with
+    // surface N·L (`0.5 * (max(Ls.y, 0) + max(N·Ls, 0))`), and sums
+    // individually-saturated `oD0 = ambient` and `oD1 = 0.6 * sunColor * ndl`.
+    if (mat.misc.z > 0.5) {
+        vec3 oD0 = clamp(perFrameUbo.ambient.rgb * mat.tint.rgb, vec3(0.0), vec3(1.0));
+        vec3 oD1 = vec3(0.0);
+        if (perFrameUbo.sunDir.w > 0.5) {
+            vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
+            float ndlS = 0.5 * (max(Ls.y, 0.0) + max(dot(N, Ls), 0.0));
+            float visS = sunVisibility(fragWorldPos);
+            oD1 = clamp(perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS, vec3(0.0), vec3(1.0));
         }
-        vec3 specColor = perFrameUbo.sunColor.rgb * 0.3;
-        specTerm = clamp((excess + vec3(spec)) * specColor, vec3(0.0), vec3(1.0));
-    }
+        diffLit = oD0 + oD1;
+    } else {
+        vec3 baseLit = perFrameUbo.ambient.rgb;
 
-    // D3D9 oD0 saturation to [0, 1] after multiplying by material tint, then
-    // add local point lights (`t1_texcoord1` in `gloss.psh`).
-    vec3 diffLit = clamp(baseLit * mat.tint.rgb, vec3(0.0), vec3(1.0));
+        // Directional sun (parallel, no attenuation): PAL5 `gloss_lit_np.vsh`
+        // uses zero-floor Lambert (`max(N·L, 0)`), `c12 = 0.6 * sunColor`, and
+        // computes `oD1 = clamp((max(ambient + sunDiff - 1, 0) + pow(R·V, 32)) * c13, 0, 1)`
+        // with `c13 = 0.3 * sunColor`.
+        if (perFrameUbo.sunDir.w > 0.5) {
+            vec3 Ls = normalize(perFrameUbo.sunDir.xyz);
+            float rawNdl = dot(N, Ls);
+            float ndlS = max(rawNdl, 0.0);
+            float visS = sunVisibility(fragWorldPos);
+            baseLit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
+
+            vec3 excess = max(baseLit - vec3(1.0), vec3(0.0));
+            float spec = 0.0;
+            if (rawNdl >= 0.0 && visS > 0.0) {
+                vec3 viewPos = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
+                vec3 viewDir = normalize(-viewPos);
+                vec3 viewLightDir = normalize((vec4(Ls, 0.0) * perFrameUbo.view).xyz);
+                vec3 viewNormal = normalize((vec4(N, 0.0) * perFrameUbo.view).xyz);
+                vec3 reflected = reflect(-viewLightDir, viewNormal);
+                float rdv = max(dot(reflected, viewDir), 0.0);
+                spec = pow(rdv, 32.0) * visS;
+            }
+            vec3 specColor = perFrameUbo.sunColor.rgb * 0.3;
+            specTerm = clamp((excess + vec3(spec)) * specColor, vec3(0.0), vec3(1.0));
+        }
+
+        // D3D9 oD0 saturation to [0, 1] after multiplying by material tint, then
+        // add local point lights (`t1_texcoord1` in `gloss.psh`).
+        diffLit = clamp(baseLit * mat.tint.rgb, vec3(0.0), vec3(1.0));
+    }
 
     int count = int(perFrameUbo.ambient.w);
     for (int i = 0; i < count; i++) {

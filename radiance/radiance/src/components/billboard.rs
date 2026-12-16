@@ -25,6 +25,7 @@
 //! scene dispatches *before* `update_world_transform`, so the transform
 //! set here is reflected in the same frame's render.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crosscom::ComRc;
@@ -121,6 +122,11 @@ pub struct BillboardComponent {
     entity: ComRc<IEntity>,
     /// In-plane card scale = `scale_pct / 100 * BILLBOARD_SIZE_GAIN`.
     scale: f32,
+    /// Authored local translation captured once on first tick so wind sway
+    /// oscillates around the true canopy anchor without drifting.
+    base_local_pos: Cell<Option<Vec3>>,
+    /// Elapsed wind clock (seconds) driving PAL5 `tree.vsh` dual-harmonic sway.
+    wind_time: Cell<f32>,
 }
 
 impl BillboardComponent {
@@ -132,14 +138,29 @@ impl BillboardComponent {
         ComRc::from_object(Self {
             entity,
             scale: scale_pct / 100.0 * billboard_size_gain(),
+            base_local_pos: Cell::new(None),
+            wind_time: Cell::new(0.0),
         })
     }
 
-    fn apply(&self) {
+    fn apply(&self, delta_sec: f32) {
         let cam = camera_position();
         let world = self.entity.world_transform().matrix().clone();
         let local = self.entity.transform().borrow().matrix().clone();
-        if let Some(m) = billboard_local_matrix(&world, &local, cam, self.scale) {
+        let base_local = match self.base_local_pos.get() {
+            Some(p) => p,
+            None => {
+                let lf = local.floats();
+                let p = Vec3::new(lf[0][3], lf[1][3], lf[2][3]);
+                self.base_local_pos.set(Some(p));
+                p
+            }
+        };
+        let t = self.wind_time.get() + delta_sec.max(0.0);
+        self.wind_time.set(t);
+        if let Some(m) =
+            billboard_local_matrix_with_wind(&world, &local, cam, self.scale, Some(base_local), t)
+        {
             self.entity.transform().borrow_mut().set_matrix(m);
         }
     }
@@ -149,11 +170,11 @@ impl IBillboardComponentImpl for BillboardComponent {}
 
 impl IComponentImpl for BillboardComponent {
     fn on_loading(&self) -> crosscom::Void {
-        self.apply();
+        self.apply(0.0);
     }
 
-    fn on_updating(&self, _delta_sec: f32) -> crosscom::Void {
-        self.apply();
+    fn on_updating(&self, delta_sec: f32) -> crosscom::Void {
+        self.apply(delta_sec);
     }
 
     fn on_unloading(&self) {}
@@ -174,11 +195,46 @@ impl IComponentImpl for BillboardComponent {
 /// inverse (not just a rotation transpose) is what cancels the parent's
 /// non-uniform scale — otherwise it shears the card's normal off the
 /// camera direction.
+#[cfg_attr(not(test), allow(dead_code))]
 fn billboard_local_matrix(world: &Mat44, local: &Mat44, cam: Vec3, scale: f32) -> Option<Mat44> {
-    let wf = world.floats();
-    let p = Vec3::new(wf[0][3], wf[1][3], wf[2][3]);
+    billboard_local_matrix_with_wind(world, local, cam, scale, None, 0.0)
+}
 
-    let to_cam = Vec3::sub(&cam, &p);
+/// Like [`billboard_local_matrix`], plus optional PAL5 `tree.vsh` dual-harmonic
+/// wind sway around `base_local_pos` (anchored in parent space so the leaf
+/// never drifts across frames).
+fn billboard_local_matrix_with_wind(
+    world: &Mat44,
+    local: &Mat44,
+    cam: Vec3,
+    scale: f32,
+    base_local_pos: Option<Vec3>,
+    wind_time: f32,
+) -> Option<Mat44> {
+    // parentWorld = world * inverse(local). Both the parent (tree node
+    // scale) and `local` (which, after the first billboard frame,
+    // carries this card's in-plane scale) have non-rotation linear
+    // parts, so both need the *true* affine inverse — `Mat44::inversed`
+    // assumes a pure rotation and would feed scale error back each frame
+    // until the transform blows up to NaN.
+    let local_inv = affine_inverse(local)?;
+    let parent_world = Mat44::multiplied(world, &local_inv);
+    let parent_inv = affine_inverse(&parent_world)?;
+
+    let pf = parent_world.floats();
+    let p_base = match base_local_pos {
+        Some(bl) => Vec3::new(
+            pf[0][0] * bl.x + pf[0][1] * bl.y + pf[0][2] * bl.z + pf[0][3],
+            pf[1][0] * bl.x + pf[1][1] * bl.y + pf[1][2] * bl.z + pf[1][3],
+            pf[2][0] * bl.x + pf[2][1] * bl.y + pf[2][2] * bl.z + pf[2][3],
+        ),
+        None => {
+            let wf = world.floats();
+            Vec3::new(wf[0][3], wf[1][3], wf[2][3])
+        }
+    };
+
+    let to_cam = Vec3::sub(&cam, &p_base);
     // Cylindrical billboard: the card stays vertical (its `up` is
     // world-up) and only yaws about the vertical axis to face the
     // camera horizontally — the natural look for upright tree foliage.
@@ -190,16 +246,6 @@ fn billboard_local_matrix(world: &Mat44, local: &Mat44, cam: Vec3, scale: f32) -
     let up = Vec3::UP; // local +Z -> world up
     let right = Vec3::normalized(&Vec3::cross(&up, &d)); // local +X
 
-    // parentWorld = world * inverse(local). Both the parent (tree node
-    // scale) and `local` (which, after the first billboard frame,
-    // carries this card's in-plane scale) have non-rotation linear
-    // parts, so both need the *true* affine inverse — `Mat44::inversed`
-    // assumes a pure rotation and would feed scale error back each frame
-    // until the transform blows up to NaN.
-    let local_inv = affine_inverse(local)?;
-    let parent_world = Mat44::multiplied(world, &local_inv);
-    let parent_inv = affine_inverse(&parent_world)?;
-
     // Preserve the tree's placement scale. The parent transform carries the
     // `.nod` node scale (and any DFF frame scale above the leaf); cancelling
     // it via `parent_inv` keeps the card facing the camera, but it would also
@@ -209,15 +255,37 @@ fn billboard_local_matrix(world: &Mat44, local: &Mat44, cam: Vec3, scale: f32) -
     // tree, while the non-uniform part stays cancelled (it would shear the
     // card's normal off the camera direction). This makes the rendered size
     // fully asset-driven: leaf-quad geometry × `{s<pct>}` × node scale.
-    let pf = parent_world.floats();
     let col_norm =
         |c: usize| (pf[0][c] * pf[0][c] + pf[1][c] * pf[1][c] + pf[2][c] * pf[2][c]).sqrt();
     let parent_scale = (col_norm(0) * col_norm(1) * col_norm(2)).cbrt().max(1e-4);
     let s = scale * parent_scale;
 
+    // PAL5 `tree.vsh` dual-harmonic wind sway in billboard (right, up) space:
+    //   extent = (0.5 * |leaf.x - tree.x| + |leaf.y - tree.y|) * 0.01
+    //   amps from `kuangfengzhai` capture `c15 = (phase1, 0.688, phase2, 0.45)`.
+    let p = if let Some(bl) = base_local_pos {
+        let tree_x = pf[0][3];
+        let tree_y = pf[1][3];
+        let tree_z = pf[2][3];
+        let extent = (0.5 * (p_base.x - tree_x).abs() + (p_base.y - tree_y).abs()) * 0.01;
+        let tree_phase = (tree_x + tree_z) * 0.017;
+        let leaf_phase = bl.x * 0.13 + bl.y * 0.19 + bl.z * 0.23;
+        let p1 = wind_time * 1.4 + tree_phase;
+        let p2 = wind_time * 2.7 + leaf_phase;
+        let sway_x = (p1.cos() * 0.688 + p2.cos() * 0.45) * extent * parent_scale;
+        let sway_y = ((p1 + 0.5).sin() * 0.688 + (p2 + 0.5).sin() * 0.45) * extent * parent_scale;
+        Vec3::new(
+            p_base.x + right.x * sway_x + up.x * sway_y,
+            p_base.y + right.y * sway_x + up.y * sway_y,
+            p_base.z + right.z * sway_x + up.z * sway_y,
+        )
+    } else {
+        p_base
+    };
+
     // Desired *world* transform: basis columns are the images of the
     // local axes (e_x -> right*s, e_y -> d, e_z -> up*s) and the
-    // translation keeps the leaf at its current world position `P`.
+    // translation keeps the leaf at its current (swayed) world position `P`.
     let mut desired_world = Mat44::new_identity();
     {
         let o = desired_world.floats_mut();
@@ -371,6 +439,48 @@ mod tests {
         assert!(
             (n2 - 2.0 * n1).abs() < 1e-2,
             "k=2 should double card size: {n2} vs {n1}"
+        );
+    }
+
+    // Wind sway must oscillate around the captured base local anchor across
+    // many frames without accumulating translation drift.
+    #[test]
+    fn wind_sway_oscillates_without_drift() {
+        let parent = mat([
+            [1.0, 0.0, 0.0, 100.0],
+            [0.0, 1.0, 0.0, 50.0],
+            [0.0, 0.0, 1.0, 200.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        let base_local = Vec3::new(40.0, 80.0, -30.0);
+        let mut local = mat([
+            [1.0, 0.0, 0.0, base_local.x],
+            [0.0, 1.0, 0.0, base_local.y],
+            [0.0, 0.0, 1.0, base_local.z],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        let base_world = Vec3::new(140.0, 130.0, 170.0);
+        let cam = Vec3::new(500.0, 100.0, 500.0);
+
+        let mut max_offset = 0.0_f32;
+        for step in 0..200 {
+            let t = step as f32 * 0.1;
+            let world = Mat44::multiplied(&parent, &local);
+            local = billboard_local_matrix_with_wind(&world, &local, cam, 1.0, Some(base_local), t)
+                .unwrap();
+            let fw = Mat44::multiplied(&parent, &local);
+            let f = fw.floats();
+            let pos = Vec3::new(f[0][3], f[1][3], f[2][3]);
+            let offset = Vec3::sub(&pos, &base_world).norm();
+            max_offset = max_offset.max(offset);
+            assert!(
+                offset < 5.0,
+                "wind offset drifted out of bounds at step {step}: {offset}"
+            );
+        }
+        assert!(
+            max_offset > 0.1,
+            "wind sway should produce visible motion, max_offset={max_offset}"
         );
     }
 

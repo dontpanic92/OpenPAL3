@@ -56,7 +56,7 @@ use radiance::rendering::{BlendMode, GrassMaterialDef};
 use radiance::scene::CoreEntity;
 
 use super::asset_loader::{AssetLoader, MapBlock};
-use super::terrain::{BLOCK_WORLD_SIZE, BlockHeightField, block_height_field};
+use super::terrain::{block_height_field, BlockHeightField, BLOCK_WORLD_SIZE};
 
 /// Draw-distance for a grass chunk, in world units (tunable via
 /// `PAL5_GRASS_DIST`).
@@ -131,11 +131,11 @@ const DEFAULT_CELL_COVERAGE: f32 = 0.78;
 /// Blade tuft height in world units (tunable via `PAL5_GRASS_BLADE_HEIGHT`).
 /// Matched to the 2:1 aspect ratio of the 4-strip `1024×128` `grassPack.dds`
 /// atlas (`256×128` per tuft).
-const DEFAULT_BLADE_HEIGHT: f32 = 12.0;
+const DEFAULT_BLADE_HEIGHT: f32 = 16.0;
 
 /// Blade tuft half-width in world units (tunable via `PAL5_GRASS_BLADE_WIDTH`).
-/// Full width = `2 * half_w = 24.0` -> 2:1 width:height matching `grassPack.dds`.
-const DEFAULT_BLADE_HALF_WIDTH: f32 = 12.0;
+/// Full width = `2 * half_w = 30.0` -> ~2:1 width:height matching `grassPack.dds`.
+const DEFAULT_BLADE_HALF_WIDTH: f32 = 15.0;
 
 /// Depth in world units that upright blade roots are sunk below the terrain
 /// heightfield so blades never hover above sloped ground.
@@ -282,7 +282,7 @@ pub fn build_block_grass(
             -DEFAULT_BLADE_SINK,
             atlas_tiles,
         ) {
-            let material = GrassMaterialDef::create_with_image(
+            let mut material = GrassMaterialDef::create_with_image(
                 tex_name,
                 Some(img),
                 BlendMode::AlphaTest,
@@ -290,6 +290,12 @@ pub fn build_block_grass(
                 wind_strength,
                 wind_speed,
             );
+            // Smooth distance alpha fade (`alphaBooster` in PAL5 `grass_sm.psh`)
+            // starting at 70% of `blade_dist` so grass tufts dissolve before the
+            // block's `DistanceCullComponent` drops them.
+            let mut p = *material.params();
+            p.uv_offset = [blade_dist * 0.70, blade_dist];
+            material = material.with_params(p);
             let geometry = Geometry::new(
                 &mesh.vertices,
                 None,

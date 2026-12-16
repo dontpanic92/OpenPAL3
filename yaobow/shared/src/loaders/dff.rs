@@ -3,8 +3,8 @@ use std::{collections::HashMap, io::Read, path::Path, rc::Rc};
 use anyhow::Context;
 use crosscom::ComRc;
 use fileformats::rwbs::{
-    Matrix44f, TexCoord, Triangle, Vec3f, clump::Clump, extension::Extension, frame::Frame,
-    material::Material, read_dff,
+    clump::Clump, extension::Extension, frame::Frame, material::Material, read_dff, Matrix44f,
+    TexCoord, Triangle, Vec3f,
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
@@ -14,10 +14,10 @@ use radiance::{
     },
     components::billboard::BillboardComponent,
     components::mesh::{
-        StaticMeshComponent,
         skinned_mesh::{
             ArmatureComponent, HAnimBoneComponent, IArmatureComponentExt, SkinnedMeshComponent,
         },
+        StaticMeshComponent,
     },
     math::{Mat44, Vec3},
     rendering::{
@@ -745,19 +745,17 @@ fn create_foliage_geometry(
     }
     let span_x = (max_x - min_x).max(1e-6);
     let span_z = (max_z - min_z).max(1e-6);
-    let texcoords: Vec<Vec<TexCoord>> = vec![
-        vertices
-            .iter()
-            .map(|v| {
-                let fx = (v.x - min_x) / span_x;
-                let fz = (max_z - v.z) / span_z; // +z → top of atlas
-                TexCoord {
-                    u: u0 + fx * (u1 - u0),
-                    v: v0 + fz * (v1 - v0),
-                }
-            })
-            .collect(),
-    ];
+    let texcoords: Vec<Vec<TexCoord>> = vec![vertices
+        .iter()
+        .map(|v| {
+            let fx = (v.x - min_x) / span_x;
+            let fz = (max_z - v.z) / span_z; // +z → top of atlas
+            TexCoord {
+                u: u0 + fx * (u1 - u0),
+                v: v0 + fz * (v1 - v0),
+            }
+        })
+        .collect()];
 
     // PAL5's untextured leaf quads are small "footprint" markers (a uniform
     // 10.6×21.2 across `zw_shulin_*`) — much smaller than trees whose leaf
@@ -1165,9 +1163,19 @@ pub(crate) fn create_geometry_internal(
                     md = md.with_params(p);
                 }
                 // PAL5 foliage cards are single quads; render them
-                // two-sided so the back-facing half is not culled.
+                // two-sided so the back-facing half is not culled, and mark
+                // dynamically-lit foliage materials for `tree.vsh`+`tree.psh`
+                // crown lighting (no plastic specular) via `ambient_floor`
+                // (`misc.z` in `actor_lit.frag`).
                 if two_sided && matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend) {
                     md = md.with_cull(CullMode::None);
+                    if dynamic_lighting
+                        && md.program() == radiance::rendering::ShaderProgram::TexturedDynamicLit
+                    {
+                        let mut p = *md.params();
+                        p.ambient_floor = 1.0;
+                        md = md.with_params(p);
+                    }
                 }
                 if let Some(name) = material.userdata_name.as_deref() {
                     md = md.with_debug_name(name);
@@ -1510,8 +1518,9 @@ enum NormalMapLookup {
     Missing,
 }
 
-static MISSING_NORMAL_MAPS: std::sync::OnceLock<std::sync::RwLock<std::collections::HashSet<String>>> =
-    std::sync::OnceLock::new();
+static MISSING_NORMAL_MAPS: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::HashSet<String>>,
+> = std::sync::OnceLock::new();
 
 fn try_resolve_normal_map(
     vfs: &MiniFs,

@@ -26,12 +26,14 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 fogParams;          // x = enabled, y = start depth, z = end depth
 } perFrameUbo;
 
+layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
 layout(set = 2, binding = 0) uniform sampler2D texSampler;
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;       // x = alpha_ref (only consulted when ALPHA_TEST is true)
                      // w = fog_exempt
     vec4 uv_xform;   // x = wind strength, y = wind speed (consumed in vert)
+                     // z = fade start depth, w = fade end depth (0 = disabled)
 } mat;
 
 layout(location = 0) in vec2 fragTexCoord;
@@ -39,32 +41,85 @@ layout(location = 1) in vec3 fragWorldPos;
 layout(location = 2) in float fragCoverage;   // per-cell density coverage (0..1)
 layout(location = 0) out vec4 outColor;
 
+int selectCascade(vec3 worldPos) {
+    float viewZ = -(vec4(worldPos, 1.0) * perFrameUbo.view).z;
+    if (viewZ <= perFrameUbo.cascadeSplits.x) return 0;
+    if (viewZ <= perFrameUbo.cascadeSplits.y) return 1;
+    return 2;
+}
+
+float sunVisibility(vec3 worldPos) {
+    if (perFrameUbo.shadowParams.x < 0.5) {
+        return 1.0;
+    }
+    int cascade = selectCascade(worldPos);
+    vec4 lp = vec4(worldPos, 1.0) * perFrameUbo.lightViewProj[cascade];
+    vec3 proj = lp.xyz / lp.w;
+    vec2 uv = proj.xy * 0.5 + 0.5;
+    float depth = proj.z;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || depth <= 0.0 || depth >= 1.0) {
+        return 1.0;
+    }
+    float bias = perFrameUbo.shadowParams.y;
+    float texel = perFrameUbo.shadowParams.z * perFrameUbo.shadowParams.w;
+    float lit = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            float closest = texture(shadowMap, vec3(uv + vec2(x, y) * texel, float(cascade))).r;
+            lit += (depth - bias <= closest) ? 1.0 : 0.0;
+        }
+    }
+    return lit / 9.0;
+}
+
 void main() {
+    float viewDepth = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;
+
+    // PAL5 `grass_sm.psh` / `grassLow.psh`: multiply sampled alpha by
+    // `alphaBooster` (`c8.x` / `c0.x`) before alpha-test. Boosting slightly
+    // above 1.0 up close preserves thin mip/bilinear-filtered blade tips, then
+    // fades smoothly to 0 before the chunk's distance cull.
+    float alphaBoost = 1.4;
+    if (mat.uv_xform.w > mat.uv_xform.z) {
+        alphaBoost *= clamp(
+            (mat.uv_xform.w - viewDepth) / max(mat.uv_xform.w - mat.uv_xform.z, 1e-4),
+            0.0,
+            1.0
+        );
+    }
+
     vec4 sampled = texture(texSampler, fragTexCoord);
-    if (ALPHA_TEST && sampled.a < mat.misc.x) {
+    if (ALPHA_TEST && sampled.a * alphaBoost < mat.misc.x) {
         discard;
     }
-    // Upward-facing grass lighting matched to `terrain_splat.frag`:
-    // ambient + directional sun (N = (0, 1, 0), so N·L = max(sunDir.y, 0.0)),
-    // clamped to [0, 1] to match D3D9 COLOR0 saturation.
+
+    // PAL5 `grass_sm.psh`: upward-facing grass lighting with 3x3 PCF shadow
+    // visibility and `0.6 * sunColor` diffuse scale, saturated to `[0, 1]`.
     vec3 lit = perFrameUbo.ambient.rgb;
     if (perFrameUbo.sunDir.w > 0.5) {
         float ndlS = max(normalize(perFrameUbo.sunDir.xyz).y, 0.0);
-        lit += perFrameUbo.sunColor.rgb * ndlS;
+        float visS = sunVisibility(fragWorldPos);
+        lit += perFrameUbo.sunColor.rgb * 0.6 * ndlS * visS;
     }
     lit = clamp(lit, vec3(0.0), vec3(1.0));
 
-    // Per-cell coverage scales the overall alpha gain (`tint.a`). The grass
-    // overlay loads `cao###` opaque (sampled.a == 1), so coverage is driven by
-    // the density-derived `fragCoverage`; output is premultiplied.
-    float cov = clamp(mat.tint.a * fragCoverage, 0.0, 1.0);
-    outColor = vec4(sampled.rgb * mat.tint.rgb * lit * cov, sampled.a * cov);
+    // `AlphaTest` writes directly without blending (`ONE / ZERO`), while
+    // `TextureStore::get_or_update` premultiplied `sampled.rgb` by `sampled.a`.
+    // Un-premultiply for cutout blades so thin tips keep their bright green
+    // instead of darkening by ~40-50%.
+    vec3 baseRgb = ALPHA_TEST
+        ? (sampled.a > 1e-4 ? sampled.rgb / sampled.a : vec3(0.0))
+        : sampled.rgb;
+    float cov = ALPHA_TEST
+        ? 1.0
+        : clamp(mat.tint.a * fragCoverage * min(alphaBoost, 1.0), 0.0, 1.0);
+    float outAlpha = ALPHA_TEST ? 1.0 : sampled.a * cov;
+    outColor = vec4(baseRgb * mat.tint.rgb * lit * cov, outAlpha);
 
     if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
-        float d = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;
         float fStart = perFrameUbo.fogParams.y;
         float fEnd = perFrameUbo.fogParams.z;
-        float vis = clamp((fEnd - d) / max(fEnd - fStart, 1e-4), 0.0, 1.0);
+        float vis = clamp((fEnd - viewDepth) / max(fEnd - fStart, 1e-4), 0.0, 1.0);
         outColor.rgb = mix(perFrameUbo.fogColor.rgb * outColor.a, outColor.rgb, vis);
     }
 }
