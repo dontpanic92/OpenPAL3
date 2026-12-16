@@ -46,14 +46,15 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
     }
 
     let (team_state, enemy_state) = classify_states(sim, &actor);
+    let ai_type = actor.effective_ai_type();
     let prop = sim
         .catalog
         .ai_properties
-        .get(&(actor.ai_type, team_state, enemy_state))
+        .get(&(ai_type, team_state, enemy_state))
         .or_else(|| {
             sim.catalog
                 .ai_properties
-                .get(&(actor.ai_type, EATS_NORMAL, EAES_NORMAL))
+                .get(&(ai_type, EATS_NORMAL, EAES_NORMAL))
         })
         .or_else(|| {
             sim.catalog
@@ -141,7 +142,7 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
 /// Evaluates `(team_state, enemy_state)` in the exact priority order verified in
 /// `cbActorAi::getTeamState` (`0x5604f0..0x5609f1`) and `cbActorAi::getEnemyState` (`0x560a00..0x560d80`).
 pub(crate) fn classify_states(sim: &BattleSimulation, actor: &Combatant) -> (i32, i32) {
-    let Some(cfg) = sim.catalog.ai_configs.get(&actor.ai_type) else {
+    let Some(cfg) = sim.catalog.ai_configs.get(&actor.effective_ai_type()) else {
         return (EATS_NORMAL, EAES_NORMAL);
     };
     let self_hp_ratio = actor.hp as f32 / actor.stats.max_hp.max(1) as f32;

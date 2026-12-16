@@ -942,7 +942,8 @@ impl BattleSimulation {
         );
         if attacker.side != target.side {
             if let Some(a) = self.combatant_mut(attacker_id) {
-                a.add_rage(a.atk_added_rage.max(5));
+                let gain = a.effective_additional_rage().max(5);
+                a.add_rage(gain);
             }
             if dmg_out.target_damage > 0 {
                 if let Some(t) = self.combatant_mut(effective_target_id) {

@@ -404,6 +404,37 @@ impl Combatant {
             .sum()
     }
 
+    pub fn effective_max_hp(&self) -> i32 {
+        (self.stats.max_hp + self.status_delta("CA_MAX_HP").round() as i32).max(1)
+    }
+
+    pub fn effective_max_mp(&self) -> i32 {
+        (self.stats.max_mp + self.status_delta("CA_MAX_MP").round() as i32).max(0)
+    }
+
+    pub fn effective_additional_rage(&self) -> i32 {
+        (self.atk_added_rage + self.status_delta("CA_ADDITIONAL_RAGE").round() as i32).max(0)
+    }
+
+    pub fn effective_efe(&self) -> [i32; 5] {
+        const KEYS: [&str; 5] = [
+            "EFE_WATER",
+            "EFE_FIRE",
+            "EFE_THUNDER",
+            "EFE_AIR",
+            "EFE_EARTH",
+        ];
+        std::array::from_fn(|i| self.stats.efe[i] + self.status_delta(KEYS[i]).round() as i32)
+    }
+
+    pub fn effective_add_phys(&self) -> i32 {
+        self.stats.add_phys + self.status_delta("CA_ATTACK_PHYSICAL_ADDITIONAL").round() as i32
+    }
+
+    pub fn effective_ai_type(&self) -> i32 {
+        self.ai_type + self.status_delta("AI_TYPE").round() as i32
+    }
+
     pub fn effective_additional_critical(&self) -> f32 {
         self.stats.additional_critical + self.status_delta("CA_ADDITIONAL_CRITICAL")
     }
@@ -482,8 +513,8 @@ impl Combatant {
             physical: self.effective_physical(),
             toughness: self.effective_toughness(),
             will: self.effective_will(),
-            efe: self.stats.efe,
-            add_phys: self.stats.add_phys,
+            efe: self.effective_efe(),
+            add_phys: self.effective_add_phys(),
             add_elem: self.effective_add_elem(),
             extract: self.effective_extract(),
             react: self.effective_react(),
@@ -514,7 +545,8 @@ impl Combatant {
         } else {
             delta
         };
-        self.hp = (self.hp + eff_delta).clamp(0, self.stats.max_hp);
+        let max_hp = self.effective_max_hp();
+        self.hp = (self.hp + eff_delta).clamp(0, max_hp);
         if eff_delta < 0 && self.hp < before {
             self.took_damage = true;
         }
@@ -538,7 +570,8 @@ impl Combatant {
         } else {
             delta
         };
-        self.mp = (self.mp + eff_delta).clamp(0, self.stats.max_mp);
+        let max_mp = self.effective_max_mp();
+        self.mp = (self.mp + eff_delta).clamp(0, max_mp);
         self.mp - before
     }
 }

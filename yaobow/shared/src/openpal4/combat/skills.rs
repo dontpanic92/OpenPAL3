@@ -210,11 +210,13 @@ fn execute_single_skill(
         9100 => {
             let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
             let kind = status_kind_from_id(skill.status);
+            let is_revive = (p[3] as i32 == 43 && p[4] == 0.0)
+                || (p[6] as i32 == 43 && p[7] == 0.0);
             for &tid in targets {
                 let Some(tgt_snap) = sim.combatant(tid).cloned() else {
                     continue;
                 };
-                if !tgt_snap.alive() {
+                if !tgt_snap.alive() && !is_revive {
                     continue;
                 }
                 if kind.is_poison() && tgt_snap.has_status(StatusKind::ImmunePoison) {
@@ -236,12 +238,12 @@ fn execute_single_skill(
                     if code == 0 {
                         continue;
                     }
-                    // Instant HP/Rage/MP resource deltas in `9100` (e.g. `7018` 怒气 +3 rage,
-                    // `17141` 集气 +10 rage, `7284..7287` HP, `7290..7293` MP).
+                    // Instant HP/Rage/MP resource deltas and `EAST_E` (43) revive in `9100`
+                    // (e.g. `7018` 怒气 +3 rage, `17141` 集气 +10 rage, `7231` 还魂香 revive).
                     match code {
                         2 => {
                             let delta = if mode == 4 {
-                                (tgt_snap.stats.max_hp as f32 * amount).round() as i32
+                                (tgt_snap.effective_max_hp() as f32 * amount).round() as i32
                             } else {
                                 amount.round() as i32
                             };
@@ -264,7 +266,7 @@ fn execute_single_skill(
                         }
                         6 => {
                             let delta = if mode == 4 {
-                                (tgt_snap.stats.max_mp as f32 * amount).round() as i32
+                                (tgt_snap.effective_max_mp() as f32 * amount).round() as i32
                             } else {
                                 amount.round() as i32
                             };
@@ -275,6 +277,20 @@ fn execute_single_skill(
                                     delta: applied,
                                     new_mp: t.mp,
                                 });
+                            }
+                            instant_applied = true;
+                        }
+                        43 if amount == 0.0 => {
+                            if let Some(t) = sim.combatant_mut(tid) {
+                                if !t.alive() {
+                                    t.hp = 1;
+                                    t.atb_progress = 0.0;
+                                    events.push(CombatEvent::HpChanged {
+                                        target: tid,
+                                        delta: 1,
+                                        new_hp: t.hp,
+                                    });
+                                }
                             }
                             instant_applied = true;
                         }
@@ -1198,15 +1214,25 @@ fn apply_stat_param(
     // 3 = proportional to current stat (`target+0x4`), 4 = proportional to max HP/MP.
     let proportional = mode == 1 || mode == 3 || mode == 4;
     let (key, base) = match stat_code {
-        1 | 7 => ("CA_PHYSICAL", target.stats.physical as f32),
+        // Authoritative 77-code table from `pal4_dump.exe` `0x008f7958` (`0x005806d0`):
+        1 => ("CA_MAX_HP", target.stats.max_hp as f32),
+        4 => ("CA_ADDITIONAL_RAGE", target.atk_added_rage as f32),
+        5 => ("CA_MAX_MP", target.stats.max_mp as f32),
+        7 => ("CA_PHYSICAL", target.stats.physical as f32),
         8 => ("CA_TOUGHNESS", target.stats.toughness as f32),
         9 => ("CA_SPEED", target.stats.speed as f32),
         10 => ("CA_LUCKY", target.stats.lucky as f32),
         11 => ("CA_WILL", target.stats.will as f32),
+        12 => ("EFE_WATER", target.stats.efe[0] as f32),
+        13 => ("EFE_FIRE", target.stats.efe[1] as f32),
+        14 => ("EFE_THUNDER", target.stats.efe[2] as f32),
+        15 => ("EFE_AIR", target.stats.efe[3] as f32),
+        16 => ("EFE_EARTH", target.stats.efe[4] as f32),
         17 => ("CA_ADDITIONAL_CRITICAL", target.stats.additional_critical),
         18 => ("CA_FEND_OFF", target.stats.fend_off),
         19 => ("CA_ADDITIONAL_HITTING", target.stats.additional_hitting),
-        20 => ("CA_COUNTERPUNCH_RATE", target.stats.counterpunch_rate),
+        20 => ("CA_ATTACK_PHYSICAL_EXTRACT", target.stats.extract[0]),
+        21 => ("CA_ATTACK_PHYSICAL_ADDITIONAL", target.stats.add_phys as f32),
         22 => ("CA_ATTACK_PHYSICAL_REACT", target.stats.react[0]),
         23 => ("CA_ATTACK_WATER_ADDITIONAL", target.stats.add_elem[0] as f32),
         24 => ("CA_ATTACK_FIRE_ADDITIONAL", target.stats.add_elem[1] as f32),
@@ -1241,6 +1267,8 @@ fn apply_stat_param(
                 .or_insert(0.0) += amount;
             return;
         }
+        // `57`: `AI_TYPE` (e.g. `7430` sets boss phase AI to type 2 for 5 turns).
+        57 => ("AI_TYPE", target.ai_type as f32),
         // Status immunities (`58..=62` five-element poisons, `63..=68` 定/封/禁/眠/狂/乱免).
         58..=68 => {
             *stat_deltas
@@ -1689,5 +1717,72 @@ mod tests {
             .count();
         assert_eq!(hits, 2);
         assert_eq!(sim.combatant(0).unwrap().pending_extra_attacks, 0);
+    }
+
+    #[test]
+    fn skill_9100_remaining_attr_codes_match_0x8f7958_table() {
+        let mut gp = GameplayCatalog::default();
+        let mut add = |id: i32, code: f32, amount: f32, mode: f32| {
+            gp.skills.insert(
+                id,
+                SkillDefinition {
+                    kind: 0,
+                    function: 9100,
+                    trigger: 0,
+                    duration: 5,
+                    parameters: [1.0, 0.0, 0.0, code, amount, mode, 0.0, 0.0, 0.0],
+                    attached: 0,
+                    mutex: 0,
+                    status: 0,
+                },
+            );
+        };
+        // 7027 CA_MAX_HP +20%, 7028 CA_MAX_MP +20%, 7659 EFE_FIRE +20,
+        // 7720 EFE_EARTH +99, 7550 CA_ATTACK_PHYSICAL_EXTRACT -1.0,
+        // 7430 AI_TYPE set to 2, 7231 EAST_E=0 revive.
+        add(7027, 1.0, 0.2, 3.0);
+        add(7028, 5.0, 0.2, 3.0);
+        add(7659, 13.0, 20.0, 0.0);
+        add(7720, 16.0, 99.0, 0.0);
+        add(7550, 20.0, -1.0, 0.0);
+        add(7430, 57.0, 2.0, 2.0);
+        add(7231, 43.0, 0.0, 2.0);
+
+        let mut p0 = make_unit(0, CombatSide::Player, 500);
+        p0.stats.max_hp = 500;
+        p0.stats.max_mp = 200;
+        p0.stats.physical = 100;
+        let mut p1 = make_unit(1, CombatSide::Player, 0); // dead ally
+        p1.stats.max_hp = 300;
+        let mut e0 = make_unit(2, CombatSide::Enemy, 500);
+        e0.ai_type = 0;
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, p1, e0],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        for sid in [7027, 7028, 7659, 7720, 7550] {
+            execute_skill_chain(&mut sim, 0, sid, None, 0.0, &[0], &mut events, 0);
+        }
+        let u0 = sim.combatant(0).unwrap();
+        assert_eq!(u0.effective_max_hp(), 600);
+        assert_eq!(u0.effective_max_mp(), 240);
+        // code 1 must NOT mutate CA_PHYSICAL
+        assert_eq!(u0.effective_physical(), 100);
+        assert_eq!(u0.effective_efe()[1], 20);
+        assert_eq!(u0.effective_efe()[4], 99);
+        assert!((u0.effective_extract()[0] - (-1.0)).abs() < 1e-4);
+
+        // 7430 switches enemy AI_TYPE to 2.
+        execute_skill_chain(&mut sim, 2, 7430, None, 0.0, &[2], &mut events, 0);
+        assert_eq!(sim.combatant(2).unwrap().effective_ai_type(), 2);
+
+        // 7231 (`还魂香`, EAST_E=0) revives dead ally p1.
+        execute_skill_chain(&mut sim, 0, 7231, None, 0.0, &[1], &mut events, 0);
+        assert!(sim.combatant(1).unwrap().alive());
+        assert_eq!(sim.combatant(1).unwrap().hp, 1);
     }
 }
