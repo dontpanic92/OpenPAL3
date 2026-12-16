@@ -638,6 +638,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 sess.state(),
                 sett.as_ref(),
                 self.phase.get() == BattleDirectorPhase::Ending,
+                self.ending_timer.get(),
                 quick_combat_elapsed,
                 &mut hud,
             );

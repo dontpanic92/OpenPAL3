@@ -460,6 +460,7 @@ impl CombatHudState {
 }
 
 /// Renders the full PAL4 combat HUD onto `ui` and returns any player-triggered action.
+#[allow(clippy::too_many_arguments)]
 pub fn render_combat_hud(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
@@ -467,6 +468,7 @@ pub fn render_combat_hud(
     state: &Pal4PersistentState,
     settlement: Option<&BattleSettlement>,
     ending: bool,
+    ending_elapsed: f32,
     quick_combat_elapsed: Option<f32>,
     hud: &mut CombatHudState,
 ) -> Option<CombatUiAction> {
@@ -950,6 +952,7 @@ pub fn render_combat_hud(
                 ui,
                 sim,
                 sett,
+                ending_elapsed,
                 hud.chrome.as_ref(),
                 hud.defeat_banner.as_ref(),
                 hud.layouts.as_ref(),
@@ -2709,6 +2712,7 @@ fn render_settlement_overlay(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     sett: &BattleSettlement,
+    ending_elapsed: f32,
     chrome: Option<&CombatChromeAtlas>,
     defeat_banner: Option<&CombatChromeAtlas>,
     layouts: Option<&CombatCeguiLayouts>,
@@ -2795,9 +2799,22 @@ fn render_settlement_overlay(
                 .any(|c| c.side == CombatSide::Player && c.role_slot == Some(r))
             || sim.reserve.iter().any(|res| res.role_slot == r)
     };
-    let has_bonus_prize = sett.grade_bonus_item.is_some();
-    let has_items = !sett.items_gained.is_empty();
-    let has_money = sett.money_gained > 0;
+    // Synchronized with `director.rs` native `CombatEndingWindow` SFX timeline
+    // (`pal4_dump.exe` `0x00547b32`..`0x005488d8`):
+    //   0.15s (WA46) -> score + EXP rollup (`uiUpdateExpTask`, 0.15s..0.70s)
+    //   0.45s (WA44) -> grade stamp slam (`ImgScoreLv`)
+    //   0.75s (WA45) -> money, dropped items, and bonus prize (`PanelMoney`/`PanelProp`/`PanelPrize`)
+    //   1.05s (WA47) -> level-up hint (`CombatEndingLevelUpHint`)
+    let show_score = ending_elapsed >= 0.15;
+    let exp_progress = ((ending_elapsed - 0.15) / 0.55).clamp(0.0, 1.0);
+    let show_grade = ending_elapsed >= 0.45;
+    let grade_slam = 1.0 + 0.55 * (1.0 - ((ending_elapsed - 0.45) / 0.14).clamp(0.0, 1.0));
+    let show_loot = ending_elapsed >= 0.75;
+    let show_levelup = ending_elapsed >= 1.05;
+
+    let has_bonus_prize = show_loot && sett.grade_bonus_item.is_some();
+    let has_items = show_loot && !sett.items_gained.is_empty();
+    let has_money = show_loot && sett.money_gained > 0;
     let drew_cegui = ending_layout.is_some_and(|ew| {
         draw_layout_filtered(ui, ew, w, h, |name| {
             if name.starts_with("Static") || name.starts_with("Edit") || name == "ImgScoreLv" {
@@ -2834,12 +2851,18 @@ fn render_settlement_overlay(
     if sett.outcome == BattleOutcome::Victory {
         let (primary, fallback) = grade_sprite_name(sett.grade);
         if let Some(ew) = ending_layout {
-            if let Some(gr) = find_window_rect(ew, "ImgScoreLv", w, h)
-                .or_else(|| find_window_rect(ew, "PanelScoreLv", w, h))
-            {
-                if let Some(atlas) = defeat_banner {
-                    if !atlas.draw(ui, primary, gr.x, gr.y, gr.x + gr.w, gr.y + gr.h) {
-                        atlas.draw(ui, fallback, gr.x, gr.y, gr.x + gr.w, gr.y + gr.h);
+            if show_grade {
+                if let Some(gr) = find_window_rect(ew, "ImgScoreLv", w, h)
+                    .or_else(|| find_window_rect(ew, "PanelScoreLv", w, h))
+                {
+                    if let Some(atlas) = defeat_banner {
+                        let gw = gr.w * grade_slam;
+                        let gh = gr.h * grade_slam;
+                        let gx = gr.x + (gr.w - gw) * 0.5;
+                        let gy = gr.y + (gr.h - gh) * 0.5;
+                        if !atlas.draw(ui, primary, gx, gy, gx + gw, gy + gh) {
+                            atlas.draw(ui, fallback, gx, gy, gx + gw, gy + gh);
+                        }
                     }
                 }
             }
@@ -2887,30 +2910,34 @@ fn render_settlement_overlay(
                     }
                 }
             }
-            if let Some(sr) = find_window_rect(ew, "StaticScoreMark", w, h) {
-                let sy = sr.y + ((sr.h - 18.0).max(0.0)) * 0.5;
-                ui.text_at_size(
-                    sr.x,
-                    sy,
-                    18.0,
-                    1.0,
-                    0.92,
-                    0.62,
-                    1.0,
-                    &format!("评分 {}", sett.score),
-                );
+            if show_score {
+                if let Some(sr) = find_window_rect(ew, "StaticScoreMark", w, h) {
+                    let sy = sr.y + ((sr.h - 18.0).max(0.0)) * 0.5;
+                    ui.text_at_size(
+                        sr.x,
+                        sy,
+                        18.0,
+                        1.0,
+                        0.92,
+                        0.62,
+                        1.0,
+                        &format!("评分 {}", sett.score),
+                    );
+                }
             }
-            if let Some(mr) = find_window_rect(ew, "StaticMoney", w, h) {
-                ui.text_at_size(
-                    mr.x,
-                    mr.y,
-                    16.0,
-                    1.0,
-                    0.88,
-                    0.48,
-                    1.0,
-                    &format!("获得金钱  +{} 文", sett.money_gained),
-                );
+            if has_money {
+                if let Some(mr) = find_window_rect(ew, "StaticMoney", w, h) {
+                    ui.text_at_size(
+                        mr.x,
+                        mr.y,
+                        16.0,
+                        1.0,
+                        0.88,
+                        0.48,
+                        1.0,
+                        &format!("获得金钱  +{} 文", sett.money_gained),
+                    );
+                }
             }
         }
     }
@@ -2994,8 +3021,13 @@ fn render_settlement_overlay(
                     .max(1);
                 let lvl_up = sett.level_ups.iter().find(|lu| lu.0 == role_slot);
                 let display_lvl = lvl_up.map(|lu| lu.2).unwrap_or(cur_lvl);
+                let shown_exp = ((exp as f32) * exp_progress).round() as i32;
                 let lvl_text = if let Some(lu) = lvl_up {
-                    format!("{}→{}", lu.1, lu.2)
+                    if show_levelup {
+                        format!("{}→{} 升级!", lu.1, lu.2)
+                    } else {
+                        format!("{}", lu.1)
+                    }
                 } else {
                     format!("{display_lvl}")
                 };
@@ -3006,7 +3038,11 @@ fn render_settlement_overlay(
                 let exp_w = format!("StaticExp{panel_idx}");
                 let need_w = format!("StaticNeedExp{panel_idx}");
                 if let Some(nr) = find_window_rect(ew, &name_w, w, h) {
-                    ui.text_at_small(nr.x, nr.y, 0.10, 0.14, 0.22, 1.0, &lvl_text);
+                    if lvl_up.is_some() && show_levelup {
+                        ui.text_at_small(nr.x, nr.y, 0.92, 0.65, 0.08, 1.0, &lvl_text);
+                    } else {
+                        ui.text_at_small(nr.x, nr.y, 0.10, 0.14, 0.22, 1.0, &lvl_text);
+                    }
                 }
                 let vitals = combatant
                     .map(|c| (c.hp, c.stats.max_hp, c.rage, c.mp, c.stats.max_mp))
@@ -3041,7 +3077,7 @@ fn render_settlement_overlay(
                     }
                 }
                 if let Some(er) = find_window_rect(ew, &exp_w, w, h) {
-                    ui.text_at_small(er.x, er.y, 0.08, 0.22, 0.42, 1.0, &format!("+{exp}"));
+                    ui.text_at_small(er.x, er.y, 0.08, 0.22, 0.42, 1.0, &format!("+{shown_exp}"));
                 }
                 if let Some(ndr) = find_window_rect(ew, &need_w, w, h) {
                     let next_req = sim
@@ -3056,52 +3092,56 @@ fn render_settlement_overlay(
                         .get(&(role_slot, display_lvl))
                         .map(|r| r.experience)
                         .unwrap_or(0);
-                    let need_exp = (next_req - cur_base - exp).max(0);
+                    let need_exp = (next_req - cur_base - shown_exp).max(0);
                     ui.text_at_small(ndr.x, ndr.y, 0.12, 0.20, 0.34, 1.0, &format!("{need_exp}"));
                 }
             }
             // Populate grade bonus prize when awarded (`PanelPrize`).
-            if let Some(bonus_id) = sett.grade_bonus_item {
-                let bonus_name = sim
-                    .gameplay
-                    .properties
-                    .get(&bonus_id)
-                    .map(|p| p.name.as_str())
-                    .unwrap_or("特等奖励");
-                if let Some(pr) = find_window_rect(ew, "EditPrizeLeft", w, h) {
-                    ui.text_at_small(
-                        pr.x + 4.0,
-                        pr.y + 4.0,
-                        1.0,
-                        0.92,
-                        0.55,
-                        1.0,
-                        &format!("特等奖励: {bonus_name} x1"),
-                    );
+            if has_bonus_prize {
+                if let Some(bonus_id) = sett.grade_bonus_item {
+                    let bonus_name = sim
+                        .gameplay
+                        .properties
+                        .get(&bonus_id)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("特等奖励");
+                    if let Some(pr) = find_window_rect(ew, "EditPrizeLeft", w, h) {
+                        ui.text_at_small(
+                            pr.x + 4.0,
+                            pr.y + 4.0,
+                            1.0,
+                            0.92,
+                            0.55,
+                            1.0,
+                            &format!("特等奖励: {bonus_name} x1"),
+                        );
+                    }
                 }
             }
             // Populate item drops (`EditPropLeft` / `EditPropRight`).
-            let left_rect = find_window_rect(ew, "EditPropLeft", w, h);
-            let right_rect = find_window_rect(ew, "EditPropRight", w, h);
-            for (idx, &(item_id, count)) in sett.items_gained.iter().take(8).enumerate() {
-                let item_name = sim
-                    .gameplay
-                    .properties
-                    .get(&item_id)
-                    .map(|p| p.name.as_str())
-                    .unwrap_or("物品");
-                let target_rect = if idx < 4 { left_rect } else { right_rect };
-                if let Some(ir) = target_rect {
-                    let row = (idx % 4) as f32;
-                    ui.text_at_small(
-                        ir.x + 4.0,
-                        ir.y + 4.0 + row * 18.0,
-                        0.92,
-                        0.94,
-                        0.98,
-                        1.0,
-                        &format!("{item_name} x{count}"),
-                    );
+            if has_items {
+                let left_rect = find_window_rect(ew, "EditPropLeft", w, h);
+                let right_rect = find_window_rect(ew, "EditPropRight", w, h);
+                for (idx, &(item_id, count)) in sett.items_gained.iter().take(8).enumerate() {
+                    let item_name = sim
+                        .gameplay
+                        .properties
+                        .get(&item_id)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("物品");
+                    let target_rect = if idx < 4 { left_rect } else { right_rect };
+                    if let Some(ir) = target_rect {
+                        let row = (idx % 4) as f32;
+                        ui.text_at_small(
+                            ir.x + 4.0,
+                            ir.y + 4.0 + row * 18.0,
+                            0.92,
+                            0.94,
+                            0.98,
+                            1.0,
+                            &format!("{item_name} x{count}"),
+                        );
+                    }
                 }
             }
             // Original `CombatEndingWindow.xml` has no "Continue" button; clicking anywhere
