@@ -146,7 +146,8 @@ impl BattleSetup {
             actor.reduced_pattern = reduced;
             actor.hit_divisor = weapon.hit_divisor.max(1);
             actor.weapon_subtype = weapon.subtype;
-            actor.magic_sword = role == 0 && weapon.id == 6603;
+            actor.magic_sword =
+                data.game() != crate::GameType::PAL3A && role == 0 && weapon.id == 6603;
             if actor.magic_sword {
                 let (spell_id, gain) = stats.magic_sword_charge_config();
                 actor.magic_sword_charge = Some(MagicSwordCharge::new(spell_id, gain));
@@ -205,22 +206,24 @@ impl BattleSetup {
                     }
                 }
             }
-            // Native 0x4ee390..0x4ee405: 5-piece money-shield set (`+0x2bc`)
-            // and counter ornament `8110` (`+0x2bd`).
-            let equip = character.equipment();
-            if equip[0] == Some(80015)
-                && equip[1] == Some(84018)
-                && equip[2] == Some(83012)
-                && ((equip[3] == Some(8153) && equip[4] == Some(8154))
-                    || (equip[3] == Some(8154) && equip[4] == Some(8153)))
-            {
-                actor.money_shield_set = true;
-            }
-            if equip[3] == Some(8110) || equip[4] == Some(8110) {
-                actor.counter = true;
-            }
-            if equip[3] == Some(8114) || equip[4] == Some(8114) {
-                party_stealth_ornament[role] = true;
+            // Native PAL3 `0x4ee390..0x4ee405`: 5-piece money-shield set (`+0x2bc`),
+            // counter ornament `8110` (`+0x2bd`), and stealth ornament `8114`.
+            if data.game() != crate::GameType::PAL3A {
+                let equip = character.equipment();
+                if equip[0] == Some(80015)
+                    && equip[1] == Some(84018)
+                    && equip[2] == Some(83012)
+                    && ((equip[3] == Some(8153) && equip[4] == Some(8154))
+                        || (equip[3] == Some(8154) && equip[4] == Some(8153)))
+                {
+                    actor.money_shield_set = true;
+                }
+                if equip[3] == Some(8110) || equip[4] == Some(8110) {
+                    actor.counter = true;
+                }
+                if equip[3] == Some(8114) || equip[4] == Some(8114) {
+                    party_stealth_ornament[role] = true;
+                }
             }
             formation_slots[role] = party.formation_slot(role as i32);
             actor.formation = i32::from(formation_slots[role].unwrap());
@@ -233,6 +236,7 @@ impl BattleSetup {
         let mut battle = BattleState::with_rng(actors, opening, rng, money)
             .with_party_magic(magic.clone())
             .with_combined_actions(data);
+        battle.set_game(data.game());
         // Native 0x4ed5fa..0x4ed61f: apply enemy initial conditions `1..=23` via `0x4f3e20`.
         for (index, flags) in enemy_initial_conditions.iter().enumerate() {
             for (cond_idx, &enabled) in flags.iter().enumerate() {
@@ -981,5 +985,57 @@ mod tests {
         .unwrap();
         assert!(!miss.battle.actor(0).unwrap().vitals.invulnerable);
         assert_eq!(miss.battle.rng().draws(), miss_base_draws + 1);
+    }
+
+    #[test]
+    fn pal3a_battle_setup_propagates_game_type_and_disables_pal3_magic_sword_and_ornaments() {
+        use fileformats::pal3::gdb::{ItemDefinition, RoleDefinition};
+
+        let mut enemy = RoleDefinition::default();
+        enemy.id = 7301;
+        enemy.level = 10;
+        enemy.attributes[0] = 200;
+        enemy.attributes[5] = 5;
+
+        let mut weapon = ItemDefinition::default();
+        weapon.id = 6603;
+        weapon.subtype = 0;
+        weapon.hit_divisor = 1;
+
+        let mut ornament = ItemDefinition::default();
+        ornament.id = 8110;
+
+        let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+            crate::GameType::PAL3A,
+            &[enemy],
+            &[],
+            &[weapon, ornament],
+        );
+        let mut party = PartyState::default();
+        party.set_in_team(0, true);
+        let mut stats = StatsState::default();
+        for role in 0..5 {
+            for slot in 0..6 {
+                stats.set_equipment(role, slot, None, &data);
+            }
+        }
+        stats.set_equipment(0, 3, Some(8110), &data);
+
+        let setup = BattleSetup::new(
+            &party,
+            &stats,
+            &MagicState::default(),
+            &data,
+            [Some(7301), None, None, None, None, None],
+            Opening::PartyReady,
+            CombatRng::new(1),
+            0,
+        )
+        .unwrap();
+        assert!(setup.battle.game() == crate::GameType::PAL3A);
+        let slot0 = setup.battle.actor(0).unwrap();
+        assert!(!slot0.magic_sword);
+        assert!(slot0.magic_sword_charge.is_none());
+        assert!(!slot0.counter);
     }
 }

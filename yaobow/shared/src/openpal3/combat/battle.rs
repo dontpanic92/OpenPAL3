@@ -105,8 +105,8 @@ pub struct PhysicalActor {
     /// restored at `0x4e48e5..0x4e4922`).
     pub transformed: bool,
     pub transform_rounds_remaining: u8,
-    transform_saved_hp: i32,
-    transform_saved_max_hp: i32,
+    pub(crate) transform_saved_hp: i32,
+    pub(crate) transform_saved_max_hp: i32,
     transform_saved_defense: i32,
     pub counter: bool,
     pub critical_bonus_percent: f32,

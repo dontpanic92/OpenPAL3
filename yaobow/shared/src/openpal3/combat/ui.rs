@@ -1289,6 +1289,9 @@ impl BattleUi {
             std::array::from_fn(|tab| super::spell_scroll::SpellScroll::new(groups[tab].len(), 0));
         self.spell_first = Default::default();
         self.spell_hover = Default::default();
+        if commands.battle().game() == crate::GameType::PAL3A && self.spell_tabs[source] >= 5 {
+            self.spell_tabs[source] = 0;
+        }
         if let Some(disabled) = commands.battle().disabled_spell_tab()
             && self.spell_tabs[source] == disabled
         {
@@ -4318,7 +4321,14 @@ impl BattleUi {
                             }
                         }
                     } else {
-                        for (tab, label) in ["水", "火", "雷", "风", "土", "双"].iter().enumerate()
+                        let tab_count = if commands.battle().game() == crate::GameType::PAL3A {
+                            5
+                        } else {
+                            6
+                        };
+                        for (tab, label) in ["水", "火", "雷", "风", "土", "双"][..tab_count]
+                            .iter()
+                            .enumerate()
                         {
                             ui.set_cursor_pos([(40. + tab as f32 * 32.) * scale, 27. * scale]);
                             let _disabled = ui.begin_disabled(disabled_tab == Some(tab));

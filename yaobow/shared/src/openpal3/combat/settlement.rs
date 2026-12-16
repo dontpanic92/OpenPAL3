@@ -111,10 +111,16 @@ impl BattleSettlement {
         let (definitions, total_exp, base_money) =
             collect_defeated_enemy_rewards(battle, data, &mut report)?;
         distribute_pending_experience(battle, total_exp, &mut report);
-        let mut current: [Option<Resources>; 5] =
-            std::array::from_fn(|role| battle.actor(role).map(|actor| actor.vitals.current));
-        let mut maximum: [Option<Resources>; 5] =
-            std::array::from_fn(|role| battle.actor(role).map(|actor| actor.vitals.maximum));
+        let mut current: [Option<Resources>; 5] = std::array::from_fn(|role| {
+            battle
+                .actor(role)
+                .map(|actor| settled_vitals(role, actor).0)
+        });
+        let mut maximum: [Option<Resources>; 5] = std::array::from_fn(|role| {
+            battle
+                .actor(role)
+                .map(|actor| settled_vitals(role, actor).1)
+        });
         if reward_group_available {
             apply_victory_rewards(
                 battle,
@@ -172,11 +178,31 @@ fn validate_party_roster(
     Ok(())
 }
 
-/// Native 0x4ed8c0 repairs missing weapons for all saved characters.
+/// Restores Wang Pengxu's (`slot 2`, PAL3A skill `4308` / `0x10d4`) saved pre-transform
+/// HP / max HP if a battle ends while she is still in her temporary 400-HP beast form.
+fn settled_vitals(role: usize, actor: &super::battle::PhysicalActor) -> (Resources, Resources) {
+    let mut cur = actor.vitals.current;
+    let mut max = actor.vitals.maximum;
+    if role == 2 && actor.transformed {
+        max.hp = actor.transform_saved_max_hp;
+        cur.hp = if cur.hp <= 0 {
+            0
+        } else {
+            actor.transform_saved_hp
+        };
+    }
+    (cur, max)
+}
+
+/// Native 0x4ed8c0 repairs missing weapons for all saved characters (PAL3 only; PAL3A does
+/// not have Jing Tian's Magic Sword `6603` fallback).
 fn repair_missing_weapons(
     staged: &mut PersistentState,
     data: &StatsData,
 ) -> Result<(), SettlementFailure> {
+    if data.game() == crate::GameType::PAL3A {
+        return Ok(());
+    }
     for role in 0..5 {
         if staged.stats().character(role).unwrap().equipment()[5].is_none() {
             data.item(6603).ok_or(SettlementFailure::UnknownItem)?;
@@ -197,18 +223,19 @@ fn apply_flee_copyback(battle: &BattleState, before: &BattleFields, staged: &mut
         let Some(actor) = battle.actor(role) else {
             continue;
         };
+        let (settled_current, _) = settled_vitals(role, actor);
         let mut resources = staged.stats().character(role as i32).unwrap().current();
         let delta = battle.favor_delta(role);
         let mut favor = before.favor[role].wrapping_add(delta).clamp(0, 999);
         let mut favor_changed = delta != 0;
-        if actor.vitals.current.hp <= 0 {
+        if settled_current.hp <= 0 {
             resources.hp = 1;
             if battle.actor(0).is_some() && role != 4 {
                 favor = favor.wrapping_sub(2).clamp(0, 999);
                 favor_changed = true;
             }
         } else {
-            resources.hp = actor.vitals.current.hp;
+            resources.hp = settled_current.hp;
         }
         if favor_changed {
             staged.set_battle_favor(role, favor);
@@ -347,10 +374,11 @@ fn apply_victory_rewards(
                 level,
             });
             // Native ordinary battle level-up refills all three pools.
+            let (_, base_max) = settled_vitals(role, actor);
             current[role] = Some(Resources {
-                hp: actor.vitals.maximum.hp.wrapping_add(delta[0]),
-                qi: actor.vitals.maximum.qi.wrapping_add(delta[1]),
-                mp: actor.vitals.maximum.mp.wrapping_add(delta[2]),
+                hp: base_max.hp.wrapping_add(delta[0]),
+                qi: base_max.qi.wrapping_add(delta[1]),
+                mp: base_max.mp.wrapping_add(delta[2]),
             });
             maximum[role] = current[role];
             staged
@@ -1235,6 +1263,100 @@ mod tests {
         assert_eq!(plan.report().pending_experience[0], 0);
         assert_eq!(plan.report().money_gained, 0);
         assert!(plan.report().items.is_empty());
+    }
+
+    #[test]
+    fn pal3a_transformed_slot2_restores_saved_hp_on_victory_and_flee_settlement() {
+        let mut enemy = RoleDefinition::default();
+        enemy.id = 7301;
+        enemy.level = 1;
+        enemy.attributes[0] = 100;
+        enemy.experience = 0;
+        enemy.money = 0;
+        let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+            crate::GameType::PAL3A,
+            &[enemy],
+            &[],
+            &[],
+        );
+
+        let mut state = PersistentState::new("OpenPAL3A".into());
+        state.party_mut().set_in_team(2, true);
+        let base_level = state.stats().character(2).unwrap().level();
+        state.stats_mut().apply_battle_progress(2, 0, base_level);
+
+        let mut actors: [Option<PhysicalActor>; 11] = std::array::from_fn(|_| None);
+        for slot in 0..5 {
+            if state.party().contains(slot as i32) {
+                let ch = state.stats().character(slot as i32).unwrap();
+                let mut a = PhysicalActor::new(
+                    ch.level(),
+                    state.stats().attributes(slot as i32, &data).unwrap(),
+                    ch.current(),
+                );
+                if slot == 2 {
+                    a.transformed = true;
+                    a.transform_saved_hp = 520;
+                    a.transform_saved_max_hp = 850;
+                    a.vitals.maximum.hp = 400;
+                    a.vitals.current.hp = 123;
+                }
+                actors[slot] = Some(a);
+            }
+        }
+        let mut defeated = PhysicalActor::new(
+            1,
+            Attributes {
+                hp: 100,
+                ..Default::default()
+            },
+            Resources {
+                hp: 0,
+                qi: 0,
+                mp: 0,
+            },
+        );
+        defeated.role_id = Some(7301);
+        defeated.vitals.enabled = false;
+        actors[5] = Some(defeated);
+
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+        battle.set_game(crate::GameType::PAL3A);
+
+        // Victory (no level-up) writes back saved pre-transform HP (520), not beast pool HP (123).
+        let mut victory_state = state.clone();
+        let victory =
+            BattleSettlement::prepare(&battle, &victory_state, &data, BattleOutcome::Victory, true)
+                .unwrap();
+        victory.commit(&mut victory_state).unwrap();
+        assert_eq!(
+            victory_state.stats().character(2).unwrap().level(),
+            base_level
+        );
+        assert_eq!(
+            victory_state.stats().character(2).unwrap().current().hp,
+            520
+        );
+
+        // Victory (with level-up) refills from saved pre-transform max HP (850 + delta), not 400.
+        let mut levelup_state = state.clone();
+        levelup_state
+            .stats_mut()
+            .apply_battle_progress(2, 50_000, base_level);
+        let levelup =
+            BattleSettlement::prepare(&battle, &levelup_state, &data, BattleOutcome::Victory, true)
+                .unwrap();
+        levelup.commit(&mut levelup_state).unwrap();
+        assert!(levelup_state.stats().character(2).unwrap().level() > base_level);
+        assert!(levelup_state.stats().character(2).unwrap().current().hp >= 850);
+
+        // Flee also writes back saved pre-transform HP (520), not beast pool HP (123).
+        let mut flee_state = state;
+        let flee =
+            BattleSettlement::prepare(&battle, &flee_state, &data, BattleOutcome::Other, true)
+                .unwrap();
+        flee.commit(&mut flee_state).unwrap();
+        assert_eq!(flee_state.stats().character(2).unwrap().current().hp, 520);
     }
 
     fn resources(value: &serde_json::Value) -> Resources {
