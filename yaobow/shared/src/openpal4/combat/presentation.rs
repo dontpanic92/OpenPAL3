@@ -351,6 +351,21 @@ impl CombatPresentation {
 
         pres.spawn_combatants(sim);
         pres.init_target_ring();
+        // Original PAL4 `cbWorldManager` (`pal4_dump.exe` `0x53ca90..0x53ccd5`):
+        // play the configured combat intro camera `.eft` or select `CA1` (player sneak),
+        // `CA2` (enemy ambush), or `CA3`/`CA4`/`CA5` (normal encounter).
+        let intro_cam = select_intro_camera_eft(
+            sim.config.camera.as_deref(),
+            sim.config.advantage,
+            sim.combatants.len(),
+        );
+        let _ = pres.eft_player.play(
+            intro_cam,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            &pres.scene,
+            &pres.loader,
+        );
         pres
     }
 
@@ -1940,6 +1955,31 @@ impl CombatPresentation {
                 .scale_local(&Vec3::new(s, s, s));
             *fx.entity.transform().borrow_mut() = tf;
         }
+    }
+}
+
+/// Selects the native PAL4 battle-intro camera `.eft` script
+/// (`cbWorldManager`, `pal4_dump.exe` `0x53ca90..0x53ccd5`):
+/// - explicit `giConfigCombatCamera` override when non-empty
+/// - `CA1` on player sneak attack (`advantage == 1`)
+/// - `CA2` on enemy ambush (`advantage == 2`)
+/// - `CA3` / `CA4` / `CA5` on normal encounter (`advantage == 0`)
+fn select_intro_camera_eft(
+    configured: Option<&str>,
+    advantage: super::state::EncounterAdvantage,
+    variant_seed: usize,
+) -> &str {
+    if let Some(name) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        return name;
+    }
+    match advantage {
+        super::state::EncounterAdvantage::PlayerSneak => "CA1",
+        super::state::EncounterAdvantage::EnemyAmbush => "CA2",
+        super::state::EncounterAdvantage::Normal => match variant_seed % 3 {
+            0 => "CA3",
+            1 => "CA4",
+            _ => "CA5",
+        },
     }
 }
 
