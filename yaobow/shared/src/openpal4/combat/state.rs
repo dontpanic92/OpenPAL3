@@ -463,6 +463,14 @@ impl Combatant {
     }
 
     pub fn effective_ai_type(&self) -> i32 {
+        // Original PAL4 state-decorator overrides (`pal4_dump.exe` `0x52ef30` -> `vtable[+0x70]`):
+        // `Mad::getAiType` (`0x56ce20`) returns `0x62` (98), `Disorder::getAiType` (`0x56ce60`) returns `0x63` (99).
+        if self.has_status(StatusKind::Mad) {
+            return 98;
+        }
+        if self.has_status(StatusKind::Disorder) {
+            return 99;
+        }
         self.ai_type + self.status_delta("AI_TYPE").round() as i32
     }
 

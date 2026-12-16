@@ -35,13 +35,24 @@ pub const AI_CMD_CURE: i32 = 2;
 pub const AI_CMD_SUMMON: i32 = 4;
 pub const AI_CMD_REVIVE: i32 = 5;
 
-/// Chooses an action for an enemy combatant using its `AI_TYPE` rows in `AiConfig`/`AiProperty`.
+/// Special `AI_TYPE` overrides returned by `Mad::getAiType` (`0x56ce20`) and
+/// `Disorder::getAiType` (`0x56ce60`).
+pub const AI_TYPE_MAD: i32 = 98;
+pub const AI_TYPE_DISORDER: i32 = 99;
+
+/// Chooses an action for an AI-controlled combatant (enemies, or Mad/Disordered actors of either
+/// side) using its `effective_ai_type()` rows in `AiConfig`/`AiProperty`.
 pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -> CombatCommand {
     let Some(actor) = sim.combatant(actor_id).cloned() else {
         return CombatCommand::Defend;
     };
-    let alive_players = sim.alive_ids(CombatSide::Player);
-    if alive_players.is_empty() {
+    let opp_side = match actor.side {
+        CombatSide::Player => CombatSide::Enemy,
+        CombatSide::Enemy => CombatSide::Player,
+    };
+    let alive_opponents = sim.alive_ids(opp_side);
+    let lose_control = actor.has_status(StatusKind::Mad) || actor.has_status(StatusKind::Disorder);
+    if alive_opponents.is_empty() && !lose_control {
         return CombatCommand::Defend;
     }
 
@@ -64,7 +75,7 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
         .cloned();
 
     let Some(prop) = prop else {
-        return fallback_attack(sim, &actor, &alive_players);
+        return fallback_attack(sim, &actor, &alive_opponents);
     };
 
     // Original PAL4 `cbActorAi::takeAction` (`0x55ed89..0x55f5e2`):
@@ -113,29 +124,34 @@ pub fn choose_enemy_command(sim: &mut BattleSimulation, actor_id: CombatantId) -
         }
     };
 
-    let attack_candidates = attack_target_candidates(sim, &actor, &alive_players);
+    let attack_candidates = attack_target_candidates(sim, &actor, &alive_opponents);
     let chosen_cmd = match chosen {
-        "flee" if !actor.is_boss => Some(CombatCommand::Flee),
+        "flee" if actor.side == CombatSide::Enemy && !actor.is_boss => Some(CombatCommand::Flee),
         "assign" if prop.assign_skill as i32 > 0 => build_skill_or_magic_command(
             sim,
             &actor,
             prop.assign_skill as i32,
             AI_CMD_ATTACK,
             Some(&prop),
-            &alive_players,
+            &alive_opponents,
         ),
-        "cure" => pick_enemy_ability(sim, &actor, AI_CMD_CURE, &prop, &alive_players),
-        "special" => pick_enemy_ability(sim, &actor, AI_CMD_ATTACK, &prop, &alive_players),
-        "other" => pick_enemy_ability(sim, &actor, AI_CMD_OTHER, &prop, &alive_players),
-        "summon" => pick_enemy_ability(sim, &actor, AI_CMD_SUMMON, &prop, &alive_players),
-        "revive" => pick_enemy_ability(sim, &actor, AI_CMD_REVIVE, &prop, &alive_players),
+        "cure" => pick_enemy_ability(sim, &actor, AI_CMD_CURE, &prop, &alive_opponents),
+        "special" => pick_enemy_ability(sim, &actor, AI_CMD_ATTACK, &prop, &alive_opponents),
+        "other" => pick_enemy_ability(sim, &actor, AI_CMD_OTHER, &prop, &alive_opponents),
+        "summon" => pick_enemy_ability(sim, &actor, AI_CMD_SUMMON, &prop, &alive_opponents),
+        "revive" => pick_enemy_ability(sim, &actor, AI_CMD_REVIVE, &prop, &alive_opponents),
         _ => None,
     };
 
     chosen_cmd.unwrap_or_else(|| {
-        let target_id = select_target_from_list(sim, &attack_candidates, AI_CMD_ATTACK, &prop)
-            .unwrap_or(alive_players[0]);
-        CombatCommand::Attack { target: target_id }
+        if let Some(target_id) =
+            select_target_from_list(sim, &attack_candidates, AI_CMD_ATTACK, &prop)
+                .or_else(|| alive_opponents.first().copied())
+        {
+            CombatCommand::Attack { target: target_id }
+        } else {
+            CombatCommand::Defend
+        }
     })
 }
 
@@ -406,41 +422,78 @@ fn resolve_ability_target(
         return Some(CombatTarget::Single(chosen));
     }
 
+    // Original PAL4 `cbActorAi::selectTarget` (`0x560e7e`, jump table `0x560f84`):
+    // `0` = Self, `1` = Single Ally, `2` = Single Enemy, `3` = All Allies, `4` = All Enemies.
+    // Under Mad (`0x62`) or Disorder (`0x63`), `0x56104c..0x5611ef` gathers all living targetable
+    // combatants except self (both sides).
+    let ally_candidates = |sim: &BattleSimulation| -> Vec<CombatantId> {
+        if actor.has_status(StatusKind::Mad) || actor.has_status(StatusKind::Disorder) {
+            sim.combatants
+                .iter()
+                .filter(|c| c.is_targetable() && c.id != actor.id)
+                .map(|c| c.id)
+                .collect()
+        } else {
+            sim.combatants
+                .iter()
+                .filter(|c| c.side == actor.side && c.is_targetable())
+                .map(|c| c.id)
+                .collect()
+        }
+    };
+
+    let pick_from =
+        |sim: &mut BattleSimulation, candidates: &[CombatantId]| -> Option<CombatantId> {
+            if let Some(p) = prop {
+                select_target_from_list(sim, candidates, cmd_type, p)
+            } else if cmd_type == AI_CMD_CURE {
+                candidates.iter().copied().find(|&id| {
+                    sim.combatant(id)
+                        .is_some_and(|c| c.alive() && c.hp < c.stats.max_hp)
+                })
+            } else if !candidates.is_empty() {
+                Some(candidates[(sim.rng.next_u32() as usize) % candidates.len()])
+            } else {
+                None
+            }
+        };
+
     match target_code {
         0 => Some(CombatTarget::SelfOnly),
         1 => {
-            // Single ally (or all allies for AoE cure/buff): if cure, require at least one wounded ally.
-            let alive_allies: Vec<CombatantId> = sim
-                .combatants
-                .iter()
-                .filter(|c| c.side == actor.side && c.alive())
-                .map(|c| c.id)
-                .collect();
-            if cmd_type == AI_CMD_CURE {
-                let chosen = if let Some(p) = prop {
-                    select_target_from_list(sim, &alive_allies, cmd_type, p)?
-                } else {
-                    *alive_allies
-                        .iter()
-                        .find(|&&id| sim.combatant(id).is_some_and(|c| c.hp < c.stats.max_hp))?
-                };
-                Some(CombatTarget::Single(chosen))
+            let candidates = ally_candidates(sim);
+            let chosen = pick_from(sim, &candidates)?;
+            Some(CombatTarget::Single(chosen))
+        }
+        2 => {
+            let candidates = attack_target_candidates(sim, actor, alive_players);
+            let chosen = pick_from(sim, &candidates)?;
+            Some(CombatTarget::Single(chosen))
+        }
+        3 => {
+            // All Allies (`0x560f03`): still validates via `selectTargetFromList` (e.g. Cure
+            // requires at least one wounded candidate). If Mad/Disorder picked an opposing unit,
+            // AoE hits the opposing side instead.
+            let candidates = ally_candidates(sim);
+            let chosen = pick_from(sim, &candidates)?;
+            if sim.combatant(chosen).is_some_and(|c| c.side != actor.side) {
+                Some(CombatTarget::AllEnemies)
             } else {
                 Some(CombatTarget::AllAllies)
             }
         }
-        3 => Some(CombatTarget::AllEnemies),
-        _ => {
+        4 => {
+            // All Enemies (`0x560e9a`): validates there is a valid target; under Mad/Disorder,
+            // picking an ally redirects AoE to `AllAllies`.
             let candidates = attack_target_candidates(sim, actor, alive_players);
-            let chosen = if let Some(p) = prop {
-                select_target_from_list(sim, &candidates, cmd_type, p)?
-            } else if !candidates.is_empty() {
-                candidates[(sim.rng.next_u32() as usize) % candidates.len()]
+            let chosen = pick_from(sim, &candidates)?;
+            if sim.combatant(chosen).is_some_and(|c| c.side == actor.side) {
+                Some(CombatTarget::AllAllies)
             } else {
-                return None;
-            };
-            Some(CombatTarget::Single(chosen))
+                Some(CombatTarget::AllEnemies)
+            }
         }
+        _ => None,
     }
 }
 
@@ -677,5 +730,136 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn resolve_ability_target_matches_pal4_target_enum_and_mad_disorder_ai_type() {
+        use crate::openpal4::combat::state::ActiveStatus;
+        use crate::openpal4::gameplay::MagicDefinition;
+
+        let cfg = AiConfigDefinition {
+            ai_type: AI_TYPE_DISORDER,
+            self_in_danger: 0.2,
+            min_self_hp: 0.3,
+            max_self_hp: 0.7,
+            mate_in_danger: 0.2,
+            mate_dead: 0.5,
+            min_mate_hp: 0.3,
+            max_mate_hp: 0.7,
+            enemy_dead: 0.5,
+            enemy_in_danger: 0.2,
+            min_enemy_hp: 0.3,
+            max_enemy_hp: 0.7,
+            bout_count: 0.0,
+            bout_times: 0.0,
+        };
+        let prop = AiPropertyDefinition {
+            id: 99,
+            ai_type: AI_TYPE_DISORDER,
+            team_state: EATS_NORMAL,
+            enemy_state: EAES_NORMAL,
+            cure_rate: 0.0,
+            special_atk_rate: 1.0,
+            other_rate: 0.0,
+            normal_atk_rate: 0.0,
+            flee_rate: 0.0,
+            assign_skill: 0.0,
+            skill_rate: 0.0,
+            summon_rate: 0.0,
+            revive_rate: 0.0,
+            assign_target: -1.0,
+            for_assign_target: 0.0,
+            for_the_dangerous: 0.0,
+            for_random: 1.0,
+        };
+        let mut gameplay = GameplayCatalog::default();
+        gameplay.magics.insert(
+            6001,
+            MagicDefinition {
+                id: 6001,
+                name: "AoEAttack".into(),
+                description: String::new(),
+                prop: String::new(),
+                element: 0,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                ai_cmd_type: AI_CMD_ATTACK,
+                target: 4, // All Enemies
+                consumed_mp: 10,
+                attached_skill: 0,
+            },
+        );
+        let mut catalog = CombatCatalog::default();
+        catalog.ai_configs.insert(cfg.ai_type, cfg);
+        catalog.ai_properties.insert(
+            (prop.ai_type, prop.team_state, prop.enemy_state),
+            prop.clone(),
+        );
+
+        let mut p0 = make_unit(0, CombatSide::Player, 0, 200);
+        p0.magics.push(6001);
+        let e0 = make_unit(2, CombatSide::Enemy, 0, 500);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(catalog),
+            vec![p0, make_unit(1, CombatSide::Player, 1, 200), e0],
+            BattleConfig::default(),
+        );
+
+        let enemy = sim.combatant(2).unwrap().clone();
+        let players = sim.alive_ids(CombatSide::Player);
+        // target_code 0 = Self, 1 = Single Ally, 2 = Single Enemy, 3 = All Allies, 4 = All Enemies.
+        assert_eq!(
+            resolve_ability_target(&mut sim, &enemy, 0, AI_CMD_OTHER, Some(&prop), &players),
+            Some(CombatTarget::SelfOnly)
+        );
+        assert_eq!(
+            resolve_ability_target(&mut sim, &enemy, 1, AI_CMD_OTHER, Some(&prop), &players),
+            Some(CombatTarget::Single(2))
+        );
+        assert!(matches!(
+            resolve_ability_target(&mut sim, &enemy, 2, AI_CMD_ATTACK, Some(&prop), &players),
+            Some(CombatTarget::Single(0 | 1))
+        ));
+        // All Allies (target_code 3) with Cure returns None when enemy is at full HP,
+        // and AllAllies once enemy is wounded.
+        assert_eq!(
+            resolve_ability_target(&mut sim, &enemy, 3, AI_CMD_CURE, Some(&prop), &players),
+            None
+        );
+        sim.combatant_mut(2).unwrap().hp = 250;
+        let enemy = sim.combatant(2).unwrap().clone();
+        assert_eq!(
+            resolve_ability_target(&mut sim, &enemy, 3, AI_CMD_CURE, Some(&prop), &players),
+            Some(CombatTarget::AllAllies)
+        );
+        assert_eq!(
+            resolve_ability_target(&mut sim, &enemy, 4, AI_CMD_ATTACK, Some(&prop), &players),
+            Some(CombatTarget::AllEnemies)
+        );
+
+        // Mad -> effective_ai_type 98; Disorder -> effective_ai_type 99 and dispatches AI magic.
+        sim.combatant_mut(0).unwrap().statuses.push(ActiveStatus {
+            kind: StatusKind::Mad,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        assert_eq!(sim.combatant(0).unwrap().effective_ai_type(), AI_TYPE_MAD);
+        sim.combatant_mut(0).unwrap().statuses.clear();
+        sim.combatant_mut(0).unwrap().statuses.push(ActiveStatus {
+            kind: StatusKind::Disorder,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+        assert_eq!(
+            sim.combatant(0).unwrap().effective_ai_type(),
+            AI_TYPE_DISORDER
+        );
+        let cmd = choose_enemy_command(&mut sim, 0);
+        assert!(
+            matches!(cmd, CombatCommand::Magic { magic_id: 6001, .. }),
+            "expected Disordered player to use AI_TYPE 99 magic, got {cmd:?}"
+        );
     }
 }

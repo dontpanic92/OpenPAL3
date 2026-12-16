@@ -537,13 +537,13 @@ impl BattleSimulation {
 
             // Enemy turn or auto-controlled player turn.
             // Original PAL4 (`0x56ce20` Mad -> aiType 0x62, `0x56ce60` Disorder -> aiType 0x63,
-            // `cbActorAi::selectTarget` `0x56104c..0x5611ef`): both Mad and Disorder override the
-            // actor's AI for players AND enemies and select from all alive combatants except self.
+            // `cbActorAi::selectTarget` `0x56104c..0x5611ef`): both Mad and Disorder route through
+            // `cbActorAi::takeAction` using `AI_TYPE` 98/99 for both players and enemies.
             let lose_control = is_mad || is_disordered;
-            let cmd = if side == CombatSide::Enemy && !lose_control {
+            let cmd = if side == CombatSide::Enemy || lose_control {
                 super::ai::choose_enemy_command(self, actor_id)
             } else {
-                self.choose_default_command(actor_id, lose_control)
+                self.choose_default_command(actor_id, false)
             };
             if let Ok(mut step_events) = self.execute_command(actor_id, cmd) {
                 events.append(&mut step_events);
