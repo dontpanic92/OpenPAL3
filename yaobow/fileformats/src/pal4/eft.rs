@@ -189,6 +189,9 @@ pub enum EftTaskKind {
         fps: f32,
         range: f32,
     },
+    SlowMotion {
+        scale_time: f32,
+    },
     Other(String),
 }
 
@@ -413,6 +416,9 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
         "WobbleTask" => EftTaskKind::Wobble {
             fps: prop_f32(node, "Attr_Task_Wobble_Fps", 20.0).max(1.0),
             range: prop_f32(node, "Attr_Task_Wobble_Range", 6.0).abs(),
+        },
+        "SlowMotionTask" => EftTaskKind::SlowMotion {
+            scale_time: prop_f32(node, "Attr_Task_SlowMotion_ScaleTime", 1.0).clamp(0.05, 4.0),
         },
         _ => EftTaskKind::Other(class_name),
     };

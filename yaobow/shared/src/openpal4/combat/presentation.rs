@@ -1215,8 +1215,14 @@ impl CombatPresentation {
         if in_final_hit {
             self.final_hit_timer = (self.final_hit_timer - raw_dt).max(0.0);
         }
-        // Slow down presentation motion during `cbFinalHitTask` killing-blow emphasis.
-        let dt = if in_final_hit { raw_dt * 0.35 } else { raw_dt };
+        // Slow down presentation motion during `cbFinalHitTask` killing-blow emphasis
+        // or an active `.eft` `SlowMotionTask` (`Attr_Task_SlowMotion_ScaleTime`).
+        let eft_scale = self.eft_player.active_time_scale.unwrap_or(1.0);
+        let dt = if in_final_hit {
+            raw_dt * 0.35
+        } else {
+            raw_dt * eft_scale
+        };
         self.elapsed += dt;
         if self.entry_fade > 0.0 {
             self.entry_fade = (self.entry_fade - raw_dt * 2.2).max(0.0);
@@ -1297,7 +1303,7 @@ impl CombatPresentation {
 
         let cam_right = normalize3(cross3(cam_fwd, Vec3::UP));
         let cam_up = cross3(cam_right, cam_fwd);
-        self.eft_player.update_with_camera(dt, cam_right, cam_up);
+        self.eft_player.update_with_camera(raw_dt, cam_right, cam_up);
         let eft_sounds: Vec<String> = self.eft_player.pending_sounds.drain(..).collect();
         for wav in eft_sounds {
             let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");

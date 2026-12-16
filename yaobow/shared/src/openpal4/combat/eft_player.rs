@@ -92,6 +92,8 @@ pub struct EftCombatPlayer {
     pub active_camera: Option<EftCameraPose>,
     /// Active `.eft` `WobbleTask` camera quake `(range, fps)`.
     pub active_wobble: Option<(f32, f32)>,
+    /// Active `.eft` `SlowMotionTask` time scale (`Attr_Task_SlowMotion_ScaleTime`).
+    pub active_time_scale: Option<f32>,
     pub pending_sounds: Vec<String>,
 }
 
@@ -103,6 +105,7 @@ impl Default for EftCombatPlayer {
             active: Vec::new(),
             active_camera: None,
             active_wobble: None,
+            active_time_scale: None,
             pending_sounds: Vec::new(),
         }
     }
@@ -309,6 +312,7 @@ impl EftCombatPlayer {
     pub fn update_with_camera(&mut self, dt: f32, cam_right: Vec3, cam_up: Vec3) {
         self.active_camera = None;
         self.active_wobble = None;
+        self.active_time_scale = None;
         let mut finished_indices = Vec::new();
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
@@ -349,7 +353,9 @@ impl EftCombatPlayer {
                     EftTaskKind::ShowObj | EftTaskKind::PlayEffect { .. } => {
                         obj_rt.visible = true;
                     }
-                    EftTaskKind::HideObj | EftTaskKind::StopEffect { .. } => {
+                    EftTaskKind::HideObj
+                    | EftTaskKind::StopEffect { .. }
+                    | EftTaskKind::PauseEffect => {
                         obj_rt.visible = false;
                     }
                     EftTaskKind::StartCamera => {
@@ -490,6 +496,12 @@ impl EftCombatPlayer {
                                 _ => (*range, *fps),
                             };
                             self.active_wobble = Some(next);
+                        }
+                    }
+                    EftTaskKind::SlowMotion { scale_time } => {
+                        let active_window = st.end_time <= st.start_time || t <= st.end_time;
+                        if active_window {
+                            self.active_time_scale = Some(*scale_time);
                         }
                     }
                     _ => {}
