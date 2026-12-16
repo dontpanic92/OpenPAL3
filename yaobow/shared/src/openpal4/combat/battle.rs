@@ -62,7 +62,7 @@ impl BattleSimulation {
             !monster_ids.is_empty(),
             "cannot start combat with 0 monsters"
         );
-        let mut rng = CombatRng::new(config.rng_seed);
+        let rng = CombatRng::new(config.rng_seed);
         let mut combatants = Vec::new();
         let mut reserve = Vec::new();
         let mut next_id: CombatantId = 0;
@@ -159,11 +159,6 @@ impl BattleSimulation {
             }
 
             if idx < MAX_ACTIVE_PLAYERS {
-                let init_atb = match config.advantage {
-                    EncounterAdvantage::PlayerSneak => (0.98 - idx as f32 * 0.04).clamp(0.85, 0.99),
-                    EncounterAdvantage::EnemyAmbush => 0.0,
-                    EncounterAdvantage::Normal => initial_atb_progress(&catalog.formulas, &mut rng),
-                };
                 combatants.push(Combatant {
                     id: next_id,
                     side: CombatSide::Player,
@@ -178,7 +173,7 @@ impl BattleSimulation {
                     hp,
                     mp,
                     rage,
-                    atb_progress: init_atb,
+                    atb_progress: 0.0,
                     defending: false,
                     fled: false,
                     action_count: 0,
@@ -225,12 +220,7 @@ impl BattleSimulation {
             if def.is_boss {
                 any_boss = true;
             }
-            let init_atb = match config.advantage {
-                EncounterAdvantage::PlayerSneak => 0.0,
-                EncounterAdvantage::EnemyAmbush => (0.98 - slot as f32 * 0.03).clamp(0.80, 0.99),
-                EncounterAdvantage::Normal => initial_atb_progress(&catalog.formulas, &mut rng),
-            };
-            let mut monster = Combatant::from_monster(next_id, slot, def, init_atb);
+            let mut monster = Combatant::from_monster(next_id, slot, def, 0.0);
             enroll_monster_passive_skills(&mut monster, &gameplay);
             combatants.push(monster);
             next_id += 1;
@@ -268,7 +258,68 @@ impl BattleSimulation {
         };
         let mut init_events = Vec::new();
         sim.apply_everlasting_skills_for_all(&mut init_events);
+        sim.initialize_atb_bars();
         Ok(sim)
+    }
+
+    /// Initializes battle-start ATB bars matching `cbActionSequence::initATB`
+    /// (`pal4_dump.exe` `0x527ea0..0x528155`):
+    /// 1. Sort all combatants descending by ATB fill rate (`64 / atb_duration_ms`).
+    /// 2. Pick `init_cursor` uniformly in `[cfg[24], cfg[25]]`, then step downward
+    ///    by `(rate_i / total_rate) * init_cursor` per combatant, sampling uniformly
+    ///    in `[cursor - step, cursor]` and advancing `cursor = t`.
+    /// 3. For `PlayerSneak` (`advantage == 1`), set all players to `1.0` (`64.0f`)
+    ///    without zeroing enemies; for `EnemyAmbush` (`advantage == 2`), set all
+    ///    enemies to `1.0` (`64.0f`) without zeroing players.
+    pub fn initialize_atb_bars(&mut self) {
+        if self.combatants.is_empty() {
+            return;
+        }
+        let rates: Vec<f32> = self
+            .combatants
+            .iter()
+            .map(|c| {
+                let dur = atb_duration_ms(&self.catalog.formulas, c.effective_speed() as f32);
+                64.0 / dur
+            })
+            .collect();
+        let total_rate: f32 = rates.iter().copied().sum();
+
+        let mut order: Vec<usize> = (0..self.combatants.len()).collect();
+        order.sort_by(|&a, &b| rates[b].total_cmp(&rates[a]));
+
+        let init_cursor = initial_atb_progress(&self.catalog.formulas, &mut self.rng);
+        let mut cursor = init_cursor;
+        for idx in order {
+            let step = if total_rate > 0.0 {
+                (rates[idx] / total_rate) * init_cursor
+            } else {
+                0.0
+            };
+            let lo = (cursor - step).max(0.0);
+            let hi = cursor.max(lo);
+            let t = self.rng.range_f32(lo, hi).clamp(0.0, 1.0);
+            self.combatants[idx].atb_progress = t;
+            cursor = t;
+        }
+
+        match self.config.advantage {
+            EncounterAdvantage::PlayerSneak => {
+                for c in &mut self.combatants {
+                    if c.side == CombatSide::Player {
+                        c.atb_progress = 1.0;
+                    }
+                }
+            }
+            EncounterAdvantage::EnemyAmbush => {
+                for c in &mut self.combatants {
+                    if c.side == CombatSide::Enemy {
+                        c.atb_progress = 1.0;
+                    }
+                }
+            }
+            EncounterAdvantage::Normal => {}
+        }
     }
 
     /// Creates a minimal battle directly from pre-built combatants (used in unit tests).
@@ -3208,5 +3259,75 @@ mod tests {
             .unwrap();
         assert!(!sim.combatant(2).unwrap().has_status(StatusKind::Sleep));
         assert_eq!(sim.combatant(3).unwrap().hp, 500, "Conceal skips item");
+    }
+
+    #[test]
+    fn initial_atb_speed_sorting_and_sneak_ambush_match_binary() {
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let catalog = Rc::new(CombatCatalog::default());
+
+        // Normal: strictly ordered descending by ATB fill rate (`0x527ea0..0x5280a5`).
+        let mk_group = || {
+            vec![
+                make_combatant(0, CombatSide::Player, 30, 500, 50), // slow player
+                make_combatant(1, CombatSide::Player, 180, 500, 50), // fast player
+                make_combatant(2, CombatSide::Enemy, 100, 500, 50), // mid enemy
+                make_combatant(3, CombatSide::Enemy, 20, 500, 50),  // slowest enemy
+            ]
+        };
+
+        let mut normal = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            mk_group(),
+            BattleConfig {
+                advantage: EncounterAdvantage::Normal,
+                rng_seed: 0x1234_5678,
+                ..BattleConfig::default()
+            },
+        );
+        normal.initialize_atb_bars();
+        let a0 = normal.combatant(0).unwrap().atb_progress;
+        let a1 = normal.combatant(1).unwrap().atb_progress;
+        let a2 = normal.combatant(2).unwrap().atb_progress;
+        let a3 = normal.combatant(3).unwrap().atb_progress;
+        assert!(
+            a1 >= a2 && a2 >= a0 && a0 >= a3 && a1 <= 0.90 && a3 > 0.0,
+            "expected speed-ordered initial ATB (180 >= 100 >= 30 >= 20), got a1={a1} a2={a2} a0={a0} a3={a3}"
+        );
+
+        // PlayerSneak (`0x5280b6..0x528101`): all players = 1.0, enemies keep normal ATB (not 0.0).
+        let mut sneak = BattleSimulation::from_combatants(
+            gameplay.clone(),
+            catalog.clone(),
+            mk_group(),
+            BattleConfig {
+                advantage: EncounterAdvantage::PlayerSneak,
+                rng_seed: 0x1234_5678,
+                ..BattleConfig::default()
+            },
+        );
+        sneak.initialize_atb_bars();
+        assert_eq!(sneak.combatant(0).unwrap().atb_progress, 1.0);
+        assert_eq!(sneak.combatant(1).unwrap().atb_progress, 1.0);
+        assert_eq!(sneak.combatant(2).unwrap().atb_progress, a2);
+        assert_eq!(sneak.combatant(3).unwrap().atb_progress, a3);
+
+        // EnemyAmbush (`0x528108..0x52814b`): all enemies = 1.0, players keep normal ATB (not 0.0).
+        let mut ambush = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            mk_group(),
+            BattleConfig {
+                advantage: EncounterAdvantage::EnemyAmbush,
+                rng_seed: 0x1234_5678,
+                ..BattleConfig::default()
+            },
+        );
+        ambush.initialize_atb_bars();
+        assert_eq!(ambush.combatant(0).unwrap().atb_progress, a0);
+        assert_eq!(ambush.combatant(1).unwrap().atb_progress, a1);
+        assert_eq!(ambush.combatant(2).unwrap().atb_progress, 1.0);
+        assert_eq!(ambush.combatant(3).unwrap().atb_progress, 1.0);
     }
 }

@@ -10,8 +10,8 @@ use mini_fs::StoreExt;
 use packfs::init_virtual_fs;
 use shared::openpal4::{
     combat::{
-        BattleConfig, BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation,
-        CombatCommand, CombatGrade, CombatSide, catalog::CombatCatalog,
+        catalog::CombatCatalog, BattleConfig, BattleOutcome, BattlePhase, BattleSettlement,
+        BattleSimulation, CombatCommand, CombatGrade, CombatSide,
     },
     gameplay::GameplayCatalog,
     session::Pal4Session,
@@ -220,7 +220,8 @@ fn pal4_sneak_attack_and_chain_wave_lifecycle() {
     )
     .expect("build chain battle");
 
-    // PlayerSneak: party starts near-ready, enemies start at 0.0 ATB.
+    // PlayerSneak (`cbActionSequence::initATB` `0x5280b6..0x528101`):
+    // party starts at full ATB (`1.0` = `64.0f`), enemies keep their normal initial ATB (not zeroed).
     let p_atb = sim
         .combatants
         .iter()
@@ -233,11 +234,11 @@ fn pal4_sneak_attack_and_chain_wave_lifecycle() {
         .find(|c| c.side == CombatSide::Enemy)
         .unwrap()
         .atb_progress;
+    assert_eq!(p_atb, 1.0, "expected sneak player ATB == 1.0");
     assert!(
-        p_atb >= 0.85,
-        "expected sneak player ATB >= 0.85, got {p_atb}"
+        e_atb > 0.0 && e_atb < 1.0,
+        "expected sneak enemy ATB to keep normal initial ATB in (0, 1), got {e_atb}"
     );
-    assert_eq!(e_atb, 0.0, "expected sneak enemy ATB == 0.0");
     assert_eq!(sim.total_waves, 2);
     assert_eq!(sim.current_wave, 1);
 
