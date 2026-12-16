@@ -863,6 +863,19 @@ impl CombatPresentation {
                     self.spawn_3d_effect(Effect3DKind::HealDome, *actor, 4.0, 0.90);
                     if let Some(p) = sim.gameplay.properties.get(item_id) {
                         self.action_banner = Some((p.name.clone(), 1.0));
+                        // Native `cbThrowPropertyActionTask` / `cbPropertyActionTask`: play the
+                        // item's attached `Skill.EF` authored `.eft` on targets (and `EF1` if any).
+                        if p.skill_id > 0 {
+                            if let Some(vfx) = catalog.skill_vfx.get(&p.skill_id) {
+                                if !vfx.ef.is_empty() {
+                                    last_spell_caster = Some(*actor);
+                                    last_spell_target_ef = Some(vfx.ef.clone());
+                                }
+                                if !vfx.ef1.is_empty() {
+                                    self.schedule_amf_ef1(&vfx.ef1, *actor);
+                                }
+                            }
+                        }
                     }
                 }
                 CombatEvent::HpChanged { target, delta, .. } => {
