@@ -490,13 +490,19 @@ impl BattleSimulation {
             }
             events.push(CombatEvent::TurnReady { actor: actor_id });
 
-            // `cbCombatActor::takeAction` (`0x0052b5e0..0x0052b69c`):
-            // Bound / Sleep actors still tick `ESTT_BOUT` + statuses, reset ATB, and skip acting.
-            if cannot_act {
+            // `cbCombatActor::onRoundStart` (`pal4_dump.exe` `0x0052b5e0..0x0052b62c`):
+            // Periodic status ticks (`0x0056d790`), `ESTT_BOUT` triggers (`vtable[+0x104](6)`),
+            // and status duration decrements (`0x005886b0`) all run at turn start BEFORE the
+            // actor chooses a command (so self-buffs do not lose 1 turn on the cast turn).
+            self.tick_actor_statuses(actor_id, &mut events);
+            let died_on_turn_start = !self.combatant(actor_id).is_some_and(Combatant::alive);
+
+            // `Bound` / `Sleep` (snapshotted at turn ready) still skip this turn after ticking
+            // and expiring their status, and an actor killed by an `ESTT_BOUT` trigger skips acting.
+            if died_on_turn_start || cannot_act {
                 if let Some(c) = self.combatant_mut(actor_id) {
                     c.atb_progress = 0.0;
                 }
-                self.tick_actor_statuses(actor_id, &mut events);
                 let outcome = self.outcome();
                 if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
                     self.advance_chain_wave(&mut events);
@@ -506,6 +512,18 @@ impl BattleSimulation {
                 }
                 continue;
             }
+
+            // Re-evaluate mind state after turn-start status expiration so a player whose
+            // `Mad`/`Disorder` just expired regains command control on this turn.
+            let (is_mad, is_disordered) = self
+                .combatant(actor_id)
+                .map(|c| {
+                    (
+                        c.has_status(StatusKind::Mad),
+                        c.has_status(StatusKind::Disorder),
+                    )
+                })
+                .unwrap_or((is_mad, is_disordered));
 
             if side == CombatSide::Player && !self.config.auto_fight && !is_mad && !is_disordered {
                 self.phase = BattlePhase::AwaitingPlayerCommand(actor_id);
@@ -709,11 +727,11 @@ impl BattleSimulation {
         }
 
         // End of turn: reset ATB (`pal4_dump.exe` `0x0057a8e9..0x0057a909`:
-        // Defend sets ATB to `32.0 / 64.0 = 0.50` instead of `0.0`), tick periodic statuses & durations.
+        // Defend sets ATB to `32.0 / 64.0 = 0.50` instead of `0.0`). Statuses & `ESTT_BOUT`
+        // already ticked at turn start (`onRoundStart`, `0x0052b5e0..0x0052b627`).
         if let Some(c) = self.combatant_mut(actor_id) {
             c.atb_progress = if c.defending { 0.5 } else { 0.0 };
         }
-        self.tick_actor_statuses(actor_id, &mut events);
 
         let outcome = self
             .check_round_limit_outcome(actor_id)
@@ -2170,12 +2188,9 @@ mod tests {
             vec![player, enemy],
             BattleConfig::default(),
         );
-        let _events = sim.tick(0.01);
-        let atk_events = sim
-            .submit_command(0, CombatCommand::Attack { target: 1 })
-            .unwrap();
-        // ESTT_BOUT (7067) healed player +100 HP on turn completion.
-        assert!(atk_events.iter().any(|e| matches!(
+        let tick_events = sim.tick(0.01);
+        // ESTT_BOUT (7067) healed player +100 HP at turn start (`onRoundStart`, `0x0052b616`).
+        assert!(tick_events.iter().any(|e| matches!(
             e,
             CombatEvent::HpChanged {
                 target: 0,
@@ -2183,6 +2198,9 @@ mod tests {
                 ..
             }
         )));
+        let atk_events = sim
+            .submit_command(0, CombatCommand::Attack { target: 1 })
+            .unwrap();
         // ESTT_ON_ATTACK (17008) dealt -150 HP to player; ESTT_HIT_TARGET_FOR_SELF (7016) healed
         // +30 HP to player; ESTT_HITTED_AND_REACT (7039) dealt -40 HP to player.
         assert!(atk_events.iter().any(|e| matches!(
@@ -3525,6 +3543,75 @@ mod tests {
         assert!(
             sim2.combatant(1).unwrap().rage >= 15,
             "Joint Attack partner must gain rage on hit"
+        );
+    }
+
+    #[test]
+    fn turn_start_status_tick_preserves_self_buff_duration_and_expires_before_command() {
+        use crate::openpal4::combat::state::ActiveStatus;
+
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let catalog = Rc::new(CombatCatalog::default());
+
+        // 1. A 1-turn Seal expires at turn start (`0x0052b620`) BEFORE AwaitingPlayerCommand.
+        let mut p = make_combatant(0, CombatSide::Player, 100, 1000, 50);
+        p.atb_progress = 0.99;
+        p.statuses.push(ActiveStatus {
+            skill_id: 1,
+            status_id: 2,
+            mutex_id: 0,
+            kind: StatusKind::Seal,
+            remaining_turns: 1,
+            ..Default::default()
+        });
+        let mut e = make_combatant(1, CombatSide::Enemy, 10, 1000, 50);
+        e.atb_progress = 0.0;
+
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![p, e],
+            BattleConfig::default(),
+        );
+        let events = sim.tick(500.0);
+        assert_eq!(sim.phase, BattlePhase::AwaitingPlayerCommand(0));
+        assert!(
+            !sim.combatant(0).unwrap().has_status(StatusKind::Seal),
+            "1-turn Seal must expire at turn start before player chooses command"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                CombatEvent::StatusExpired {
+                    target: 0,
+                    kind: StatusKind::Seal
+                }
+            )),
+            "StatusExpired must fire at turn start"
+        );
+
+        // 2. Applying a 3-turn self-buff during the player's turn must NOT lose 1 turn
+        // when the turn ends (duration stays 3 until the player's NEXT turn starts).
+        sim.combatant_mut(0).unwrap().statuses.push(ActiveStatus {
+            skill_id: 2,
+            status_id: 15,
+            mutex_id: 0,
+            kind: StatusKind::ImmunePhysical,
+            remaining_turns: 3,
+            periodic_hp_delta: 50,
+            ..Default::default()
+        });
+        let _ = sim.submit_command(0, CombatCommand::Defend).unwrap();
+        let buff = sim
+            .combatant(0)
+            .unwrap()
+            .statuses
+            .iter()
+            .find(|s| s.kind == StatusKind::ImmunePhysical)
+            .expect("ImmunePhysical buff must still be active after turn end");
+        assert_eq!(
+            buff.remaining_turns, 3,
+            "self-buff must keep full 3-turn duration on the turn it was applied"
         );
     }
 }
