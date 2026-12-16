@@ -107,17 +107,24 @@ pub fn dispatch_swd5_command(ctx: &Swd5DispatchCtx, command: AgentCommand) -> Ag
         C::GetScriptGlobals(p) => handle_script_globals(ctx, p),
         C::ScriptEval(p) => handle_script_eval(ctx, p),
 
-        // --- blocked on absent game-layer features ------------------------
-        C::SaveSlot(_) | C::EnterNewGame | C::EnterLoadGame(_) | C::LoadSlot(_) => {
-            AgentResponse::err(AgentError::not_implemented(
-                "SWD5 family has no save format support and boots straight into a \
-                 single bootstrap script (no menu mode), so save/load and mode \
-                 control have nothing to drive",
-            ))
+        // --- menu / system UI ---------------------------------------------
+        C::EnterNewGame => {
+            let Some(context) = ctx.context.as_ref() else {
+                return AgentResponse::err(no_context_err());
+            };
+            context.borrow_mut().enter_new_game();
+            AgentResponse::Ok
         }
-        C::ExitGame => AgentResponse::err(AgentError::not_implemented(
-            "SWD5 family has no menu mode to exit to",
-        )),
+        C::ExitGame => {
+            let Some(director) = ctx.director else {
+                return AgentResponse::err(no_context_err());
+            };
+            director.reset_to_title();
+            AgentResponse::Ok
+        }
+        C::SaveSlot(_) | C::EnterLoadGame(_) | C::LoadSlot(_) => AgentResponse::err(
+            AgentError::not_implemented("SWD5 family has no save format support yet"),
+        ),
         C::ChooseDialog(p) => {
             let Some(context) = ctx.context.as_ref() else {
                 return AgentResponse::err(no_context_err());

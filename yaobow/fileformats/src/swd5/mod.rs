@@ -5,6 +5,7 @@ use serde::Serialize;
 pub mod atp;
 pub mod fld;
 pub mod gll;
+pub mod gui;
 pub mod map;
 pub mod mapsdat;
 pub mod msk;

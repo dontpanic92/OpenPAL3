@@ -1,0 +1,259 @@
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuiWidgetType {
+    Plane,
+    Button,
+    Label,
+    Progress,
+    ScrollBar,
+    Unknown(String),
+}
+
+impl GuiWidgetType {
+    fn from_str(s: &str) -> Self {
+        match s {
+            "Plane" => Self::Plane,
+            "Button" => Self::Button,
+            "Label" => Self::Label,
+            "Progress" => Self::Progress,
+            "ScrollBar" => Self::ScrollBar,
+            other => Self::Unknown(other.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GuiWidget {
+    pub name: String,
+    pub parent: String,
+    pub widget_type: GuiWidgetType,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub order: i32,
+    pub visible: bool,
+    pub enable: bool,
+    pub color: [f32; 4],
+    pub border_type: i32,
+    pub image_normal: i32,
+    pub image_hover: i32,
+    pub image_press: i32,
+    pub image_disabled: i32,
+    pub bar_image: i32,
+    pub label_text: String,
+    pub font_size: f32,
+    pub font_color_normal: [f32; 4],
+}
+
+impl GuiWidget {
+    fn new(name: String) -> Self {
+        Self {
+            name,
+            parent: String::new(),
+            widget_type: GuiWidgetType::Plane,
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            order: 0,
+            visible: true,
+            enable: true,
+            color: [1.0, 1.0, 1.0, 1.0],
+            border_type: 0,
+            image_normal: 0,
+            image_hover: 0,
+            image_press: 0,
+            image_disabled: 0,
+            bar_image: 0,
+            label_text: String::new(),
+            font_size: 16.0,
+            font_color_normal: [1.0, 1.0, 1.0, 1.0],
+        }
+    }
+}
+
+/// Declarative 1024×768 UI layout parsed from SWD5/SWDHC `GUI/*.txt` files.
+#[derive(Debug, Clone)]
+pub struct GuiLayout {
+    pub widgets: Vec<GuiWidget>,
+    index_by_name: HashMap<String, usize>,
+}
+
+impl GuiLayout {
+    pub fn parse(text: &str) -> Self {
+        let mut widgets: Vec<GuiWidget> = Vec::new();
+        let mut index_by_name: HashMap<String, usize> = HashMap::new();
+
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
+                let name = line[1..line.len() - 1].trim().to_string();
+                let idx = widgets.len();
+                index_by_name.insert(name.clone(), idx);
+                widgets.push(GuiWidget::new(name));
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let Some(cur) = widgets.last_mut() else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "parent" => cur.parent = val.to_string(),
+                "type" => cur.widget_type = GuiWidgetType::from_str(val),
+                "x" => cur.x = val.parse().unwrap_or(0.0),
+                "y" => cur.y = val.parse().unwrap_or(0.0),
+                "width" => cur.width = val.parse().unwrap_or(0.0),
+                "height" => cur.height = val.parse().unwrap_or(0.0),
+                "order" => cur.order = val.parse().unwrap_or(0),
+                "visible" => cur.visible = val.eq_ignore_ascii_case("true"),
+                "enable" => cur.enable = val.eq_ignore_ascii_case("true"),
+                "color" => cur.color = parse_argb_hex(val),
+                "borderType" => cur.border_type = val.parse().unwrap_or(0),
+                "borderImageNormal" => cur.image_normal = val.parse().unwrap_or(0),
+                "borderImageMove" => cur.image_hover = val.parse().unwrap_or(0),
+                "borderImagePress" => cur.image_press = val.parse().unwrap_or(0),
+                "borderImageNull" => cur.image_disabled = val.parse().unwrap_or(0),
+                "barImage" => cur.bar_image = val.parse().unwrap_or(0),
+                "labelText" => cur.label_text = val.to_string(),
+                "fontSize" => cur.font_size = val.parse().unwrap_or(16.0),
+                "fontColorNormal" => cur.font_color_normal = parse_argb_hex(val),
+                _ => {}
+            }
+        }
+
+        Self {
+            widgets,
+            index_by_name,
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&GuiWidget> {
+        let &idx = self.index_by_name.get(name)?;
+        self.widgets.get(idx)
+    }
+
+    /// Resolve a widget's `[x, y, width, height]` in root 1024×768 space by
+    /// walking its `parent` chain up to `GuiRoot`.
+    pub fn abs_rect(&self, name: &str) -> Option<[f32; 4]> {
+        let w = self.get(name)?;
+        let mut x = w.x;
+        let mut y = w.y;
+        let mut cur_parent = w.parent.as_str();
+        let mut depth = 0;
+        while !cur_parent.is_empty() && cur_parent != "GuiRoot" && depth < 32 {
+            let Some(p) = self.get(cur_parent) else {
+                break;
+            };
+            x += p.x;
+            y += p.y;
+            cur_parent = p.parent.as_str();
+            depth += 1;
+        }
+        Some([x, y, w.width, w.height])
+    }
+
+    pub fn is_effectively_visible(&self, name: &str) -> bool {
+        let mut cur_name = name;
+        let mut depth = 0;
+        while !cur_name.is_empty() && cur_name != "GuiRoot" && depth < 32 {
+            let Some(w) = self.get(cur_name) else {
+                break;
+            };
+            if !w.visible {
+                return false;
+            }
+            cur_name = w.parent.as_str();
+            depth += 1;
+        }
+        true
+    }
+
+    /// Direct children of `parent`, sorted by ascending `order`.
+    pub fn children_of(&self, parent: &str) -> Vec<&GuiWidget> {
+        let mut out: Vec<(usize, &GuiWidget)> = self
+            .widgets
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.parent == parent)
+            .collect();
+        out.sort_by_key(|(idx, w)| (w.order, *idx));
+        out.into_iter().map(|(_, w)| w).collect()
+    }
+}
+
+fn parse_argb_hex(s: &str) -> [f32; 4] {
+    let trimmed = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+    let Ok(v) = u32::from_str_radix(trimmed, 16) else {
+        return [1.0, 1.0, 1.0, 1.0];
+    };
+    let a = ((v >> 24) & 0xff) as f32 / 255.0;
+    let r = ((v >> 16) & 0xff) as f32 / 255.0;
+    let g = ((v >> 8) & 0xff) as f32 / 255.0;
+    let b = (v & 0xff) as f32 / 255.0;
+    // 6-digit RRGGBB values without an alpha byte default to opaque.
+    let alpha = if trimmed.len() <= 6 { 1.0 } else { a };
+    [r, g, b, alpha]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hierarchy_rects_and_colors() {
+        let src = r#"
+[plnRoot]
+parent = GuiRoot
+type = Plane
+x = 0
+y = 0
+width = 1024
+height = 768
+visible = true
+color = f0ffffff
+borderImageNormal = 8005
+
+[plnChild]
+parent = plnRoot
+type = Plane
+x = 100
+y = 50
+width = 200
+height = 100
+visible = true
+order = 2
+
+[btnOk]
+parent = plnChild
+type = Button
+x = 15
+y = 25
+width = 80
+height = 30
+visible = true
+borderImageNormal = 9715
+borderImageMove = 9716
+borderImagePress = 9717
+"#;
+        let layout = GuiLayout::parse(src);
+        assert_eq!(layout.abs_rect("btnOk"), Some([115.0, 75.0, 80.0, 30.0]));
+        assert!(layout.is_effectively_visible("btnOk"));
+        let btn = layout.get("btnOk").unwrap();
+        assert_eq!(btn.widget_type, GuiWidgetType::Button);
+        assert_eq!(btn.image_normal, 9715);
+        assert_eq!(btn.image_hover, 9716);
+        assert_eq!(btn.image_press, 9717);
+
+        let root = layout.get("plnRoot").unwrap();
+        assert!((root.color[3] - (0xf0 as f32 / 255.0)).abs() < 1e-4);
+    }
+}

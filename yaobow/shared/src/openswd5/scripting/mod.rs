@@ -2,7 +2,7 @@ mod commands;
 mod lua_vm;
 mod ui;
 
-pub use lua_vm::{create_lua_vm, RESERVED_GLOBAL_NAMES};
+pub use lua_vm::{RESERVED_GLOBAL_NAMES, create_lua_vm};
 
 use std::{
     cell::RefCell,
@@ -22,10 +22,14 @@ use radiance::{
     utils::act_drop::ActDrop,
 };
 
-use super::{asset_loader::AssetLoader, scene::Swd5Scene};
+use super::{
+    asset_loader::AssetLoader,
+    scene::Swd5Scene,
+    system_ui::{Swd5SystemUi, SystemUiAction, SystemUiMode},
+};
 use ui::{
-    BigMapState, IntroPic, SelectMsg, StoryMsg, TalkMsg, BIG_MAP_AREA_COUNT, BIG_MAP_DEST_CANCEL,
-    BIG_MAP_DEST_PENDING,
+    BIG_MAP_AREA_COUNT, BIG_MAP_DEST_CANCEL, BIG_MAP_DEST_PENDING, BigMapState, IntroPic,
+    SelectMsg, StoryMsg, TalkMsg,
 };
 
 pub struct SWD5Context {
@@ -82,6 +86,8 @@ pub struct SWD5Context {
     follow_cam_dist: f32,
     active_trigger: Option<String>,
     interact_prompt: Option<(i32, String)>,
+    system_ui: Swd5SystemUi,
+    gold: i32,
 }
 
 impl SWD5Context {
@@ -95,6 +101,7 @@ impl SWD5Context {
     ) -> Self {
         let bgm_source = audio_engine.create_source();
         let video_player = component_factory.create_video_player();
+        let system_ui = Swd5SystemUi::new(&asset_loader);
         Self {
             asset_loader,
             audio_engine,
@@ -137,7 +144,55 @@ impl SWD5Context {
             follow_cam_dist: 45.,
             active_trigger: None,
             interact_prompt: None,
+            system_ui,
+            gold: 0,
         }
+    }
+
+    pub fn system_ui_mode(&self) -> SystemUiMode {
+        self.system_ui.mode()
+    }
+
+    pub fn enter_new_game(&mut self) {
+        self.system_ui.set_mode(SystemUiMode::InGame);
+    }
+
+    pub fn open_main_menu(&mut self) {
+        self.system_ui.open_main_menu();
+    }
+
+    pub fn close_main_menu(&mut self) {
+        self.system_ui.close_main_menu();
+    }
+
+    pub fn reset_to_title(&mut self) {
+        self.scene = None;
+        self.current_map_id = 0;
+        self.flags.clear();
+        self.role_locations.clear();
+        self.player_locked = false;
+        self.camera_mode = 0;
+        self.vm_finished = false;
+        self.pending_script = None;
+        self.fight_team = vec![1];
+        self.inventory.clear();
+        self.role_weapons.clear();
+        self.story_msg = None;
+        self.story_pic = None;
+        self.intro_pic = None;
+        self.talk_msg = None;
+        self.mission_msg = None;
+        self.select_msg = None;
+        self.big_map = None;
+        self.big_map_dest = BIG_MAP_DEST_PENDING;
+        self.active_trigger = None;
+        self.interact_prompt = None;
+        self.sleep_sec = 0.;
+        self.bgm_source.stop();
+        if self.video_player.get_state() == radiance::video::VideoStreamState::Playing {
+            self.video_player.stop();
+        }
+        self.system_ui.set_mode(SystemUiMode::StartMenu);
     }
 
     pub fn queue_script(&mut self, function: String) {
@@ -236,7 +291,8 @@ impl SWD5Context {
     where
         F: FnMut(&str) -> bool,
     {
-        if !self.vm_finished
+        if self.system_ui.mode() != SystemUiMode::InGame
+            || !self.vm_finished
             || self.player_locked
             || self.has_open_dialog()
             || self.is_movie_playing()
@@ -248,6 +304,23 @@ impl SWD5Context {
         if self.scene.is_none() {
             self.interact_prompt = None;
             return None;
+        }
+
+        // Check system HUD shortcuts (Escape -> Main Menu, M -> toggle minimap).
+        let (esc_pressed, m_pressed) = {
+            let input = self.input_engine.borrow();
+            (
+                input.get_key_state(Key::Escape).pressed(),
+                input.get_key_state(Key::M).pressed(),
+            )
+        };
+        if esc_pressed {
+            self.system_ui.open_main_menu();
+            self.interact_prompt = None;
+            return None;
+        }
+        if m_pressed {
+            self.system_ui.toggle_minimap();
         }
 
         // Read player movement, camera orbit, and interact inputs.
@@ -356,11 +429,7 @@ impl SWD5Context {
                     Some(name)
                 } else {
                     let lower = name.to_ascii_lowercase();
-                    if has_fn(&lower) {
-                        Some(lower)
-                    } else {
-                        None
-                    }
+                    if has_fn(&lower) { Some(lower) } else { None }
                 };
                 if let Some(fn_name) = resolved {
                     if self.active_trigger.as_deref() != Some(fn_name.as_str()) {
@@ -597,7 +666,31 @@ impl SWD5Context {
         }
     }
 
-    pub fn update(&mut self, delta_sec: f32) {
+    pub fn update(&mut self, delta_sec: f32) -> SystemUiAction {
+        self.system_ui.tick(delta_sec);
+        self.update_audio();
+
+        match self.system_ui.mode() {
+            SystemUiMode::StartMenu => {
+                let input = self.input_engine.borrow();
+                return self
+                    .system_ui
+                    .draw_start_menu(self.ui.ui(), &self.asset_loader, &*input);
+            }
+            SystemUiMode::MainMenu => {
+                let input = self.input_engine.borrow();
+                return self.system_ui.draw_main_menu(
+                    self.ui.ui(),
+                    &self.asset_loader,
+                    &*input,
+                    &self.fight_team,
+                    self.gold,
+                    self.current_map_id,
+                );
+            }
+            SystemUiMode::InGame => {}
+        }
+
         if self.is_sleeping() {
             self.sleep_sec -= delta_sec;
             self.anykey_down = self.anykey_down || self.anykey_down();
@@ -609,7 +702,6 @@ impl SWD5Context {
 
         self.actdrop.update(self.ui.ui(), delta_sec);
 
-        self.update_audio();
         self.update_story_pic();
         self.update_intro_pic();
         self.update_storymsg();
@@ -617,8 +709,27 @@ impl SWD5Context {
         self.update_missionmsg();
         self.update_selectmsg();
         self.update_bigmap();
+
+        let show_hud = self.vm_finished
+            && !self.player_locked
+            && !self.is_movie_playing()
+            && !self.is_world_map_open()
+            && self.story_pic.is_none()
+            && self.scene.is_some();
+        if show_hud {
+            let ppos = self.leader_pos();
+            self.system_ui.draw_hud(
+                self.ui.ui(),
+                &self.asset_loader,
+                self.current_map_id,
+                Some(ppos),
+                self.follow_cam_yaw,
+            );
+        }
+
         self.update_interact_prompt();
         self.update_video();
+        SystemUiAction::None
     }
 }
 

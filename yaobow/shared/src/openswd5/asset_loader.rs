@@ -18,6 +18,7 @@ use fileformats::{
         atp::{AtpEntry, AtpEntryData4, AtpFile},
         fld::Fld,
         gll::GllFile,
+        gui::GuiLayout,
         map::Map,
         mapsdat::{MapData, MapsData},
         msk::MskFile,
@@ -33,12 +34,12 @@ use radiance::{
 };
 
 use crate::{
-    loaders::{
-        anm::load_anm,
-        dff::{create_entity_from_dff_chunks, DffLoaderConfig},
-        Swd5TextureResolver,
-    },
     GameType,
+    loaders::{
+        Swd5TextureResolver,
+        anm::load_anm,
+        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
+    },
 };
 
 #[derive(Clone)]
@@ -344,9 +345,9 @@ impl AssetLoader {
     }
 
     pub fn load_story_pic(&self, pic_id: i32) -> anyhow::Result<Sprite> {
-        let atp_entry = self.index[(pic_id + -1) as usize]
-            .as_ref()
-            .ok_or(anyhow::anyhow!("No such pic {pic_id}"))?;
+        let atp_entry = self
+            .atp_entry(pic_id)
+            .ok_or_else(|| anyhow::anyhow!("No such pic {pic_id}"))?;
 
         let data4 = atp_entry
             .data4
@@ -424,6 +425,26 @@ impl AssetLoader {
             }
             _ => anyhow::bail!("Unsupported data4 type"),
         }
+    }
+
+    pub fn load_gui_layout(&self, file_name: &str) -> anyhow::Result<GuiLayout> {
+        let path = format!("/GUI/{file_name}");
+        let raw = self.vfs.read_to_end(&path)?;
+        let text = encoding::all::BIG5_2003
+            .decode(&raw, DecoderTrap::Ignore)
+            .map_err(|_| anyhow::anyhow!("Cannot decode Big5 GUI layout {path}"))?;
+        Ok(GuiLayout::parse(&text))
+    }
+
+    pub fn map_name(&self, map_id: i32) -> Option<&str> {
+        self.maps
+            .iter()
+            .find(|m| m.id as i32 == map_id)
+            .map(|m| m.map_name.as_str())
+    }
+
+    pub fn game(&self) -> GameType {
+        self.game
     }
 
     pub fn load_movie_data(&self, movie_id: u32) -> anyhow::Result<Box<dyn SeekRead>> {

@@ -60,8 +60,17 @@ impl SWD5Context {
             self.talk_msg = None;
         }
 
-        let ui = self.ui.ui();
-        if let Some(talk_msg) = &self.talk_msg {
+        if let Some(talk_msg) = self.talk_msg.as_ref() {
+            let ui = self.ui.ui();
+            if self.system_ui.draw_talk_box(
+                ui,
+                &self.asset_loader,
+                talk_msg.name.as_str(),
+                talk_msg.text.as_str(),
+            ) {
+                return;
+            }
+
             let (origin, box_size) = calc_43_box(ui);
             let width = box_size[0] * 0.84;
             let height = box_size[1] * 0.22;
@@ -159,36 +168,49 @@ impl SWD5Context {
             }
         }
 
-        if let Some(sel) = self.select_msg.as_ref() {
+        if let Some(sel) = self.select_msg.as_mut() {
             let ui = self.ui.ui();
-            let (origin, box_size) = calc_43_box(ui);
-            let width = box_size[0] * 0.65;
-            let height = box_size[1] * 0.30;
-            let pos = [
-                origin[0] + (box_size[0] - width) * 0.5,
-                origin[1] + (box_size[1] - height) * 0.5,
-            ];
-            let bg = ui.push_style_color(imgui::StyleColor::WindowBg, [0.06, 0.08, 0.14, 0.90]);
-            ui.window("select_msg")
-                .position(pos, imgui::Condition::Always)
-                .size([width, height], imgui::Condition::Always)
-                .movable(false)
-                .resizable(false)
-                .collapsible(false)
-                .title_bar(false)
-                .build(|| {
-                    if !sel.prompt.is_empty() {
-                        ui.text_wrapped(sel.prompt.as_str());
-                        ui.separator();
-                    }
-                    for (idx, (answer_id, label)) in sel.choices.iter().enumerate() {
-                        let prefix = if idx == sel.selected { "> " } else { "  " };
-                        if ui.button(format!("{prefix}{label}")) {
-                            chosen_answer = Some(*answer_id);
+            let (drawn_native, native_choice) = self.system_ui.draw_select_box(
+                ui,
+                &self.asset_loader,
+                sel.prompt.as_str(),
+                &sel.choices,
+                &mut sel.selected,
+            );
+            if drawn_native {
+                if let Some(ans) = native_choice {
+                    chosen_answer = Some(ans);
+                }
+            } else {
+                let (origin, box_size) = calc_43_box(ui);
+                let width = box_size[0] * 0.65;
+                let height = box_size[1] * 0.30;
+                let pos = [
+                    origin[0] + (box_size[0] - width) * 0.5,
+                    origin[1] + (box_size[1] - height) * 0.5,
+                ];
+                let bg = ui.push_style_color(imgui::StyleColor::WindowBg, [0.06, 0.08, 0.14, 0.90]);
+                ui.window("select_msg")
+                    .position(pos, imgui::Condition::Always)
+                    .size([width, height], imgui::Condition::Always)
+                    .movable(false)
+                    .resizable(false)
+                    .collapsible(false)
+                    .title_bar(false)
+                    .build(|| {
+                        if !sel.prompt.is_empty() {
+                            ui.text_wrapped(sel.prompt.as_str());
+                            ui.separator();
                         }
-                    }
-                });
-            bg.pop();
+                        for (idx, (answer_id, label)) in sel.choices.iter().enumerate() {
+                            let prefix = if idx == sel.selected { "> " } else { "  " };
+                            if ui.button(format!("{prefix}{label}")) {
+                                chosen_answer = Some(*answer_id);
+                            }
+                        }
+                    });
+                bg.pop();
+            }
         }
 
         if let Some(answer) = chosen_answer {

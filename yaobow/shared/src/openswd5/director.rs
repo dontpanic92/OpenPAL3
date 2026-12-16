@@ -20,9 +20,11 @@ use crate::scripting::lua50_32::{Lua5032Vm, LuaValue};
 use super::{
     asset_loader::AssetLoader,
     scripting::{RESERVED_GLOBAL_NAMES, SWD5Context, create_lua_vm},
+    system_ui::{SystemUiAction, SystemUiMode},
 };
 
 pub struct OpenSWD5Director {
+    asset_loader: Rc<AssetLoader>,
     vm: RefCell<Lua5032Vm<SWD5Context>>,
     vm_finished: Cell<bool>,
     context: Rc<RefCell<SWD5Context>>,
@@ -58,12 +60,21 @@ impl OpenSWD5Director {
         let vm = create_lua_vm(&asset_loader, context.clone()).unwrap();
 
         Self {
+            asset_loader,
             vm: RefCell::new(vm),
             vm_finished: Cell::new(false),
             context,
             control: FreeViewController::new(input),
             #[cfg(feature = "agent")]
             agent_bridge,
+        }
+    }
+
+    pub fn reset_to_title(&self) {
+        self.context.borrow_mut().reset_to_title();
+        if let Ok(fresh_vm) = create_lua_vm(&self.asset_loader, self.context.clone()) {
+            *self.vm.borrow_mut() = fresh_vm;
+            self.vm_finished.set(false);
         }
     }
 
@@ -139,7 +150,22 @@ impl IDirectorImpl for OpenSWD5Director {
         #[cfg(not(feature = "agent"))]
         let (advance, effective_dt) = (true, delta_sec);
 
-        self.context.borrow_mut().update(effective_dt);
+        let ui_action = self.context.borrow_mut().update(effective_dt);
+        match ui_action {
+            SystemUiAction::None => {}
+            SystemUiAction::StartNewGame => {}
+            SystemUiAction::ReturnToTitle => {
+                self.reset_to_title();
+                return None;
+            }
+            SystemUiAction::ExitApp => {
+                std::process::exit(0);
+            }
+        }
+
+        if self.context.borrow().system_ui_mode() != SystemUiMode::InGame {
+            return None;
+        }
 
         // Fast-forward: collapse any pending sleep / message wait so
         // the VM resumes this frame.
