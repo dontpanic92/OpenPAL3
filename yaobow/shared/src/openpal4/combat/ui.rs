@@ -296,14 +296,26 @@ impl CombatChromeAtlas {
     ) {
         let cw = cw.min((x1 - x0) * 0.45);
         let ch = ch.min((y1 - y0) * 0.45);
-        self.draw(
+        if !self.draw(
             ui,
             &format!("{prefix}9"),
             x0 + cw,
             y0 + ch,
             x1 - cw,
             y1 - ch,
-        );
+        ) {
+            // Handle PAL4's native imageset typo `guaiwuxuantingkuan9` (missing trailing 'g').
+            if let Some(trimmed) = prefix.strip_suffix('g') {
+                self.draw(
+                    ui,
+                    &format!("{trimmed}9"),
+                    x0 + cw,
+                    y0 + ch,
+                    x1 - cw,
+                    y1 - ch,
+                );
+            }
+        }
         self.draw(ui, &format!("{prefix}1"), x0, y0, x0 + cw, y0 + ch);
         self.draw(ui, &format!("{prefix}2"), x0 + cw, y0, x1 - cw, y0 + ch);
         self.draw(ui, &format!("{prefix}3"), x1 - cw, y0, x1, y0 + ch);
@@ -492,13 +504,14 @@ pub fn render_combat_hud(
         );
     }
 
-    // 1. Top ATB Timeline Bar & Encounter Badge (hidden during settlement modal)
+    // 1. Top ATB Timeline Bar & Native Monster Counter (`CombatMainWindow.xml`: `guai`, `X`, `guaishuliang`)
     if !ending {
         render_atb_bar(
             ui,
             sim,
             hud.portraits.as_ref(),
             hud.chrome.as_ref(),
+            hud.role_hp_dec.as_ref(),
             hud.layouts.as_ref(),
             w,
             h,
@@ -571,6 +584,7 @@ pub fn render_combat_hud(
             ui,
             sim,
             pres,
+            hud.chrome.as_ref(),
             hud.status_icons.as_ref(),
             w,
             h,
@@ -787,10 +801,10 @@ pub fn render_combat_hud(
                 action = render_command_panel(ui, sim, state, actor_id, w, h, mx, my, clicked, hud);
             }
         } else {
-            // Compact status pill showing Auto/Quick controls at top-left so it never
-            // overlaps `CombatRoleState.xml`'s bottom-left `mingzikuang1`.
-            let px = 12.0;
-            let py = 12.0;
+            // Compact status pill showing Auto/Quick controls beside `CombatMainWindow.xml`'s
+            // top-left `guai × N` monster counter so it never overlaps native HUD widgets.
+            let px = (104.0 * (w / 800.0)).max(108.0);
+            let py = 10.0;
             let auto_label = if sim.config.auto_fight {
                 "自动: 开 [A]"
             } else {
@@ -893,10 +907,30 @@ fn render_atb_bar(
     sim: &BattleSimulation,
     portraits: Option<&CombatPortraitAtlas>,
     chrome: Option<&CombatChromeAtlas>,
+    role_hp_dec: Option<&CombatChromeAtlas>,
     layouts: Option<&CombatCeguiLayouts>,
     w: f32,
     h: f32,
 ) {
+    // Native top-left monster count badge (`CombatMainWindow.xml`: `guai`, `X`, `guaishuliang`).
+    let alive_enemies = sim
+        .combatants
+        .iter()
+        .filter(|c| c.side == CombatSide::Enemy && c.alive())
+        .count();
+    if let Some(mw) = layouts.and_then(|l| l.main_window.as_ref()) {
+        draw_named_widget(ui, mw, "guai", w, h, CeguiButtonState::Normal, 1.0);
+        draw_named_widget(ui, mw, "X", w, h, CeguiButtonState::Normal, 1.0);
+        if let Some(cr) = find_window_rect(mw, "guaishuliang", w, h) {
+            let count_str = alive_enemies.to_string();
+            let drew_digits = role_hp_dec
+                .is_some_and(|atlas| atlas.draw_bitmap_digits(ui, &count_str, cr.x, cr.y, cr.h.min(28.0)));
+            if !drew_digits {
+                ui.text_at_size(cr.x, cr.y + 4.0, 18.0, 0.98, 0.95, 0.80, 1.0, &count_str);
+            }
+        }
+    }
+
     let layout_rail = layouts.and_then(|l| l.main_window.as_ref()).and_then(|mw| {
         draw_named_widget(
             ui,
@@ -1005,6 +1039,7 @@ fn render_world_enemy_labels(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     pres: &CombatPresentation,
+    chrome: Option<&CombatChromeAtlas>,
     status_icons: Option<&CombatChromeAtlas>,
     w: f32,
     h: f32,
@@ -1017,8 +1052,8 @@ fn render_world_enemy_labels(
 ) -> (Option<CombatantId>, Option<CombatantId>) {
     let mut hovered_id = None;
     let mut clicked_id = None;
-    let label_w = 116.0_f32;
-    let label_h = 30.0_f32;
+    let label_w = 132.0_f32;
+    let label_h = 46.0_f32;
 
     for c in sim
         .combatants
@@ -1047,36 +1082,33 @@ fn render_world_enemy_labels(
             }
         }
 
-        // Original PAL4 (`CombatMainWindow.xml` `PanelMonsterInfo` / `guaiwuxuantingkuan9`):
-        // enemy nameplate + HP bar appear only on hover or during target selection.
+        // Original PAL4 (`CombatMainWindow.xml` `PanelMonsterInfo` / `guaiwuxuantingkuang1..8`
+        // + `guaiwuxuantingkuan9`): enemy hover info panel appears on hover or target selection.
         if is_highlighted || target_mode {
-            let bg_a = if is_highlighted { 0.84 } else { 0.62 };
-            ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, bg_a);
-            let (br, bg, bb, ba) = if is_highlighted {
-                (1.0, 0.84, 0.25, 0.98)
+            if let Some(ch) = chrome {
+                ch.draw_nine_slice(ui, x0, y0, x1, y1, "guaiwuxuantingkuang", 11.0, 9.0);
             } else {
-                (0.75, 0.58, 0.22, 0.65)
-            };
-            ui.fill_rect(x0, y0, x1, y0 + 1.5, br, bg, bb, ba);
-            ui.fill_rect(x0, y1 - 1.5, x1, y1, br, bg, bb, ba);
+                let bg_a = if is_highlighted { 0.84 } else { 0.62 };
+                ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, bg_a);
+            }
             if is_highlighted {
                 ui.text_at_size(cx - 6.0, y0 - 16.0, 14.0, 1.0, 0.88, 0.28, 1.0, "▼");
             }
 
-            // Enemy name + boss star.
+            // Enemy name + boss star (`EditMonsterInfo` NormalTextColour = #FBFFD8).
             let title = if c.is_boss {
                 format!("★{}", c.name)
             } else {
                 c.name.clone()
             };
-            ui.text_at_small(x0 + 5.0, y0 + 3.0, 0.98, 0.92, 0.82, 1.0, &title);
+            ui.text_at_small(x0 + 10.0, y0 + 7.0, 0.984, 1.0, 0.847, 1.0, &title);
 
-            // Compact HP bar.
+            // Compact HP bar + numeric readout inside `PanelMonsterInfo`.
             let hp_pct = (c.hp as f32 / c.stats.max_hp.max(1) as f32).clamp(0.0, 1.0);
-            let bx0 = x0 + 5.0;
-            let bx1 = x1 - 5.0;
-            let by0 = y0 + 19.0;
-            let by1 = y0 + 25.0;
+            let bx0 = x0 + 10.0;
+            let bx1 = x1 - 10.0;
+            let by0 = y0 + 25.0;
+            let by1 = y0 + 31.0;
             ui.fill_rect(bx0, by0, bx1, by1, 0.16, 0.06, 0.08, 0.95);
             ui.fill_rect(
                 bx0,
@@ -1087,6 +1119,16 @@ fn render_world_enemy_labels(
                 0.22,
                 0.22,
                 0.98,
+            );
+            ui.text_at_size(
+                bx0,
+                by1 + 2.0,
+                11.0,
+                0.94,
+                0.96,
+                0.82,
+                0.95,
+                &format!("精 {}/{}", c.hp.max(0), c.stats.max_hp.max(1)),
             );
         }
 
@@ -1311,7 +1353,10 @@ fn render_party_cards(
                     (Some(3), _) => Some("zhandouziying"),
                     _ => None,
                 };
-                let bw = ir.h * (119.0 / 138.0);
+                // Scale bust width in the same 800x600 -> (w, h) horizontal space as
+                // `zhangdoukuang` (`touxiangkuang`, width 119/198 of `ImageRole{slot}`) so
+                // the portrait centers cleanly inside the cyan ring on 16:9 as well as 4:3.
+                let bw = ir.w * (119.0 / 198.0);
                 let drew_bust = bust_name.zip(bust_portraits).is_some_and(|(name, atlas)| {
                     atlas.draw(ui, name, ir.x, ir.y, ir.x + bw, ir.y + ir.h)
                 });
