@@ -3154,6 +3154,8 @@ impl BattleUi {
                             BattleUiCommand::Defend { .. }
                                 | BattleUiCommand::Flee { .. }
                                 | BattleUiCommand::MagicSword { .. }
+                                | BattleUiCommand::FiveWheelPetal { .. }
+                                | BattleUiCommand::FiveWheelTransform { .. }
                                 | BattleUiCommand::SetAi { .. }
                                 | BattleUiCommand::SetProtect { .. }
                         )

@@ -3294,3 +3294,63 @@ fn pal3a_check_ground_effect_grants_water_mp_regen_and_elemental_1_round_buffs()
         assert_eq!(b2.actor(0).unwrap().stat_modifiers.remaining[stat_index], 4);
     }
 }
+
+#[test]
+fn pal3a_transformed_slot2_scales_spell_output_by_1_5x() {
+    let mut spell = fileformats::pal3::gdb::MagicDefinition::default();
+    spell.id = 4801;
+    spell.name = "Flame".to_owned();
+    spell.kind = 2;
+    spell.target_mode = 3;
+    spell.mp_cost = 10;
+    spell.prerequisite = -1;
+    spell.resource_amounts[0] = -100;
+    spell.usable_by = [true; 5];
+    spell.elements[1] = true;
+
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[],
+        &[spell],
+        &[],
+    );
+
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut wpx = actor();
+    wpx.vitals.maximum.hp = 500;
+    wpx.vitals.current.hp = 500;
+    wpx.vitals.maximum.mp = 200;
+    wpx.vitals.current.mp = 200;
+    actors[2] = Some(wpx);
+
+    let mut enemy = actor();
+    enemy.vitals.maximum.hp = 1000;
+    enemy.vitals.current.hp = 1000;
+    actors[5] = Some(enemy);
+
+    let mut magic = MagicState::default();
+    magic.learn(2, 4801, &data);
+
+    let mut base =
+        BattleState::new(actors.clone(), Opening::PartyReady, 17, 0).with_party_magic(magic.clone());
+    base.set_game(crate::GameType::PAL3A);
+    let base_res = base
+        .resolve_player_spell(2, 4801, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    let base_delta = base_res.targets[0].hp_change;
+
+    let mut transformed = BattleState::new(actors, Opening::PartyReady, 17, 0).with_party_magic(magic);
+    transformed.set_game(crate::GameType::PAL3A);
+    transformed.actors[2].as_mut().unwrap().transformed = true;
+    let tf_res = transformed
+        .resolve_player_spell(2, 4801, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    let tf_delta = tf_res.targets[0].hp_change;
+
+    assert!(base_delta < 0);
+    assert_eq!(
+        tf_delta,
+        super::native_integer((f64::from(base_delta) * f64::from(1.5_f32)) as f32)
+    );
+}
+

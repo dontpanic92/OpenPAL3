@@ -3455,6 +3455,16 @@ impl BattleState {
                         }
                     }
                 }
+                // Native PAL3A `0x4eafde..0x4eb00a`: transformed slot 2 (Wang Pengxu)
+                // scales spell HP effect by 1.5x (`fmul [0x5586a8=1.5f]; fistp`).
+                if self.game == crate::GameType::PAL3A
+                    && source == 2
+                    && self.actors[2]
+                        .as_ref()
+                        .is_some_and(|actor| actor.transformed)
+                {
+                    delta = super::native_integer((f64::from(delta) * f64::from(1.5_f32)) as f32);
+                }
                 self.apply_hp_with_notices(target, delta, source as i32, visible[target], publish)
             } else {
                 0
