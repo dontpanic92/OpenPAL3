@@ -459,6 +459,21 @@ impl CombatPresentation {
                     death_hide_timer: 0.0,
                 },
             );
+
+            // Original PAL4 (`pal4_dump.exe` 0x52ce48) attaches EFF20..EFF24 on specific monsters.
+            if let Some(mid) = c.monster_id {
+                let special_eft = match mid {
+                    2592 => Some("EFF20"),
+                    2603 => Some("EFF21"),
+                    2604 => Some("EFF22"),
+                    2605 => Some("EFF23"),
+                    2606 => Some("EFF24"),
+                    _ => None,
+                };
+                if let Some(eft_name) = special_eft {
+                    self.play_authored_eft(eft_name, c.id, Some(c.id));
+                }
+            }
         }
     }
 
@@ -469,6 +484,7 @@ impl CombatPresentation {
         catalog: &CombatCatalog,
     ) {
         let mut last_spell_caster: Option<CombatantId> = None;
+        let mut last_cure_item_used = false;
         for ev in events {
             match ev {
                 CombatEvent::WaveStarted {
@@ -484,6 +500,16 @@ impl CombatPresentation {
                     }
                     self.actors.retain(|_, a| a.side != CombatSide::Enemy);
                     self.spawn_side_actors(sim, CombatSide::Enemy);
+                    // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when reinforcement monsters join stage.
+                    let enemy_ids: Vec<CombatantId> = sim
+                        .combatants
+                        .iter()
+                        .filter(|c| c.side == CombatSide::Enemy && c.alive())
+                        .map(|c| c.id)
+                        .collect();
+                    for eid in enemy_ids {
+                        self.play_authored_eft("EFF7", eid, Some(eid));
+                    }
                     self.action_banner =
                         Some((format!("连战 Wave {}/{}", wave_index, total_waves), 2.0));
                     self.cam_focus_timer = 0.0;
@@ -570,7 +596,20 @@ impl CombatPresentation {
                             sim,
                         );
                         if *crit {
+                            // Original PAL4 `ae_critical_attack` (`0x53d300`) plays `EFF3.eft`.
+                            self.play_authored_eft(
+                                "EFF3",
+                                effective_target,
+                                Some(effective_target),
+                            );
                             self.screen_flash = Some(([1.0, 0.85, 0.35, 0.28], 0.18));
+                        } else if *blocked {
+                            // Original PAL4 `ae_fend_offed` (`0x53d230`) plays `EFF4.eft`.
+                            self.play_authored_eft(
+                                "EFF4",
+                                effective_target,
+                                Some(effective_target),
+                            );
                         }
                     }
                 }
@@ -735,6 +774,7 @@ impl CombatPresentation {
                         .properties
                         .get(item_id)
                         .is_some_and(|p| p.category == 1);
+                    last_cure_item_used = !is_throw;
                     let item_clip = if is_throw { "Z09" } else { "Z08" };
                     self.play_actor_clip(*actor, item_clip, Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA09", "WA10"]);
@@ -767,6 +807,10 @@ impl CombatPresentation {
                         });
                         if revived {
                             self.play_actor_clip(*target, "Z11", Pal4ActorAnimationConfig::OneTime);
+                        }
+                        if last_cure_item_used {
+                            // Original PAL4 `PropertyActionTask` (`0x55ce6c`) plays `EFF13.eft` on item heal target.
+                            self.play_authored_eft("EFF13", *target, Some(*target));
                         }
                         self.push_popup(*target, format!("+{}", delta), PopupKind::Heal, sim);
                         self.push_vfx(
@@ -818,6 +862,9 @@ impl CombatPresentation {
                 }
                 CombatEvent::MpChanged { target, delta, .. } => {
                     if *delta > 0 {
+                        if last_cure_item_used {
+                            self.play_authored_eft("EFF13", *target, Some(*target));
+                        }
                         self.push_popup(*target, format!("+{}", delta), PopupKind::MpHeal, sim);
                     }
                 }
@@ -852,6 +899,15 @@ impl CombatPresentation {
                 CombatEvent::FleeAttempt { actor, succeeded } => {
                     self.play_actor_clip(*actor, "Z12", Pal4ActorAnimationConfig::OneTime);
                     self.play_sfx_first(&["WA12", "WA10"]);
+                    if *succeeded
+                        && self
+                            .actors
+                            .get(actor)
+                            .is_some_and(|v| v.side == CombatSide::Enemy)
+                    {
+                        // Original PAL4 `ae_fleed` (`0x53d470`) plays `EFF6.eft` when an enemy flees.
+                        self.play_authored_eft("EFF6", *actor, Some(*actor));
+                    }
                     let msg = if *succeeded {
                         "逃跑成功!"
                     } else {
@@ -889,6 +945,8 @@ impl CombatPresentation {
                         1.1,
                     );
                     for &sid in spawned_ids {
+                        // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when a monster joins stage.
+                        self.play_authored_eft("EFF7", sid, Some(sid));
                         self.push_vfx(
                             sid,
                             VfxKind::StatusPulse,
