@@ -7,7 +7,7 @@ use crate::openpal4::gameplay::SkillDefinition;
 
 use super::battle::{BattleSimulation, MAX_ENEMIES};
 use super::catalog::PrizeCategory;
-use super::formulas::{initial_atb_progress, magic_damage, roll_hit, skill_physical_damage};
+use super::formulas::{initial_atb_progress, magic_damage, skill_physical_damage};
 use super::state::{
     ActiveStatus, BattleOutcome, BattlePhase, CombatEvent, CombatSide, Combatant, CombatantId,
     StatusKind,
@@ -697,18 +697,6 @@ fn execute_single_skill(
                 if !tgt.alive() || !sim.rng.chance(prob) {
                     continue;
                 }
-                if !roll_hit(
-                    &sim.catalog.formulas,
-                    caster.stats.level,
-                    caster.effective_speed(),
-                    caster.effective_additional_hitting(),
-                    tgt.stats.level,
-                    tgt.effective_speed(),
-                    hit_extra,
-                    &mut sim.rng,
-                ) {
-                    continue;
-                }
                 if tgt.has_status(StatusKind::ImmuneMagic) {
                     continue;
                 }
@@ -736,16 +724,10 @@ fn execute_single_skill(
                         }
                     }
                 } else if tgt.has_status(StatusKind::ReflectMagic) {
-                    let died = sim.apply_damage(caster_id, out.target_damage, Some(tid), events);
-                    if depth == 0 && !died && out.target_damage > 0 {
-                        sim.fire_magic_hit_triggers(tid, caster_id, elem, events);
-                    }
+                    sim.apply_damage(caster_id, out.target_damage, Some(tid), events);
                 } else {
-                    let died = sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
+                    sim.apply_damage(tid, out.target_damage, Some(caster_id), events);
                     total_reflect = total_reflect.saturating_add(out.reflect_damage);
-                    if depth == 0 && !died && out.target_damage > 0 {
-                        sim.fire_magic_hit_triggers(caster_id, tid, elem, events);
-                    }
                 }
 
                 // Splash to horizontal formation neighbors (`pal4_dump.exe` `0x57f8dd..0x57fa39`,

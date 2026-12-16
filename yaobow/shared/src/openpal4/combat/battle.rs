@@ -1348,14 +1348,59 @@ impl BattleSimulation {
             .get(&magic_id)
             .map(|m| m.hit_extra)
             .unwrap_or(0.0);
-        self.apply_skill_chain(
-            caster_id,
-            magic.attached_skill,
-            Some(magic.element),
-            hit_extra,
-            &targets,
-            events,
-        );
+        // `pal4_dump.exe` `cbMagicAction` (`0x558540..0x5586a4`):
+        // per-target flow checks `canBeTargeted` (`Conceal`), skips self for offensive magics
+        // (`target == 2 || 4`), performs cross-team `roll_hit` (`0x57cc00`) before `attached_skill`
+        // (and skips `attached_skill` + triggers on miss), executes `attached_skill`, then fires
+        // `ESTT_HITTED_BY_MAGIC` + `ESTT_HITTED_BY_<ELEMENT>` (`0x558620`) and (when offensive)
+        // `ESTT_HITTED_AND_REACT` (`12`). Does NOT skip dead targets here so revive magics work.
+        let offensive = matches!(magic.target, 2 | 4);
+        for tid in targets {
+            let Some(tgt) = self.combatant(tid).cloned() else {
+                continue;
+            };
+            if tgt.has_status(StatusKind::Conceal) {
+                continue;
+            }
+            if offensive && tid == caster_id {
+                continue;
+            }
+            if caster.side != tgt.side
+                && !roll_hit(
+                    &self.catalog.formulas,
+                    caster.stats.level,
+                    caster.effective_speed(),
+                    caster.effective_additional_hitting(),
+                    tgt.stats.level,
+                    tgt.effective_speed(),
+                    hit_extra,
+                    &mut self.rng,
+                )
+            {
+                events.push(CombatEvent::AttackPerformed {
+                    attacker: caster_id,
+                    target: tid,
+                    protected_by: None,
+                    hit: false,
+                    blocked: false,
+                    crit: false,
+                    damage: 0,
+                    reflect_damage: 0,
+                });
+                continue;
+            }
+            self.apply_skill_chain(
+                caster_id,
+                magic.attached_skill,
+                Some(magic.element),
+                hit_extra,
+                &[tid],
+                events,
+            );
+            if self.combatant(tid).map(|c| c.alive()).unwrap_or(false) {
+                self.fire_magic_hit_triggers(caster_id, tid, magic.element, offensive, events);
+            }
+        }
         Ok(())
     }
 
@@ -1397,15 +1442,39 @@ impl BattleSimulation {
         });
 
         let targets = self.expand_targets(caster_id, target);
+        // `pal4_dump.exe` `cbStuntAction` (`0x55b180..0x55b210`):
+        // per-target flow checks `canBeTargeted` (`Conceal`) and `alive()` (`0x52df90`),
+        // skips self for offensive stunts (`target == 2 || 4`), executes `attached_skill` with
+        // no `roll_hit` miss check, and fires `ESTT_HITTED_AND_REACT` (`12`) when offensive.
+        let offensive = matches!(stunt.target, 2 | 4);
         if let Some(meta) = meta {
-            self.apply_skill_chain(
-                caster_id,
-                meta.attached_skill,
-                None,
-                meta.hit_extra,
-                &targets,
-                events,
-            );
+            for tid in targets {
+                let Some(tgt) = self.combatant(tid).cloned() else {
+                    continue;
+                };
+                if !tgt.alive() || tgt.has_status(StatusKind::Conceal) {
+                    continue;
+                }
+                if offensive && tid == caster_id {
+                    continue;
+                }
+                self.apply_skill_chain(
+                    caster_id,
+                    meta.attached_skill,
+                    None,
+                    meta.hit_extra,
+                    &[tid],
+                    events,
+                );
+                if offensive && self.combatant(tid).map(|c| c.alive()).unwrap_or(false) {
+                    self.fire_triggers_for(
+                        tid,
+                        super::skills::ESTT_HITTED_AND_REACT,
+                        caster_id,
+                        events,
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -1671,14 +1740,15 @@ impl BattleSimulation {
         }
     }
 
-    /// Fires magic-hit reactive triggers on `target_id` after taking non-lethal elemental magic
-    /// damage from `caster_id`: `ESTT_HITTED_BY_MAGIC` (0), `ESTT_HITTED_BY_<ELEMENT>` (7..=11),
-    /// `ESTT_HITTED` (3), and `ESTT_HITTED_AND_REACT` (12).
+    /// Fires magic-hit reactive triggers on `target_id` after a magic resolves against it
+    /// (`pal4_dump.exe` `0x558620` + `0x5585df..0x558611`): `ESTT_HITTED_BY_MAGIC` (0),
+    /// `ESTT_HITTED_BY_<ELEMENT>` (7..=11), and (when offensive) `ESTT_HITTED_AND_REACT` (12).
     pub(super) fn fire_magic_hit_triggers(
         &mut self,
         caster_id: CombatantId,
         target_id: CombatantId,
         element: usize,
+        offensive: bool,
         events: &mut Vec<CombatEvent>,
     ) {
         self.fire_triggers_for(
@@ -1690,13 +1760,14 @@ impl BattleSimulation {
         if let Some(elem_trigger) = super::skills::hitted_by_element_trigger(element) {
             self.fire_triggers_for(target_id, elem_trigger, target_id, events);
         }
-        self.fire_triggers_for(target_id, super::skills::ESTT_HITTED, target_id, events);
-        self.fire_triggers_for(
-            target_id,
-            super::skills::ESTT_HITTED_AND_REACT,
-            caster_id,
-            events,
-        );
+        if offensive {
+            self.fire_triggers_for(
+                target_id,
+                super::skills::ESTT_HITTED_AND_REACT,
+                caster_id,
+                events,
+            );
+        }
     }
 }
 
@@ -2765,5 +2836,213 @@ mod tests {
         assert_eq!(sim_aoe.combatant(1).unwrap().rage, 0);
         assert_eq!(sim_aoe.combatant(2).unwrap().rage, 0);
         assert_eq!(sim_aoe.combatant(3).unwrap().rage, 0);
+    }
+
+    #[test]
+    fn magic_and_stunt_hit_conceal_and_triggers_match_binary() {
+        use crate::openpal4::combat::catalog::{CombatMagicMeta, CombatStuntMeta};
+        use crate::openpal4::combat::skills::{
+            ESTT_HITTED_AND_REACT, ESTT_HITTED_BY_FIRE, ESTT_HITTED_BY_MAGIC, ESTT_USE,
+        };
+        use crate::openpal4::combat::state::ActiveStatus;
+        use crate::openpal4::gameplay::{MagicDefinition, StuntDefinition};
+
+        let mut gameplay = GameplayCatalog::default();
+        // Non-9116 offensive fire magic (attached_skill 8001 = 9118 -20 HP):
+        // must still roll hit at action level, skip Conceal, and fire ESTT_HITTED_BY_MAGIC +
+        // ESTT_HITTED_BY_FIRE + ESTT_HITTED_AND_REACT.
+        gameplay.skills.insert(
+            8001,
+            make_skill(
+                ESTT_USE,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -20.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // Trigger 0 (ESTT_HITTED_BY_MAGIC): +10 HP to target
+        gameplay.skills.insert(
+            8002,
+            make_skill(
+                ESTT_HITTED_BY_MAGIC,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, 10.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // Trigger 8 (ESTT_HITTED_BY_FIRE): +5 MP to target (`stat_code == 6` is MP)
+        gameplay.skills.insert(
+            8003,
+            make_skill(
+                ESTT_HITTED_BY_FIRE,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 6.0, 5.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        // Trigger 12 (ESTT_HITTED_AND_REACT): -15 HP retaliation against caster
+        gameplay.skills.insert(
+            8004,
+            make_skill(
+                ESTT_HITTED_AND_REACT,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -15.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+
+        gameplay.magics.insert(
+            901,
+            MagicDefinition {
+                id: 901,
+                name: "TestFireDebuff".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 1, // Fire
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 8001,
+                consumed_mp: 0,
+                target: 4, // All Enemies (offensive)
+                ai_cmd_type: 0,
+            },
+        );
+        gameplay.magics.insert(
+            902,
+            MagicDefinition {
+                id: 902,
+                name: "TestGuaranteedMiss".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                element: 1,
+                need_total_used_point: 0,
+                need_point: 0,
+                parent_magic: 0,
+                attached_skill: 8001,
+                consumed_mp: 0,
+                target: 2, // Single Enemy (offensive)
+                ai_cmd_type: 0,
+            },
+        );
+        gameplay.stunts.insert(
+            951,
+            StuntDefinition {
+                id: 951,
+                name: "TestOffensiveStunt".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [0; 4],
+                consumed_rage: 0,
+                ai_cmd_type: 0,
+                target: 2, // Single Enemy (offensive)
+            },
+        );
+
+        let mut catalog = CombatCatalog::default();
+        catalog.magic_meta.insert(
+            901,
+            CombatMagicMeta {
+                hit_extra: 10.0, // guaranteed hit
+                ..Default::default()
+            },
+        );
+        catalog.magic_meta.insert(
+            902,
+            CombatMagicMeta {
+                hit_extra: -10.0, // guaranteed miss
+                ..Default::default()
+            },
+        );
+        catalog.stunt_meta.insert(
+            951,
+            CombatStuntMeta {
+                attached_skill: 8001,
+                hit_extra: -10.0, // Stunt must NOT roll miss (0x55b180)
+                ..Default::default()
+            },
+        );
+
+        let caster = make_combatant(0, CombatSide::Player, 50, 500, 50);
+        let mut target = make_combatant(1, CombatSide::Enemy, 10, 500, 20);
+        target.mp = 100;
+        target.stats.max_mp = 200;
+        target.equip_skills = vec![8002, 8003, 8004];
+        let mut concealed = make_combatant(2, CombatSide::Enemy, 10, 500, 20);
+        concealed.statuses.push(ActiveStatus {
+            skill_id: 1,
+            status_id: 15,
+            mutex_id: 0,
+            kind: StatusKind::Conceal,
+            remaining_turns: 2,
+            ..Default::default()
+        });
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            Rc::new(catalog),
+            vec![caster, target, concealed],
+            BattleConfig::default(),
+        );
+
+        // 1) Offensive non-9116 AoE magic: skips Conceal enemy 2; hits enemy 1 (-20 HP),
+        //    fires ESTT_HITTED_BY_MAGIC (+10 HP), ESTT_HITTED_BY_FIRE (+5 MP), and
+        //    ESTT_HITTED_AND_REACT (-15 HP on caster).
+        let mut events = Vec::new();
+        sim.resolve_magic(0, 901, CombatTarget::AllEnemies, &mut events)
+            .unwrap();
+        assert_eq!(sim.combatant(2).unwrap().hp, 500, "Conceal skips magic");
+        assert_eq!(sim.combatant(1).unwrap().hp, 490, "-20 + 10 = -10 HP");
+        assert_eq!(sim.combatant(1).unwrap().mp, 105, "+5 MP from fire trigger");
+        assert_eq!(
+            sim.combatant(0).unwrap().hp,
+            485,
+            "-15 HP from ESTT_HITTED_AND_REACT"
+        );
+
+        // 2) Guaranteed-miss magic skips attached_skill AND all triggers, emitting miss.
+        events.clear();
+        sim.resolve_magic(0, 902, CombatTarget::Single(1), &mut events)
+            .unwrap();
+        assert_eq!(sim.combatant(1).unwrap().hp, 490);
+        assert_eq!(sim.combatant(1).unwrap().mp, 105);
+        assert_eq!(sim.combatant(0).unwrap().hp, 485);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::AttackPerformed {
+                attacker: 0,
+                target: 1,
+                hit: false,
+                ..
+            }
+        )));
+
+        // 3) Offensive stunt ignores hit_extra=-10.0 (never misses), skips Conceal,
+        //    does NOT fire ESTT_HITTED_BY_MAGIC, and DOES fire ESTT_HITTED_AND_REACT.
+        events.clear();
+        sim.resolve_stunt(0, 951, CombatTarget::Single(2), &mut events)
+            .unwrap();
+        assert_eq!(sim.combatant(2).unwrap().hp, 500, "Conceal skips stunt");
+        sim.resolve_stunt(0, 951, CombatTarget::Single(1), &mut events)
+            .unwrap();
+        assert_eq!(
+            sim.combatant(1).unwrap().hp,
+            470,
+            "-20 HP, no magic trigger"
+        );
+        assert_eq!(
+            sim.combatant(1).unwrap().mp,
+            105,
+            "no fire trigger on stunt"
+        );
+        assert_eq!(
+            sim.combatant(0).unwrap().hp,
+            470,
+            "-15 HP from ESTT_HITTED_AND_REACT on offensive stunt"
+        );
     }
 }
