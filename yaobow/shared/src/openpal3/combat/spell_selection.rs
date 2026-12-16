@@ -7,14 +7,64 @@ use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
 use super::{battle::BattleState, magic::SpellTargets, timeline::ACTOR_SLOTS};
 
 pub(super) const PANEL: [f32; 4] = [2., 278., 251., 484.];
+/// Native PAL3A `0x50cf69..0x50cfaa` (`0x5ec078..0x5ec07c`): `249x226` at `(2, 258)`.
+pub(super) const PANEL_PAL3A: [f32; 4] = [2., 258., 251., 484.];
 pub(super) const LIST: [f32; 4] = [39., 78., 241., 175.];
+/// Native PAL3A `0x5ec080..0x5ec08c`: `214x119` at `(39, 78)`.
+pub(super) const LIST_PAL3A: [f32; 4] = [39., 78., 253., 197.];
 pub(super) const TABS: [&str; 6] = ["water", "fire", "thunder", "wind", "earth", "double"];
 // Native CBSkillList (0x517bd3..0x517beb, 0x51aeea..0x51af66): 256x256 panel, single 6-row list.
 pub(super) const SKILL_PANEL: [f32; 4] = [5., 237., 261., 493.];
 pub(super) const SKILL_LIST: [f32; 4] = [39., 110., 241., 226.];
+/// Native PAL3A `0x511c96..0x511cd3` (`0x5ec0c4..0x5ec0d0`): `208x136` at `(39, 92)`.
+pub(super) const SKILL_LIST_PAL3A: [f32; 4] = [39., 92., 247., 228.];
 // Native CBItemList (0x517af3, 0x519c50..0x51a250): 249x206 panel, 3 tabs, 5-row scrollable list.
 pub(super) const ITEM_PANEL: [f32; 4] = [6., 278., 255., 484.];
+/// Native PAL3A `0x50ce96..0x50ced7` (`0x5ec038..0x5ec03c`): `249x226` at `(6, 258)`.
+pub(super) const ITEM_PANEL_PAL3A: [f32; 4] = [6., 258., 255., 484.];
 pub(super) const ITEM_LIST: [f32; 4] = [39., 78., 241., 175.];
+/// Native PAL3A `0x5ec040..0x5ec04c`: `202x118` at `(39, 78)`.
+pub(super) const ITEM_LIST_PAL3A: [f32; 4] = [39., 78., 241., 196.];
+
+pub(super) fn panel_for_game(game: crate::GameType) -> [f32; 4] {
+    if game == crate::GameType::PAL3A {
+        PANEL_PAL3A
+    } else {
+        PANEL
+    }
+}
+
+pub(super) fn list_for_game(game: crate::GameType) -> [f32; 4] {
+    if game == crate::GameType::PAL3A {
+        LIST_PAL3A
+    } else {
+        LIST
+    }
+}
+
+pub(super) fn skill_list_for_game(game: crate::GameType) -> [f32; 4] {
+    if game == crate::GameType::PAL3A {
+        SKILL_LIST_PAL3A
+    } else {
+        SKILL_LIST
+    }
+}
+
+pub(super) fn item_panel_for_game(game: crate::GameType) -> [f32; 4] {
+    if game == crate::GameType::PAL3A {
+        ITEM_PANEL_PAL3A
+    } else {
+        ITEM_PANEL
+    }
+}
+
+pub(super) fn item_list_for_game(game: crate::GameType) -> [f32; 4] {
+    if game == crate::GameType::PAL3A {
+        ITEM_LIST_PAL3A
+    } else {
+        ITEM_LIST
+    }
+}
 pub(super) const ITEM_TABS: [&str; 3] = ["recover", "attack", "treasure"];
 pub(super) const ITEM_TAB_RECTS: [[f32; 4]; 3] = [
     [40., 27., 72., 59.],
@@ -93,31 +143,45 @@ pub(super) fn row_text_positions(row: usize) -> [[f32; 2]; 3] {
     [0., 96., 133.].map(|column| [LIST[0] + 10. + column, LIST[1] + 4. + row as f32 * 19.])
 }
 
-pub(super) fn selection_rect(row: usize) -> [f32; 4] {
+pub(super) fn visible_rows(list: [f32; 4]) -> usize {
+    (((list[3] - list[1]).max(19.) as usize) / 19).max(1)
+}
+
+pub(super) fn selection_rect_for_list(list: [f32; 4], row: usize) -> [f32; 4] {
+    let width = list[2] - list[0];
+    let height = list[3] - list[1];
     let top = 4. + row as f32 * 19.;
-    [6.5, top, 184.5, (top + 17.).min(97.)]
+    [6.5, top, width - 17.5, (top + 17.).min(height)]
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn selection_rect(row: usize) -> [f32; 4] {
+    selection_rect_for_list(LIST, row)
 }
 
 /// Native 0x51aeea..0x51af66: col 0 width 150 (name), col 1 width 43 (Qi cost), row height 19.
-pub(super) fn skill_row_text_positions(row: usize) -> [[f32; 2]; 2] {
-    [0., 150.].map(|column| {
-        [
-            SKILL_LIST[0] + 10. + column,
-            SKILL_LIST[1] + 4. + row as f32 * 19.,
-        ]
-    })
+pub(super) fn skill_row_text_positions_for_game(
+    game: crate::GameType,
+    row: usize,
+) -> [[f32; 2]; 2] {
+    let list = skill_list_for_game(game);
+    [0., 150.].map(|column| [list[0] + 10. + column, list[1] + 4. + row as f32 * 19.])
 }
 
-pub(super) fn skill_selection_rect(row: usize) -> [f32; 4] {
-    let top = 4. + row as f32 * 19.;
-    [6.5, top, 184.5, (top + 17.).min(116.)]
-}
-
-/// Native 0x51ae69..0x51ae9d: description static at (39, 219) with padding 8.
-pub(super) fn skill_description_glyphs(text: &str) -> Vec<super::ending_rewards::Glyph> {
+/// Native PAL3 `0x51ae69..0x51ae9d` (`[39, 219, 241, 259]`) vs PAL3A `0x50afc3..0x50afe2`,
+/// `0x511c14..0x511c24` (`[39, 225, 247, 264]`).
+pub(super) fn skill_description_glyphs_for_game(
+    game: crate::GameType,
+    text: &str,
+) -> Vec<super::ending_rewards::Glyph> {
+    let (y_shift, right) = if game == crate::GameType::PAL3A {
+        (6, 247)
+    } else {
+        (0, 241)
+    };
     let mut glyphs = Vec::new();
     let mut chars = text.chars();
-    let (mut x, mut y) = (47, 243);
+    let (mut x, mut y) = (47, 243 + y_shift);
     while let Some(ch) = chars.next() {
         if ch == '\\' {
             match chars.next() {
@@ -131,11 +195,11 @@ pub(super) fn skill_description_glyphs(text: &str) -> Vec<super::ending_rewards:
             continue;
         }
         let advance = if ch.is_ascii() { 8 } else { 16 };
-        if x + advance > 241 {
+        if x + advance > right {
             x = 47;
             y += 16;
         }
-        if y > 252 {
+        if y > 252 + y_shift {
             break;
         }
         glyphs.push(super::ending_rewards::Glyph {
@@ -157,11 +221,19 @@ pub(super) fn item_row_text_positions(row: usize) -> [[f32; 2]; 2] {
     })
 }
 
-/// Native 0x519d30..0x519d70: description static at [37, 170, 237, 210] with padding 8.
-pub(super) fn item_description_glyphs(text: &str) -> Vec<super::ending_rewards::Glyph> {
+/// Native PAL3 `0x519d30..0x519d70` (`[37, 170, 237, 210]`) vs PAL3A `0x5ec068..0x5ec074` (`[37, 196, 237, 236]`).
+pub(super) fn item_description_glyphs_for_game(
+    game: crate::GameType,
+    text: &str,
+) -> Vec<super::ending_rewards::Glyph> {
+    let y_shift = if game == crate::GameType::PAL3A {
+        26
+    } else {
+        0
+    };
     let mut glyphs = Vec::new();
     let mut chars = text.chars();
-    let (mut x, mut y) = (45, 194);
+    let (mut x, mut y) = (45, 194 + y_shift);
     while let Some(ch) = chars.next() {
         if ch == '\\' {
             match chars.next() {
@@ -179,7 +251,7 @@ pub(super) fn item_description_glyphs(text: &str) -> Vec<super::ending_rewards::
             x = 45;
             y += 16;
         }
-        if y > 202 {
+        if y > 202 + y_shift {
             break;
         }
         glyphs.push(super::ending_rewards::Glyph {
@@ -270,11 +342,24 @@ pub(super) fn item_rows_with_charges(
     rows
 }
 
-/// Native 442890/541210: font1, padding8 after [40,170], baseline coordinates.
+/// Native PAL3 `442890/541210` (`[40, 170]`) vs PAL3A `0x5ec0ac..0x5ec0b8` (`[40, 196]`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn description_glyphs(text: &str) -> Vec<super::ending_rewards::Glyph> {
+    description_glyphs_for_game(crate::GameType::PAL3, text)
+}
+
+pub(super) fn description_glyphs_for_game(
+    game: crate::GameType,
+    text: &str,
+) -> Vec<super::ending_rewards::Glyph> {
+    let y_shift = if game == crate::GameType::PAL3A {
+        26
+    } else {
+        0
+    };
     let mut glyphs = Vec::new();
     let mut chars = text.chars();
-    let (mut x, mut y) = (48, 194);
+    let (mut x, mut y) = (48, 194 + y_shift);
     while let Some(ch) = chars.next() {
         if ch == '\\' {
             match chars.next() {
@@ -292,7 +377,7 @@ pub(super) fn description_glyphs(text: &str) -> Vec<super::ending_rewards::Glyph
             x = 48;
             y += 16;
         }
-        if y > 198 {
+        if y > 198 + y_shift {
             break;
         }
         glyphs.push(super::ending_rewards::Glyph {

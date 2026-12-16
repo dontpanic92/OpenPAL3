@@ -199,6 +199,16 @@ pub(super) enum ProtectWindowAction {
 /// Native 0x517c43 (`CBAIWindow`) screen rect on the 800x600 canvas.
 pub(super) const AI_WINDOW_PANEL: [f32; 4] = [14., 316., 172., 474.];
 const AI_NAMEPLATE_RECT: [f32; 4] = [57., 31., 95., 47.];
+/// Native PAL3A `0x51218e..0x5121bf` (`0x5ec0fc..0x5ec108`): `49x16` at `(57, 31)` for 3-char names.
+const AI_NAMEPLATE_RECT_PAL3A: [f32; 4] = [57., 31., 106., 47.];
+
+pub(super) fn ai_nameplate_rect(game: GameType) -> [f32; 4] {
+    if game == GameType::PAL3A {
+        AI_NAMEPLATE_RECT_PAL3A
+    } else {
+        AI_NAMEPLATE_RECT
+    }
+}
 /// Native 0x51b32b..0x51b450 toggle rects relative to `AI_WINDOW_PANEL`
 /// (`0xd6` attack, `0xd7` item, `0xd8` skill, `0xd9` magic, `0xda` affirmative, `0xdb` ai).
 pub(super) const AI_TOGGLE_RECTS: [[f32; 4]; 6] = [
@@ -901,16 +911,20 @@ impl BattleUiSkin {
                     let Some(caption) = caption else {
                         continue;
                     };
+                    let banner = super::spell_name::banner_rect_for_game(self.game);
                     self.image(
                         ui,
                         &self.spell_names[side],
                         [
-                            origin[0] + 300. * scale,
-                            origin[1] + 30. * scale,
-                            origin[0] + 461. * scale,
-                            origin[1] + 87. * scale,
+                            origin[0] + banner[0] as f32 * scale,
+                            origin[1] + banner[1] as f32 * scale,
+                            origin[0] + banner[2] as f32 * scale,
+                            origin[1] + banner[3] as f32 * scale,
                         ],
-                        [161., 57.],
+                        [
+                            (banner[2] - banner[0]) as f32,
+                            (banner[3] - banner[1]) as f32,
+                        ],
                         u32::MAX,
                     );
                     let text: &str = match caption {
@@ -928,7 +942,7 @@ impl BattleUiSkin {
                             text
                         }
                     };
-                    for (glyph, position) in super::spell_name::glyphs(text) {
+                    for (glyph, position) in super::spell_name::glyphs_for_game(self.game, text) {
                         super::ui::draw_spell_text(
                             &glyph.to_string(),
                             [
@@ -1186,16 +1200,18 @@ impl BattleUiSkin {
         disabled_tab: Option<usize>,
     ) {
         let origin = ui.window_pos();
+        let panel = super::spell_selection::panel_for_game(self.game);
+        let size = [panel[2] - panel[0], panel[3] - panel[1]];
         self.image(
             ui,
             &self.spells.panel,
             [
                 origin[0],
                 origin[1],
-                origin[0] + 249. * scale,
-                origin[1] + 206. * scale,
+                origin[0] + size[0] * scale,
+                origin[1] + size[1] * scale,
             ],
-            [249., 206.],
+            size,
             u32::MAX,
         );
         for tab in 0..super::spell_selection::TABS.len() {
@@ -1224,7 +1240,7 @@ impl BattleUiSkin {
 
     pub(super) fn spell_scroll(&self, ui: &imgui::Ui, scale: f32, pieces: &[(usize, [i32; 4])]) {
         let origin = ui.window_pos();
-        let list = super::spell_selection::LIST;
+        let list = super::spell_selection::list_for_game(self.game);
         for &(image, rect) in pieces {
             self.image(
                 ui,
@@ -1242,9 +1258,18 @@ impl BattleUiSkin {
     }
 
     pub(super) fn spell_selection(&self, ui: &imgui::Ui, scale: f32, row: usize) {
+        let list = super::spell_selection::list_for_game(self.game);
+        self.list_selection(ui, scale, list, row);
+    }
+
+    pub(super) fn item_selection(&self, ui: &imgui::Ui, scale: f32, row: usize) {
+        let list = super::spell_selection::item_list_for_game(self.game);
+        self.list_selection(ui, scale, list, row);
+    }
+
+    fn list_selection(&self, ui: &imgui::Ui, scale: f32, list: [f32; 4], row: usize) {
         let origin = ui.window_pos();
-        let list = super::spell_selection::LIST;
-        let rect = super::spell_selection::selection_rect(row);
+        let rect = super::spell_selection::selection_rect_for_list(list, row);
         self.image_uv(
             ui,
             &self.spells.selection,
@@ -1282,16 +1307,18 @@ impl BattleUiSkin {
 
     pub(super) fn item_panel(&self, ui: &imgui::Ui, scale: f32, active_tab: usize) {
         let origin = ui.window_pos();
+        let panel = super::spell_selection::item_panel_for_game(self.game);
+        let size = [panel[2] - panel[0], panel[3] - panel[1]];
         self.image(
             ui,
             &self.spells.item_panel,
             [
                 origin[0],
                 origin[1],
-                origin[0] + 249. * scale,
-                origin[1] + 206. * scale,
+                origin[0] + size[0] * scale,
+                origin[1] + size[1] * scale,
             ],
-            [249., 206.],
+            size,
             u32::MAX,
         );
         for (index, rect) in super::spell_selection::ITEM_TAB_RECTS.iter().enumerate() {
@@ -1313,7 +1340,7 @@ impl BattleUiSkin {
 
     pub(super) fn skill_scroll(&self, ui: &imgui::Ui, scale: f32, pieces: &[(usize, [i32; 4])]) {
         let origin = ui.window_pos();
-        let list = super::spell_selection::SKILL_LIST;
+        let list = super::spell_selection::skill_list_for_game(self.game);
         for &(image, rect) in pieces {
             self.image(
                 ui,
@@ -1331,26 +1358,8 @@ impl BattleUiSkin {
     }
 
     pub(super) fn skill_selection(&self, ui: &imgui::Ui, scale: f32, row: usize) {
-        let origin = ui.window_pos();
-        let list = super::spell_selection::SKILL_LIST;
-        let rect = super::spell_selection::skill_selection_rect(row);
-        self.image_uv(
-            ui,
-            &self.spells.selection,
-            [
-                origin[0] + (list[0] + rect[0]) * scale,
-                origin[1] + (list[1] + rect[1]) * scale,
-                origin[0] + (list[0] + rect[2]) * scale,
-                origin[1] + (list[1] + rect[3]) * scale,
-            ],
-            [
-                0.,
-                1. - (rect[3] - rect[1] - 0.5) / self.spells.selection.height() as f32,
-                1.,
-                1.,
-            ],
-            u32::from_le_bytes([168, 168, 168, 200]),
-        );
+        let list = super::spell_selection::skill_list_for_game(self.game);
+        self.list_selection(ui, scale, list, row);
     }
 
     pub(super) fn validate_timeline_models(
@@ -1669,10 +1678,10 @@ impl BattleUiSkin {
                         u32::MAX,
                     );
                     for (resource, gauge) in row.gauges.iter().enumerate() {
-                        let rect = party_hud::gauge_rect(slot, resource);
+                        let rect = party_hud::gauge_rect_for_game(self.game, slot, resource);
                         gauge_image(&self.hud.bars[0], rect);
                         gauge_image(&self.hud.bars[resource + 1], gauge.fill_rect(rect, false));
-                        let [x, y] = party_hud::number_position(slot, resource);
+                        let [x, y] = party_hud::number_position_for_game(self.game, slot, resource);
                         for (index, digit) in
                             gauge.displayed_value().to_string().bytes().enumerate()
                         {
@@ -1775,13 +1784,14 @@ impl BattleUiSkin {
             u32::MAX,
         );
         if let Some(nameplate) = self.ai_window.names.get(role_slot) {
+            let nameplate_rect = ai_nameplate_rect(self.game);
             self.image(
                 ui,
                 nameplate,
-                screen(AI_NAMEPLATE_RECT),
+                screen(nameplate_rect),
                 [
-                    AI_NAMEPLATE_RECT[2] - AI_NAMEPLATE_RECT[0],
-                    AI_NAMEPLATE_RECT[3] - AI_NAMEPLATE_RECT[1],
+                    nameplate_rect[2] - nameplate_rect[0],
+                    nameplate_rect[3] - nameplate_rect[1],
                 ],
                 u32::MAX,
             );

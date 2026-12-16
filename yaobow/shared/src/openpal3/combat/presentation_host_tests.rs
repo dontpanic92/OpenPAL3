@@ -8459,6 +8459,7 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
         conditions: [-1, -1, -1, -1],
         target_mode: 2,
         amounts: [-1, 0, 0],
+        damage_percent: 0,
     };
     battle.set_combined_actions_for_test(crate::GameType::PAL3, vec![rule]);
     let mut commands = BattleCommands::new(battle);

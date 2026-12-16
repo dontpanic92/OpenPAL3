@@ -180,6 +180,7 @@ fn combined_attack_rejection_is_atomic_and_rechecked_only_before_start() {
             conditions: [0, 26, 26, 26],
             target_mode: 3,
             amounts: [-1, 0, 0],
+            damage_percent: 0,
         }],
     );
     let original = battle();
@@ -589,6 +590,7 @@ fn combined_spell_rejection_precedes_preparation_and_does_not_redirect_started_c
             conditions: [-1, 26, -1, -1],
             target_mode: 2,
             amounts: [-1, 0, 0],
+            damage_percent: 0,
         }],
     );
     for rank in [0, 3] {

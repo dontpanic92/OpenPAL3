@@ -7,6 +7,9 @@ use super::{
 
 const PANEL_X: [i32; 4] = [0, 207, 403, 600];
 const GAUGE_X: [i32; 4] = [119, 314, 510, 707];
+/// Native PAL3A `0x50a99f..0x50a9d6` / `0x50bf7a..0x50c0f3`: all 4 slots use
+/// uniform `PANEL_X[slot] + 107` without PAL3's slot-0 Magic Sword bar shift (+12px).
+const GAUGE_X_PAL3A: [i32; 4] = [107, 314, 510, 707];
 
 /// Native `CBUI::Create` (`0x51706c..0x517615`, table `0x570454`) and
 /// `ShowRoleState` (`0x50b580..0x50ba50`): all 19 `state/specstate/*.tga` icons
@@ -65,10 +68,17 @@ pub(super) fn portrait_rect(slot: usize) -> [i32; 4] {
 }
 
 pub(super) fn portrait_rect_for_game(game: crate::GameType, slot: usize) -> [i32; 4] {
-    let shift_slot0 = game == crate::GameType::PAL3 && slot == 0;
-    let x = PANEL_X[slot] + if shift_slot0 { 43 } else { 33 };
-    let y = if shift_slot0 { 505 } else { 506 };
-    [x, y, x + 64, y + 82]
+    if game == crate::GameType::PAL3A {
+        // Native PAL3A `0x50be8f..0x50beb2` (`64x93`) + `0x4de8ef..0x4de901` (`+33, +12`):
+        // uniform across all 4 slots without PAL3's slot-0 Magic Sword bar shift.
+        let x = PANEL_X[slot] + 33;
+        [x, 503, x + 64, 503 + 93]
+    } else {
+        let shift_slot0 = slot == 0;
+        let x = PANEL_X[slot] + if shift_slot0 { 43 } else { 33 };
+        let y = if shift_slot0 { 505 } else { 506 };
+        [x, y, x + 64, y + 82]
+    }
 }
 
 #[cfg(test)]
@@ -78,10 +88,10 @@ pub(super) fn name_rect(slot: usize) -> [i32; 4] {
 
 pub(super) fn name_rect_for_game(game: crate::GameType, slot: usize) -> [i32; 4] {
     if game == crate::GameType::PAL3A {
-        // PAL3A wz_*.tga nameplates are 32x64 (visible 0..17 x 16..64 -> 20x48 crop)
-        // on uniform StatePanel.tga without PAL3's slot-0 Magic Sword bar shift.
-        let x = PANEL_X[slot] + [24, 24, 24, 23][slot];
-        [x, 524, x + 20, 524 + 48]
+        // Native PAL3A `0x50bede..0x50bf05` (`20x50`) + `0x4de906..0x4de91d` (`+24, +34`):
+        // uniform across all 4 slots on `StatePanel.tga`.
+        let x = PANEL_X[slot] + 24;
+        [x, 525, x + 20, 525 + 50]
     } else {
         let x = PANEL_X[slot] + [38, 24, 24, 23][slot];
         let y = if slot == 0 { 530 } else { 532 };
@@ -89,14 +99,33 @@ pub(super) fn name_rect_for_game(game: crate::GameType, slot: usize) -> [i32; 4]
     }
 }
 
+#[cfg(test)]
 pub(super) fn gauge_rect(slot: usize, resource: usize) -> [i32; 4] {
-    let x = GAUGE_X[slot] + [0, 9, 2][resource];
+    gauge_rect_for_game(crate::GameType::PAL3, slot, resource)
+}
+
+pub(super) fn gauge_rect_for_game(game: crate::GameType, slot: usize, resource: usize) -> [i32; 4] {
+    let base = if game == crate::GameType::PAL3A {
+        GAUGE_X_PAL3A[slot]
+    } else {
+        GAUGE_X[slot]
+    };
+    let x = base + [0, 9, 2][resource];
     let y = [519, 545, 573][resource];
     [x, y, x + 85, y + 12]
 }
 
+#[cfg(test)]
 pub(super) fn number_position(slot: usize, resource: usize) -> [f32; 2] {
-    let rect = gauge_rect(slot, resource);
+    number_position_for_game(crate::GameType::PAL3, slot, resource)
+}
+
+pub(super) fn number_position_for_game(
+    game: crate::GameType,
+    slot: usize,
+    resource: usize,
+) -> [f32; 2] {
+    let rect = gauge_rect_for_game(game, slot, resource);
     [
         (rect[0] + [22, 31, 23][resource]) as f32,
         (rect[1] + 5) as f32,
@@ -330,7 +359,7 @@ mod tests {
         );
         assert_eq!(
             portrait_rect_for_game(crate::GameType::PAL3A, 0),
-            [33, 506, 97, 588]
+            [33, 503, 97, 596]
         );
         assert_eq!(
             name_rect_for_game(crate::GameType::PAL3, 0),
@@ -338,18 +367,33 @@ mod tests {
         );
         assert_eq!(
             name_rect_for_game(crate::GameType::PAL3A, 0),
-            [24, 524, 44, 572]
+            [24, 525, 44, 575]
+        );
+        assert_eq!(
+            gauge_rect_for_game(crate::GameType::PAL3, 0, 0),
+            [119, 519, 204, 531]
+        );
+        assert_eq!(
+            gauge_rect_for_game(crate::GameType::PAL3A, 0, 0),
+            [107, 519, 192, 531]
         );
         for slot in 1..4 {
+            let pal3_p = portrait_rect_for_game(crate::GameType::PAL3, slot);
+            let pal3a_p = portrait_rect_for_game(crate::GameType::PAL3A, slot);
+            assert_eq!((pal3_p[0], pal3_p[2]), (pal3a_p[0], pal3a_p[2]));
+            assert_eq!((pal3_p[1], pal3_p[3]), (506, 588));
+            assert_eq!((pal3a_p[1], pal3a_p[3]), (503, 596));
+            let pal3_n = name_rect_for_game(crate::GameType::PAL3, slot);
+            let pal3a_n = name_rect_for_game(crate::GameType::PAL3A, slot);
+            assert_eq!((pal3_n[1], pal3_n[3]), (532, 564));
             assert_eq!(
-                portrait_rect_for_game(crate::GameType::PAL3A, slot),
-                portrait_rect_for_game(crate::GameType::PAL3, slot)
+                (pal3a_n[0], pal3a_n[1], pal3a_n[2], pal3a_n[3]),
+                (PANEL_X[slot] + 24, 525, PANEL_X[slot] + 44, 575)
             );
-            let pal3 = name_rect_for_game(crate::GameType::PAL3, slot);
-            let pal3a = name_rect_for_game(crate::GameType::PAL3A, slot);
-            assert_eq!((pal3[0], pal3[2]), (pal3a[0], pal3a[2]));
-            assert_eq!((pal3[1], pal3[3]), (532, 564));
-            assert_eq!((pal3a[1], pal3a[3]), (524, 572));
+            assert_eq!(
+                gauge_rect_for_game(crate::GameType::PAL3A, slot, 0),
+                gauge_rect_for_game(crate::GameType::PAL3, slot, 0)
+            );
         }
     }
 

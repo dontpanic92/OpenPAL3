@@ -100,13 +100,32 @@ impl SpellNameBanners {
     }
 }
 
+/// Native PAL3 (`[300, 30, 461, 87]`) vs PAL3A (`0x50cc4e..0x50cc7b`: `(800 - 161) / 2 = 319` -> `[319, 30, 480, 87]`).
+pub(super) fn banner_rect_for_game(game: crate::GameType) -> [i32; 4] {
+    let left = if game == crate::GameType::PAL3A {
+        319
+    } else {
+        300
+    };
+    [left, 30, left + 161, 87]
+}
+
 // Native 541210 centered, single-line GDB names; shipped spell names fit the 145px text area.
+#[cfg(test)]
 pub(super) fn glyphs(text: &str) -> impl Iterator<Item = (char, [i32; 2])> + '_ {
+    glyphs_for_game(crate::GameType::PAL3, text)
+}
+
+pub(super) fn glyphs_for_game(
+    game: crate::GameType,
+    text: &str,
+) -> impl Iterator<Item = (char, [i32; 2])> + '_ {
     let bytes: i32 = text
         .chars()
         .map(|glyph| if glyph.is_ascii() { 1 } else { 2 })
         .sum();
-    let mut x = 308 + (145 - bytes * 10) / 2;
+    let left = banner_rect_for_game(game)[0] + 8;
+    let mut x = left + (145 - bytes * 10) / 2;
     text.chars().map(move |glyph| {
         let position = [x, 48];
         x += if glyph.is_ascii() { 10 } else { 20 };

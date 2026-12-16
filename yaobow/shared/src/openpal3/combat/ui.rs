@@ -1330,8 +1330,15 @@ impl BattleUi {
             .filter(|row| self.spell_availability(commands, row.definition.id).is_ok())
             .map(|row| row.definition.id)
             .collect();
-        self.spell_scroll =
-            std::array::from_fn(|tab| super::spell_scroll::SpellScroll::new(groups[tab].len(), 0));
+        let game = commands.battle().game();
+        let spell_layout = super::spell_scroll::ScrollLayout::for_list(
+            game,
+            spell_selection::list_for_game(game),
+            30,
+        );
+        self.spell_scroll = std::array::from_fn(|tab| {
+            super::spell_scroll::SpellScroll::new_with_layout(spell_layout, groups[tab].len(), 0)
+        });
         self.spell_first = Default::default();
         self.spell_hover = Default::default();
         if let Some(disabled) = commands.battle().disabled_spell_tab()
@@ -3915,7 +3922,7 @@ impl BattleUi {
                     self.close_skill();
                     return;
                 }
-                let list = spell_selection::SKILL_LIST;
+                let list = spell_selection::skill_list_for_game(commands.battle().game());
                 let root = ui.window_pos();
                 let pointer_enabled = self.native_panel_pointer_enabled(ui, root, panel, scale);
                 let mouse = if input.is_some() && pointer_enabled {
@@ -3939,7 +3946,10 @@ impl BattleUi {
                         return;
                     }
                 } else {
-                    self.skill_scroll.update(
+                    let game = commands.battle().game();
+                    let layout = super::spell_scroll::ScrollLayout::for_list(game, list, 30);
+                    self.skill_scroll.update_with_layout(
+                        layout,
                         rows.len(),
                         [-1, -1],
                         0,
@@ -3976,7 +3986,11 @@ impl BattleUi {
         input: spell_selection::SpellMouseInput,
         mouse: [i32; 2],
     ) -> bool {
-        let scroll_input = self.skill_scroll.update(
+        let game = commands.battle().game();
+        let list = spell_selection::skill_list_for_game(game);
+        let layout = super::spell_scroll::ScrollLayout::for_list(game, list, 30);
+        let scroll_input = self.skill_scroll.update_with_layout(
+            layout,
             rows.len(),
             mouse,
             if pointer_enabled {
@@ -3992,9 +4006,10 @@ impl BattleUi {
             return false;
         }
         let mut first = self.skill_scroll.first;
-        let hovered = ((0..186).contains(&mouse[0]) && (4..97).contains(&mouse[1]))
-            .then(|| first + ((mouse[1] - 4) / 19) as usize)
-            .filter(|&row| row < rows.len());
+        let hovered = ((0..layout.scroll_left()).contains(&mouse[0])
+            && (4..layout.height).contains(&mouse[1]))
+        .then(|| first + ((mouse[1] - 4) / 19) as usize)
+        .filter(|&row| row < rows.len());
         if let Some(selected) = hovered {
             if self.skill_hover != Some(selected) {
                 self.skill_hover = Some(selected);
@@ -4035,7 +4050,7 @@ impl BattleUi {
                 };
                 if next < first {
                     first = self.skill_scroll.keyboard_shift(false);
-                } else if next >= first + 5 {
+                } else if next >= first + layout.visible_rows {
                     first = self.skill_scroll.keyboard_shift(true);
                 }
                 self.skill_hover = Some(next);
@@ -4085,11 +4100,14 @@ impl BattleUi {
             .battle()
             .actor(source)
             .map_or(0, |actor| actor.vitals.current.qi);
+        let visible_rows = spell_selection::visible_rows(list);
+        let content_width = (list[2] - list[0] - 16.).max(0.);
+        let list_height = (list[3] - list[1]).round() as i32;
         ui.get_window_draw_list().with_clip_rect(
             [root[0] + list[0] * scale, root[1] + list[1] * scale],
             [root[0] + list[2] * scale, root[1] + list[3] * scale],
             || {
-                for (visible, row) in rows.iter().skip(first).take(5).enumerate() {
+                for (visible, row) in rows.iter().skip(first).take(visible_rows).enumerate() {
                     ui.set_cursor_pos([
                         list[0] * scale,
                         (list[1] + 4. + visible as f32 * 19.) * scale,
@@ -4099,22 +4117,23 @@ impl BattleUi {
                     let _disabled = ui.begin_disabled(!executable);
                     ui.invisible_button(
                         format!("##skill-{}", row.definition.id),
-                        [186. * scale, 19. * scale],
+                        [content_width * scale, 19. * scale],
                     );
                     let hovered = ui
                         .is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED)
-                        && (0..186).contains(&mouse[0])
-                        && (4..97).contains(&mouse[1]);
+                        && (0..content_width as i32).contains(&mouse[0])
+                        && (4..list_height).contains(&mouse[1]);
                     let color = if executable {
                         [230. / 255., 224. / 255., 198. / 255., 1.0]
                     } else {
                         [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
                     };
-                    for (text, position) in row
-                        .columns()
-                        .iter()
-                        .zip(spell_selection::skill_row_text_positions(visible))
-                    {
+                    for (text, position) in row.columns().iter().zip(
+                        spell_selection::skill_row_text_positions_for_game(
+                            commands.battle().game(),
+                            visible,
+                        ),
+                    ) {
                         draw_spell_text(
                             text,
                             [root[0] + position[0] * scale, root[1] + position[1] * scale],
@@ -4142,13 +4161,16 @@ impl BattleUi {
         if let Some(skin) = &self.skin {
             if let Some(row) = self
                 .skill_hover
-                .filter(|&row| row >= first && row < (first + 5).min(rows.len()))
+                .filter(|&row| row >= first && row < (first + visible_rows).min(rows.len()))
             {
                 skin.skill_selection(ui, scale, row - first);
             }
             skin.skill_scroll(ui, scale, scroll_pieces);
         }
-        for glyph in spell_selection::skill_description_glyphs(&self.skill_description) {
+        for glyph in spell_selection::skill_description_glyphs_for_game(
+            commands.battle().game(),
+            &self.skill_description,
+        ) {
             draw_spell_text(
                 glyph.ch.encode_utf8(&mut [0; 4]),
                 [
@@ -4188,7 +4210,7 @@ impl BattleUi {
         let [width, height] = ui.io().display_size;
         let scale = (width / 800.).min(height / 600.);
         let canvas = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
-        let panel = spell_selection::ITEM_PANEL;
+        let panel = spell_selection::item_panel_for_game(commands.battle().game());
         let origin = [canvas[0] + panel[0] * scale, canvas[1] + panel[1] * scale];
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
@@ -4210,7 +4232,7 @@ impl BattleUi {
                     self.close_item();
                     return;
                 }
-                let list = spell_selection::ITEM_LIST;
+                let list = spell_selection::item_list_for_game(commands.battle().game());
                 let root = ui.window_pos();
                 let pointer_enabled = self.native_panel_pointer_enabled(ui, root, panel, scale);
                 let local_mouse = if input.is_some() && pointer_enabled {
@@ -4271,7 +4293,15 @@ impl BattleUi {
                         return;
                     }
                 } else {
-                    self.item_scroll[self.item_tab].update(
+                    let game = commands.battle().game();
+                    let slider_h = if game == crate::GameType::PAL3A {
+                        28
+                    } else {
+                        30
+                    };
+                    let layout = super::spell_scroll::ScrollLayout::for_list(game, list, slider_h);
+                    self.item_scroll[self.item_tab].update_with_layout(
+                        layout,
                         rows.len(),
                         [-1, -1],
                         0,
@@ -4308,7 +4338,16 @@ impl BattleUi {
         mouse: [i32; 2],
     ) -> bool {
         let tab = self.item_tab;
-        let scroll_input = self.item_scroll[tab].update(
+        let game = commands.battle().game();
+        let list = spell_selection::item_list_for_game(game);
+        let slider_h = if game == crate::GameType::PAL3A {
+            28
+        } else {
+            30
+        };
+        let layout = super::spell_scroll::ScrollLayout::for_list(game, list, slider_h);
+        let scroll_input = self.item_scroll[tab].update_with_layout(
+            layout,
             rows.len(),
             mouse,
             if pointer_enabled {
@@ -4324,9 +4363,10 @@ impl BattleUi {
             return false;
         }
         let mut first = self.item_scroll[tab].first;
-        let hovered = ((0..186).contains(&mouse[0]) && (4..97).contains(&mouse[1]))
-            .then(|| first + ((mouse[1] - 4) / 19) as usize)
-            .filter(|&row| row < rows.len());
+        let hovered = ((0..layout.scroll_left()).contains(&mouse[0])
+            && (4..layout.height).contains(&mouse[1]))
+        .then(|| first + ((mouse[1] - 4) / 19) as usize)
+        .filter(|&row| row < rows.len());
         let mut activated_item = None;
         if let Some(selected) = hovered {
             if self.item_hover[tab] != Some(selected) {
@@ -4362,7 +4402,7 @@ impl BattleUi {
                 };
                 if next < first {
                     first = self.item_scroll[tab].keyboard_shift(false);
-                } else if next >= first + 5 {
+                } else if next >= first + layout.visible_rows {
                     first = self.item_scroll[tab].keyboard_shift(true);
                 }
                 self.item_hover[tab] = Some(next);
@@ -4410,11 +4450,14 @@ impl BattleUi {
         if let Some(skin) = &self.skin {
             skin.item_panel(ui, scale, self.item_tab);
         }
+        let visible_rows = spell_selection::visible_rows(list);
+        let content_width = (list[2] - list[0] - 16.).max(0.);
+        let list_height = (list[3] - list[1]).round() as i32;
         ui.get_window_draw_list().with_clip_rect(
             [root[0] + list[0] * scale, root[1] + list[1] * scale],
             [root[0] + list[2] * scale, root[1] + list[3] * scale],
             || {
-                for (visible, row) in rows.iter().skip(first).take(5).enumerate() {
+                for (visible, row) in rows.iter().skip(first).take(visible_rows).enumerate() {
                     let executable =
                         row.enabled && self.item_availability(commands, row.definition.id).is_ok();
                     ui.set_cursor_pos([
@@ -4424,12 +4467,12 @@ impl BattleUi {
                     let _disabled = ui.begin_disabled(!executable);
                     ui.invisible_button(
                         format!("##item-{}", row.definition.id),
-                        [186. * scale, 19. * scale],
+                        [content_width * scale, 19. * scale],
                     );
                     let hovered = ui
                         .is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED)
-                        && (0..186).contains(&mouse[0])
-                        && (4..97).contains(&mouse[1]);
+                        && (0..content_width as i32).contains(&mouse[0])
+                        && (4..list_height).contains(&mouse[1]);
                     let color = if executable {
                         if hovered {
                             [1., 1., 128. / 255., 1.]
@@ -4468,13 +4511,16 @@ impl BattleUi {
         );
         if let Some(skin) = &self.skin {
             if let Some(row) = self.item_hover[self.item_tab]
-                .filter(|&row| row >= first && row < (first + 5).min(rows.len()))
+                .filter(|&row| row >= first && row < (first + visible_rows).min(rows.len()))
             {
-                skin.spell_selection(ui, scale, row - first);
+                skin.item_selection(ui, scale, row - first);
             }
             skin.spell_scroll(ui, scale, scroll_pieces);
         }
-        for glyph in spell_selection::item_description_glyphs(&self.item_description) {
+        for glyph in spell_selection::item_description_glyphs_for_game(
+            commands.battle().game(),
+            &self.item_description,
+        ) {
             draw_spell_text(
                 glyph.ch.encode_utf8(&mut [0; 4]),
                 [
@@ -4681,7 +4727,7 @@ impl BattleUi {
         let [width, height] = ui.io().display_size;
         let scale = (width / 800.).min(height / 600.);
         let canvas = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
-        let panel = spell_selection::PANEL;
+        let panel = spell_selection::panel_for_game(commands.battle().game());
         let origin = [canvas[0] + panel[0] * scale, canvas[1] + panel[1] * scale];
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
@@ -4761,7 +4807,7 @@ impl BattleUi {
                         }
                     }
                 }
-                let list = spell_selection::LIST;
+                let list = spell_selection::list_for_game(commands.battle().game());
                 let root = ui.window_pos();
                 let tab = self.spell_tabs[source];
                 let rows = &groups[tab];
@@ -4811,7 +4857,11 @@ impl BattleUi {
         mouse: [i32; 2],
         canceled: &mut bool,
     ) {
-        let scroll_input = self.spell_scroll[tab].update(
+        let game = commands.battle().game();
+        let list = spell_selection::list_for_game(game);
+        let layout = super::spell_scroll::ScrollLayout::for_list(game, list, 30);
+        let scroll_input = self.spell_scroll[tab].update_with_layout(
+            layout,
             rows.len(),
             mouse,
             (ui.io().mouse_wheel * 120.) as i32,
@@ -4833,9 +4883,15 @@ impl BattleUi {
         }
         // Later enabled notifications overwrite the native per-frame mailbox.
         let mut activation = None;
-        let hovered = ((0..186).contains(&mouse[0]) && (4..97).contains(&mouse[1]))
-            .then(|| ((mouse[1] - 4) / 19) as usize)
-            .filter(|&row| row < rows.len().saturating_sub(self.spell_first[tab]).min(5));
+        let hovered = ((0..layout.scroll_left()).contains(&mouse[0])
+            && (4..layout.height).contains(&mouse[1]))
+        .then(|| ((mouse[1] - 4) / 19) as usize)
+        .filter(|&row| {
+            row < rows
+                .len()
+                .saturating_sub(self.spell_first[tab])
+                .min(layout.visible_rows)
+        });
         if let Some(selected) = hovered {
             let row = &rows[self.spell_first[tab] + selected];
             if self.spell_row_enabled(row.definition.id) && self.spell_hover[tab] != Some(selected)
@@ -4873,8 +4929,9 @@ impl BattleUi {
                     } else {
                         selected.saturating_sub(1)
                     };
-                    self.spell_hover[tab] = Some(next.min(4));
-                    if (!down && next == 0) || (down && next >= 4) {
+                    let last_visible = layout.visible_rows.saturating_sub(1);
+                    self.spell_hover[tab] = Some(next.min(last_visible));
+                    if (!down && next == 0) || (down && next >= last_visible) {
                         let first = self.spell_scroll[tab].keyboard_shift(down);
                         self.notify_spell_scroll(commands, rows, tab, first);
                     }
@@ -4923,11 +4980,14 @@ impl BattleUi {
         scale: f32,
     ) {
         let first = self.spell_first[tab];
+        let visible_rows = spell_selection::visible_rows(list);
+        let content_width = (list[2] - list[0] - 16.).max(0.);
+        let list_height = (list[3] - list[1]).round() as i32;
         ui.get_window_draw_list().with_clip_rect(
             [root[0] + list[0] * scale, root[1] + list[1] * scale],
             [root[0] + (list[2] - 16.) * scale, root[1] + list[3] * scale],
             || {
-                for (index, row) in rows.iter().skip(first).take(5).enumerate() {
+                for (index, row) in rows.iter().skip(first).take(visible_rows).enumerate() {
                     ui.set_cursor_pos([
                         list[0] * scale,
                         (list[1] + 4. + index as f32 * 19.) * scale,
@@ -4937,12 +4997,12 @@ impl BattleUi {
                     let _disabled = ui.begin_disabled(!enabled);
                     ui.invisible_button(
                         format!("##spell-{}", row.definition.id),
-                        [186. * scale, 19. * scale],
+                        [content_width * scale, 19. * scale],
                     );
                     let hovered = ui
                         .is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED)
-                        && (0..186).contains(&mouse[0])
-                        && (4..97).contains(&mouse[1]);
+                        && (0..content_width as i32).contains(&mouse[0])
+                        && (4..list_height).contains(&mouse[1]);
                     let color = if !enabled {
                         [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
                     } else {
@@ -5002,7 +5062,10 @@ impl BattleUi {
                     .build();
             }
         }
-        for glyph in spell_selection::description_glyphs(&self.spell_description) {
+        for glyph in spell_selection::description_glyphs_for_game(
+            commands.battle().game(),
+            &self.spell_description,
+        ) {
             draw_spell_text(
                 glyph.ch.encode_utf8(&mut [0; 4]),
                 [

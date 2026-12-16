@@ -7492,7 +7492,8 @@ fn skill_menu_scrollbar_supports_arrow_clicks_wheel_and_hover_offset() {
             ..Default::default()
         })
         .collect();
-    let data = Rc::new(test_data_with_magic(&definitions));
+    let data =
+        Rc::new(test_data_with_magic(&definitions).with_game_for_test(crate::GameType::PAL3A));
     let mut magic = MagicState::default();
     for def in &definitions {
         assert!(magic.learn(0, def.id, &data));
@@ -7535,7 +7536,8 @@ fn skill_menu_scrollbar_supports_arrow_clicks_wheel_and_hover_offset() {
             mp: 0,
         },
     ));
-    let battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
+    battle.set_game(crate::GameType::PAL3A);
     let commands = BattleCommands::new(battle);
 
     let mut ui = BattleUi::default();
@@ -7550,11 +7552,11 @@ fn skill_menu_scrollbar_supports_arrow_clicks_wheel_and_hover_offset() {
     ctx.fonts().build_rgba32_texture();
 
     let panel = spell_selection::SKILL_PANEL;
-    let list = spell_selection::SKILL_LIST;
+    let list = spell_selection::skill_list_for_game(crate::GameType::PAL3A);
     let to_screen = |mx: f32, my: f32| [panel[0] + list[0] + mx, panel[1] + list[1] + my];
 
-    // Prime window geometry.
-    let down_arrow = to_screen(194., 89.);
+    // Prime window geometry (PAL3A `SKILL_LIST` is 208x136, 7 visible rows -> down arrow [192, 120, 208, 136]).
+    let down_arrow = to_screen(200., 128.);
     ctx.io_mut().add_mouse_pos_event(down_arrow);
     ui.draw_skill_menu(ctx.frame(), &commands, [false; 3], None, false);
     ctx.render();
@@ -7596,7 +7598,7 @@ fn skill_menu_scrollbar_supports_arrow_clicks_wheel_and_hover_offset() {
     assert_eq!(ui.skill_description(), "特技说明5");
 
     // 3. Click up-arrow -> scrolls first back to 0.
-    let up_arrow = to_screen(194., 8.);
+    let up_arrow = to_screen(200., 8.);
     ctx.io_mut().add_mouse_pos_event(up_arrow);
     ui.draw_skill_menu(
         ctx.frame(),

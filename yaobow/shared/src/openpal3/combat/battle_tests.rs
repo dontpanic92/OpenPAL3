@@ -2114,6 +2114,7 @@ fn combined_action_redirect_checks_participant_enabled_and_pal3a_zero_weapon_wil
         conditions: [-1, -1, -1, -1],
         target_mode: 3,
         amounts: [-1, 0, 0],
+        damage_percent: 0,
     };
 
     let make_actors = |partner_role: u32, weapon_subtype: u8, partner_enabled: bool| {
@@ -3618,4 +3619,68 @@ fn pal3a_imbibe_nimbus_requires_skill_1006_non_boss_hp_threshold_and_nonzero_spi
     assert_eq!(battle.actor(6).unwrap().vitals.current.hp, 400);
     assert_eq!(battle.actor(7).unwrap().vitals.current.hp, 1);
     assert_eq!(battle.actor(8).unwrap().vitals.current.hp, 10);
+}
+
+#[test]
+fn pal3a_combined_action_scales_damage_by_damage_percent_instead_of_fixed_2x() {
+    use fileformats::pal3::gdb::CombinedActionDefinition;
+
+    let make_actors = || {
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        let mut p0 = actor();
+        p0.role_id = Some(101);
+        p0.attributes.attack = 100;
+        let mut p1 = actor();
+        p1.role_id = Some(102);
+        p1.attributes.attack = 100;
+        let mut enemy = actor();
+        enemy.vitals.maximum.hp = 5000;
+        enemy.vitals.current.hp = 5000;
+        enemy.attributes.defense = 10;
+        actors[0] = Some(p0);
+        actors[1] = Some(p1);
+        actors[5] = Some(enemy);
+        actors
+    };
+    let make_rule = |damage_percent: i32| CombinedActionDefinition {
+        name: "Pal3aCombo".to_owned(),
+        id: 501,
+        action: 301,
+        roles: [101, 102, 0, 0],
+        formations: [0; 4],
+        weapons: [0; 4],
+        conditions: [-1; 4],
+        target_mode: 2,
+        amounts: [-1, 0, 0],
+        damage_percent,
+    };
+    let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[],
+        &[],
+        &[],
+    );
+
+    // Native PAL3A `0x4e3c3b..0x4e3c65`: `damage_percent <= 0` keeps `×1`,
+    // `damage_percent = 300` multiplies by `round_ties_even(300 * 0.01f) = 3`.
+    let mut b_1x = BattleState::new(make_actors(), Opening::PartyReady, 7, 0);
+    b_1x.set_combined_actions_for_test(crate::GameType::PAL3A, vec![make_rule(0)]);
+    let r_1x = b_1x
+        .resolve_combined_action(0, 501, Some(5), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+
+    let mut b_3x = BattleState::new(make_actors(), Opening::PartyReady, 7, 0);
+    b_3x.set_combined_actions_for_test(crate::GameType::PAL3A, vec![make_rule(300)]);
+    let r_3x = b_3x
+        .resolve_combined_action(0, 501, Some(5), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+
+    let d_1x = r_1x.targets[0].hp_change.abs();
+    let d_3x = r_3x.targets[0].hp_change.abs();
+    assert!(d_1x > 0);
+    // Same RNG seed -> 3x base damage is strictly greater than 2.5x of 1x damage even with ±10% variance.
+    assert!(
+        d_3x > d_1x * 2,
+        "PAL3A damage_percent=300 ({d_3x}) should scale ~3x vs damage_percent=0 ({d_1x})"
+    );
 }

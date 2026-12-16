@@ -2045,3 +2045,197 @@ fn command_wheel_keyboard_navigation_matches_native_pal3a_tables() {
     assert_eq!(controls.focused, None);
     assert_eq!(controls.audio.last().unwrap().name, "wa001");
 }
+
+#[test]
+fn pal3a_combat_panel_list_description_and_ai_nameplate_rects_match_native() {
+    use super::super::spell_selection;
+    use crate::GameType;
+
+    // PAL3 constants remain unchanged.
+    assert_eq!(
+        spell_selection::panel_for_game(GameType::PAL3),
+        [2., 278., 251., 484.]
+    );
+    assert_eq!(
+        spell_selection::list_for_game(GameType::PAL3),
+        [39., 78., 241., 175.]
+    );
+    assert_eq!(
+        spell_selection::item_panel_for_game(GameType::PAL3),
+        [6., 278., 255., 484.]
+    );
+    assert_eq!(
+        spell_selection::item_list_for_game(GameType::PAL3),
+        [39., 78., 241., 175.]
+    );
+    assert_eq!(
+        spell_selection::skill_list_for_game(GameType::PAL3),
+        [39., 110., 241., 226.]
+    );
+    assert_eq!(
+        spell_selection::skill_row_text_positions_for_game(GameType::PAL3, 0),
+        [[49., 114.], [199., 114.]]
+    );
+    assert_eq!(ai_nameplate_rect(GameType::PAL3), [57., 31., 95., 47.]);
+
+    // PAL3A verified rects from `PAL3Aunpacked.exe` (`0x5ebea0..0x5ec340`).
+    assert_eq!(
+        spell_selection::panel_for_game(GameType::PAL3A),
+        [2., 258., 251., 484.]
+    );
+    assert_eq!(
+        spell_selection::list_for_game(GameType::PAL3A),
+        [39., 78., 253., 197.]
+    );
+    assert_eq!(
+        spell_selection::item_panel_for_game(GameType::PAL3A),
+        [6., 258., 255., 484.]
+    );
+    assert_eq!(
+        spell_selection::item_list_for_game(GameType::PAL3A),
+        [39., 78., 241., 196.]
+    );
+    assert_eq!(
+        spell_selection::skill_list_for_game(GameType::PAL3A),
+        [39., 92., 247., 228.]
+    );
+    assert_eq!(
+        spell_selection::skill_row_text_positions_for_game(GameType::PAL3A, 0),
+        [[49., 96.], [199., 96.]]
+    );
+    assert_eq!(ai_nameplate_rect(GameType::PAL3A), [57., 31., 106., 47.]);
+
+    // Description baselines shift down by +26px (`170 -> 196`) on PAL3A's taller 226px panels.
+    let pal3_spell = spell_selection::description_glyphs_for_game(GameType::PAL3, "火");
+    let pal3a_spell = spell_selection::description_glyphs_for_game(GameType::PAL3A, "火");
+    assert_eq!(pal3_spell[0].position, [48., 194.]);
+    assert_eq!(pal3a_spell[0].position, [48., 220.]);
+
+    let pal3_item = spell_selection::item_description_glyphs_for_game(GameType::PAL3, "药");
+    let pal3a_item = spell_selection::item_description_glyphs_for_game(GameType::PAL3A, "药");
+    assert_eq!(pal3_item[0].position, [45., 194.]);
+    assert_eq!(pal3a_item[0].position, [45., 220.]);
+
+    let pal3_skill = spell_selection::skill_description_glyphs_for_game(GameType::PAL3, "技");
+    let pal3a_skill = spell_selection::skill_description_glyphs_for_game(GameType::PAL3A, "技");
+    assert_eq!(pal3_skill[0].position, [47., 243.]);
+    assert_eq!(pal3a_skill[0].position, [47., 249.]);
+
+    // PAL3A party HUD slot 0 gauges/numbers use uniform PANEL_X[0]+107 (no PAL3 +12px sword-bar shift).
+    use super::super::party_hud;
+    assert_eq!(
+        party_hud::gauge_rect_for_game(GameType::PAL3, 0, 0),
+        [119, 519, 204, 531]
+    );
+    assert_eq!(
+        party_hud::gauge_rect_for_game(GameType::PAL3A, 0, 0),
+        [107, 519, 192, 531]
+    );
+    assert_eq!(
+        party_hud::gauge_rect_for_game(GameType::PAL3A, 0, 1),
+        [116, 545, 201, 557]
+    );
+    assert_eq!(
+        party_hud::gauge_rect_for_game(GameType::PAL3A, 0, 2),
+        [109, 573, 194, 585]
+    );
+    assert_eq!(
+        party_hud::number_position_for_game(GameType::PAL3A, 0, 0),
+        [129., 524.]
+    );
+    assert_eq!(
+        party_hud::gauge_rect_for_game(GameType::PAL3A, 1, 0),
+        party_hud::gauge_rect_for_game(GameType::PAL3, 1, 0)
+    );
+    // PAL3A portraits (`64x93` at `+33, +12` -> y=503) and nameplates (`20x50` at `+24, +34` -> y=525).
+    assert_eq!(
+        party_hud::portrait_rect_for_game(GameType::PAL3A, 0),
+        [33, 503, 97, 596]
+    );
+    assert_eq!(
+        party_hud::portrait_rect_for_game(GameType::PAL3, 0),
+        [43, 505, 107, 587]
+    );
+    assert_eq!(
+        party_hud::name_rect_for_game(GameType::PAL3A, 0),
+        [24, 525, 44, 575]
+    );
+    assert_eq!(
+        party_hud::name_rect_for_game(GameType::PAL3A, 3),
+        [624, 525, 644, 575]
+    );
+    assert_eq!(
+        party_hud::name_rect_for_game(GameType::PAL3, 0),
+        [38, 530, 58, 562]
+    );
+    // PAL3A TricknameBack banner is centered (`(800 - 161) / 2 = 319`, `0x50cc4e..0x50cc7b`).
+    use super::super::spell_name;
+    assert_eq!(
+        spell_name::banner_rect_for_game(GameType::PAL3),
+        [300, 30, 461, 87]
+    );
+    assert_eq!(
+        spell_name::banner_rect_for_game(GameType::PAL3A),
+        [319, 30, 480, 87]
+    );
+    let pal3_bn: Vec<_> = spell_name::glyphs_for_game(GameType::PAL3, "火").collect();
+    let pal3a_bn: Vec<_> = spell_name::glyphs_for_game(GameType::PAL3A, "火").collect();
+    assert_eq!(pal3a_bn[0].1[0] - pal3_bn[0].1[0], 19);
+    assert_eq!(pal3a_bn[0].1[1], 48);
+
+    // Visible row counts, selection highlights, and UIScrollBar layouts (`PAL3Aunpacked.exe` 0x449e3d..0x44a615).
+    use super::super::spell_scroll::{ScrollLayout, SpellScroll};
+
+    let pal3_magic_list = spell_selection::list_for_game(GameType::PAL3);
+    let pal3a_magic_list = spell_selection::list_for_game(GameType::PAL3A);
+    let pal3a_item_list = spell_selection::item_list_for_game(GameType::PAL3A);
+    let pal3_skill_list = spell_selection::skill_list_for_game(GameType::PAL3);
+    let pal3a_skill_list = spell_selection::skill_list_for_game(GameType::PAL3A);
+
+    assert_eq!(spell_selection::visible_rows(pal3_magic_list), 5);
+    assert_eq!(spell_selection::visible_rows(pal3a_magic_list), 6);
+    assert_eq!(spell_selection::visible_rows(pal3a_item_list), 6);
+    assert_eq!(spell_selection::visible_rows(pal3_skill_list), 6);
+    assert_eq!(spell_selection::visible_rows(pal3a_skill_list), 7);
+
+    // Row 5 (6th row) in PAL3A Magic and Row 6 (7th row) in PAL3A Skill are non-inverted.
+    assert_eq!(
+        spell_selection::selection_rect_for_list(pal3a_magic_list, 5),
+        [6.5, 99., 196.5, 116.]
+    );
+    assert_eq!(
+        spell_selection::selection_rect_for_list(pal3a_skill_list, 6),
+        [6.5, 118., 190.5, 135.]
+    );
+
+    // PAL3 magic keeps exact PAL3_LIST oracle geometry (54/50, 186..202, 81..97).
+    let pal3_layout = ScrollLayout::for_list(GameType::PAL3, pal3_magic_list, 30);
+    assert_eq!(pal3_layout, ScrollLayout::PAL3_LIST);
+
+    // PAL3A magic: 214x119, 6 rows, 30px slider -> scroll_left=198, down_top=103, thumb_max=75, span=61.
+    let pal3a_magic_layout = ScrollLayout::for_list(GameType::PAL3A, pal3a_magic_list, 30);
+    assert_eq!(pal3a_magic_layout.visible_rows, 6);
+    assert_eq!(pal3a_magic_layout.scroll_left(), 198);
+    assert_eq!(pal3a_magic_layout.down_top(), 103);
+    assert_eq!(pal3a_magic_layout.thumb_max(), 75);
+    assert_eq!(pal3a_magic_layout.position_span, 61);
+    let mut magic_scroll = SpellScroll::new_with_layout(pal3a_magic_layout, 8, 0);
+    let pieces = magic_scroll.pieces();
+    assert_eq!(pieces[0].1, [198, 0, 214, 16]);
+    assert_eq!(pieces[1].1, [198, 103, 214, 119]);
+    assert_eq!(pieces[2].1, [193, 14, 219, 44]);
+
+    // PAL3A item: 202x118, 6 rows, 28px slider -> scroll_left=186, down_top=102, thumb_max=76, span=62.
+    let pal3a_item_layout = ScrollLayout::for_list(GameType::PAL3A, pal3a_item_list, 28);
+    assert_eq!(pal3a_item_layout.visible_rows, 6);
+    assert_eq!(pal3a_item_layout.thumb_max(), 76);
+    assert_eq!(pal3a_item_layout.position_span, 62);
+
+    // PAL3A skill: 208x136, 7 rows, 30px slider -> scroll_left=192, down_top=120, thumb_max=92, span=78.
+    let pal3a_skill_layout = ScrollLayout::for_list(GameType::PAL3A, pal3a_skill_list, 30);
+    assert_eq!(pal3a_skill_layout.visible_rows, 7);
+    assert_eq!(pal3a_skill_layout.scroll_left(), 192);
+    assert_eq!(pal3a_skill_layout.down_top(), 120);
+    assert_eq!(pal3a_skill_layout.thumb_max(), 92);
+    assert_eq!(pal3a_skill_layout.position_span, 78);
+}

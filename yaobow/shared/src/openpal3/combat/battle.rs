@@ -1834,7 +1834,16 @@ impl BattleState {
                         total = total.wrapping_add(this.calc_physical_damage_4ef7e0(slot, target));
                     }
                 }
-                total = total.wrapping_mul(2);
+                if game == crate::GameType::PAL3A {
+                    // Native PAL3A `0x4e3c3b..0x4e3c65`: when `+0x278 > 0`, multiply by
+                    // `round_ties_even(damage_percent * 0.01f)`; otherwise keep `×1`.
+                    if rule.damage_percent > 0 {
+                        let scale = native_integer((rule.damage_percent as f32) * 0.01f32);
+                        total = total.wrapping_mul(scale);
+                    }
+                } else {
+                    total = total.wrapping_mul(2);
+                }
                 // Native `0x4f2861..0x4f28fb`: ±10% variance via `round_ties_even(total * 0.1)`.
                 let span = native_integer((total as f32) * 0.1f32).abs();
                 if span != 0 {

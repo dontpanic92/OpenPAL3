@@ -18,6 +18,10 @@ pub struct CombinedActionDefinition {
     pub target_mode: u8,
     /// Native `0x4ef16e` (`+0x25e..0x264`): HP/Qi/MP sign flags (`> 0` restore, `< 0` damage, `0` skip).
     pub amounts: [i16; 3],
+    /// Native PAL3A `0x4e3c3b..0x4e3c62` (`+0x278` in 636-byte `ARC_ComboAttack`):
+    /// when `> 0`, scales summed physical damage by `native_integer(damage_percent * 0.01f)`.
+    /// Always `0` for PAL3 (632-byte records use a fixed `×2` multiplier at `0x4f2800`).
+    pub damage_percent: i32,
 }
 
 pub fn read_combined_actions(
@@ -65,6 +69,11 @@ pub fn read_combined_actions(
                 amounts: std::array::from_fn(|i| {
                     i16::from_le_bytes(record[0x25e + i * 2..0x260 + i * 2].try_into().unwrap())
                 }),
+                damage_percent: if pal3a {
+                    i32::from_le_bytes(record[0x278..0x27c].try_into().unwrap())
+                } else {
+                    0
+                },
             })
         })
         .collect()
@@ -387,6 +396,9 @@ mod tests {
             record[0x25e..0x260].copy_from_slice(&(-1i16).to_le_bytes());
             record[0x260..0x262].copy_from_slice(&0i16.to_le_bytes());
             record[0x262..0x264].copy_from_slice(&1i16.to_le_bytes());
+            if pal3a {
+                record[0x278..0x27c].copy_from_slice(&300i32.to_le_bytes());
+            }
             let rules = read_combined_actions(&bytes, pal3a).unwrap();
             assert_eq!(rules.len(), 2);
             assert_eq!(rules[0].action, 301);
@@ -398,6 +410,7 @@ mod tests {
             assert_eq!(rules[1].conditions, [-1, 26, 26, 26]);
             assert_eq!(rules[1].target_mode, 3);
             assert_eq!(rules[1].amounts, [-1, 0, 1]);
+            assert_eq!(rules[1].damage_percent, if pal3a { 300 } else { 0 });
             assert!(read_combined_actions(&bytes[..bytes.len() - 1], pal3a).is_err());
             bytes[0x98..0x9c].copy_from_slice(&u32::MAX.to_le_bytes());
             assert!(read_combined_actions(&bytes, pal3a).is_err());
