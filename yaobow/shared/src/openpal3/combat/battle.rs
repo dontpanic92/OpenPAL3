@@ -72,6 +72,10 @@ pub struct PhysicalActor {
     pub poison_immune: bool,
     pub unsupported_turn_effects: bool,
     pub reduced_pattern: bool,
+    /// Native `[role + 0x28a] || [role + 0x28b]` (`IsAttackColumn` / `IsAttackAll`):
+    /// allows normal attacks to bypass back-row blocking in `CanAttackBackRole`
+    /// (`PAL3 0x4f0220` / `PAL3A 0x4e1a03`).
+    pub can_reach_back: bool,
     pub double_damage: bool,
     pub reflect: bool,
     pub physical_barrier: bool,
@@ -155,6 +159,7 @@ impl PhysicalActor {
         actor.qi_gain = self.qi_gain;
         actor.poison_immune = self.poison_immune;
         actor.reduced_pattern = self.reduced_pattern;
+        actor.can_reach_back = self.can_reach_back;
         actor.element_table = self.element_table;
         actor.steal_pool = self.steal_pool;
         actor.formation = (target_slot as i32) - 4;
@@ -445,6 +450,7 @@ impl PhysicalActor {
             poison_immune: false,
             unsupported_turn_effects: false,
             reduced_pattern: false,
+            can_reach_back: false,
             double_damage: false,
             reflect: false,
             physical_barrier: false,
@@ -1307,26 +1313,47 @@ impl BattleState {
         true
     }
 
-    /// Native 0x4de505..0x4de5f4 (`CBControl` Lineup drop): moves a living party member
-    /// (`slot < 5`) to `target_formation` (`1..=6`), swapping with any living occupant.
-    /// Returns `false` if `slot` is dead/missing, `target_formation` is out of range or
-    /// unchanged, or a dead party member occupies `target_formation` (native `0x4f0700`).
+    /// Native PAL3 `0x4f0750` / PAL3A `0x4e1e5f` (`CCBRoleState::CanRoleMove`):
+    /// returns `true` if `slot` is alive and not afflicted by Hold (`14`), Sleep (`17`),
+    /// Chaos (`18`), or Berserk (`19`).
+    pub fn can_role_move(&self, slot: usize) -> bool {
+        let Some(actor) = self.actors.get(slot).and_then(Option::as_ref) else {
+            return false;
+        };
+        actor.vitals.current.hp > 0
+            && !actor.cannot_evade
+            && !actor.sleep
+            && !actor.chaos
+            && !actor.double_damage
+    }
+
+    /// Native PAL3 `0x4f0700` / PAL3A `0x4e1e1d` (`CCBRoleState::HasUnmovableRoleInLineup`):
+    /// returns `true` if any party member occupying `formation` fails `CanRoleMove`.
+    pub fn has_unmovable_role_in_lineup(&self, formation: i32) -> bool {
+        (0..5).any(|slot| {
+            self.actors[slot]
+                .as_ref()
+                .is_some_and(|actor| actor.formation == formation && !self.can_role_move(slot))
+        })
+    }
+
+    /// Native 0x4de505..0x4de5f4 (`CBControl` Lineup drop): moves a movable party member
+    /// (`slot < 5`) to `target_formation` (`1..=6`), swapping with any movable occupant.
+    /// Returns `false` if `slot` fails `CanRoleMove` (`PAL3 0x4f0750` / `PAL3A 0x4e1e5f`),
+    /// `target_formation` is out of range or unchanged, or `HasUnmovableRoleInLineup`
+    /// (`PAL3 0x4f0700` / `PAL3A 0x4e1e1d`) is true for `target_formation`.
     pub fn swap_party_formation(&mut self, slot: usize, target_formation: i32) -> bool {
-        if slot >= 5 || !(1..=6).contains(&target_formation) {
+        if slot >= 5 || !(1..=6).contains(&target_formation) || !self.can_role_move(slot) {
             return false;
         }
         let Some(actor) = self.actors[slot].as_ref() else {
             return false;
         };
-        if actor.vitals.current.hp <= 0 || actor.formation == target_formation {
+        if actor.formation == target_formation {
             return false;
         }
         let old_formation = actor.formation;
-        if self.actors[..5]
-            .iter()
-            .flatten()
-            .any(|other| other.formation == target_formation && other.vitals.current.hp <= 0)
-        {
+        if self.has_unmovable_role_in_lineup(target_formation) {
             return false;
         }
         for (index, entry) in self.actors[..5].iter_mut().enumerate() {
@@ -1450,7 +1477,7 @@ impl BattleState {
         } else {
             (0, 0)
         };
-        super::ai::choose_offensive_action_with_five_lineup(
+        super::ai::choose_offensive_action_with_arena(
             &self.actors,
             source,
             profile,
@@ -1458,6 +1485,7 @@ impl BattleState {
             at_rest,
             data,
             five_lineup,
+            self.ground_element,
         )
     }
 
@@ -1939,6 +1967,67 @@ impl BattleState {
             }
         }
         Ok(report)
+    }
+
+    /// Native `CCBRoleState::CanAttackBackRole` (`PAL3 0x4f0220` / `PAL3A 0x4e1a03`):
+    /// - Enemy (`5..11`) attacking Party (`0..5`): if attacker lacks `can_reach_back`
+    ///   (`+0x28a || +0x28b`) and target stands on the back formation tile
+    ///   (`five_lineup_counter_element(ground_element)`), blocked while any alive
+    ///   party member stands on center tile `6`.
+    /// - Party (`0..5`) attacking Enemy (`5..11`): if attacker lacks `can_reach_back`
+    ///   and target is back-center enemy slot `6`, blocked while front-center enemy
+    ///   slot `10` is enabled, not removed, and alive (`hp > 0`).
+    pub fn can_attack_back_role(&self, source: usize, target: usize) -> bool {
+        Self::can_attack_back_role_in_actors(&self.actors, self.ground_element, source, target)
+    }
+
+    pub(super) fn can_attack_back_role_in_actors(
+        actors: &[Option<PhysicalActor>; ACTOR_SLOTS],
+        ground_element: u8,
+        source: usize,
+        target: usize,
+    ) -> bool {
+        if (5..ACTOR_SLOTS).contains(&source) && target < 5 {
+            let Some(attacker) = actors[source].as_ref() else {
+                return true;
+            };
+            if attacker.can_reach_back {
+                return true;
+            }
+            let back_tile = i32::from(Self::five_lineup_counter_element(ground_element));
+            let Some(defender) = actors[target].as_ref() else {
+                return true;
+            };
+            if back_tile != 0 && defender.formation == back_tile {
+                let front_blocker = actors[..5].iter().flatten().any(|ally| {
+                    ally.vitals.enabled
+                        && !ally.vitals.removed
+                        && ally.vitals.current.hp > 0
+                        && ally.formation == 6
+                });
+                if front_blocker {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if source < 5 && (5..ACTOR_SLOTS).contains(&target) {
+            let Some(attacker) = actors[source].as_ref() else {
+                return true;
+            };
+            if attacker.can_reach_back || target != 6 {
+                return true;
+            }
+            if let Some(front_enemy) = actors[10].as_ref() {
+                if front_enemy.vitals.enabled
+                    && !front_enemy.vitals.removed
+                    && front_enemy.vitals.current.hp > 0
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     pub(super) fn validate_physical(
@@ -4151,6 +4240,7 @@ impl BattleState {
         let speed_delta = actor.effective_speed();
         actor.attributes.speed = actor.attributes.speed.saturating_add(speed_delta).max(0);
         actor.reduced_pattern = false;
+        actor.can_reach_back = false;
         let new_speed = actor.effective_speed();
         self.timeline.update_speed(slot, new_speed);
         self.pending_party_transforms[slot] = Some("107");

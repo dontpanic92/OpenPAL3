@@ -571,7 +571,9 @@ impl BattleCommands {
         self.battle
             .validate_physical(source, target)
             .map_err(CommandError::Attack)?;
-        if !self.battle.actor(target).unwrap().vitals.enabled {
+        if !self.battle.actor(target).unwrap().vitals.enabled
+            || !self.battle.can_attack_back_role(source, target)
+        {
             return Err(CommandError::Attack(AttackError::InvalidTarget));
         }
         let actor = self.battle.actor(source).unwrap();

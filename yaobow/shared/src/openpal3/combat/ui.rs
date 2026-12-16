@@ -1070,7 +1070,9 @@ impl BattleUi {
         target: usize,
     ) -> Result<(), CommandError> {
         commands.validate_attack_command(source, target, Some(AttackMarkers::NATIVE))?;
-        if commands.battle().actor(target).unwrap().vitals.invulnerable {
+        if commands.battle().actor(target).unwrap().vitals.invulnerable
+            || !commands.battle().can_attack_back_role(source, target)
+        {
             return Err(CommandError::Attack(AttackError::InvalidTarget));
         }
         Ok(())
@@ -2077,15 +2079,10 @@ impl BattleUi {
         let Some(actor) = commands.battle().actor(role) else {
             return false;
         };
-        if actor.vitals.current.hp <= 0 || actor.formation == formation {
+        if !commands.battle().can_role_move(role) || actor.formation == formation {
             return false;
         }
-        if (0..5).any(|slot| {
-            commands
-                .battle()
-                .actor(slot)
-                .is_some_and(|other| other.formation == formation && other.vitals.current.hp <= 0)
-        }) {
+        if commands.battle().has_unmovable_role_in_lineup(formation) {
             return false;
         }
         self.pending = Some(BattleUiCommand::SetLineup { role, formation });
@@ -4530,7 +4527,7 @@ impl BattleUi {
             commands
                 .battle()
                 .actor(role)
-                .map(|actor| (actor.formation, actor.vitals.current.hp > 0))
+                .map(|actor| (actor.formation, commands.battle().can_role_move(role)))
         });
         let mut swap = None;
         ui.window("PAL3 native battle lineup")

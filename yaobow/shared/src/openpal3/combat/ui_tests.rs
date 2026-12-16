@@ -8421,7 +8421,10 @@ fn pal3a_keyboard_cycles_spell_and_item_tabs_while_pal3_does_not() {
         mp: 100,
     };
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    for (game, expect_cycle) in [(crate::GameType::PAL3A, true), (crate::GameType::PAL3, false)] {
+    for (game, expect_cycle) in [
+        (crate::GameType::PAL3A, true),
+        (crate::GameType::PAL3, false),
+    ] {
         let mut actors = std::array::from_fn(|_| None);
         actors[0] = Some(PhysicalActor::new(10, attrs, res));
         actors[5] = Some(PhysicalActor::new(10, attrs, res));
@@ -8631,4 +8634,79 @@ fn pal3a_quick_hotkeys_q_r_f_match_native_and_do_not_trigger_in_pal3() {
     ui.draw(context.frame(), &pal3a_commands, &names);
     context.render();
     assert_eq!(ui.pending, Some(BattleUiCommand::Defend { source: 0 }));
+}
+
+#[test]
+fn attack_target_picker_and_pal3a_quick_attack_skip_blocked_back_enemy_slot_6() {
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let make_actor = |can_reach_back: bool| {
+        let mut a = PhysicalActor::new(
+            10,
+            Attributes {
+                hp: 200,
+                qi: 0,
+                mp: 100,
+                attack: 20,
+                defense: 10,
+                speed: 20,
+                luck: 10,
+                elements: [0; 5],
+            },
+            Resources {
+                hp: 200,
+                qi: 0,
+                mp: 100,
+            },
+        );
+        a.can_reach_back = can_reach_back;
+        a
+    };
+    actors[0] = Some(make_actor(false));
+    actors[1] = Some(make_actor(true));
+    actors[6] = Some(make_actor(false));
+    actors[10] = Some(make_actor(false));
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
+    battle.set_game(crate::GameType::PAL3A);
+    let mut commands = BattleCommands::new(battle);
+
+    // Melee slot 0: default attack target skips blocked slot 6 and lands on slot 10;
+    // manual pick_target(6) is rejected; Tab cycling stays on slot 10.
+    let mut ui = BattleUi::default();
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.begin_attack(&commands));
+    assert_eq!(ui.target, Some(10));
+    assert!(!ui.choose_target(&commands, 6));
+    ui.cycle_target_keyboard(&commands);
+    assert_eq!(ui.target, Some(10));
+
+    // PAL3A quick-attack (`F`) for melee slot 0 also skips blocked slot 6 and targets slot 10.
+    ui.cancel();
+    ui.trigger_pal3a_quick_key(&commands, Pal3aQuickKey::AutoAttack);
+    assert_eq!(
+        ui.take_pal3a_quick_command(&commands, 0),
+        Some(BattleUiCommand::Attack {
+            source: 0,
+            target: 10,
+        })
+    );
+
+    // Ranged slot 1 (`can_reach_back = true`) can target both slot 6 and slot 10 (cycles between them).
+    assert!(ui.select_source(&commands, 1));
+    assert!(ui.begin_attack(&commands));
+    let first = ui.target.expect("ranged actor should have default target");
+    assert!(first == 6 || first == 10);
+    ui.cycle_target_keyboard(&commands);
+    assert_eq!(ui.target, Some(if first == 10 { 6 } else { 10 }));
+    assert!(ui.choose_target(&commands, 6));
+
+    // Once front-center enemy slot 10 dies, melee slot 0 can target slot 6.
+    commands
+        .battle_mut_for_test()
+        .mutate_hp_for_test(10, -20_000);
+    ui.cancel();
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.begin_attack(&commands));
+    assert_eq!(ui.target, Some(6));
+    assert!(ui.choose_target(&commands, 6));
 }

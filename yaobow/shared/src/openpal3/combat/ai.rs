@@ -78,7 +78,7 @@ pub fn choose_noncasting_physical_with_rest(
     rng: &mut CombatRng,
     at_rest: [bool; ACTOR_SLOTS],
 ) -> Result<Option<usize>, AiError> {
-    choose_action(actors, source, profile, rng, at_rest, None, (0, 0)).map(|choice| {
+    choose_action(actors, source, profile, rng, at_rest, None, (0, 0), 0).map(|choice| {
         choice.map(|action| match action {
             EnemyAction::Physical { target } => target,
             EnemyAction::Spell { .. } => unreachable!("non-casting profile"),
@@ -96,7 +96,7 @@ pub fn choose_offensive_action(
     at_rest: [bool; ACTOR_SLOTS],
     data: &StatsData,
 ) -> Result<Option<EnemyAction>, AiError> {
-    choose_action(actors, source, profile, rng, at_rest, Some(data), (0, 0))
+    choose_action(actors, source, profile, rng, at_rest, Some(data), (0, 0), 0)
 }
 
 /// Native PAL3A enemy decision tree with active BattleFieldAttr `(element, owner)`:
@@ -120,6 +120,31 @@ pub fn choose_offensive_action_with_five_lineup(
         at_rest,
         Some(data),
         five_lineup,
+        0,
+    )
+}
+
+/// Native enemy decision tree with both active BattleFieldAttr `(element, owner)` and
+/// `ground_element` (`1..=5`) for `CanAttackBackRole` (`PAL3 0x4f0220` / `PAL3A 0x4e1a03`).
+pub fn choose_offensive_action_with_arena(
+    actors: &[Option<PhysicalActor>; ACTOR_SLOTS],
+    source: usize,
+    profile: &EnemyAiProfile,
+    rng: &mut CombatRng,
+    at_rest: [bool; ACTOR_SLOTS],
+    data: &StatsData,
+    five_lineup: (u8, u8),
+    ground_element: u8,
+) -> Result<Option<EnemyAction>, AiError> {
+    choose_action(
+        actors,
+        source,
+        profile,
+        rng,
+        at_rest,
+        Some(data),
+        five_lineup,
+        ground_element,
     )
 }
 
@@ -143,6 +168,7 @@ pub fn choose_offensive_action_with_forbidden_element(
         at_rest,
         Some(data),
         five_lineup,
+        0,
     )
 }
 
@@ -203,6 +229,7 @@ fn choose_action(
     at_rest: [bool; ACTOR_SLOTS],
     data: Option<&StatsData>,
     five_lineup: (u8, u8),
+    ground_element: u8,
 ) -> Result<Option<EnemyAction>, AiError> {
     let actor = validate_enemy_ai_inputs(actors, source, profile, at_rest, data)?;
     if actor.skips_turn() {
@@ -286,8 +313,12 @@ fn choose_action(
         if !target_actor.vitals.enabled {
             continue;
         }
-        // Native `0x4d97f9`: Hermit (state 23, `invulnerable`) excludes a target from physical attacks.
-        let can_attack_target = at_rest[slot] && !target_actor.vitals.invulnerable;
+        // Native `0x4d97f9` + `CanAttackBackRole` (`PAL3 0x4f0220` / `PAL3A 0x4e1a03`):
+        // Hermit (state 23, `invulnerable`) and blocked back-formation tiles exclude a target
+        // from physical attacks.
+        let can_attack_target = at_rest[slot]
+            && !target_actor.vitals.invulnerable
+            && BattleState::can_attack_back_role_in_actors(actors, ground_element, source, slot);
         // The critical tree (`0x4d7ef0`) tries an ordinary hit before any spell attempt.
         if critical && slot < 5 && can_attack_target {
             return Ok(Some(EnemyAction::Physical { target: slot }));
@@ -939,12 +970,18 @@ pub fn choose_player_ai_action(
     }
 
     // 3. Single-target offensive branch (`0x4d8af0` loop: attack -> magic -> skill -> item).
-    let selectable =
-        std::array::from_fn(|slot| slot >= 5 && battle.validate_physical(source, slot).is_ok());
+    let selectable = std::array::from_fn(|slot| {
+        slot >= 5
+            && battle.validate_physical(source, slot).is_ok()
+            && battle.can_attack_back_role(source, slot)
+    });
     let target = target_selection::attack_default(battle, selectable).unwrap_or(living_enemies[0]);
     let target_hp = battle.actor(target).map_or(0, |a| a.vitals.current.hp);
 
-    if strategy.attack && battle.validate_physical(source, target).is_ok() {
+    if strategy.attack
+        && battle.validate_physical(source, target).is_ok()
+        && battle.can_attack_back_role(source, target)
+    {
         return Some(PlayerAiAction::Attack { target });
     }
     if let Some(data) = data

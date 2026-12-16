@@ -3331,15 +3331,16 @@ fn pal3a_transformed_slot2_scales_spell_output_by_1_5x() {
     let mut magic = MagicState::default();
     magic.learn(2, 4801, &data);
 
-    let mut base =
-        BattleState::new(actors.clone(), Opening::PartyReady, 17, 0).with_party_magic(magic.clone());
+    let mut base = BattleState::new(actors.clone(), Opening::PartyReady, 17, 0)
+        .with_party_magic(magic.clone());
     base.set_game(crate::GameType::PAL3A);
     let base_res = base
         .resolve_player_spell(2, 4801, SpellTargets::Single(5), [true; ACTOR_SLOTS], &data)
         .unwrap();
     let base_delta = base_res.targets[0].hp_change;
 
-    let mut transformed = BattleState::new(actors, Opening::PartyReady, 17, 0).with_party_magic(magic);
+    let mut transformed =
+        BattleState::new(actors, Opening::PartyReady, 17, 0).with_party_magic(magic);
     transformed.set_game(crate::GameType::PAL3A);
     transformed.actors[2].as_mut().unwrap().transformed = true;
     let tf_res = transformed
@@ -3382,3 +3383,142 @@ fn pal3a_wolf_transform_doubles_speed_clears_reduced_pattern_and_restores_on_rev
     assert_eq!(battle.take_pending_party_transforms(), vec![(0, "101")]);
 }
 
+#[test]
+fn can_attack_back_role_blocks_enemy_slot_6_behind_slot_10_and_party_back_tile_behind_center() {
+    use super::super::ai::{EnemyAction, EnemyAiProfile, PlayerAiAction};
+    use super::super::commands::{BattleCommands, CommandError};
+
+    // --- Case 1: Party -> Enemy back-center slot 6 blocked by alive front-center slot 10 ---
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut melee_party = actor();
+    melee_party.can_reach_back = false;
+    melee_party.formation = 6; // center tile
+    melee_party.ai.enabled = true;
+    melee_party.ai.attack = true;
+    let mut ranged_party = actor();
+    ranged_party.can_reach_back = true;
+    ranged_party.formation = 5; // Earth tile (back tile when ground_element = Water (1))
+    actors[0] = Some(melee_party);
+    actors[1] = Some(ranged_party);
+
+    let mut back_enemy = actor();
+    back_enemy.can_reach_back = false;
+    let mut front_enemy = actor();
+    front_enemy.can_reach_back = true;
+    actors[6] = Some(back_enemy);
+    actors[10] = Some(front_enemy);
+
+    let make_battle = |seed: u32| {
+        let mut b = BattleState::new(actors.clone(), Opening::PartyReady, seed, 0);
+        b.set_ground_element(1); // Water -> counter/back tile = 5 (Earth)
+        b
+    };
+    let mut battle = make_battle(7);
+
+    // Melee party slot 0 cannot attack enemy slot 6 while slot 10 is alive; slot 10 is legal.
+    assert!(!battle.can_attack_back_role(0, 6));
+    assert!(battle.can_attack_back_role(0, 10));
+    // Ranged party slot 1 bypasses the front-center blocker.
+    assert!(battle.can_attack_back_role(1, 6));
+
+    // Enemy slot 6 (can_reach_back = false) cannot attack party slot 1 on back tile 5
+    // while party slot 0 is alive on center tile 6; enemy slot 10 (can_reach_back = true) can.
+    assert!(!battle.can_attack_back_role(6, 1));
+    assert!(battle.can_attack_back_role(6, 0));
+    assert!(battle.can_attack_back_role(10, 1));
+
+    // Command validation rejects melee attack against blocked enemy slot 6.
+    let mut commands = BattleCommands::new(make_battle(7));
+    assert!(matches!(
+        commands.queue_attack(0, 6),
+        Err(CommandError::Attack(_))
+    ));
+    assert!(commands.queue_attack(0, 10).is_ok());
+
+    // Player AI (slot 0, melee) must skip blocked slot 6 and target slot 10.
+    let empty_data = crate::openpal3::loaders::stats::test_data_with_combat_items(&[], &[], &[]);
+    for seed in 1..20 {
+        let b = make_battle(seed);
+        let choice = super::super::ai::choose_player_ai_action(&b, 0, None, Some(&empty_data));
+        assert_eq!(choice, Some(PlayerAiAction::Attack { target: 10 }));
+    }
+
+    // Enemy AI (slot 6, melee) must never target blocked party slot 1 on back tile 5,
+    // and targets center slot 0 on seeds whose scan reaches slot 0.
+    let profile = EnemyAiProfile {
+        role_id: 7001,
+        uses_items: false,
+        spells: [0; 4],
+    };
+    let mut hit_center = false;
+    for seed in 1..50 {
+        let mut b = make_battle(seed);
+        let action = b
+            .choose_enemy_offensive_action(6, &profile, [true; ACTOR_SLOTS], &empty_data)
+            .unwrap();
+        assert_ne!(action, Some(EnemyAction::Physical { target: 1 }));
+        if action == Some(EnemyAction::Physical { target: 0 }) {
+            hit_center = true;
+        }
+    }
+    assert!(hit_center);
+
+    // Killing front-center enemy slot 10 unblocks enemy slot 6 for melee party slot 0.
+    battle.mutate_hp_for_test(10, -20_000);
+    assert!(battle.can_attack_back_role(0, 6));
+
+    // Killing center party slot 0 unblocks back-tile party slot 1 for melee enemy slot 6.
+    battle.mutate_hp_for_test(0, -20_000);
+    assert!(battle.can_attack_back_role(6, 1));
+}
+
+#[test]
+fn can_role_move_and_has_unmovable_role_in_lineup_block_hold_sleep_chaos_berserk() {
+    // Native PAL3 `0x4f0750`/`0x4f0700` & PAL3A `0x4e1e5f`/`0x4e1e1d`:
+    // Hold (14), Sleep (17), Chaos (18), Berserk (19), and death all make a party member
+    // unmovable in Lineup and block swapping another party member onto their tile.
+    let make_battle = |afflict: fn(&mut PhysicalActor)| {
+        let mut p0 = actor();
+        p0.formation = 6;
+        let mut p1 = actor();
+        p1.formation = 2;
+        afflict(&mut p1);
+        let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+        actors[0] = Some(p0);
+        actors[1] = Some(p1);
+        actors[5] = Some(actor());
+        BattleState::new(actors, Opening::PartyReady, 1, 0)
+    };
+
+    for afflict in [
+        (|a: &mut PhysicalActor| a.cannot_evade = true) as fn(&mut PhysicalActor),
+        |a| a.sleep = true,
+        |a| a.chaos = true,
+        |a| a.double_damage = true,
+        |a| a.vitals.current.hp = 0,
+    ] {
+        let mut battle = make_battle(afflict);
+        assert!(battle.can_role_move(0));
+        assert!(!battle.can_role_move(1));
+        assert!(battle.has_unmovable_role_in_lineup(2));
+        assert!(!battle.has_unmovable_role_in_lineup(6));
+        // Unmovable actor cannot move to an empty tile.
+        assert!(!battle.swap_party_formation(1, 3));
+        // Movable actor cannot swap onto the unmovable actor's tile.
+        assert!(!battle.swap_party_formation(0, 2));
+        // Movable actor can still move to an empty tile.
+        assert!(battle.swap_party_formation(0, 3));
+        assert_eq!(battle.actor(0).unwrap().formation, 3);
+    }
+
+    // Non-blocking conditions (e.g. magic_sealed / item_sealed) still allow Lineup movement.
+    let mut battle = make_battle(|a| {
+        a.magic_sealed = true;
+        a.item_sealed = true;
+    });
+    assert!(battle.can_role_move(1));
+    assert!(!battle.has_unmovable_role_in_lineup(2));
+    assert!(battle.swap_party_formation(0, 2));
+    assert_eq!(battle.actor(0).unwrap().formation, 2);
+    assert_eq!(battle.actor(1).unwrap().formation, 6);
+}

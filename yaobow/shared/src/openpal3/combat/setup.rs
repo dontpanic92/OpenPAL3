@@ -120,35 +120,46 @@ impl BattleSetup {
             let weapon = data
                 .item(weapon_id)
                 .ok_or(SetupError::UnknownEquipment(weapon_id))?;
-            let mut reduced = if data.game() == crate::GameType::PAL3A {
+            let (mut reduced, mut can_reach_back) = if data.game() == crate::GameType::PAL3A {
                 // Native PAL3A `0x4df9de..0x4dfa42` (`0x4dfade` jump table):
-                // subtype 0 rolls 30% twice (always setting row or all);
-                // subtypes 2, 10 set row (`+0x289`); subtypes 4, 9 set all (`+0x28a`);
+                // subtype 0 rolls 30% (`+0x289` row vs `+0x28a` column/reach-back);
+                // subtypes 2, 10 set `+0x289` only; subtypes 4, 9 set `+0x28a` (`can_reach_back`);
                 // subtypes 1, 3, 5, 6, 7, 8 clear all flags.
                 match weapon.subtype {
                     0 => {
-                        if rng.next_u15() % 1024 >= 307 {
+                        if rng.next_u15() % 1024 < 307 {
+                            (true, false)
+                        } else {
                             rng.next_u15();
+                            (true, true)
                         }
-                        true
                     }
-                    2 | 4 | 9 | 10 => true,
-                    _ => false,
+                    2 | 10 => (true, false),
+                    4 | 9 => (true, true),
+                    _ => (false, false),
                 }
             } else {
+                // Native PAL3 `0x4eda07..0x4edac3` (`0x4edc1c` jump table):
+                // subtype 0 rolls 30% (`+0x289` vs `+0x28a`);
+                // subtypes 1, 3 set `+0x28a` (`can_reach_back`); subtypes 4, 7 set `+0x289` only.
                 match weapon.subtype {
                     0 => {
-                        if rng.next_u15() % 1024 >= 307 {
+                        if rng.next_u15() % 1024 < 307 {
+                            (true, false)
+                        } else {
                             rng.next_u15();
+                            (true, true)
                         }
-                        true
                     }
-                    1 | 3 | 4 | 7 => true,
-                    _ => false,
+                    1 | 3 => (true, true),
+                    4 | 7 => (true, false),
+                    _ => (false, false),
                 }
             };
             if data.game() != crate::GameType::PAL3A && role == 0 {
+                // Native PAL3 `0x4edacc..0x4edb13`: Jingtian always sets `+0x28a = 1, +0x289 = 0`.
                 reduced = true;
+                can_reach_back = true;
             }
             if !party.contains(role as i32) {
                 continue;
@@ -163,6 +174,7 @@ impl BattleSetup {
                 actor.poison.active[index] = value != 0;
             }
             actor.reduced_pattern = reduced;
+            actor.can_reach_back = can_reach_back;
             actor.hit_divisor = weapon.hit_divisor.max(1);
             actor.weapon_subtype = weapon.subtype;
             actor.magic_sword =
@@ -384,12 +396,17 @@ pub(crate) fn build_enemy_actor(
         item_id: definition.stealable_item,
         item_count: i32::from(definition.stealable_item_count),
     };
-    // Native PAL3 `0x4ed8db..0x4ed988`: `916..=923 | 926..=928`.
-    // Native PAL3A `0x4df897..0x4df917`: also includes `930..=933` (`0x3a2..=0x3a5`).
+    // Native PAL3 `0x4ed8db..0x4ed988`: `916..=923 | 926..=928` (`+0x28a`: `918..=920 | 923 | 928`).
+    // Native PAL3A `0x4df897..0x4df917`: also includes `930..=933` (`+0x28a`: adds `930..=932`).
     actor.reduced_pattern = if game == crate::GameType::PAL3A {
         matches!(actor.normal_attack, 916..=923 | 926..=928 | 930..=933)
     } else {
         matches!(actor.normal_attack, 916..=923 | 926..=928)
+    };
+    actor.can_reach_back = if game == crate::GameType::PAL3A {
+        matches!(actor.normal_attack, 918..=920 | 923 | 928 | 930..=932)
+    } else {
+        matches!(actor.normal_attack, 918..=920 | 923 | 928)
     };
     actor.element_table = definition.attack_elements.map(|value| {
         let value = value as u32;
@@ -1165,5 +1182,125 @@ mod tests {
         )
         .unwrap();
         assert!(with_8108.battle.actor(0).unwrap().counter);
+    }
+
+    #[test]
+    fn setup_decodes_can_reach_back_for_pal3_and_pal3a_weapons_and_enemies() {
+        use fileformats::pal3::gdb::{ItemDefinition, RoleDefinition};
+
+        let make_enemy = |id: u32, normal_attack: u32| {
+            let mut e = RoleDefinition::default();
+            e.id = id;
+            e.level = 10;
+            e.attributes[0] = 200;
+            e.attributes[5] = 5;
+            e.normal_attack = normal_attack;
+            e
+        };
+        let make_weapon = |id: u32, subtype: u8| ItemDefinition {
+            id,
+            subtype,
+            hit_divisor: 1,
+            ..Default::default()
+        };
+
+        // PAL3: role 0 overrides to (reduced=true, can_reach_back=true);
+        // subtype 1/3 -> (true, true); subtype 4/7 -> (true, false); subtype 2 -> (false, false).
+        // Enemy normal_attack: 918 -> can_reach_back=true, 916 -> reduced=true & can_reach_back=false,
+        // 931 -> neither in PAL3.
+        let pal3_items = vec![
+            make_weapon(6603, 2),
+            make_weapon(6611, 1),
+            make_weapon(6614, 4),
+            make_weapon(6612, 2),
+        ];
+        let pal3_enemies = vec![
+            make_enemy(7401, 918),
+            make_enemy(7402, 916),
+            make_enemy(7403, 931),
+        ];
+        let pal3_data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+            crate::GameType::PAL3,
+            &pal3_enemies,
+            &[],
+            &pal3_items,
+        );
+        let mut party = PartyState::default();
+        for role in 0..4 {
+            party.set_in_team(role, true);
+        }
+        let mut stats = StatsState::default();
+        for role in 0..5 {
+            for slot in 0..6 {
+                stats.set_equipment(role, slot, None, &pal3_data);
+            }
+        }
+        stats.set_equipment(0, 5, Some(6603), &pal3_data); // Jingtian override
+        stats.set_equipment(1, 5, Some(6611), &pal3_data); // subtype 1 -> reach back
+        stats.set_equipment(2, 5, Some(6614), &pal3_data); // subtype 4 -> row only
+        stats.set_equipment(3, 5, Some(6612), &pal3_data); // subtype 2 -> melee
+
+        let pal3_setup = BattleSetup::new(
+            &party,
+            &stats,
+            &MagicState::default(),
+            &pal3_data,
+            [Some(7401), Some(7402), Some(7403), None, None, None],
+            Opening::PartyReady,
+            CombatRng::new(1),
+            0,
+        )
+        .unwrap();
+        assert!(pal3_setup.battle.actor(0).unwrap().can_reach_back);
+        assert!(pal3_setup.battle.actor(1).unwrap().can_reach_back);
+        assert!(pal3_setup.battle.actor(2).unwrap().reduced_pattern);
+        assert!(!pal3_setup.battle.actor(2).unwrap().can_reach_back);
+        assert!(!pal3_setup.battle.actor(3).unwrap().can_reach_back);
+        assert!(pal3_setup.battle.actor(5).unwrap().can_reach_back); // 918
+        assert!(pal3_setup.battle.actor(6).unwrap().reduced_pattern); // 916
+        assert!(!pal3_setup.battle.actor(6).unwrap().can_reach_back);
+        assert!(!pal3_setup.battle.actor(7).unwrap().can_reach_back); // 931 not PAL3
+
+        // PAL3A: no role-0 override; subtype 4/9 -> can_reach_back=true; subtype 2/10 -> row only;
+        // enemy normal_attack 931 -> can_reach_back=true, 933 -> reduced only.
+        let pal3a_items = vec![
+            make_weapon(82110, 1),
+            make_weapon(82209, 2),
+            make_weapon(82310, 4),
+            make_weapon(82402, 9),
+            make_weapon(82508, 10),
+        ];
+        let pal3a_enemies = vec![make_enemy(7403, 931), make_enemy(7404, 933)];
+        let pal3a_data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+            crate::GameType::PAL3A,
+            &pal3a_enemies,
+            &[],
+            &pal3a_items,
+        );
+        let mut pal3a_stats = StatsState::default();
+        for role in 0..5 {
+            for slot in 0..6 {
+                pal3a_stats.set_equipment(role, slot, None, &pal3a_data);
+            }
+        }
+        let pal3a_setup = BattleSetup::new(
+            &party,
+            &pal3a_stats,
+            &MagicState::default(),
+            &pal3a_data,
+            [Some(7403), Some(7404), None, None, None, None],
+            Opening::PartyReady,
+            CombatRng::new(1),
+            0,
+        )
+        .unwrap();
+        assert!(!pal3a_setup.battle.actor(0).unwrap().can_reach_back); // subtype 1, no override
+        assert!(pal3a_setup.battle.actor(1).unwrap().reduced_pattern); // subtype 2 -> row only
+        assert!(!pal3a_setup.battle.actor(1).unwrap().can_reach_back);
+        assert!(pal3a_setup.battle.actor(2).unwrap().can_reach_back); // subtype 4 -> reach back
+        assert!(pal3a_setup.battle.actor(3).unwrap().can_reach_back); // subtype 9 -> reach back
+        assert!(pal3a_setup.battle.actor(5).unwrap().can_reach_back); // 931 in PAL3A
+        assert!(pal3a_setup.battle.actor(6).unwrap().reduced_pattern); // 933 row only
+        assert!(!pal3a_setup.battle.actor(6).unwrap().can_reach_back);
     }
 }
