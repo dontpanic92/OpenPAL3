@@ -453,10 +453,14 @@ impl BattleSimulation {
             }
 
             // Enemy turn or auto-controlled player turn.
-            let cmd = if side == CombatSide::Enemy && !is_disordered {
+            // Original PAL4 (`0x56ce20` Mad -> aiType 0x62, `0x56ce60` Disorder -> aiType 0x63,
+            // `cbActorAi::selectTarget` `0x56104c..0x5611ef`): both Mad and Disorder override the
+            // actor's AI for players AND enemies and select from all alive combatants except self.
+            let lose_control = is_mad || is_disordered;
+            let cmd = if side == CombatSide::Enemy && !lose_control {
                 super::ai::choose_enemy_command(self, actor_id)
             } else {
-                self.choose_default_command(actor_id, is_disordered)
+                self.choose_default_command(actor_id, lose_control)
             };
             if let Ok(mut step_events) = self.execute_command(actor_id, cmd) {
                 events.append(&mut step_events);
@@ -2472,5 +2476,117 @@ mod tests {
                 outcome: BattleOutcome::Victory
             }
         )));
+    }
+
+    #[test]
+    fn mad_overrides_ai_and_includes_allies_for_players_and_enemies() {
+        // Original PAL4 (`0x56ce20` Mad -> aiType 0x62, `0x56104c..0x5611ef`):
+        // Mad overrides AI for BOTH players and enemies to normal-attack any alive
+        // combatant except self (teammates + enemies).
+        let mk_mad = || crate::openpal4::combat::state::ActiveStatus {
+            skill_id: 1,
+            status_id: 18,
+            mutex_id: 0,
+            kind: StatusKind::Mad,
+            remaining_turns: 40,
+            stat_deltas: std::collections::BTreeMap::new(),
+            phys_atk_mult: 1.0,
+            magic_atk_mult: 1.0,
+            periodic_hp_delta: 0,
+            periodic_hp_ratio: 0.0,
+        };
+
+        // Case 1: Mad enemy must NOT cast spells and can hit its own enemy ally.
+        let mut p0 = make_combatant(0, CombatSide::Player, 1, 50_000, 10);
+        p0.atb_progress = 0.0;
+        let mut e0 = make_combatant(1, CombatSide::Enemy, 100, 50_000, 50);
+        e0.atb_progress = 0.99;
+        e0.statuses.push(mk_mad());
+        let mut e1 = make_combatant(2, CombatSide::Enemy, 1, 50_000, 10);
+        e1.atb_progress = 0.0;
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, e0, e1],
+            BattleConfig::default(),
+        );
+        let mut enemy_hit_ally = false;
+        for _ in 0..30 {
+            let events = sim.tick(5000.0);
+            for ev in &events {
+                if let CombatEvent::AttackPerformed {
+                    attacker: 1,
+                    target: 2,
+                    ..
+                } = ev
+                {
+                    enemy_hit_ally = true;
+                }
+                assert!(
+                    !matches!(
+                        ev,
+                        CombatEvent::MagicCast { caster: 1, .. }
+                            | CombatEvent::StuntUsed { caster: 1, .. }
+                    ),
+                    "Mad enemy must not cast magic/stunts"
+                );
+            }
+            if let BattlePhase::AwaitingPlayerCommand(pid) = sim.phase {
+                let _ = sim.submit_command(pid, CombatCommand::Defend);
+            }
+            if enemy_hit_ally {
+                break;
+            }
+        }
+        assert!(
+            enemy_hit_ally,
+            "Mad enemy should be able to target alive allies"
+        );
+
+        // Case 2: Mad player is auto-controlled and can hit its own player ally.
+        let mut p_mad = make_combatant(0, CombatSide::Player, 100, 50_000, 50);
+        p_mad.atb_progress = 0.99;
+        p_mad.statuses.push(mk_mad());
+        let mut p_ally = make_combatant(1, CombatSide::Player, 1, 50_000, 10);
+        p_ally.atb_progress = 0.0;
+        let mut e_dummy = make_combatant(2, CombatSide::Enemy, 1, 50_000, 10);
+        e_dummy.atb_progress = 0.0;
+
+        let mut sim2 = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![p_mad, p_ally, e_dummy],
+            BattleConfig::default(),
+        );
+        let mut player_hit_ally = false;
+        for _ in 0..30 {
+            let events = sim2.tick(5000.0);
+            assert_ne!(
+                sim2.phase,
+                BattlePhase::AwaitingPlayerCommand(0),
+                "Mad player must not await manual input"
+            );
+            if events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    CombatEvent::AttackPerformed {
+                        attacker: 0,
+                        target: 1,
+                        ..
+                    }
+                )
+            }) {
+                player_hit_ally = true;
+                break;
+            }
+            if let BattlePhase::AwaitingPlayerCommand(pid) = sim2.phase {
+                let _ = sim2.submit_command(pid, CombatCommand::Defend);
+            }
+        }
+        assert!(
+            player_hit_ally,
+            "Mad player should be able to target alive allies"
+        );
     }
 }
