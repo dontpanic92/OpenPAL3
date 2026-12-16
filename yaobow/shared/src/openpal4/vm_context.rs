@@ -843,6 +843,11 @@ impl Pal4VmContext {
         );
     }
 
+    pub fn sync_camera_clip_distance(&self) {
+        let distance = self.persistent_state().camera_clip_distance();
+        self.scene.borrow().sync_camera_clip_distance(distance);
+    }
+
     pub fn adjust_camera_ypr(&mut self, yaw: f32, pitch: f32, roll: f32, keep_target: bool) {
         let Some(scene) = self.scene_manager.scene() else {
             return;

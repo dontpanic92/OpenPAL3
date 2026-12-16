@@ -13,7 +13,7 @@ use radiance::{
 use super::vm_context::Pal4VmContext;
 use super::{
     object_component::Pal4ObjectComponent,
-    scene::{Pal4Scene, object_component},
+    scene::{object_component, Pal4Scene},
 };
 use crate::scripting::angelscript::ScriptVm;
 
@@ -393,6 +393,28 @@ pub(crate) fn enable_motion_camera_clip(entity: &ComRc<IEntity>) -> bool {
         }
     }
     true
+}
+
+pub(crate) fn update_entity_camera_clip_distance(entity: &ComRc<IEntity>, distance: f32) {
+    use radiance::{
+        comdef::{ISkinnedMeshComponent, IStaticMeshComponent},
+        components::mesh::{skinned_mesh::SkinnedMeshComponent, StaticMeshComponent},
+    };
+    if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
+        let mesh = mesh.query_interface::<IStaticMeshComponent>().unwrap();
+        let _ = mesh
+            .inner::<StaticMeshComponent>()
+            .update_camera_clip_distance(distance);
+    }
+    if let Some(mesh) = entity.get_component(ISkinnedMeshComponent::uuid()) {
+        let mesh = mesh.query_interface::<ISkinnedMeshComponent>().unwrap();
+        let _ = mesh
+            .inner::<SkinnedMeshComponent>()
+            .update_camera_clip_distance(distance);
+    }
+    for child in entity.children() {
+        update_entity_camera_clip_distance(&child, distance);
+    }
 }
 
 pub(crate) fn enable_camera_clip(entity: &ComRc<IEntity>) -> bool {

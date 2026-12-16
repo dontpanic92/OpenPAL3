@@ -184,6 +184,17 @@ impl StaticMeshComponent {
         true
     }
 
+    pub fn camera_clip_distance(&self) -> Option<f32> {
+        self.camera_clip_distance.get()
+    }
+
+    pub fn update_camera_clip_distance(&self, distance: f32) -> bool {
+        if self.camera_clip_distance.get().is_none() || !distance.is_finite() || distance < 0. {
+            return false;
+        }
+        self.enable_camera_clip(distance)
+    }
+
     pub fn disable_camera_clip(&self) {
         self.camera_clip_distance.set(None);
         if let Some(rendering) = self.entity.get_rendering_component() {
@@ -356,6 +367,11 @@ mod tests {
         assert_eq!(*calls.borrow(), [Some(([10., 20., 30.], 1200.))]);
         mesh.on_updating(0.1);
         assert_eq!(calls.borrow().len(), 1);
+        assert!(mesh.update_camera_clip_distance(1800.));
+        assert_eq!(mesh.camera_clip_distance(), Some(1800.));
+        assert_eq!(calls.borrow().last(), Some(&Some(([10., 20., 30.], 1800.))));
+        assert!(!mesh.update_camera_clip_distance(f32::NAN));
+        assert_eq!(mesh.camera_clip_distance(), Some(1800.));
         assert!(!mesh.enable_bind_pose_camera_clip(f32::NAN));
         armature
             .inner::<ArmatureComponent>()
@@ -382,14 +398,21 @@ mod tests {
             }),
         );
         assert!(!mesh.enable_camera_clip(1200.));
+        assert!(!mesh.update_camera_clip_distance(1800.));
         mesh.set_model_sphere_center([10., 20., 30.]);
+        assert!(!mesh.update_camera_clip_distance(1800.));
         assert!(mesh.enable_camera_clip(1200.));
+        assert!(mesh.update_camera_clip_distance(1800.));
+        assert_eq!(mesh.camera_clip_distance(), Some(1800.));
+        assert!(!mesh.update_camera_clip_distance(-1.));
+        assert_eq!(mesh.camera_clip_distance(), Some(1800.));
         assert!(calls.borrow().is_empty());
         assert!(entity.get_rendering_component().is_none());
         mesh.on_loading();
-        assert_eq!(*calls.borrow(), [Some(([10., 20., 30.], 1200.))]);
+        assert_eq!(*calls.borrow(), [Some(([10., 20., 30.], 1800.))]);
         mesh.disable_camera_clip();
         assert_eq!(calls.borrow().last(), Some(&None));
+        assert!(!mesh.update_camera_clip_distance(1200.));
         assert!(mesh.enable_camera_clip(1200.));
         assert_eq!(calls.borrow().last(), Some(&Some(([10., 20., 30.], 1200.))));
         let count = calls.borrow().len();

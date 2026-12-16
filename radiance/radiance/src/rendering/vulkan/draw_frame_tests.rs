@@ -302,6 +302,13 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         assert_eq!(clip_material.params(), base_params);
         clipped.update_camera_clip(world.matrix(), &camera_at(1199.));
         assert!(clipped.camera_clipped());
+        // Live cutoff update (e.g. PAL4 System Setting 1200 <-> 1800) updates the active threshold.
+        assert!(clipped.set_camera_clip(Some(([10., 20., 30.], 1800.))));
+        clipped.update_camera_clip(world.matrix(), &camera_at(1500.));
+        assert!(clipped.camera_clipped());
+        assert!(clipped.set_camera_clip(Some(([10., 20., 30.], 1200.))));
+        clipped.update_camera_clip(world.matrix(), &camera_at(1500.));
+        assert!(!clipped.camera_clipped());
         assert!(clipped.set_camera_clip(None));
         assert!(!clipped.camera_clipped());
         assert!(Rc::ptr_eq(clipped.material_rc(), &clip_material));

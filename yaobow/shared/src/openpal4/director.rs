@@ -836,6 +836,7 @@ impl IDirectorImpl for OpenPAL4Director {
                 session.advance_play_time(effective_dt);
             }
         }
+        self.vm.borrow().vm_context.sync_camera_clip_distance();
         let menu = self.game_menu.borrow().clone();
         if let Some((state, menu)) = menu {
             let (session, available) = {

@@ -1,4 +1,8 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 use fileformats::npc::NpcInfoFile;
@@ -125,6 +129,7 @@ pub struct Pal4Scene {
     pub(crate) npc_functions: HashMap<String, String>,
     pub(crate) field_monsters: Vec<FieldMonster>,
     pub(crate) platform_rider: RefCell<Option<super::platforms::PlatformRide>>,
+    applied_clip_distance: Cell<f32>,
 }
 
 pub(crate) enum SceneInteraction {
@@ -232,6 +237,7 @@ impl Pal4Scene {
             npc_functions: HashMap::new(),
             field_monsters: Vec::new(),
             platform_rider: RefCell::new(None),
+            applied_clip_distance: Cell::new(1200.),
         }
     }
 
@@ -1270,7 +1276,20 @@ impl Pal4SceneLoader {
             npc_functions: std::mem::take(&mut self.npc_functions),
             field_monsters: std::mem::take(&mut self.field_monsters),
             platform_rider: RefCell::new(None),
+            applied_clip_distance: Cell::new(1200.),
         })
+    }
+}
+
+impl Pal4Scene {
+    pub(crate) fn sync_camera_clip_distance(&self, distance: f32) {
+        if !distance.is_finite() || distance < 0. || self.applied_clip_distance.get() == distance {
+            return;
+        }
+        for entity in self.scene.find_entities_by_tag(TAG_OBJECT) {
+            super::platforms::update_entity_camera_clip_distance(&entity, distance);
+        }
+        self.applied_clip_distance.set(distance);
     }
 }
 

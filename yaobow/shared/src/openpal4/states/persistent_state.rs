@@ -724,6 +724,16 @@ impl Pal4PersistentState {
         }
     }
 
+    /// Native camera clipping cutoff (`0x005cc2f0`): `clip_distance == 0` (far) selects
+    /// `1800.0`, while `clip_distance != 0` (near, default) selects `1200.0`.
+    pub fn camera_clip_distance(&self) -> f32 {
+        if self.clip_distance != 0 {
+            1200.
+        } else {
+            1800.
+        }
+    }
+
     /// Native `SystemSetting` `SettingWindow1` setter (`0x004815e0..0x00481718`).
     pub fn set_gameplay_setting(&mut self, kind: i32, value: i32) {
         match kind {

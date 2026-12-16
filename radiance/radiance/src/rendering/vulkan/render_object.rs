@@ -44,7 +44,7 @@ pub struct VulkanRenderObject {
 
 struct CameraClip {
     center: [f32; 3],
-    distance: f32,
+    distance: Cell<f32>,
     opacity: Cell<f32>,
     enabled: Cell<bool>,
     material: Rc<VulkanMaterial>,
@@ -148,14 +148,15 @@ impl RenderObject for VulkanRenderObject {
         }
         let clip = self.camera_clip.get_or_init(|| CameraClip {
             center,
-            distance,
+            distance: Cell::new(distance),
             opacity: Cell::new(1.),
             enabled: Cell::new(true),
             material: Rc::new(self.material.alpha_blend_variant()),
         });
-        if clip.center != center || clip.distance != distance {
+        if clip.center != center {
             return false;
         }
+        clip.distance.set(distance);
         clip.enabled.set(true);
         true
     }
@@ -342,7 +343,7 @@ impl VulkanRenderObject {
         );
         let opacity = super::super::render_object::camera_clip_opacity(
             Vec3::sub(&center, camera).norm(),
-            clip.distance,
+            clip.distance.get(),
         );
         clip.opacity.set(opacity);
         clip.material

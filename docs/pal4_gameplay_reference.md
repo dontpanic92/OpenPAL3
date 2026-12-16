@@ -5844,12 +5844,30 @@ the inspected M01-M20 and Q01-Q29 main modules contain no direct call to
 this syscall. No arbitrary script-evaluation endpoint or validation-only
 game script was added.
 
-The YPR/YPRD control syscalls are implemented below. The complete M14 transport
+The YPR/YPRD control syscalls and the separate 1200/1800 clipping-distance
+selector (`0x005cc2f0`) are implemented below. The complete M14 transport
 controller subset is implemented below; other mixed groups remain gated.
-The native distance trace also distinguishes the separate
-1200/1800 clipping-distance selector (`0x005cc2f0`) from the six camera
-presets: `0x005eab30` does not select that cutoff. That selector and camera
-obstruction/environmental correction remain unfinished.
+Camera obstruction/environmental correction remains unfinished.
+
+### Native 1200/1800 camera clipping-distance selector (`0x005cc2f0`)
+
+The original System Setting `SettingWindow1` clip toggle (`BtnClip1`/`BtnClip2`,
+`gameplay_setting(3)`) calls `0x005cc2f0` (`0x48166c`) and is also reapplied on
+scene/config init (`0x5cc1e5`, `0x5cc2e5`). When `clip_distance != 0` (near,
+default `1`), `0x005cc2f0` selects `1200.0` (`0x44960000`); when
+`clip_distance == 0` (far), it selects `1800.0` (`0x44e10000`), updating both
+the RenderWare clip distance (`0x6629e0`) and the squared scene-cull cutoff
+(`0x63c6c0`).
+
+`VulkanRenderObject::CameraClip` now stores `distance` in a `Cell<f32>` so
+`StaticMeshComponent::update_camera_clip_distance` and
+`SkinnedMeshComponent::update_camera_clip_distance` update already-clipped
+meshes live without enabling clipping on non-clipped meshes. `Pal4Scene` tracks
+its applied cutoff and `Pal4Director::update` syncs it from
+`Pal4PersistentState::camera_clip_distance()` (`1200.0` / `1800.0`), covering
+both live System Menu toggles and loaded saves. Vulkan `draw_frame_tests`,
+`static_mesh` tests, and `openpal4::platforms` tests verify live 1200↔1800
+switching.
 
 ### Native additive camera YPR / YPRD control and angular readback
 

@@ -12,9 +12,9 @@ use crate::{
     rendering::{ComponentFactory, VertexBuffer, VertexComponents},
 };
 
-use super::Geometry;
 pub use super::armature::{ArmatureComponent, IArmatureComponentExt};
 pub use super::hanim_bone::{HAnimBoneComponent, IHAnimBoneComponentExt};
+use super::Geometry;
 
 pub struct SkinnedMeshComponent {
     entity: ComRc<IEntity>,
@@ -103,6 +103,17 @@ impl SkinnedMeshComponent {
             }
         }
         true
+    }
+
+    pub fn camera_clip_distance(&self) -> Option<f32> {
+        self.camera_clip_distance.get()
+    }
+
+    pub fn update_camera_clip_distance(&self, distance: f32) -> bool {
+        if self.camera_clip_distance.get().is_none() || !distance.is_finite() || distance < 0. {
+            return false;
+        }
+        self.enable_bind_pose_camera_clip(distance)
     }
 
     pub fn disable_camera_clip(&self) {
