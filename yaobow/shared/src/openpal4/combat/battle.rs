@@ -1438,7 +1438,23 @@ impl BattleSimulation {
         }
         for delta in periodic_deltas {
             if delta < 0 {
-                self.apply_damage(actor_id, -delta, None, events);
+                // Original `pal4_dump.exe` (`0x0056b250..0x0056b29d`): periodic DoT ticks
+                // clamp HP to `1` (`if hp < dmg { set_hp(1) }`) rather than killing the actor.
+                if let Some(c) = self.combatant_mut(actor_id) {
+                    if c.alive() {
+                        let dmg = -delta;
+                        let target_hp = if c.hp <= dmg { 1 } else { c.hp - dmg };
+                        let applied = target_hp - c.hp;
+                        c.hp = target_hp;
+                        if applied != 0 {
+                            events.push(CombatEvent::HpChanged {
+                                target: actor_id,
+                                delta: applied,
+                                new_hp: c.hp,
+                            });
+                        }
+                    }
+                }
             } else if let Some(c) = self.combatant_mut(actor_id) {
                 let applied = c.apply_hp_delta(delta);
                 events.push(CombatEvent::HpChanged {
@@ -2238,5 +2254,86 @@ mod tests {
             }
         )));
         assert_eq!(sim2.combatant(1).unwrap().hp, 499);
+    }
+
+    #[test]
+    fn mad_doubles_effective_physical_and_periodic_dot_clamps_to_one_hp() {
+        let mut p = make_combatant(0, CombatSide::Player, 50, 200, 100);
+        assert_eq!(p.effective_physical(), 100);
+        let mut deltas = std::collections::BTreeMap::new();
+        deltas.insert("CA_PHYSICAL".to_string(), 20.0);
+        p.statuses
+            .push(crate::openpal4::combat::state::ActiveStatus {
+                skill_id: 1,
+                status_id: 18,
+                mutex_id: 0,
+                kind: StatusKind::Mad,
+                remaining_turns: 2,
+                stat_deltas: deltas,
+                phys_atk_mult: 1.0,
+                magic_atk_mult: 1.0,
+                periodic_hp_delta: 0,
+                periodic_hp_ratio: 0.0,
+            });
+        // `pal4_dump.exe` (`0x0056ce30..0x0056ce50`): Mad doubles `CA_PHYSICAL`.
+        assert_eq!(p.effective_physical(), 240);
+        assert_eq!(p.effective_speed(), 50);
+
+        // `pal4_dump.exe` (`0x0056b250..0x0056b29d`): periodic DoT ticks leave actor at 1 HP.
+        let mut victim = make_combatant(0, CombatSide::Player, 100, 200, 50);
+        victim.hp = 15;
+        victim
+            .statuses
+            .push(crate::openpal4::combat::state::ActiveStatus {
+                skill_id: 2,
+                status_id: 11,
+                mutex_id: 0,
+                kind: StatusKind::FirePoison,
+                remaining_turns: 2,
+                stat_deltas: std::collections::BTreeMap::new(),
+                phys_atk_mult: 1.0,
+                magic_atk_mult: 1.0,
+                periodic_hp_delta: -50,
+                periodic_hp_ratio: 0.0,
+            });
+        let enemy = make_combatant(1, CombatSide::Enemy, 10, 200, 10);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![victim, enemy],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        sim.tick_actor_statuses(0, &mut events);
+        let c = sim.combatant(0).unwrap();
+        assert!(c.alive());
+        assert_eq!(c.hp, 1);
+
+        // Five-element poison decorators on HP/MP (`0x0056b140`, `0x0056b2a0`, `0x0056b2f0`):
+        let mk_poison = |kind: StatusKind| crate::openpal4::combat::state::ActiveStatus {
+            skill_id: 3,
+            status_id: 7,
+            mutex_id: 0,
+            kind,
+            remaining_turns: 2,
+            stat_deltas: std::collections::BTreeMap::new(),
+            phys_atk_mult: 1.0,
+            magic_atk_mult: 1.0,
+            periodic_hp_delta: 0,
+            periodic_hp_ratio: 0.0,
+        };
+        let mut a = make_combatant(0, CombatSide::Player, 50, 200, 50);
+        a.hp = 100;
+        a.mp = 100;
+        a.statuses.push(mk_poison(StatusKind::WaterPoison));
+        assert_eq!(a.apply_mp_delta(-10), -13);
+        a.statuses.clear();
+        a.statuses.push(mk_poison(StatusKind::AirPoison));
+        assert_eq!(a.apply_hp_delta(40), -40);
+        assert_eq!(a.hp, 60);
+        a.statuses.clear();
+        a.statuses.push(mk_poison(StatusKind::EarthPoison));
+        assert_eq!(a.apply_hp_delta(100), 70);
+        assert_eq!(a.apply_mp_delta(10), 7);
     }
 }

@@ -335,7 +335,14 @@ impl Combatant {
             .iter()
             .filter_map(|s| s.stat_deltas.get("CA_PHYSICAL"))
             .sum();
-        (self.stats.physical as f32 + delta).round().max(0.0) as i32
+        let base = (self.stats.physical as f32 + delta).round().max(0.0) as i32;
+        // Original `pal4_dump.exe` (`0x0056ce30..0x0056ce50`, Mad decorator vtable `+0x94`):
+        // Mad (`狂`) doubles `CA_PHYSICAL` (`add eax, eax`).
+        if self.has_status(StatusKind::Mad) {
+            base.saturating_mul(2)
+        } else {
+            base
+        }
     }
 
     pub fn effective_toughness(&self) -> i32 {
@@ -400,8 +407,22 @@ impl Combatant {
 
     pub fn apply_hp_delta(&mut self, delta: i32) -> i32 {
         let before = self.hp;
-        self.hp = (self.hp + delta).clamp(0, self.stats.max_hp);
-        if delta < 0 && self.hp < before {
+        // Original `pal4_dump.exe` five-element poison decorators on `setAttr(7)` (HP):
+        // - `AirPoison` (`0x0056b2a0`, case 12): HP heal (`new > old`) reverses into equal damage (`2*old - new`).
+        // - `EarthPoison` (`0x0056b2f0`, case 13): HP heal is scaled by `0.7` (`old - ftol(-0.7 * delta)`).
+        let eff_delta = if delta > 0 && before > 0 {
+            if self.has_status(StatusKind::AirPoison) {
+                -delta
+            } else if self.has_status(StatusKind::EarthPoison) {
+                (delta as f32 * 0.7) as i32
+            } else {
+                delta
+            }
+        } else {
+            delta
+        };
+        self.hp = (self.hp + eff_delta).clamp(0, self.stats.max_hp);
+        if eff_delta < 0 && self.hp < before {
             self.took_damage = true;
         }
         // `cbActionSequence::onActionTakerDead` (`0x00527e30`) /
@@ -414,7 +435,17 @@ impl Combatant {
 
     pub fn apply_mp_delta(&mut self, delta: i32) -> i32 {
         let before = self.mp;
-        self.mp = (self.mp + delta).clamp(0, self.stats.max_mp);
+        // Original `pal4_dump.exe` five-element poison decorators on `setAttr(9)` (MP):
+        // - `WaterPoison` (`0x0056b140`, case 9): MP loss (`new < old`) is scaled by `1.3`.
+        // - `EarthPoison` (`0x0056b2f0`, case 13): MP heal (`new > old`) is scaled by `0.7`.
+        let eff_delta = if delta < 0 && self.has_status(StatusKind::WaterPoison) {
+            (delta as f32 * 1.3) as i32
+        } else if delta > 0 && self.has_status(StatusKind::EarthPoison) {
+            (delta as f32 * 0.7) as i32
+        } else {
+            delta
+        };
+        self.mp = (self.mp + eff_delta).clamp(0, self.stats.max_mp);
         self.mp - before
     }
 }
