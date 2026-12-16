@@ -119,15 +119,7 @@ impl BattleSimulation {
                 .iter()
                 .flat_map(|list| list.iter().copied())
                 .collect();
-            let stunts: Vec<i32> = gameplay
-                .stunts
-                .values()
-                .filter(|s| {
-                    let req = s.level_limits[role_slot];
-                    req > 0 && member.level >= req
-                })
-                .map(|s| s.id)
-                .collect();
+            let stunts: Vec<i32> = state.role_stunts(role_slot, &gameplay);
             let mut equip_skills: Vec<i32> = member
                 .equipment
                 .ids()
@@ -156,7 +148,7 @@ impl BattleSimulation {
                 }
             }
             for &sid in &member.skills {
-                if sid > 0 && !equip_skills.contains(&sid) {
+                if sid > 0 && !gameplay.stunts.contains_key(&sid) && !equip_skills.contains(&sid) {
                     equip_skills.push(sid);
                 }
             }
@@ -4709,5 +4701,106 @@ mod tests {
         assert!(sim.skill_is_revive(8202));
         assert!(!sim.skill_is_revive(8201));
         assert!(!sim.skill_is_revive(8203));
+    }
+
+    #[test]
+    fn story_granted_stunts_are_castable_and_excluded_from_passive_equip_skills() {
+        use super::super::catalog::MonsterDefinition;
+        use crate::openpal4::gameplay::{CharacterStats, RoleDefinition, StuntDefinition};
+
+        let mut gp = GameplayCatalog::default();
+        let mut role_stats = CharacterStats::default();
+        role_stats.integers.insert("CA_MAX_HP".to_string(), 300);
+        role_stats.integers.insert("CA_MAX_MP".to_string(), 60);
+        role_stats.integers.insert("CA_SPEED".to_string(), 40);
+        gp.roles.insert(
+            0,
+            RoleDefinition {
+                id: 1001,
+                name: "云天河".to_string(),
+                model: "101".to_string(),
+                physical_atk_range: 0,
+                stats: role_stats.clone(),
+            },
+        );
+        // Story-granted stunt (level_limits all 0, granted via giPlayerAddSkill -> member.skills).
+        gp.stunts.insert(
+            901,
+            StuntDefinition {
+                id: 901,
+                name: "恸天贯日式".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [0, 0, 0, 0],
+                consumed_rage: 40,
+                ai_cmd_type: 1,
+                target: 1,
+            },
+        );
+        // Level-unlocked stunt.
+        gp.stunts.insert(
+            902,
+            StuntDefinition {
+                id: 902,
+                name: "飞羽箭".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                level_limits: [1, 0, 0, 0],
+                consumed_rage: 20,
+                ai_cmd_type: 1,
+                target: 1,
+            },
+        );
+
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            2600,
+            MonsterDefinition {
+                id: 2600,
+                name: "山猪".to_string(),
+                ..Default::default()
+            },
+        );
+
+        let mut state = Pal4PersistentState::new("PAL4".to_string());
+        {
+            let p = state.player_mut(0);
+            p.in_team = true;
+            p.level = 1;
+            p.base_stats = role_stats.clone();
+            p.effective_stats = role_stats;
+            p.max_hp = 300;
+            p.hp = 300;
+            p.max_mp = 60;
+            p.mp = 60;
+            p.skills.push(901); // Story-granted active stunt
+            p.skills.push(17050); // Non-stunt passive skill
+        }
+
+        let sim = BattleSimulation::from_party_and_monsters(
+            Rc::new(gp),
+            Rc::new(catalog),
+            &state,
+            &[2600],
+            BattleConfig::default(),
+        )
+        .unwrap();
+        let p0 = sim.combatant(0).unwrap();
+        assert!(
+            p0.stunts.contains(&901),
+            "story-granted stunt in member.skills must be castable in combat"
+        );
+        assert!(
+            p0.stunts.contains(&902),
+            "level-unlocked stunt must be castable in combat"
+        );
+        assert!(
+            !p0.equip_skills.contains(&901),
+            "active stunts must not be treated as passive equip_skills"
+        );
+        assert!(
+            p0.equip_skills.contains(&17050),
+            "non-stunt passive skills in member.skills must remain in equip_skills"
+        );
     }
 }
