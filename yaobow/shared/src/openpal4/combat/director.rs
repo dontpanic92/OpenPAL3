@@ -153,7 +153,8 @@ impl Pal4BattleDirector {
     }
 
     pub fn submit_command(&self, actor_id: CombatantId, cmd: CombatCommand) -> bool {
-        match self.sim.borrow_mut().submit_command(actor_id, cmd) {
+        let res = self.sim.borrow_mut().submit_command(actor_id, cmd);
+        match res {
             Ok(events) => {
                 self.push_events(events);
                 true

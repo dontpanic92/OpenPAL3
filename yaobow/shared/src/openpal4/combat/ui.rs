@@ -675,7 +675,7 @@ fn render_party_cards(
         }
 
         let drew_portrait =
-            portraits.is_some_and(|atlas| atlas.draw_portrait(ui, c, x0 + 6.0, y0 + 24.0, 52.0));
+            portraits.is_some_and(|atlas| atlas.draw_portrait(ui, c, x0 + 6.0, y0 + 28.0, 52.0));
         if drew_portrait {
             let border = if is_active {
                 (1.0, 0.84, 0.28, 1.0)
@@ -684,9 +684,9 @@ fn render_party_cards(
             };
             ui.fill_rect(
                 x0 + 5.0,
-                y0 + 23.0,
+                y0 + 27.0,
                 x0 + 59.0,
-                y0 + 24.0,
+                y0 + 28.0,
                 border.0,
                 border.1,
                 border.2,
@@ -694,9 +694,9 @@ fn render_party_cards(
             );
             ui.fill_rect(
                 x0 + 5.0,
-                y0 + 76.0,
+                y0 + 80.0,
                 x0 + 59.0,
-                y0 + 77.0,
+                y0 + 81.0,
                 border.0,
                 border.1,
                 border.2,
@@ -715,9 +715,10 @@ fn render_party_cards(
         } else {
             (0.6, 0.45, 0.45)
         };
-        ui.text_at(
+        ui.text_at_size(
             x0 + 8.0,
-            y0 + 5.0,
+            y0 + 6.0,
+            15.0,
             name_col.0,
             name_col.1,
             name_col.2,
@@ -737,7 +738,7 @@ fn render_party_cards(
         draw_stat_bar(
             ui,
             bx,
-            y0 + 28.0,
+            y0 + 30.0,
             bw,
             13.0,
             hp_frac,

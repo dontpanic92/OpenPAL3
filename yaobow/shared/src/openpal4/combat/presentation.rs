@@ -80,14 +80,14 @@ const MONSTER_SLOTS: [Vec3; 6] = [
 ];
 
 const OVERVIEW_CAM_POS: Vec3 = Vec3 {
-    x: 110.0,
-    y: 145.0,
-    z: 300.0,
+    x: 90.0,
+    y: 165.0,
+    z: 390.0,
 };
 const OVERVIEW_CAM_TARGET: Vec3 = Vec3 {
     x: 0.0,
     y: 35.0,
-    z: -20.0,
+    z: 10.0,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
