@@ -1189,3 +1189,30 @@ fn equipment_acquisition_order_preserves_oldest_first_across_equip_unequip_and_r
     restored.add_equipment(3502, 1);
     assert_eq!(restored.equipment_inventory_ids(), vec![3671, 3502]);
 }
+
+#[test]
+fn player_favor_clamps_ignores_out_of_range_and_persists_across_saves() {
+    let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+    assert_eq!(state.player_favor(0, 1), 0);
+
+    state.add_player_favor(0, 1, 15);
+    state.add_player_favor(0, 2, 8);
+    state.add_player_favor(1, 0, 20);
+    assert_eq!(state.player_favor(0, 1), 15);
+    assert_eq!(state.player_favor(0, 2), 8);
+    assert_eq!(state.player_favor(1, 0), 20);
+
+    // Native 0x5d79d0 clamps negative totals to 0 and ignores invalid player IDs.
+    state.add_player_favor(0, 1, -40);
+    assert_eq!(state.player_favor(0, 1), 0);
+    state.add_player_favor(-1, 1, 10);
+    state.add_player_favor(0, 4, 10);
+    assert_eq!(state.player_favor(-1, 1), 0);
+    assert_eq!(state.player_favor(0, 4), 0);
+
+    let restored: Pal4PersistentState =
+        serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    assert_eq!(restored.player_favor(0, 1), 0);
+    assert_eq!(restored.player_favor(0, 2), 8);
+    assert_eq!(restored.player_favor(1, 0), 20);
+}

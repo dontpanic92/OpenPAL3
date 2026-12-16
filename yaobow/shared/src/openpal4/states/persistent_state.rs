@@ -53,6 +53,8 @@ pub struct PlayerState {
     pub base_stats: CharacterStats,
     #[serde(default)]
     pub effective_stats: CharacterStats,
+    #[serde(default)]
+    pub favor: [i32; PLAYER_COUNT],
 }
 
 impl Default for PlayerState {
@@ -73,6 +75,7 @@ impl Default for PlayerState {
             experience: 0,
             base_stats: CharacterStats::default(),
             effective_stats: CharacterStats::default(),
+            favor: [0; PLAYER_COUNT],
         }
     }
 }
@@ -1216,6 +1219,35 @@ impl Pal4PersistentState {
         if prescription_id > 0 && !self.prescriptions.contains(&prescription_id) {
             self.prescriptions.push(prescription_id);
         }
+    }
+
+    pub fn add_player_favor(&mut self, player_id: i32, favor_id: i32, delta: i32) {
+        let Ok(src_index) = usize::try_from(player_id) else {
+            return;
+        };
+        let Ok(dst_index) = usize::try_from(favor_id) else {
+            return;
+        };
+        if src_index >= PLAYER_COUNT || dst_index >= PLAYER_COUNT {
+            return;
+        }
+        let slot = &mut self.player_mut(src_index).favor[dst_index];
+        *slot = slot.saturating_add(delta).max(0);
+    }
+
+    pub fn player_favor(&self, player_id: i32, favor_id: i32) -> i32 {
+        let Ok(src_index) = usize::try_from(player_id) else {
+            return 0;
+        };
+        let Ok(dst_index) = usize::try_from(favor_id) else {
+            return 0;
+        };
+        if src_index >= PLAYER_COUNT || dst_index >= PLAYER_COUNT {
+            return 0;
+        }
+        self.player(src_index)
+            .map(|player| player.favor[dst_index])
+            .unwrap_or(0)
     }
 
     pub fn unlocked_prescriptions_for_mode(

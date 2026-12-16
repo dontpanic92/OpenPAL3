@@ -5955,6 +5955,25 @@ the `1.0` completion frame once before handing off immediately, and preserve
 headless `PAINT_TIMEOUT_SECS` fallback, silent mode, and save-load rollback
 ordering.
 
+### Native script progression (`giAddPrescription` & `giAddPlayerFavor`)
+
+Disassembly of local `pal4_dump.exe` verified the remaining script progression
+handlers:
+
+- **`giAddPrescription(int prescription_id, bool notify)` (`0x005d7780`):**
+  validates `prescription_id` against the `Prescription` catalog (`0x004e2240`)
+  and returns early if absent; unlocks `prescription_id` in persistent state
+  (`0x004c5ee0`); when `notify != 0`, concatenates `StringTable[122]` (`0x7a`)
+  with the recipe name, displays the 1.0s reward notice (`0x004ab5e0`), and
+  plays `WA06.wav`. Wired via `Reward::Prescription(id)` in `rewards.rs` and
+  `scripting/party.rs::add_prescription`.
+- **`giAddPlayerFavor(int player_id, int favor_id, int favor_value)`
+  (`0x005d79d0`):** resolves both players (`0 <= id < 4`), adds `favor_value`
+  to `src->favor[dst->role_index]` (`[src + dst_idx*4 + 0xa38]`), and clamps
+  values below `0` to `0`. Persisted in `PlayerState::favor: [i32; 4]` through
+  save/load (`states/persistent_state.rs`) and wired in
+  `scripting/party.rs::add_player_favor`.
+
 ### M14 transport-button controllers
 
 The complete original M14/3 `ctrl_trans02` and `ctrl_trans08` programs now

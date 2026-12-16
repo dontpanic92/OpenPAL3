@@ -320,11 +320,9 @@ pub(super) fn remove_equipment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal
 }
 
 pub(super) fn add_prescription(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, prescription_id: i32, _notify: i32);
+    as_params!(vm, prescription_id: i32, notify: i32);
     vm.vm_context
-        .session_mut()
-        .state_mut()
-        .add_prescription(prescription_id);
+        .change_reward(rewards::Reward::Prescription(prescription_id), notify != 0);
     Pal4FunctionState::Completed
 }
 
@@ -342,7 +340,10 @@ pub(super) fn config_combat_ground_camera(
 }
 
 pub(super) fn add_player_favor(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_player_id:i32,_favor_id:i32,_favor_value:i32);
+    as_params!(vm, player_id: i32, favor_id: i32, favor_value: i32);
+    vm.vm_context
+        .persistent_state_mut()
+        .add_player_favor(player_id, favor_id, favor_value);
     Pal4FunctionState::Completed
 }
 

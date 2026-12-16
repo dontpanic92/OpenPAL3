@@ -25,6 +25,7 @@ pub(crate) enum Reward {
     Property(i32, i32, bool),
     Equipment(i32, Option<i32>, bool),
     Money(i32, bool),
+    Prescription(i32),
 }
 
 impl Reward {
@@ -92,6 +93,28 @@ impl Reward {
                     Some(amount),
                     (!remove).then_some("WA40.wav"),
                 )
+            }
+            Self::Prescription(id) => {
+                let definition = catalog
+                    .prescriptions
+                    .get(&id)
+                    .ok_or_else(|| anyhow::anyhow!("unknown PAL4 prescription {id}"))?;
+                state.add_prescription(id);
+                let text = show
+                    .then(|| {
+                        let prefix = catalog
+                            .game_strings
+                            .get(&122)
+                            .map(String::as_str)
+                            .unwrap_or_default();
+                        if prefix.contains("%s") {
+                            prefix.replacen("%s", &definition.name, 1)
+                        } else {
+                            format!("{prefix}{}", definition.name)
+                        }
+                    })
+                    .filter(|text| !text.is_empty());
+                return Ok((text, show.then_some("WA06.wav")));
             }
         };
         let text = show
@@ -720,6 +743,61 @@ mod tests {
             .apply(&mut state, &catalog, false)
             .unwrap();
         assert_eq!(state.money(), 0);
+    }
+
+    #[test]
+    fn prescription_reward_validates_catalog_and_formats_native_notice_and_sound() {
+        let mut catalog = catalog();
+        catalog.game_strings.insert(122, "获得图谱：".into());
+        catalog.prescriptions.insert(
+            8001,
+            crate::openpal4::gameplay::PrescriptionDefinition {
+                id: 8001,
+                name: "青铜剑图谱".into(),
+                description: String::new(),
+                property: String::new(),
+                kind: 0,
+                equip_types: [true; 7],
+                product_id: 3500,
+                need_potential: 0,
+                skill_id: 0,
+                price: 0,
+                materials: [(0, 0); 4],
+                bonus_stats: CharacterStats::default(),
+            },
+        );
+
+        let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
+        assert!(
+            Reward::Prescription(9999)
+                .apply(&mut state, &catalog, true)
+                .is_err()
+        );
+        assert!(
+            state
+                .unlocked_prescriptions_for_mode(0, &catalog)
+                .is_empty()
+        );
+
+        let (text, sound) = Reward::Prescription(8001)
+            .apply(&mut state, &catalog, true)
+            .unwrap();
+        assert_eq!(text.as_deref(), Some("获得图谱：青铜剑图谱"));
+        assert_eq!(sound, Some("WA06.wav"));
+        assert_eq!(
+            state.unlocked_prescriptions_for_mode(0, &catalog),
+            vec![8001]
+        );
+
+        let (silent_text, silent_sound) = Reward::Prescription(8001)
+            .apply(&mut state, &catalog, false)
+            .unwrap();
+        assert_eq!(silent_text, None);
+        assert_eq!(silent_sound, None);
+        assert_eq!(
+            state.unlocked_prescriptions_for_mode(0, &catalog),
+            vec![8001]
+        );
     }
 
     #[test]
