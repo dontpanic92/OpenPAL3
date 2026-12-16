@@ -8077,6 +8077,7 @@ fn pal3a_slot0_wolf_transform_doubles_stats_clamps_lethal_hp_reverts_and_blocks_
     let mut slot0 = make_actor(200, 50, 30);
     slot0.role_id = Some(101);
     slot0.formation = 1;
+    slot0.cannot_evade = true;
     actors[0] = Some(slot0);
     let mut enemy = make_actor(500, 999, 10);
     enemy.role_id = Some(900);

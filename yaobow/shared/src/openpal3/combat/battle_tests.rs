@@ -3354,3 +3354,31 @@ fn pal3a_transformed_slot2_scales_spell_output_by_1_5x() {
     );
 }
 
+#[test]
+fn pal3a_wolf_transform_doubles_speed_clears_reduced_pattern_and_restores_on_revert() {
+    let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut hero = actor();
+    hero.attributes.speed = 12;
+    hero.weapon_subtype = 2;
+    hero.reduced_pattern = true;
+    actors[0] = Some(hero);
+    actors[5] = Some(actor());
+
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 5, 0);
+    battle.set_game(crate::GameType::PAL3A);
+
+    battle.apply_wolf_transform(0, 3);
+    let wolf = battle.actor(0).unwrap();
+    assert!(wolf.transformed);
+    assert_eq!(wolf.attributes.speed, 24);
+    assert!(!wolf.reduced_pattern);
+    assert_eq!(battle.take_pending_party_transforms(), vec![(0, "107")]);
+
+    battle.revert_wolf_transform(0);
+    let human = battle.actor(0).unwrap();
+    assert!(!human.transformed);
+    assert_eq!(human.attributes.speed, 12);
+    assert!(human.reduced_pattern);
+    assert_eq!(battle.take_pending_party_transforms(), vec![(0, "101")]);
+}
+

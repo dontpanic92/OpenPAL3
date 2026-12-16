@@ -4133,8 +4133,9 @@ impl BattleState {
         }
     }
 
-    /// Native PAL3A `0x4ed3cf..0x4ed439`: activates Nangong Huang (`slot 0`) Wolf form
-    /// (`"107"`) for `rounds` turns.
+    /// Native PAL3A `0x4dea70..0x4deab3` + `0x4f33e2..0x4f3455`: activates Nangong Huang (`slot 0`)
+    /// Wolf form (`"107"`) for `rounds` turns, doubles speed (`ChangeRoleSpeed(0, GetRoleSpeed(0))`),
+    /// and clears weapon multi-target flags (`reduced_pattern = false`).
     pub fn apply_wolf_transform(&mut self, slot: usize, rounds: u8) {
         if slot != 0 {
             return;
@@ -4142,13 +4143,22 @@ impl BattleState {
         let Some(actor) = self.actors[slot].as_mut() else {
             return;
         };
+        if actor.transformed {
+            return;
+        }
         actor.transformed = true;
         actor.transform_rounds_remaining = rounds;
+        let speed_delta = actor.effective_speed();
+        actor.attributes.speed = actor.attributes.speed.saturating_add(speed_delta).max(0);
+        actor.reduced_pattern = false;
+        let new_speed = actor.effective_speed();
+        self.timeline.update_speed(slot, new_speed);
         self.pending_party_transforms[slot] = Some("107");
     }
 
-    /// Native PAL3A `0x4deb3f` / `0x4f35d3`: reverts Nangong Huang (`slot 0`) Wolf form
-    /// back to normal model (`"101"`).
+    /// Native PAL3A `0x4deb3f` / `0x4f3517..0x4f3585`: reverts Nangong Huang (`slot 0`) Wolf form
+    /// back to normal model (`"101"`), halves speed (`ChangeRoleSpeed(0, GetRoleSpeed(0) / -2)`),
+    /// and restores `reduced_pattern` when weapon subtype is `2` (`[role + 0x60] == 2`).
     pub fn revert_wolf_transform(&mut self, slot: usize) {
         if slot != 0 {
             return;
@@ -4161,6 +4171,13 @@ impl BattleState {
         }
         actor.transformed = false;
         actor.transform_rounds_remaining = 0;
+        let speed_delta = actor.effective_speed() / -2;
+        actor.attributes.speed = actor.attributes.speed.saturating_add(speed_delta).max(0);
+        if actor.weapon_subtype == 2 {
+            actor.reduced_pattern = true;
+        }
+        let new_speed = actor.effective_speed();
+        self.timeline.update_speed(slot, new_speed);
         self.pending_party_transforms[slot] = Some("101");
     }
 
