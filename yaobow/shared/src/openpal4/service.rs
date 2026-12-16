@@ -672,6 +672,15 @@ impl Pal4Service {
                         battle.dismiss_ending();
                         AgentResponse::Ok
                     }
+                    "quick_combat" => {
+                        if !battle.sim().can_quick_combat() {
+                            return AgentResponse::err(AgentError::conflict(
+                                "quick combat is not allowed in this battle",
+                            ));
+                        }
+                        battle.run_quick_combat();
+                        AgentResponse::Ok
+                    }
                     _ => {
                         let (waiting_actor, default_enemy) = {
                             let sim = battle.sim();

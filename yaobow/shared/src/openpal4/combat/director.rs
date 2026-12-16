@@ -365,8 +365,7 @@ impl Pal4BattleDirector {
                     return;
                 }
                 if quick {
-                    let events = self.sim.borrow_mut().run_quick_combat(500);
-                    self.push_events(events);
+                    self.run_quick_combat();
                     return;
                 }
                 let action_busy = !self.sim.borrow().config.quick_combat
