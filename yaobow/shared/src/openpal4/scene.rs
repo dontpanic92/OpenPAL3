@@ -16,12 +16,12 @@ use radiance::{
         IArmatureComponent, IArmatureComponentExt, IAudioSourceComponent, IComponent, IEntity,
         IEntityExt, IScene, ISceneExt, IStaticMeshComponent,
     },
-    components::audio::{AudioNodeConfig, AudioSourceComponent, PlaybackMode, sanitise_interval},
+    components::audio::{sanitise_interval, AudioNodeConfig, AudioSourceComponent, PlaybackMode},
     components::collision::{CollisionWorldComponent, TriggerVolumeComponent},
     input::InputEngine,
     math::{Mat44, Vec3},
     rendering::GradientYMaterialDef,
-    scene::{CoreEntity, CoreScene, wrap_scene_camera},
+    scene::{wrap_scene_camera, CoreEntity, CoreScene},
 };
 use radiance_scripting::services::InputService;
 
@@ -92,7 +92,12 @@ pub struct FieldMonster {
     pub home_position: Vec3,
     pub alert_radius: f32,
     pub patrol_radius: f32,
-    pub touch_radius: f32,
+    /// Chain-battle (`连战`) horizontal pull radius (`mstInfo.mst` `+0x3c`,
+    /// `pal4_dump.exe` `0x434188`).
+    pub chain_radius: f32,
+    /// True when `AAB_MST_ESSBEH_script_func` is non-empty; native `0x43408f`
+    /// excludes scripted monsters from being pulled into chain battles.
+    pub has_script_func: bool,
     pub max_pursuit_speed: f32,
     pub monster_ids: Vec<i32>,
     pub facing_rad: f32,
@@ -103,6 +108,55 @@ pub struct FieldMonster {
     pub pursuit_suppressed: bool,
     pub defeated: bool,
     pub flee_cooldown_sec: f32,
+}
+
+/// Horizontal contact radius between player and field monster collision
+/// cylinders (distinct from `mstInfo.mst` `+0x3c` chain-battle radius).
+const FIELD_MONSTER_CONTACT_RADIUS: f32 = 30.0;
+
+/// Vertical height tolerance (`2 * actor_half_height` in `pal4_dump.exe`
+/// `0x434101..0x43414f`, `0x443790`).
+const FIELD_MONSTER_HEIGHT_TOLERANCE: f32 = 160.0;
+
+/// Classifies PAL4 field encounter advantage (`偷袭` / `被偷袭` / `Normal`)
+/// using the exact geometry from `pal4_dump.exe` `0x5a8791..0x5a8961`:
+///
+/// 1. Measure the heading angle between `leader_fwd` and `monster_fwd`.
+///    Only when both face the same direction within ±45°
+///    (`angle < 45° || angle > 315°`, i.e. `dot(leader_fwd, monster_fwd) > cos(45°)`)
+///    can a sneak attack or ambush occur; head-on or side-on contact is `Normal`.
+/// 2. Check the sign of `dot(leader_fwd, monster_pos - leader_pos)`:
+///    - `> 0.0` (monster is in front of leader, facing away) → `PlayerSneak` (`1`)
+///    - `<= 0.0` (monster is behind leader, facing same way) → `EnemyAmbush` (`2`)
+pub fn classify_field_encounter_advantage(
+    leader_pos: Vec3,
+    leader_facing_rad: Option<f32>,
+    monster_pos: Vec3,
+    monster_facing_rad: f32,
+) -> super::combat::EncounterAdvantage {
+    let Some(l_yaw) = leader_facing_rad else {
+        return super::combat::EncounterAdvantage::Normal;
+    };
+    let l_fwd_x = l_yaw.sin();
+    let l_fwd_z = l_yaw.cos();
+    let m_fwd_x = monster_facing_rad.sin();
+    let m_fwd_z = monster_facing_rad.cos();
+
+    // `0x5a887f..0x5a88a0`: angle < 45° || angle > 315° <=> dot > cos(45°).
+    let facing_dot = l_fwd_x * m_fwd_x + l_fwd_z * m_fwd_z;
+    if facing_dot <= std::f32::consts::FRAC_1_SQRT_2 {
+        return super::combat::EncounterAdvantage::Normal;
+    }
+
+    // `0x5a87c9..0x5a8889`: sign of dot(leader_fwd, monster_pos - leader_pos).
+    let to_monster_x = monster_pos.x - leader_pos.x;
+    let to_monster_z = monster_pos.z - leader_pos.z;
+    let pos_dot = l_fwd_x * to_monster_x + l_fwd_z * to_monster_z;
+    if pos_dot > 0.0 {
+        super::combat::EncounterAdvantage::PlayerSneak
+    } else {
+        super::combat::EncounterAdvantage::EnemyAmbush
+    }
 }
 
 pub struct Pal4Scene {
@@ -848,13 +902,15 @@ impl Pal4SceneLoader {
                 let seed = mst_name.bytes().fold(0x9E37_79B9u32, |acc, b| {
                     acc.wrapping_mul(31).wrapping_add(b as u32)
                 });
+                let has_script_func = mst.script_func().is_some_and(|s| !s.trim().is_empty());
                 self.field_monsters.push(FieldMonster {
                     name: mst_name,
                     entity,
                     home_position: home,
                     alert_radius: mst.alert_radius.max(0.0),
                     patrol_radius: mst.patrol_radius.max(0.0),
-                    touch_radius: mst.touch_radius.max(25.0),
+                    chain_radius: mst.chain_radius.max(0.0),
+                    has_script_func,
                     max_pursuit_speed: mst.max_pursuit_speed().unwrap_or(150.0).max(40.0),
                     monster_ids: mst.monster_ids.clone(),
                     facing_rad: init_yaw,
@@ -1471,26 +1527,17 @@ impl Pal4Scene {
             let monster_fwd_z = m.facing_rad.cos();
             let monster_dot = monster_fwd_x * to_leader_x + monster_fwd_z * to_leader_z;
 
-            if !m.pursuit_suppressed && dist <= m.touch_radius {
+            if !m.pursuit_suppressed
+                && dist <= FIELD_MONSTER_CONTACT_RADIUS
+                && (leader_pos.y - cur_pos.y).abs() <= FIELD_MONSTER_HEIGHT_TOLERANCE
+            {
                 if can_trigger_encounter && triggered_idx.is_none() && !m.monster_ids.is_empty() {
-                    // Classify PAL4 sneak-attack (`偷袭`) vs ambush (`被偷袭`):
-                    // contacting an unaware monster from behind yields PlayerSneak;
-                    // being hit from behind by a monster yields EnemyAmbush.
-                    triggered_advantage = if !m.pursuing && monster_dot < -0.35 {
-                        super::combat::EncounterAdvantage::PlayerSneak
-                    } else if let Some(l_yaw) = leader_facing_rad {
-                        let l_fwd_x = l_yaw.sin();
-                        let l_fwd_z = l_yaw.cos();
-                        // Vector from leader to monster is `-to_leader`.
-                        let leader_dot = l_fwd_x * (-to_leader_x) + l_fwd_z * (-to_leader_z);
-                        if leader_dot < -0.35 {
-                            super::combat::EncounterAdvantage::EnemyAmbush
-                        } else {
-                            super::combat::EncounterAdvantage::Normal
-                        }
-                    } else {
-                        super::combat::EncounterAdvantage::Normal
-                    };
+                    triggered_advantage = classify_field_encounter_advantage(
+                        leader_pos,
+                        leader_facing_rad,
+                        cur_pos,
+                        m.facing_rad,
+                    );
                     m.pursuing = false;
                     triggered_idx = Some(idx);
                 }
@@ -1606,29 +1653,34 @@ impl Pal4Scene {
             .transform()
             .borrow()
             .position();
-        let chain_radius = self.field_monsters[primary_idx].alert_radius.max(200.0);
+        let chain_radius = self.field_monsters[primary_idx].chain_radius;
 
         let mut source_monster_names = vec![self.field_monsters[primary_idx].name.clone()];
         let mut chain_waves: Vec<Vec<i32>> = Vec::new();
 
-        // Pull nearby active or pursuing field monster groups into sequential
-        // chain-battle waves (`连战`, up to 4 total waves).
+        // Pull nearby active non-scripted field monster groups within
+        // `primary.chain_radius` (`mstInfo.mst` `+0x3c`, `pal4_dump.exe`
+        // `0x434020..0x434216`) into sequential chain-battle waves (`连战`).
         for (idx, other) in self.field_monsters.iter_mut().enumerate() {
             if idx == primary_idx
                 || chain_waves.len() >= 3
                 || other.defeated
                 || !other.entity.visible()
                 || other.pursuit_suppressed
+                || other.has_script_func
                 || other.flee_cooldown_sec > 0.0
                 || other.monster_ids.is_empty()
             {
                 continue;
             }
             let pos = other.entity.transform().borrow().position();
+            if (pos.y - primary_pos.y).abs() > FIELD_MONSTER_HEIGHT_TOLERANCE {
+                continue;
+            }
             let cdx = pos.x - primary_pos.x;
             let cdz = pos.z - primary_pos.z;
             let cdist = (cdx * cdx + cdz * cdz).sqrt();
-            if other.pursuing || cdist <= chain_radius {
+            if cdist <= chain_radius {
                 other.pursuing = false;
                 source_monster_names.push(other.name.clone());
                 chain_waves.push(other.monster_ids.iter().copied().take(6).collect());
@@ -2287,6 +2339,61 @@ mod tests {
     use super::*;
     use radiance::components::collision::TriggerShape;
     use radiance::math::Transform;
+
+    #[test]
+    fn field_encounter_advantage_matches_pal4_45deg_geometry() {
+        use super::super::combat::EncounterAdvantage;
+        // Both facing +Z (yaw = 0): monster in front of leader -> PlayerSneak.
+        assert_eq!(
+            classify_field_encounter_advantage(
+                Vec3::new(0.0, 0.0, 0.0),
+                Some(0.0),
+                Vec3::new(0.0, 0.0, 20.0),
+                0.0,
+            ),
+            EncounterAdvantage::PlayerSneak
+        );
+        // Same heading within ±45° (30° diff), monster in front -> PlayerSneak.
+        assert_eq!(
+            classify_field_encounter_advantage(
+                Vec3::new(0.0, 0.0, 0.0),
+                Some(0.0),
+                Vec3::new(0.0, 0.0, 20.0),
+                30.0_f32.to_radians(),
+            ),
+            EncounterAdvantage::PlayerSneak
+        );
+        // Same heading within ±45°, monster behind leader -> EnemyAmbush.
+        assert_eq!(
+            classify_field_encounter_advantage(
+                Vec3::new(0.0, 0.0, 20.0),
+                Some(0.0),
+                Vec3::new(0.0, 0.0, 0.0),
+                -20.0_f32.to_radians(),
+            ),
+            EncounterAdvantage::EnemyAmbush
+        );
+        // Head-on (180° opposite) -> Normal.
+        assert_eq!(
+            classify_field_encounter_advantage(
+                Vec3::new(0.0, 0.0, 0.0),
+                Some(0.0),
+                Vec3::new(0.0, 0.0, 20.0),
+                std::f32::consts::PI,
+            ),
+            EncounterAdvantage::Normal
+        );
+        // Outside ±45° (60° side-on) -> Normal.
+        assert_eq!(
+            classify_field_encounter_advantage(
+                Vec3::new(0.0, 0.0, 0.0),
+                Some(0.0),
+                Vec3::new(0.0, 0.0, 20.0),
+                60.0_f32.to_radians(),
+            ),
+            EncounterAdvantage::Normal
+        );
+    }
 
     /// A minimal placeholder `GobEntry` for tests that only exercise
     /// the component's transform plumbing (not its GOB metadata).

@@ -70,7 +70,10 @@ pub struct MonsterInfo {
     pub default_visible: i32,
     pub alert_radius: f32,
     pub patrol_radius: f32,
-    pub touch_radius: f32,
+    /// Chain-battle (`连战`) pull radius (`pal4_dump.exe` `0x434188` reads
+    /// `[MonsterInfo + 0x3c]` as the XZ distance threshold for pulling nearby
+    /// monster groups into sequential waves).
+    pub chain_radius: f32,
     monster_id_count: u32,
     #[br(count = monster_id_count)]
     pub monster_ids: Vec<i32>,
@@ -85,6 +88,14 @@ impl MonsterInfo {
             .as_ref()?
             .get_property_by_name("AAB_MST_ESSBEH_max_pursuit_speed")?
             .f32()
+    }
+
+    pub fn script_func(&self) -> Option<Cow<'_, str>> {
+        self.buffer_cache
+            .root
+            .as_ref()?
+            .get_property_by_name("AAB_MST_ESSBEH_script_func")?
+            .string()
     }
 }
 
