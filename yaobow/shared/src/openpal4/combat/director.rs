@@ -513,6 +513,19 @@ impl IDirectorImpl for Pal4BattleDirector {
 
         let ending = self.phase.get() == BattleDirectorPhase::Ending;
         if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+            let waiting_ui_actor = if ending || pres.is_action_busy() {
+                None
+            } else {
+                let sim = self.sim.borrow();
+                match sim.phase {
+                    BattlePhase::AwaitingPlayerCommand(id) => sim
+                        .combatant(id)
+                        .and_then(|c| c.role_slot)
+                        .map(|slot| (id, slot)),
+                    _ => None,
+                }
+            };
+            pres.sync_ui_control_camera(waiting_ui_actor);
             pres.update(delta_sec, ending);
         }
 

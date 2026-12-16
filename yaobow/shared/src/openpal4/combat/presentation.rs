@@ -220,7 +220,11 @@ struct ActorVisual {
     /// Active alternate action model created by native `cbRole::playAction`
     /// (`pal4_dump.exe` `0x5391e0..0x539390`) when `<clip>.anm` lives in
     /// `PALActor/<model_name><clip>/` instead of `PALActor/<model_name>/`.
-    alt_model: Option<(String, ComRc<IEntity>, Option<ComRc<IPal4ActorAnimationController>>)>,
+    alt_model: Option<(
+        String,
+        ComRc<IEntity>,
+        Option<ComRc<IPal4ActorAnimationController>>,
+    )>,
     home_pos: Vec3,
     facing_target: Vec3,
     lunge_target: Option<Vec3>,
@@ -258,6 +262,8 @@ pub struct CombatPresentation {
     pending_amf_efts: Vec<PendingAmfEft>,
     target_ring: Option<ComRc<IEntity>>,
     highlighted_target: Option<CombatantId>,
+    /// Active command-input party member driving `CA15..CA18` (`re_start_ui_control` `0x53cdf0`).
+    ui_control_actor: Option<CombatantId>,
     pub eft_player: EftCombatPlayer,
     overview_cam_pos: Vec3,
     overview_cam_target: Vec3,
@@ -309,6 +315,7 @@ impl CombatPresentation {
             sim.config.camera.as_deref(),
             sim.config.ground_camera.as_deref(),
             sim.combatants.iter().any(|c| c.is_boss),
+            sim.combatants.len(),
         );
 
         {
@@ -328,6 +335,7 @@ impl CombatPresentation {
             pending_amf_efts: Vec::new(),
             target_ring: None,
             highlighted_target: None,
+            ui_control_actor: None,
             eft_player: EftCombatPlayer::new(),
             overview_cam_pos: overview_pos,
             overview_cam_target: overview_target,
@@ -384,6 +392,32 @@ impl CombatPresentation {
 
     pub fn highlighted_target(&self) -> Option<CombatantId> {
         self.highlighted_target
+    }
+
+    /// Synchronizes the native PAL4 command-input orbit camera (`re_start_ui_control`
+    /// `0x53cdf0` -> `CA15..CA18`, `re_close_ui_control` `0x53d050` -> stop).
+    pub fn sync_ui_control_camera(&mut self, waiting: Option<(CombatantId, usize)>) {
+        let next_actor = waiting.map(|(id, _)| id);
+        if next_actor == self.ui_control_actor {
+            return;
+        }
+        self.ui_control_actor = next_actor;
+        self.eft_player.stop_tag("ui_control");
+        if let Some((actor_id, role_slot)) = waiting {
+            if let Some(eft_name) = select_ui_control_camera_eft(role_slot) {
+                if let Some(anchor) = self.actors.get(&actor_id).map(|a| a.home_pos) {
+                    let _ = self.eft_player.play_camera(
+                        "ui_control",
+                        eft_name,
+                        anchor,
+                        anchor,
+                        true,
+                        &self.scene,
+                        &self.loader,
+                    );
+                }
+            }
+        }
     }
 
     fn init_target_ring(&mut self) {
@@ -583,6 +617,19 @@ impl CombatPresentation {
                         self.trigger_protect_dash(protector, *target);
                         self.play_actor_clip(protector, "Z06", Pal4ActorAnimationConfig::OneTime);
                         self.push_popup(protector, "援护!".to_string(), PopupKind::Status, sim);
+                        // Original PAL4 `ae_protect_action` (`0x53d080`) plays `CA46.eft`
+                        // anchored on the protecting party member.
+                        if let Some(anchor) = self.actors.get(&protector).map(|a| a.home_pos) {
+                            let _ = self.eft_player.play_camera(
+                                "protect",
+                                PROTECT_CAMERA_EFT,
+                                anchor,
+                                anchor,
+                                false,
+                                &self.scene,
+                                &self.loader,
+                            );
+                        }
                     }
                     let is_ranged = self.actors.get(attacker).is_some_and(|a| a.ranged_weapon);
                     if is_ranged {
@@ -1116,12 +1163,7 @@ impl CombatPresentation {
                             // Final surviving enemy fell: trigger `cbFinalHitTask` slow-motion
                             // emphasis + close-up impact camera before Victory settlement.
                             self.final_hit_timer = 0.65;
-                            self.focus_cinematic_shot(
-                                CinematicShot::Melee,
-                                *id,
-                                Some(*id),
-                                0.75,
-                            );
+                            self.focus_cinematic_shot(CinematicShot::Melee, *id, Some(*id), 0.75);
                             self.screen_flash = Some(([1.0, 0.96, 0.88, 0.28], 0.25));
                             self.cam_shake_timer = 0.30;
                             self.cam_shake_intensity = 9.0;
@@ -1129,7 +1171,19 @@ impl CombatPresentation {
                     }
                 }
                 CombatEvent::BattleEnded { outcome } => {
+                    self.sync_ui_control_camera(None);
                     if *outcome == super::state::BattleOutcome::Victory {
+                        // Original PAL4 `combat_over` (`0x53cda0`, result == 1) plays `CA47.eft`
+                        // (12-point orbital `TrackTask` around the celebrating party).
+                        let _ = self.eft_player.play_camera(
+                            "victory",
+                            VICTORY_CAMERA_EFT,
+                            Vec3::new(0.0, 0.0, 0.0),
+                            Vec3::new(0.0, 0.0, 0.0),
+                            true,
+                            &self.scene,
+                            &self.loader,
+                        );
                         let survivors: Vec<CombatantId> = sim
                             .combatants
                             .iter()
@@ -1307,7 +1361,8 @@ impl CombatPresentation {
 
         let cam_right = normalize3(cross3(cam_fwd, Vec3::UP));
         let cam_up = cross3(cam_right, cam_fwd);
-        self.eft_player.update_with_camera(raw_dt, cam_right, cam_up);
+        self.eft_player
+            .update_with_camera(raw_dt, cam_right, cam_up);
         let eft_sounds: Vec<String> = self.eft_player.pending_sounds.drain(..).collect();
         for wav in eft_sounds {
             let stem = wav.trim().trim_end_matches(".wav").trim_end_matches(".WAV");
@@ -1315,7 +1370,8 @@ impl CombatPresentation {
                 self.play_sfx_first(&[stem]);
             }
         }
-        let eft_messages: Vec<(String, Vec3)> = self.eft_player.pending_messages.drain(..).collect();
+        let eft_messages: Vec<(String, Vec3)> =
+            self.eft_player.pending_messages.drain(..).collect();
         for (what, _target_pos) in eft_messages {
             if what.eq_ignore_ascii_case("ATK") {
                 // Authored `.eft` `MessageTask` `"ATK"` beat: trigger impact camera punch
@@ -1325,36 +1381,43 @@ impl CombatPresentation {
             }
         }
 
-        // Camera interpolation (authored .eft CameraObject track takes priority during skill cinematics).
-        if ending {
-            // Orbit in front of the party (-Z side looking toward +Z) so celebrating
-            // party actors face the camera rather than showing their backs.
-            let angle = self.elapsed * 0.35;
-            self.cam_goal_pos = Vec3::new(angle.sin() * 210.0, 115.0, 135.0 - angle.cos() * 210.0);
-            self.cam_goal_target = Vec3::new(0.0, 48.0, 135.0);
-        } else if let Some(pose) = self.eft_player.active_camera {
+        // Camera update: authored `.eft` `CameraObject` tracks (`CA1..CA5` intro, `CA15..CA18`
+        // command input orbit, `CA46` protect, `CA47` victory orbit, skill cinematics) drive
+        // the camera directly without artificial smoothing lag.
+        if let Some(pose) = self.eft_player.active_camera {
             self.cam_goal_pos = pose.eye;
             self.cam_goal_target = pose.look_at;
-        } else if self.cam_focus_timer > 0.0 {
-            self.cam_focus_timer -= dt;
-            if self.cam_focus_timer <= 0.0 {
-                self.cam_goal_pos = self.overview_cam_pos;
+            self.cam_pos = pose.eye;
+            self.cam_target = pose.look_at;
+        } else {
+            if ending {
+                // Fallback orbit in front of the party (-Z side looking toward +Z) when `CA47.eft`
+                // is unavailable.
+                let angle = self.elapsed * 0.35;
+                self.cam_goal_pos =
+                    Vec3::new(angle.sin() * 210.0, 115.0, 135.0 - angle.cos() * 210.0);
+                self.cam_goal_target = Vec3::new(0.0, 48.0, 135.0);
+            } else if self.cam_focus_timer > 0.0 {
+                self.cam_focus_timer -= dt;
+                if self.cam_focus_timer <= 0.0 {
+                    self.cam_goal_pos = self.overview_cam_pos;
+                    self.cam_goal_target = self.overview_cam_target;
+                }
+            } else {
+                // Subtle idle sway on the overview camera.
+                let sway = (self.elapsed * 0.4).sin() * 14.0;
+                self.cam_goal_pos = Vec3::new(
+                    self.overview_cam_pos.x + sway,
+                    self.overview_cam_pos.y,
+                    self.overview_cam_pos.z,
+                );
                 self.cam_goal_target = self.overview_cam_target;
             }
-        } else {
-            // Subtle idle sway on the overview camera.
-            let sway = (self.elapsed * 0.4).sin() * 14.0;
-            self.cam_goal_pos = Vec3::new(
-                self.overview_cam_pos.x + sway,
-                self.overview_cam_pos.y,
-                self.overview_cam_pos.z,
-            );
-            self.cam_goal_target = self.overview_cam_target;
-        }
 
-        let lerp_t = (dt * 4.5).clamp(0.0, 1.0);
-        self.cam_pos = lerp_vec3(self.cam_pos, self.cam_goal_pos, lerp_t);
-        self.cam_target = lerp_vec3(self.cam_target, self.cam_goal_target, lerp_t);
+            let lerp_t = (dt * 4.5).clamp(0.0, 1.0);
+            self.cam_pos = lerp_vec3(self.cam_pos, self.cam_goal_pos, lerp_t);
+            self.cam_target = lerp_vec3(self.cam_target, self.cam_goal_target, lerp_t);
+        }
 
         let mut effective_cam_pos = if self.cam_shake_timer > 0.0 {
             let amp = self.cam_shake_intensity * (self.cam_shake_timer / 0.3).clamp(0.0, 1.0);
@@ -2043,6 +2106,9 @@ impl CombatPresentation {
     }
 }
 
+const PROTECT_CAMERA_EFT: &str = "CA46";
+const VICTORY_CAMERA_EFT: &str = "CA47";
+
 /// Selects the native PAL4 battle-intro camera `.eft` script
 /// (`cbWorldManager`, `pal4_dump.exe` `0x53ca90..0x53ccd5`):
 /// - explicit `giConfigCombatCamera` override when non-empty
@@ -2068,15 +2134,44 @@ fn select_intro_camera_eft(
     }
 }
 
+/// Selects the native PAL4 arena ground/overview camera `.eft` script
+/// (`cbWorldManager::combat_prepare`, `pal4_dump.exe` `0x53c920..0x53ca90`):
+/// - explicit `giConfigCombatGroundCamera` override when non-empty
+/// - otherwise random 1 of `CA9`, `CA10`, `CA11`.
+fn select_ground_camera_eft(configured: Option<&str>, variant_seed: usize) -> &str {
+    if let Some(name) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        return name;
+    }
+    match variant_seed % 3 {
+        0 => "CA9",
+        1 => "CA10",
+        _ => "CA11",
+    }
+}
+
+/// Selects the native PAL4 command-input orbit camera `.eft` script
+/// (`cbWorldManager::re_start_ui_control`, `pal4_dump.exe` `0x53cdf0..0x53cee5`):
+/// `0 = Tianhe -> CA15`, `1 = Lingsha -> CA16`, `2 = Mengli -> CA17`, `3 = Ziying -> CA18`.
+fn select_ui_control_camera_eft(role_slot: usize) -> Option<&'static str> {
+    match role_slot {
+        0 => Some("CA15"),
+        1 => Some("CA16"),
+        2 => Some("CA17"),
+        3 => Some("CA18"),
+        _ => None,
+    }
+}
+
 fn resolve_overview_camera(
     loader: &AssetLoader,
     combat_scene: &str,
     camera: Option<&str>,
     ground_camera: Option<&str>,
     has_boss: bool,
+    variant_seed: usize,
 ) -> (Vec3, Vec3) {
     // Try loading an authored PAL4 .cam entry when configured by giConfigCombatCamera /
-    // giConfigCombatGroundCamera before falling back to heuristic presets.
+    // giConfigCombatGroundCamera before falling back to `CA9..CA11` `.eft` or presets.
     for raw in [camera, ground_camera].into_iter().flatten() {
         let name = raw.trim().trim_end_matches(".cam").trim_end_matches(".CAM");
         if name.is_empty() {
@@ -2097,6 +2192,26 @@ fn resolve_overview_camera(
                                 Vec3::new(look[0], look[1], look[2]),
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Native `combat_prepare` (`0x53c920..0x53ca90`): extract the authored `CameraObject`
+    // pose from `giConfigCombatGroundCamera` or `CA9` / `CA10` / `CA11`.
+    let ground_eft = select_ground_camera_eft(ground_camera, variant_seed);
+    if let Some(effect) = loader.load_effect_script(ground_eft) {
+        for obj in &effect.objects {
+            if let fileformats::pal4::eft::EftObjectKind::Camera(cam) = &obj.kind {
+                let p = cam.position;
+                let l = cam.look_at;
+                if p.iter().all(|v| v.is_finite()) && l.iter().all(|v| v.is_finite()) {
+                    let dx = p[0] - l[0];
+                    let dy = p[1] - l[1];
+                    let dz = p[2] - l[2];
+                    if dx * dx + dy * dy + dz * dz > 1.0 {
+                        return (Vec3::new(p[0], p[1], p[2]), Vec3::new(l[0], l[1], l[2]));
                     }
                 }
             }
@@ -2513,5 +2628,48 @@ mod tests {
             "enemy local +Z should point toward +Z (party), got {}",
             enemy_fwd_z
         );
+    }
+
+    #[test]
+    fn combat_camera_eft_selectors_match_cb_world_manager_binary() {
+        use super::super::state::EncounterAdvantage;
+        // `combat_prepare` (`0x53c920..0x53ca90`): ground camera defaults to CA9/CA10/CA11.
+        assert_eq!(select_ground_camera_eft(None, 0), "CA9");
+        assert_eq!(select_ground_camera_eft(None, 1), "CA10");
+        assert_eq!(select_ground_camera_eft(None, 2), "CA11");
+        assert_eq!(select_ground_camera_eft(Some("CA20"), 0), "CA20");
+
+        // `combat_prepare` (`0x53ca90..0x53ccd5`): intro camera CA1/CA2/CA3..CA5.
+        assert_eq!(
+            select_intro_camera_eft(None, EncounterAdvantage::PlayerSneak, 0),
+            "CA1"
+        );
+        assert_eq!(
+            select_intro_camera_eft(None, EncounterAdvantage::EnemyAmbush, 0),
+            "CA2"
+        );
+        assert_eq!(
+            select_intro_camera_eft(None, EncounterAdvantage::Normal, 0),
+            "CA3"
+        );
+        assert_eq!(
+            select_intro_camera_eft(None, EncounterAdvantage::Normal, 1),
+            "CA4"
+        );
+        assert_eq!(
+            select_intro_camera_eft(None, EncounterAdvantage::Normal, 2),
+            "CA5"
+        );
+
+        // `re_start_ui_control` (`0x53cdf0..0x53cee5`): per-hero CA15..CA18.
+        assert_eq!(select_ui_control_camera_eft(0), Some("CA15"));
+        assert_eq!(select_ui_control_camera_eft(1), Some("CA16"));
+        assert_eq!(select_ui_control_camera_eft(2), Some("CA17"));
+        assert_eq!(select_ui_control_camera_eft(3), Some("CA18"));
+        assert_eq!(select_ui_control_camera_eft(4), None);
+
+        // `ae_protect_action` (`0x53d080`) & `combat_over` (`0x53cda0`).
+        assert_eq!(PROTECT_CAMERA_EFT, "CA46");
+        assert_eq!(VICTORY_CAMERA_EFT, "CA47");
     }
 }

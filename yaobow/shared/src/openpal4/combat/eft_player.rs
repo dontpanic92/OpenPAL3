@@ -76,6 +76,8 @@ struct EftObjectRuntime {
 }
 
 struct ActiveEftInstance {
+    tag: Option<&'static str>,
+    non_blocking: bool,
     effect: Rc<EftEffect>,
     anchor_pos: Vec3,
     target_pos: Vec3,
@@ -136,6 +138,67 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
+        self.play_internal(
+            None,
+            effect_name,
+            anchor_pos,
+            target_pos,
+            false,
+            scene,
+            loader,
+        )
+    }
+
+    /// Plays a tagged camera `.eft` script (replacing any existing instance with
+    /// the same `tag`). When `non_blocking` is `true`, the camera track does not
+    /// pause ATB via `has_blocking_effect()` (used for `CA15..CA18` UI-control
+    /// orbit cameras and `CA47` victory orbit).
+    pub fn play_camera(
+        &mut self,
+        tag: &'static str,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        non_blocking: bool,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.stop_tag(tag);
+        self.play_internal(
+            Some(tag),
+            effect_name,
+            anchor_pos,
+            target_pos,
+            non_blocking,
+            scene,
+            loader,
+        )
+    }
+
+    /// Stops and releases all active `.eft` instances matching `tag`
+    /// (e.g. `re_close_ui_control` `0x53d050` stopping `CA15..CA18`).
+    pub fn stop_tag(&mut self, tag: &'static str) {
+        let mut i = 0;
+        while i < self.active.len() {
+            if self.active[i].tag == Some(tag) {
+                let inst = self.active.remove(i);
+                self.release_instance(inst);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn play_internal(
+        &mut self,
+        tag: Option<&'static str>,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        non_blocking: bool,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
         let key = effect_name.trim().to_ascii_uppercase();
         if key.is_empty() {
             return false;
@@ -150,10 +213,12 @@ impl EftCombatPlayer {
             return false;
         };
 
-        // Keep active instances bounded so heavy AoE spells never stall rendering.
-        if self.active.len() >= 6 {
-            let oldest = self.active.remove(0);
-            self.release_instance(oldest);
+        // Keep untagged VFX instances bounded so heavy AoE spells never stall rendering.
+        if tag.is_none() && self.active.iter().filter(|i| i.tag.is_none()).count() >= 6 {
+            if let Some(pos) = self.active.iter().position(|i| i.tag.is_none()) {
+                let oldest = self.active.remove(pos);
+                self.release_instance(oldest);
+            }
         }
 
         let dx = target_pos.x - anchor_pos.x;
@@ -304,6 +369,8 @@ impl EftCombatPlayer {
         let duration = effect.total_duration();
         let task_count = effect.tasks.len();
         self.active.push(ActiveEftInstance {
+            tag,
+            non_blocking,
             effect,
             anchor_pos,
             target_pos,
@@ -342,8 +409,10 @@ impl EftCombatPlayer {
                 obj.cur_color = obj.base_color;
                 obj.cam_cur_pos = obj.cam_base_pos;
                 obj.cam_cur_look_at = obj.cam_base_look_at;
-                if !matches!(inst.effect.objects[obj_idx].kind, EftObjectKind::Particle(_))
-                    && !obj.particles.is_empty()
+                if !matches!(
+                    inst.effect.objects[obj_idx].kind,
+                    EftObjectKind::Particle(_)
+                ) && !obj.particles.is_empty()
                 {
                     for p in &mut obj.particles {
                         p.age += dt;
@@ -577,11 +646,8 @@ impl EftCombatPlayer {
                                 if obj_rt.particles.len() >= *max_count {
                                     obj_rt.particles.remove(0);
                                 }
-                                let world_pos = transform_point(
-                                    inst.anchor_pos,
-                                    inst.yaw_rad,
-                                    obj_rt.cur_pos,
-                                );
+                                let world_pos =
+                                    transform_point(inst.anchor_pos, inst.yaw_rad, obj_rt.cur_pos);
                                 obj_rt.particles.push(LiveParticle {
                                     pos: world_pos,
                                     vel: Vec3::new(0.0, 0.0, 0.0),
@@ -688,7 +754,14 @@ impl EftCombatPlayer {
                 }
             }
 
-            if inst.age >= inst.duration {
+            let has_looping_track = inst
+                .effect
+                .tasks
+                .iter()
+                .any(|t| matches!(t.kind, EftTaskKind::Track { looping: true, .. }));
+            if inst.age >= inst.duration
+                && !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track))
+            {
                 finished_indices.push(inst_idx);
             }
         }
@@ -750,10 +823,13 @@ impl EftCombatPlayer {
         self.active.len()
     }
 
-    /// Returns `true` while any `.eft` instance is still running and has not yet
-    /// signaled `MessageTask` `"ENDACT"`.
+    /// Returns `true` while any blocking `.eft` instance is still running and has not yet
+    /// signaled `MessageTask` `"ENDACT"`. Non-blocking ambient/UI/victory camera scripts
+    /// (`CA9..11`, `CA15..18`, `CA47`) never stall ATB.
     pub fn has_blocking_effect(&self) -> bool {
-        self.active.iter().any(|inst| !inst.end_act_fired)
+        self.active
+            .iter()
+            .any(|inst| !inst.non_blocking && !inst.end_act_fired)
     }
 
     fn acquire_clump(
@@ -1449,6 +1525,8 @@ mod tests {
         ];
 
         player.active.push(ActiveEftInstance {
+            tag: None,
+            non_blocking: false,
             duration: effect.total_duration(),
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
@@ -1525,6 +1603,8 @@ mod tests {
 
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
+            tag: None,
+            non_blocking: false,
             duration: 1.5,
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
@@ -1600,6 +1680,8 @@ mod tests {
 
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
+            tag: None,
+            non_blocking: false,
             duration: 2.0,
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
@@ -1701,6 +1783,8 @@ mod tests {
 
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
+            tag: None,
+            non_blocking: false,
             duration: 1.5,
             fired_tasks: vec![false; effect.tasks.len()],
             effect,
