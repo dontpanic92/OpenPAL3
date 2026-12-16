@@ -1737,6 +1737,19 @@ impl BattleSimulation {
         }
         if caster.side == CombatSide::Player {
             self.prize_tracker.record(PrizeCategory::Stunt);
+            // `pal4_dump.exe` `cbStuntAction` (`0x55b220..0x55b26a`): deduct `CONSUMED_MONEY`
+            // (`+0x78` via `vt[+0x170]`) and all non-zero `SCP_ID_1..5` (`+0x48..+0x6c` via
+            // `vt[+0x168]`) for player stunts.
+            if let Some(ref m) = meta {
+                if m.consumed_money > 0 {
+                    self.consumed_money = self.consumed_money.saturating_add(m.consumed_money);
+                }
+                for &(item_id, count) in &m.consumed_items {
+                    if item_id > 0 && count > 0 {
+                        self.consumed_items.push((item_id, count));
+                    }
+                }
+            }
         }
         events.push(CombatEvent::StuntUsed {
             caster: caster_id,
@@ -3907,6 +3920,73 @@ mod tests {
         assert_eq!(ambush.combatant(1).unwrap().atb_progress, a1);
         assert_eq!(ambush.combatant(2).unwrap().atb_progress, 1.0);
         assert_eq!(ambush.combatant(3).unwrap().atb_progress, 1.0);
+    }
+
+    #[test]
+    fn stunt_consumes_money_and_scp_items_match_binary() {
+        let mut gp = GameplayCatalog::default();
+        gp.stunts.insert(
+            7501,
+            crate::openpal4::gameplay::StuntDefinition {
+                id: 7501,
+                name: "乾坤一掷".to_string(),
+                description: String::new(),
+                prop: String::new(),
+                consumed_rage: 20,
+                target: 2,
+                level_limits: [0; 4],
+                ai_cmd_type: 0,
+            },
+        );
+        gp.skills.insert(
+            8501,
+            crate::openpal4::gameplay::SkillDefinition {
+                kind: 0,
+                trigger: 0,
+                duration: 0,
+                function: 9117,
+                parameters: [100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        let mut catalog = CombatCatalog::default();
+        catalog.stunt_meta.insert(
+            7501,
+            crate::openpal4::combat::catalog::CombatStuntMeta {
+                id: 7501,
+                attached_skill: 8501,
+                consumed_items: [(3010, 2), (3011, 1), (0, 0), (0, 0), (0, 0)],
+                consumed_money: 1000,
+                need_prop_id: 3099,
+                ..Default::default()
+            },
+        );
+
+        let mut p = make_combatant(0, CombatSide::Player, 200, 500, 50);
+        p.rage = 40;
+        p.atb_progress = 1.0;
+        let e = make_combatant(1, CombatSide::Enemy, 10, 500, 50);
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(catalog),
+            vec![p, e],
+            BattleConfig::default(),
+        );
+        sim.tick(10.0);
+        sim.submit_command(
+            0,
+            CombatCommand::Stunt {
+                stunt_id: 7501,
+                target: CombatTarget::Single(1),
+            },
+        )
+        .unwrap();
+        assert_eq!(sim.consumed_money, 1000);
+        assert_eq!(sim.consumed_items, vec![(3010, 2), (3011, 1)]);
+        assert_eq!(sim.combatant(0).unwrap().rage, 20);
     }
 
     #[test]

@@ -2340,31 +2340,37 @@ fn render_command_panel(
                     let has_money = meta.map_or(true, |m| {
                         m.consumed_money <= 0 || live_money >= m.consumed_money
                     });
+                    let live_item_count = |id: i32| -> i32 {
+                        let stolen: i32 = sim
+                            .stolen_items
+                            .iter()
+                            .filter(|&&(sid_i, _)| sid_i == id)
+                            .map(|&(_, c)| c)
+                            .sum();
+                        let consumed: i32 = sim
+                            .consumed_items
+                            .iter()
+                            .filter(|&&(cid_i, _)| cid_i == id)
+                            .map(|&(_, c)| c)
+                            .sum();
+                        state.equipment_count(id) + stolen - consumed
+                    };
+                    // `pal4_dump.exe` `cbRole::canUseStunt` (`0x537ed0..0x537f59`): requires
+                    // owning `NEED_PROP_ID` (`+0x7c`, non-consumed) and `>= SCP_ID_i_NUMBER`
+                    // for all 5 `SCP_ID_1..5` slots.
+                    let has_need_prop = meta.map_or(true, |m| {
+                        m.need_prop_id <= 0 || live_item_count(m.need_prop_id) >= 1
+                    });
                     let has_items = meta.map_or(true, |m| {
-                        m.consumed_items.iter().all(|&(id, need)| {
-                            if id <= 0 || need <= 0 {
-                                true
-                            } else {
-                                let stolen: i32 = sim
-                                    .stolen_items
-                                    .iter()
-                                    .filter(|&&(sid_i, _)| sid_i == id)
-                                    .map(|&(_, c)| c)
-                                    .sum();
-                                let consumed: i32 = sim
-                                    .consumed_items
-                                    .iter()
-                                    .filter(|&&(cid_i, _)| cid_i == id)
-                                    .map(|&(_, c)| c)
-                                    .sum();
-                                state.equipment_count(id) + stolen - consumed >= need
-                            }
-                        })
+                        m.consumed_items
+                            .iter()
+                            .all(|&(id, need)| id <= 0 || need <= 0 || live_item_count(id) >= need)
                     });
                     let can_use = !forbidden_status
                         && !forbidden
                         && actor.rage >= s.consumed_rage
                         && has_money
+                        && has_need_prop
                         && has_items;
                     let label = if forbidden {
                         format!("{} (封印)", s.name)
