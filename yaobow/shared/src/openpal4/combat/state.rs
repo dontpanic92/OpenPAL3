@@ -530,7 +530,25 @@ impl Combatant {
             "CA_ATTACK_AIR_REACT",
             "CA_ATTACK_EARTH_REACT",
         ];
-        std::array::from_fn(|i| (self.stats.react[i] + self.status_delta(KEYS[i])).max(0.0))
+        // Category 8 (`0x2f` = `EAST_47`) decorators (`pal4_dump.exe` `0x0056d441..0x0056e050`):
+        // val 3 (`0x56dfd0`) -> +0.05, val 4 (`0x56e000`) -> +0.10, val 5 (`0x56e030`) -> +0.20
+        // added to `react[0]` (physical reflect).
+        let east47_val = self
+            .statuses
+            .iter()
+            .rev()
+            .find_map(|s| s.stat_deltas.get("EAST_47").copied())
+            .unwrap_or(self.stats.pay_for_spare) as i32;
+        let east47_phys_react_bonus = match east47_val {
+            3 => 0.05,
+            4 => 0.10,
+            5 => 0.20,
+            _ => 0.0,
+        };
+        std::array::from_fn(|i| {
+            let bonus = if i == 0 { east47_phys_react_bonus } else { 0.0 };
+            (self.stats.react[i] + self.status_delta(KEYS[i]) + bonus).max(0.0)
+        })
     }
 
     pub fn race_atk_mult_against(&self, target_race: i32) -> f32 {
