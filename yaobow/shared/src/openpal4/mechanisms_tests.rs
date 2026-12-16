@@ -297,7 +297,10 @@ fn original_timed_activation_preserves_pose_and_rejects_incomplete_targets() {
     );
     assert!(!scene.object_active("flag"));
     timer.action_ready = true;
-    timer.tasks[0].kind = TimerTaskKind::Wait { duration: 0.5 };
+    timer.tasks[0].kind = TimerTaskKind::Wait {
+        duration: 0.5,
+        max_duration: 0.5,
+    };
     let mut starts = Vec::new();
     for tick in 0..22 {
         if let Some(action) = timer.advance(0.25) {
@@ -465,7 +468,10 @@ fn original_rendered_activation_targets_require_complete_registered_motion_progr
         timer.tasks[1].kind = TimerTaskKind::Activate {
             target: target.into(),
         };
-        timer.tasks[0].kind = TimerTaskKind::Wait { duration: 0.1 };
+        timer.tasks[0].kind = TimerTaskKind::Wait {
+            duration: 0.1,
+            max_duration: 0.1,
+        };
         timer.render_ready = true;
         let scene = Pal4Scene::new_empty();
         assert!(!timer.action_available(&module, &scene.scene));
@@ -554,7 +560,7 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
         ("M06", "1A", "playerRot", true),
         ("M10", "1", "calCtrl", true),
         ("M13", "1", "calculagraphMst", true),
-        ("M11", "1", "auto_weather", false),
+        ("M11", "1", "auto_weather", true),
         ("M03", "3", "calMst", true),
     ] {
         let gob = GobFile::read(&mut std::io::Cursor::new(
@@ -581,7 +587,7 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
         timer.action_ready = timer.action_available(&module, &target_scene.scene);
         assert_eq!(
             timer.action_ready,
-            scene == "M10",
+            matches!(scene, "M10" | "M11"),
             "unfinished callbacks or missing targets remain gated"
         );
         if !timer.action_ready {
@@ -590,12 +596,27 @@ fn original_timer_scripts_preserve_strict_duration_repeat_and_reset() {
             assert!(timer.advance(1000.).is_none());
             continue;
         }
+        if scene == "M11" {
+            // M11/1/auto_weather is AUTO_TOUCH=0 with a 15..40s random wait.
+            timer.render_ready = true;
+            assert!(!timer.auto_touch);
+            assert!(timer.advance(1000.).is_none(), "manual touch required");
+            assert!(timer.start());
+            assert!(
+                (15.0..=40.0).contains(&timer.sampled_durations[0]),
+                "sampled wait must stay inside [15.0, 40.0]"
+            );
+            continue;
+        }
         let mut missing = module.clone();
         missing.functions.clear();
         assert!(!timer.action_available(&missing, &target_scene.scene));
         assert!(timer.advance(1000.).is_none(), "render gate");
         timer.render_ready = true;
-        timer.tasks[0].kind = TimerTaskKind::Wait { duration: 0.5 };
+        timer.tasks[0].kind = TimerTaskKind::Wait {
+            duration: 0.5,
+            max_duration: 0.5,
+        };
         let mut starts = Vec::new();
         for tick in 0..28 {
             if timer.advance(0.25).is_some() {
@@ -677,7 +698,10 @@ fn multi_stage_timer_waits_for_script_and_repeats_all_stages() {
                 wait: 0.,
             },
             TimerTask {
-                kind: TimerTaskKind::Wait { duration: 0.5 },
+                kind: TimerTaskKind::Wait {
+                    duration: 0.5,
+                    max_duration: 0.5,
+                },
                 wait: 0.,
             },
             TimerTask {
@@ -688,11 +712,16 @@ fn multi_stage_timer_waits_for_script_and_repeats_all_stages() {
                 wait: 0.,
             },
             TimerTask {
-                kind: TimerTaskKind::Wait { duration: 0.25 },
+                kind: TimerTaskKind::Wait {
+                    duration: 0.25,
+                    max_duration: 0.25,
+                },
                 wait: 0.,
             },
         ],
+        sampled_durations: vec![0.; 4],
         stored: true,
+        auto_touch: true,
         clocks: None,
         automatic_pending: true,
         settling: false,
@@ -797,8 +826,13 @@ fn original_m10_10_multi_stage_timers_admit_all_three_and_schedule_natively() {
         timer.action_ready = true;
         // Scale waits down to 0.1s so we can step two full cycles fast.
         for task in &mut timer.tasks {
-            if let TimerTaskKind::Wait { duration } = &mut task.kind {
+            if let TimerTaskKind::Wait {
+                duration,
+                max_duration,
+            } = &mut task.kind
+            {
                 *duration = 0.1;
+                *max_duration = 0.1;
             }
         }
         let mut seen = Vec::new();

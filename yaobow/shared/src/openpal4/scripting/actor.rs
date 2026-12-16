@@ -112,7 +112,9 @@ pub(super) fn player_random_position(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_player_id:i32,_x:f32,_y:f32);
+    as_params!(vm, player_id: i32, min_dist: f32, max_dist: f32);
+    vm.vm_context
+        .random_player_pos(player_id, min_dist, max_dist);
     Pal4FunctionState::Completed
 }
 
@@ -120,7 +122,8 @@ pub(super) fn player_current_random_position(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_x:f32,_y:f32);
+    as_params!(vm, min_dist: f32, max_dist: f32);
+    vm.vm_context.random_player_pos(-1, min_dist, max_dist);
     Pal4FunctionState::Completed
 }
 

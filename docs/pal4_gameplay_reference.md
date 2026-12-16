@@ -7848,8 +7848,17 @@ multi-stage alternating `Task 19` (`TimeWait`), `Task 2` (`Script`, both
   (`[19, 2, 19, 2, 19, 2, 19]`, `func7013..func7015`). Extends
   `ObjectTimer::action_available`'s allowlist with the five already-implemented
   sysfns used by `M10.csb` (`giOBJBlendOut`, `giOBJBlendIn`, `giGOBSetPosition`,
-  `giObjectDoAction`, `giGOBMovment`), keeping `M13/1:calculagraphMst`
-  (`giMSTBlendIn`) and `M11/1:auto_weather` (random range) gated.
+  `giObjectDoAction`, `giGOBMovment`).
+- **`M11/1/auto_weather` & random-range `Task 19` (`pal4_dump.exe`):**
+  Native `Task 19` (`0x005a0902` -> `0x00667630`) samples uniformly in
+  `[TIME_WAIT_MINVAL, TIME_WAIT_MAXVAL]` per cycle and ignores `EXPT_TIME`.
+  `ObjectTimer` now supports `AUTO_TOUCH=0` (manual/script touch via
+  `giGOMTouch`, not auto-started on `set_active`) and random `[min, max]`
+  waits, admitting `M11/1/auto_weather` (`15..40s` -> `M11.csb::func7001`).
+  `giPlayerRandomPosition` and `giPlayerCurrentRandomPosition` (`0x005d5550`)
+  are also wired: up to 100 random offsets in `[-1, 1]^3` scaled by
+  `rand_range(min_dist, max_dist)` snapped to walkable floor within `±100`
+  vertical units.
 - **Native `STORE=1` persistence (`pal4_dump.exe`):** `GameObjectMachine::Load`
   (`0x005a2090..0x005a227f`) does not serialize `TaskGroup` timer clocks; it
   restores `active` via `SetActive` (`vtable+0x9c`, `0x005a1990`), which resets

@@ -1534,7 +1534,7 @@ pub(crate) fn stored_flag_activation_target(entity: &ComRc<IEntity>) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 enum TimerTaskKind {
-    Wait { duration: f32 },
+    Wait { duration: f32, max_duration: f32 },
     Script { func: String, wait_for_script: bool },
     Activate { target: String },
 }
@@ -1547,7 +1547,9 @@ struct TimerTask {
 
 pub(crate) struct ObjectTimer {
     tasks: Vec<TimerTask>,
+    sampled_durations: Vec<f32>,
     stored: bool,
+    auto_touch: bool,
     clocks: Option<Vec<MotionTaskClock>>,
     automatic_pending: bool,
     settling: bool,
@@ -1565,10 +1567,11 @@ impl ObjectTimer {
                 .unwrap_or(default)
         };
         let store = integer(Fixed::STORE, 0);
+        let auto_touch = integer(Machine::AUTO_TOUCH, 0);
         if kind != GobObjectType::MACHINE
             || entry.active == 0
             || !entry.research_function.to_string().ok()?.is_empty()
-            || integer(Machine::AUTO_TOUCH, 0) != 1
+            || !matches!(auto_touch, 0 | 1)
             || integer(Machine::REPEAT, 0) != 1
             || !matches!(store, 0 | 1)
             || integer(Fixed::RESEARCH_NUM, -1) != -1
@@ -1608,26 +1611,34 @@ impl ObjectTimer {
         let mut has_wait = false;
         let mut has_action = false;
         for task in raw_tasks {
-            if task.get_property(Task::WAIT_MODE)?.value_i32()? != 1
-                || task.get_property(Task::EXPT_TIME)?.value_f32()? != 0.
-            {
+            if task.get_property(Task::WAIT_MODE)?.value_i32()? != 1 {
                 return None;
             }
+            let expt = task.get_property(Task::EXPT_TIME)?.value_f32()?;
             let wait = task.get_property(Task::WAIT_TIME)?.value_f32()?;
-            if !wait.is_finite() || wait < 0. {
+            if !wait.is_finite() || wait < 0. || !expt.is_finite() || expt < 0. {
                 return None;
             }
-            let kind = match task.get_property(Task::TYPE)?.value_i32()? {
+            let task_type = task.get_property(Task::TYPE)?.value_i32()?;
+            if task_type != 19 && expt != 0. {
+                return None;
+            }
+            let kind = match task_type {
                 19 => {
                     let duration = task.get_property(Task::TIME_WAIT_MINVAL)?.value_f32()?;
+                    let max_duration = task.get_property(Task::TIME_WAIT_MAXVAL)?.value_f32()?;
                     if !duration.is_finite()
+                        || !max_duration.is_finite()
                         || duration < 0.
-                        || task.get_property(Task::TIME_WAIT_MAXVAL)?.value_f32()? != duration
+                        || max_duration < duration
                     {
                         return None;
                     }
                     has_wait = true;
-                    TimerTaskKind::Wait { duration }
+                    TimerTaskKind::Wait {
+                        duration,
+                        max_duration,
+                    }
                 }
                 2 => {
                     let script_wait = task.get_property(Task::SCRIPT_WAIT)?.value_i32()?;
@@ -1668,11 +1679,14 @@ impl ObjectTimer {
         if !has_wait || !has_action {
             return None;
         }
+        let sampled_durations = vec![0.0; tasks.len()];
         Some(RefCell::new(Self {
             tasks,
+            sampled_durations,
             stored: store == 1,
+            auto_touch: auto_touch == 1,
             clocks: None,
-            automatic_pending: true,
+            automatic_pending: auto_touch == 1,
             settling: false,
             render_ready: integer(Fixed::CLIP, 0) == 0,
             action_ready: false,
@@ -1731,6 +1745,24 @@ impl ObjectTimer {
                                             | "giGOBSetPosition"
                                             | "giObjectDoAction"
                                             | "giGOBMovment"
+                                            | "giPlayerLock"
+                                            | "giPlayerUnLock"
+                                            | "giOpenWeather"
+                                            | "giCloseWeather"
+                                            | "gi2DSoundPlay"
+                                            | "gi2DSoundStopID"
+                                            | "giWait"
+                                            | "giPlayerCurrentDoAction"
+                                            | "giPlayerCurrentEndAction"
+                                            | "giFlashOutBlack"
+                                            | "giFlashInBlack"
+                                            | "giPlayerCurrentRandomPosition"
+                                            | "giSetTempGameState"
+                                            | "giPlayerCurrentSetAng"
+                                            | "giSetMinimapExpmode"
+                                            | "giCameraSetMode"
+                                            | "giCameraAutoSeek"
+                                            | "giUnknown"
                                     )
                                 })
                         }
@@ -1745,7 +1777,26 @@ impl ObjectTimer {
         if !self.render_ready || !self.action_ready || self.clocks.is_some() || self.settling {
             return false;
         }
+        use rand::Rng;
         self.automatic_pending = false;
+        let mut rng = rand::thread_rng();
+        self.sampled_durations = self
+            .tasks
+            .iter()
+            .map(|task| match task.kind {
+                TimerTaskKind::Wait {
+                    duration,
+                    max_duration,
+                } => {
+                    if max_duration > duration {
+                        rng.gen_range(duration..=max_duration)
+                    } else {
+                        duration
+                    }
+                }
+                _ => 0.0,
+            })
+            .collect();
         self.clocks = Some(vec![MotionTaskClock::new(); self.tasks.len()]);
         true
     }
@@ -1785,17 +1836,22 @@ impl ObjectTimer {
         for (index, task) in self.tasks.iter().enumerate() {
             let prev = index.checked_sub(1).map(|p| clocks[p]);
             match &task.kind {
-                TimerTaskKind::Wait { duration } => {
+                TimerTaskKind::Wait { duration, .. } => {
+                    let target_duration = self
+                        .sampled_durations
+                        .get(index)
+                        .copied()
+                        .unwrap_or(*duration);
                     if clocks[index].phase == TaskPhase::Running {
                         clocks[index].clock += delta;
                         clocks[index].elapsed += delta;
                         // Native task19 finishes only after elapsed > sampled duration.
-                        if clocks[index].elapsed > *duration {
+                        if clocks[index].elapsed > target_duration {
                             clocks[index].phase = TaskPhase::Finished;
                             clocks[index].finished_at = clocks[index].clock;
                         }
                     } else if clocks[index].phase == TaskPhase::Waiting {
-                        clocks[index].advance(index, prev, delta, task.wait, Some(*duration));
+                        clocks[index].advance(index, prev, delta, task.wait, Some(target_duration));
                     }
                 }
                 TimerTaskKind::Script {
@@ -1843,7 +1899,7 @@ impl ObjectTimer {
 
     pub(crate) fn set_active(&mut self, active: bool) {
         self.cancel();
-        self.automatic_pending = active;
+        self.automatic_pending = active && self.auto_touch;
     }
 }
 

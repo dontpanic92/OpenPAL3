@@ -642,6 +642,49 @@ impl Pal4VmContext {
             .set_position(&pos);
     }
 
+    pub fn random_player_pos(&mut self, player: i32, min_dist: f32, max_dist: f32) {
+        use rand::Rng;
+        if !min_dist.is_finite() || !max_dist.is_finite() {
+            return;
+        }
+        let player_idx = self.map_player(player);
+        let (base_pos, world_com) = {
+            let scene = self.scene.borrow();
+            let pos = scene.get_player(player_idx).transform().borrow().position();
+            (pos, scene.scene.collision_world())
+        };
+        let world = world_com.inner::<radiance::components::collision::CollisionWorldComponent>();
+        let (lo, hi) = if min_dist <= max_dist {
+            (min_dist, max_dist)
+        } else {
+            (max_dist, min_dist)
+        };
+        let mut rng = rand::thread_rng();
+        // Matches native giPlayerCurrentRandomPosition (0x5d5550): up to 100
+        // random offsets in [-1, 1]^3 scaled by rand_range(min_dist, max_dist),
+        // snapping to walkable floor within +/-100 units vertically.
+        for _ in 0..100 {
+            let rx: f32 = rng.gen_range(-1.0..=1.0);
+            let ry: f32 = rng.gen_range(-1.0..=1.0);
+            let rz: f32 = rng.gen_range(-1.0..=1.0);
+            let dist = if (hi - lo).abs() <= f32::EPSILON {
+                lo
+            } else {
+                rng.gen_range(lo..=hi)
+            };
+            let cx = base_pos.x + rx * dist;
+            let cy = base_pos.y + ry * dist;
+            let cz = base_pos.z + rz * dist;
+            if let Some(depth) = world.cast_aa_ny(&Vec3::new(cx, cy + 100.0, cz)) {
+                if depth <= 200.0 {
+                    let landed = Vec3::new(cx, cy + 100.0 - depth, cz);
+                    self.set_player_pos(player, &landed);
+                    return;
+                }
+            }
+        }
+    }
+
     pub fn enable_player(&mut self, player: usize, enable: bool) {
         let player = self.scene.borrow().get_player(player);
         player.set_visible(enable);
