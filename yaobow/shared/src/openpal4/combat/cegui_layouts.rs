@@ -54,6 +54,7 @@ pub struct CombatCeguiLayouts {
     pub magic_select: Option<ComRc<IUiLayoutHandle>>,
     pub stunt_select: Option<ComRc<IUiLayoutHandle>>,
     pub property_select: Option<ComRc<IUiLayoutHandle>>,
+    pub quick_combat: Option<ComRc<IUiLayoutHandle>>,
 }
 
 impl std::fmt::Debug for CombatCeguiLayouts {
@@ -66,6 +67,7 @@ impl std::fmt::Debug for CombatCeguiLayouts {
             .field("magic_select", &self.magic_select.is_some())
             .field("stunt_select", &self.stunt_select.is_some())
             .field("property_select", &self.property_select.is_some())
+            .field("quick_combat", &self.quick_combat.is_some())
             .finish()
     }
 }
@@ -84,6 +86,7 @@ impl CombatCeguiLayouts {
             magic_select: load_one("CombatMagicSelectWindow.xml"),
             stunt_select: load_one("CombatStuntSelectWindow.xml"),
             property_select: load_one("CombatPropertySelectWindow.xml"),
+            quick_combat: load_one("quickCombat.xml"),
         }
     }
 
@@ -289,6 +292,7 @@ mod tests {
             ("CombatMagicSelectWindow.xml", "WinSelect1"),
             ("CombatStuntSelectWindow.xml", "WinSelect"),
             ("CombatPropertySelectWindow.xml", "WinSelect2"),
+            ("quickCombat.xml", "PanelCombat"),
         ];
         for (file, widget) in expected {
             let bytes = std::fs::read(layouts_dir.join(file))

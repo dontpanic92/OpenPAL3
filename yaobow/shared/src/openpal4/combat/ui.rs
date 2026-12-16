@@ -467,6 +467,7 @@ pub fn render_combat_hud(
     state: &Pal4PersistentState,
     settlement: Option<&BattleSettlement>,
     ending: bool,
+    quick_combat_elapsed: Option<f32>,
     hud: &mut CombatHudState,
 ) -> Option<CombatUiAction> {
     let w = (ui.display_size_x().max(640)) as f32;
@@ -903,12 +904,26 @@ pub fn render_combat_hud(
                 mx,
                 my,
                 clicked,
-                true,
+                sim.can_quick_combat(),
                 false,
             ) {
                 action = Some(CombatUiAction::RunQuickCombat);
             }
         }
+    }
+
+    // 6.4 Native Quick Combat overlay (`quickCombat.xml`: `PanelCombat` `kuang0:xiaoyouxikuang`
+    //     + `tianhe1` `StaticSequence` alternating `gy0:tianhea` / `gy0:tianheb`).
+    if let Some(elapsed) = quick_combat_elapsed {
+        render_quick_combat_overlay(
+            ui,
+            hud.status_icons.as_ref(),
+            hud.bust_portraits.as_ref(),
+            hud.layouts.as_ref(),
+            w,
+            h,
+            elapsed,
+        );
     }
 
     // 6.5 Mid-battle scripted dialogue overlay (pauses ATB until confirmed)
@@ -2004,7 +2019,7 @@ fn render_command_panel(
                 mx,
                 my,
                 clicked,
-                true,
+                sim.can_quick_combat(),
                 false,
             ) {
                 return Some(CombatUiAction::RunQuickCombat);
@@ -2522,6 +2537,103 @@ fn render_command_panel(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Native `quickCombat.xml` overlay (`PanelCombat` `299..531, 172..312` using
+/// `kuang0:xiaoyouxikuang` `232×140`, with child `tianhe1` `22..207, 24..122`
+/// alternating `gy0:tianhea` and `gy0:tianheb` `184×98`).
+fn render_quick_combat_overlay(
+    ui: &ComRc<IUiHost>,
+    status_icons: Option<&CombatChromeAtlas>,
+    bust_portraits: Option<&CombatChromeAtlas>,
+    layouts: Option<&CombatCeguiLayouts>,
+    w: f32,
+    h: f32,
+    elapsed: f32,
+) {
+    let sx = w / 800.0;
+    let sy = h / 600.0;
+    let (panel_rect, tianhe_rect) = if let Some(ql) = layouts.and_then(|l| l.quick_combat.as_ref())
+    {
+        let p = find_window_rect(ql, "PanelCombat", w, h).unwrap_or(ScreenRect {
+            x: 299.0 * sx,
+            y: 172.0 * sy,
+            w: 232.0 * sx,
+            h: 140.0 * sy,
+        });
+        let t = find_window_rect(ql, "tianhe1", w, h).unwrap_or(ScreenRect {
+            x: p.x + 22.0 * sx,
+            y: p.y + 24.0 * sy,
+            w: 185.0 * sx,
+            h: 98.0 * sy,
+        });
+        (p, t)
+    } else {
+        let p = ScreenRect {
+            x: 299.0 * sx,
+            y: 172.0 * sy,
+            w: 232.0 * sx,
+            h: 140.0 * sy,
+        };
+        let t = ScreenRect {
+            x: p.x + 22.0 * sx,
+            y: p.y + 24.0 * sy,
+            w: 185.0 * sx,
+            h: 98.0 * sy,
+        };
+        (p, t)
+    };
+
+    ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.35);
+    let drew_frame = status_icons.is_some_and(|a| {
+        a.draw(
+            ui,
+            "xiaoyouxikuang",
+            panel_rect.x,
+            panel_rect.y,
+            panel_rect.x + panel_rect.w,
+            panel_rect.y + panel_rect.h,
+        )
+    });
+    if !drew_frame {
+        ui.fill_rect(
+            panel_rect.x,
+            panel_rect.y,
+            panel_rect.x + panel_rect.w,
+            panel_rect.y + panel_rect.h,
+            0.06,
+            0.08,
+            0.14,
+            0.92,
+        );
+    }
+    let frame_name = if ((elapsed / 0.15) as u32) % 2 == 0 {
+        "tianhea"
+    } else {
+        "tianheb"
+    };
+    let drew_seq = bust_portraits.is_some_and(|a| {
+        a.draw(
+            ui,
+            frame_name,
+            tianhe_rect.x,
+            tianhe_rect.y,
+            tianhe_rect.x + tianhe_rect.w,
+            tianhe_rect.y + tianhe_rect.h,
+        )
+    });
+    if !drew_seq {
+        ui.text_at_size(
+            panel_rect.x + panel_rect.w * 0.32,
+            panel_rect.y + panel_rect.h * 0.44,
+            22.0,
+            0.984,
+            1.0,
+            0.847,
+            1.0,
+            "速战中...",
+        );
+    }
+}
+
 fn render_mid_battle_dialogue(
     ui: &ComRc<IUiHost>,
     chrome: Option<&CombatChromeAtlas>,

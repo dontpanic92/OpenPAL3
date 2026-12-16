@@ -44,6 +44,8 @@ pub enum BattleDirectorPhase {
     Done,
 }
 
+const QUICK_COMBAT_OVERLAY_DURATION: f32 = 0.85;
+
 pub struct Pal4BattleDirector {
     loader: Rc<AssetLoader>,
     scene_manager: ComRc<ISceneManager>,
@@ -59,6 +61,7 @@ pub struct Pal4BattleDirector {
     phase: Cell<BattleDirectorPhase>,
     ending_timer: Cell<f32>,
     ending_sfx_stage: Cell<u8>,
+    quick_combat_overlay_timer: Cell<f32>,
     pushed_scene: Cell<bool>,
     finished_notified: Cell<bool>,
     bgm_source: RefCell<Option<Box<dyn AudioMemorySource>>>,
@@ -128,6 +131,7 @@ impl Pal4BattleDirector {
             phase: Cell::new(BattleDirectorPhase::Fighting),
             ending_timer: Cell::new(0.0),
             ending_sfx_stage: Cell::new(0),
+            quick_combat_overlay_timer: Cell::new(0.0),
             pushed_scene: Cell::new(false),
             finished_notified: Cell::new(false),
             bgm_source: RefCell::new(None),
@@ -188,6 +192,17 @@ impl Pal4BattleDirector {
     }
 
     pub fn run_quick_combat(&self) {
+        if !self.sim.borrow().can_quick_combat() {
+            if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+                pres.hint_toast = Some(("首领战无法使用速战".to_string(), 2.0));
+                pres.play_ui_cancel_sfx();
+            }
+            return;
+        }
+        if self.quick_combat_overlay_timer.get() <= 0.0 {
+            self.quick_combat_overlay_timer
+                .set(QUICK_COMBAT_OVERLAY_DURATION);
+        }
         let events = self.sim.borrow_mut().run_quick_combat(500);
         self.push_events(events);
     }
@@ -470,6 +485,16 @@ impl IDirectorImpl for Pal4BattleDirector {
 
         match self.phase.get() {
             BattleDirectorPhase::Fighting => {
+                // While `quickCombat.xml` (`xiaoyouxikuang` + animated `tianhea`/`tianheb`)
+                // is playing, hold the transition into `CombatEndingWindow` until it finishes.
+                let qc_rem = self.quick_combat_overlay_timer.get();
+                if qc_rem > 0.0 {
+                    let next_rem = (qc_rem - delta_sec).max(0.0);
+                    self.quick_combat_overlay_timer.set(next_rem);
+                    if next_rem > 0.0 {
+                        return None;
+                    }
+                }
                 // Original PAL4 (`cbActionSequence::updateActionState` 0x528200) pauses ATB
                 // whenever any actor is still playing an action/dying clip or an `.eft` VFX
                 // is active, resuming only once all actors return to `Prepare`/`Dead`/`Fleeed`.
@@ -586,6 +611,12 @@ impl IUiLayerImpl for Pal4BattleDirector {
             let sett = self.settlement.borrow();
             let mut hud = self.hud.borrow_mut();
             let prev_submenu = hud.submenu;
+            let qc_rem = self.quick_combat_overlay_timer.get();
+            let quick_combat_elapsed = if qc_rem > 0.0 {
+                Some((QUICK_COMBAT_OVERLAY_DURATION - qc_rem).max(0.0))
+            } else {
+                None
+            };
             let act = render_combat_hud(
                 &ui,
                 &sim,
@@ -593,6 +624,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 sess.state(),
                 sett.as_ref(),
                 self.phase.get() == BattleDirectorPhase::Ending,
+                quick_combat_elapsed,
                 &mut hud,
             );
             if act.is_some() {

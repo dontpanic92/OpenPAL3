@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
-use anyhow::{bail, ensure, Result};
+use anyhow::{Result, bail, ensure};
 
 use crate::openpal4::gameplay::GameplayCatalog;
-use crate::openpal4::states::persistent_state::{Pal4PersistentState, PLAYER_COUNT};
+use crate::openpal4::states::persistent_state::{PLAYER_COUNT, Pal4PersistentState};
 
 use super::catalog::{CombatCatalog, PrizeCategory};
 use super::formulas::{
@@ -479,8 +479,19 @@ impl BattleSimulation {
         self.execute_command(actor_id, command)
     }
 
+    /// Original PAL4 forbids Quick Combat (`速战`) in boss battles.
+    pub fn can_quick_combat(&self) -> bool {
+        !self
+            .combatants
+            .iter()
+            .any(|c| c.side == CombatSide::Enemy && c.is_boss)
+    }
+
     /// Runs automatic combat until the battle ends (`速战` / `quickCombat`).
     pub fn run_quick_combat(&mut self, max_steps: usize) -> Vec<CombatEvent> {
+        if !self.can_quick_combat() {
+            return Vec::new();
+        }
         self.config.quick_combat = true;
         self.config.auto_fight = true;
         self.active_dialogue = None;
@@ -1077,11 +1088,7 @@ impl BattleSimulation {
                     count += 1.0;
                 }
             }
-            if count > 0.0 {
-                sum / count
-            } else {
-                1.0
-            }
+            if count > 0.0 { sum / count } else { 1.0 }
         };
         let prob = flee_rate(
             &self.catalog.formulas,
@@ -1701,6 +1708,25 @@ mod tests {
     }
 
     #[test]
+    fn boss_battle_forbids_quick_combat() {
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let catalog = Rc::new(CombatCatalog::default());
+        let player = make_combatant(0, CombatSide::Player, 100, 500, 80);
+        let mut boss = make_combatant(1, CombatSide::Enemy, 50, 120, 20);
+        boss.is_boss = true;
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![player, boss],
+            BattleConfig::default(),
+        );
+        assert!(!sim.can_quick_combat());
+        let events = sim.run_quick_combat(50);
+        assert!(events.is_empty());
+        assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+    }
+
+    #[test]
     fn quick_combat_runs_to_deterministic_victory() {
         let gameplay = Rc::new(GameplayCatalog::default());
         let catalog = Rc::new(CombatCatalog::default());
@@ -2013,9 +2039,11 @@ mod tests {
         // First tick: player fills ATB, skips action due to Bound, ticks Bound down to 0 and expires it,
         // and does NOT enter AwaitingPlayerCommand.
         let events = sim.tick(1000.0);
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, CombatEvent::TurnReady { actor: 0 })));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::TurnReady { actor: 0 }))
+        );
         assert_eq!(sim.phase, BattlePhase::AtbRunning);
         assert!(!sim.combatant(0).unwrap().has_status(StatusKind::Bound));
         assert_eq!(sim.combatant(0).unwrap().atb_progress, 0.0);
