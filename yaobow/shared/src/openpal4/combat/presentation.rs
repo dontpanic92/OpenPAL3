@@ -25,8 +25,8 @@ use super::{
 };
 use crate::{
     loaders::{
-        dff::{create_entity_from_dff_chunks, DffLoaderConfig},
         Pal4TextureResolver, TextureResolver,
+        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
     },
     openpal4::{
         actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
@@ -1788,19 +1788,21 @@ fn resolve_overview_camera(
         if name.is_empty() {
             continue;
         }
-        if let Ok(cam_file) = loader.load_camera_data(name, combat_scene, combat_scene) {
-            if let Some(entry) = cam_file
-                .get_camera_data(name)
-                .or_else(|| cam_file.entries().first())
-            {
-                let pos = entry.keyframes().first().copied();
-                let look = entry.get_look_at();
-                if let Some(p) = pos {
-                    if p.iter().all(|v| v.is_finite()) && look.iter().all(|v| v.is_finite()) {
-                        return (
-                            Vec3::new(p[0], p[1], p[2]),
-                            Vec3::new(look[0], look[1], look[2]),
-                        );
+        for block in ["1", combat_scene] {
+            if let Ok(cam_file) = loader.load_camera_data(name, combat_scene, block) {
+                if let Some(entry) = cam_file
+                    .get_camera_data(name)
+                    .or_else(|| cam_file.entries().first())
+                {
+                    let pos = entry.keyframes().first().copied();
+                    let look = entry.get_look_at();
+                    if let Some(p) = pos {
+                        if p.iter().all(|v| v.is_finite()) && look.iter().all(|v| v.is_finite()) {
+                            return (
+                                Vec3::new(p[0], p[1], p[2]),
+                                Vec3::new(look[0], look[1], look[2]),
+                            );
+                        }
                     }
                 }
             }

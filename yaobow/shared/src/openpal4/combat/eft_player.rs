@@ -62,6 +62,8 @@ struct EftObjectRuntime {
     cur_pos: Vec3,
     cur_rot: Vec3,
     cur_scale: Vec3,
+    base_color: [f32; 4],
+    cur_color: [f32; 4],
     emit_accum: f32,
     emit_seed: u32,
     particles: Vec<LiveParticle>,
@@ -238,6 +240,7 @@ impl EftCombatPlayer {
                 e.set_visible(false);
             }
 
+            const CYLINDER_SEGMENTS: usize = 12;
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
                     let cap = (p.max_prt as usize).clamp(1, 48);
@@ -248,7 +251,16 @@ impl EftCombatPlayer {
                     let ent = build_eft_quad_entity(loader, scene, &b.texture, b.alpha_blend, 1);
                     (ent, 1)
                 }
+                EftObjectKind::Cylinder(c) => {
+                    let ent =
+                        build_eft_quad_entity(loader, scene, &c.texture, true, CYLINDER_SEGMENTS);
+                    (ent, CYLINDER_SEGMENTS)
+                }
                 _ => (None, 0),
+            };
+            let base_color = match &obj.kind {
+                EftObjectKind::Billboard(b) => rgba_u8_to_f32(b.color_rgba),
+                _ => [1.0, 1.0, 1.0, 1.0],
             };
 
             runtimes.push(EftObjectRuntime {
@@ -263,6 +275,8 @@ impl EftCombatPlayer {
                 cur_pos: base_pos,
                 cur_rot: base_rot,
                 cur_scale: base_scale,
+                base_color,
+                cur_color: base_color,
                 emit_accum: 0.0,
                 emit_seed: (idx as u32).wrapping_mul(2654435761) ^ 0x517cc1b7,
                 particles: Vec::new(),
@@ -307,6 +321,7 @@ impl EftCombatPlayer {
                 obj.cur_pos = obj.base_pos;
                 obj.cur_rot = obj.base_rot;
                 obj.cur_scale = obj.base_scale;
+                obj.cur_color = obj.base_color;
                 obj.cam_cur_pos = obj.cam_base_pos;
                 obj.cam_cur_look_at = obj.cam_base_look_at;
             }
@@ -435,6 +450,38 @@ impl EftCombatPlayer {
                             obj_rt.cam_cur_look_at.z + rel.x * s + rel.z * c,
                         );
                     }
+                    EftTaskKind::ChangeColor { end_rgba, rollback } => {
+                        let k = if *rollback {
+                            1.0 - (2.0 * progress - 1.0).abs()
+                        } else {
+                            progress
+                        };
+                        let dst = rgba_u8_to_f32(*end_rgba);
+                        for ch in 0..4 {
+                            obj_rt.cur_color[ch] =
+                                obj_rt.base_color[ch] + (dst[ch] - obj_rt.base_color[ch]) * k;
+                        }
+                    }
+                    EftTaskKind::Decress {
+                        decress,
+                        incress,
+                        time,
+                    } => {
+                        let span = if *time > 1e-4 {
+                            *time
+                        } else {
+                            (st.end_time - st.start_time).max(1e-4)
+                        };
+                        let k = ((t - st.start_time) / span).clamp(0.0, 1.0);
+                        let alpha_mult = if *decress && !*incress {
+                            1.0 - k
+                        } else if *incress && !*decress {
+                            k
+                        } else {
+                            1.0
+                        };
+                        obj_rt.cur_color[3] = (obj_rt.base_color[3] * alpha_mult).clamp(0.0, 1.0);
+                    }
                     EftTaskKind::Wobble { fps, range } => {
                         let active_window = st.end_time <= st.start_time || t <= st.end_time;
                         if active_window && *range > 0.0 {
@@ -490,9 +537,25 @@ impl EftCombatPlayer {
                             world_pos,
                             (b.width * obj_rt.cur_scale.x).clamp(4.0, 140.0),
                             (b.height * obj_rt.cur_scale.y).clamp(4.0, 140.0),
-                            b.color_rgba,
+                            obj_rt.cur_color,
                             cam_right,
                             cam_up,
+                        );
+                    }
+                } else if let EftObjectKind::Cylinder(c) = &def.kind {
+                    if let Some(ref qe) = obj_rt.quad_entity {
+                        let rot_y = inst.yaw_rad + obj_rt.cur_rot.y.to_radians();
+                        update_cylinder_quad_mesh(
+                            qe,
+                            obj_rt.visible,
+                            obj_rt.quad_capacity,
+                            world_pos,
+                            rot_y,
+                            (c.bottom_radius * obj_rt.cur_scale.x).clamp(1.0, 180.0),
+                            ((c.bottom_radius - c.shrink_size).max(0.5) * obj_rt.cur_scale.x)
+                                .clamp(0.5, 180.0),
+                            (c.height * obj_rt.cur_scale.y).clamp(2.0, 320.0),
+                            obj_rt.cur_color,
                         );
                     }
                 }
@@ -552,7 +615,7 @@ impl EftCombatPlayer {
                         out.push(EftParticleSprite {
                             world_pos,
                             size: sz,
-                            rgba: rgba_u8_to_f32(b.color_rgba),
+                            rgba: obj_rt.cur_color,
                             additive: b.alpha_blend,
                         });
                     }
@@ -841,11 +904,11 @@ fn update_billboard_quad_mesh(
     world_pos: Vec3,
     width: f32,
     height: f32,
-    color_rgba: [u8; 4],
+    color_rgba: [f32; 4],
     cam_right: Vec3,
     cam_up: Vec3,
 ) {
-    if !visible {
+    if !visible || color_rgba[3] <= 0.005 {
         entity.set_visible(false);
         return;
     }
@@ -856,10 +919,7 @@ fn update_billboard_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let argb = ((color_rgba[3] as u32) << 24)
-        | ((color_rgba[0] as u32) << 16)
-        | ((color_rgba[1] as u32) << 8)
-        | (color_rgba[2] as u32);
+    let argb = pack_argb_f32(color_rgba);
     ro.as_dyn().update_vertices(&|mut vb| {
         write_quad_vertices(
             &mut vb,
@@ -871,6 +931,70 @@ fn update_billboard_quad_mesh(
             cam_right,
             cam_up,
         );
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_cylinder_quad_mesh(
+    entity: &ComRc<IEntity>,
+    visible: bool,
+    segments: usize,
+    world_pos: Vec3,
+    rot_y: f32,
+    bottom_radius: f32,
+    top_radius: f32,
+    height: f32,
+    color_rgba: [f32; 4],
+) {
+    if !visible || segments == 0 || color_rgba[3] <= 0.005 {
+        entity.set_visible(false);
+        return;
+    }
+    entity.set_visible(true);
+    let Some(rc) = entity.get_rendering_component() else {
+        return;
+    };
+    let Some(ro) = rc.render_objects().first() else {
+        return;
+    };
+    let argb = pack_argb_f32(color_rgba);
+    ro.as_dyn().update_vertices(&|mut vb| {
+        let step = std::f32::consts::TAU / segments as f32;
+        for i in 0..segments {
+            let a0 = rot_y + i as f32 * step;
+            let a1 = rot_y + (i + 1) as f32 * step;
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+            let tl = Vec3::new(
+                world_pos.x + c0 * top_radius,
+                world_pos.y + height,
+                world_pos.z + s0 * top_radius,
+            );
+            let tr = Vec3::new(
+                world_pos.x + c1 * top_radius,
+                world_pos.y + height,
+                world_pos.z + s1 * top_radius,
+            );
+            let bl = Vec3::new(
+                world_pos.x + c0 * bottom_radius,
+                world_pos.y,
+                world_pos.z + s0 * bottom_radius,
+            );
+            let br = Vec3::new(
+                world_pos.x + c1 * bottom_radius,
+                world_pos.y,
+                world_pos.z + s1 * bottom_radius,
+            );
+            for (c, pos) in [tl, tr, bl, br].into_iter().enumerate() {
+                let vi = i * 4 + c;
+                vb.set_component(vi, VertexComponents::POSITION, |p: &mut Vec3| {
+                    *p = pos;
+                });
+                vb.set_component(vi, VertexComponents::DIFFUSE_ARGB, |col: &mut u32| {
+                    *col = argb;
+                });
+            }
+        }
     });
 }
 
@@ -1094,6 +1218,8 @@ mod tests {
                 cur_pos: Vec3::new(0.0, 30.0, 80.0),
                 cur_rot: Vec3::new(0.0, 0.0, 0.0),
                 cur_scale: Vec3::new(1.0, 1.0, 1.0),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                cur_color: [1.0, 1.0, 1.0, 1.0],
                 emit_accum: 0.0,
                 emit_seed: 1,
                 particles: vec![],
@@ -1115,6 +1241,8 @@ mod tests {
                 cur_pos: Vec3::new(0.0, 10.0, 0.0),
                 cur_rot: Vec3::new(0.0, 0.0, 0.0),
                 cur_scale: Vec3::new(1.0, 1.0, 1.0),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                cur_color: [1.0, 1.0, 1.0, 1.0],
                 emit_accum: 0.0,
                 emit_seed: 2,
                 particles: vec![],
@@ -1136,6 +1264,8 @@ mod tests {
                 cur_pos: Vec3::new(0.0, 0.0, 0.0),
                 cur_rot: Vec3::new(0.0, 0.0, 0.0),
                 cur_scale: Vec3::new(1.0, 1.0, 1.0),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                cur_color: [1.0, 1.0, 1.0, 1.0],
                 emit_accum: 0.0,
                 emit_seed: 3,
                 particles: vec![],
@@ -1170,5 +1300,94 @@ mod tests {
         player.update(0.55);
         assert!(player.active_camera.is_none());
         assert!(player.active_wobble.is_none());
+    }
+
+    #[test]
+    fn eft_player_evaluates_change_color_and_decress_tasks() {
+        use fileformats::pal4::eft::EftBillboard;
+        let effect = Rc::new(EftEffect {
+            camera_start: 0.0,
+            distance_clip: 0.0,
+            objects: vec![EftObject {
+                label: "bb".into(),
+                kind: EftObjectKind::Billboard(EftBillboard {
+                    width: 20.0,
+                    height: 20.0,
+                    color_rgba: [255, 255, 255, 255],
+                    ..Default::default()
+                }),
+            }],
+            tasks: vec![
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 0.0,
+                    kind: EftTaskKind::ShowObj,
+                },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 1.0,
+                    kind: EftTaskKind::ChangeColor {
+                        end_rgba: [0, 0, 255, 255],
+                        rollback: false,
+                    },
+                },
+                EftTask {
+                    object_index: 0,
+                    wait_mode: 2,
+                    wait_time: 0.0,
+                    expect_time: 1.0,
+                    kind: EftTaskKind::Decress {
+                        decress: true,
+                        incress: false,
+                        time: 1.0,
+                    },
+                },
+            ],
+            targets: vec![],
+        });
+
+        let mut player = EftCombatPlayer::new();
+        player.active.push(ActiveEftInstance {
+            duration: 1.5,
+            fired_tasks: vec![false; effect.tasks.len()],
+            effect,
+            anchor_pos: Vec3::new(0.0, 0.0, 0.0),
+            yaw_rad: 0.0,
+            age: 0.0,
+            objects: vec![EftObjectRuntime {
+                visible: false,
+                entity: None,
+                clump_slot: None,
+                quad_entity: None,
+                quad_capacity: 0,
+                base_pos: Vec3::new(0.0, 0.0, 0.0),
+                base_rot: Vec3::new(0.0, 0.0, 0.0),
+                base_scale: Vec3::new(1.0, 1.0, 1.0),
+                cur_pos: Vec3::new(0.0, 0.0, 0.0),
+                cur_rot: Vec3::new(0.0, 0.0, 0.0),
+                cur_scale: Vec3::new(1.0, 1.0, 1.0),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                cur_color: [1.0, 1.0, 1.0, 1.0],
+                emit_accum: 0.0,
+                emit_seed: 1,
+                particles: vec![],
+                camera_active: false,
+                cam_base_pos: Vec3::new(0.0, 0.0, 0.0),
+                cam_base_look_at: Vec3::new(0.0, 0.0, 0.0),
+                cam_cur_pos: Vec3::new(0.0, 0.0, 0.0),
+                cam_cur_look_at: Vec3::new(0.0, 0.0, 0.0),
+            }],
+        });
+
+        player.update(0.5);
+        let sprites = player.collect_sprites();
+        assert_eq!(sprites.len(), 1);
+        assert!((sprites[0].rgba[0] - 0.5).abs() < 1e-3);
+        assert!((sprites[0].rgba[2] - 1.0).abs() < 1e-3);
+        assert!((sprites[0].rgba[3] - 0.5).abs() < 1e-3);
     }
 }
