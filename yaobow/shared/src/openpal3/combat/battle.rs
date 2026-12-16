@@ -624,6 +624,7 @@ pub struct BattleState {
         crate::GameType,
         Vec<fileformats::pal3::gdb::CombinedActionDefinition>,
     )>,
+    opening: Opening,
     game: crate::GameType,
 }
 
@@ -663,8 +664,13 @@ impl BattleState {
             five_wheel_charges: [0; 5],
             pending_imbibe_events: Vec::new(),
             combined_actions: None,
+            opening,
             game: crate::GameType::PAL3,
         }
+    }
+
+    pub fn opening(&self) -> Opening {
+        self.opening
     }
 
     pub(crate) fn game(&self) -> crate::GameType {

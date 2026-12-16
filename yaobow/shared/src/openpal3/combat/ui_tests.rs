@@ -2386,16 +2386,14 @@ fn deferred_spell_mp_loss_keeps_confirmation_but_not_dead_source_admission() {
             _ => {}
         }
         let mask = std::array::from_fn(|slot| [5, 8].contains(&slot));
-        assert!(
-            BattleUi::validate_spell_selection(
-                &commands,
-                0,
-                331,
-                SpellTargets::Group(mask),
-                &data,
-            )
-            .is_err(),
-        );
+        assert!(BattleUi::validate_spell_selection(
+            &commands,
+            0,
+            331,
+            SpellTargets::Group(mask),
+            &data,
+        )
+        .is_err(),);
         let result = ui.apply_pending(&mut commands);
         if change == "mp" {
             let id = result.unwrap().unwrap();
@@ -8179,4 +8177,50 @@ fn protect_enablement_requires_alive_heroine_and_respects_pal3_vs_pal3a_slots() 
     assert!(ui.open_protect(&commands));
     assert!(!ui.toggle_protect_role(&commands, 3));
     assert!(ui.toggle_protect_role(&commands, 2));
+}
+
+#[test]
+fn target_selection_tab_cycles_descending_wrapping_eligible_slots() {
+    let attrs = Attributes {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+        speed: 20,
+        ..Default::default()
+    };
+    let alive = Resources {
+        hp: 200,
+        qi: 100,
+        mp: 100,
+    };
+    let dead = Resources {
+        hp: 0,
+        qi: 0,
+        mp: 0,
+    };
+    let mut actors = std::array::from_fn(|_| None);
+    actors[0] = Some(PhysicalActor::new(10, attrs, alive));
+    actors[5] = Some(PhysicalActor::new(10, attrs, alive));
+    actors[6] = Some(PhysicalActor::new(10, attrs, dead));
+    actors[7] = Some(PhysicalActor::new(10, attrs, alive));
+    actors[9] = Some(PhysicalActor::new(10, attrs, alive));
+
+    let commands = BattleCommands::new(BattleState::new(actors, Opening::PartyReady, 1, 0));
+    let mut ui = BattleUi::default();
+    assert!(ui.select_source(&commands, 0));
+    assert!(ui.begin_attack(&commands));
+    // Default target is slot 9 (first alive enemy in native priority order).
+    assert_eq!(ui.target, Some(9));
+    // Native `SelectRelativeRole` (`0x4ee8ac`) decrements wrapping `0..11`, skipping dead slot 6.
+    assert_eq!(ui.cycle_target_keyboard(&commands), Some(7));
+    assert_eq!(ui.cycle_target_keyboard(&commands), Some(5));
+    assert_eq!(ui.cycle_target_keyboard(&commands), Some(9));
+    assert!(ui.choose_target(&commands, ui.target.unwrap()));
+    assert_eq!(
+        ui.take_pending(),
+        Some(BattleUiCommand::Attack {
+            source: 0,
+            target: 9,
+        })
+    );
 }

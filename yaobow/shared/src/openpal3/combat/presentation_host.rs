@@ -571,6 +571,7 @@ pub struct BattlePresentationHost {
     flee_supported: bool,
     no_flee: bool,
     flee_labels: (String, String),
+    sneak_attack_labels: (String, String),
     action_banners: Vec<ActionBanner>,
     turns_allowed: bool,
     round_limit_reached: bool,
@@ -607,6 +608,7 @@ impl BattlePresentationHost {
             }
         }
         let time = commands.battle().timeline().time();
+        let opening = commands.battle().opening();
         entry.update_camera(&mut arena.scene.camera_mut(), time)?;
         commands.set_running(false);
         commands.set_active(false);
@@ -649,6 +651,7 @@ impl BattlePresentationHost {
             flee_supported: false,
             no_flee: false,
             flee_labels: ("逃跑成功".to_string(), "逃跑失败".to_string()),
+            sneak_attack_labels: ("我方偷袭敌方".to_string(), "敌方偷袭我方".to_string()),
             action_banners: Vec::new(),
             turns_allowed: true,
             round_limit_reached: false,
@@ -657,12 +660,12 @@ impl BattlePresentationHost {
             pending_cleanup_audio: Vec::new(),
             last_combat_dialog_time: 0.0,
             last_selected_source: None,
-            party_lineup_pulse: Some(FiveLineupPulse::show(
-                FiveLineupPulse::BATTLE_ENTRY_DURATION,
-            )),
-            enemy_lineup_pulse: Some(FiveLineupPulse::show(
-                FiveLineupPulse::BATTLE_ENTRY_DURATION,
-            )),
+            // Native PAL3 `0x513ed9..0x513f50`: enemy sneak-attack skips the 4.0s
+            // battle-entry five-lineup ground pulses.
+            party_lineup_pulse: (opening != super::timeline::Opening::EnemiesReady)
+                .then(|| FiveLineupPulse::show(FiveLineupPulse::BATTLE_ENTRY_DURATION)),
+            enemy_lineup_pulse: (opening != super::timeline::Opening::EnemiesReady)
+                .then(|| FiveLineupPulse::show(FiveLineupPulse::BATTLE_ENTRY_DURATION)),
             lineup_window_open: false,
         })
     }
@@ -855,6 +858,12 @@ impl BattlePresentationHost {
             }
             if let Ok(witch) = super::ending_rewards::notice_label(&text, "Witch") {
                 self.witch_label = witch;
+            }
+            if let (Ok(we_sneak), Ok(enemy_sneak)) = (
+                super::ending_rewards::notice_label(&text, "WeSneakAttackEnemy"),
+                super::ending_rewards::notice_label(&text, "EnemySneakAttackUs"),
+            ) {
+                self.sneak_attack_labels = (we_sneak, enemy_sneak);
             }
         }
     }
@@ -2294,6 +2303,19 @@ impl BattlePresentationHost {
         if self.entry_finished {
             self.commands.set_running(true);
             self.commands.set_active(true);
+            // Native `CCBStage::ProcShowSneakAttackState` (PAL3 `0x4fd290`, caller
+            // `0x513eea`/`0x513f67`; PAL3A `0x4ee7b0`): 3.0s suppressed action banner.
+            match self.commands.battle().opening() {
+                super::timeline::Opening::PartyReady => {
+                    let label = self.sneak_attack_labels.0.clone();
+                    self.show_action_banner(0, label, now, 3.0, true, false);
+                }
+                super::timeline::Opening::EnemiesReady => {
+                    let label = self.sneak_attack_labels.1.clone();
+                    self.show_action_banner(5, label, now, 3.0, true, false);
+                }
+                super::timeline::Opening::Normal => {}
+            }
         }
         report.entry_finished = self.entry_finished;
         Ok(report)

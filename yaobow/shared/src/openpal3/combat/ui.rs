@@ -1594,6 +1594,29 @@ impl BattleUi {
         true
     }
 
+    /// Native PAL3A `CCBStage::HandleKeyFriend` (`0x4ee989`) / `HandleKeyEnemy` (`0x4eea29`)
+    /// + `SelectRelativeRole` (`0x4ee8ac`): on Tab (`0xc008c4`), decrements the active target
+    /// slot wrapping `0..ACTOR_SLOTS` until it hits an eligible target.
+    pub fn cycle_target_keyboard(&mut self, commands: &BattleCommands) -> Option<usize> {
+        if !self.selecting_target || self.pending.is_some() {
+            return None;
+        }
+        let eligible = self.selection_targets(commands);
+        if eligible.is_empty() {
+            return None;
+        }
+        let start = self.target.unwrap_or(0);
+        let mut slot = start;
+        for _ in 0..ACTOR_SLOTS {
+            slot = if slot == 0 { ACTOR_SLOTS - 1 } else { slot - 1 };
+            if eligible.contains(&slot) {
+                self.target = Some(slot);
+                return Some(slot);
+            }
+        }
+        None
+    }
+
     pub fn choose_target(&mut self, commands: &BattleCommands, target: usize) -> bool {
         let Some(source) = self.source else {
             return false;
@@ -2469,15 +2492,23 @@ impl BattleUi {
         let right_mouse = self
             .right_mouse
             .update(ui.is_mouse_down(imgui::MouseButton::Right), now);
-        let cancel_key =
-            self.cancel_keys
-                .update([ui.is_key_down(imgui::Key::Escape), false, false])[0];
+        let [cancel_key, confirm_key, _] = self.cancel_keys.update([
+            ui.is_key_down(imgui::Key::Escape),
+            ui.is_key_down(imgui::Key::Enter) || ui.is_key_down(imgui::Key::Space),
+            false,
+        ]);
         if self.step_source_cancel_frames(ui, spell_mouse) {
             return;
         }
         self.cancel_unavailable_source(commands, actor_idle);
-        let (skip_controls, skip_wheel_input, target_cancel) =
-            self.step_target_frame_and_picking(ui, commands, cancel_key, right_mouse, scene_hits);
+        let (skip_controls, skip_wheel_input, target_cancel) = self.step_target_frame_and_picking(
+            ui,
+            commands,
+            cancel_key,
+            confirm_key,
+            right_mouse,
+            scene_hits,
+        );
         let [width, height] = ui.io().display_size;
         let scale = (width / 800.).min(height / 600.);
         let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
@@ -2600,6 +2631,7 @@ impl BattleUi {
         ui: &Ui,
         commands: &BattleCommands,
         cancel_key: bool,
+        confirm_key: bool,
         right_mouse: spell_selection::SpellMouseInput,
         scene_hits: Option<[bool; ACTOR_SLOTS]>,
     ) -> (bool, bool, bool) {
@@ -2694,7 +2726,10 @@ impl BattleUi {
                 {
                     self.target = Some(target);
                 }
-                if self.spell_mouse.target_clicked() {
+                if ui.is_key_pressed_no_repeat(imgui::Key::Tab) {
+                    self.cycle_target_keyboard(commands);
+                }
+                if self.spell_mouse.target_clicked() || (!target_cancel && confirm_key) {
                     if let Some(target) = self.target {
                         self.choose_target(commands, target);
                     }
@@ -2957,9 +2992,13 @@ impl BattleUi {
                         Some(super::ui_skin::CommandWheelKey::Left)
                     } else if ui.is_key_pressed_no_repeat(imgui::Key::RightArrow) {
                         Some(super::ui_skin::CommandWheelKey::Right)
-                    } else if ui.is_key_pressed_no_repeat(imgui::Key::Enter) {
+                    } else if ui.is_key_pressed_no_repeat(imgui::Key::Enter)
+                        || ui.is_key_pressed_no_repeat(imgui::Key::Space)
+                    {
                         Some(super::ui_skin::CommandWheelKey::Confirm)
-                    } else if ui.is_key_pressed_no_repeat(imgui::Key::Space) {
+                    } else if self.command_buttons.focused.is_some()
+                        && ui.is_key_pressed_no_repeat(imgui::Key::Escape)
+                    {
                         Some(super::ui_skin::CommandWheelKey::Reset)
                     } else {
                         None

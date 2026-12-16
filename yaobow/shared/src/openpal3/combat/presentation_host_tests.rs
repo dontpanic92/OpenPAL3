@@ -10276,3 +10276,81 @@ fn action_banners_match_native_durations_suppression_and_side_independence() {
         [None, Some(BannerCaption::Text("行军丹".to_string()))]
     );
 }
+
+#[test]
+fn sneak_attack_opening_spawns_3s_suppressed_banner_and_skips_enemy_lineup_pulse() {
+    use super::super::spell_name::BannerCaption;
+    use fileformats::pal3::camera::CameraTrack;
+
+    let make_track = || {
+        let mut flags = [0u8; 16];
+        flags[0] = 1;
+        flags[1] = 1;
+        flags[4] = 1;
+        CameraTrack {
+            duration: 1.0,
+            start: [0., 100., 200., 0., 0., 0.],
+            end: [0., 100., 200., 0., 0., 0.],
+            flags,
+            acceleration: [0.; 4],
+        }
+    };
+
+    let make_actors = || std::array::from_fn(|_| None);
+
+    // PartyReady (WeSneakAttackEnemy): keeps 4.0s lineup pulses, spawns 3.0s party banner.
+    let mut host = BattlePresentationHost::new(
+        BattleArena::empty_for_test(),
+        BattleCommands::new(BattleState::new(make_actors(), Opening::PartyReady, 1, 0)),
+        EntryCamera::new(make_track()).unwrap(),
+    )
+    .unwrap();
+    assert!(host.party_lineup_pulse.is_some());
+    assert!(host.enemy_lineup_pulse.is_some());
+    host.advance_entry_frame(1.0, PresentationHostStep::default())
+        .unwrap();
+    assert_eq!(
+        host.ui.visible_banner_captions(),
+        [Some(BannerCaption::Text("我方偷袭敌方".to_string())), None]
+    );
+    host.advance_action_banners(3.9);
+    assert_eq!(
+        host.ui.visible_banner_captions(),
+        [Some(BannerCaption::Text("我方偷袭敌方".to_string())), None]
+    );
+    host.advance_action_banners(4.01);
+    assert_eq!(host.ui.visible_banner_captions(), [None, None]);
+
+    // EnemiesReady (EnemySneakAttackUs): skips 4.0s lineup pulses (PAL3 0x513ed9..0x513ef1),
+    // spawns 3.0s enemy banner.
+    let mut enemy_host = BattlePresentationHost::new(
+        BattleArena::empty_for_test(),
+        BattleCommands::new(BattleState::new(make_actors(), Opening::EnemiesReady, 1, 0)),
+        EntryCamera::new(make_track()).unwrap(),
+    )
+    .unwrap();
+    assert!(enemy_host.party_lineup_pulse.is_none());
+    assert!(enemy_host.enemy_lineup_pulse.is_none());
+    enemy_host
+        .advance_entry_frame(2.0, PresentationHostStep::default())
+        .unwrap();
+    assert_eq!(
+        enemy_host.ui.visible_banner_captions(),
+        [None, Some(BannerCaption::Text("敌方偷袭我方".to_string()))]
+    );
+    enemy_host.advance_action_banners(5.01);
+    assert_eq!(enemy_host.ui.visible_banner_captions(), [None, None]);
+
+    // Normal opening: no sneak-attack banner, lineup pulses remain active.
+    let mut normal_host = BattlePresentationHost::new(
+        BattleArena::empty_for_test(),
+        BattleCommands::new(BattleState::new(make_actors(), Opening::Normal, 1, 0)),
+        EntryCamera::new(make_track()).unwrap(),
+    )
+    .unwrap();
+    assert!(normal_host.party_lineup_pulse.is_some());
+    normal_host
+        .advance_entry_frame(1.0, PresentationHostStep::default())
+        .unwrap();
+    assert_eq!(normal_host.ui.visible_banner_captions(), [None, None]);
+}
