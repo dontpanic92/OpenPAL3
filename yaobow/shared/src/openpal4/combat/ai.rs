@@ -496,6 +496,7 @@ mod tests {
             defending: false,
             fled: false,
             action_count: 0,
+            pending_extra_attacks: 0,
             statuses: Vec::new(),
             magics: Vec::new(),
             stunts: Vec::new(),

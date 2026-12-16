@@ -231,6 +231,8 @@ pub struct Combatant {
     pub fled: bool,
     /// Number of actions this combatant has taken in the current battle (1-based on first action).
     pub action_count: i32,
+    /// Extra follow-up basic attacks queued by `9110` (`连击`, `pal4_dump.exe` `0x0057f520`).
+    pub pending_extra_attacks: u32,
     pub statuses: Vec<ActiveStatus>,
     pub magics: Vec<i32>,
     pub stunts: Vec<i32>,
@@ -277,6 +279,7 @@ impl Combatant {
             defending: false,
             fled: false,
             action_count: 0,
+            pending_extra_attacks: 0,
             statuses: Vec::new(),
             magics,
             stunts: Vec::new(),

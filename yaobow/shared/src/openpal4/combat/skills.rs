@@ -495,56 +495,96 @@ fn execute_single_skill(
             }
         }
 
-        // 9110: ATB / turn-order boost or extra action.
+        // 9110: Extra follow-up attack count (`连击`, `pal4_dump.exe` `0x0057f520`:
+        // `vtable[+0x54](3, ftol(p[0]))`).
         9110 => {
+            let extra = (p[0].round() as u32).max(1);
             for &tid in targets {
                 if let Some(tgt) = sim.combatant_mut(tid) {
                     if tgt.alive() {
-                        tgt.atb_progress = (tgt.atb_progress + 0.5).min(1.0);
+                        tgt.pending_extra_attacks = tgt.pending_extra_attacks.saturating_add(extra);
                     }
                 }
             }
         }
 
-        // 9111: Temporary physical/magic immunity or special shield (`pal4_dump.exe` `0x57f540`).
+        // 9111: Ally-wide stat modifier (`pal4_dump.exe` `0x0057f540`: rolls `p[0]`, collects
+        // all allies via `vtable[+0x160]`, and applies `0x5806f0` stat modifiers to each).
         9111 => {
-            let dur = if skill.duration > 0 {
-                skill.duration
-            } else {
+            let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
+            if !sim.rng.chance(prob) {
+                return;
+            }
+            let dur = if skill.duration == 0 {
                 3
-            };
-            let kind = if skill.status > 0 {
-                status_kind_from_id(skill.status)
             } else {
-                StatusKind::ImmunePhysical
+                skill.duration
             };
-            for &tid in targets {
-                if !sim.combatant(tid).is_some_and(Combatant::alive) {
+            let ally_ids: Vec<CombatantId> = sim
+                .combatants
+                .iter()
+                .filter(|c| c.side == caster.side && c.alive())
+                .map(|c| c.id)
+                .collect();
+            for aid in ally_ids {
+                let Some(ally_snap) = sim.combatant(aid).cloned() else {
                     continue;
+                };
+                let mut stat_deltas = BTreeMap::new();
+                let mut phys_atk_mult = 1.0_f32;
+                let mut magic_atk_mult = 1.0_f32;
+                for (code, amount, mode) in [
+                    (p[1] as i32, p[2], p[3] as i32),
+                    (p[3] as i32, p[4], p[5] as i32),
+                    (p[6] as i32, p[7], p[8] as i32),
+                ] {
+                    if code != 0 {
+                        apply_stat_param(
+                            &ally_snap,
+                            code,
+                            amount,
+                            mode,
+                            &mut stat_deltas,
+                            &mut phys_atk_mult,
+                            &mut magic_atk_mult,
+                        );
+                    }
                 }
                 let status = ActiveStatus {
                     skill_id,
                     status_id: skill.status,
                     mutex_id: skill.mutex,
-                    kind,
+                    kind: status_kind_from_id(skill.status),
                     remaining_turns: dur,
-                    ..Default::default()
+                    stat_deltas,
+                    phys_atk_mult,
+                    magic_atk_mult,
+                    periodic_hp_delta: 0,
+                    periodic_hp_ratio: 0.0,
                 };
-                attach_status(sim, tid, status, events);
+                attach_status(sim, aid, status, events);
             }
         }
 
-        // 9114: Passive race damage multiplier (`猎兽`).
+        // 9114: Passive race damage multiplier (`猎兽`, `pal4_dump.exe` `0x0057f6c0`):
+        // `p[0]` in `50..=56` (`Race` 0..=6; `56` = Beast), adds `p[1]` to `RACE_ATK_MULT_{race}`.
         9114 => {
+            let code = p[0] as i32;
             let bonus = p[1].max(0.0);
+            if !(50..=56).contains(&code) || bonus <= 0.0 {
+                return;
+            }
+            let race = code - 50;
             for &tid in targets {
+                let mut stat_deltas = BTreeMap::new();
+                stat_deltas.insert(format!("RACE_ATK_MULT_{race}"), bonus);
                 let status = ActiveStatus {
                     skill_id,
                     status_id: skill.status,
                     mutex_id: skill.mutex,
                     kind: StatusKind::StatMod,
                     remaining_turns: -1,
-                    phys_atk_mult: 1.0 + bonus,
+                    stat_deltas,
                     ..Default::default()
                 };
                 attach_status(sim, tid, status, events);
@@ -757,12 +797,31 @@ fn execute_single_skill(
         // 9120 / 9121: Map-only items (no-op in combat).
         9120 | 9121 => {}
 
-        // 9123: Money-based damage / bonus money (`招财进宝` / `灵猴探宝`).
+        // 9123: Money transfer (`招财进宝` / `灵猴探宝`, `pal4_dump.exe` `0x0057feb0`):
+        // subtracts `ftol(p[0])` gold from target (`vtable[+0x16c](-amt)`) and adds to caster.
         9123 => {
             let amt = p[0].max(0.0).round() as i32;
+            if amt <= 0 {
+                return;
+            }
             for &tid in targets {
-                if sim.combatant(tid).is_some_and(Combatant::alive) {
-                    sim.apply_damage(tid, amt, Some(caster_id), events);
+                let Some(tgt) = sim.combatant(tid) else {
+                    continue;
+                };
+                if !tgt.alive() {
+                    continue;
+                }
+                if caster.side == CombatSide::Player {
+                    sim.stolen_money = sim.stolen_money.saturating_add(amt);
+                    events.push(CombatEvent::StealResult {
+                        actor: caster_id,
+                        target: tid,
+                        item_id: None,
+                        money: amt,
+                        succeeded: true,
+                    });
+                } else {
+                    sim.stolen_money = sim.stolen_money.saturating_sub(amt);
                 }
             }
         }
@@ -1240,6 +1299,7 @@ mod tests {
             defending: false,
             fled: false,
             action_count: 0,
+            pending_extra_attacks: 0,
             statuses: Vec::new(),
             magics: Vec::new(),
             stunts: Vec::new(),
@@ -1520,5 +1580,114 @@ mod tests {
         // Proportional mode=1 debuff (-50% of 100 physical -> 50).
         execute_skill_chain(&mut sim, 1, 7050, None, 0.0, &[0], &mut events, 0);
         assert_eq!(sim.combatant(0).unwrap().effective_physical(), 50);
+    }
+
+    #[test]
+    fn skill_9110_9111_9114_9123_match_binary_semantics() {
+        use crate::openpal4::combat::state::CombatCommand;
+
+        let mut gp = GameplayCatalog::default();
+        // 9110 (`连击` 17103): queues 1 follow-up basic attack.
+        gp.skills.insert(
+            17103,
+            SkillDefinition {
+                kind: 0,
+                function: 9110,
+                trigger: ESTT_HIT_TARGET_FOR_SELF,
+                duration: 0,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9111 (`7538`): +50 Thunder add (code 25) to all alive allies for 3 turns.
+        gp.skills.insert(
+            7538,
+            SkillDefinition {
+                kind: 0,
+                function: 9111,
+                trigger: 0,
+                duration: 3,
+                parameters: [1.0, 0.0, 0.0, 25.0, 50.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9114 (`猎兽` 7400): +50% damage vs Beast (code 56 -> race 6) only.
+        gp.skills.insert(
+            7400,
+            SkillDefinition {
+                kind: 0,
+                function: 9114,
+                trigger: 0,
+                duration: 0,
+                parameters: [56.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9123 (`灵猴探宝` 17048): transfers 30 gold, must NOT deal HP damage.
+        gp.skills.insert(
+            17048,
+            SkillDefinition {
+                kind: 0,
+                function: 9123,
+                trigger: 0,
+                duration: 0,
+                parameters: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+
+        let mut p0 = make_unit(0, CombatSide::Player, 300);
+        p0.equip_skills.push(17103);
+        let p1 = make_unit(1, CombatSide::Player, 300);
+        let mut e0 = make_unit(2, CombatSide::Enemy, 500);
+        e0.stats.race = 6; // Beast
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, p1, e0],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+
+        // 9114: Beast-only +50%, Human stays 1.0x.
+        execute_skill_chain(&mut sim, 0, 7400, None, 0.0, &[0], &mut events, 0);
+        let u0 = sim.combatant(0).unwrap();
+        assert!((u0.race_atk_mult_against(6) - 1.5).abs() < 1e-4);
+        assert!((u0.race_atk_mult_against(0) - 1.0).abs() < 1e-4);
+        assert!((u0.phys_atk_mult() - 1.0).abs() < 1e-4);
+
+        // 9111: buffs BOTH alive player allies' Thunder add (+50) and does NOT buff enemy.
+        execute_skill_chain(&mut sim, 0, 7538, None, 0.0, &[0], &mut events, 0);
+        assert_eq!(sim.combatant(0).unwrap().effective_add_elem()[2], 50);
+        assert_eq!(sim.combatant(1).unwrap().effective_add_elem()[2], 50);
+        assert_eq!(sim.combatant(2).unwrap().effective_add_elem()[2], 0);
+
+        // 9123: enemy casts 17048 on player -> deducts 30 gold, leaves HP intact.
+        let hp_before = sim.combatant(0).unwrap().hp;
+        execute_skill_chain(&mut sim, 2, 17048, None, 0.0, &[0], &mut events, 0);
+        assert_eq!(sim.combatant(0).unwrap().hp, hp_before);
+        assert_eq!(sim.stolen_money, -30);
+
+        // 9110: basic attack with `连击` triggers a follow-up AttackPerformed (2 total hits).
+        sim.combatant_mut(0).unwrap().atb_progress = 1.0;
+        let _ = sim.tick(0.01);
+        let cmd_events = sim
+            .submit_command(0, CombatCommand::Attack { target: 2 })
+            .unwrap();
+        let hits = cmd_events
+            .iter()
+            .filter(|e| matches!(e, CombatEvent::AttackPerformed { attacker: 0, .. }))
+            .count();
+        assert_eq!(hits, 2);
+        assert_eq!(sim.combatant(0).unwrap().pending_extra_attacks, 0);
     }
 }

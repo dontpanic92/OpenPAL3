@@ -176,6 +176,7 @@ impl BattleSimulation {
                     defending: false,
                     fled: false,
                     action_count: 0,
+                    pending_extra_attacks: 0,
                     statuses: Vec::new(),
                     magics,
                     stunts,
@@ -793,6 +794,16 @@ impl BattleSimulation {
         raw_target_id: CombatantId,
         events: &mut Vec<CombatEvent>,
     ) -> Result<()> {
+        self.resolve_basic_attack_inner(attacker_id, raw_target_id, true, events)
+    }
+
+    fn resolve_basic_attack_inner(
+        &mut self,
+        attacker_id: CombatantId,
+        raw_target_id: CombatantId,
+        allow_extra_attacks: bool,
+        events: &mut Vec<CombatEvent>,
+    ) -> Result<()> {
         let attacker = self
             .combatant(attacker_id)
             .cloned()
@@ -1067,6 +1078,32 @@ impl BattleSimulation {
                         damage: joint_out.target_damage,
                     });
                 }
+            }
+        }
+
+        // Resolve follow-up basic attack(s) queued by `9110` (`连击`, `pal4_dump.exe` `0x0057f520`).
+        if allow_extra_attacks {
+            let extra = self
+                .combatant_mut(attacker_id)
+                .map(|c| std::mem::take(&mut c.pending_extra_attacks))
+                .unwrap_or(0);
+            for _ in 0..extra {
+                let attacker_alive = self.combatant(attacker_id).is_some_and(Combatant::alive);
+                let target_alive = self
+                    .combatant(effective_target_id)
+                    .is_some_and(Combatant::alive);
+                if !attacker_alive || !target_alive {
+                    break;
+                }
+                self.resolve_basic_attack_inner(
+                    attacker_id,
+                    effective_target_id,
+                    false,
+                    events,
+                )?;
+            }
+            if let Some(a) = self.combatant_mut(attacker_id) {
+                a.pending_extra_attacks = 0;
             }
         }
 
@@ -1677,6 +1714,7 @@ mod tests {
             defending: false,
             fled: false,
             action_count: 0,
+            pending_extra_attacks: 0,
             statuses: Vec::new(),
             magics: Vec::new(),
             stunts: Vec::new(),
