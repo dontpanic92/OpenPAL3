@@ -49,23 +49,23 @@ pub fn hitted_by_element_trigger(element: usize) -> Option<i32> {
 /// factory `0x56d120..0x56d6a0`).
 pub fn status_kind_from_id(status_id: i32) -> StatusKind {
     match status_id {
-        1 => StatusKind::Bound,          // ding (定)
-        2 => StatusKind::Seal,           // feng (封)
-        3 => StatusKind::Forbidden,      // jing (禁)
-        4 => StatusKind::Sleep,          // mian (眠)
-        5 => StatusKind::Disorder,       // luan (乱)
-        6 => StatusKind::Mad,            // kuang (狂)
-        7 => StatusKind::WaterPoison,    // shui (水毒)
-        8 => StatusKind::FirePoison,     // huo (火毒)
-        9 => StatusKind::ThunderPoison,  // lei (雷毒)
-        10 => StatusKind::AirPoison,     // fen (风毒)
-        11 => StatusKind::EarthPoison,   // tu (土毒)
-        12 => StatusKind::ReflectMagic,  // jin (镜)
-        13 => StatusKind::ImmunePhysical,// bi (壁)
-        14 => StatusKind::ImmuneMagic,   // jie (界)
-        15 => StatusKind::Conceal,       // ying (隐)
-        16 => StatusKind::MagicAbsorb,   // ning (宁)
-        17 => StatusKind::ImmunePoison,  // bi2 (辟)
+        1 => StatusKind::Bound,           // ding (定)
+        2 => StatusKind::Seal,            // feng (封)
+        3 => StatusKind::Forbidden,       // jing (禁)
+        4 => StatusKind::Sleep,           // mian (眠)
+        5 => StatusKind::Disorder,        // luan (乱)
+        6 => StatusKind::Mad,             // kuang (狂)
+        7 => StatusKind::WaterPoison,     // shui (水毒)
+        8 => StatusKind::FirePoison,      // huo (火毒)
+        9 => StatusKind::ThunderPoison,   // lei (雷毒)
+        10 => StatusKind::AirPoison,      // fen (风毒)
+        11 => StatusKind::EarthPoison,    // tu (土毒)
+        12 => StatusKind::ReflectMagic,   // jin (镜)
+        13 => StatusKind::ImmunePhysical, // bi (壁)
+        14 => StatusKind::ImmuneMagic,    // jie (界)
+        15 => StatusKind::Conceal,        // ying (隐)
+        16 => StatusKind::MagicAbsorb,    // ning (宁)
+        17 => StatusKind::ImmunePoison,   // bi2 (辟)
         _ => StatusKind::StatMod,
     }
 }
@@ -155,53 +155,66 @@ fn execute_single_skill(
     };
 
     match skill.function {
-        // 9000: Attach child status/buff skill `p[1]` with probability `p[0]`.
+        // 9000: Attach/execute child skills `p[1..=8]` with probability `p[0]`
+        // (`pal4_dump.exe` `0x0057eef0`: single roll vs `p[0]`, then loop over all 8 params `p[1..=8]`).
         9000 => {
             let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
-            let child_id = p[1] as i32;
-            if child_id > 0 {
-                for &tid in targets {
-                    if !sim.combatant(tid).is_some_and(Combatant::alive) {
-                        continue;
-                    }
-                    if sim.rng.chance(prob) {
-                        execute_skill_chain(
-                            sim,
-                            caster_id,
-                            child_id,
-                            element_hint,
-                            hit_extra,
-                            &[tid],
-                            events,
-                            depth + 1,
-                        );
+            for &tid in targets {
+                if !sim.combatant(tid).is_some_and(Combatant::alive) {
+                    continue;
+                }
+                if sim.rng.chance(prob) {
+                    for &raw_child in &p[1..=8] {
+                        let child_id = raw_child as i32;
+                        if child_id > 0 {
+                            execute_skill_chain(
+                                sim,
+                                caster_id,
+                                child_id,
+                                element_hint,
+                                hit_extra,
+                                &[tid],
+                                events,
+                                depth + 1,
+                            );
+                        }
                     }
                 }
             }
         }
 
-        // 9001: Cure specific status (`p[1]` mutex group, `p[2]` status_id) with probability `p[0]`.
+        // 9001: Conditional child skill by status-track attribute (`pal4_dump.exe` `0x0057ef60`):
+        // requires `39 <= p[1] <= 47` (`EAST_A..CA_PAY_FOR_SPARE`), rolls `p[0]`, compares
+        // `ftol(target.attr[p[1]]) == ftol(p[2])`, and if equal executes child skill `p[3]` on target.
         9001 => {
+            let attr_id = p[1] as i32;
+            if !(39..=47).contains(&attr_id) {
+                return;
+            }
             let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
-            let mutex_group = p[1] as i32;
-            let status_id = p[2] as i32;
+            let expected = p[2] as i32;
+            let child_id = p[3] as i32;
+            if child_id <= 0 {
+                return;
+            }
             for &tid in targets {
                 if !sim.rng.chance(prob) {
                     continue;
                 }
-                if let Some(tgt) = sim.combatant_mut(tid) {
-                    let mut removed = Vec::new();
-                    tgt.statuses.retain(|s| {
-                        let matches = (status_id > 0 && s.status_id == status_id)
-                            || (status_id == 0 && mutex_group > 0 && s.mutex_id == mutex_group);
-                        if matches {
-                            removed.push(s.kind);
-                        }
-                        !matches
-                    });
-                    for kind in removed {
-                        events.push(CombatEvent::StatusExpired { target: tid, kind });
-                    }
+                let matches = sim
+                    .combatant(tid)
+                    .is_some_and(|tgt| (read_combatant_attr(tgt, attr_id) as i32) == expected);
+                if matches {
+                    execute_skill_chain(
+                        sim,
+                        caster_id,
+                        child_id,
+                        element_hint,
+                        hit_extra,
+                        &[tid],
+                        events,
+                        depth + 1,
+                    );
                 }
             }
         }
@@ -210,8 +223,8 @@ fn execute_single_skill(
         9100 => {
             let prob = if p[0] > 0.0 { p[0] } else { 1.0 };
             let kind = status_kind_from_id(skill.status);
-            let is_revive = (p[3] as i32 == 43 && p[4] == 0.0)
-                || (p[6] as i32 == 43 && p[7] == 0.0);
+            let is_revive =
+                (p[3] as i32 == 43 && p[4] == 0.0) || (p[6] as i32 == 43 && p[7] == 0.0);
             for &tid in targets {
                 let Some(tgt_snap) = sim.combatant(tid).cloned() else {
                     continue;
@@ -956,14 +969,15 @@ fn execute_single_skill(
             }
         }
 
-        // 9131: Cure specific poison by `skill_id == p[0]`.
+        // 9131: Remove attached skills by skill ID `p[0..=8]` from target
+        // (`pal4_dump.exe` `0x00580380`: loops all 9 params calling `target->vtable[+0x110](ftol(p[i]))`).
         9131 => {
-            let target_skill = p[0] as i32;
+            let skill_ids: Vec<i32> = p.iter().map(|&v| v as i32).filter(|&id| id > 0).collect();
             for &tid in targets {
                 if let Some(tgt) = sim.combatant_mut(tid) {
                     let mut removed = Vec::new();
                     tgt.statuses.retain(|s| {
-                        let drop_it = s.skill_id == target_skill
+                        let drop_it = skill_ids.contains(&s.skill_id)
                             || (skill.mutex > 0 && s.mutex_id == skill.mutex);
                         if drop_it {
                             removed.push(s.kind);
@@ -1029,37 +1043,59 @@ fn execute_single_skill(
             }
         }
 
-        // 9135: Stunt prerequisite check (`五灵归宗`: checks `p[0]`, runs bonus `p[1]`).
+        // 9135: Remove attached skills by skill ID `p[0..=8]` from caster
+        // (`pal4_dump.exe` `0x00580560`: loops all 9 params calling `caster->vtable[+0x110](ftol(p[i]))`).
         9135 => {
-            let bonus = p[1] as i32;
-            if bonus > 0 {
-                execute_skill_chain(
-                    sim,
-                    caster_id,
-                    bonus,
-                    element_hint,
-                    hit_extra,
-                    targets,
-                    events,
-                    depth + 1,
-                );
+            let skill_ids: Vec<i32> = p.iter().map(|&v| v as i32).filter(|&id| id > 0).collect();
+            if !skill_ids.is_empty() {
+                if let Some(c) = sim.combatant_mut(caster_id) {
+                    let mut removed = Vec::new();
+                    c.statuses.retain(|s| {
+                        let drop_it = skill_ids.contains(&s.skill_id);
+                        if drop_it {
+                            removed.push(s.kind);
+                        }
+                        !drop_it
+                    });
+                    for kind in removed {
+                        events.push(CombatEvent::StatusExpired {
+                            target: caster_id,
+                            kind,
+                        });
+                    }
+                }
             }
         }
 
-        // 9136: Immunity-checked child skill (`p[0]` immunity code, `p[3]` child skill).
+        // 9136: Attribute-equality branch (`pal4_dump.exe` `0x005805a0`):
+        // compares `|target.attr[p[0]]| == |p[1]|` within `1e-4`; if equal runs `p[2]` (or resists
+        // when `p[2] == 0`), else runs `p[3]`. Used for poison (`58..62`) and mortal (`77`) immunity.
         9136 => {
-            let child = p[3] as i32;
-            if child > 0 {
-                execute_skill_chain(
-                    sim,
-                    caster_id,
-                    child,
-                    element_hint,
-                    hit_extra,
-                    targets,
-                    events,
-                    depth + 1,
-                );
+            let attr_id = p[0] as i32;
+            let expected = p[1].abs();
+            let on_equal = p[2] as i32;
+            let on_not_equal = p[3] as i32;
+            for &tid in targets {
+                let Some(val) = sim
+                    .combatant(tid)
+                    .map(|tgt| read_combatant_attr(tgt, attr_id))
+                else {
+                    continue;
+                };
+                let is_equal = (val.abs() - expected).abs() < 1e-4;
+                let child = if is_equal { on_equal } else { on_not_equal };
+                if child > 0 {
+                    execute_skill_chain(
+                        sim,
+                        caster_id,
+                        child,
+                        element_hint,
+                        hit_extra,
+                        &[tid],
+                        events,
+                        depth + 1,
+                    );
+                }
             }
         }
 
@@ -1200,6 +1236,43 @@ fn attach_status(
     }
 }
 
+/// Reads a combatant attribute by the 78-entry `0x008f7958` (`0x005806d0`) table used by
+/// `Skill.FUNCTION` `9001` (`EAST_A..CA_PAY_FOR_SPARE`, codes `39..=47`) and `9136`
+/// (poison/status/mortal immunities, codes `58..=68` and `77`).
+fn read_combatant_attr(target: &Combatant, attr_id: i32) -> f32 {
+    match attr_id {
+        39..=47 => {
+            let key = format!("EAST_{attr_id}");
+            target
+                .statuses
+                .iter()
+                .rev()
+                .find_map(|s| s.stat_deltas.get(&key).copied())
+                .unwrap_or(0.0)
+        }
+        58 => immunity_for_status(target, StatusKind::WaterPoison),
+        59 => immunity_for_status(target, StatusKind::FirePoison),
+        60 => immunity_for_status(target, StatusKind::ThunderPoison),
+        61 => immunity_for_status(target, StatusKind::AirPoison),
+        62 => immunity_for_status(target, StatusKind::EarthPoison),
+        63 => immunity_for_status(target, StatusKind::Bound),
+        64 => immunity_for_status(target, StatusKind::Seal),
+        65 => immunity_for_status(target, StatusKind::Forbidden),
+        66 => immunity_for_status(target, StatusKind::Sleep),
+        67 => immunity_for_status(target, StatusKind::Mad),
+        68 => immunity_for_status(target, StatusKind::Disorder),
+        77 => {
+            let bonus: f32 = target
+                .statuses
+                .iter()
+                .filter_map(|s| s.stat_deltas.get("IMMUNE_STATUS_77"))
+                .sum();
+            (target.stats.immunities.mortal + bonus).clamp(0.0, 1.0)
+        }
+        _ => 0.0,
+    }
+}
+
 fn apply_stat_param(
     target: &Combatant,
     stat_code: i32,
@@ -1232,13 +1305,25 @@ fn apply_stat_param(
         18 => ("CA_FEND_OFF", target.stats.fend_off),
         19 => ("CA_ADDITIONAL_HITTING", target.stats.additional_hitting),
         20 => ("CA_ATTACK_PHYSICAL_EXTRACT", target.stats.extract[0]),
-        21 => ("CA_ATTACK_PHYSICAL_ADDITIONAL", target.stats.add_phys as f32),
+        21 => (
+            "CA_ATTACK_PHYSICAL_ADDITIONAL",
+            target.stats.add_phys as f32,
+        ),
         22 => ("CA_ATTACK_PHYSICAL_REACT", target.stats.react[0]),
-        23 => ("CA_ATTACK_WATER_ADDITIONAL", target.stats.add_elem[0] as f32),
+        23 => (
+            "CA_ATTACK_WATER_ADDITIONAL",
+            target.stats.add_elem[0] as f32,
+        ),
         24 => ("CA_ATTACK_FIRE_ADDITIONAL", target.stats.add_elem[1] as f32),
-        25 => ("CA_ATTACK_THUNDER_ADDITIONAL", target.stats.add_elem[2] as f32),
+        25 => (
+            "CA_ATTACK_THUNDER_ADDITIONAL",
+            target.stats.add_elem[2] as f32,
+        ),
         26 => ("CA_ATTACK_AIR_ADDITIONAL", target.stats.add_elem[3] as f32),
-        27 => ("CA_ATTACK_EARTH_ADDITIONAL", target.stats.add_elem[4] as f32),
+        27 => (
+            "CA_ATTACK_EARTH_ADDITIONAL",
+            target.stats.add_elem[4] as f32,
+        ),
         28 => ("CA_ATTACK_WATER_EXTRACT", target.stats.extract[1]),
         29 => ("CA_ATTACK_FIRE_EXTRACT", target.stats.extract[2]),
         30 => ("CA_ATTACK_THUNDER_EXTRACT", target.stats.extract[3]),
@@ -1249,6 +1334,11 @@ fn apply_stat_param(
         35 => ("CA_ATTACK_THUNDER_REACT", target.stats.react[3]),
         36 => ("CA_ATTACK_AIR_REACT", target.stats.react[4]),
         37 => ("CA_ATTACK_EARTH_REACT", target.stats.react[5]),
+        // `39..=47`: Actor status tracks (`EAST_A..EAST_H`, `CA_PAY_FOR_SPARE`).
+        39..=47 => {
+            stat_deltas.insert(format!("EAST_{stat_code}"), amount);
+            return;
+        }
         // `7069` 武魂: physical damage +30% (`stat_code = 48`).
         48 => {
             *phys_atk_mult *= 1.0 + amount;
@@ -1531,7 +1621,11 @@ mod tests {
         assert!(sim.combatant(1).unwrap().hp > 100);
         // Spec6 (ImmunePoison): 9105 poison is blocked.
         execute_skill_chain(&mut sim, 0, 5002, None, 0.0, &[1], &mut events, 0);
-        assert!(!sim.combatant(1).unwrap().has_status(StatusKind::WaterPoison));
+        assert!(
+            !sim.combatant(1)
+                .unwrap()
+                .has_status(StatusKind::WaterPoison)
+        );
     }
 
     #[test]
@@ -1784,5 +1878,220 @@ mod tests {
         execute_skill_chain(&mut sim, 0, 7231, None, 0.0, &[1], &mut events, 0);
         assert!(sim.combatant(1).unwrap().alive());
         assert_eq!(sim.combatant(1).unwrap().hp, 1);
+    }
+
+    #[test]
+    fn skill_9000_9001_9131_9135_9136_match_binary_semantics() {
+        let mut gp = GameplayCatalog::default();
+        // 9000 (`7405`): executes BOTH p[1]=7428 AND p[2]=7446 on target.
+        gp.skills.insert(
+            7405,
+            SkillDefinition {
+                kind: 0,
+                function: 9000,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 7428.0, 7446.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        gp.skills.insert(
+            7428,
+            SkillDefinition {
+                kind: 0,
+                function: 9100,
+                trigger: 2,
+                duration: 5,
+                parameters: [1.0, 0.0, 0.0, 7.0, 20.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        gp.skills.insert(
+            7446,
+            SkillDefinition {
+                kind: 0,
+                function: 9100,
+                trigger: 2,
+                duration: 5,
+                parameters: [1.0, 0.0, 0.0, 8.0, 15.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9001 (`7251`): if target EAST_B (40) == 1, execute 7344 (9124 dispel mutex 40).
+        gp.skills.insert(
+            7055,
+            SkillDefinition {
+                kind: 0,
+                function: 9100,
+                trigger: 2,
+                duration: 5,
+                parameters: [1.0, 0.0, 0.0, 40.0, 1.0, 2.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 40,
+                status: 1, // Bound
+            },
+        );
+        gp.skills.insert(
+            7251,
+            SkillDefinition {
+                kind: 0,
+                function: 9001,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 40.0, 1.0, 7344.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        gp.skills.insert(
+            7344,
+            SkillDefinition {
+                kind: 0,
+                function: 9124,
+                trigger: 2,
+                duration: 0,
+                parameters: [40.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9131 (`17046`): removes ALL 5 poison skill IDs p[0..=4] from target.
+        gp.skills.insert(
+            17046,
+            SkillDefinition {
+                kind: 0,
+                function: 9131,
+                trigger: 2,
+                duration: 0,
+                parameters: [
+                    17006.0, 17007.0, 17008.0, 17009.0, 17010.0, 0.0, 0.0, 0.0, 0.0,
+                ],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9135 (`17024`): removes p[0]=7445 and p[1]=17049 from CASTER (not target).
+        gp.skills.insert(
+            17024,
+            SkillDefinition {
+                kind: 0,
+                function: 9135,
+                trigger: 2,
+                duration: 0,
+                parameters: [7445.0, 17049.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        // 9136 (`17047`): if target ESI_MORTAL (77) == 1.0 -> resist (p[2]=0), else run 17100 (instant death).
+        gp.skills.insert(
+            17047,
+            SkillDefinition {
+                kind: 0,
+                function: 9136,
+                trigger: 2,
+                duration: 0,
+                parameters: [77.0, 1.0, 0.0, 17100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        gp.skills.insert(
+            17100,
+            SkillDefinition {
+                kind: 0,
+                function: 9127,
+                trigger: 2,
+                duration: 0,
+                parameters: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+
+        let mut p0 = make_unit(0, CombatSide::Player, 500);
+        p0.statuses.push(ActiveStatus {
+            skill_id: 7445,
+            kind: StatusKind::StatMod,
+            remaining_turns: 5,
+            ..Default::default()
+        });
+        p0.statuses.push(ActiveStatus {
+            skill_id: 17049,
+            kind: StatusKind::StatMod,
+            remaining_turns: 5,
+            ..Default::default()
+        });
+        let mut e0 = make_unit(1, CombatSide::Enemy, 500);
+        e0.statuses.push(ActiveStatus {
+            skill_id: 17007,
+            kind: StatusKind::FirePoison,
+            remaining_turns: 5,
+            ..Default::default()
+        });
+        e0.statuses.push(ActiveStatus {
+            skill_id: 17010,
+            kind: StatusKind::EarthPoison,
+            remaining_turns: 5,
+            ..Default::default()
+        });
+        let mut e_immune = make_unit(2, CombatSide::Enemy, 500);
+        e_immune.stats.immunities.mortal = 1.0;
+
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![p0, e0, e_immune],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+
+        // 9000: both p[1] (+20 physical) and p[2] (+15 toughness) must apply.
+        execute_skill_chain(&mut sim, 0, 7405, None, 0.0, &[0], &mut events, 0);
+        assert_eq!(sim.combatant(0).unwrap().effective_physical(), 70);
+        assert_eq!(sim.combatant(0).unwrap().effective_toughness(), 25);
+
+        // 9001: apply EAST_B=1 (`7055`), then `7251` matches EAST_B==1 and runs `7344` to dispel it.
+        execute_skill_chain(&mut sim, 1, 7055, None, 0.0, &[0], &mut events, 0);
+        assert!(sim.combatant(0).unwrap().has_status(StatusKind::Bound));
+        execute_skill_chain(&mut sim, 0, 7251, None, 0.0, &[0], &mut events, 0);
+        assert!(!sim.combatant(0).unwrap().has_status(StatusKind::Bound));
+
+        // 9131: removes BOTH 17007 (p[1]) and 17010 (p[4]) from target e0.
+        execute_skill_chain(&mut sim, 0, 17046, None, 0.0, &[1], &mut events, 0);
+        assert!(!sim.combatant(1).unwrap().has_status(StatusKind::FirePoison));
+        assert!(
+            !sim.combatant(1)
+                .unwrap()
+                .has_status(StatusKind::EarthPoison)
+        );
+
+        // 9135: removes 7445 & 17049 from CASTER p0 even when targeted at e0.
+        execute_skill_chain(&mut sim, 0, 17024, None, 0.0, &[1], &mut events, 0);
+        assert!(
+            !sim.combatant(0)
+                .unwrap()
+                .statuses
+                .iter()
+                .any(|s| s.skill_id == 7445 || s.skill_id == 17049)
+        );
+
+        // 9136: e_immune (mortal=1.0) resists 17047; e0 (mortal=0.0) gets instant-killed by 17100.
+        execute_skill_chain(&mut sim, 0, 17047, None, 0.0, &[2], &mut events, 0);
+        assert!(sim.combatant(2).unwrap().alive());
+        execute_skill_chain(&mut sim, 0, 17047, None, 0.0, &[1], &mut events, 0);
+        assert!(!sim.combatant(1).unwrap().alive());
     }
 }
