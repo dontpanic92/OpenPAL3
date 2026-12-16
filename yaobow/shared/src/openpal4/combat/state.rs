@@ -216,6 +216,8 @@ pub struct Combatant {
     pub statuses: Vec<ActiveStatus>,
     pub magics: Vec<i32>,
     pub stunts: Vec<i32>,
+    /// Equipped weapon/armor `EA_SKILL_ID` (forged/注灵 procs) and innate character skills.
+    pub equip_skills: Vec<i32>,
     pub experience_reward: i32,
     pub atk_added_rage: i32,
     pub stealable_item_id: i32,
@@ -257,6 +259,7 @@ impl Combatant {
             statuses: Vec::new(),
             magics,
             stunts: Vec::new(),
+            equip_skills: Vec::new(),
             experience_reward: def.experience,
             atk_added_rage: def.atk_added_rage,
             stealable_item_id: def.stealable_item_id,
@@ -386,6 +389,7 @@ pub struct ReserveMember {
     pub rage: i32,
     pub magics: Vec<i32>,
     pub stunts: Vec<i32>,
+    pub equip_skills: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

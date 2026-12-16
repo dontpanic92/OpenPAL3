@@ -958,6 +958,7 @@ mod tests {
             statuses: Vec::new(),
             magics: Vec::new(),
             stunts: Vec::new(),
+            equip_skills: Vec::new(),
             experience_reward: 50,
             atk_added_rage: 10,
             stealable_item_id: 3001,

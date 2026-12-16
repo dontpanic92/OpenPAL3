@@ -117,6 +117,18 @@ impl BattleSimulation {
                 })
                 .map(|s| s.id)
                 .collect();
+            let mut equip_skills: Vec<i32> = member
+                .equipment
+                .ids()
+                .filter_map(|eq_id| gameplay.equipment.get(&eq_id))
+                .map(|eq| eq.skill_id)
+                .filter(|&sid| sid > 0)
+                .collect();
+            for &sid in &member.skills {
+                if sid > 0 && !equip_skills.contains(&sid) {
+                    equip_skills.push(sid);
+                }
+            }
 
             if idx < MAX_ACTIVE_PLAYERS {
                 let init_atb = match config.advantage {
@@ -144,6 +156,7 @@ impl BattleSimulation {
                     statuses: Vec::new(),
                     magics,
                     stunts,
+                    equip_skills,
                     experience_reward: 0,
                     atk_added_rage: 10,
                     stealable_item_id: 0,
@@ -164,6 +177,7 @@ impl BattleSimulation {
                     rage,
                     magics,
                     stunts,
+                    equip_skills,
                 });
             }
         }
@@ -691,6 +705,53 @@ impl BattleSimulation {
             reflect_damage: dmg_out.reflect_damage,
         });
 
+        // Trigger equipped weapon/forged on-attack skills (`trigger == 3`).
+        if !attacker.equip_skills.is_empty() {
+            let atk_skills = attacker.equip_skills.clone();
+            for sid in atk_skills {
+                if self
+                    .gameplay
+                    .skills
+                    .get(&sid)
+                    .is_some_and(|s| s.trigger == 3)
+                {
+                    execute_skill_chain(
+                        self,
+                        attacker_id,
+                        sid,
+                        None,
+                        0.0,
+                        &[effective_target_id],
+                        events,
+                        0,
+                    );
+                }
+            }
+        }
+        // Trigger equipped armor on-hit-taken skills (`trigger == 4`) if target survived.
+        if !target_died && dmg_out.target_damage > 0 && !target.equip_skills.is_empty() {
+            let def_skills = target.equip_skills.clone();
+            for sid in def_skills {
+                if self
+                    .gameplay
+                    .skills
+                    .get(&sid)
+                    .is_some_and(|s| s.trigger == 4)
+                {
+                    execute_skill_chain(
+                        self,
+                        effective_target_id,
+                        sid,
+                        None,
+                        0.0,
+                        &[effective_target_id],
+                        events,
+                        0,
+                    );
+                }
+            }
+        }
+
         // Counterpunch check if target survived.
         if !target_died
             && target.stats.counterpunch_rate > 0.0
@@ -881,6 +942,7 @@ impl BattleSimulation {
             rage: outgoing.rage,
             magics: outgoing.magics.clone(),
             stunts: outgoing.stunts.clone(),
+            equip_skills: outgoing.equip_skills.clone(),
         };
 
         outgoing.role_slot = Some(incoming.role_slot);
@@ -892,6 +954,7 @@ impl BattleSimulation {
         outgoing.rage = incoming.rage;
         outgoing.magics = incoming.magics;
         outgoing.stunts = incoming.stunts;
+        outgoing.equip_skills = incoming.equip_skills;
         outgoing.statuses.clear();
         outgoing.defending = false;
 
@@ -1198,6 +1261,7 @@ mod tests {
             statuses: Vec::new(),
             magics: Vec::new(),
             stunts: Vec::new(),
+            equip_skills: Vec::new(),
             experience_reward: 50,
             atk_added_rage: 10,
             stealable_item_id: 0,
