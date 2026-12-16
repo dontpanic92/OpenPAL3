@@ -203,8 +203,22 @@ impl Pal4BattleDirector {
             self.quick_combat_overlay_timer
                 .set(QUICK_COMBAT_OVERLAY_DURATION);
         }
+        // Original PAL4 (`cbQuickEnd`) resolves Quick Combat behind `quickCombat.xml`
+        // without flooding the 3D scene with overlapping damage popups, spell circles,
+        // or a premature victory banner. Record events in `event_log` only.
+        if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+            pres.action_banner = None;
+            pres.popups.clear();
+        }
         let events = self.sim.borrow_mut().run_quick_combat(500);
-        self.push_events(events);
+        if !events.is_empty() {
+            let mut log = self.event_log.borrow_mut();
+            log.extend(events);
+            if log.len() > 64 {
+                let drain = log.len() - 64;
+                log.drain(0..drain);
+            }
+        }
     }
 
     pub fn toggle_auto_fight(&self) {

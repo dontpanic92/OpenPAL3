@@ -1422,19 +1422,34 @@ fn render_party_cards(
                 1.0,
             );
             // Native 119x138 combat bust portrait from `gy_0.imageset` inside `ImageRole{slot}`,
-            // left-aligned at native aspect (`HorzFormatting = LeftAligned` in CombatRoleState.xml),
-            // switching to the `*2` injured variant when HP <= 30% or KO'd.
+            // left-aligned at native aspect (`HorzFormatting = LeftAligned` in CombatRoleState.xml).
+            // Per `pal4_dump.exe` (`0x8b05c0..0x8b0620`), the `*2` variants are costume-change
+            // outfits (`102` Qionghua Tianhe, `104` second Lingsha, `107` second Mengli), not
+            // injured portraits.
             if let Some(ir) = find_window_rect(role_layout, &role_img_name, w, h) {
-                let injured = c.hp <= 0 || (c.stats.max_hp > 0 && c.hp * 10 <= c.stats.max_hp * 3);
-                let bust_name = match (c.role_slot, injured) {
-                    (Some(0), false) => Some("zhandoutianhe"),
-                    (Some(0), true) => Some("zhandoutianhe2"),
-                    (Some(1), false) => Some("zhandoulinsha"),
-                    (Some(1), true) => Some("zhandoulinsha2"),
-                    (Some(2), false) => Some("zhandoumengli"),
-                    (Some(2), true) => Some("zhandoumengli2"),
-                    (Some(3), _) => Some("zhandouziying"),
-                    _ => None,
+                let model = c.model.as_str();
+                let bust_name = if model.starts_with("102") {
+                    Some("zhandoutianhe2")
+                } else if model.starts_with("101") {
+                    Some("zhandoutianhe")
+                } else if model.starts_with("104") {
+                    Some("zhandoulinsha2")
+                } else if model.starts_with("103") {
+                    Some("zhandoulinsha")
+                } else if model.starts_with("107") {
+                    Some("zhandoumengli2")
+                } else if model.starts_with("105") {
+                    Some("zhandoumengli")
+                } else if model.starts_with("106") {
+                    Some("zhandouziying")
+                } else {
+                    match c.role_slot {
+                        Some(0) => Some("zhandoutianhe"),
+                        Some(1) => Some("zhandoulinsha"),
+                        Some(2) => Some("zhandoumengli"),
+                        Some(3) => Some("zhandouziying"),
+                        _ => None,
+                    }
                 };
                 // Scale bust width in the same 800x600 -> (w, h) horizontal space as
                 // `zhangdoukuang` (`touxiangkuang`, width 119/198 of `ImageRole{slot}`) so
