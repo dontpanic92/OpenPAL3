@@ -20,6 +20,7 @@ pub enum CommandSubmenu {
     Magic,
     Stunt,
     Item,
+    Swap,
     SelectTarget(PendingTargetAction),
 }
 
@@ -564,7 +565,7 @@ fn render_command_panel(
 
     match hud.submenu {
         CommandSubmenu::Root => {
-            let panel_h = 152.0;
+            let panel_h = 184.0;
             let y0 = h - panel_h - 14.0;
             ui.fill_rect(x0, y0, x0 + panel_w, y0 + panel_h, 0.06, 0.08, 0.13, 0.90);
             ui.fill_rect(x0, y0, x0 + panel_w, y0 + 2.0, 0.95, 0.78, 0.28, 1.0);
@@ -679,9 +680,25 @@ fn render_command_panel(
             ) {
                 return Some(CombatUiAction::SubmitCommand(actor_id, CombatCommand::Flee));
             }
+            let has_alive_reserve = sim.reserve.iter().any(|r| r.hp > 0);
             if draw_button(
                 ui,
                 bx0,
+                by0 + (bh + gy) * 3.0,
+                bw,
+                bh,
+                "换人",
+                mx,
+                my,
+                clicked,
+                has_alive_reserve,
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::Swap;
+            }
+            if draw_button(
+                ui,
+                bx1,
                 by0 + (bh + gy) * 3.0,
                 bw,
                 bh,
@@ -696,9 +713,9 @@ fn render_command_panel(
             }
             if draw_button(
                 ui,
-                bx1,
-                by0 + (bh + gy) * 3.0,
-                bw,
+                bx0,
+                by0 + (bh + gy) * 4.0,
+                bw * 2.0 + gx,
                 bh,
                 "速战 [Q]",
                 mx,
@@ -903,6 +920,58 @@ fn render_command_panel(
                     1.0,
                     "没有可用战斗物品",
                 );
+            }
+            None
+        }
+        CommandSubmenu::Swap => {
+            let panel_h = 170.0;
+            let y0 = h - panel_h - 14.0;
+            ui.fill_rect(x0, y0, x0 + 250.0, y0 + panel_h, 0.05, 0.08, 0.14, 0.94);
+            ui.text_at_small(x0 + 8.0, y0 + 6.0, 0.72, 0.92, 1.0, 1.0, "选择替补角色");
+            if draw_button(
+                ui,
+                x0 + 188.0,
+                y0 + 4.0,
+                54.0,
+                20.0,
+                "返回",
+                mx,
+                my,
+                clicked,
+                true,
+                false,
+            ) {
+                hud.submenu = CommandSubmenu::Root;
+            }
+            let mut ry = y0 + 30.0;
+            if sim.reserve.is_empty() {
+                ui.text_at_small(x0 + 12.0, ry, 0.65, 0.68, 0.74, 1.0, "(无替补成员)");
+            } else {
+                for r in &sim.reserve {
+                    let label = format!("{}  精:{}/{}", r.name, r.hp, r.stats.max_hp);
+                    if draw_button(
+                        ui,
+                        x0 + 8.0,
+                        ry,
+                        234.0,
+                        26.0,
+                        &label,
+                        mx,
+                        my,
+                        clicked,
+                        r.hp > 0,
+                        false,
+                    ) {
+                        hud.submenu = CommandSubmenu::Root;
+                        return Some(CombatUiAction::SubmitCommand(
+                            actor_id,
+                            CombatCommand::Swap {
+                                reserve_role_slot: r.role_slot,
+                            },
+                        ));
+                    }
+                    ry += 30.0;
+                }
             }
             None
         }

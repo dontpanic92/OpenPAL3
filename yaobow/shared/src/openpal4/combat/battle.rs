@@ -281,8 +281,30 @@ impl BattleSimulation {
             .iter()
             .any(|c| c.side == CombatSide::Enemy && c.alive());
         if !players_alive {
-            BattleOutcome::Defeat
-        } else if !enemies_alive {
+            return BattleOutcome::Defeat;
+        }
+        // `giConfigCombatVipMonster`: defeating the designated VIP monster wins immediately
+        // even if summoned adds remain alive.
+        if let Some(vip_id) = self.config.vip_monster_id {
+            let has_vip = self
+                .combatants
+                .iter()
+                .any(|c| c.side == CombatSide::Enemy && c.monster_id == Some(vip_id));
+            let vip_alive = self
+                .combatants
+                .iter()
+                .any(|c| c.side == CombatSide::Enemy && c.monster_id == Some(vip_id) && c.alive());
+            if has_vip && !vip_alive {
+                return BattleOutcome::Victory;
+            }
+        }
+        // Turn-limit survival battle.
+        if let Some(max_bouts) = self.config.max_bouts {
+            if self.bout_count > max_bouts {
+                return BattleOutcome::Victory;
+            }
+        }
+        if !enemies_alive {
             BattleOutcome::Victory
         } else {
             BattleOutcome::Ongoing

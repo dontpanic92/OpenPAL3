@@ -284,3 +284,105 @@ fn pal4_sneak_attack_and_chain_wave_lifecycle() {
         "settlement should include defeated monsters from both waves"
     );
 }
+
+#[test]
+fn pal4_vip_monster_and_reserve_swap_lifecycle() {
+    let Some(root) = pal4_asset_root() else {
+        return;
+    };
+    let vfs = init_virtual_fs(&root, None);
+    let gameplay = Rc::new(GameplayCatalog::load(&vfs).expect("load GameplayCatalog"));
+    let combat = Rc::new(CombatCatalog::load(&vfs).expect("load CombatCatalog"));
+
+    let mut state = Pal4PersistentState::new("OpenPAL4".to_string());
+    // Put 4 party members in team so slot 3 becomes reserve.
+    for slot in 0..4 {
+        state.set_in_team(slot, true);
+        let p = state.player_mut(slot);
+        p.level = 12;
+        p.hp = 800;
+        p.mp = 150;
+    }
+
+    // Pick two distinct monsters: one VIP, one add.
+    let mut ids: Vec<i32> = combat
+        .monsters
+        .iter()
+        .filter(|(_, m)| !m.is_boss && m.level > 0 && m.level <= 8)
+        .map(|(&id, _)| id)
+        .collect();
+    ids.sort_unstable();
+    assert!(ids.len() >= 2, "expected at least 2 monsters in Pal4db.db");
+    let vip_id = ids[0];
+    let add_id = ids[1];
+
+    let config = BattleConfig {
+        combat_scene: "m01".to_string(),
+        vip_monster_id: Some(vip_id),
+        rng_seed: 0x5566_7788,
+        ..BattleConfig::default()
+    };
+
+    let mut sim = BattleSimulation::from_party_and_monsters(
+        gameplay,
+        combat,
+        &state,
+        &[vip_id, add_id],
+        config,
+    )
+    .expect("build VIP battle");
+
+    assert_eq!(
+        sim.reserve.len(),
+        1,
+        "4th party member should start in reserve"
+    );
+
+    // Advance until first player turn and test mid-battle reserve swap.
+    let mut swapped = false;
+    for _ in 0..200 {
+        let _ = sim.tick(100.0);
+        if let BattlePhase::AwaitingPlayerCommand(actor_id) = sim.phase {
+            let reserve_slot = sim.reserve[0].role_slot;
+            let evs = sim
+                .submit_command(
+                    actor_id,
+                    CombatCommand::Swap {
+                        reserve_role_slot: reserve_slot,
+                    },
+                )
+                .expect("swap command");
+            assert!(
+                evs.iter().any(|e| matches!(
+                    e,
+                    shared::openpal4::combat::CombatEvent::MemberSwapped { .. }
+                )),
+                "expected MemberSwapped event"
+            );
+            swapped = true;
+            break;
+        }
+    }
+    assert!(swapped, "expected to execute reserve swap");
+
+    // Defeat only the VIP monster while leaving the add alive: battle must end in Victory.
+    let vip_cid = sim
+        .combatants
+        .iter()
+        .find(|c| c.side == CombatSide::Enemy && c.monster_id == Some(vip_id))
+        .expect("VIP combatant")
+        .id;
+    let add_cid = sim
+        .combatants
+        .iter()
+        .find(|c| c.side == CombatSide::Enemy && c.monster_id == Some(add_id))
+        .expect("add combatant")
+        .id;
+    sim.combatant_mut(vip_cid).unwrap().hp = 0;
+    assert!(sim.combatant(add_cid).unwrap().alive());
+    assert_eq!(
+        sim.outcome(),
+        BattleOutcome::Victory,
+        "defeating VIP monster must immediately win even with adds alive"
+    );
+}

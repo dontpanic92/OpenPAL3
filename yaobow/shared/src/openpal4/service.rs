@@ -719,6 +719,18 @@ impl Pal4Service {
                             }
                             "defend" => CombatCommand::Defend,
                             "flee" => CombatCommand::Flee,
+                            "swap" => {
+                                let Some(reserve_role_slot) = params
+                                    .target_id
+                                    .map(|v| v as usize)
+                                    .or_else(|| params.id.and_then(|v| usize::try_from(v).ok()))
+                                else {
+                                    return AgentResponse::err(AgentError::bad_request(
+                                        "swap requires target_id or id (reserve role_slot)",
+                                    ));
+                                };
+                                CombatCommand::Swap { reserve_role_slot }
+                            }
                             _ => {
                                 return AgentResponse::err(AgentError::bad_request(format!(
                                     "unknown combat action '{}'",

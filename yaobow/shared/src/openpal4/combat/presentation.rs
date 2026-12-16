@@ -210,7 +210,7 @@ impl CombatPresentation {
         const FALLBACK_ROLE_MODELS: [&str; 4] = ["101", "103", "106", "105"];
 
         for c in &sim.combatants {
-            if c.side != side_filter {
+            if c.side != side_filter || self.actors.contains_key(&c.id) {
                 continue;
             }
             let (home_pos, facing_target) = match c.side {
@@ -460,6 +460,54 @@ impl CombatPresentation {
                         "逃跑失败"
                     };
                     self.push_popup(*actor, msg.to_string(), PopupKind::Status, sim);
+                }
+                CombatEvent::MemberSwapped { slot, .. } => {
+                    // Hide the replaced player actor and spawn the swapped-in party member.
+                    let mut removed_ids = Vec::new();
+                    for (&id, visual) in &self.actors {
+                        if visual.side == CombatSide::Player
+                            && sim.combatant(id).is_some_and(|c| c.slot == *slot)
+                        {
+                            visual.entity.set_visible(false);
+                            removed_ids.push(id);
+                        }
+                    }
+                    for id in removed_ids {
+                        self.actors.remove(&id);
+                    }
+                    self.spawn_side_actors(sim, CombatSide::Player);
+                    self.action_banner = Some(("换人!".to_string(), 1.2));
+                    self.play_sfx_first(&["WA09", "WA10"]);
+                }
+                CombatEvent::MonsterSummoned { caster, .. } => {
+                    self.spawn_side_actors(sim, CombatSide::Enemy);
+                    self.focus_camera_on(*caster, None, 1.1);
+                    self.action_banner = Some(("召唤!".to_string(), 1.4));
+                    self.play_sfx_first(&["WA05", "WA06"]);
+                }
+                CombatEvent::StealResult {
+                    target,
+                    item_id,
+                    money,
+                    succeeded,
+                    ..
+                } => {
+                    let msg = if !*succeeded {
+                        "偷窃失败".to_string()
+                    } else if *money > 0 {
+                        format!("偷窃 +{}文", money)
+                    } else if let Some(id) = item_id {
+                        let name = sim
+                            .gameplay
+                            .properties
+                            .get(id)
+                            .map(|p| p.name.as_str())
+                            .unwrap_or("物品");
+                        format!("偷窃 {}", name)
+                    } else {
+                        "偷窃成功!".to_string()
+                    };
+                    self.push_popup(*target, msg, PopupKind::Status, sim);
                 }
                 CombatEvent::CombatantDefeated { id, .. } => {
                     if let Some(v) = self.actors.get_mut(id) {

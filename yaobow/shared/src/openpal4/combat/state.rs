@@ -436,6 +436,10 @@ pub struct BattleConfig {
     pub advantage: EncounterAdvantage,
     /// Optional sequential monster waves for multi-group chain battles (`连战`).
     pub chain_waves: Vec<Vec<i32>>,
+    /// Optional turn limit: surviving past `max_bouts` ends the battle in Victory.
+    pub max_bouts: Option<u32>,
+    /// Scripted forced-loss battles where Defeat advances the story instead of Game Over.
+    pub allow_defeat_continue: bool,
 }
 
 impl Default for BattleConfig {
@@ -456,6 +460,8 @@ impl Default for BattleConfig {
             favor: [0; PLAYER_COUNT],
             advantage: EncounterAdvantage::Normal,
             chain_waves: Vec::new(),
+            max_bouts: None,
+            allow_defeat_continue: false,
         }
     }
 }
@@ -553,6 +559,17 @@ pub enum CombatEvent {
         slot: usize,
         out_role: usize,
         in_role: usize,
+    },
+    MonsterSummoned {
+        caster: CombatantId,
+        spawned_ids: Vec<CombatantId>,
+    },
+    StealResult {
+        actor: CombatantId,
+        target: CombatantId,
+        item_id: Option<i32>,
+        money: i32,
+        succeeded: bool,
     },
     CombatantDefeated {
         id: CombatantId,

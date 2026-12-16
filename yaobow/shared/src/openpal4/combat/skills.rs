@@ -304,6 +304,13 @@ fn execute_single_skill(
                     continue;
                 };
                 if !tgt.alive() || tgt.stealable_item_id <= 0 || tgt.stealable_item_count <= 0 {
+                    events.push(CombatEvent::StealResult {
+                        actor: caster.id,
+                        target: tid,
+                        item_id: None,
+                        money: 0,
+                        succeeded: false,
+                    });
                     continue;
                 }
                 let item_id = tgt.stealable_item_id;
@@ -313,6 +320,21 @@ fn execute_single_skill(
                         t.stealable_item_count = 0;
                     }
                     sim.stolen_items.push((item_id, count));
+                    events.push(CombatEvent::StealResult {
+                        actor: caster.id,
+                        target: tid,
+                        item_id: Some(item_id),
+                        money: 0,
+                        succeeded: true,
+                    });
+                } else {
+                    events.push(CombatEvent::StealResult {
+                        actor: caster.id,
+                        target: tid,
+                        item_id: None,
+                        money: 0,
+                        succeeded: false,
+                    });
                 }
             }
         }
@@ -325,6 +347,13 @@ fn execute_single_skill(
                     continue;
                 };
                 if !tgt.alive() || tgt.stealable_money <= 0 {
+                    events.push(CombatEvent::StealResult {
+                        actor: caster.id,
+                        target: tid,
+                        item_id: None,
+                        money: 0,
+                        succeeded: false,
+                    });
                     continue;
                 }
                 let money = tgt.stealable_money;
@@ -333,6 +362,21 @@ fn execute_single_skill(
                         t.stealable_money = 0;
                     }
                     sim.stolen_money += money;
+                    events.push(CombatEvent::StealResult {
+                        actor: caster.id,
+                        target: tid,
+                        item_id: None,
+                        money,
+                        succeeded: true,
+                    });
+                } else {
+                    events.push(CombatEvent::StealResult {
+                        actor: caster.id,
+                        target: tid,
+                        item_id: None,
+                        money: 0,
+                        succeeded: false,
+                    });
                 }
             }
         }
@@ -405,6 +449,7 @@ fn execute_single_skill(
             if !sim.rng.chance(prob) {
                 return;
             }
+            let mut spawned_ids = Vec::new();
             for pair in [(1, 2), (3, 4), (5, 6)] {
                 let monster_id = p[pair.0] as i32;
                 let count = p[pair.1] as usize;
@@ -431,7 +476,14 @@ fn execute_single_skill(
                         &def,
                         init_atb,
                     ));
+                    spawned_ids.push(next_id);
                 }
+            }
+            if !spawned_ids.is_empty() {
+                events.push(CombatEvent::MonsterSummoned {
+                    caster: caster.id,
+                    spawned_ids,
+                });
             }
         }
 
